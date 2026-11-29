@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+name = "Sign"
+summary = "Send documents for signature and retain verifiable completion evidence"
+category = "Productivity"
+icon = "lucide:pen-tool"
+author = "Arkana"
+license = "MIT OR Apache-2.0"
+version = "1.0.0"
+exact_only = true
+depends = ["base", "web", "mail"]
+data = ["security/ir.access.csv", "views/sign.xml"]

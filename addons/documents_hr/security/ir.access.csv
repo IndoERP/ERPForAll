@@ -1,0 +1,2 @@
+id,name,model_id/id,group_id/id,operation,domain
+hr_employee_scope,Documents of readable hr.employee records,documents.model_documents_document,,crud,"['|', ('source_employee_id', '=', False), ('source_employee_id', 'access', 'read')]"

@@ -1,0 +1,2 @@
+id,name,model_id/id,group_id/id,operation,domain
+sale_order_scope,Documents of readable sale.order records,documents.model_documents_document,,crud,"['|', ('source_sale_order_id', '=', False), ('source_sale_order_id', 'access', 'read')]"

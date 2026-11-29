@@ -61,6 +61,12 @@ pub static DESCRIPTORS: &[&AddonDescriptor] = &[
     &erp_addon_helpdesk_sale::ADDON,
     &erp_addon_helpdesk_stock::ADDON,
     &erp_addon_helpdesk_account::ADDON,
+    &erp_addon_documents::ADDON,
+    &erp_addon_sign::ADDON,
+    &erp_addon_documents_approvals::ADDON,
+    &erp_addon_documents_business::ADDON,
+    &erp_addon_documents_hr::ADDON,
+    &erp_addon_documents_sign::ADDON,
 ];
 
 /// Expected SQL registrations of native addons; independent of the linked declarations.

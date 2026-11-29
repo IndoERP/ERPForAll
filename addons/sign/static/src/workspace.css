@@ -1,0 +1,86 @@
+/*! SPDX-License-Identifier: MIT OR Apache-2.0 */
+.sign-editor {
+  padding: 1rem;
+  display: grid;
+  grid-template-columns: minmax(16rem, 1fr) minmax(16rem, 21rem);
+  gap: 0.8rem 1rem;
+  align-items: start;
+}
+.sign-editor > p,
+.sign-editor > .sign-editor-toolbar {
+  grid-column: 1/-1;
+  margin: 0;
+}
+.sign-editor-toolbar,
+.sign-field-list {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.sign-editor aside {
+  padding: 1rem;
+  border: 1px solid var(--erp-border, #d0d9db);
+  border-radius: 0.6rem;
+  display: grid;
+  gap: 0.55rem;
+}
+.sign-editor h2 {
+  margin: 0.3rem 0;
+  font-size: 1.12rem;
+}
+.sign-editor input:not([type="checkbox"]),
+.sign-editor select {
+  font: inherit;
+  padding: 0.45rem;
+  border: 1px solid #9baaa7;
+  border-radius: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
+}
+.sign-editor aside p {
+  margin: 0.2rem 0;
+}
+.sign-recipients fieldset {
+  min-width: 0;
+  padding: 0.65rem;
+  display: grid;
+  gap: 0.45rem;
+  border: 1px solid #b8c4c2;
+  border-radius: 0.4rem;
+  margin: 0.35rem 0;
+}
+.sign-pdf-scroll {
+  overflow: auto;
+  background: #e4e9e8;
+  border: 1px solid #c8d3cf;
+  min-height: 14rem;
+  max-height: 72vh;
+  margin-top: 0.6rem;
+}
+.sign-pdf-surface {
+  position: relative;
+  margin: 0.7rem auto;
+  box-shadow: 0 2px 7px #24363035;
+  background: white;
+}
+.sign-pdf-surface canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+@media (max-width: 800px) {
+  .sign-editor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sign-pdf-scroll {
+    max-height: 60vh;
+  }
+  .sign-editor > p,
+  .sign-editor > .sign-editor-toolbar {
+    grid-column: auto;
+  }
+}
+.sign-editor [hidden] {
+  display: none;
+}

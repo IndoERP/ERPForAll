@@ -36,6 +36,8 @@ pub mod sql_uninstall {
     pub use linkme;
 }
 
+pub mod attachments;
+pub mod documents_worker;
 /// Typed native settings declarations; lifecycle composition binds addon ownership.
 pub mod settings;
 

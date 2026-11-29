@@ -176,6 +176,8 @@ erp module install -d erp contacts product --addons-path /srv/erp/addons
 means done; a non-zero code means the request was refused or a step failed, and the message says which. Run module
 operations while the server is stopped, as this guide did.
 
+For file workspaces, OCR and electronic signatures, follow the [Documents and Sign deployment guide](documents-and-sign.md).
+
 ## Publish the runtime grants
 
 After `db init` and after every module operation, publish the privileges the request and node roles need. Once, for

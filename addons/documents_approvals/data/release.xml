@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp noupdate="1">
+  <record id="approve_version_release" model="ir.approval.policy">
+    <field name="name">Review document version release</field>
+    <field name="principal_kind">user</field>
+    <field name="effect">write</field>
+    <field name="model">documents.version</field>
+    <field name="method">erp_release_document</field>
+    <field name="outcome">approve</field>
+    <field name="approver_group_ids" eval="[Command.link(ref('documents.group_documents_manager'))]"/>
+  </record>
+</erp>

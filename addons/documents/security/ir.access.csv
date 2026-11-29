@@ -1,0 +1,30 @@
+id,name,model_id/id,group_id/id,operation,domain
+folder_user,Shared folders,model_documents_folder,documents.group_documents_user,r,"[('confidential', '=', False), ('private', '=', False)]"
+folder_private_user,Read a privately shared folder,model_documents_folder,documents.group_documents_user,r,"[('confidential', '=', False), ('private', '=', True), ('reader_ids', '=', user.id)]"
+folder_private_owner,Manage own private folders,model_documents_folder,documents.group_documents_user,crud,"[('confidential', '=', False), ('private', '=', True), ('owner_id', '=', user.id)]"
+folder_private_confidential,Read a confidential private share,model_documents_folder,documents.group_documents_confidential,r,"[('confidential', '=', True), ('private', '=', True), ('reader_ids', '=', user.id)]"
+folder_confidential_user,Confidential folders,model_documents_folder,documents.group_documents_confidential,r,"[('confidential', '=', True), ('private', '=', False)]"
+folder_manager,Manage shared folders,model_documents_folder,documents.group_documents_manager,crud,"[('confidential', '=', False), ('private', '=', False)]"
+folder_system_private,Administer private folders,model_documents_folder,base.group_system,crud,"[('private', '=', True)]"
+folder_confidential_manager,Manage confidential folders,model_documents_folder,base.group_system,crud,"[('confidential', '=', True)]"
+document_user,Work with documents,model_documents_document,documents.group_documents_user,cru,
+document_folder_scope,Documents of accessible folders,model_documents_document,,crud,"[('folder_id', 'access', 'read')]"
+document_private_write,Write inside permitted folders,model_documents_document,,cu,"['|', ('folder_id.private', '=', False), ('folder_id', 'access', 'write')]"
+version_user,Read and append versions,model_documents_version,documents.group_documents_user,cru,
+version_document_scope,Versions of accessible documents,model_documents_version,,crud,"[('document_id', 'access', 'read')]"
+version_document_write,Write versions of writable documents,model_documents_version,,cu,"[('document_id', 'access', 'write')]"
+version_sealed_scope,Editable version staging,model_documents_version,,u,"[('sealed', '=', False)]"
+tag_user,Read document tags,model_documents_tag,documents.group_documents_user,r,
+tag_manager,Manage document tags,model_documents_tag,documents.group_documents_manager,crud,
+request_user,Assigned intake,model_documents_request,documents.group_documents_user,ru,"['|', ('assignee_id', '=', user.id), ('create_uid', '=', user.id)]"
+request_manager,Manage intake requests,model_documents_request,documents.group_documents_manager,cru,
+request_folder_scope,Requests for accessible folders,model_documents_request,,crud,"[('folder_id', 'access', 'read')]"
+extraction_user,Read and process version text,model_documents_extraction,documents.group_documents_user,cru,
+extraction_version_scope,Text from readable versions,model_documents_extraction,,crud,"[('version_id', 'access', 'read')]"
+rule_user,Read rules for readable folders,model_documents_rule,documents.group_documents_user,r,
+rule_manager,Configure document rules,model_documents_rule,documents.group_documents_manager,cru,
+rule_folder_scope,Rules on accessible folders,model_documents_rule,,crud,"[('folder_id', 'access', 'read')]"
+rule_event_user,Read rule records,model_documents_rule_event,documents.group_documents_user,cr,
+rule_event_version_scope,Rule history of accessible versions,model_documents_rule_event,,crud,"[('version_id', 'access', 'read')]"
+favorite_user,Own document favorites,model_documents_favorite,documents.group_documents_user,r,"[('user_id', '=', user.id)]"
+favorite_document_scope,Favorites for readable documents,model_documents_favorite,,r,"[('document_id', 'access', 'read')]"

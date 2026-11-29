@@ -21,6 +21,9 @@ pub mod cluster;
 pub mod db;
 mod db_lifecycle;
 pub mod dev;
+mod document_portal;
+mod document_processor;
+mod document_signing;
 pub mod error;
 pub mod field_keys;
 mod human;
@@ -109,6 +112,15 @@ where
     if cli.command == Commands::ReportWorker {
         return ExitCode::from(report_worker::serve());
     }
+    if let Commands::SignWorker { ref config } = cli.command {
+        return match erp_sign_worker::run_stdio(config) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match execute(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -127,7 +139,7 @@ fn execute(cli: &Cli) -> Result<()> {
     }
     match cli.command {
         Commands::Server(ref args) => human::serve(args),
-        Commands::ReportWorker => Err(CliError::Execution(
+        Commands::SignWorker { .. } | Commands::ReportWorker => Err(CliError::Execution(
             "report-worker dispatch invariant failed".into(),
         )),
         Commands::Attachments(ref cmd) => {

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Shared file · ERPForAll</title>
+  <script defer src="/erp/shared-file/client.js"></script>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 100%/1.55 system-ui, sans-serif;
+      --ink: #182d2a;
+      --quiet: #455d58;
+      --accent: #12604d;
+      --accent-dark: #0a4b3a;
+      --paper: #fff;
+      --backdrop: #f3f7f5;
+      --border: #cbd8d2;
+      --control: #728a81;
+      --danger: #8e2525;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: var(--backdrop); color: var(--ink); }
+    header { background: var(--paper); border-bottom: 1px solid var(--border); }
+    .bar {
+      max-width: 66rem; padding: .75rem clamp(1rem, 4vw, 2rem); margin: auto;
+      display: flex; justify-content: space-between; align-items: center; gap: .75rem;
+    }
+    .brand { font-weight: 750; letter-spacing: -.025em; }
+    .brand span { color: var(--accent); }
+    main { max-width: 40rem; padding: clamp(1rem, 4vw, 2rem); margin: 0 auto; }
+    h1 { font-size: clamp(1.65rem, 5vw, 2.35rem); line-height: 1.22; letter-spacing: -.035em; margin: 0 0 .5rem; }
+    p { overflow-wrap: anywhere; margin: .5rem 0; }
+    .lead { color: var(--quiet); margin-bottom: 1.5rem; }
+    .surface { background: var(--paper); border: 1px solid var(--border); border-radius: .8rem; padding: clamp(1rem, 3vw, 1.5rem); }
+    .flow > * + * { margin-top: 1rem; }
+    button, input, select { font: inherit; color: inherit; }
+    button {
+      min-height: 2.75rem; padding: .46rem .85rem; border: 1px solid var(--accent); border-radius: .45rem;
+      background: var(--accent); color: white; font-weight: 650; cursor: pointer;
+    }
+    button:hover { background: var(--accent-dark); }
+    button:disabled { opacity: .64; cursor: wait; }
+    label { display: block; font-weight: 650; }
+    input, select {
+      min-height: 2.75rem; max-width: 100%; border: 1px solid var(--control);
+      border-radius: .4rem; padding: .4rem .6rem; background: var(--paper);
+    }
+    input { display: block; width: 100%; }
+    input::file-selector-button { margin-inline-end: .55rem; font: inherit; }
+    :focus-visible { outline: 3px solid #117f63; outline-offset: 3px; }
+    .status, .error { padding: .8rem 1rem; margin: 0 0 1rem; border-left: 4px solid var(--accent); background: var(--paper); }
+    .status:empty, .error:empty { display: none; }
+    .error { color: var(--danger); border-color: var(--danger); background: #fff4f4; }
+    .hint { color: var(--quiet); font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <div class="brand">ERP<span>ForAll</span></div>
+      <label for="language">
+        <span data-label="language">Language</span>
+        <select id="language">
+          <option value="en" lang="en">English</option>
+          <option value="id" lang="id">Indonesia</option>
+        </select>
+      </label>
+    </div>
+  </header>
+  <main>
+    <h1 id="title" tabindex="-1" data-label="title">Shared file</h1>
+    <p id="intro" class="lead"></p>
+    <p id="status" class="status" role="status"></p>
+    <p id="error" class="error" role="alert"></p>
+    <noscript><p>Enable JavaScript to use this file link. Aktifkan JavaScript untuk menggunakan tautan berkas ini.</p></noscript>
+    <div id="download-panel" class="surface" hidden>
+      <button id="download" type="button" data-label="download">Download file</button>
+    </div>
+    <form id="upload-form" class="surface flow" hidden>
+      <label for="file" data-label="choose">File to upload</label>
+      <p id="file-hint" class="hint" data-label="uploadHint">Maximum file size is 16 MiB.</p>
+      <input id="file" name="file" type="file" aria-describedby="file-hint" required>
+      <button type="submit" data-label="upload">Upload file</button>
+    </form>
+  </main>
+</body>
+</html>

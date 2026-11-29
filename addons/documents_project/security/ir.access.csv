@@ -1,0 +1,3 @@
+id,name,model_id/id,group_id/id,operation,domain
+project_project_scope,Documents of readable project.project records,documents.model_documents_document,,crud,"['|', ('source_project_id', '=', False), ('source_project_id', 'access', 'read')]"
+project_task_scope,Documents of readable project.task records,documents.model_documents_document,,crud,"['|', ('source_task_id', '=', False), ('source_task_id', 'access', 'read')]"

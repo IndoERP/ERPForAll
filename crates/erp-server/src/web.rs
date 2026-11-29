@@ -33,6 +33,8 @@ use tokio::{
     sync::{Mutex, RwLock, Semaphore},
 };
 
+mod file_portal;
+pub use file_portal::{DocumentPortal, FilePortal, PortalOperation, PortalReply};
 mod thread_socket;
 pub use thread_socket::WebThreadFeed;
 
@@ -446,6 +448,7 @@ pub struct WebApp {
     config: Arc<ServerConfig>,
     services: RwLock<Services>,
     lifecycle: Option<Arc<dyn WebLifecycle>>,
+    document_portal: Option<Arc<dyn DocumentPortal>>,
     attachment_content: Option<Arc<dyn WebAttachmentContent>>,
     attachment_upload: Option<Arc<dyn WebAttachmentUpload>>,
     downloads: content::Downloads,
@@ -516,6 +519,7 @@ impl WebApp {
                 assets: None,
             }),
             lifecycle: None,
+            document_portal: None,
             attachment_content: None,
             attachment_upload: None,
             attachment_policy: None,
@@ -1039,6 +1043,16 @@ impl WebApp {
         let incoming_path = parts.uri.path();
         let canonical = canonical_path(incoming_path);
         let path = canonical.as_ref();
+        for (root, portal) in [
+            ("/erp/sign", FilePortal::Sign),
+            ("/erp/shared-file", FilePortal::Share),
+        ] {
+            if let Some(suffix) = path.strip_prefix(root)
+                && (suffix.is_empty() || suffix.starts_with('/'))
+            {
+                return self.file_portal(portal, suffix, &parts, body, &auth).await;
+            }
+        }
         if let Some(binding) = incoming_path.strip_prefix(routes::CALLBACK_PREFIX) {
             return Box::pin(self.provider_callback(
                 binding,

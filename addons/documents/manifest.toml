@@ -1,0 +1,15 @@
+name = "Documents"
+summary = "Organize, share, and manage versioned documents"
+version = "1.0.0"
+license = "MIT OR Apache-2.0"
+author = "ERPForAll"
+category = "Productivity"
+application = true
+icon = "lucide:files"
+depends = ["base", "web"]
+data = [
+    "security/groups.xml",
+    "security/ir.access.csv",
+    "views/documents.xml",
+    "views/menus.xml",
+]

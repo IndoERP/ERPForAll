@@ -1,0 +1,12 @@
+id,name,model_id/id,group_id/id,operation,domain
+request_owner,Own Sign requests,model_sign_request,base.group_user,crud,"[('sender_id', '=', user.id)]"
+request_admin,Manage company Sign requests,model_sign_request,base.group_system,crud,
+template_user,Use templates,model_sign_template,base.group_user,r,
+template_admin,Manage templates,model_sign_template,base.group_system,cru,
+document_owner,Own Sign request documents,model_sign_document,base.group_user,ru,"[('request_id.sender_id', '=', user.id)]"
+document_template,Read Sign template documents,model_sign_document,base.group_user,r,"[('template_id', '!=', False)]"
+document_admin,Manage company Sign documents,model_sign_document,base.group_system,ru,
+recipient_owner,Own request recipients,model_sign_recipient,base.group_user,r,"[('request_id.sender_id', '=', user.id)]"
+recipient_admin,Read company Sign recipients,model_sign_recipient,base.group_system,r,
+evidence_owner,Own request evidence,model_sign_evidence,base.group_user,r,"[('request_id.sender_id', '=', user.id)]"
+evidence_admin,Read company Sign evidence,model_sign_evidence,base.group_system,r,

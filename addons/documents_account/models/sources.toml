@@ -1,0 +1,24 @@
+[[model]]
+extend = "documents.document"
+
+[[model.field]]
+name = "source_account_move_id"
+type = "many2one"
+comodel = "account.move"
+string = "Invoice / Journal Entry"
+ondelete = "restrict"
+check_company = true
+index = true
+copy = false
+
+[[model]]
+extend = "account.move"
+
+[[model.field]]
+name = "managed_document_ids"
+type = "one2many"
+comodel = "documents.document"
+inverse = "source_account_move_id"
+string = "Documents"
+readonly = true
+copy = false

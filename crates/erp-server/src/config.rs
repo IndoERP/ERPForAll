@@ -34,6 +34,8 @@ pub enum ConfigError {
         "jobs_in_app_kinds requires jobs_run_in_app=true and a nonempty list of distinct job kind names"
     )]
     InAppKinds,
+    #[error("documents_worker_timeout_secs must be between 1 and 3600 seconds")]
+    DocumentWorkerTimeout,
     /// Configuration or secret file cannot be read securely.
     #[error("server configuration or protected secret file is invalid")]
     Invalid,
@@ -130,11 +132,55 @@ struct RawConfig {
     report: Option<toml::Value>,
     /// Optional AI configuration; admitted by the addon at the CLI composition root.
     ai: Option<toml::Value>,
+    documents_worker: Option<PathBuf>,
+    documents_worker_timeout_secs: Option<u64>,
+    sign: Option<RawSignFiles>,
     #[serde(default)]
     callbacks: BTreeMap<String, crate::web::callback::RawCallback>,
     external_identity: Option<ExternalIdentityFiles>,
 }
 
+/// Operator-supplied program, profiles and invitation key. Paths resolve from server.toml.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSignFiles {
+    pub worker: PathBuf,
+    pub profiles: PathBuf,
+    pub invitation_key_file: PathBuf,
+}
+
+#[derive(Clone)]
+pub struct SignFiles {
+    pub worker: PathBuf,
+    pub profiles: PathBuf,
+    invitation_key: Zeroizing<[u8; 32]>,
+}
+
+impl SignFiles {
+    pub fn invitation_key(&self) -> &[u8; 32] {
+        &self.invitation_key
+    }
+}
+impl RawSignFiles {
+    fn resolve(self, resolve: impl Fn(&Path) -> PathBuf) -> Result<SignFiles, ConfigError> {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let encoded = read_secret(&resolve(&self.invitation_key_file))?;
+        let mut key = Zeroizing::new([0u8; 32]);
+        if URL_SAFE_NO_PAD
+            .decode_slice(encoded.trim(), key.as_mut_slice())
+            .ok()
+            != Some(32)
+            || key.iter().all(|byte| *byte == 0)
+        {
+            return Err(ConfigError::Invalid);
+        }
+        Ok(SignFiles {
+            worker: resolve(&self.worker),
+            profiles: resolve(&self.profiles),
+            invitation_key: key,
+        })
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExternalIdentityFiles {
@@ -307,6 +353,9 @@ pub struct ServerConfig {
     attachments: String,
     report: ReportConfig,
     ai: Option<toml::Value>,
+    documents_worker: Option<PathBuf>,
+    documents_worker_timeout: std::time::Duration,
+    sign: Option<SignFiles>,
     callbacks: crate::web::callback::Callbacks,
     field_keys: Option<erp_orm::field_encryption::FieldKeys>,
     external_identity: Option<erp_security::auth::external::ExternalProvider>,
@@ -367,6 +416,10 @@ impl ServerConfig {
             || raw.addons_path.len() > 32
         {
             return Err(ConfigError::Invalid);
+        }
+        let worker_seconds = raw.documents_worker_timeout_secs.unwrap_or(180);
+        if !(1..=3600).contains(&worker_seconds) {
+            return Err(ConfigError::DocumentWorkerTimeout);
         }
         let base = path.parent().ok_or(ConfigError::Invalid)?;
         let resolve = |value: &Path| {
@@ -597,6 +650,9 @@ impl ServerConfig {
             attachments,
             report: read_report(raw.report, resolve)?,
             ai: raw.ai,
+            documents_worker: raw.documents_worker.as_deref().map(resolve),
+            documents_worker_timeout: std::time::Duration::from_secs(worker_seconds),
+            sign: raw.sign.map(|s| s.resolve(resolve)).transpose()?,
             callbacks,
             audit_read_policy: read_audit_policy(raw.audit_read_policy)?,
             field_keys,
@@ -746,6 +802,19 @@ impl ServerConfig {
     pub fn startup_limits(&self) -> &StartupLimits {
         &self.startup_limits
     }
+    /// Executable for isolated document processing.
+    pub fn documents_worker(&self) -> Option<&Path> {
+        self.documents_worker.as_deref()
+    }
+    /// Maximum runtime for one isolated document-processing child.
+    pub fn documents_worker_timeout(&self) -> std::time::Duration {
+        self.documents_worker_timeout
+    }
+    /// Optional signing configuration.
+    pub fn sign(&self) -> Option<&SignFiles> {
+        self.sign.as_ref()
+    }
+
     /// Operator-selected addon roots.
     pub fn addons(&self) -> &[PathBuf] {
         &self.addons
@@ -802,11 +871,17 @@ impl erp_orm::node::SharedSettings for ServerConfig {
             report: _,
             // Provider files belong to each node and never enter shared settings metadata.
             ai: _,
+            documents_worker: _,
+            documents_worker_timeout: _,
+            sign,
             // A node can opt in to the signed callback bindings it serves.
             callbacks: _,
             field_keys,
             external_identity,
         } = self;
+        if let Some(sign) = sign {
+            out.shared_secret("server.sign_invitation", sign.invitation_key())?;
+        }
         if let Some(digest) = smtp_profiles.fingerprint() {
             out.shared_secret("server.smtp_profiles", &digest)?;
         }

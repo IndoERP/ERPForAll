@@ -973,3 +973,56 @@ fn in_app_kinds_are_opt_in_and_require_an_enabled_runner_and_distinct_names() {
         ));
     }
 }
+
+#[test]
+fn sign_config_checks_the_key_and_resolves_worker_paths_before_startup() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let (dir, config) = fixture();
+    let path = dir.path().join("server.toml");
+    let key = dir.path().join("invitation-key");
+    fs::write(&key, URL_SAFE_NO_PAD.encode([0x42; 32])).unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&path, format!("{config}documents_worker='bin/ocr'\n[sign]\nworker='bin/erp'\nprofiles='certificates.toml'\ninvitation_key_file='invitation-key'\n")).unwrap();
+    let parsed = ServerConfig::load(&path).unwrap();
+    assert_eq!(
+        parsed.documents_worker(),
+        Some(dir.path().join("bin/ocr").as_path())
+    );
+    let signing = parsed.sign().unwrap();
+    assert_eq!(signing.worker, dir.path().join("bin/erp"));
+    assert_eq!(signing.profiles, dir.path().join("certificates.toml"));
+    assert_eq!(signing.invitation_key(), &[0x42; 32]);
+    for invalid in [
+        URL_SAFE_NO_PAD.encode([0; 32]),
+        URL_SAFE_NO_PAD.encode([1; 31]),
+        "broken".into(),
+    ] {
+        fs::write(&key, invalid).unwrap();
+        assert!(ServerConfig::load(&path).is_err());
+    }
+}
+
+#[test]
+fn document_worker_timeout_is_bounded_and_can_accommodate_large_models() {
+    let (dir, config) = fixture();
+    let path = dir.path().join("server.toml");
+    for (setting, expected) in [
+        ("", Some(180)),
+        ("900", Some(900)),
+        ("0", None),
+        ("3601", None),
+    ] {
+        let extra = if setting.is_empty() {
+            String::new()
+        } else {
+            format!("documents_worker_timeout_secs={setting}\n")
+        };
+        fs::write(&path, format!("{config}{extra}")).unwrap();
+        assert_eq!(
+            ServerConfig::load(&path)
+                .ok()
+                .map(|s| s.documents_worker_timeout().as_secs()),
+            expected
+        );
+    }
+}

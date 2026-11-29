@@ -1,0 +1,8 @@
+name = "Documents Approvals"
+summary = "Review and release specific document versions"
+version = "1.0.0"
+license = "MIT OR Apache-2.0"
+author = "ERPForAll"
+category = "Productivity"
+depends = ["base", "documents", "approvals"]
+data = ["data/release.xml", "views/documents.xml"]

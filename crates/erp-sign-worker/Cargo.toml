@@ -1,0 +1,36 @@
+[package]
+name = "erp-sign-worker"
+description = "Isolated PDF stamping and organization certificate sealing for Sign"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+erp-pdf.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sealwax-core = "=0.9.1"
+sealwax-sign = "=0.9.1"
+openssl = "0.10"
+cryptoki = "0.12"
+hex = "0.4"
+lopdf = { version = "=0.45.0", default-features = false }
+base64.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+zeroize.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "time", "sync"] }
+png = "0.18"
+encoding_rs = "0.8"
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["process", "param"] }
+
+[dev-dependencies]
+tempfile.workspace = true

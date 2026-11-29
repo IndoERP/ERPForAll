@@ -1,0 +1,3 @@
+id,name,model_id/id,group_id/id,operation,domain
+link_user,Source signing requests,model_documents_sign_link,documents.group_documents_user,r,
+link_scope,Accessible sources and requests,model_documents_sign_link,,r,"[('document_id', 'access', 'read'), ('request_id', 'access', 'read')]"

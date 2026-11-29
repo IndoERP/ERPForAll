@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<erp>
+  <record id="project_project_document_source_form" model="ir.ui.view">
+    <field name="name">documents.document.form.project_project</field>
+    <field name="model">documents.document</field>
+    <field name="inherit_id" ref="documents.document_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//field[@name='folder_id']" position="after">
+        <field name="source_project_id" readonly="source_project_id"/>
+      </xpath>
+    </field>
+  </record>
+  <record id="project_project_documents_form" model="ir.ui.view">
+    <field name="name">project.project.form.documents</field>
+    <field name="model">project.project</field>
+    <field name="inherit_id" ref="project.project_project_view_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//sheet" position="inside">
+        <group string="Documents" groups="documents.group_documents_user">
+          <field name="managed_document_ids" readonly="1" context="{'list_view_ref': 'documents.document_list'}"/>
+        </group>
+      </xpath>
+    </field>
+  </record>
+  <record id="project_task_document_source_form" model="ir.ui.view">
+    <field name="name">documents.document.form.project_task</field>
+    <field name="model">documents.document</field>
+    <field name="inherit_id" ref="documents.document_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//field[@name='folder_id']" position="after">
+        <field name="source_task_id" readonly="source_task_id"/>
+      </xpath>
+    </field>
+  </record>
+  <record id="project_task_documents_form" model="ir.ui.view">
+    <field name="name">project.task.form.documents</field>
+    <field name="model">project.task</field>
+    <field name="inherit_id" ref="project.project_task_view_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//sheet" position="inside">
+        <group string="Documents" groups="documents.group_documents_user">
+          <field name="managed_document_ids" readonly="1" context="{'list_view_ref': 'documents.document_list'}"/>
+        </group>
+      </xpath>
+    </field>
+  </record>
+</erp>

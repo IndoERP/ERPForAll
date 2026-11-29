@@ -1,0 +1,245 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <record id="document_search" model="ir.ui.view">
+    <field name="name">documents.document.search</field>
+    <field name="model">documents.document</field>
+    <field name="arch" type="xml">
+      <search string="Search documents">
+        <field name="name"/>
+        <field name="folder_id"/>
+        <field name="tag_ids"/>
+        <filter name="archived" string="Archived" domain="[('active', '=', False)]"/>
+        <group>
+          <filter name="group_folder" string="Folder" context="{'group_by':'folder_id'}"/>
+          <filter name="group_company" string="Company" context="{'group_by':'company_id'}"/>
+        </group>
+        <searchpanel view_types="kanban,list">
+          <field name="folder_id" icon="folder" enable_counters="1"/>
+          <field name="tag_ids" icon="tag" select="multi"/>
+        </searchpanel>
+      </search>
+    </field>
+  </record>
+  <record id="document_list" model="ir.ui.view">
+    <field name="name">documents.document.list</field>
+    <field name="model">documents.document</field>
+    <field name="arch" type="xml">
+      <list string="Documents" create="false" delete="false">
+        <field name="name"/>
+        <field name="folder_id"/>
+        <field name="tag_ids" widget="many2many_tags"/>
+        <field name="mimetype"/>
+        <field name="file_size"/>
+        <field name="write_date"/>
+      </list>
+    </field>
+  </record>
+  <record id="document_kanban" model="ir.ui.view">
+    <field name="name">documents.document.kanban</field>
+    <field name="model">documents.document</field>
+    <field name="arch" type="xml">
+      <kanban string="Documents" create="false" delete="false">
+        <templates>
+          <t t-name="card">
+            <main>
+              <field name="name"/>
+              <field name="mimetype"/>
+            </main>
+            <footer>
+              <field name="folder_id"/>
+              <field name="tag_ids" widget="many2many_tags"/>
+            </footer>
+          </t>
+        </templates>
+      </kanban>
+    </field>
+  </record>
+  <record id="version_list" model="ir.ui.view">
+    <field name="name">documents.version.list</field>
+    <field name="model">documents.version</field>
+    <field name="arch" type="xml">
+      <list string="Versions" create="false" edit="false" delete="false">
+        <field name="sequence"/><field name="name"/><field name="mimetype"/>
+        <field name="file_size"/><field name="create_date"/>
+      </list>
+    </field>
+  </record>
+  <record id="version_form" model="ir.ui.view">
+    <field name="name">documents.version.form</field>
+    <field name="model">documents.version</field>
+    <field name="arch" type="xml">
+      <form string="Document version" create="false" edit="false" delete="false">
+        <header>
+          <button name="action_download" type="object" string="Download"/>
+        </header>
+        <sheet>
+          <group>
+            <field name="name"/><field name="document_id"/><field name="sequence"/>
+            <field name="mimetype"/><field name="file_size"/><field name="checksum"/>
+            <field name="restored_from_id"/><field name="create_date"/>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="document_form" model="ir.ui.view">
+    <field name="name">documents.document.form</field>
+    <field name="model">documents.document</field>
+    <field name="arch" type="xml">
+      <form string="Document" create="false" delete="false">
+        <sheet>
+          <div class="oe_title"><h1><field name="name"/></h1></div>
+          <group>
+            <group>
+              <field name="folder_id"/>
+              <field name="company_id"/>
+              <field name="tag_ids" widget="many2many_tags"/>
+              <field name="active"/>
+            </group>
+            <group>
+              <field name="current_version_id"/>
+              <field name="mimetype"/>
+              <field name="file_size"/>
+              <field name="source_version_id"/>
+            </group>
+          </group>
+          <field name="description"/>
+          <notebook>
+            <page string="Version History" name="versions">
+              <field name="version_ids" readonly="1" context="{'list_view_ref': 'documents.version_list', 'form_view_ref': 'documents.version_form'}"/>
+            </page>
+          </notebook>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="folder_list" model="ir.ui.view">
+    <field name="name">documents.folder.list</field>
+    <field name="model">documents.folder</field>
+    <field name="arch" type="xml">
+      <list string="Folders">
+        <field name="name"/>
+        <field name="parent_id"/>
+        <field name="company_id"/>
+        <field name="private"/>
+        <field name="confidential"/>
+      </list>
+    </field>
+  </record>
+  <record id="folder_form" model="ir.ui.view">
+    <field name="name">documents.folder.form</field>
+    <field name="model">documents.folder</field>
+    <field name="arch" type="xml">
+      <form string="Folder">
+        <sheet>
+          <field name="id" invisible="1"/>
+          <div class="oe_title"><h1><field name="name"/></h1></div>
+          <group>
+            <field name="company_id" readonly="id"/>
+            <field name="parent_id" invisible="private"/>
+            <field name="owner_id"/>
+            <field name="private" readonly="id"/>
+            <field name="confidential" readonly="id" groups="base.group_system"/>
+            <field name="reader_ids" widget="many2many_tags" invisible="not private" groups="base.group_system"/>
+            <field name="active"/>
+          </group>
+          <field name="description"/>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="tag_list" model="ir.ui.view">
+    <field name="name">documents.tag.list</field>
+    <field name="model">documents.tag</field>
+    <field name="arch" type="xml">
+      <list string="Tags">
+        <field name="name"/>
+        <field name="company_id"/>
+        <field name="color" widget="color_picker"/>
+      </list>
+    </field>
+  </record>
+  <record id="tag_form" model="ir.ui.view">
+    <field name="name">documents.tag.form</field>
+    <field name="model">documents.tag</field>
+    <field name="arch" type="xml">
+      <form string="Tag">
+        <sheet><group>
+          <field name="id" invisible="1"/>
+          <field name="name"/>
+          <field name="company_id" readonly="id"/>
+          <field name="color" widget="color_picker"/>
+        </group></sheet>
+      </form>
+    </field>
+  </record>
+  <record id="request_list" model="ir.ui.view">
+    <field name="name">documents.request.list</field>
+    <field name="model">documents.request</field>
+    <field name="arch" type="xml">
+      <list string="File Requests" delete="false">
+        <field name="name"/>
+        <field name="folder_id"/>
+        <field name="assignee_id"/>
+        <field name="deadline"/>
+        <field name="state"/>
+      </list>
+    </field>
+  </record>
+  <record id="request_form" model="ir.ui.view">
+    <field name="name">documents.request.form</field>
+    <field name="model">documents.request</field>
+    <field name="arch" type="xml">
+      <form string="File Request" delete="false">
+        <header>
+          <button name="action_cancel" type="object" string="Cancel Request" invisible="state != 'open'"/>
+          <field name="state" widget="statusbar"/>
+        </header>
+        <sheet>
+          <field name="id" invisible="1"/>
+          <div class="oe_title"><h1><field name="name"/></h1></div>
+          <group>
+            <field name="folder_id" readonly="id"/>
+            <field name="assignee_id"/>
+            <field name="deadline"/>
+            <field name="document_id" invisible="not document_id"/>
+          </group>
+          <field name="instructions"/>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="rule_list" model="ir.ui.view">
+    <field name="name">documents.rule.list</field>
+    <field name="model">documents.rule</field>
+    <field name="arch" type="xml">
+      <list string="Upload Rules" delete="false">
+        <field name="sequence"/>
+        <field name="name"/>
+        <field name="folder_id"/>
+        <field name="mimetype"/>
+        <field name="destination_id"/>
+        <field name="tag_id"/>
+      </list>
+    </field>
+  </record>
+  <record id="rule_form" model="ir.ui.view">
+    <field name="name">documents.rule.form</field>
+    <field name="model">documents.rule</field>
+    <field name="arch" type="xml">
+      <form string="Upload Rule" delete="false">
+        <sheet><group>
+          <field name="name"/>
+          <field name="company_id"/>
+          <field name="folder_id"/>
+          <field name="mimetype" placeholder="Any type"/>
+          <field name="sequence"/>
+          <field name="tag_id"/>
+          <field name="destination_id"/>
+          <field name="active"/>
+        </group></sheet>
+      </form>
+    </field>
+  </record>
+</erp>

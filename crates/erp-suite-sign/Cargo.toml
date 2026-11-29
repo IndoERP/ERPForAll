@@ -1,0 +1,32 @@
+[package]
+name = "erp-suite-sign"
+description = "Domain integration tests for Sign"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+erp-addon-sign = { path = "../../addons/sign" }
+erp-addon-base.workspace = true
+erp-addon-documents.workspace = true
+erp-addon-documents-sign.workspace = true
+erp-addon-mail.workspace = true
+erp-addon-web.workspace = true
+erp-sdk.workspace = true
+erp-modules.workspace = true
+erp-orm.workspace = true
+erp-security.workspace = true
+base64.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+hex = "0.4"
+png = "0.18"
+erp-testkit.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

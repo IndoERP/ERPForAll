@@ -1,0 +1,24 @@
+[[model]]
+extend = "documents.document"
+
+[[model.field]]
+name = "source_sale_order_id"
+type = "many2one"
+comodel = "sale.order"
+string = "Sales Order"
+ondelete = "restrict"
+check_company = true
+index = true
+copy = false
+
+[[model]]
+extend = "sale.order"
+
+[[model.field]]
+name = "managed_document_ids"
+type = "one2many"
+comodel = "documents.document"
+inverse = "source_sale_order_id"
+string = "Documents"
+readonly = true
+copy = false

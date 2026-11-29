@@ -1,0 +1,2 @@
+id,name,model_id/id,group_id/id,operation,domain
+account_move_scope,Documents of readable account.move records,documents.model_documents_document,,crud,"['|', ('source_account_move_id', '=', False), ('source_account_move_id', 'access', 'read')]"

@@ -479,9 +479,12 @@ export function openDocumentViewer(services: ViewerServices, files: readonly Vie
       return;
     }
     try {
-      const [{ blob, fileName }, limits] = await Promise.all([services.rpc.getFile(file.url, "application/pdf"), (services.limits ?? (() => readViewerLimits(services.rpc)))()]);
+      const [{ blob, fileName }, limits, open] = await Promise.all([
+        services.rpc.getFile(file.url, "application/pdf"),
+        (services.limits ?? (() => readViewerLimits(services.rpc)))(),
+        services.openPdf ?? import("./pdf-engine.js").then((renderer) => renderer.openPdf),
+      ]);
       if (!live(current)) return;
-      const open = services.openPdf ?? (await import("./pdf-engine.js")).openPdf;
       const pdf = await open(await blob.arrayBuffer());
       if (!live(current)) { void pdf.close().catch(report); return; }
       // The page count is the document's own claim: checked before anything is made per page.

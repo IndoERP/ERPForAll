@@ -26,6 +26,7 @@ pub use quota::SUBJECT_BUDGET_CLASS as SUBJECT_BUDGET_LOCK_CLASS;
 pub mod recovery;
 mod runtime;
 pub mod schema;
+mod sdk;
 mod service;
 pub(crate) mod settings;
 mod topology;

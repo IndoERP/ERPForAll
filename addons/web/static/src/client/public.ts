@@ -122,3 +122,8 @@ export { activitySystrayItem, renderActivityMenu, parseActivityMenuData, isUnkno
 export type { ActivityGroupData, ActivityMenuData, ActivityMenuEnvironment, ActivityMenuHandle } from "./activity-menu.js";
 export { registerTranslations, t, clientLanguage } from "./translate.js";
 export type { TranslationValues } from "./translate.js";
+
+export { createFolderPanel, workspacePage, relatedId } from "./record-workspace.js";
+export type { FolderEntry, FolderPanelOptions, WorkspaceQuery, WorkspaceRecord } from "./record-workspace.js";
+export { createPageFieldLayer, loadPdfRenderer, openWorkspacePdf } from "./page-field-layer.js";
+export type { PageFieldBox } from "./page-field-layer.js";

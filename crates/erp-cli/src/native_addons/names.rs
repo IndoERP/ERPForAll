@@ -58,6 +58,12 @@ pub const LINKED: &[&str] = &[
     "helpdesk_sale",
     "helpdesk_stock",
     "helpdesk_account",
+    "documents",
+    "sign",
+    "documents_approvals",
+    "documents_business",
+    "documents_hr",
+    "documents_sign",
 ];
 
 /// The reason for an addon that is only its manifest and its dependency declaration: offering it

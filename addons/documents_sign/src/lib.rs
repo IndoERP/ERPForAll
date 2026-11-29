@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+erp_sdk::addon!(
+    name = "documents_sign",
+    depends = ["base", "documents", "sign"]
+);
+
+use erp_sdk::Operation;
+use erp_sdk::prelude::*;
+erp_sdk::model_ref!(Version = "documents.version");
+erp_sdk::model_ref!(Request = "sign.request");
+erp_sdk::model_ref!(Document = "documents.document");
+
+/// Created only by the request-from-version action. A standalone Sign installation has no link.
+#[model(name="documents.sign.link", description="Document Signing Request", rec_name="request_id",
+    company_access = parent(edge = "document_id"),
+    constraints=[("_unique_request","UNIQUE(request_id)","A signing request already has a source.")])]
+pub struct SigningLink {
+    #[field(
+        many2one,
+        comodel = "documents.version",
+        required,
+        readonly,
+        ondelete = "restrict"
+    )]
+    pub version_id: Option<RecId>,
+    #[field(
+        many2one,
+        comodel = "documents.document",
+        required,
+        readonly,
+        ondelete = "restrict"
+    )]
+    pub document_id: Option<RecId>,
+    #[field(
+        many2one,
+        comodel = "sign.request",
+        required,
+        readonly,
+        ondelete = "cascade"
+    )]
+    pub request_id: Option<RecId>,
+}
+
+#[extend(Document, addon = "documents_sign")]
+pub struct DocumentSigning {
+    #[field(
+        one2many,
+        comodel = "documents.sign.link",
+        inverse_name = "document_id",
+        readonly,
+        copy = false
+    )]
+    pub signing_link_ids: Vec<RecId>,
+}
+
+fn relation(value: Cell) -> Result<i64> {
+    match value {
+        Cell::Id(id) => Ok(id),
+        _ => Err(Error::validation("The linked document is unavailable.")),
+    }
+}
+
+#[extend(Version, addon = "documents_sign")]
+pub struct SigningSourceVersion {}
+#[extend(Request, addon = "documents_sign")]
+pub struct ArchivedSigningRequest {}
+
+struct VersionSign;
+#[methods(Version, addon = "documents_sign")]
+impl VersionSign {
+    #[method]
+    #[rpc(effect = write)]
+    async fn action_request_signature(
+        this: &RecordSet<Version>,
+        tx: &mut Transaction,
+    ) -> Result<Value> {
+        let version = this.as_records();
+        let version_id = version.ensure_one()?.int()?;
+        version.check_access(tx, Operation::Read).await?;
+        if version.cell(tx, "sealed").await? != Cell::Bool(true) {
+            return Err(Error::validation("Choose a published document version."));
+        }
+        let document = relation(version.cell(tx, "document_id").await?)?;
+        this.env()
+            .records("documents.document")?
+            .browse([document])?
+            .check_access(tx, Operation::Write)
+            .await?;
+        let attachment = relation(version.cell(tx, "attachment_id").await?)?;
+        let action: Value = this
+            .env()
+            .records("sign.request")?
+            .call(tx, "erp_from_attachment", (attachment,))
+            .await?;
+        let request = match &action {
+            Value::Json(json) => json
+                .get("res_id")
+                .and_then(|id| id.as_i64())
+                .filter(|id| *id > 0)
+                .ok_or_else(|| Error::invariant("Sign returned an invalid request id."))?,
+            Value::Map(map) => match map.get("res_id") {
+                Some(Value::Int(id)) if *id > 0 => *id,
+                _ => return Err(Error::invariant("Sign returned an invalid request id.")),
+            },
+            _ => return Err(Error::invariant("Sign returned an invalid action.")),
+        };
+        this.env()
+            .sudo(true)
+            .records("documents.sign.link")?
+            .create(
+                tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("request_id", Cell::Id(request))
+                        .set_cell("version_id", Cell::Id(version_id))
+                        .set_cell("document_id", Cell::Id(document)),
+                ],
+            )
+            .await?;
+        Ok(action)
+    }
+}
+
+struct ArchiveResult;
+#[methods(Request, addon = "documents_sign")]
+impl ArchiveResult {
+    #[method(override)]
+    async fn _on_finalized(
+        this: &RecordSet<Request>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        let req = this.as_records();
+        let request = req.ensure_one()?.int()?;
+        let _: () = sup.call(tx, req, ()).await?;
+        let links = tx
+            .query(
+                "SELECT l.document_id, l.version_id, r.evidence_attachment_id
+                 FROM documents_sign_link l JOIN sign_request r ON r.id=l.request_id
+                 WHERE l.request_id=$1 AND r.state='completed'",
+                &[&request],
+            )
+            .await?;
+        let Some(link) = links.first() else {
+            return Ok(());
+        };
+        let document: i64 = link
+            .try_get(0)
+            .map_err(|_| Error::internal("Invalid signing source."))?;
+        let version: i64 = link
+            .try_get(1)
+            .map_err(|_| Error::internal("Invalid signing version."))?;
+        let origin = this
+            .env()
+            .records("documents.document")?
+            .browse([document])?;
+        let outputs = tx.query(
+            "SELECT name, sealed_attachment_id FROM sign_document WHERE request_id=$1 ORDER BY id",
+            &[&request],
+        ).await?;
+        for row in outputs {
+            let name: String = row
+                .try_get(0)
+                .map_err(|_| Error::internal("Missing signing document name."))?;
+            let id: i64 = row
+                .try_get(1)
+                .map_err(|_| Error::internal("Missing sealed attachment."))?;
+
+            if erp_sdk::attachments::describe(tx, id).await?.mimetype != "application/pdf" {
+                return Err(Error::validation(
+                    "The sealed signing document must be a PDF.",
+                ));
+            }
+            let name = format!(
+                "{} - signed.pdf",
+                name.strip_suffix(".pdf").unwrap_or(&name)
+            );
+            let _: i64 = origin
+                .call(tx, "_archive_derived_attachment", (name, id, version))
+                .await?;
+        }
+        let evidence: i64 = link
+            .try_get(2)
+            .map_err(|_| Error::invariant("A completed signing request requires evidence."))?;
+        let evidence_file = erp_sdk::attachments::describe(tx, evidence).await?;
+
+        let _: i64 = origin
+            .call(
+                tx,
+                "_archive_derived_attachment",
+                (evidence_file.name, evidence, version),
+            )
+            .await?;
+        Ok(())
+    }
+}

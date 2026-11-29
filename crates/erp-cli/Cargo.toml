@@ -71,6 +71,13 @@ erp-addon-helpdesk-project.workspace = true
 erp-addon-helpdesk-sale.workspace = true
 erp-addon-helpdesk-stock.workspace = true
 erp-addon-helpdesk-account.workspace = true
+erp-addon-documents.workspace = true
+erp-sign-worker.workspace = true
+erp-addon-sign.workspace = true
+erp-addon-documents-approvals.workspace = true
+erp-addon-documents-business.workspace = true
+erp-addon-documents-hr.workspace = true
+erp-addon-documents-sign.workspace = true
 erp-server.workspace = true
 # `erp report-worker`: the render worker the report pool starts
 erp-report-typst.workspace = true

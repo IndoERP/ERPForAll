@@ -1,0 +1,26 @@
+[package]
+name = "erp-addon-sign"
+description = "Document templates, signing requests and completion evidence"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+erp-sdk.workspace = true
+erp-addon-mail.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+hex = "0.4"
+url = "2"
+png = "0.18"
+encoding_rs = "0.8"
+hmac.workspace = true
+sha2.workspace = true
+serde.workspace = true
+subtle.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

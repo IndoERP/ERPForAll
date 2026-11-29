@@ -71,6 +71,7 @@ LAYERS = {
     "erp-report": 7,
     "erp-report-typst": 7,
     "erp-report-worker": 7,
+    "erp-sign-worker": 7,
     "erp-data": 7,
     "erp-script": 7,
     "erp-rpc": 7,

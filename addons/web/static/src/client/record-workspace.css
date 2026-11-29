@@ -1,0 +1,49 @@
+/*! SPDX-License-Identifier: MIT OR Apache-2.0 */
+.erp-folder-entry {
+  display: block;
+  background: transparent;
+  border: 0;
+  text-align: start;
+  font: inherit;
+  cursor: pointer;
+  color: inherit;
+  padding: 0.45rem 0.55rem;
+}
+.erp-folder-entry:hover {
+  background: var(--erp-hover, #ecf3f1);
+}
+.erp-folder-trail {
+  border-bottom: 1px solid #abb9b5;
+  margin-bottom: 0.5rem;
+}
+.erp-folder-trail [aria-current] {
+  font-weight: 700;
+}
+.erp-page-field {
+  border: 1.5px solid #317955;
+  background: #d6f0d9b8;
+  color: #13422a;
+  padding: 0;
+  overflow: hidden;
+  cursor: move;
+  touch-action: none;
+  position: absolute;
+  font: 600 0.82rem/1.15 system-ui;
+}
+.erp-page-field[aria-pressed="true"] {
+  outline: 2px solid #174d36;
+  outline-offset: 1px;
+}
+.erp-page-field:focus-visible {
+  outline: 3px solid #245baf;
+}
+.erp-page-resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 0.9rem;
+  height: 0.9rem;
+  cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 60%, currentColor 60%);
+  touch-action: none;
+}

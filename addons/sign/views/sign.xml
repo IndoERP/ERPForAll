@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <record id="document_list" model="ir.ui.view">
+    <field name="name">Signing documents</field>
+    <field name="model">sign.document</field>
+    <field name="arch" type="xml">
+      <list string="Signing documents">
+        <field name="name"/>
+        <field name="source_attachment_id"/>
+        <field name="sealed_attachment_id"/>
+        <field name="sealed_sha256"/>
+      </list>
+    </field>
+  </record>
+  <record id="template_document_list" model="ir.ui.view">
+    <field name="name">Signing template documents</field>
+    <field name="model">sign.document</field>
+    <field name="arch" type="xml">
+      <list string="Signing template documents">
+        <field name="name"/>
+        <field name="source_attachment_id"/>
+      </list>
+    </field>
+  </record>
+  <record id="recipient_list" model="ir.ui.view">
+    <field name="name">Signing recipients</field>
+    <field name="model">sign.recipient</field>
+    <field name="arch" type="xml">
+      <list string="Signing recipients">
+        <field name="name"/>
+        <field name="email"/>
+        <field name="role"/>
+        <field name="sequence"/>
+        <field name="state" widget="badge"/>
+      </list>
+    </field>
+  </record>
+  <record id="evidence_list" model="ir.ui.view">
+    <field name="name">Signing evidence</field>
+    <field name="model">sign.evidence</field>
+    <field name="arch" type="xml">
+      <list string="Signing evidence">
+        <field name="name"/>
+        <field name="recipient_id"/>
+        <field name="occurred_epoch"/>
+      </list>
+    </field>
+  </record>
+  <record id="request_list" model="ir.ui.view">
+    <field name="name">Signing requests</field>
+    <field name="model">sign.request</field>
+    <field name="arch" type="xml">
+      <list string="Signing Requests">
+        <field name="name"/>
+        <field name="state" widget="badge"/>
+        <field name="sender_id"/>
+        <field name="company_id"/>
+      </list>
+    </field>
+  </record>
+  <record id="request_form" model="ir.ui.view">
+    <field name="name">Signing request</field>
+    <field name="model">sign.request</field>
+    <field name="arch" type="xml">
+      <form string="Signing Request">
+        <header>
+          <button name="action_edit" type="object" string="Edit PDF Fields" class="btn-primary" invisible="state != 'draft'"/>
+          <button name="action_send" type="object" string="Send for Signature" class="btn-primary" invisible="state != 'draft'"/>
+          <button name="action_remind" type="object" string="Send Reminders" invisible="state != 'sent'"/>
+          <button name="action_cancel" type="object" string="Cancel Request" invisible="state != 'sent'"/>
+          <button name="action_retry_seal" type="object" string="Retry Seal" invisible="state != 'sealing' or not seal_error"/>
+          <field name="state" widget="statusbar"/>
+        </header>
+        <sheet>
+          <group>
+            <field name="name" readonly="state != 'draft'"/>
+            <field name="company_id" readonly="1"/>
+            <field name="sender_id"/>
+            <field name="template_id"/>
+            <field name="validity_days" readonly="state != 'draft'"/>
+            <field name="seal_error" invisible="not seal_error"/>
+            <field name="evidence_attachment_id" invisible="state != 'completed'"/>
+          </group>
+          <notebook>
+            <page string="Documents" name="documents">
+              <field name="document_ids" readonly="1" context="{'list_view_ref': 'sign.document_list'}"/>
+            </page>
+            <page string="Recipients" name="recipients">
+              <field name="recipient_ids" readonly="1" context="{'list_view_ref': 'sign.recipient_list'}"/>
+            </page>
+            <page string="Evidence" name="evidence">
+              <field name="evidence_ids" readonly="1" context="{'list_view_ref': 'sign.evidence_list'}"/>
+            </page>
+          </notebook>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="template_list" model="ir.ui.view">
+    <field name="name">Signing templates</field>
+    <field name="model">sign.template</field>
+    <field name="arch" type="xml">
+      <list string="Signing Templates">
+        <field name="name"/>
+        <field name="company_id"/>
+        <field name="active"/>
+      </list>
+    </field>
+  </record>
+  <record id="template_form" model="ir.ui.view">
+    <field name="name">Signing template</field>
+    <field name="model">sign.template</field>
+    <field name="arch" type="xml">
+      <form string="Signing Template">
+        <header>
+          <button name="action_edit" type="object" string="Edit PDF Fields" groups="base.group_system"/>
+          <button name="action_prepare" type="object" string="Prepare Request" class="btn-primary" invisible="not active"/>
+        </header>
+        <sheet>
+          <group>
+            <field name="name"/>
+            <field name="company_id"/>
+            <field name="active"/>
+          </group>
+          <field name="document_ids" readonly="1" context="{'list_view_ref': 'sign.template_document_list'}"/>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="request_action" model="ir.actions.act_window">
+    <field name="name">Signing Requests</field>
+    <field name="res_model">sign.request</field>
+    <field name="view_mode">list,form</field>
+  </record>
+  <record id="template_action" model="ir.actions.act_window">
+    <field name="name">Signing Templates</field>
+    <field name="res_model">sign.template</field>
+    <field name="view_mode">list,form</field>
+  </record>
+  <menuitem id="sign_menu" name="Sign" action="request_action" groups="base.group_user" web_icon="lucide:pen-tool" sequence="35"/>
+  <menuitem id="requests_menu" name="Requests" parent="sign_menu" action="request_action" groups="base.group_user" sequence="10"/>
+  <menuitem id="templates_menu" name="Templates" parent="sign_menu" action="template_action" groups="base.group_user" sequence="20"/>
+</erp>

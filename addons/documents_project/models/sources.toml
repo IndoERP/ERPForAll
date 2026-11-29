@@ -1,0 +1,49 @@
+[[model]]
+extend = "documents.document"
+
+[[model.field]]
+name = "source_project_id"
+type = "many2one"
+comodel = "project.project"
+string = "Project"
+ondelete = "restrict"
+check_company = true
+index = true
+copy = false
+
+[[model]]
+extend = "project.project"
+
+[[model.field]]
+name = "managed_document_ids"
+type = "one2many"
+comodel = "documents.document"
+inverse = "source_project_id"
+string = "Documents"
+readonly = true
+copy = false
+
+[[model]]
+extend = "documents.document"
+
+[[model.field]]
+name = "source_task_id"
+type = "many2one"
+comodel = "project.task"
+string = "Task"
+ondelete = "restrict"
+check_company = true
+index = true
+copy = false
+
+[[model]]
+extend = "project.task"
+
+[[model.field]]
+name = "managed_document_ids"
+type = "one2many"
+comodel = "documents.document"
+inverse = "source_task_id"
+string = "Documents"
+readonly = true
+copy = false

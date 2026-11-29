@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <record id="workspace_action" model="ir.actions.client">
+    <field name="name">Documents Workspace</field>
+    <field name="tag">documents.workspace</field>
+  </record>
+  <record id="document_action" model="ir.actions.act_window">
+    <field name="name">Documents</field>
+    <field name="res_model">documents.document</field>
+    <field name="view_mode">list,kanban,form</field>
+    <field name="view_id" ref="document_list"/>
+    <field name="search_view_id" ref="document_search"/>
+  </record>
+  <record id="folder_action" model="ir.actions.act_window">
+    <field name="name">Folders</field>
+    <field name="res_model">documents.folder</field>
+    <field name="view_mode">list,form</field>
+  </record>
+  <record id="tag_action" model="ir.actions.act_window">
+    <field name="name">Tags</field>
+    <field name="res_model">documents.tag</field>
+    <field name="view_mode">list,form</field>
+  </record>
+  <record id="request_action" model="ir.actions.act_window">
+    <field name="name">File Requests</field>
+    <field name="res_model">documents.request</field>
+    <field name="view_mode">list,form</field>
+  </record>
+  <record id="rule_action" model="ir.actions.act_window">
+    <field name="name">Upload Rules</field>
+    <field name="res_model">documents.rule</field>
+    <field name="view_mode">list,form</field>
+  </record>
+  <menuitem id="documents_menu" name="Documents" action="workspace_action" groups="documents.group_documents_user" web_icon="lucide:files" sequence="25"/>
+  <menuitem id="workspace_menu" name="Workspace" parent="documents_menu" action="workspace_action" groups="documents.group_documents_user" sequence="1"/>
+  <menuitem id="all_documents_menu" name="All Documents" parent="documents_menu" action="document_action" groups="documents.group_documents_user" sequence="2"/>
+  <menuitem id="folders_menu" name="Folders" parent="documents_menu" action="folder_action" groups="documents.group_documents_user" sequence="3"/>
+  <menuitem id="requests_menu" name="File Requests" parent="documents_menu" action="request_action" groups="documents.group_documents_user" sequence="4"/>
+  <menuitem id="tags_menu" name="Tags" parent="documents_menu" action="tag_action" groups="documents.group_documents_manager" sequence="8"/>
+  <menuitem id="rules_menu" name="Upload Rules" parent="documents_menu" action="rule_action" groups="documents.group_documents_manager" sequence="9"/>
+</erp>

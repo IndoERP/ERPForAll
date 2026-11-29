@@ -1,0 +1,58 @@
+# Documents and Sign
+
+Install `documents` for the file workspace and `sign` for electronic signature requests. Include both when building the web client. An existing deployment should also include its other client addons in the same asset manifest.
+
+```sh
+erp module install -d example documents sign --addons-path /srv/erp/addons
+ERP_UI_COMPILER=/srv/erp/bin/erp-ui-compile node web/scripts/build-human-ui.mjs --addons web,documents,sign
+erp db publish-grants --config /srv/erp/private/server.toml
+```
+
+## Documents
+
+Open **Documents → Workspace**. Create or open a folder and upload files. Selecting a filename opens its versions. Preview, download, replace, restore and share act on the selected file or version. Restoring an older version appends it to the history. Share links from the workspace last 24 hours and can be revoked. For a private folder, open **Manage readers** and enter the login of a Documents user in the same company to grant or revoke access. To collect a file, select **File requests → Request a file** in the destination folder. The request starts with its creator. **Assign request** routes it to another Documents user who can submit there. An external upload link accepts one submission. A private or confidential folder cannot issue an external download or intake link.
+
+Search by filename immediately after upload. For search within scans, select **Extract text** on the version and then search **Extracted text** after the job completes. **Extract layout** uses the structured OCR model. The worker checks for an existing PDF text layer before invoking OCR. Merge multiple selected PDFs, split into individual pages, or rotate a page selection. Derived files record their source.
+
+Documents installs optional Sales, Purchase, Accounting, Project and HR extensions alongside the associated business addons. A linked document uses its folder permissions and the source record's visibility. Employee files require confidential folders. The optional `documents_approvals` addon supplies a manager review policy for the release of an exact version. Install it explicitly to enable reviewed releases. With `documents_sign`, open **Version details → Request signatures** on a PDF to start a request that retains that exact version. Completion archives signed copies and the evidence file.
+
+## Sign
+
+Create and save a signing request, then open **Edit PDF Fields**. Add PDFs, add the recipients and assign a role and order to each. Roles match a recipient to their fields. Click the PDF to place a field. Use the arrow keys to adjust its position and Shift with an arrow to resize. The template editor also supports pasting spreadsheet rows for up to 25 independent requests.
+
+A recipient opens their invitation, requests an email verification code, reviews their documents and submits consent. The organization seal applies after the required recipients have signed. Evidence records identify the recipients, source file, sealed file and certificate. The email verification and organization certificate establish different identities.
+
+## Deployment
+
+The service needs its normal attachment store and a functioning job runner. Sign additionally needs an outgoing mail server configured for the sending company, an organization certificate with its key, and an HTTPS RFC 3161 timestamp authority. Each serving node must use the same protected invitation key and have access to the active certificate profiles. Retain old profiles and credentials while requests referencing them are outstanding.
+
+Add these entries to `server.toml` and restart the service. The document worker is optional for ordinary file operations. Build instructions, model directories and hardware settings are in the [document worker guide](../integrations/documents-worker/README.md).
+
+```toml
+documents_worker = "/srv/erp/bin/erp-documents-worker"
+documents_worker_timeout_secs = 180
+
+[sign]
+worker = "/srv/erp/bin/erp"
+profiles = "sign-profiles.json"
+invitation_key_file = "sign-invitation-key"
+```
+
+Generate a distinct invitation key as 32 cryptographically random bytes encoded as unpadded base64url. Store the file with mode 0600. Configure a signer and trust roots for each participating company. Profile paths resolve relative to the profile file. This PKCS#12 profile keeps the bundle and password in separate files.
+
+```json
+{
+  "profiles": [{
+    "company": 1, "id": "office-2026", "active": true,
+    "certificate": "organization.pem", "signer_roots": "signer-roots.pem",
+    "credential": {"kind": "pkcs12", "bundle": "organization.p12", "password_file": "bundle-password"},
+    "tsa_url": "https://tsa.example.org/timestamp", "tsa_roots": "tsa-roots.pem"
+  }]
+}
+```
+
+For a token or HSM, set the credential's `kind` to `pkcs11` and supply `module` (the provider library), `token_serial`, `key_id` (hexadecimal CKA_ID) and `pin_file`. Keep PIN and PKCS#12 password files mode 0600. Mount private credentials only on authorized signing nodes. Configure the actual timestamp provider and its trust chain before sending requests.
+
+Enable the document and signature job kinds on the hosting runner. For installations using application nodes for jobs, set the top-level `jobs_run_in_app = true` and include `documents.process`, `sign.deliver`, `sign.expire` and `sign.finalize` in an existing allowlist. The document adapter runs one model process at a time per node with a default process deadline of 180 seconds. For larger scans or the structured model, set `documents_worker_timeout_secs` between 1 and 3600 according to the available hardware. Set the database job parameters `jobs.run_budget_secs` and `jobs.job_deadline_secs` high enough for the worker and for saving the result.
+
+Public URLs use `/erp/shared-file` and `/erp/sign`. Their link secrets travel in the URL fragment and are submitted through an authorization header from the recipient page. The public endpoints accept GET for the page and its script, and POST for messages or a bounded upload.

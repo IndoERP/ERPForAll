@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+name = "Documents for Project"
+category = "Productivity"
+version = "1.0.0"
+license = "MIT OR Apache-2.0"
+author = "ERPForAll"
+depends = ["base", "documents_business", "project"]
+auto_install = true
+data = ["security/ir.access.csv", "views/records.xml"]

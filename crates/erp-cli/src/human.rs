@@ -1252,6 +1252,8 @@ fn server_orm_builder(
         .precommit_hook(erp_addon_mail::notification::DELIVERY_HOOK)
         .require_job_kinds(erp_addon_mail::job_kinds())
         .require_job_kinds(erp_addon_membership::job_kinds())
+        .require_job_kinds(erp_addon_documents::job_kinds())
+        .require_job_kinds(erp_addon_sign::job_kinds())
         .require_job_kinds(crate::smtp::probe::job_kinds())
         .wasm_methods(wasm_methods)
         .computes(checks.computes)
@@ -1430,6 +1432,7 @@ impl erp_addon_base::attachments::LiveNodeCount for NodePoolLiveCounter {
 }
 
 struct RuntimeAuthConfig<'a> {
+    config: &'a ServerConfig,
     smtp: crate::smtp::RelayConfig,
     loaded: &'a Orm,
     node: AuthConfig,
@@ -1480,7 +1483,31 @@ async fn runtime_auth(
     let smtp = Arc::new(configuration.smtp);
     let service =
         erp_addon_mail::outgoing::TransportService(Arc::new(crate::mail_outgoing::SmtpAdapter));
-    let orm = server_request_orm_builder(loaded, runtime_pool, wasm_methods, checks, attachments)?
+    let mut builder =
+        server_request_orm_builder(loaded, runtime_pool, wasm_methods, checks, attachments)?;
+    if let Some(worker) = configuration.config.documents_worker() {
+        builder = builder.generation_attachment(erp_orm::GenerationAttachment::new(
+            Arc::clone(registry),
+            Arc::new(erp_sdk::documents_worker::Service(Arc::new(
+                crate::document_processor::LocalProcessor {
+                    executable: worker.to_owned(),
+                    timeout: configuration.config.documents_worker_timeout(),
+                },
+            ))),
+        ));
+    }
+    if let Some(sign) = configuration.config.sign() {
+        let signing = crate::document_signing::runtime(sign, configuration.config.origin())?;
+        builder = builder.generation_attachment(erp_orm::GenerationAttachment::new(
+            Arc::clone(registry),
+            Arc::new(signing),
+        ));
+    }
+    let orm = builder
+        .generation_attachment(erp_orm::GenerationAttachment::new(
+            Arc::clone(registry),
+            Arc::new(erp_addon_base::attachments::Uploader::new(&upload_orm)),
+        ))
         .generation_attachment(erp_orm::GenerationAttachment::new(
             Arc::clone(registry),
             Arc::clone(&configuration.live_nodes),
@@ -1606,6 +1633,7 @@ pub(crate) fn serve(args: &ServerArgs) -> Result<()> {
                 .map_err(|error| failed(error.to_string()))?
                 .with_asset_authority(lifecycle.clone())
                 .with_lifecycle(lifecycle)
+                .with_document_portal(Arc::new(crate::document_portal::BusinessFiles))
                 .with_attachment_content(Arc::new(crate::attachment_content::BaseAttachmentContent))
                 .with_attachment_upload(Arc::new(crate::attachment_content::BaseAttachmentContent))
                 .with_attachment_policy(Arc::new(crate::attachment_content::BaseAttachmentContent))
@@ -1967,6 +1995,7 @@ impl NativeLifecycle {
             self.runtime_pool.clone(),
             self.policy_pool.clone(),
             RuntimeAuthConfig {
+                config: &self.config,
                 smtp: crate::smtp::RelayConfig::from_server(&self.config),
                 loaded: &loaded.orm,
                 node: self.config.auth(),

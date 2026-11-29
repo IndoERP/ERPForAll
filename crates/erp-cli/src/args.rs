@@ -128,6 +128,12 @@ pub enum Commands {
     /// A report render worker: frames on stdin and stdout, run by `erp server`'s worker pool. It
     /// reads no configuration and opens no database (design `reports-pdf.md` §6.1.1).
     ReportWorker,
+    /// Run the isolated PDF sealing worker.
+    #[command(hide = true)]
+    SignWorker {
+        #[arg(long)]
+        config: PathBuf,
+    },
 }
 
 /// Arguments for `erp scaffold`.
