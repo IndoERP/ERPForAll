@@ -107,7 +107,9 @@ impl PosConfig {
         vals: RawVals,
         sup: Super,
     ) -> Result<()> {
-        if !(vals.len() == 1 && vals.contains("revision") && this.env().su()) {
+        let binding_only = vals.len() == 1 && vals.contains("event_reader_ids");
+        let revision_only = vals.len() == 1 && vals.contains("revision") && this.env().su();
+        if !binding_only && !revision_only {
             for register in this.as_records().iter() {
                 if let Some(company) = vals.get("company_id")
                     && *company != register.cell(tx, "company_id").await?
@@ -427,29 +429,33 @@ impl PosSession {
     #[method]
     #[rpc(effect=write)]
     async fn action_open(this: &RecordSet<PosSession>, tx: &mut Transaction) -> Result<()> {
-        let s = this.ensure_one()?.as_records();
-        let env = session_env(s, tx, false).await?;
-        let s = s.with_env(env);
-        advance(&s, tx).await?;
-        if state(&s, tx).await? != "scheduled" {
-            return Err(invalid("Open a scheduled session."));
-        }
-        let config = s.related(tx, "config_id").await?;
-        let currency = s.related(tx, "currency_id").await?;
-        let opening = amount(s.cell(tx, "opening_cash").await?)?;
-        cash_amount(tx, &currency, &opening.to_string()).await?;
-        advance(&config, tx).await?;
-        if config.cell(tx, "active").await? != Cell::Bool(true) {
-            return Err(invalid("This register is archived."));
-        }
-        s.sudo(true)
-            .write(
-                tx,
-                RawVals::new()
-                    .set_cell("state", Cell::Str("open".into()))
-                    .set_cell("live_register_id", Cell::Id(config.int()?)),
-            )
-            .await
+        tx.savepoint(async |tx| {
+            let s = this.ensure_one()?.as_records();
+            let env = session_env(s, tx, false).await?;
+            let s = s.with_env(env);
+            advance(&s, tx).await?;
+            if state(&s, tx).await? != "scheduled" {
+                return Err(invalid("Open a scheduled session."));
+            }
+            let config = s.related(tx, "config_id").await?;
+            let currency = s.related(tx, "currency_id").await?;
+            let opening = amount(s.cell(tx, "opening_cash").await?)?;
+            cash_amount(tx, &currency, &opening.to_string()).await?;
+            config.lock_for_update(tx, true).await?;
+            if config.cell(tx, "active").await? != Cell::Bool(true) {
+                return Err(invalid("This register is archived."));
+            }
+            s.sudo(true)
+                .write(
+                    tx,
+                    RawVals::new()
+                        .set_cell("state", Cell::Str("open".into()))
+                        .set_cell("live_register_id", Cell::Id(config.int()?)),
+                )
+                .await?;
+            crate::events::append(tx, &s, crate::events::Fact::Opened).await
+        })
+        .await
     }
     #[method]
     #[rpc(effect=write)]
@@ -459,35 +465,41 @@ impl PosSession {
         reason: String,
         delta: String,
     ) -> Result<i64> {
-        let s = this.ensure_one()?.as_records();
-        let env = session_env(s, tx, false).await?;
-        let s = s.with_env(env.clone());
-        let currency = s.related(tx, "currency_id").await?;
-        let delta = cash_amount(tx, &currency, &delta).await?;
-        advance(&s, tx).await?;
-        if state(&s, tx).await? != "open"
-            || delta.is_zero()
-            || reason.trim().is_empty()
-            || reason.len() > 256
-        {
-            return Err(invalid(
-                "Enter a cash amount and a reason on an open shift.",
-            ));
-        }
-        env.sudo(true)
-            .records("pos.cash.event")?
-            .create(
-                tx,
-                vec![
-                    RawVals::new()
-                        .set_cell("session_id", Cell::Id(s.int()?))
-                        .set_cell("user_id", Cell::Id(env.uid()))
-                        .set_cell("amount", Cell::Decimal(delta))
-                        .set_cell("name", Cell::Str(reason.trim().into())),
-                ],
-            )
-            .await?
-            .int()
+        tx.savepoint(async |tx| {
+            let s = this.ensure_one()?.as_records();
+            let env = session_env(s, tx, false).await?;
+            let s = s.with_env(env.clone());
+            let currency = s.related(tx, "currency_id").await?;
+            let delta = cash_amount(tx, &currency, &delta).await?;
+            advance(&s, tx).await?;
+            if state(&s, tx).await? != "open"
+                || delta.is_zero()
+                || reason.trim().is_empty()
+                || reason.len() > 256
+            {
+                return Err(invalid(
+                    "Enter a cash amount and a reason on an open shift.",
+                ));
+            }
+            let movement = env
+                .sudo(true)
+                .records("pos.cash.event")?
+                .create(
+                    tx,
+                    vec![
+                        RawVals::new()
+                            .set_cell("session_id", Cell::Id(s.int()?))
+                            .set_cell("user_id", Cell::Id(env.uid()))
+                            .set_cell("amount", Cell::Decimal(delta))
+                            .set_cell("name", Cell::Str(reason.trim().into())),
+                    ],
+                )
+                .await?
+                .int()?;
+            crate::events::append(tx, &s, crate::events::Fact::CashMoved(movement)).await?;
+            Ok(movement)
+        })
+        .await
     }
     #[method]
     async fn _pos_before_close_v1(

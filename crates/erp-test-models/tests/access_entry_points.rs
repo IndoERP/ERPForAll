@@ -1095,6 +1095,11 @@ const AUDIT_ELEVATION: &str = "returns the given environment in superuser mode, 
 /// leave the engine. replaces them with scoped elevation blocks where it can.
 const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
+        "point_of_sale/events.rs::append",
+        1,
+        "append the next register event inside an authorized shift/receipt mutation; register lock, scope and resource IDs come from the mutated records, and delivery reads use the caller ACL",
+    ),
+    (
         "approvals/workflow.rs::steps",
         1,
         "compares the editor's visible steps with the complete saved plan of one authorized draft or revision; a difference returns a generic refusal, and only rows read with the editor's rights can be published or copied (approval_configuration.rs)",

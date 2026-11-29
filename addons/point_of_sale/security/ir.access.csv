@@ -25,3 +25,7 @@ pos_return_wizard_returns,pos.return.wizard returns,model_pos_return_wizard,poin
 pos_return_wizard_line_returns,pos.return.wizard.line returns,model_pos_return_wizard_line,point_of_sale.group_returns,crud,
 pos_review_wizard_manager,pos.review.wizard manager,model_pos_review_wizard,point_of_sale.group_manager,crud,
 register_journals,Select register journals,account.model_account_journal,point_of_sale.group_manager,r,"[('company_id', 'in', company_ids)]"
+pos_config_reader,Assigned register for middleware,model_pos_config,point_of_sale.group_event_reader,r,"[('event_reader_ids', 'in', [user.id])]"
+pos_event_reader,Events for assigned middleware registers,model_pos_register_event,point_of_sale.group_event_reader,r,"[('config_id.event_reader_ids', 'in', [user.id])]"
+pos_event_cashier,Events of own shifts,model_pos_register_event,point_of_sale.group_cashier,r,"[('session_id.cashier_id', '=', user.id)]"
+pos_event_manager,Register events,model_pos_register_event,point_of_sale.group_manager,r,

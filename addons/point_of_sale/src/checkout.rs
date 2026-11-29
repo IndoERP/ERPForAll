@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use crate::{
+    events::{self, Fact},
     finance, inventory,
     models::PosOrder,
     operations::{advance, response, scope, session_env, state},
@@ -329,6 +330,12 @@ pub(crate) async fn submit(s: &Records, tx: &mut Transaction, j: &J) -> Result<J
     if !late {
         settle(tx, &s, &r, j, &q, pay, false).await?;
     }
+    let fact = if late {
+        Fact::ReviewRequired(r.int()?)
+    } else {
+        Fact::Paid(r.int()?)
+    };
+    events::append(tx, &s, fact).await?;
     receipt_result(&r, tx).await
 }
 
@@ -432,6 +439,7 @@ impl PosOrder {
                     RawVals::new().set_cell("state", Cell::Str("paid".into())),
                 )
                 .await?;
+            events::append(tx, &to, Fact::Paid(r.int()?)).await?;
             Ok(response(receipt_result(&r, tx).await?))
         })
         .await
@@ -627,5 +635,6 @@ async fn refund(orig: &Records, tx: &mut Transaction, mut cart: J) -> Result<J> 
             .await?;
     }
     settle(tx, &s, &r, &cart, &q, pay, true).await?;
+    events::append(tx, &s, Fact::Refunded(r.int()?)).await?;
     receipt_result(&r, tx).await
 }

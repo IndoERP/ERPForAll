@@ -424,7 +424,8 @@ pub(crate) async fn close(
             }
         }
     }
-    s.sudo(true).write(tx, closed).await
+    s.sudo(true).write(tx, closed).await?;
+    crate::events::append(tx, &s, crate::events::Fact::Closed).await
 }
 
 #[cfg(test)]

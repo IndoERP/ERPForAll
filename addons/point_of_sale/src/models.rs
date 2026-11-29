@@ -3,6 +3,8 @@ use erp_sdk::prelude::*;
 
 #[model(name="pos.config", description="POS Register", rec_name="name", company_access=direct(field="company_id", branch="exact", empty="deny"), constraints=[("_c0","unique(company_id,code)","Choose a unique register code within the company."),("_c1","CHECK(cash_tolerance >= 0)","Cash tolerance must be nonnegative.")])]
 pub struct PosConfig {
+    #[field(many2many, comodel = "res.users", string = "Middleware event readers")]
+    pub event_reader_ids: Vec<RecId>,
     #[field(char, compute = "_dashboard", string = "Shift status")]
     pub shift_status: Option<Arc<str>>,
     #[field(

@@ -83,6 +83,11 @@ async fn scenario() {
             "customer service returns access for {user}"
         );
     }
+    let mut before = orm.begin(SUPERUSER_ID).await.unwrap();
+    let start = event_page(&mut before, config, 0, 100).await;
+    assert_eq!(start["has_more"], false);
+    let cursor = start["next_cursor"].as_i64().unwrap();
+    before.rollback().await.unwrap();
     let open = support::shift(&orm, config).await;
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
     let s = tx
@@ -194,4 +199,176 @@ async fn scenario() {
         received.cell(&mut tx, "sales").await.unwrap(),
         Cell::Decimal(total)
     );
+    tx.commit().await.unwrap();
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let first = event_page(&mut tx, config, cursor, 2).await;
+    assert_eq!(first["has_more"], true);
+    assert_eq!(first, event_page(&mut tx, config, cursor, 2).await);
+    assert_eq!(first["events"][0]["type"], "shift.opened");
+    assert_eq!(first["events"][1]["type"], "receipt.paid");
+    assert_eq!(first["events"][1]["resource"]["id"], paid["order_id"]);
+    let rest = event_page(&mut tx, config, first["next_cursor"].as_i64().unwrap(), 100).await;
+    let events = rest["events"].as_array().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "receipt.refunded",
+            "shift.closed",
+            "receipt.review_required",
+            "shift.opened",
+            "receipt.paid"
+        ]
+    );
+    assert_eq!(events[0]["resource"]["id"], credit["order_id"]);
+    assert_eq!(events[2]["resource"]["id"], late["order_id"]);
+    assert_eq!(events[4]["resource"]["id"], late["order_id"]);
+    assert_eq!(events[4]["session_id"], next);
+    let last = rest["next_cursor"].as_i64().unwrap();
+    let session = tx
+        .env()
+        .records("pos.session")
+        .unwrap()
+        .browse([next])
+        .unwrap();
+    let cash_id: i64 = session
+        .call(
+            &mut tx,
+            "cash_movement_v1",
+            ("Cash count".to_string(), "100".to_string()),
+        )
+        .await
+        .unwrap();
+    let pending = event_page(&mut tx, config, last, 10).await;
+    assert_eq!(pending["events"][0]["type"], "cash.moved");
+    assert_eq!(pending["events"][0]["resource"]["id"], cash_id);
+    let mut observer = orm.begin(SUPERUSER_ID).await.unwrap();
+    assert_eq!(
+        event_page(&mut observer, config, last, 10).await["events"],
+        json!([])
+    );
+    observer.rollback().await.unwrap();
+    tx.rollback().await.unwrap();
+    let mut observer = orm.begin(SUPERUSER_ID).await.unwrap();
+    assert_eq!(
+        event_page(&mut observer, config, last, 10).await["next_cursor"],
+        last
+    );
+    observer.rollback().await.unwrap();
+    event_reader_access(&db, &orm, config).await;
+}
+
+async fn event_page(tx: &mut Transaction, config: i64, after: i64, limit: i64) -> Json {
+    let register = tx
+        .env()
+        .records("pos.config")
+        .unwrap()
+        .browse([config])
+        .unwrap();
+    body(
+        register
+            .call::<_, Value>(tx, "events_v1", (after, limit))
+            .await
+            .unwrap(),
+    )
+}
+
+async fn event_reader_access(db: &erp_testkit::TestDb, orm: &erp_orm::Orm, config: i64) {
+    use erp_orm::{Command, RawVals};
+    let company = support::xid(db, "membership", "demo_operator").await;
+    let group = support::xid(db, "point_of_sale", "group_event_reader").await;
+    let other = support::xid(db, "point_of_sale", "demo_register_partner").await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = tx.env().with_company(company).unwrap();
+    let partner = env
+        .records("res.partner")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![RawVals::new().set_cell("name", Cell::Str("Register reader".into()))],
+        )
+        .await
+        .unwrap();
+    let user = env
+        .records("res.users")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", Cell::Str("Register reader".into()))
+                    .set_cell("login", Cell::Str("event-reader@example.invalid".into()))
+                    .set_cell("partner_id", Cell::Id(partner.int().unwrap()))
+                    .set_cell("company_id", Cell::Id(company))
+                    .set_commands(
+                        "company_ids",
+                        [Command::set([
+                            erp_fields::RecId::from_real(company).unwrap()
+                        ])],
+                    )
+                    .set_commands(
+                        "group_ids",
+                        [Command::set([erp_fields::RecId::from_real(group).unwrap()])],
+                    ),
+            ],
+        )
+        .await
+        .unwrap();
+    let uid = erp_orm::UserId::new(user.int().unwrap()).unwrap();
+    let user_record = user.rec_ids()[0];
+    tx.commit().await.unwrap();
+    for bound in [false, true, false] {
+        let mut admin = orm.begin(SUPERUSER_ID).await.unwrap();
+        let allowed = if bound { vec![user_record] } else { vec![] };
+        admin
+            .env()
+            .records("pos.config")
+            .unwrap()
+            .browse([config])
+            .unwrap()
+            .write(
+                &mut admin,
+                RawVals::new().set_commands("event_reader_ids", [Command::set(allowed)]),
+            )
+            .await
+            .unwrap();
+        admin.commit().await.unwrap();
+        let mut reader = orm.begin(uid).await.unwrap();
+        let env = reader.env().with_company(company).unwrap();
+        let register = env.records("pos.config").unwrap().browse([config]).unwrap();
+        let page = register
+            .call::<_, Value>(&mut reader, "events_v1", (0_i64, 10_i64))
+            .await;
+        if bound {
+            let result = body(page.unwrap());
+            assert!(!result["events"].as_array().unwrap().is_empty());
+            let outside = env.records("pos.config").unwrap().browse([other]).unwrap();
+            assert!(
+                outside
+                    .call::<_, Value>(&mut reader, "events_v1", (0_i64, 10_i64))
+                    .await
+                    .is_err()
+            );
+            let events = env.records("pos.register.event").unwrap();
+            let foreign_events = events
+                .search(
+                    &mut reader,
+                    &erp_sdk::Domain::field("config_id").unwrap().eq(other),
+                )
+                .await
+                .unwrap();
+            assert!(foreign_events.is_empty());
+            assert!(
+                events
+                    .check_access(&mut reader, erp_sdk::Operation::Create)
+                    .await
+                    .is_err()
+            );
+        } else {
+            assert!(page.is_err());
+        }
+        reader.rollback().await.unwrap();
+    }
 }

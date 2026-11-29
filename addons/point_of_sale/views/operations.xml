@@ -37,6 +37,7 @@
           <group>
             <group string="Register">
               <field name="store_code"/>
+              <field name="event_reader_ids" widget="many2many_tags" groups="point_of_sale.group_manager"/>
               <field name="code" />
               <field name="company_id" />
               <field name="currency_id" />
