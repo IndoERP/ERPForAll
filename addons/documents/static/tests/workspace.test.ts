@@ -58,13 +58,22 @@ it("opens an authorized folder with a bounded metadata query and loads version h
     editorLocale: { lang: "en_US" },
     run,
     notice: vi.fn(),
+    messages: { dialogs: {} },
     open: vi.fn(),
   } as unknown as ClientActionEnvironment;
   const handle = await workspace(env);
   const button = (s: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === s)!;
   expect(calls.map((c) => c.model)).not.toContain("documents.version");
   expect(host.querySelector('button[aria-label="Preview Summary.pdf"]')).not.toBeNull();
+  const grid = host.querySelector<HTMLButtonElement>('button[aria-label="Grid view"]')!;
+  grid.click();
+  expect(grid.getAttribute("aria-pressed")).toBe("true");
+  expect(host.querySelector(".documents-workspace")?.getAttribute("data-layout")).toBe("grid");
+  button("Upload files").click();
+  expect(button("Choose files").disabled).toBe(true);
   button("Finance").click();
+  expect(button("Choose files").disabled).toBe(false);
+  expect(host.querySelector(".document-heading h1")?.textContent).toBe("Finance");
   await vi.waitFor(() =>
     expect(
       calls.some(
@@ -72,7 +81,7 @@ it("opens an authorized folder with a bounded metadata query and loads version h
       ),
     ).toBe(true),
   );
-  const sharing = host.querySelector("details")!;
+  const sharing = host.querySelector<HTMLDetailsElement>(".document-sharing")!;
   expect(sharing.hidden).toBe(false);
   const login = sharing.querySelector("input")!;
   login.value = "reader@example.test";
@@ -93,6 +102,10 @@ it("opens an authorized folder with a bounded metadata query and loads version h
     type: "ir.actions.act_window", name: "Version details", res_model: "documents.version", res_id: 4,
     views: [[false, "form"]], target: "current",
   });
+  expect(host.querySelector("tr[data-inspected]")).not.toBeNull();
+  host.querySelector<HTMLButtonElement>('button[aria-label="Close file details"]')!.click();
+  expect(host.querySelector("tr[data-inspected]")).toBeNull();
+  expect(host.querySelector<HTMLElement>(".document-details")?.hidden).toBe(true);
   expect(calls.every((c) => (c.args.limit as number) <= 60)).toBe(true);
   expect(rpc.call.mock.calls.filter(([model]) => model === "ir.config.setting")).toHaveLength(1);
   handle.dispose();
@@ -137,5 +150,29 @@ it("opens a new file request in its folder and assigns an open request by accoun
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("documents.request", "erp_assign_user", expect.objectContaining({
     ids: [19], login: "records@example.test",
   }), { write: true }));
+  handle.dispose();
+});
+
+it("clears stale records on access refusal and allows retrying the same collection", async () => {
+  const host = document.createElement("div");
+  let refused = true;
+  const call = vi.fn(async (model: string) => {
+    if (model === "documents.folder") return { length: 0, records: [] };
+    if (refused) throw new Error("Access denied for this folder.");
+    return { length: 1, records: [{ id: 4, name: "Visible.txt", mimetype: "text/plain" }] };
+  });
+  const env = {
+    host, currentCompanyId: 4, editorLocale: { lang: "id_ID" }, rpc: { call },
+    run: (job: () => Promise<void>) => void job(), notice: vi.fn(),
+  } as unknown as ClientActionEnvironment;
+  const handle = await workspace(env);
+  const notice = host.querySelector<HTMLElement>(".document-load-state")!;
+  expect(notice.textContent).toContain("Access denied for this folder.");
+  expect(host.querySelectorAll("tbody tr")).toHaveLength(0);
+  refused = false;
+  notice.querySelector("button")!.click();
+  await vi.waitFor(() => expect(notice.hidden).toBe(true));
+  expect(host.querySelector(".document-filename")?.textContent).toBe("Visible.txt");
+  expect(host.querySelector(".document-heading h1")?.textContent).toBe("Semua dokumen");
   handle.dispose();
 });

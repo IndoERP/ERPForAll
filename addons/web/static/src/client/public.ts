@@ -31,6 +31,7 @@ export type { NotificationLevel, NotificationOptions, DialogHandle, DialogOption
 export { selectCreateDialog } from "./select-create-dialog.js";
 export { exportDialog } from "./export-dialog.js";
 export { openDocumentViewer, attachmentViewerFile, reportViewerFile, viewerKind, readViewerLimits } from "./document-viewer.js";
+export { showFileThumbnail } from "./file-thumbnail.js";
 export type { ViewerFile, ViewerKind, ViewerServices, ViewerLimits } from "./document-viewer.js";
 export type { PdfDocument, PdfOpen, PdfPageSize, PdfRotation } from "./pdf-document.js";
 export type { SelectCreateDialogOptions } from "./select-create-dialog.js";

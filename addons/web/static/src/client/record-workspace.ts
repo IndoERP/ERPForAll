@@ -1,5 +1,6 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 import { button, el } from "./dom.js";
+import { icon } from "./icons.js";
 import type { RpcClient } from "./transport.js";
 
 export interface WorkspaceRecord extends Record<string, unknown> {
@@ -91,8 +92,11 @@ export function createFolderPanel(options: FolderPanelOptions) {
     if (ticket !== generation) return;
     if (!append) list.replaceChildren();
     list.querySelector("[data-more]")?.remove();
-    for (const entry of page.items)
-      list.append(button(entry.name, () => navigate([...path, entry]), "erp-folder-entry"));
+    for (const entry of page.items) {
+      const item = button(entry.name, () => navigate([...path, entry]), "erp-folder-entry");
+      item.prepend(icon("folder"));
+      list.append(item);
+    }
     offset = (append ? offset : 0) + page.items.length;
     if (offset < page.total && page.items.length) {
       const more = button(options.moreLabel, () => void load(true).catch(options.report), "erp-button");
@@ -112,6 +116,8 @@ export function createFolderPanel(options: FolderPanelOptions) {
   return {
     element,
     refresh,
+    current: (): Readonly<FolderEntry> | undefined => path.at(-1),
+    home: () => navigate([]),
     dispose() {
       generation++;
       element.remove();

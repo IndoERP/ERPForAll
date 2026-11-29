@@ -9,6 +9,7 @@ import {
   openDocumentViewer,
   readViewerLimits,
   loadPdfRenderer,
+  showFileThumbnail,
   recordFormAction,
   registerClientAction,
   relatedId,
@@ -16,9 +17,11 @@ import {
   workspacePage,
   type ClientActionEnvironment,
   type ClientActionHandle,
+  type IconName,
   type WorkspaceRecord,
   type WorkspaceQuery,
 } from "@erpforall/client";
+import { fileType, fileMark, iconButton } from "./file-presentation.js";
 
 export async function workspace(env: ClientActionEnvironment): Promise<ClientActionHandle> {
   const tr = (en: string, id: string) => (env.editorLocale.lang.startsWith("id") ? id : en);
@@ -36,7 +39,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
     return limits;
   }
   const root = el("section", undefined, "documents-workspace"),
-    main = el("section"),
+    main = el("section", undefined, "document-library"),
     details = el("aside");
   details.className = "document-details";
   details.hidden = true;
@@ -117,17 +120,28 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
       primary ? "erp-button erp-button-primary" : "erp-button",
     );
   }
+  let folderName = "";
+  let inspected: number | undefined;
+  let thumbnail: AbortController | undefined;
+  let returnFocus: HTMLButtonElement | undefined;
+  function closeDetails(restoreFocus = false) {
+    details.hidden = true;
+    thumbnail?.abort();
+    detailTicket++;
+    inspected = undefined;
+    body.querySelector("[data-inspected]")?.removeAttribute("data-inspected");
+    if (restoreFocus && returnFocus?.isConnected) returnFocus.focus();
+  }
   function reset() {
     offset = 0;
     selected.clear();
-    details.hidden = true;
-    detailTicket++;
+    closeDetails();
     env.run(refresh);
   }
   const privateFolders = new Set<number>();
   const folders = createFolderPanel({
     title: tr("Folders", "Folder"),
-    rootLabel: tr("All documents", "Semua dokumen"),
+    rootLabel: tr("All folders", "Semua folder"),
     moreLabel: tr("More folders", "Folder lainnya"),
     async children(parent, cursor) {
       const page = await read(
@@ -150,6 +164,9 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
     },
     select(id) {
       folder = id;
+      folderName = folders.current()?.name ?? "";
+      folderForm.open = false;
+      if (!choosingDestination) setSidebar(false);
       privateFolder.checked = id === null;
       privateFolder.disabled = id !== null;
       const isPrivate = id !== null && privateFolders.has(id);
@@ -157,6 +174,8 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
       sharing.hidden = !isPrivate;
       sharing.open = false;
       login.value = "";
+      acceptDestination.disabled = folder === null;
+      chooseText.textContent = folderName || tr("Choose an upload folder", "Pilih folder tujuan unggahan");
       reset();
     },
     report(error) {
@@ -182,10 +201,15 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
       vals_list: [{ name, company_id: company, private: privateFolder.checked, parent_id: folder ?? false }],
     });
     newFolder.value = "";
+    folderForm.open = false;
     await folders.refresh();
   });
-  const folderForm = el("div", undefined, "folder-create");
-  folderForm.append(newFolder, privacy, create);
+  const folderForm = el("details", undefined, "document-folder-form");
+  const addFolder = el("summary", tr("New folder", "Folder baru"));
+  addFolder.prepend(icon("plus"));
+  const fields = el("div", undefined, "folder-create");
+  fields.append(newFolder, privacy, create);
+  folderForm.append(addFolder, fields);
   const sharing = el("details");
   sharing.hidden = true;
   const login = el("input");
@@ -211,11 +235,66 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
     control(tr("Revoke access", "Cabut akses"), setReader(false)),
   );
   sharing.append(el("summary", tr("Manage readers", "Kelola pembaca")), readers);
+  sharing.className = "document-sharing";
   folders.element.append(folderForm, sharing);
+  const rail = el("aside", undefined, "document-sidebar");
+  const collections = el("nav", undefined, "document-collections");
+  collections.setAttribute("aria-label", tr("Library", "Pustaka"));
+  collections.append(el("h2", tr("Library", "Pustaka")));
+  const collectionNames: Record<string, string> = {
+    active: tr("All documents", "Semua dokumen"), favorites: tr("Favorites", "Favorit"),
+    requests: tr("File requests", "Permintaan berkas"), archive: tr("Archive", "Arsip"),
+  };
+  const collectionIcons: Record<string, IconName> = { active: "files", favorites: "tag", requests: "inbox", archive: "archive" };
+  for (const [value, label] of Object.entries(collectionNames)) {
+    const item = button(label, () => {
+      mode.value = value;
+      if (value === "active" && folder !== null) {
+        folders.home();
+        return;
+      }
+      setSidebar(false);
+      reset();
+    }, "document-collection");
+    item.prepend(icon(collectionIcons[value]!));
+    item.dataset["collection"] = value;
+    collections.append(item);
+  }
+  rail.append(collections, folders.element);
+  let choosingDestination = false;
+  const choose = el("div", undefined, "document-destination");
+  choose.hidden = true;
+  choose.setAttribute("role", "status");
+  const chooseText = el("span", tr("Choose an upload folder", "Pilih folder tujuan unggahan"));
+  const acceptDestination = button(tr("Choose files", "Pilih berkas"), () => {
+    choosingDestination = false;
+    choose.hidden = true;
+    setSidebar(false);
+    upload();
+  }, "erp-button erp-button-primary");
+  choose.append(chooseText, acceptDestination, iconButton(tr("Cancel upload", "Batalkan unggahan"), "x", () => {
+    choosingDestination = false;
+    choose.hidden = true;
+    setSidebar(false);
+    uploadButton.focus();
+  }));
+  const toggleFolders = iconButton(tr("Browse folders", "Jelajahi folder"), "menu", () => {
+    setSidebar(!root.hasAttribute("data-sidebar-open"));
+  });
+  function setSidebar(open: boolean) {
+    root.toggleAttribute("data-sidebar-open", open);
+    toggleFolders.setAttribute("aria-expanded", String(open));
+  }
+  setSidebar(false);
   const inputs = new Set<HTMLInputElement>();
   function upload(revision?: WorkspaceRecord, request?: WorkspaceRecord) {
     if (!folder && !revision && !request) {
-      env.notice(tr("Open a destination folder first.", "Buka folder tujuan terlebih dahulu."));
+      choosingDestination = true;
+      choose.hidden = false;
+      acceptDestination.disabled = true;
+      setSidebar(true);
+      const firstFolder = folders.element.querySelector<HTMLButtonElement>(".erp-folder-trail + div button");
+      (firstFolder ?? addFolder).focus();
       return;
     }
     const destination = folder,
@@ -292,7 +371,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
     selected.clear();
     await refresh();
   });
-  const selection = el("div", undefined, "document-tools");
+  const selection = el("div", undefined, "document-tools document-selection");
   selection.append(mergeName, merge);
   selection.hidden = true;
   function updateSelection() {
@@ -309,9 +388,35 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
       context: folder ? { default_folder_id: folder } : {},
     });
   }, true);
-  toolbar.append(search, scope, mode, uploadButton, newRequest);
-  for (const label of ["", tr("File", "Berkas"), tr("Type", "Jenis"), tr("Size", "Ukuran")])
-    headings.append(el("th", label));
+  uploadButton.prepend(icon("plus"));
+  newRequest.prepend(icon("plus"));
+  const title = el("h1"), count = el("span", undefined, "document-count");
+  const heading = el("header", undefined, "document-heading");
+  heading.append(toggleFolders, title, count, uploadButton, newRequest);
+  const searchBox = el("div", undefined, "document-search");
+  searchBox.append(icon("search"), search, scope);
+  const layouts = el("div", undefined, "document-layouts");
+  layouts.setAttribute("role", "group");
+  layouts.setAttribute("aria-label", tr("File layout", "Tampilan berkas"));
+  function loadImageThumbnails() {
+    if (root.dataset["layout"] !== "grid") return;
+    for (const image of body.querySelectorAll<HTMLImageElement>("img[data-thumbnail]")) {
+      image.src = image.dataset["thumbnail"]!;
+      image.removeAttribute("data-thumbnail");
+    }
+  }
+  const viewButtons = (["list", "grid"] as const).map(layout => {
+    const item = iconButton(layout === "list" ? tr("List view", "Tampilan daftar") : tr("Grid view", "Tampilan petak"),
+      layout === "list" ? "list" : "layout-grid", () => {
+        root.dataset["layout"] = layout;
+        loadImageThumbnails();
+        for (const toggle of viewButtons) toggle.setAttribute("aria-pressed", String(toggle === item));
+      });
+    item.setAttribute("aria-pressed", String(layout === "list"));
+    return item;
+  });
+  layouts.append(...viewButtons);
+  toolbar.append(searchBox, mode, layouts);
   head.append(headings);
   table.append(head, body);
   const prev = button(
@@ -331,13 +436,26 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
     "erp-button",
   );
   pager.append(prev, summary, next);
-  main.append(toolbar, selection, table, pager);
-  root.append(folders.element, main, details);
+  main.append(heading, toolbar, choose, selection, table, pager);
+  root.append(rail, main, details);
+  details.setAttribute("aria-label", tr("File details", "Detail berkas"));
+  root.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    if (!details.hidden) closeDetails(true);
+    else if (root.hasAttribute("data-sidebar-open")) {
+      setSidebar(false);
+      toggleFolders.focus();
+    }
+  });
   env.host.append(root);
+  const dateFormat = new Intl.DateTimeFormat(env.editorLocale.lang.replace("_", "-"), {
+    day: "numeric", month: "short", year: "numeric", timeZone: env.editorLocale.tz,
+  });
   const size = (n: unknown) =>
     typeof n === "number" ? (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.ceil(n / 1024) + " KB") : "—";
   async function inspect(row: WorkspaceRecord) {
     const seq = ++detailTicket;
+    thumbnail?.abort();
     const history = await read(
       "documents.version",
       [["document_id", "=", row.id]],
@@ -346,16 +464,14 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
       50,
     );
     if (disposed || seq !== detailTicket) return;
+    const opening = details.hidden || inspected !== row.id;
+    inspected = row.id;
+    for (const line of body.rows) line.toggleAttribute("data-inspected", line.dataset["id"] === String(inspected));
     details.hidden = false;
     details.replaceChildren();
-    const close = button(
-      tr("Close", "Tutup"),
-      () => {
-        details.hidden = true;
-        detailTicket++;
-      },
-      "erp-button",
-    );
+    const close = iconButton(tr("Close file details", "Tutup detail berkas"), "x", () => closeDetails(true));
+    const detailHeader = el("div", undefined, "document-detail-heading");
+    detailHeader.append(el("strong", tr("File details", "Detail berkas")), close);
     const tools = el("div", undefined, "document-tools");
     tools.append(
       button(
@@ -391,11 +507,45 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
         },
       ),
     );
-    details.append(close, el("h2", String(row["name"])), tools, el("h3", tr("Version history", "Riwayat versi")));
+    const type = fileType(String(row["name"]), row["mimetype"], tr);
+    const identity = el("div", undefined, "document-identity");
+    const fileInfo = el("div");
+    fileInfo.append(el("h2", String(row["name"])), el("span", type.label + " · " + size(row["file_size"])));
+    identity.append(fileMark(type), fileInfo);
+    details.append(detailHeader, identity);
+    const latest = history.records.find(v => v.id === relatedId(row["current_version_id"]));
+    const attachmentId = relatedId(latest?.["attachment_id"]);
+    const file = attachmentId && attachmentViewerFile({ id: attachmentId, name: String(row["name"]), mimetype: String(row["mimetype"]) });
+    if (file) {
+      const services = { rpc: env.rpc, dialogs: env.messages.dialogs, limits: viewerLimits };
+      const preview = button("", () => openDocumentViewer(services, [file]), "document-preview-card");
+      const caption = el("span", tr("Open preview", "Buka pratinjau"));
+      caption.prepend(icon("zoom-in"));
+      const picture = el("span", undefined, "document-thumbnail");
+      picture.append(fileMark(type));
+      preview.append(picture, caption);
+      details.append(preview);
+      if (typeof latest?.["file_size"] === "number" && latest["file_size"] <= 4 * 1024 * 1024) {
+        thumbnail = new AbortController();
+        const signal = thumbnail.signal;
+        void showFileThumbnail(picture, file, services, signal).catch(() => {
+          if (!signal.aborted) caption.lastChild!.textContent = tr("Open full preview", "Buka pratinjau penuh");
+        });
+      }
+    }
+    details.append(tools, el("h3", tr("Version history", "Riwayat versi")));
+    if (opening) close.focus({ preventScroll: true });
     for (const version of history.records) {
       const group = el("section", undefined, "document-version"),
         bar = el("div", undefined, "document-tools");
-      group.append(el("strong", "v" + String(version["sequence"]) + " · " + String(version["name"])));
+      const versionTitle = el("header");
+      versionTitle.append(icon("layers"), el("strong", tr("Version", "Versi") + " " + String(version["sequence"])));
+      if (version.id === relatedId(row["current_version_id"]))
+        versionTitle.append(el("span", tr("Current", "Terkini"), "document-current"));
+      group.append(versionTitle, el("p", String(version["name"])));
+      const more = el("details", undefined, "document-version-options");
+      const extra = el("div", undefined, "document-tools");
+      more.append(el("summary", tr("More version actions", "Tindakan versi lainnya")), extra);
       bar.append(control(tr("Version details", "Detail versi"), async () => {
         await env.open(recordFormAction("documents.version", version.id, tr("Version details", "Detail versi")));
       }));
@@ -422,7 +572,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
       if (mode.value !== "archive") {
         const current = relatedId(row["current_version_id"]);
         if (current && version.id !== current)
-          bar.append(
+          extra.append(
             control(tr("Restore this version", "Pulihkan versi ini"), async () => {
               await call("documents.version", "erp_restore_version", {
                 ids: [version.id],
@@ -432,7 +582,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
               await refresh();
             }),
           );
-        bar.append(
+        extra.append(
           control(tr("Share link", "Tautan berbagi"), async () => {
             const path = await call("documents.version", "erp_share_public", {
               ids: [version.id],
@@ -454,7 +604,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
         );
         if (/^(application\/pdf|image\/(jpeg|png))$/.test(String(version["mimetype"]))) {
           for (const structured of [false, true])
-            bar.append(
+            extra.append(
               control(
                 structured ? tr("Extract layout", "Ekstrak tata letak") : tr("Extract text", "Ekstrak teks"),
                 async () => {
@@ -474,7 +624,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
               throw Error(tr("Enter positive page numbers.", "Masukkan nomor halaman positif."));
             return nums;
           };
-          bar.append(
+          extra.append(
             pages,
             control(tr("Split every page", "Pisahkan semua halaman"), async () => {
               await call("documents.version", "erp_pdf_split", { ids: [version.id], groups: [] });
@@ -492,6 +642,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
         }
       }
       group.append(bar);
+      if (extra.childElementCount) group.append(more);
       details.append(group);
     }
   }
@@ -514,7 +665,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
       const line = el("tr"),
         name = el("td"),
         actions = el("td");
-      actions.colSpan = 2;
+
       name.append(
         button(
           String(row["name"]),
@@ -542,8 +693,11 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
             env.notice(tr("Request assigned.", "Permintaan ditugaskan."));
             await refresh();
           }));
-        actions.append(
-          button(tr("Submit file", "Serahkan berkas"), () => upload(undefined, row), "erp-button"),
+        const requestMenu = el("details", undefined, "document-request-options");
+        const requestTools = el("div", undefined, "document-tools");
+        requestMenu.append(el("summary", tr("Manage request", "Kelola permintaan")), requestTools);
+        actions.append(button(tr("Submit file", "Serahkan berkas"), () => upload(undefined, row), "erp-button"), requestMenu);
+        requestTools.append(
           control(tr("Create upload link", "Buat tautan unggah"), async () => {
             const path = await call("documents.request", "erp_share_public", {
               ids: [row.id],
@@ -568,7 +722,17 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
           assign,
         );
       }
-      line.append(el("td", String(row["state"])), name, actions);
+      const state = String(row["state"] ?? "");
+      const names: Record<string, string> = {
+        open: tr("Open", "Terbuka"), received: tr("Received", "Diterima"),
+        cancelled: tr("Cancelled", "Dibatalkan"),
+      };
+      const badge = el("span", names[state] ?? state, "document-request-state");
+      const stateCell = el("td");
+      stateCell.append(badge);
+      const due = el("td", typeof row["deadline"] === "string" ? String(row["deadline"]) : "—");
+      due.className = "document-deadline";
+      line.append(stateCell, name, due, actions);
       body.append(line);
     }
     if (!docs.records.length) {
@@ -578,16 +742,57 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
       line.append(cell);
       body.append(line);
     }
+    count.textContent = String(docs.total);
     summary.textContent = docs.total
       ? offset + 1 + "–" + Math.min(offset + limit, docs.total) + " / " + docs.total
       : "0";
     prev.disabled = offset === 0;
     next.disabled = offset + limit >= docs.total;
   }
+  const loadState = el("div", undefined, "document-load-state");
+  loadState.setAttribute("role", "status");
+  loadState.hidden = true;
+  main.insertBefore(loadState, table);
   async function refresh() {
-    const seq = ++ticket,
-      isRequests = mode.value === "requests";
-    table.tHead!.hidden = isRequests;
+    const seq = ++ticket;
+    main.setAttribute("aria-busy", "true");
+    loadState.textContent = tr("Loading…", "Memuat…");
+    loadState.hidden = body.rows.length > 0;
+    try {
+      await loadPage(seq);
+      if (!disposed && seq === ticket) loadState.hidden = true;
+    } catch (error) {
+      if (disposed || seq !== ticket) return;
+      closeDetails();
+      body.replaceChildren();
+      count.textContent = summary.textContent = "";
+      prev.disabled = next.disabled = true;
+      selection.hidden = true;
+      loadState.hidden = false;
+      loadState.replaceChildren(el("span", errorMessage(error)),
+        button(tr("Try again", "Coba lagi"), () => env.run(refresh), "erp-button"));
+    } finally {
+      if (!disposed && seq === ticket) main.setAttribute("aria-busy", "false");
+    }
+  }
+  async function loadPage(seq: number) {
+    const isRequests = mode.value === "requests";
+    if (mode.value !== "active") {
+      choosingDestination = false;
+      choose.hidden = true;
+    }
+    title.textContent = folderName ? (mode.value === "active" ? folderName : folderName + " · " + collectionNames[mode.value]) : collectionNames[mode.value]!;
+    for (const item of collections.querySelectorAll<HTMLButtonElement>("[data-collection]"))
+      item.setAttribute("aria-pressed", String(item.dataset["collection"] === mode.value));
+    layouts.hidden = isRequests;
+    root.toggleAttribute("data-requests", isRequests);
+    if (table.dataset["kind"] !== (isRequests ? "requests" : "files")) {
+      const columns = isRequests
+        ? [tr("Status", "Status"), tr("Request", "Permintaan"), tr("Due date", "Tenggat"), tr("Actions", "Tindakan")]
+        : ["", tr("File", "Berkas"), tr("Folder", "Folder"), tr("Type", "Jenis"), tr("Modified", "Diubah"), tr("Size", "Ukuran")];
+      headings.replaceChildren(...columns.map(label => el("th", label)));
+      table.dataset["kind"] = isRequests ? "requests" : "files";
+    }
     scope.hidden = isRequests;
     newRequest.hidden = !isRequests;
     uploadButton.hidden = mode.value !== "active";
@@ -602,11 +807,14 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
       ];
     if (folder) domain.push(["folder_id", "=", folder]);
     if (mode.value === "favorites") domain.push(["id", "in", Array.from(await readFavorites())]);
+    if (disposed || seq !== ticket) return;
     const q = search.value.trim();
     if (q) {
       if (scope.value === "content") {
         if (q.length < 2) {
           body.replaceChildren();
+          count.textContent = "";
+          prev.disabled = next.disabled = true;
           summary.textContent = tr("Enter at least two characters.", "Masukkan minimal dua karakter.");
           return;
         }
@@ -616,7 +824,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
     const page = await read(
       "documents.document",
       domain,
-      { name: {}, mimetype: {}, file_size: {}, current_version_id: { fields: { attachment_id: {} } } },
+      { name: {}, mimetype: {}, file_size: {}, folder_id: { fields: { name: {} } }, write_date: {}, current_version_id: { fields: { attachment_id: {} } } },
       "write_date desc,id desc",
       limit,
       offset,
@@ -624,6 +832,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
     if (disposed || seq !== ticket) return;
     body.replaceChildren();
     total = page.total;
+    count.textContent = new Intl.NumberFormat(env.editorLocale.lang.replace("_", "-")).format(total);
     if (page.records.some((row) => row["mimetype"] === "application/pdf")) {
       // Warm only settings. Each preview reads its attachment under the current user's rights.
       if (rendererWarmup === undefined && typeof window.requestIdleCallback === "function") {
@@ -652,7 +861,17 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
       const cell = el("td"),
         name = el("td");
       cell.append(check);
-      name.append(button(String(row["name"]), () => env.run(() => inspect(row)), "document-filename"));
+      const type = fileType(String(row["name"]), row["mimetype"], tr);
+      const filename = button(String(row["name"]), () => {
+        returnFocus = filename;
+        env.run(() => inspect(row));
+      }, "document-filename");
+      line.dataset["id"] = String(row.id);
+      line.toggleAttribute("data-inspected", inspected === row.id);
+      const nameContent = el("div", undefined, "document-name-content");
+      const mark = fileMark(type);
+      nameContent.append(mark, filename);
+      name.append(nameContent);
       const version = row["current_version_id"];
       const attachment =
         version && typeof version === "object" && "attachment_id" in version
@@ -665,6 +884,17 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
           mimetype: String(row["mimetype"]),
         });
         if (file) {
+          // Grid thumbnails use the same authorized route as the viewer, and only enter the network when visible.
+          if (file.kind === "image" && typeof row["file_size"] === "number" && row["file_size"] <= 512 * 1024) {
+            const image = el("img");
+            image.alt = "";
+            image.loading = "lazy";
+            image.decoding = "async";
+            image.dataset["thumbnail"] = file.url;
+            image.onload = () => mark.classList.add("has-picture");
+            image.onerror = () => image.remove();
+            mark.append(image);
+          }
           const label = tr("Preview", "Pratinjau") + " " + String(row["name"]);
           const show = button(
             "",
@@ -674,15 +904,32 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
           show.title = label;
           show.setAttribute("aria-label", label);
           show.append(icon("zoom-in"));
-          name.prepend(show);
+          nameContent.append(show);
         }
       }
-      line.append(cell, name, el("td", String(row["mimetype"] || "—")), el("td", size(row["file_size"])));
+      const kind = el("td", type.label);
+      kind.title = String(row["mimetype"] || "");
+      const location = row["folder_id"];
+      const locationName = location && typeof location === "object" && "name" in location ? String(location.name) : "";
+      const folderCell = el("td", locationName || "—", "document-location");
+      if (locationName) folderCell.prepend(icon("folder"));
+      const updated = row["write_date"];
+      const timestamp = typeof updated === "string" ? Date.parse(updated.replace(" ", "T").replace(/^(.*T[\d:.]+)$/, "$1Z")) : NaN;
+      const modified = el("td", Number.isFinite(timestamp) ? dateFormat.format(timestamp) : "—", "document-modified");
+      line.append(cell, name, folderCell, kind, modified, el("td", size(row["file_size"])));
       body.append(line);
     }
+    loadImageThumbnails();
     if (!page.records.length) {
-      const cell = el("td", tr("No files in this selection.", "Tidak ada berkas dalam pilihan ini."));
-      cell.colSpan = 4;
+      const cell = el("td", undefined, "document-empty");
+      cell.append(icon(search.value.trim() ? "search" : "folder-open"), el("strong",
+        search.value.trim() ? tr("No matching files", "Tidak ada berkas yang cocok") : tr("No files in this selection.", "Tidak ada berkas dalam pilihan ini.")));
+      if (search.value.trim()) cell.append(button(tr("Clear search", "Hapus pencarian"), () => {
+        search.value = "";
+        reset();
+        search.focus();
+      }, "erp-button"));
+      cell.colSpan = 6;
       const line = el("tr");
       line.append(cell);
       body.append(line);
@@ -706,6 +953,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
   return {
     dispose() {
       disposed = true;
+      thumbnail?.abort();
       clearTimeout(timer);
       if (rendererWarmup !== undefined) window.cancelIdleCallback(rendererWarmup);
       signal.abort();

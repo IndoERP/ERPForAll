@@ -72,6 +72,7 @@ function erpOperations(page, fixture) {
   const search = page.getByRole("searchbox", { name: "Search files" });
   const filename = button(page, searchName);
   const folder = button(page, folderName);
+  const editPdf = page.getByRole("button", { name: /^(Prepare PDF and Recipients|Edit PDF Fields)$/ });
   const openWorkspace = async () => {
     await page.goto(fixture.origin + fixture.documentsPath);
     await folder.waitFor();
@@ -102,10 +103,10 @@ function erpOperations(page, fixture) {
     sign_editor: {
       setup: async () => {
         await page.goto(fixture.origin + fixture.signTemplatePath);
-        await button(page, "Edit PDF Fields").waitFor();
+        await editPdf.waitFor();
       },
       action: async () => {
-        await button(page, "Edit PDF Fields").click();
+        await editPdf.click();
         await visible(page, ".sign-pdf-surface canvas[width]:not([width='0'])");
         await page.getByRole("button", { name: /Signature · / }).first().waitFor();
       },

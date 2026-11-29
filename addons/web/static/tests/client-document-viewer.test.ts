@@ -1,5 +1,6 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { showFileThumbnail } from "../src/client/file-thumbnail.js";
 import { DialogService } from "../src/client/dialog-service.js";
 import { attachmentViewerFile, openDocumentViewer, readViewerLimits, reportViewerFile, viewerKind, type ViewerFile } from "../src/client/document-viewer.js";
 import { PdfOpenError, type PdfDocument, type PdfPageSize } from "../src/client/pdf-document.js";
@@ -474,4 +475,27 @@ test("the keys leave a text box alone", async () => {
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "-", bubbles: true, cancelable: true }));
   expect(input.value).toBe("1");
   expect(q(dialog, ".document-viewer-zoom").textContent).toBe("100%");
+});
+
+test("a thumbnail reads the authorized attachment and renders only the first bounded page", async () => {
+  const target = document.createElement("span");
+  const file = attachmentViewerFile({ id: 4, name: "Order.pdf", mimetype: "application/pdf" })!;
+  const { rpc, getFile } = fakeFiles();
+  const pdf = fakePdf(2);
+  const services = { rpc, openPdf: pdf.open, limits: async () => ({ maxPages: 20, printMaxPages: 5 }) };
+  const controller = new AbortController();
+  await showFileThumbnail(target, file, services, controller.signal);
+  expect(getFile).toHaveBeenCalledWith("/erp/content/4", "application/pdf");
+  expect(pdf.draws.map(draw => draw.page)).toEqual([1]);
+  expect(target.querySelector("canvas")).not.toBeNull();
+  expect(pdf.doc.close).toHaveBeenCalledTimes(1);
+  controller.abort();
+  await showFileThumbnail(target, file, services, controller.signal);
+  expect(getFile).toHaveBeenCalledTimes(1);
+  const overflow = fakePdf(21);
+  const placeholder = document.createElement("span");
+  await showFileThumbnail(placeholder, file, { ...services, openPdf: overflow.open }, new AbortController().signal);
+  expect(overflow.draws).toHaveLength(0);
+  expect(overflow.doc.close).toHaveBeenCalledOnce();
+  expect(placeholder.childElementCount).toBe(0);
 });
