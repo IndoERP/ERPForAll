@@ -24,6 +24,7 @@ mod inventory;
 mod models;
 mod operations;
 mod pricing;
+mod provisioning;
 mod receipt_links;
 mod replay;
 mod terminal;

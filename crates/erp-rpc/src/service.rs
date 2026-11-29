@@ -2,6 +2,8 @@
 //! a transaction of the right kind, the call, the result, the commit, retries and the error body.
 
 mod assistant;
+#[cfg(test)]
+mod session_secret_tests;
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -150,6 +152,12 @@ pub trait RpcHost: Send + Sync + 'static {
 /// Retries must recheck the credential. Implementations must use the supplied ORM generation
 /// or refuse it; they must never substitute a system principal or reuse an open transaction.
 pub trait RpcCredential: Send + Sync + std::fmt::Debug {
+    /// The exact browser session endpoint permitted to deliver a credential once. All other
+    /// transports, including bearer authentication, have no such authority.
+    fn secret_result_target(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
     /// Open with the effect/context selected by RPC and return the credential's transaction.
     fn begin<'a>(
         &'a self,
@@ -431,8 +439,53 @@ impl RpcCall {
     }
 }
 
+fn direct_session(principal: &Principal) -> bool {
+    principal.kind() == PrincipalKind::User
+        && principal.resolution().is_resolved()
+        && principal.actor().is_none()
+        && principal.scope().is_none()
+        && matches!(principal.elevation(), erp_orm::Elevation::None)
+}
+
+impl RpcCall {
+    fn secret_request(
+        &self,
+        route: &Route,
+        principal: &Principal,
+    ) -> std::result::Result<Option<erp_orm::RequestInfo>, RpcFailure> {
+        let Some((model, method)) = self
+            .credential
+            .as_ref()
+            .and_then(|c| c.secret_result_target())
+        else {
+            return Ok(None);
+        };
+        if self.idempotency_key.is_some() {
+            return Err(ProtocolError::UnprocessableEntity(
+                "Idempotency-Key is not accepted for a one-time credential.".into(),
+            )
+            .into());
+        }
+        if !direct_session(principal)
+            || route.kind() != crate::RouteKind::Json2
+            || (route.model(), route.method()) != (model, method)
+            || self.assistant
+            || self.callback
+            || self.capture
+            || self.attempt_hook.is_some()
+        {
+            return Err(Error::access("A direct, signed-in browser session is required.").into());
+        }
+        let request = self
+            .request
+            .as_ref()
+            .ok_or_else(|| Error::access("Missing HTTP request for the one-time credential."))?;
+        Ok(Some(request.clone().with_secret_result(model, method)))
+    }
+}
+
 /// The answer to a call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RpcResponse {
     status: u16,
     body: Vec<u8>,
@@ -443,6 +496,18 @@ pub struct RpcResponse {
     captured: Option<Vec<String>>,
     hook_refusal: Option<HookRefusal>,
     approval_request_id: Option<i64>,
+}
+
+// A committed response may contain a one-time credential. Neither its bytes nor
+// captured statements belong in a diagnostic, even when a Debug consumer is added later.
+impl std::fmt::Debug for RpcResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RpcResponse")
+            .field("status", &self.status)
+            .field("body_len", &self.body.len())
+            .field("replayed", &self.replayed)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RpcResponse {
@@ -855,6 +920,7 @@ impl RpcService {
                 ));
             }
         };
+        let secret_request = call.secret_request(route, &principal).map_err(plain)?;
         // the key's model and method allowlist, before any lookup: a scoped key learns nothing
         // about names outside its scope and opens no transaction for them
         let mut orm = self.orms.current().map_err(|e| plain(e.into()))?;
@@ -1031,6 +1097,14 @@ impl RpcService {
             return Err(plain(
                 Error::validation(
                     "Signed callbacks do not accept RPC context or validation reports.",
+                )
+                .into(),
+            ));
+        }
+        if secret_request.is_some() && bound.html_validation.reports() {
+            return Err(plain(
+                Error::validation(
+                    "A one-time credential response does not accept HTML validation reports.",
                 )
                 .into(),
             ));
@@ -1212,7 +1286,7 @@ impl RpcService {
             capture: call.capture,
             credential: call.credential.as_deref(),
             hook: call.attempt_hook.as_deref(),
-            request: call.request.as_ref(),
+            request: secret_request.as_ref().or(call.request.as_ref()),
             identity: match call.correlation.as_ref() {
                 Some(correlation) => OperationIdentity::new(correlation.clone()),
                 None => OperationIdentity::generate(),
@@ -1376,6 +1450,30 @@ impl RpcService {
         // a call that changes data is refused before any statement when the audit store cannot
         // take its row; reads need it only when policy selects them
         let writes = exposed.effect() != Effect::Read;
+        let secret_result = plan
+            .request
+            .is_some_and(|r| r.permits_secret_result(plan.route.model(), plan.route.method()));
+        if secret_result {
+            let single_native = orm
+                .registry()
+                .model_id(plan.route.model())
+                .is_some_and(|model| {
+                    matches!(
+                        orm.dispatch()
+                            .targets(model, plan.route.method())
+                            .as_slice(),
+                        [erp_orm::MethodDispatchTarget::Native(_)]
+                    )
+                });
+            if !single_native || exposed.effect() != Effect::Write {
+                return classify(
+                    Error::access(
+                        "A one-time credential requires a native write without overrides.",
+                    ),
+                    debug,
+                );
+            }
+        }
         if writes && let Err(failure) = self.audit_ready(orm).await {
             return Attempt::Fail(failure, debug);
         }
@@ -1476,6 +1574,12 @@ impl RpcService {
                 return classify(error, debug);
             }
             fresh_plan.principal = env.principal().clone();
+            if secret_result && !direct_session(&fresh_plan.principal) {
+                return classify(
+                    Error::access("A direct, signed-in browser session is required."),
+                    debug,
+                );
+            }
             fresh_plan.binding_digest = if plan.key.is_some() {
                 match credential_binding_digest(&fresh_plan.principal) {
                     Ok(digest) => Some(digest),

@@ -51,25 +51,28 @@ impl KeyScope {
     }
 }
 /// Validated native issuance request; contains no caller-supplied privilege flags.
-/// User keys have no allowlists, are writable and inherit subject capabilities.
+/// RPC user keys inherit their subject and can be further restricted to named models and methods.
 #[non_exhaustive]
 pub struct IssueRequest {
     scope: KeyScope,
     subject: UserId,
     name: Box<str>,
     expiry: Expiry,
-    access: McpAccess,
+    access: KeyAccess,
 }
-/// Optional restrictions on an MCP connection. Absent allowlists permit every otherwise available
+/// Optional restrictions on a native connection. Absent allowlists permit every otherwise available
 /// model or method. A supplied list must be nonempty and contain exact identifiers.
 #[derive(Default)]
-pub struct McpAccess {
+pub struct KeyAccess {
     read_only: bool,
     models: Option<Vec<String>>,
     methods: Option<Vec<String>>,
 }
 
-impl McpAccess {
+/// Existing name for access restrictions on an MCP connection.
+pub type McpAccess = KeyAccess;
+
+impl KeyAccess {
     /// Validate and canonicalize the caller's requested bounds.
     pub fn new(
         read_only: bool,
@@ -113,7 +116,7 @@ impl McpAccess {
     pub(super) fn into_authority(
         self,
     ) -> Result<(erp_orm::ModelAllow, erp_orm::MethodAllow, bool)> {
-        let invalid = |_| Error::db("Invalid stored MCP authority");
+        let invalid = |_| Error::db("Invalid stored API key authority");
         let models = self
             .models
             .map(erp_orm::ModelAllow::named)
@@ -129,6 +132,16 @@ impl McpAccess {
         Ok((models, methods, self.read_only))
     }
 }
+/// Valid authority shapes for a user RPC key row named `k`. Only finite native credentials
+/// may carry restrictions. Both lists must be admitted together: a truncated/replaced list is
+/// never interpreted as an unrestricted scope. Contents are checked with [`KeyAccess::new`].
+pub(super) const RPC_USER_AUTHORITY: &str =
+    "k.kind='user' AND k.scope='rpc' AND k.capabilities='subject' AND k.read_only IS FALSE
+    AND ((k.models IS NULL AND k.methods IS NULL)
+        OR (k.digest IS NOT NULL AND k.legacy_hash IS NULL AND k.expiration_date IS NOT NULL
+            AND octet_length(k.models::text) BETWEEN 1 AND 16384
+            AND octet_length(k.methods::text) BETWEEN 1 AND 16384))";
+
 /// When a requested key expires.
 #[derive(Clone, Copy)]
 enum Expiry {
@@ -136,7 +149,20 @@ enum Expiry {
     At(Option<DateTime>),
     /// The longest lifetime the subject's groups allow, computed by [`issue`].
     PolicyMaximum,
+    /// Cut the policy lifetime to a caller-supplied deadline, e.g. the end of the operator shift.
+    PolicyDeadline(DateTime),
 }
+
+impl Expiry {
+    fn resolve(self, now: DateTime, maximum: Option<f64>) -> Result<Option<DateTime>> {
+        Ok(match self {
+            Self::At(expiry) => expiry,
+            Self::PolicyMaximum => Some(policy_maximum(now, maximum)?),
+            Self::PolicyDeadline(deadline) => Some(policy_maximum(now, maximum)?.min(deadline)),
+        })
+    }
+}
+
 impl IssueRequest {
     /// Validate name (nonempty after trimming, at most 128 bytes), kind and scope.
     /// Service and RPC agent keys return the AccessDenied gate. MCP user keys and
@@ -166,6 +192,17 @@ impl IssueRequest {
         Self::validated(subject, name, kind, scope, Expiry::PolicyMaximum)
     }
 
+    /// Expire at the earlier of the subject's policy limit, any explicit expiry, and `deadline`.
+    #[must_use]
+    pub fn with_policy_deadline(mut self, deadline: DateTime) -> Self {
+        let cutoff = match self.expiry {
+            Expiry::At(Some(previous)) | Expiry::PolicyDeadline(previous) => deadline.min(previous),
+            Expiry::At(None) | Expiry::PolicyMaximum => deadline,
+        };
+        self.expiry = Expiry::PolicyDeadline(cutoff);
+        self
+    }
+
     /// Apply restrictions to an MCP-only credential.
     pub fn with_mcp_access(mut self, access: McpAccess) -> Result<Self> {
         if self.scope != KeyScope::Mcp {
@@ -174,6 +211,18 @@ impl IssueRequest {
             ));
         }
         self.access = access;
+        Ok(self)
+    }
+
+    /// Restrict a finite-lifetime user RPC key to the intersection of these two nonempty
+    /// allowlists. The subject's own access checks still apply inside each permitted method.
+    pub fn with_rpc_allowlist(mut self, models: Vec<String>, methods: Vec<String>) -> Result<Self> {
+        if self.scope != KeyScope::Rpc || matches!(self.expiry, Expiry::At(None)) {
+            return Err(Error::validation(
+                "Restricted RPC keys require the RPC audience and an expiry.",
+            ));
+        }
+        self.access = KeyAccess::new(false, Some(models), Some(methods))?;
         Ok(self)
     }
 
@@ -211,7 +260,7 @@ impl IssueRequest {
             subject,
             name: name.into(),
             expiry,
-            access: McpAccess::default(),
+            access: KeyAccess::default(),
         })
     }
 }
@@ -398,11 +447,12 @@ pub async fn issue(
             "Limit of {limit} API keys is reached for programmatic creation"
         )));
     }
-    let expiry = match request.expiry {
-        Expiry::At(expiry) => expiry,
-        Expiry::PolicyMaximum => Some(policy_maximum(now, maximum)?),
-    };
-    validate_expiry(expiry, now, subject_system, maximum)?;
+    let expiry = request.expiry.resolve(now, maximum)?;
+    // A named RPC credential always honors its subject's lifetime limit, including when
+    // a system-group user operates the device. Existing personal and MCP policies still apply.
+    let allow_custom_lifetime =
+        subject_system && !(request.scope == KeyScope::Rpc && request.access.models.is_some());
+    validate_expiry(expiry, now, allow_custom_lifetime, maximum)?;
     let secret = GeneratedApiKey::generate()?;
     let token = secret.token();
     let prefix: Box<str> = token.display_prefix().into();
@@ -640,6 +690,71 @@ mod tests {
         assert!(programmatic_enabled(Some(" True ")).unwrap());
         assert!(programmatic_enabled(Some(" ")).is_err());
     }
+    #[test]
+    fn rpc_allowlists_require_finite_user_credentials_and_exact_names() -> Result<()> {
+        let user = UserId::new(7)?;
+        let bounded =
+            || IssueRequest::at_policy_maximum(user, "register", KeyKind::User, KeyScope::Rpc);
+        let models = || vec!["pos.session".to_owned()];
+        let methods = || vec!["enqueue_replay_v1".to_owned()];
+        let (allowed_models, allowed_methods, read_only) = bounded()?
+            .with_rpc_allowlist(models(), methods())?
+            .access
+            .into_authority()?;
+        assert!(
+            allowed_models.allows("pos.session") && allowed_methods.allows("enqueue_replay_v1")
+        );
+        assert!(!allowed_models.allows("res.users") && !allowed_methods.allows("create"));
+        assert!(!read_only);
+        for (models, methods) in [
+            (vec![], methods()),
+            (models(), vec![]),
+            (models(), vec!["*".to_owned()]),
+            (vec!["pos.*".to_owned()], methods()),
+        ] {
+            assert!(bounded()?.with_rpc_allowlist(models, methods).is_err());
+        }
+        assert!(
+            IssueRequest::new(user, "native", KeyKind::User, KeyScope::Rpc, None)?
+                .with_rpc_allowlist(models(), methods())
+                .is_err()
+        );
+        assert!(
+            IssueRequest::at_policy_maximum(user, "mcp", KeyKind::Agent, KeyScope::Mcp)?
+                .with_rpc_allowlist(models(), methods())
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn policy_deadline_takes_the_earliest_bound() -> Result<()> {
+        let user = UserId::new(7)?;
+        let now = DateTime::from_micros(1_700_000_000_000_000);
+        let soon = DateTime::from_micros(now.micros() + 3_600_000_000);
+        let later = DateTime::from_micros(now.micros() + 2 * MICROS_PER_DAY as i64);
+        let maximum = policy_maximum(now, None)?;
+        let req = IssueRequest::at_policy_maximum(user, "register", KeyKind::User, KeyScope::Rpc)?;
+        assert_eq!(
+            req.with_policy_deadline(later).expiry.resolve(now, None)?,
+            Some(maximum)
+        );
+        let req = IssueRequest::new(user, "register", KeyKind::User, KeyScope::Rpc, Some(soon))?;
+        assert_eq!(
+            req.with_policy_deadline(later).expiry.resolve(now, None)?,
+            Some(soon)
+        );
+        let req = IssueRequest::at_policy_maximum(user, "register", KeyKind::User, KeyScope::Rpc)?;
+        assert_eq!(
+            req.with_policy_deadline(soon)
+                .with_policy_deadline(later)
+                .expiry
+                .resolve(now, None)?,
+            Some(soon)
+        );
+        Ok(())
+    }
+
     #[test]
     fn expiry_arithmetic_never_overflows() {
         let e = validate_expiry(

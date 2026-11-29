@@ -62,6 +62,25 @@ pub(crate) async fn session_env(s: &Records, tx: &mut Transaction, manager: bool
     Ok(env)
 }
 
+pub(crate) async fn check_employee_assignment(
+    session: &Records,
+    tx: &mut Transaction,
+    company: i64,
+    cashier: i64,
+) -> Result<()> {
+    if let Cell::Id(id) = session.cell(tx, "employee_id").await? {
+        let employee = session.env().records("hr.employee")?.browse([id])?;
+        if employee.cell(tx, "company_id").await? != Cell::Id(company)
+            || employee.cell(tx, "user_id").await? != Cell::Id(cashier)
+        {
+            return Err(invalid(
+                "The employee must be linked to the scheduled cashier and company.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Updating this row makes two repeatable-read requests contend on the same row version,
 /// including close vs. sale and return vs. another return.
 pub(crate) async fn advance(s: &Records, tx: &mut Transaction) -> Result<()> {
@@ -420,16 +439,7 @@ impl PosSession {
                     "The cashier must have access to the register company.",
                 ));
             }
-            if let Cell::Id(e) = s.cell(tx, "employee_id").await? {
-                let employee = this.env().records("hr.employee")?.browse([e])?;
-                if employee.cell(tx, "company_id").await? != Cell::Id(company)
-                    || employee.cell(tx, "user_id").await? != Cell::Id(user.int()?)
-                {
-                    return Err(invalid(
-                        "The employee must be linked to the scheduled cashier and company.",
-                    ));
-                }
-            }
+            check_employee_assignment(&s, tx, company, user.int()?).await?;
             if amount(s.cell(tx, "opening_cash").await?)? < Decimal::ZERO {
                 return Err(invalid("Opening cash must be nonnegative."));
             }

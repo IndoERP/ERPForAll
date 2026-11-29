@@ -1,14 +1,19 @@
 //! Programmatic native-key lifecycle. Every operation belongs to
 //! the caller's transaction; retry the complete transaction on concurrency errors.
 use super::apikey::{ApiKeyHasher, NativeApiKey};
-use super::apikey_store::{IssueRequest, IssuedApiKey, KeyKind, KeyScope, issue};
+use super::apikey_store::{
+    IssueRequest, IssuedApiKey, KeyAccess, KeyKind, KeyScope, RPC_USER_AUTHORITY, issue,
+};
 use super::secret::DatabaseSecret;
 use erp_fields::{DateTime, Error, ErrorKind, Result};
 use erp_orm::audit::{
     ApiKeyRevoked, ApiKeysCollected, AuditOrigin, AuthEvent, KeyRouteScope, MAX_COLLECTED_KEYS,
     RevokeCause,
 };
-use erp_orm::{Actor, ApiKeyId, KeyKind as ActorKeyKind, Principal, PrincipalKind, Transaction};
+use erp_orm::{
+    Actor, ApiKeyId, KeyKind as ActorKeyKind, MethodAllow, ModelAllow, Principal, PrincipalKind,
+    Transaction,
+};
 use zeroize::Zeroizing;
 
 const GENERATE_INVALID: &str =
@@ -22,7 +27,37 @@ const REVOKE_INVALID: &str = "The provided API key is invalid.";
 /// # Errors
 /// Returns an access error for any other principal or scope.
 pub fn background_user_key(principal: &Principal) -> Result<Option<ApiKeyId>> {
-    use erp_orm::{MethodAllow, ModelAllow};
+    capture_background_key(principal, None)
+}
+
+/// Capture an authenticated operator's key for deferred execution of one fixed RPC action.
+/// The action is named by trusted addon code, never by a request or job payload.
+pub fn background_user_key_for(
+    principal: &Principal,
+    model: &str,
+    method: &str,
+) -> Result<Option<ApiKeyId>> {
+    capture_background_key(principal, Some((model, method)))
+}
+
+fn permits_action(
+    models: &ModelAllow,
+    methods: &MethodAllow,
+    action: Option<(&str, &str)>,
+) -> bool {
+    match (models, methods, action) {
+        (ModelAllow::All, MethodAllow::All, _) => true,
+        (ModelAllow::Named(_), MethodAllow::Named(_), Some((model, method))) => {
+            models.allows(model) && methods.allows(method)
+        }
+        _ => false,
+    }
+}
+
+fn capture_background_key(
+    principal: &Principal,
+    action: Option<(&str, &str)>,
+) -> Result<Option<ApiKeyId>> {
     match (principal.kind(), principal.actor(), principal.scope()) {
         (PrincipalKind::User, None, None) => Ok(None),
         (
@@ -35,8 +70,7 @@ pub fn background_user_key(principal: &Principal) -> Result<Option<ApiKeyId>> {
             Some(scope),
         ) if *id == scope.key()
             && !scope.read_only()
-            && matches!(scope.models(), ModelAllow::All)
-            && matches!(scope.methods(), MethodAllow::All) =>
+            && permits_action(scope.models(), scope.methods(), action) =>
         {
             Ok(Some(*id))
         }
@@ -53,27 +87,60 @@ pub fn background_user_key(principal: &Principal) -> Result<Option<ApiKeyId>> {
 /// Returns an access error when the credential or current user is ineligible,
 /// and the database error if the credential could not be checked.
 pub async fn require_background_user_key(tx: &mut Transaction, key: ApiKeyId) -> Result<()> {
+    recheck_background_key(tx, key, None).await
+}
+
+/// Recheck owner, expiry, revocation and the persisted authority for one fixed action immediately
+/// before its deferred work. The action and its identity must match the originally admitted work.
+pub async fn require_background_user_key_for(
+    tx: &mut Transaction,
+    key: ApiKeyId,
+    model: &str,
+    method: &str,
+) -> Result<()> {
+    recheck_background_key(tx, key, Some((model, method))).await
+}
+
+async fn recheck_background_key(
+    tx: &mut Transaction,
+    key: ApiKeyId,
+    action: Option<(&str, &str)>,
+) -> Result<()> {
     let env = tx.env();
     if env.principal().kind() != PrincipalKind::User {
         return Err(Error::access(
             "A direct user is required for a deferred write.",
         ));
     }
-    let authorized = tx
+    let refused = || Error::access("The original operator key was revoked, restricted or expired.");
+    let rows = tx
         .query(
-            "SELECT 1 FROM res_users_apikeys
-         WHERE id=$1 AND user_id=$2 AND kind='user' AND scope='rpc'
-           AND capabilities='subject' AND models IS NULL AND methods IS NULL AND read_only IS FALSE
-           AND (expiration_date IS NULL OR expiration_date >= now() AT TIME ZONE 'UTC') FOR SHARE",
+            &format!(
+                "SELECT k.models, k.methods
+        FROM res_users_apikeys k
+        WHERE k.id=$1 AND k.user_id=$2 AND ({RPC_USER_AUTHORITY})
+          AND (k.expiration_date IS NULL OR k.expiration_date >= now() AT TIME ZONE 'UTC')
+          AND EXISTS (SELECT 1 FROM res_users u WHERE u.id=k.user_id AND u.active IS TRUE)
+        FOR SHARE OF k"
+            ),
             &[&key.get(), &env.uid()],
         )
         .await?;
-    if authorized.is_empty() {
-        return Err(Error::access(
-            "The original operator key was revoked, restricted or expired.",
-        ));
+    let row = rows.first().ok_or_else(refused)?;
+    let names = |i| -> Result<Option<Vec<String>>> {
+        column::<Option<serde_json::Value>>(row, i)?
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| refused())
+    };
+    let (models, methods, _) = KeyAccess::new(false, names(0)?, names(1)?)
+        .map_err(|_| refused())?
+        .into_authority()?;
+    if permits_action(&models, &methods, action) {
+        Ok(())
+    } else {
+        Err(refused())
     }
-    Ok(())
 }
 
 fn column<T: tokio_postgres::types::FromSqlOwned>(
@@ -184,11 +251,11 @@ async fn key_id(
     let token = NativeApiKey::parse(key).map_err(|_| invalid())?;
     let digest = hasher.digest(&token);
     let uid = tx.env().user_id().get();
-    let rows = tx.query("SELECT id::int8, scope='mcp' FROM res_users_apikeys
-        WHERE digest=$1 AND digest_kid=$2 AND user_id=$3 AND ($4::text IS NULL OR scope=$4)
-        AND ((kind='user' AND scope='rpc' AND capabilities='subject' AND models IS NULL AND methods IS NULL AND NOT read_only)
+    let rows = tx.query(&format!("SELECT k.id::int8, k.scope='mcp' FROM res_users_apikeys k
+        WHERE k.digest=$1 AND digest_kid=$2 AND user_id=$3 AND ($4::text IS NULL OR scope=$4)
+        AND ((({RPC_USER_AUTHORITY}) AND ($4::text IS NULL OR (k.models IS NULL AND k.methods IS NULL)))
              OR (kind='agent' AND scope='mcp' AND capabilities='none'))
-        AND (expiration_date IS NULL OR expiration_date>=now() AT TIME ZONE 'utc') FOR UPDATE",
+        AND (expiration_date IS NULL OR expiration_date>=now() AT TIME ZONE 'utc') FOR UPDATE"),
         &[&digest.bytes().as_slice(), &i32::from(digest.kid()), &uid, &scope]).await?;
     let row = rows.first().ok_or_else(invalid)?;
     let id = column(row, 0)?;
@@ -356,6 +423,38 @@ pub async fn collect_expired(tx: &mut Transaction, limit: u32) -> Result<u64> {
 mod deferred_key_tests {
     use super::*;
     use erp_orm::{MethodAllow, ModelAllow, PrincipalBuilder, Scope, UserId};
+
+    #[test]
+    fn bounded_user_key_can_defer_only_its_admitted_action() -> Result<()> {
+        let user = UserId::new(9)?;
+        let key = ApiKeyId::new(11)?;
+        let named_scope = |read_only| {
+            Scope::builder(key, "register")
+                .models(ModelAllow::named(["pos.session"])?)
+                .methods(MethodAllow::named(["enqueue_replay_v1"])?)
+                .read_only(read_only)
+                .build()
+        };
+        let principal = PrincipalBuilder::user(user)
+            .scope(named_scope(false)?)
+            .build()?;
+        assert_eq!(
+            background_user_key_for(&principal, "pos.session", "enqueue_replay_v1")?,
+            Some(key)
+        );
+        assert!(background_user_key(&principal).is_err());
+        assert!(background_user_key_for(&principal, "other.order", "enqueue_replay_v1").is_err());
+        assert!(background_user_key_for(&principal, "pos.session", "create").is_err());
+        let read_only = PrincipalBuilder::user(user)
+            .scope(named_scope(true)?)
+            .build()?;
+        assert!(background_user_key_for(&read_only, "pos.session", "enqueue_replay_v1").is_err());
+        let agent = PrincipalBuilder::agent(user, key)?
+            .scope(named_scope(false)?)
+            .build()?;
+        assert!(background_user_key_for(&agent, "pos.session", "enqueue_replay_v1").is_err());
+        Ok(())
+    }
 
     #[test]
     fn only_direct_sessions_or_unrestricted_named_user_keys_may_defer_writes() -> Result<()> {

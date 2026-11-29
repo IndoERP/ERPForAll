@@ -416,8 +416,8 @@ static API_KEY_TABLE: erp_orm::CoreDdl = erp_orm::CoreDdl {
 // an empty temporary table. This avoids a name-only guard certifying CHECK(TRUE).
 // The performance cost is unmeasured and deferred.
 macro_rules! api_key_validation_ddl {
-    ($prefix:literal, $missing:literal) => { concat!($prefix, r#"DO $$
-DECLARE c record; expected_definition text; next_definition text; matches boolean; attempt integer;
+    ($prefix:literal, $missing:literal, $upgrade:literal) => { concat!($prefix, r#"DO $$
+DECLARE c record; canonical text; expected_definition text; next_definition text; matches boolean; attempt integer;
 BEGIN
     IF to_regclass('res_users_apikeys') IS NULL THEN
         RAISE EXCEPTION 'a later release requires res_users_apikeys table';
@@ -435,7 +435,7 @@ BEGIN
       ('apikey_kind', 'CHECK (kind IN (''user'', ''agent'', ''service''))'),
       ('apikey_scope', 'CHECK (scope IN (''rpc'', ''mcp''))'),
       ('apikey_capabilities', 'CHECK (capabilities IN (''none'', ''subject''))'),
-      ('apikey_user', 'CHECK (kind <> ''user'' OR (models IS NULL AND methods IS NULL AND NOT read_only AND capabilities = ''subject''))'),
+      ('apikey_user', 'CHECK (kind <> ''user'' OR (NOT read_only AND capabilities = ''subject'' AND ((models IS NULL AND methods IS NULL) OR (models IS NOT NULL AND methods IS NOT NULL AND digest IS NOT NULL AND legacy_hash IS NULL AND expiration_date IS NOT NULL))))'),
       ('apikey_mcp', 'CHECK (scope <> ''mcp'' OR (kind = ''agent'' AND capabilities = ''none''))'),
       ('apikey_prefix', 'CHECK (char_length(prefix) = 8)'),
       ('apikey_name', 'CHECK (octet_length(name) BETWEEN 1 AND 128 AND length(btrim(name)) > 0)'),
@@ -452,23 +452,36 @@ BEGIN
         -- Deparse/reparse is not initially idempotent (varchar IN casts and
         -- BETWEEN/AND grouping change on restore). Accept only exact forms
         -- reached from our trusted definition. Never execute catalog text.
-        expected_definition := c.definition;
-        matches := false;
-        FOR attempt IN 1..8 LOOP
-            EXECUTE format('ALTER TABLE pg_temp.erp_apikey_expected ADD CONSTRAINT %I %s', c.name, expected_definition);
-            SELECT pg_get_constraintdef(oid) INTO STRICT next_definition
-              FROM pg_constraint WHERE conrelid = 'pg_temp.erp_apikey_expected'::regclass
-                AND conname = c.name;
-            SELECT EXISTS (
-                SELECT FROM pg_constraint actual
-                WHERE actual.conrelid = 'res_users_apikeys'::regclass
-                  AND actual.conname = c.name AND actual.convalidated
-                  AND NOT actual.condeferrable
-                  AND pg_get_constraintdef(actual.oid) = next_definition
-            ) INTO matches;
-            EXIT WHEN matches OR next_definition = expected_definition;
-            EXECUTE format('ALTER TABLE pg_temp.erp_apikey_expected DROP CONSTRAINT %I', c.name);
-            expected_definition := next_definition;
+        -- Only schema sync can replace the former, narrower user constraint. A drifted
+        -- constraint fails validation. Issuance performs validation only.
+        FOREACH canonical IN ARRAY ARRAY[c.definition, CASE WHEN c.name = 'apikey_user'
+            THEN 'CHECK (kind <> ''user'' OR (models IS NULL AND methods IS NULL AND NOT read_only AND capabilities = ''subject''))' END] LOOP
+            EXIT WHEN canonical IS NULL;
+            expected_definition := canonical;
+            matches := false;
+            FOR attempt IN 1..8 LOOP
+                EXECUTE format('ALTER TABLE pg_temp.erp_apikey_expected ADD CONSTRAINT %I %s', c.name, expected_definition);
+                SELECT pg_get_constraintdef(oid) INTO STRICT next_definition
+                  FROM pg_constraint WHERE conrelid = 'pg_temp.erp_apikey_expected'::regclass
+                    AND conname = c.name;
+                SELECT EXISTS (
+                    SELECT FROM pg_constraint actual
+                    WHERE actual.conrelid = 'res_users_apikeys'::regclass
+                      AND actual.conname = c.name AND actual.convalidated
+                      AND NOT actual.condeferrable
+                      AND pg_get_constraintdef(actual.oid) = next_definition
+                ) INTO matches;
+                EXIT WHEN matches OR next_definition = expected_definition;
+                EXECUTE format('ALTER TABLE pg_temp.erp_apikey_expected DROP CONSTRAINT %I', c.name);
+                expected_definition := next_definition;
+            END LOOP;
+            IF matches THEN
+                IF canonical <> c.definition THEN
+"#, $upgrade, r#"
+                END IF;
+                EXIT;
+            END IF;
+            EXECUTE format('ALTER TABLE pg_temp.erp_apikey_expected DROP CONSTRAINT IF EXISTS %I', c.name);
         END LOOP;
         IF NOT matches THEN
             RAISE EXCEPTION 'a later release constraint % differs', c.name;
@@ -480,11 +493,13 @@ END $$;
 }
 const API_KEY_AFTER_MODELS_DDL: &str = api_key_validation_ddl!(
     "ALTER TABLE res_users_apikeys ADD COLUMN IF NOT EXISTS digest bytea;",
-    "EXECUTE format('ALTER TABLE res_users_apikeys ADD CONSTRAINT %I %s', c.name, c.definition);"
+    "EXECUTE format('ALTER TABLE res_users_apikeys ADD CONSTRAINT %I %s', c.name, c.definition);",
+    "EXECUTE format('ALTER TABLE res_users_apikeys DROP CONSTRAINT %I, ADD CONSTRAINT %I %s', c.name, c.name, c.definition);"
 );
 pub(crate) const API_KEY_REQUIRE_SCHEMA_DDL: &str = api_key_validation_ddl!(
     "",
-    "RAISE EXCEPTION 'a later release constraint % missing; run schema sync', c.name;"
+    "RAISE EXCEPTION 'a later release constraint % missing; run schema sync', c.name;",
+    "RAISE EXCEPTION 'a later release constraint % requires schema sync', c.name;"
 );
 
 /// Validate the canonical principal-accounting constraints and retention indexes before rollout.

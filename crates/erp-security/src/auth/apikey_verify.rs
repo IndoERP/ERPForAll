@@ -202,6 +202,7 @@ pub(super) fn check_sql(resolver: &Resolver, plan: &super::token_plan::TokenPlan
     let cookie = super::session::check_sql(resolver, plan).replace("$1", "$4");
     let pad = ", NULL::text".repeat(plan.len());
     let secs = LAST_USED_INTERVAL_SECS;
+    let rpc_user = super::apikey_store::RPC_USER_AUTHORITY;
     format!(
         r#"WITH cookie AS ({cookie} LIMIT 2),
 address_throttle AS MATERIALIZED (
@@ -216,7 +217,7 @@ SELECT {},
        k.id::int8,
        CASE WHEN octet_length(k.name) BETWEEN 1 AND 128 AND length(btrim(k.name))>0 THEN k.name ELSE NULL END,
        CASE WHEN octet_length(k.kind)<=7 THEN k.kind ELSE NULL END,
-       ((k.kind='user' AND k.scope='rpc' AND k.capabilities='subject' AND k.models IS NULL AND k.methods IS NULL AND k.read_only IS FALSE)
+       (({rpc_user})
         OR (k.kind='agent' AND k.scope='mcp' AND k.capabilities='none' AND k.legacy_hash IS NULL
             AND coalesce(octet_length(k.models::text),0)<=16384 AND coalesce(octet_length(k.methods::text),0)<=16384)),
        0::int4, NULL::int4, NULL::float8,
@@ -450,7 +451,7 @@ impl CredentialCheck for KeyCheck<'_> {
                 .map(|v| serde_json::from_value(v).map_err(|_| stored_authority()))
                 .transpose()
         };
-        let (models, methods, read_only) = super::apikey_store::McpAccess::new(
+        let (models, methods, read_only) = super::apikey_store::KeyAccess::new(
             col(row, first + 10)?,
             list(first + 8)?,
             list(first + 9)?,

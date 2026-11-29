@@ -61,6 +61,65 @@ async fn issuance_accepts_restored_constraints() {
     );
     tx.rollback().await.unwrap();
 }
+
+#[tokio::test]
+async fn schema_sync_upgrades_known_user_constraints_and_preserves_existing_keys() {
+    let h = support::harness().await;
+    users(&h).await;
+    let c = support::connect(&h).await;
+    let mut tx = h.begin().await.unwrap();
+    let expiry = DateTime::from_micros(now(&mut tx).await.micros() + 3_600_000_000);
+    let ordinary = issue(&mut tx, &hasher(), &request(Some(expiry)))
+        .await
+        .unwrap()
+        .id();
+    tx.commit().await.unwrap();
+    c.batch_execute(
+        "ALTER TABLE res_users_apikeys DROP CONSTRAINT apikey_user,
+        ADD CONSTRAINT apikey_user CHECK (kind <> 'user' OR
+            (models IS NULL AND methods IS NULL AND NOT read_only AND capabilities = 'subject'))",
+    )
+    .await
+    .unwrap();
+    support::restore_api_key_constraints(&c).await;
+    let mut tx = h.begin().await.unwrap();
+    let bounded = request(Some(expiry))
+        .with_rpc_allowlist(vec!["pos.session".into()], vec!["enqueue_replay_v1".into()])
+        .unwrap();
+    let err = issue(&mut tx, &hasher(), &bounded).await.err().unwrap();
+    error(
+        err,
+        ErrorKind::Database,
+        "a later release constraint apikey_user requires schema sync",
+    );
+    tx.rollback().await.unwrap();
+
+    let ddl = erp_orm::CORE_DDL
+        .iter()
+        .find(|ddl| ddl.name == "res_users_apikeys_private")
+        .unwrap()
+        .after_models
+        .unwrap()
+        .sql;
+    c.batch_execute(ddl).await.unwrap();
+    // A dump/restore and repeat sync recognize the upgraded canonical definition.
+    support::restore_api_key_constraints(&c).await;
+    c.batch_execute(ddl).await.unwrap();
+    let mut tx = h.begin().await.unwrap();
+    let bounded_id = issue(&mut tx, &hasher(), &bounded).await.unwrap().id();
+    let rows = tx.query(r#"SELECT id::int8 FROM res_users_apikeys
+        WHERE (id=$1 AND models IS NULL AND methods IS NULL)
+           OR (id=$2 AND models='["pos.session"]'::jsonb AND methods='["enqueue_replay_v1"]'::jsonb AND expiration_date IS NOT NULL)
+        ORDER BY id"#, &[&ordinary.get(), &bounded_id.get()]).await.unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.get::<_, i64>(0))
+            .collect::<Vec<_>>(),
+        vec![ordinary.get(), bounded_id.get()]
+    );
+    tx.rollback().await.unwrap();
+}
+
 async fn now(tx: &mut erp_orm::Transaction) -> DateTime {
     DateTime::from_micros(
         tx.query("SELECT (extract(epoch FROM now()) * 1000000)::int8", &[])
@@ -832,6 +891,33 @@ async fn storage_constraints_reject_corrupt_rows() {
             .get::<_, i64>(0),
         0
     );
+}
+
+#[tokio::test]
+async fn restricted_rpc_lifetime_applies_to_system_group_subjects() {
+    let h = support::harness().await;
+    users(&h).await;
+    let c = support::connect(&h).await;
+    c.execute(
+        "INSERT INTO res_groups_users_rel(uid,gid) VALUES(20,10)",
+        &[],
+    )
+    .await
+    .unwrap();
+    let mut tx = h.begin_as(20).await.unwrap();
+    let hash = hasher();
+    let two_days = DateTime::from_micros(now(&mut tx).await.micros() + 2 * 86_400_000_000);
+    let personal = request(Some(two_days));
+    issue(&mut tx, &hash, &personal).await.unwrap();
+    let scoped = personal
+        .with_rpc_allowlist(vec!["pos.session".into()], vec!["enqueue_replay_v1".into()])
+        .unwrap();
+    error(
+        issue(&mut tx, &hash, &scoped).await.err().unwrap(),
+        ErrorKind::Validation,
+        "You cannot exceed 1.0 days.",
+    );
+    tx.rollback().await.unwrap();
 }
 
 #[tokio::test]

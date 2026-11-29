@@ -19,6 +19,14 @@ fn request(raw: &str) -> ApiKeyRequest<'_> {
     ApiKeyRequest::new(raw, KeyScope::Rpc, "192.0.2.19".parse().unwrap())
 }
 async fn issued(w: &World, uid: i64) -> (ApiKeyId, IssuedSecret) {
+    issue_with(w, uid, |request| request).await
+}
+
+async fn issue_with(
+    w: &World,
+    uid: i64,
+    configure: impl FnOnce(IssueRequest) -> IssueRequest,
+) -> (ApiKeyId, IssuedSecret) {
     set_param(&w.h, "base.enable_programmatic_api_keys", "True").await;
     // a round-trip-counting harness leaves the audit store check to the first audited call (the
     // RPC service checks lazily); issuance is audited, so this fixture checks it directly
@@ -51,7 +59,7 @@ async fn issued(w: &World, uid: i64) -> (ApiKeyId, IssuedSecret) {
         Some(DateTime::from_micros(expires)),
     )
     .unwrap();
-    let key = issue(&mut tx, &hasher, &request).await.unwrap();
+    let key = issue(&mut tx, &hasher, &configure(request)).await.unwrap();
     let id = key.id();
     tx.commit().await.unwrap();
     (id, key.into_secret())
@@ -137,6 +145,85 @@ async fn native_key_resolves_subject_scope_and_actor() {
         "Invalid apikey",
     )
     .await;
+}
+
+#[tokio::test]
+async fn restricted_rpc_key_preserves_its_authority_from_issuance_through_deferred_work() {
+    use erp_security::auth::apikey_manage::{
+        self, background_user_key, background_user_key_for, require_background_user_key,
+        require_background_user_key_for,
+    };
+    let w = world().await;
+    let uid = user_with_password(&w.h, "operator", "pw").await;
+    let (id, key) = issue_with(&w, uid, |request| {
+        request
+            .with_rpc_allowlist(vec!["pos.session".into()], vec!["enqueue_replay_v1".into()])
+            .unwrap()
+    })
+    .await;
+    // Keep last-use recording out of this test's revocation transaction.
+    sql(
+        &w,
+        &format!(
+            "UPDATE res_users_apikeys SET last_used_at=now() AT TIME ZONE 'UTC' WHERE id={}",
+            id.get()
+        ),
+    )
+    .await;
+    let mut tx = accepted(&w, request(key.expose())).await;
+    let principal = tx.env().principal().clone();
+    let scope = principal.scope().unwrap();
+    assert!(scope.models().allows("pos.session") && scope.methods().allows("enqueue_replay_v1"));
+    assert!(!scope.models().allows("res.users") && !scope.methods().allows("create"));
+    assert_eq!(
+        background_user_key_for(&principal, "pos.session", "enqueue_replay_v1").unwrap(),
+        Some(id)
+    );
+    assert!(background_user_key(&principal).is_err());
+    let requested =
+        IssueRequest::at_policy_maximum(principal.subject(), "other", KeyKind::User, KeyScope::Rpc)
+            .unwrap();
+    let hash = apikey_manage::hasher(&mut tx).await.unwrap();
+    let denied = issue(&mut tx, &hash, &requested).await.err().unwrap();
+    assert_eq!(denied.kind(), ErrorKind::Access);
+    tx.rollback().await.unwrap();
+
+    let mut worker = w.h.begin_as(uid).await.unwrap();
+    require_background_user_key_for(&mut worker, id, "pos.session", "enqueue_replay_v1")
+        .await
+        .unwrap();
+    assert!(
+        require_background_user_key_for(&mut worker, id, "res.users", "enqueue_replay_v1")
+            .await
+            .is_err()
+    );
+    assert!(
+        require_background_user_key_for(&mut worker, id, "pos.session", "create")
+            .await
+            .is_err()
+    );
+    assert!(require_background_user_key(&mut worker, id).await.is_err());
+    worker.rollback().await.unwrap();
+
+    let mut owner = w.h.begin_as(uid).await.unwrap();
+    let denied = apikey_manage::generate(&mut owner, key.expose(), "rpc", "general", None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(denied.kind(), ErrorKind::AccessDenied);
+    assert!(
+        apikey_manage::revoke(&mut owner, key.expose())
+            .await
+            .unwrap()
+    );
+    owner.commit().await.unwrap();
+    let mut worker = w.h.begin_as(uid).await.unwrap();
+    assert!(
+        require_background_user_key_for(&mut worker, id, "pos.session", "enqueue_replay_v1")
+            .await
+            .is_err()
+    );
+    worker.rollback().await.unwrap();
 }
 
 #[tokio::test]

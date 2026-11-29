@@ -7,7 +7,7 @@ use crate::{
 };
 use erp_sdk::{
     ApiKeyId, ErrorKind,
-    auth::apikey_manage::{background_user_key, require_background_user_key},
+    auth::apikey_manage::{background_user_key_for, require_background_user_key_for},
     jobs::{EnqueueRequest, HandlerRef, JobKey, JobKindDecl, StepArgs, StepOutcome},
     prelude::*,
     serde_json::{Value as J, json},
@@ -220,7 +220,9 @@ impl PosSession {
         payload: String,
     ) -> Result<Value> {
         let shift = this.ensure_one()?.as_records();
-        let source_key = background_user_key(shift.env().principal())?.map(|id| id.get());
+        let source_key =
+            background_user_key_for(shift.env().principal(), "pos.session", "enqueue_replay_v1")?
+                .map(|id| id.get());
         let shift = shift.with_env(session_env(shift, tx, false).await?);
         let carts = parse_page(&payload)?;
         let digest: String = tx
@@ -312,7 +314,8 @@ impl PosSession {
         action: String,
     ) -> Result<Value> {
         let s = this.ensure_one()?.as_records();
-        let source_key = background_user_key(s.env().principal())?;
+        let source_key =
+            background_user_key_for(s.env().principal(), "pos.session", "enqueue_replay_v1")?;
         let cancel = match action.as_str() {
             "cancel_remaining" => true,
             "resume" => false,
@@ -376,7 +379,15 @@ impl PosSession {
         }
         match batch.cell(tx, "operator_key").await? {
             Cell::Null => {}
-            Cell::BigInt(key) => require_background_user_key(tx, ApiKeyId::new(key.get())?).await?,
+            Cell::BigInt(key) => {
+                require_background_user_key_for(
+                    tx,
+                    ApiKeyId::new(key.get())?,
+                    "pos.session",
+                    "enqueue_replay_v1",
+                )
+                .await?
+            }
             _ => return Err(Error::invariant("Invalid stored operator key.")),
         }
         let shift = this

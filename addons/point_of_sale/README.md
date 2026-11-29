@@ -64,6 +64,14 @@ Call `POST /json/2/pos.config/events_v1` with `Authorization: Bearer …`, `X-ER
 
 The feed starts with operations committed after installation or upgrade. It keeps its journal in the ERP database. Each register serializes the allocation of positions within the business transaction. Replaying a previously accepted receipt returns the existing result. A page has 1–100 requested items, an exclusive numeric cursor (`after=0` starts the stream), `has_more`, and a `next_cursor` that equals the input on an empty page. Read access can create visible gaps. Scope each checkpoint to this database incarnation, reader, company and register. Timestamps are Unix milliseconds for display. Order by sequence. Fetch additional business details through authorized reads. Existing kitchen tickets and catalog changes have their own APIs.
 
+### Provision the cashier credential for a branch
+
+A signed-in system administrator with the POS Manager role can issue a user RPC key to the cashier assigned to a scheduled or open shift. Select the register company and every company assigned to that cashier. Use the cashier’s internal user account linked to the shift. System administrators and POS managers cannot act as terminal identities.
+
+From the same HTTPS origin, send a session-authenticated `POST /erp/json/2/pos.session/provision_cashier_key_v1` with `{"ids":[SHIFT_ID],"context":{"allowed_company_ids":[COMPANY_ID]}}` (replace both IDs with numbers). Omit bearer authentication and the HTTP idempotency header. The committed response has `Cache-Control: no-store` and contains the one-time `api_key`, public `key_id`, cashier, shift and expiry. Transfer the key directly to the branch middleware’s credential store. The desktop uses its separate terminal credential. Keep keys out of command arguments and logs.
+
+The key permits the listed POS RPC operations and supporting reads under the cashier’s live permissions. The middleware also verifies register, company and cashier at pairing. The expiry is the earliest of the shift end, twelve hours from issuance and the tenant’s credential-duration policy. A duplicate for the same cashier and shift is refused while the first key is active. If the response is lost, find the public key ID in the administrator’s audit records and revoke it before issuing a replacement.
+
 ### Deliver to RabbitMQ
 
 The optional [relay](../../integrations/pos/rabbitmq_relay.py) runs on a Linux or macOS middleware host with Python 3.10+ and the pinned [AMQP dependency](../../integrations/pos/requirements.txt). Desktop subscribers can use any AMQP 0-9-1 client. No broker credentials are needed on a web terminal or the ERP server.

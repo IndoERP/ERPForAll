@@ -289,6 +289,7 @@ mod portal_shell;
 mod report;
 mod reporting_export;
 mod session_api_key;
+mod session_secret;
 mod upload;
 pub use assistant::{ConversationTurn, HistoryEntry, HistoryRole, WebAssistant};
 pub use content::{
@@ -323,8 +324,13 @@ struct BrowserCredential {
     auth: Arc<Auth>,
     secret: SessionSecret,
     client: IpAddr,
+    secret_result: Option<(&'static str, &'static str)>,
 }
 impl erp_rpc::RpcCredential for BrowserCredential {
+    fn secret_result_target(&self) -> Option<(&'static str, &'static str)> {
+        self.secret_result
+    }
+
     fn password<'a>(
         &'a self,
         orm: &'a erp_orm::Orm,
@@ -753,11 +759,15 @@ impl WebApp {
     async fn handle(self: Arc<Self>, peer: IpAddr, request: Request<Body>) -> Response {
         // Every answer on the content route, the substitutes (busy, deadline, refresh) included,
         // leaves with the attachment class (threat model §13).
-        let content_route =
-            canonical_path(request.uri().path()).starts_with(content::CONTENT_PREFIX);
+        let path = canonical_path(request.uri().path());
+        let content_route = path.starts_with(content::CONTENT_PREFIX);
+        let secret_route = session_secret::target(&path).is_some();
         let mut response = Box::pin(self.handle_identified(peer, request)).await;
         if content_route {
             content::apply_attachment_class(&mut response);
+        }
+        if secret_route {
+            session_secret::protect(&mut response);
         }
         response
     }
@@ -1206,6 +1216,10 @@ impl WebApp {
                     "Lifecycle writes require only a primary browser session",
                 ));
             }
+            let secret_result = session_secret::target(path);
+            if secret_result.is_some() {
+                session_secret::admit(headers)?;
+            }
             let json2 = path.starts_with(routes::JSON2_PREFIX);
             // An ambiguous/non-ASCII header remains a failed key attempt; its text is never
             // retained, and it still receives cookie precedence and address throttling.
@@ -1220,6 +1234,12 @@ impl WebApp {
                 (self.open_bearer(credential).await?, None)
             } else {
                 let secret = self.session(headers)?;
+                if secret_result.is_some() && secret.is_none() {
+                    return Err(response(
+                        StatusCode::UNAUTHORIZED,
+                        session_secret::SESSION_REQUIRED,
+                    ));
+                }
                 if json2 && secret.is_none() {
                     return Err(self.unauthorized("User not authenticated, use an API Key with a Bearer Authorization header.").await);
                 }
@@ -1424,6 +1444,7 @@ impl WebApp {
                     auth: Arc::clone(&auth),
                     secret: secret.ok_or_else(internal)?,
                     client,
+                    secret_result,
                 }),
             };
             let mut call = erp_rpc::RpcCall::json2(
@@ -1445,7 +1466,7 @@ impl WebApp {
                 }
             }
             let reply = rpc.call(call).await;
-            let mut result = Response::new(Body::from(reply.body().to_vec()));
+            let mut result = Response::new(Body::empty());
             // the RPC layer logged this call's failure itself
             result.extensions_mut().insert(RpcLogged);
             *result.status_mut() = StatusCode::from_u16(reply.status()).map_err(|_| internal())?;
@@ -1474,6 +1495,7 @@ impl WebApp {
                     self.set_cookie(&mut result, "session_id", "", 0)?;
                 }
             }
+            *result.body_mut() = Body::from(reply.into_body());
             return Ok(result);
         }
         if let Some(image) = brand_image(&parts.method, path) {
