@@ -1516,12 +1516,17 @@ mod tests {
             wire::ViewType::Gantt,
             "web.gantt".to_owned(),
             0,
-            vec![root.clone()],
+            vec![root],
         );
         let pruned = super::prune(&mut view, &[decision], &DescriptionBudget::new()).unwrap();
         assert_eq!(pruned.mapping, [0]);
         assert_eq!(view.root, 0);
-        assert_eq!(view.nodes, [root]);
+        assert!(matches!(
+            &view.nodes[..],
+            [wire::ViewNode::Gantt {
+                date_start, date_stop, expand_groups: true, create: false, ..
+            }] if date_start.name == "start_at" && date_stop.name == "end_at"
+        ));
     }
 
     #[test]
