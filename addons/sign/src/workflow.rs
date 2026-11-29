@@ -912,7 +912,7 @@ impl SignTemplate {
         tx: &mut Transaction,
     ) -> Result<Value> {
         let record = this.ensure_one()?;
-        let id = prepare_request(&record, tx, None).await?;
+        let id = prepare_request(record, tx, None).await?;
         Ok(form(id))
     }
 
@@ -940,7 +940,7 @@ impl SignTemplate {
                 .savepoint(async |tx| {
                     validate_recipients(&input.recipients)?;
                     let id =
-                        prepare_request(&template, tx, Some((&input.name, input.validity_days)))
+                        prepare_request(template, tx, Some((&input.name, input.validity_days)))
                             .await?;
                     let draft = lock_draft(tx, id).await?;
                     replace_recipients(tx, &draft, input.recipients).await?;
