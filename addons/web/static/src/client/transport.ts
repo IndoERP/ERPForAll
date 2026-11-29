@@ -67,6 +67,14 @@ export interface CallOptions {
   readonly signal?: AbortSignal;
   /** Speculative read: no activity indicator. */
   readonly background?: boolean;
+  /** Explicit RFC 9562 UUID `Idempotency-Key` for retried writes; refused on read calls. */
+  readonly idempotencyKey?: string;
+}
+function idempotencyKeyOf(options: CallOptions): string | undefined {
+  if (options.idempotencyKey === undefined) return undefined;
+  if (!options.write) throw new ClientError("validation", "Idempotency keys are supported only on write calls.");
+  if (!REQUEST_ID.test(options.idempotencyKey)) throw new ClientError("validation", "Idempotency key must be a valid UUID.");
+  return options.idempotencyKey.toLowerCase();
 }
 export type ConnectionEvent = "request" | "online" | "offline" | "error" | "cancelled";
 export class RpcClient {
@@ -95,7 +103,8 @@ export class RpcClient {
     ) {
       throw new ClientError("validation", "Unsupported request path.");
     }
-    return this.runPost(path, options, () => this.sendReviewed(path, JSON.stringify(args), options));
+    const explicitKey = idempotencyKeyOf(options);
+    return this.runPost(path, options, () => this.sendReviewed(path, JSON.stringify(args), options, explicitKey));
   }
   /** The record import routes receive the original file with separately encoded options. */
   postImport(action: "preview" | "test" | "import", file: File, document: Record<string, unknown> & { model: string }, csrf: string): Promise<unknown> {
@@ -195,19 +204,28 @@ export class RpcClient {
       return { blob, fileName: fileNameOf(response.headers.get("Content-Disposition")) };
     } finally { finish?.(); }
   }
-  private async sendReviewed(path: string, body: string, options: CallOptions): Promise<unknown> {
-    try {
-      return await this.send(path, body, options);
-    } catch (error) {
-      if (!(error instanceof ApprovalChallenge) || error.request !== "key" || !this.awaitApproval) throw error;
-    }
-    const key = newRequestId();
+  private async sendReviewed(path: string, body: string, options: CallOptions, explicitKey?: string): Promise<unknown> {
+    let key = explicitKey;
     try {
       return await this.send(path, body, options, key);
     } catch (error) {
-      if (!(error instanceof ApprovalChallenge) || typeof error.request !== "number") throw error;
-      if (!await this.awaitApproval(error.request)) {
-        throw new ClientError("validation", `Approval request ${error.request} was not executed.`);
+      if (!(error instanceof ApprovalChallenge) || !this.awaitApproval) throw error;
+      if (error.request === "key") {
+        key = newRequestId();
+        try {
+          return await this.send(path, body, options, key);
+        } catch (second) {
+          if (!(second instanceof ApprovalChallenge) || typeof second.request !== "number") throw second;
+          if (!await this.awaitApproval(second.request)) {
+            throw new ClientError("validation", `Approval request ${second.request} was not executed.`);
+          }
+        }
+      } else if (typeof error.request === "number") {
+        if (!await this.awaitApproval(error.request)) {
+          throw new ClientError("validation", `Approval request ${error.request} was not executed.`);
+        }
+      } else {
+        throw error;
       }
     }
     // The original bytes and key remain local to this call. A lost response or a

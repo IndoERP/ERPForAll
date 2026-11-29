@@ -91,6 +91,13 @@ async fn price(
     }
     Ok(n)
 }
+fn optional_min_quantity(cell: Cell) -> Result<Decimal> {
+    match cell {
+        Cell::Null => Ok(Decimal::ZERO),
+        other => amount(other),
+    }
+}
+
 async fn tiers(list: &Records, tx: &mut Transaction) -> Result<BTreeSet<Decimal>> {
     let mut breaks = BTreeSet::from([Decimal::ZERO]);
     let mut visited = BTreeSet::new();
@@ -109,7 +116,7 @@ async fn tiers(list: &Records, tx: &mut Transaction) -> Result<BTreeSet<Decimal>
             .search(tx, &Domain::condition("pricelist_id", Operator::Eq, id)?)
             .await?;
         for r in rules.iter() {
-            let q = amount(r.cell(tx, "min_quantity").await?)?;
+            let q = optional_min_quantity(r.cell(tx, "min_quantity").await?)?;
             if q > Decimal::ZERO {
                 breaks.insert(q);
             }
@@ -651,6 +658,17 @@ mod tests {
         let mut malformed = taxes;
         malformed[0]["parts"][0] = json!([7]);
         assert!(public_catalog_item(&json!({"taxes":malformed.to_string()})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn unset_pricelist_min_quantity_defaults_to_zero() -> Result<()> {
+        assert_eq!(optional_min_quantity(Cell::Null)?, Decimal::ZERO);
+        assert_eq!(
+            optional_min_quantity(Cell::Decimal(Decimal::from(3)))?,
+            Decimal::from(3)
+        );
+        assert!(optional_min_quantity(Cell::Str("3".into())).is_err());
         Ok(())
     }
 }

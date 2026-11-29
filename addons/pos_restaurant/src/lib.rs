@@ -12,3 +12,4 @@ mod configuration;
 mod kitchen;
 mod models;
 mod service;
+mod terminal;

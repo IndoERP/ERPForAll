@@ -348,3 +348,39 @@ test("postAttachmentUpload streams FormData with CSRF, validates shape, handles 
   await expect(abortable.postAttachmentUpload(file, "csrf-1", controller.signal)).rejects.toMatchObject({ name: "AbortError" });
   expect(seenSignal).toBe(controller.signal);
 });
+
+test("explicit Idempotency-Key is sent on writes, rejected on reads or malformed values, and preserved across approval challenges", async () => {
+  const key = "01950000-0000-7000-8000-0000000000AA";
+  const seen: { headers: Headers; body: string }[] = [];
+  let attempt = 0;
+  const fetcher = vi.fn(async (_path: RequestInfo | URL, init?: RequestInit) => {
+    attempt++;
+    seen.push({ headers: new Headers(init?.headers), body: String(init?.body ?? "") });
+    if (attempt === 1) {
+      return new Response(JSON.stringify({
+        name: "ApprovalRequired",
+        message: "Waiting for approval.",
+        context: { approval_request_id: 42 },
+      }), { status: 409, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ order_id: 81 }), { headers: { "Content-Type": "application/json" } });
+  });
+  const awaitApproval = vi.fn(async () => true);
+  const client = new RpcClient(fetcher, () => {}, undefined, undefined, undefined, awaitApproval);
+
+  await expect(client.call("pos.session", "quote_v1", { ids: [31] }, { idempotencyKey: key }))
+    .rejects.toMatchObject({ kind: "validation", message: "Idempotency keys are supported only on write calls." });
+  await expect(client.call("pos.session", "submit_v1", { ids: [31] }, { write: true, idempotencyKey: "not-a-uuid" }))
+    .rejects.toMatchObject({ kind: "validation", message: "Idempotency key must be a valid UUID." });
+  expect(fetcher).not.toHaveBeenCalled();
+
+  const payload = { ids: [31], payload: '{"key":"reg-jkt-1"}' };
+  const result = await client.call("pos.session", "submit_v1", payload, { write: true, idempotencyKey: key });
+  expect(result).toEqual({ order_id: 81 });
+  expect(awaitApproval).toHaveBeenCalledExactlyOnceWith(42);
+  expect(seen).toHaveLength(2);
+  expect(seen[0]!.headers.get("idempotency-key")).toBe(key.toLowerCase());
+  expect(seen[1]!.headers.get("idempotency-key")).toBe(key.toLowerCase());
+  expect(seen[0]!.body).toBe(seen[1]!.body);
+  expect(seen[0]!.headers.get("x-request-id")).not.toBe(seen[1]!.headers.get("x-request-id"));
+});

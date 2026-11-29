@@ -8,7 +8,7 @@ export {
   registerUserMenuItem, registerDebugSection, registerDebugItemProvider
 } from "./registry.js";
 export type { FieldWidgetProps, WidgetEnvironment, WidgetHandle, WidgetDraft, FieldWidget, ServiceEnvironment, ServiceFactory, ClientActionDescriptor, ClientActionEnvironment, ClientActionHandle, ClientActionFactory, ClientActionRedirectEnvironment, ListHeaderEnvironment, ListHeaderHandle, ListHeaderExtension, ActionRequest, ShellNavigation } from "./registry.js";
-export { ClientError, type RpcClient } from "./transport.js";
+export { ClientError, newRequestId, type RpcClient, type CallOptions } from "./transport.js";
 export { el, button, errorMessage } from "./dom.js";
 export { rpcId } from "./route.js";
 export type { Route } from "./route.js";

@@ -1,0 +1,2510 @@
+/*! SPDX-License-Identifier: MIT OR Apache-2.0 */
+/**
+ * Retail POS Web Terminal (`point_of_sale.terminal`) client action.
+ * Implements all retail cashier workflows from `docs/pos-web-neon-plan.md`:
+ * - Register & shift selection (contextual Open / Resume)
+ * - Sell workspace (catalog, barcode scan, held drafts, quote freshness, member/customer, promo codes)
+ * - Payment workspace (cash/bank/voucher tenders, voucher reservation lifecycle, double-submit lock, offline cash guard)
+ * - Receipt preview/print/reprint (58/80mm) & partial/full returns (`refund_v1`)
+ * - Cash movements (`cash_movement_v1`) & shift closing (`close_v1`)
+ * - Sync queue inspector, lost-ACK recovery, and manager late-receipt acceptance (`accept_late_v1`)
+ * - Devices panel (test print / test scan / job status) & Diagnostics / Register Event Feed (`events_v1`)
+ */
+import {
+  button,
+  el,
+  errorMessage,
+  icon,
+  newRequestId,
+  t,
+  type ClientActionEnvironment,
+  type ClientActionHandle,
+} from "@erpforall/client";
+import {
+  PosApi,
+  readOptionalParamId,
+  type MemberCardRecord,
+  type MembershipRewardRecord,
+  type PartnerSummary,
+  type PosCashEventRecord,
+  type PosOrderLineRecord,
+  type PosOrderSummary,
+  type PosRegisterRecord,
+  type PosSessionRecord,
+} from "./api.js";
+import { Decimal, formatMoney, parseUserDecimal } from "./decimal.js";
+import {
+  BrowserDeviceBridge,
+  buildReceiptPrintJob,
+  type BridgeCapabilities,
+  type PosDeviceBridge,
+  type PrintJobRecord,
+} from "./devices.js";
+import { describeRejectionReason, ensurePosTranslations } from "./i18n.js";
+import { applyCatalogDelta, frozenUnitPrice, quoteOffline, type StoredCatalog } from "./offline-pricing.js";
+import { PosQueueCoordinator, type QueueDiagnostics } from "./queue.js";
+import { createPosStandaloneController } from "./pwa.js";
+import {
+  buildReceiptDocument,
+  buildTestReceiptDocument,
+  maskMemberCard,
+  renderReceiptElement,
+  type PaperWidthMm,
+  type ReceiptDocument,
+} from "./receipt.js";
+import {
+  buildBarcodeIndex,
+  KeyboardWedgeScanner,
+  resolveScannedCode,
+  ScanEventDeduplicator,
+  type ScanMode,
+} from "./scanner.js";
+import {
+  openPosStorage,
+  partitionKey,
+  type DraftLine,
+  type LocalQueueStatus,
+  type PosStorage,
+  type QueuedTransaction,
+  type StoredDraft,
+} from "./storage.js";
+import {
+  encodeCartPayload,
+  type CartPayloadInput,
+  type CatalogProduct,
+  type QuoteResponse,
+  type RegisterEventItem,
+  type TenderInput,
+} from "./wire.js";
+
+type ScreenTab = "registers" | "sell" | "pay" | "receipt" | "returns" | "cash" | "queue" | "devices";
+
+interface ActiveTender extends TenderInput {
+  readonly methodName: string;
+  readonly kind: "cash" | "bank" | "voucher";
+}
+
+interface RestoredState {
+  readonly tab?: ScreenTab;
+  readonly configId?: number;
+  readonly sessionId?: number;
+  readonly paperWidth?: PaperWidthMm;
+  readonly scanMode?: ScanMode;
+}
+
+export interface PosTerminalTestOverrides {
+  readonly storage?: PosStorage;
+  readonly bridge?: PosDeviceBridge;
+  readonly initialOnline?: boolean;
+}
+
+function generateCartKey(registerCode: string): string {
+  const safe = registerCode.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 24) || "pos";
+  const suffix = newRequestId().replaceAll("-", "").slice(0, 12);
+  return `${safe}-${suffix}`;
+}
+
+function statusLabel(status: LocalQueueStatus): string {
+  switch (status) {
+    case "queued": return t("Saved on device");
+    case "sending":
+    case "unknown": return t("Awaiting server confirmation");
+    case "acknowledged": return t("Accepted");
+    case "review": return t("Needs manager review");
+    case "rejected": return t("Rejected");
+  }
+}
+
+function parseRestored(raw: unknown): RestoredState {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const o = raw as Record<string, unknown>;
+  const tab = typeof o["tab"] === "string" ? (o["tab"] as ScreenTab) : undefined;
+  const configId = typeof o["configId"] === "number" && o["configId"] > 0 ? o["configId"] : undefined;
+  const sessionId = typeof o["sessionId"] === "number" && o["sessionId"] > 0 ? o["sessionId"] : undefined;
+  const paperWidth = o["paperWidth"] === 58 || o["paperWidth"] === 80 ? o["paperWidth"] : undefined;
+  const scanMode = o["scanMode"] === "item" || o["scanMode"] === "member" || o["scanMode"] === "voucher"
+    ? o["scanMode"] : undefined;
+  return {
+    ...(tab ? { tab } : {}),
+    ...(configId ? { configId } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ...(paperWidth ? { paperWidth } : {}),
+    ...(scanMode ? { scanMode } : {}),
+  };
+}
+
+export async function terminal(
+  env: ClientActionEnvironment,
+  overrides: PosTerminalTestOverrides = {},
+): Promise<ClientActionHandle> {
+  ensurePosTranslations();
+  const uid = env.userId;
+  const rawCompanyId = env.currentCompanyId ?? readOptionalParamId(env.action.params, "company_id");
+  if (!uid || !rawCompanyId) {
+    throw new Error("POS Terminal requires an active user and company.");
+  }
+  const currentCompanyId: number = rawCompanyId;
+
+  const locale = env.editorLocale.lang.replaceAll("_", "-");
+  const canReturns = env.action.params["can_returns"] === true;
+  const canManager = env.action.params["can_manager"] === true;
+  const canMemberService = env.action.params["can_member_service"] === true;
+  const restaurantInstalled = env.action.params["restaurant_installed"] === true;
+
+  const paramConfigId = readOptionalParamId(env.action.params, "config_id");
+  const paramSessionId = readOptionalParamId(env.action.params, "session_id");
+  const restored = parseRestored(env.restored);
+
+  const api = new PosApi(env.rpc, {
+    allowed_company_ids: [currentCompanyId],
+    lang: env.editorLocale.lang,
+    tz: env.editorLocale.tz,
+  });
+  const storage = overrides.storage ?? (await openPosStorage());
+  const bridge = overrides.bridge ?? new BrowserDeviceBridge();
+  const scanDeduper = new ScanEventDeduplicator();
+  const standalone = createPosStandaloneController({
+    appName: "ERPForAll POS",
+    shortName: "POS",
+    onChange: () => { if (!disposed) render(); },
+  });
+
+  let disposed = false;
+  let online = overrides.initialOnline ?? (typeof navigator !== "undefined" ? navigator.onLine : true);
+  let drainModePaused = false;
+  let tab: ScreenTab = "registers";
+  let mobilePane: "catalog" | "cart" = "catalog";
+  let paperWidth: PaperWidthMm = restored.paperWidth ?? 80;
+  let scanMode: ScanMode = restored.scanMode ?? "item";
+  let searchQuery = "";
+  let alertMessage: { kind: "error" | "warn"; text: string } | null = null;
+  let liveAnnouncement = "";
+
+  let registers: PosRegisterRecord[] = [];
+  const sessionsByRegister = new Map<number, PosSessionRecord[]>();
+  const pendingCountsByRegister = new Map<number, number>();
+  let activeRegister: PosRegisterRecord | null = null;
+  let activeSession: PosSessionRecord | null = null;
+  let activeCatalog: StoredCatalog | null = null;
+  let barcodeIndex: ReadonlyMap<string, readonly CatalogProduct[]> = new Map();
+  let currencySymbol = "Rp";
+  let currencyPosition: "before" | "after" = "before";
+  let programEarnMeta: { earn_step: string; point_value: string } | null = null;
+
+  // Cart & draft state
+  let activeDraft: StoredDraft | null = null;
+  let heldDrafts: StoredDraft[] = [];
+  let activeQuote: QuoteResponse | null = null;
+  let quoteUpdating = false;
+  let quoteSequence = 0;
+  let quoteAbort: AbortController | null = null;
+  let quoteTimer: ReturnType<typeof setTimeout> | null = null;
+  let offlineBlockers: readonly string[] = [];
+  let offlineCodeNeedsOnline = false;
+  let ambiguousMatches: { raw: string; matches: readonly CatalogProduct[] } | null = null;
+
+  // Member & customer search state
+  let memberSearchResults: MemberCardRecord[] = [];
+  let partnerSearchResults: PartnerSummary[] = [];
+  let activeMemberCard: MemberCardRecord | null = null;
+  let pendingOwnerSwap: { card: MemberCardRecord } | null = null;
+  let programRewards: MembershipRewardRecord[] = [];
+
+  // Payment state
+  let tenders: ActiveTender[] = [];
+  let selectedMethodId: number | null = null;
+  let tenderAmountInput = "";
+  let voucherCodeInput = "";
+  let voucherAmountInput = "";
+  let submittingPayment = false;
+
+  // Receipt & Returns state
+  let activeReceiptDoc: ReceiptDocument | null = null;
+  let activeReceiptOrderId: number | null = null;
+  let activeReceiptQueueId: string | null = null;
+  let recentOrders: PosOrderSummary[] = [];
+  let returnOrder: PosOrderSummary | null = null;
+  let returnLines: PosOrderLineRecord[] = [];
+  let returnQtys = new Map<number, string>();
+  let returnReason = "";
+  let returnMode: "method" | "voucher" = "method";
+  let returnMethodId: number | null = null;
+  let returnLookupQuery = "";
+
+  // Cash & Close state
+  let cashEvents: PosCashEventRecord[] = [];
+  let openRestaurantChecks = 0;
+  let cashMoveKind: "in" | "out" = "in";
+  let cashMoveAmount = "";
+  let cashMoveReason = "";
+  let closeCountedInput = "";
+  let closeNoteInput = "";
+  let lateReviewOrders: PosOrderSummary[] = [];
+  let lateReviewTargetSessionId: number | null = null;
+
+  // Queue, Devices, Events & Diagnostics
+  let queueCoordinator: PosQueueCoordinator | null = null;
+  let queueItems: QueuedTransaction[] = [];
+  let queueDiag: QueueDiagnostics = { lastAckLatencyMs: null, lastRequestId: null, pendingCount: 0, oldestPendingAgeMs: null };
+  let bridgeCaps: BridgeCapabilities | null = null;
+  const printJobs: PrintJobRecord[] = [];
+  let testScanMode = false;
+  let lastTestScan = "";
+  let eventCursor = 0;
+  let registerEvents: RegisterEventItem[] = [];
+
+  const root = el("section", undefined, "pos-root");
+  root.setAttribute("aria-label", t("POS Terminal"));
+  const liveRegion = el("div", undefined, "pos-sr-only");
+  liveRegion.setAttribute("role", "status");
+  liveRegion.setAttribute("aria-live", "polite");
+  liveRegion.setAttribute("aria-atomic", "true");
+  env.host.append(root);
+
+  const money = (value: string | Decimal): string =>
+    formatMoney(value, {
+      locale,
+      symbol: currencySymbol,
+      position: currencyPosition,
+      rounding: activeCatalog?.rounding ?? "1",
+    });
+
+  function announce(msg: string): void {
+    liveAnnouncement = msg;
+    liveRegion.textContent = msg;
+  }
+
+  function setError(err: unknown): void {
+    const text = err instanceof Error ? err.message : errorMessage(err);
+    alertMessage = { kind: "error", text };
+    announce(text);
+    render();
+  }
+
+  function clearAlert(): void {
+    alertMessage = null;
+  }
+
+  function currentPartitionKey(): string | null {
+    if (!activeRegister || !activeSession) return null;
+    return partitionKey({
+      origin: typeof location !== "undefined" ? location.origin : "http://localhost",
+      userId: uid!,
+      companyId: activeRegister.company_id[0],
+      configId: activeRegister.id,
+      sessionId: activeSession.id,
+    });
+  }
+
+  function newEmptyDraft(partition: string): StoredDraft {
+    return {
+      id: "active",
+      partition,
+      cartKey: generateCartKey(activeRegister?.code ?? "pos"),
+      revision: 1,
+      label: "",
+      updatedAtMs: Date.now(),
+      lines: [],
+      partnerId: null,
+      partnerName: null,
+      memberId: null,
+      memberMaskedCard: null,
+      memberOwnerId: null,
+      memberOwnerName: null,
+      promoCode: "",
+      invoice: false,
+    };
+  }
+
+  async function saveActiveDraft(): Promise<void> {
+    if (!activeDraft) return;
+    try {
+      await storage.putDraft(activeDraft);
+    } catch (err) {
+      alertMessage = { kind: "warn", text: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  function buildCurrentCartInput(forOffline: boolean): CartPayloadInput | null {
+    if (!activeDraft || activeDraft.lines.length === 0) return null;
+    const expectedTotal = forOffline && activeQuote ? activeQuote.total : undefined;
+    return {
+      key: activeDraft.cartKey,
+      lines: activeDraft.lines.map(l => ({ key: l.key, product_id: l.productId, qty: l.qty })),
+      payments: tenders.map(item => ({
+        method_id: item.method_id,
+        amount: item.amount,
+        ...(item.voucher_id !== undefined ? { voucher_id: item.voucher_id } : {}),
+        ...(item.reservation !== undefined ? { reservation: item.reservation } : {}),
+      })),
+      ...(activeDraft.memberId !== null ? { member_id: activeDraft.memberId } : {}),
+      ...(activeDraft.partnerId !== null ? { partner_id: activeDraft.partnerId } : {}),
+      ...(activeDraft.promoCode.trim() ? { code: activeDraft.promoCode.trim() } : {}),
+      ...(activeDraft.invoice ? { invoice: true } : {}),
+      ...(forOffline && activeCatalog ? { catalog_id: activeCatalog.catalog_id } : {}),
+      ...(expectedTotal !== undefined ? { expected_total: expectedTotal } : {}),
+    };
+  }
+
+  function scheduleQuote(immediate = false): void {
+    if (quoteTimer !== null) {
+      clearTimeout(quoteTimer);
+      quoteTimer = null;
+    }
+    if (!activeDraft || activeDraft.lines.length === 0) {
+      quoteAbort?.abort();
+      activeQuote = null;
+      quoteUpdating = false;
+      offlineBlockers = [];
+      offlineCodeNeedsOnline = false;
+      render();
+      return;
+    }
+    const runQuote = () => {
+      void refreshQuoteNow();
+    };
+    if (immediate) runQuote();
+    else quoteTimer = setTimeout(runQuote, 120);
+  }
+
+  async function refreshQuoteNow(): Promise<QuoteResponse | null> {
+    if (disposed || !activeRegister || !activeSession || !activeDraft || activeDraft.lines.length === 0) {
+      activeQuote = null;
+      quoteUpdating = false;
+      return null;
+    }
+    const seq = ++quoteSequence;
+    quoteAbort?.abort();
+    const ac = new AbortController();
+    quoteAbort = ac;
+    quoteUpdating = true;
+    render();
+
+    const cartInput = buildCurrentCartInput(false);
+    if (!cartInput) {
+      quoteUpdating = false;
+      return null;
+    }
+
+    if (online) {
+      try {
+        const quoted = await api.quote(activeSession.id, activeRegister.company_id[0], cartInput, ac.signal);
+        if (disposed || seq !== quoteSequence) return null;
+        activeQuote = quoted;
+        offlineBlockers = [];
+        offlineCodeNeedsOnline = false;
+        quoteUpdating = false;
+        render();
+        return quoted;
+      } catch (err) {
+        if (disposed || seq !== quoteSequence || ac.signal.aborted) return null;
+        // Fall through to offline quote only on network loss; business refusals stay visible!
+        if (err instanceof Error && err.name === "ClientError" && (err as { kind?: string }).kind !== "network") {
+          quoteUpdating = false;
+          setError(err);
+          return null;
+        }
+        online = false;
+      }
+    }
+
+    // Offline exact calculator using frozen catalog
+    if (activeCatalog) {
+      try {
+        const offlineRes = quoteOffline(activeCatalog, cartInput);
+        if (disposed || seq !== quoteSequence) return null;
+        activeQuote = offlineRes.quote;
+        offlineBlockers = offlineRes.blockers;
+        offlineCodeNeedsOnline = offlineRes.codeRequiresOnline;
+        quoteUpdating = false;
+        render();
+        return offlineRes.quote;
+      } catch (err) {
+        if (disposed || seq !== quoteSequence) return null;
+        quoteUpdating = false;
+        setError(err);
+        return null;
+      }
+    }
+    quoteUpdating = false;
+    render();
+    return null;
+  }
+
+  function mutateDraft(updater: (draft: StoredDraft) => StoredDraft, requote = true): void {
+    if (!activeDraft || submittingPayment) return;
+    activeDraft = updater({
+      ...activeDraft,
+      revision: activeDraft.revision + 1,
+      updatedAtMs: Date.now(),
+    });
+    void saveActiveDraft();
+    if (requote) scheduleQuote();
+    else render();
+  }
+
+  function addProductToCart(product: CatalogProduct, incrementQty = Decimal.ONE): void {
+    if (!activeDraft || submittingPayment) return;
+    clearAlert();
+    const existingIdx = activeDraft.lines.findIndex(l => l.productId === product.product_id);
+    if (existingIdx >= 0) {
+      const existing = activeDraft.lines[existingIdx]!;
+      const nextQty = Decimal.parse(existing.qty).add(incrementQty);
+      const nextUnit = frozenUnitPrice(product, nextQty);
+      const nextLines = activeDraft.lines.map((l, idx) =>
+        idx === existingIdx ? { ...l, qty: nextQty.toString(), unitPrice: nextUnit.toString() } : l,
+      );
+      mutateDraft(d => ({ ...d, lines: nextLines }));
+      announce(`${product.name} × ${nextQty.toString()}`);
+    } else {
+      const unit = frozenUnitPrice(product, incrementQty);
+      const line: DraftLine = {
+        key: `line-${activeDraft.revision}-${product.product_id}`,
+        productId: product.product_id,
+        name: product.name,
+        qty: incrementQty.toString(),
+        unitPrice: unit.toString(),
+        barcode: product.barcode,
+      };
+      mutateDraft(d => ({ ...d, lines: [...d.lines, line] }));
+      announce(`${product.name} × ${incrementQty.toString()}`);
+    }
+  }
+
+  function updateLineQty(lineKey: string, nextQty: Decimal): void {
+    if (!activeDraft || submittingPayment) return;
+    if (!nextQty.isPositive()) {
+      mutateDraft(d => ({ ...d, lines: d.lines.filter(l => l.key !== lineKey) }));
+      return;
+    }
+    const nextLines = activeDraft.lines.map(l => {
+      if (l.key !== lineKey) return l;
+      const prod = activeCatalog?.products.find(p => p.product_id === l.productId);
+      const unitPrice = prod ? frozenUnitPrice(prod, nextQty).toString() : l.unitPrice;
+      return { ...l, qty: nextQty.normalize().toString(), unitPrice };
+    });
+    mutateDraft(d => ({ ...d, lines: nextLines }));
+  }
+
+  async function handleScannedValue(rawValue: string, symbology?: string): Promise<void> {
+    if (disposed || submittingPayment) return;
+    if (testScanMode) {
+      lastTestScan = `${rawValue}${symbology ? ` (${symbology})` : ""}`;
+      announce(`Test scan: ${rawValue}`);
+      render();
+      return;
+    }
+    if (tab !== "sell" && tab !== "pay") return;
+    const res = resolveScannedCode(rawValue, scanMode, barcodeIndex, {
+      ...(symbology ? { symbology } : {}),
+      offline: !online,
+    });
+    switch (res.kind) {
+      case "product":
+        addProductToCart(res.product);
+        break;
+      case "ambiguous":
+        ambiguousMatches = { raw: res.raw, matches: res.matches };
+        announce(`Multiple items match barcode ${res.raw}. Choose one.`);
+        render();
+        break;
+      case "not_found":
+        searchQuery = res.raw;
+        alertMessage = { kind: "warn", text: `Barcode "${res.raw}" not found in register catalog. Try manual search.` };
+        announce(alertMessage.text);
+        render();
+        break;
+      case "member":
+        if (!online) {
+          alertMessage = { kind: "warn", text: "Member card lookup requires an online connection." };
+          render();
+          return;
+        }
+        await lookupMemberCard(res.code);
+        break;
+      case "voucher":
+        voucherCodeInput = res.code;
+        tab = "pay";
+        announce(`Voucher code scanned. Enter amount to reserve.`);
+        render();
+        break;
+      case "unsupported":
+        alertMessage = { kind: "warn", text: res.reason };
+        announce(res.reason);
+        render();
+        break;
+    }
+  }
+
+  async function lookupMemberCard(query: string): Promise<void> {
+    if (!activeRegister) return;
+    try {
+      const cards = await api.searchMemberCards(
+        query,
+        activeRegister.membership_program_id?.[0] ?? null,
+        activeRegister.company_id[0],
+      );
+      memberSearchResults = cards;
+      if (cards.length === 1) {
+        attachMemberCard(cards[0]!);
+      } else if (cards.length === 0) {
+        alertMessage = { kind: "warn", text: `No member card matching "${query}" in this register's program.` };
+        render();
+      } else {
+        render();
+      }
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  function attachMemberCard(card: MemberCardRecord, forceReplacePartner = false): void {
+    if (!activeDraft) return;
+    if (
+      !forceReplacePartner &&
+      activeDraft.partnerId !== null &&
+      activeDraft.partnerId !== card.partner_id[0]
+    ) {
+      pendingOwnerSwap = { card };
+      render();
+      return;
+    }
+    pendingOwnerSwap = null;
+    activeMemberCard = card;
+    mutateDraft(d => ({
+      ...d,
+      memberId: card.id,
+      memberMaskedCard: maskMemberCard(card.name) ?? card.name,
+      memberOwnerId: card.partner_id[0],
+      memberOwnerName: card.partner_id[1],
+      partnerId: card.partner_id[0],
+      partnerName: card.partner_id[1],
+    }));
+    announce(`Member attached: ${card.partner_id[1]}`);
+  }
+
+  async function loadRegistersScreen(): Promise<void> {
+    clearAlert();
+    try {
+      registers = await api.listRegisters(currentCompanyId);
+      sessionsByRegister.clear();
+      pendingCountsByRegister.clear();
+      for (const reg of registers) {
+        const list = await api.listSessions(reg.id, reg.company_id[0]);
+        sessionsByRegister.set(reg.id, list);
+        let pending = 0;
+        for (const s of list) {
+          const pk = partitionKey({
+            origin: typeof location !== "undefined" ? location.origin : "http://localhost",
+            userId: uid!,
+            companyId: reg.company_id[0],
+            configId: reg.id,
+            sessionId: s.id,
+          });
+          const q = await storage.getQueue(pk);
+          pending += q.filter(i => i.status === "queued" || i.status === "sending" || i.status === "unknown").length;
+        }
+        pendingCountsByRegister.set(reg.id, pending);
+      }
+    } catch (err) {
+      setError(err);
+    }
+    render();
+  }
+
+  async function enterSession(reg: PosRegisterRecord, session: PosSessionRecord): Promise<void> {
+    clearAlert();
+    queueCoordinator?.dispose();
+    queueCoordinator = null;
+
+    activeRegister = reg;
+    activeSession = session;
+    tenders = [];
+    activeQuote = null;
+    activeMemberCard = null;
+    pendingOwnerSwap = null;
+    ambiguousMatches = null;
+
+    const part = {
+      origin: typeof location !== "undefined" ? location.origin : "http://localhost",
+      userId: uid!,
+      companyId: reg.company_id[0],
+      configId: reg.id,
+      sessionId: session.id,
+    };
+    const pk = partitionKey(part);
+
+    const sym = await api.readCurrencySymbol(reg.currency_id[0], reg.company_id[0]);
+    currencySymbol = sym.symbol;
+    currencyPosition = sym.position;
+
+    if (reg.membership_program_id) {
+      programEarnMeta = await api.readProgramEarnMeta(reg.membership_program_id[0], reg.company_id[0]);
+      if (canMemberService) {
+        try {
+          programRewards = await api.listProgramRewards(reg.membership_program_id[0], reg.company_id[0]);
+        } catch {
+          programRewards = [];
+        }
+      }
+    }
+
+    // Restore cached catalog first, then fetch fresh/delta catalog from server
+    const cached = await storage.getLatestCatalog(pk);
+    if (cached) {
+      activeCatalog = cached;
+      barcodeIndex = buildBarcodeIndex(cached.products);
+    }
+    if (session.state === "open" && online) {
+      try {
+        const delta = await api.loadCatalog(session.id, reg.company_id[0], cached?.catalog_id ?? null);
+        const merged = applyCatalogDelta(cached, delta);
+        activeCatalog = merged;
+        barcodeIndex = buildBarcodeIndex(merged.products);
+        await storage.putCatalog(pk, merged);
+      } catch (err) {
+        if (!cached) setError(err);
+      }
+    }
+
+    // Restore drafts & start queue coordinator
+    const allDrafts = await storage.getDrafts(pk);
+    activeDraft = allDrafts.find(d => d.id === "active") ?? newEmptyDraft(pk);
+    heldDrafts = allDrafts.filter(d => d.id !== "active");
+
+    selectedMethodId = activeCatalog?.payment_methods[0]?.id ?? null;
+
+    queueCoordinator = new PosQueueCoordinator({
+      storage,
+      rpc: env.rpc,
+      partition: part,
+      context: { allowed_company_ids: [reg.company_id[0]], lang: env.editorLocale.lang, tz: env.editorLocale.tz },
+      onUpdate: (items, diag) => {
+        queueItems = [...items];
+        queueDiag = diag;
+        // Prune old catalogs not referenced by any queued item
+        if (activeCatalog) {
+          const keep = new Set<number>([activeCatalog.catalog_id]);
+          for (const item of items) {
+            if (item.catalogId !== null) keep.add(item.catalogId);
+          }
+          void storage.pruneCatalogs(pk, keep);
+        }
+        if (!disposed) render();
+      },
+      onSessionExpired: () => {
+        alertMessage = { kind: "error", text: "Session expired. Sign in again to continue syncing." };
+        render();
+      },
+    });
+    queueItems = await queueCoordinator.recoverOnBoot();
+    if (online) void queueCoordinator.drainOnce();
+
+    eventCursor = (await storage.getMeta<number>(pk, "event_cursor")) ?? 0;
+    bridgeCaps = await bridge.capabilities();
+
+    tab = "sell";
+    if (activeDraft.lines.length > 0) scheduleQuote(true);
+    else render();
+  }
+
+  async function submitPayment(): Promise<void> {
+    if (submittingPayment || !activeRegister || !activeSession || !activeDraft || !queueCoordinator) return;
+    if (drainModePaused) {
+      setError(new Error("New sales are paused in pilot drain mode. Reconcile existing queue entries first."));
+      return;
+    }
+    if (activeDraft.lines.length === 0) {
+      setError(new Error("Add at least one product before payment."));
+      return;
+    }
+    if (activeDraft.invoice && activeDraft.partnerId === null) {
+      setError(new Error(t("Select a customer before requesting an invoice.")));
+      return;
+    }
+
+    submittingPayment = true;
+    clearAlert();
+    render();
+
+    try {
+      const latestQuote = await refreshQuoteNow();
+      if (!latestQuote) throw new Error("Unable to price this receipt before payment.");
+
+      if (!online) {
+        if (!activeCatalog) throw new Error("No valid offline catalog snapshot available.");
+        const offlineCheck = quoteOffline(activeCatalog, buildCurrentCartInput(true)!);
+        if (!offlineCheck.offlineEligible) {
+          throw new Error(offlineCheck.blockers.join(" "));
+        }
+      }
+
+      const totalDec = Decimal.parse(latestQuote.total);
+      let paid = Decimal.ZERO;
+      let cashPaid = Decimal.ZERO;
+      for (const item of tenders) {
+        const amt = Decimal.parse(item.amount);
+        paid = paid.add(amt);
+        if (item.kind === "cash") cashPaid = cashPaid.add(amt);
+      }
+      const change = paid.sub(totalDec);
+      if (change.isNegative()) {
+        throw new Error("Payment does not cover the receipt total.");
+      }
+      if (change.gt(cashPaid)) {
+        throw new Error("Only cash tenders can produce change.");
+      }
+
+      const finalInput = buildCurrentCartInput(!online)!;
+      const withExpected: CartPayloadInput = {
+        ...finalInput,
+        expected_total: latestQuote.total,
+        ...(!online && activeCatalog ? { catalog_id: activeCatalog.catalog_id } : {}),
+      };
+      const payloadJson = encodeCartPayload(withExpected);
+      const cartKey = activeDraft.cartKey;
+      const memberCardDisplay = activeDraft.memberMaskedCard;
+      const draftId = activeDraft.id;
+      const partKey = currentPartitionKey()!;
+
+      // Freeze draft and insert into persistent queue atomically BEFORE network call
+      const queued = await queueCoordinator.enqueueFromDraft({
+        draftId,
+        cartKey,
+        payloadJson,
+        expectedTotal: latestQuote.total,
+        cashReceived: cashPaid.toString(),
+        businessDate: latestQuote.business_date,
+        catalogId: !online && activeCatalog ? activeCatalog.catalog_id : null,
+        offline: !online,
+      });
+
+      // Reset draft immediately for next sale so double-clicks cannot resubmit the old cart
+      activeDraft = newEmptyDraft(partKey);
+      const savedTenders = [...tenders];
+      tenders = [];
+      activeQuote = null;
+      activeMemberCard = null;
+      pendingOwnerSwap = null;
+
+      if (online) {
+        await queueCoordinator.drainOnce(true);
+      }
+      const settled = (await storage.getQueueItem(queued.id)) ?? queued;
+      activeReceiptQueueId = settled.id;
+
+      if (settled.status === "acknowledged" && settled.orderId !== null) {
+        activeReceiptOrderId = settled.orderId;
+        try {
+          const official = await api.readReceipt(settled.orderId, activeRegister.company_id[0]);
+          activeReceiptDoc = buildReceiptDocument({
+            storeName: activeRegister.name,
+            registerCode: activeRegister.code,
+            cashierName: activeSession.cashier_id[1],
+            referenceKey: settled.cartKey,
+            receipt: official,
+            paymentMethods: activeCatalog?.payment_methods ?? [],
+            currencySymbol,
+            locale,
+            memberCard: memberCardDisplay,
+            ...(settled.response?.issued_voucher ? { issuedVoucherCode: settled.response.issued_voucher.code } : {}),
+          });
+        } catch {
+          activeReceiptDoc = buildLocalReceiptFallback(settled, latestQuote, savedTenders, change.toString(), memberCardDisplay);
+        }
+        announce(`${t("Accepted")}: ${settled.receiptNumber ?? settled.cartKey}`);
+      } else {
+        activeReceiptOrderId = settled.orderId;
+        activeReceiptDoc = buildLocalReceiptFallback(settled, latestQuote, savedTenders, change.toString(), memberCardDisplay);
+        announce(statusLabel(settled.status));
+      }
+      tab = "receipt";
+    } catch (err) {
+      setError(err);
+    } finally {
+      submittingPayment = false;
+      render();
+    }
+  }
+
+  function buildLocalReceiptFallback(
+    item: QueuedTransaction,
+    quote: QuoteResponse,
+    usedTenders: readonly ActiveTender[],
+    change: string,
+    maskedCard: string | null,
+  ): ReceiptDocument {
+    return {
+      storeName: activeRegister?.name ?? "POS",
+      registerCode: activeRegister?.code ?? "",
+      receiptNumber: item.receiptNumber ?? `LOCAL/${item.cartKey}`,
+      referenceKey: item.cartKey,
+      cashierName: activeSession?.cashier_id[1] ?? "",
+      timestamp: quote.business_date,
+      state: item.status === "review" ? "review" : item.status === "acknowledged" ? "paid" : "offline_pending",
+      duplicate: false,
+      ...(maskedCard ? { maskedMemberCard: maskedCard } : {}),
+      rounding: quote.rounding,
+      currencySymbol,
+      locale,
+      lines: quote.lines,
+      subtotal: quote.lines
+        .reduce((acc, l) => (l.is_gift ? acc : acc.add(Decimal.parse(l.qty).mul(Decimal.parse(l.unit_price)))), Decimal.ZERO)
+        .normalize()
+        .toString(),
+      discount: quote.discount,
+      tax: quote.tax,
+      total: quote.total,
+      change,
+      payments: usedTenders.map(tnd => ({ label: tnd.methodName, amount: tnd.amount })),
+    };
+  }
+
+  async function printCurrentReceipt(duplicate: boolean): Promise<void> {
+    if (!activeReceiptDoc || !activeRegister) return;
+    const docToPrint: ReceiptDocument = duplicate
+      ? {
+          ...activeReceiptDoc,
+          duplicate: true,
+          duplicateReason: "Cashier reprint",
+          duplicateAt: new Date().toISOString().slice(0, 19).replace("T", " "),
+        }
+      : activeReceiptDoc;
+    const printer = bridgeCaps?.printers.find(p => p.role === "receipt")?.id ?? "browser-default";
+    const job = buildReceiptPrintJob({
+      registerId: activeRegister.id,
+      printerId: printer,
+      documentId: activeReceiptOrderId ?? activeReceiptDoc.referenceKey,
+      receipt: docToPrint,
+      widthMm: paperWidth,
+      copyStatus: duplicate ? "duplicate" : "original",
+      attemptKey: duplicate ? newRequestId().slice(0, 8) : "orig",
+      openDrawer: !duplicate && activeReceiptDoc.payments.some(p => p.label.toLowerCase().includes("tunai") || p.label.toLowerCase().includes("cash")),
+    });
+    const rec = await bridge.submitPrint(job);
+    printJobs.unshift(rec);
+    if (!duplicate && activeReceiptQueueId && queueCoordinator) {
+      await queueCoordinator.markPrinted(activeReceiptQueueId);
+    }
+    if (rec.error) {
+      alertMessage = { kind: "warn", text: `Print status (${rec.status}): ${rec.error}` };
+    } else {
+      announce(`Print job ${rec.status}`);
+    }
+    render();
+  }
+
+  async function openReturnsTab(): Promise<void> {
+    if (!activeRegister) return;
+    tab = "returns";
+    clearAlert();
+    try {
+      recentOrders = await api.listOrders(activeRegister.company_id[0], { state: "paid", query: returnLookupQuery, limit: 25 });
+      if (returnMethodId === null) {
+        returnMethodId = activeCatalog?.payment_methods.find(m => m.kind === "cash")?.id ?? null;
+      }
+    } catch (err) {
+      setError(err);
+    }
+    render();
+  }
+
+  async function openCashTab(): Promise<void> {
+    if (!activeRegister || !activeSession) return;
+    tab = "cash";
+    clearAlert();
+    try {
+      activeSession = await api.readSession(activeSession.id, activeRegister.company_id[0]);
+      cashEvents = await api.listCashEvents(activeSession.id, activeRegister.company_id[0]);
+      if (restaurantInstalled) {
+        openRestaurantChecks = await api.countOpenRestaurantChecks(activeSession.id, activeRegister.company_id[0]);
+      }
+    } catch (err) {
+      setError(err);
+    }
+    render();
+  }
+
+  async function openQueueTab(): Promise<void> {
+    tab = "queue";
+    clearAlert();
+    if (canManager && activeRegister) {
+      try {
+        lateReviewOrders = await api.listOrders(activeRegister.company_id[0], { state: "review", limit: 25 });
+        const sessions = await api.listSessions(activeRegister.id, activeRegister.company_id[0]);
+        sessionsByRegister.set(activeRegister.id, sessions);
+        const openOne = sessions.find(s => s.state === "open");
+        lateReviewTargetSessionId = openOne?.id ?? null;
+      } catch {
+        lateReviewOrders = [];
+      }
+    }
+    render();
+  }
+
+  async function openDevicesTab(): Promise<void> {
+    tab = "devices";
+    clearAlert();
+    bridgeCaps = await bridge.capabilities();
+    render();
+  }
+
+  async function pollEventsNow(): Promise<void> {
+    if (!activeRegister || !online) return;
+    try {
+      const page = await api.pollRegisterEvents(activeRegister.id, activeRegister.company_id[0], eventCursor, 50);
+      if (page.events.length > 0) {
+        const existingIds = new Set(registerEvents.map(e => e.event_id));
+        const fresh = page.events.filter(e => !existingIds.has(e.event_id));
+        registerEvents = [...fresh.reverse(), ...registerEvents].slice(0, 100);
+        eventCursor = page.next_cursor;
+        const pk = currentPartitionKey();
+        if (pk) await storage.putMeta(pk, "event_cursor", eventCursor);
+      }
+      render();
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Render helpers
+  // -------------------------------------------------------------------------
+
+  function renderTopbar(): HTMLElement {
+    const bar = el("header", undefined, "pos-topbar");
+    const left = el("div", undefined, "pos-topbar-group");
+    if (tab !== "registers") {
+      const back = button(t("Back to ERP"), () => {
+        standalone.setStandalone(false);
+        queueCoordinator?.dispose();
+        queueCoordinator = null;
+        activeSession = null;
+        activeRegister = null;
+        activeCatalog = null;
+        tab = "registers";
+        void loadRegistersScreen();
+      }, "pos-btn pos-btn-ghost");
+      back.prepend(icon("log-out"));
+      left.append(back, el("span", undefined, "pos-topbar-divider"));
+    }
+    const titleBox = el("div", undefined, "pos-topbar-brand");
+    titleBox.append(el("h1", activeRegister ? `${activeRegister.name} (${activeRegister.code})` : t("POS Terminal"), "pos-title"));
+    if (activeSession) {
+      titleBox.append(el("div", `${activeSession.name} · ${activeSession.cashier_id[1]}`, "pos-subtitle"));
+    }
+    left.append(titleBox);
+
+    const right = el("div", undefined, "pos-topbar-group");
+
+    if (activeSession) {
+      const navRail = el("nav", undefined, "pos-segmented");
+      navRail.setAttribute("aria-label", t("POS Terminal"));
+      const navBtn = (target: ScreenTab, label: string, ic: Parameters<typeof icon>[0], onClick: () => void) => {
+        const b = button(label, onClick, tab === target ? "pos-btn pos-btn-active" : "pos-btn");
+        b.prepend(icon(ic));
+        return b;
+      };
+      navRail.append(navBtn("sell", t("Sell"), "shopping-cart", () => { tab = "sell"; render(); }));
+      if (canReturns) {
+        navRail.append(navBtn("returns", t("Returns"), "undo-2", () => { void openReturnsTab(); }));
+      }
+      navRail.append(navBtn("cash", t("Cash & Close"), "wallet", () => { void openCashTab(); }));
+      const pendingLabel = queueDiag.pendingCount > 0 ? `${t("Sync Queue")} (${queueDiag.pendingCount})` : t("Sync Queue");
+      navRail.append(navBtn("queue", pendingLabel, "refresh-cw", () => { void openQueueTab(); }));
+      navRail.append(navBtn("devices", t("Devices"), "printer", () => { void openDevicesTab(); }));
+      right.append(navRail);
+    }
+
+    const connBadge = el("span", undefined, `pos-badge ${online ? "pos-badge-ok" : "pos-badge-warn"}`);
+    connBadge.append(el("span", undefined, "pos-status-dot"), document.createTextNode(online ? t("Online") : t("Offline")));
+    right.append(connBadge);
+
+    if (standalone.canInstall()) {
+      const installBtn = button(t("Install POS App"), () => { void standalone.promptInstall(); }, "pos-btn pos-btn-primary");
+      installBtn.prepend(icon("download"));
+      right.append(installBtn);
+    }
+
+    if (activeSession) {
+      if (restaurantInstalled && activeRegister) {
+        const restBtn = button(t("Restaurant"), () => env.run(() => env.open({
+          type: "ir.actions.client",
+          name: "Restaurant & Kitchen",
+          tag: "pos_restaurant.terminal",
+          target: "current",
+          params: { config_id: activeRegister!.id, session_id: activeSession!.id },
+        })), "pos-btn");
+        restBtn.prepend(icon("utensils"));
+        right.append(restBtn);
+      }
+      const fsBtn = button(standalone.isFullscreen() ? t("Exit Fullscreen") : t("Fullscreen"), () => {
+        void standalone.toggleFullscreen();
+      }, "pos-btn pos-btn-ghost");
+      fsBtn.prepend(icon("maximize"));
+      right.append(fsBtn);
+    }
+    bar.append(left, right);
+    return bar;
+  }
+
+  function renderRegistersView(): HTMLElement {
+    const body = el("div", undefined, "pos-body");
+    const container = el("div", undefined, "pos-container");
+
+    const pageHeader = el("div", undefined, "pos-page-header");
+    const headerText = el("div");
+    headerText.append(
+      el("h2", t("POS Terminal"), "pos-page-title"),
+      el("p", "Select a register to launch standalone cashier mode or manage shifts.", "pos-subtitle"),
+    );
+    pageHeader.append(headerText);
+    container.append(pageHeader);
+
+    if (registers.length === 0) {
+      const empty = el("div", undefined, "pos-empty-state");
+      empty.append(
+        icon("store"),
+        el("p", "No active registers available for your account.", "pos-empty-state-title"),
+      );
+      container.append(empty);
+      body.append(container);
+      return body;
+    }
+
+    const grid = el("div", undefined, "pos-register-grid");
+    for (const reg of registers) {
+      const sessions = sessionsByRegister.get(reg.id) ?? [];
+      const openShift = sessions.find(s => s.state === "open");
+      const scheduledShift = sessions.find(s => s.state === "scheduled");
+      const pendingLocal = pendingCountsByRegister.get(reg.id) ?? 0;
+
+      const cardCls = openShift
+        ? "pos-card pos-card-register pos-card-register-open"
+        : scheduledShift
+          ? "pos-card pos-card-register pos-card-register-scheduled"
+          : "pos-card pos-card-register";
+      const card = el("article", undefined, cardCls);
+
+      const head = el("div", undefined, "pos-card-head");
+      const nameWrap = el("div");
+      nameWrap.append(el("h3", reg.name, "pos-title"), el("div", `${reg.code} · ${reg.company_id[1]}`, "pos-subtitle"));
+      const badgeClass = openShift ? "pos-badge pos-badge-ok" : scheduledShift ? "pos-badge pos-badge-warn" : "pos-badge";
+      const statusBadge = el("span", undefined, badgeClass);
+      statusBadge.append(el("span", undefined, "pos-status-dot"), document.createTextNode(openShift ? t("Open") : scheduledShift ? t("Scheduled") : reg.shift_status));
+      head.append(nameWrap, statusBadge);
+      card.append(head);
+
+      const dl = el("dl", undefined, "pos-card-meta");
+      const addMeta = (k: string, v: string) => {
+        dl.append(el("dt", k), el("dd", v));
+      };
+      const featured = openShift ?? scheduledShift ?? sessions[0];
+      if (featured) {
+        addMeta(t("Cashier"), featured.cashier_id[1]);
+        addMeta(t("Opening cash"), formatMoney(featured.opening_cash, { locale, symbol: "Rp", rounding: "1" }));
+      }
+      if (pendingLocal > 0) {
+        addMeta(t("Sync Queue"), t("Local queue pending: {count}", { count: pendingLocal }));
+      }
+      card.append(dl);
+
+      const actions = el("div", undefined, "pos-card-actions");
+      if (openShift) {
+        const resume = button(t("Resume Shift"), () => env.run(() => enterSession(reg, openShift)), "pos-btn pos-btn-primary");
+        resume.prepend(icon("monitor"));
+        actions.append(resume);
+      } else if (scheduledShift) {
+        const openBtn = button(t("Open Shift"), () => env.run(async () => {
+          const opened = await api.openSession(scheduledShift.id, reg.company_id[0]);
+          await enterSession(reg, opened);
+        }), "pos-btn pos-btn-primary");
+        openBtn.prepend(icon("store"));
+        actions.append(openBtn);
+      } else {
+        card.append(el("p", t("No shifts assigned to your account for this register."), "pos-subtitle"));
+        if (canManager && env.openAction) {
+          const sched = button(t("Schedule Shift"), () => env.run(() => env.openAction!({
+            xmlId: "point_of_sale.session_window",
+            viewMode: "form",
+            domain: [["config_id", "=", reg.id]],
+            context: { default_config_id: reg.id },
+          })), "pos-btn pos-btn-primary");
+          sched.prepend(icon("plus"));
+          actions.append(sched);
+        }
+      }
+      if (env.openAction) {
+        const shiftsBtn = button(t("Manage Shifts"), () => env.run(() => env.openAction!({
+          xmlId: "point_of_sale.session_board_window",
+          viewMode: "list",
+          domain: [["config_id", "=", reg.id]],
+          context: {},
+        })), "pos-btn");
+        actions.append(shiftsBtn);
+      }
+      card.append(actions);
+      grid.append(card);
+    }
+
+    container.append(grid);
+    body.append(container);
+    return body;
+  }
+
+  function renderSellView(): HTMLElement {
+    const wrapper = el("div", undefined, "pos-root");
+    const itemCount = activeDraft?.lines.length ?? 0;
+
+    // Mobile switcher (<768px)
+    const mobileTabs = el("div", undefined, "pos-mobile-tabs");
+    mobileTabs.append(
+      button(t("Products"), () => { mobilePane = "catalog"; render(); }, mobilePane === "catalog" ? "pos-btn pos-btn-active" : "pos-btn"),
+      button(t("Cart ({count})", { count: itemCount }), () => { mobilePane = "cart"; render(); }, mobilePane === "cart" ? "pos-btn pos-btn-active" : "pos-btn"),
+    );
+    wrapper.append(mobileTabs);
+
+    const layout = el("div", undefined, "pos-sell-layout");
+    layout.dataset["mobilePane"] = mobilePane;
+
+    // LEFT PANE: Catalog + Search + Scan
+    const catalogPane = el("section", undefined, "pos-pane pos-pane-catalog");
+    const catHead = el("div", undefined, "pos-pane-head");
+    const scanInput = document.createElement("input");
+    scanInput.type = "search";
+    scanInput.className = "pos-input pos-input-grow";
+    scanInput.placeholder = t("Scan barcode or search product…");
+    scanInput.value = searchQuery;
+    scanInput.dataset["posScanInput"] = "true";
+    scanInput.setAttribute("aria-label", t("Scan barcode or search product…"));
+    scanInput.addEventListener("input", () => {
+      searchQuery = scanInput.value;
+      renderCatalogGrid();
+    });
+    scanInput.addEventListener("keydown", e => {
+      if (e.key === "Enter" && scanInput.value.trim()) {
+        e.preventDefault();
+        e.stopPropagation();
+        const code = scanInput.value.trim();
+        scanInput.value = "";
+        searchQuery = "";
+        void handleScannedValue(code);
+      }
+    });
+
+    const modeSelect = document.createElement("select");
+    modeSelect.className = "pos-select";
+    modeSelect.setAttribute("aria-label", t("Scan mode"));
+    for (const [val, lbl] of [["item", t("Item")], ["member", t("Member Card")], ["voucher", t("Voucher")]] as const) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = lbl;
+      opt.selected = scanMode === val;
+      modeSelect.append(opt);
+    }
+    modeSelect.addEventListener("change", () => {
+      scanMode = modeSelect.value as ScanMode;
+    });
+
+    const syncCatBtn = button("", () => env.run(async () => {
+      if (!activeSession || !activeRegister) return;
+      const pk = currentPartitionKey()!;
+      const delta = await api.loadCatalog(activeSession.id, activeRegister.company_id[0], activeCatalog?.catalog_id ?? null);
+      activeCatalog = applyCatalogDelta(activeCatalog, delta);
+      barcodeIndex = buildBarcodeIndex(activeCatalog.products);
+      await storage.putCatalog(pk, activeCatalog);
+      announce(`Catalog #${activeCatalog.catalog_id} synced.`);
+      render();
+    }), "pos-btn");
+    syncCatBtn.setAttribute("aria-label", "Refresh catalog");
+    syncCatBtn.append(icon("refresh-cw"));
+    catHead.append(scanInput, modeSelect, syncCatBtn);
+
+    const catScroll = el("div", undefined, "pos-pane-scroll");
+    const grid = el("div", undefined, "pos-catalog-grid");
+
+    const renderCatalogGrid = () => {
+      grid.replaceChildren();
+      const q = searchQuery.trim().toLowerCase();
+      const all = activeCatalog?.products ?? [];
+      const filtered = q
+        ? all.filter(p => p.name.toLowerCase().includes(q) || (p.barcode ?? "").toLowerCase().includes(q))
+        : all;
+      if (filtered.length === 0) {
+        grid.append(el("p", t("No matching products."), "pos-subtitle"));
+        return;
+      }
+      for (const product of filtered) {
+        const basePrice = frozenUnitPrice(product, Decimal.ONE);
+        const tile = button("", () => addProductToCart(product), "pos-product-tile");
+        const info = el("div", undefined, "pos-product-info");
+        info.append(
+          el("span", product.name, "pos-product-name"),
+          el("span", product.barcode ?? `#${product.product_id}`, "pos-product-code"),
+        );
+        tile.append(info, el("span", money(basePrice), "pos-product-price"));
+        grid.append(tile);
+      }
+    };
+    renderCatalogGrid();
+
+    if (ambiguousMatches) {
+      const box = el("div", undefined, "pos-alert pos-alert-warn");
+      const msg = el("div");
+      msg.append(el("strong", `Multiple products match "${ambiguousMatches.raw}": `));
+      for (const m of ambiguousMatches.matches) {
+        msg.append(button(m.name, () => {
+          ambiguousMatches = null;
+          addProductToCart(m);
+        }, "pos-btn"));
+      }
+      box.append(msg, button("Cancel", () => { ambiguousMatches = null; render(); }, "pos-btn"));
+      catScroll.append(box);
+    }
+
+    catScroll.append(grid);
+    catalogPane.append(catHead, catScroll);
+
+    // RIGHT PANE: Cart + Member/Customer + Promo + Totals + Pay
+    const cartPane = el("section", undefined, "pos-pane pos-pane-cart");
+    const cartHead = el("div", undefined, "pos-pane-head");
+    cartHead.append(el("h2", t("Cart ({count})", { count: itemCount }), "pos-title"));
+    if (quoteUpdating) {
+      cartHead.append(el("span", t("Updating prices…"), "pos-badge pos-badge-warn"));
+    }
+    const cartHeadActions = el("div", undefined, "pos-pane-head-actions");
+    const holdBtn = button(t("Hold Draft"), () => env.run(async () => {
+      if (!activeDraft || activeDraft.lines.length === 0) return;
+      const pk = currentPartitionKey()!;
+      const held: StoredDraft = {
+        ...activeDraft,
+        id: `held:${newRequestId().slice(0, 8)}`,
+        label: activeDraft.partnerName ?? activeDraft.lines[0]?.name ?? activeDraft.cartKey,
+        updatedAtMs: Date.now(),
+      };
+      await storage.putDraft(held);
+      heldDrafts = [held, ...heldDrafts];
+      activeDraft = newEmptyDraft(pk);
+      await storage.putDraft(activeDraft);
+      activeQuote = null;
+      render();
+    }), "pos-btn pos-btn-sm");
+    holdBtn.disabled = itemCount === 0;
+
+    const clearBtn = button(t("Clear Cart"), () => {
+      if (!activeDraft) return;
+      mutateDraft(d => ({ ...d, lines: [], promoCode: "", invoice: false }));
+    }, "pos-btn pos-btn-sm pos-btn-ghost");
+    clearBtn.disabled = itemCount === 0;
+    cartHeadActions.append(holdBtn, clearBtn);
+    cartHead.append(cartHeadActions);
+
+    const cartScroll = el("div", undefined, "pos-pane-scroll");
+
+    // Held drafts list (device-local)
+    if (heldDrafts.length > 0) {
+      const heldBox = el("details", undefined, "pos-details");
+      heldBox.append(el("summary", t("Held Drafts ({count})", { count: heldDrafts.length })));
+      heldBox.append(el("p", t("Held drafts are stored on this device only."), "pos-subtitle"));
+      for (const hd of heldDrafts) {
+        const row = el("div", undefined, "pos-row-between");
+        const actGrp = el("div", undefined, "pos-row");
+        actGrp.append(
+          button(t("Resume"), () => env.run(async () => {
+            const pk = currentPartitionKey()!;
+            await storage.deleteDraft(pk, hd.id);
+            heldDrafts = heldDrafts.filter(x => x.id !== hd.id);
+            activeDraft = { ...hd, id: "active", updatedAtMs: Date.now() };
+            await storage.putDraft(activeDraft);
+            scheduleQuote(true);
+          }), "pos-btn pos-btn-sm"),
+          button(t("Discard"), () => env.run(async () => {
+            const pk = currentPartitionKey()!;
+            await storage.deleteDraft(pk, hd.id);
+            heldDrafts = heldDrafts.filter(x => x.id !== hd.id);
+            render();
+          }), "pos-btn pos-btn-sm pos-btn-danger"),
+        );
+        row.append(el("span", `${hd.label || hd.cartKey} (${hd.lines.length})`), actGrp);
+        heldBox.append(row);
+      }
+      cartScroll.append(heldBox);
+    }
+
+    // Cart items
+    const quotedByKey = new Map(activeQuote?.lines.map(l => [l.key, l]) ?? []);
+    const cartList = el("div", undefined, "pos-cart-list");
+    if (!activeDraft || activeDraft.lines.length === 0) {
+      const emptyCart = el("div", undefined, "pos-empty-state");
+      emptyCart.append(
+        icon("shopping-cart"),
+        el("p", t("Cart is empty. Scan a barcode or pick a product."), "pos-subtitle"),
+      );
+      cartList.append(emptyCart);
+    } else {
+      for (const line of activeDraft.lines) {
+        const qLine = quotedByKey.get(line.key);
+        const row = el("div", undefined, "pos-cart-row");
+        const top = el("div", undefined, "pos-cart-row-top");
+        const displayTotal = qLine ? qLine.total : Decimal.parse(line.qty).mul(Decimal.parse(line.unitPrice)).toString();
+        top.append(el("span", line.name, "pos-cart-row-name"), el("span", money(displayTotal), "pos-cart-row-total pos-num"));
+        row.append(top);
+
+        const sub = el("div", undefined, "pos-subtitle");
+        const unitStr = money(qLine ? qLine.unit_price : line.unitPrice);
+        sub.textContent = qLine && !Decimal.parse(qLine.discount).isZero()
+          ? `${unitStr} · ${t("Discount")} -${money(qLine.discount)}`
+          : unitStr;
+        row.append(sub);
+
+        const ctrls = el("div", undefined, "pos-cart-row-controls");
+        const qtyGroup = el("div", undefined, "pos-qty-group");
+        const decBtn = button("−", () => updateLineQty(line.key, Decimal.parse(line.qty).sub(Decimal.ONE)), "pos-btn");
+        decBtn.setAttribute("aria-label", `Decrease quantity of ${line.name}`);
+        const qtyIn = document.createElement("input");
+        qtyIn.type = "text";
+        qtyIn.inputMode = "decimal";
+        qtyIn.className = "pos-input pos-qty-input";
+        qtyIn.value = line.qty;
+        qtyIn.setAttribute("aria-label", `Quantity of ${line.name}`);
+        qtyIn.addEventListener("change", () => {
+          const parsed = parseUserDecimal(qtyIn.value, locale);
+          if (parsed) updateLineQty(line.key, parsed);
+          else qtyIn.value = line.qty;
+        });
+        const incBtn = button("+", () => updateLineQty(line.key, Decimal.parse(line.qty).add(Decimal.ONE)), "pos-btn");
+        incBtn.setAttribute("aria-label", `Increase quantity of ${line.name}`);
+        qtyGroup.append(decBtn, qtyIn, incBtn);
+
+        const remBtn = button("", () => updateLineQty(line.key, Decimal.ZERO), "pos-btn pos-btn-sm pos-btn-danger");
+        remBtn.setAttribute("aria-label", `${t("Remove")} ${line.name}`);
+        remBtn.append(icon("trash"));
+        ctrls.append(qtyGroup, remBtn);
+        row.append(ctrls);
+        cartList.append(row);
+      }
+
+      // Render promotional gift lines separately (non-editable)
+      for (const qLine of activeQuote?.lines ?? []) {
+        if (!qLine.is_gift) continue;
+        const gRow = el("div", undefined, "pos-cart-row");
+        const top = el("div", undefined, "pos-cart-row-top");
+        top.append(
+          el("span", `${qLine.name} × ${qLine.qty}`, "pos-cart-row-name"),
+          el("span", t("Gift"), "pos-badge pos-badge-ok"),
+        );
+        gRow.append(top);
+        cartList.append(gRow);
+      }
+    }
+    cartScroll.append(cartList);
+
+    // Customer & Member lookup block (clean inset sub-panel)
+    const memberBox = el("div", undefined, "pos-subpanel");
+    const memberHead = el("div", undefined, "pos-row-between");
+    memberHead.append(el("span", t("Customer & Member"), "pos-section-label"));
+    if (activeDraft?.partnerName || activeDraft?.memberMaskedCard) {
+      memberHead.append(button(t("Remove"), () => {
+        activeMemberCard = null;
+        pendingOwnerSwap = null;
+        mutateDraft(d => ({
+          ...d,
+          partnerId: null,
+          partnerName: null,
+          memberId: null,
+          memberMaskedCard: null,
+          memberOwnerId: null,
+          memberOwnerName: null,
+        }));
+      }, "pos-btn pos-btn-sm pos-btn-ghost"));
+    }
+    memberBox.append(memberHead);
+    if (activeDraft?.partnerName || activeDraft?.memberMaskedCard) {
+      const infoRow = el("div", undefined, "pos-row");
+      if (activeDraft.partnerName) infoRow.append(el("span", activeDraft.partnerName, "pos-badge pos-badge-accent"));
+      if (activeDraft.memberMaskedCard) {
+        infoRow.append(el("span", `${t("Member Card")}: ${activeDraft.memberMaskedCard}`, "pos-badge pos-badge-ok"));
+      }
+      if (activeMemberCard) {
+        infoRow.append(el("span", `${t("Posted points")}: ${activeMemberCard.balance}`, "pos-subtitle"));
+        if (programEarnMeta && activeQuote) {
+          const earnStep = Decimal.parse(programEarnMeta.earn_step);
+          if (earnStep.isPositive()) {
+            const merch = Decimal.parse(activeQuote.total).sub(Decimal.parse(activeQuote.tax)).max(Decimal.ZERO);
+            const est = merch.div(earnStep).floor();
+            infoRow.append(el("span", `${t("Estimated earn")}: +${est.toString()}`, "pos-badge pos-badge-ok"));
+          }
+        }
+        if (online) {
+          infoRow.append(button(t("Refresh Balance"), () => env.run(async () => {
+            if (!activeMemberCard || !activeRegister) return;
+            const bal = await api.refreshMemberBalance(activeMemberCard.id, activeRegister.company_id[0]);
+            activeMemberCard = { ...activeMemberCard, balance: bal };
+            render();
+          }), "pos-btn pos-btn-sm"));
+        }
+      }
+      memberBox.append(infoRow);
+    }
+
+    if (pendingOwnerSwap) {
+      const swap = el("div", undefined, "pos-alert pos-alert-warn");
+      swap.append(
+        el("span", t("Member card belongs to {owner}. Replace current customer?", { owner: pendingOwnerSwap.card.partner_id[1] })),
+        el("div", undefined, "pos-row"),
+      );
+      const btns = swap.lastElementChild!;
+      btns.append(
+        button(t("Replace customer"), () => attachMemberCard(pendingOwnerSwap!.card, true), "pos-btn pos-btn-sm pos-btn-primary"),
+        button(t("Keep current"), () => { pendingOwnerSwap = null; render(); }, "pos-btn pos-btn-sm"),
+      );
+      memberBox.append(swap);
+    }
+
+    const searchMemberRow = el("div", undefined, "pos-search-inline");
+    const memberInput = document.createElement("input");
+    memberInput.type = "text";
+    memberInput.className = "pos-input";
+    memberInput.placeholder = t("Find member card or customer…");
+    const findMemberBtn = button("Member", () => env.run(() => lookupMemberCard(memberInput.value)), "pos-btn pos-btn-sm");
+    findMemberBtn.disabled = !online;
+    const findPartnerBtn = button("Customer", () => env.run(async () => {
+      if (!activeRegister) return;
+      partnerSearchResults = await api.searchPartners(memberInput.value, activeRegister.company_id[0]);
+      render();
+    }), "pos-btn pos-btn-sm");
+    findPartnerBtn.disabled = !online;
+    searchMemberRow.append(memberInput, findMemberBtn, findPartnerBtn);
+    memberBox.append(searchMemberRow);
+
+    if (memberSearchResults.length > 0) {
+      const resRow = el("div", undefined, "pos-row");
+      for (const card of memberSearchResults) {
+        resRow.append(button(`${card.name} · ${card.partner_id[1]} (${card.balance} pts)`, () => {
+          memberSearchResults = [];
+          attachMemberCard(card);
+        }, "pos-btn pos-btn-sm"));
+      }
+      memberBox.append(resRow);
+    }
+    if (partnerSearchResults.length > 0) {
+      const resRow = el("div", undefined, "pos-row");
+      for (const p of partnerSearchResults) {
+        resRow.append(button(p.phone ? `${p.name} (${p.phone})` : p.name, () => {
+          partnerSearchResults = [];
+          mutateDraft(d => ({ ...d, partnerId: p.id, partnerName: p.name }));
+        }, "pos-btn pos-btn-sm"));
+      }
+      memberBox.append(resRow);
+    }
+
+    // Membership Desk point redemption (shown only when server authorized `can_member_service`)
+    if (canMemberService && activeMemberCard && online && activeRegister) {
+      const redeemDetails = el("details", undefined, "pos-details");
+      redeemDetails.append(el("summary", t("Redeem Points")));
+      const ptsRow = el("div", undefined, "pos-row");
+      const ptsInput = document.createElement("input");
+      ptsInput.type = "number";
+      ptsInput.min = "1";
+      ptsInput.className = "pos-input pos-input-grow";
+      ptsInput.placeholder = "Points -> Voucher";
+      ptsRow.append(ptsInput, button("Redeem Voucher", () => env.run(async () => {
+        const pts = Number(ptsInput.value);
+        if (!Number.isSafeInteger(pts) || pts <= 0) throw new Error("Enter positive points.");
+        const ref = `POS-RED-${newRequestId().slice(0, 8)}`;
+        await api.redeemVoucherPoints(activeMemberCard!.id, activeRegister!.company_id[0], ref, pts);
+        const bal = await api.refreshMemberBalance(activeMemberCard!.id, activeRegister!.company_id[0]);
+        activeMemberCard = { ...activeMemberCard!, balance: bal };
+        env.notice("Voucher issued from member points.");
+        render();
+      }), "pos-btn pos-btn-sm"));
+      redeemDetails.append(ptsRow);
+      for (const rew of programRewards) {
+        const rr = el("div", undefined, "pos-row-between");
+        rr.append(
+          el("span", `${rew.name} (${rew.points_cost} pts)`),
+          button("Redeem", () => env.run(async () => {
+            const ref = `POS-RWD-${newRequestId().slice(0, 8)}`;
+            await api.redeemReward(activeMemberCard!.id, activeRegister!.company_id[0], ref, rew.id, 1);
+            const bal = await api.refreshMemberBalance(activeMemberCard!.id, activeRegister!.company_id[0]);
+            activeMemberCard = { ...activeMemberCard!, balance: bal };
+            env.notice(`Redeemed ${rew.name}.`);
+            render();
+          }), "pos-btn pos-btn-sm"),
+        );
+        redeemDetails.append(rr);
+      }
+      memberBox.append(redeemDetails);
+    }
+    cartScroll.append(memberBox);
+
+    // Promo code input + applied / rejected list (clean inset sub-panel)
+    const promoBox = el("div", undefined, "pos-subpanel");
+    promoBox.append(el("span", t("Promo code"), "pos-section-label"));
+    const promoRow = el("div", undefined, "pos-row");
+    const promoInput = document.createElement("input");
+    promoInput.type = "text";
+    promoInput.className = "pos-input pos-input-grow";
+    promoInput.placeholder = t("Promo code");
+    promoInput.value = activeDraft?.promoCode ?? "";
+    const applyPromoBtn = button(t("Apply"), () => {
+      mutateDraft(d => ({ ...d, promoCode: promoInput.value.trim() }));
+    }, "pos-btn");
+    promoRow.append(promoInput, applyPromoBtn);
+    if (activeDraft?.promoCode) {
+      promoRow.append(button(t("Remove"), () => {
+        mutateDraft(d => ({ ...d, promoCode: "" }));
+      }, "pos-btn pos-btn-ghost"));
+    }
+    promoBox.append(promoRow);
+
+    if (activeQuote && (activeQuote.promotion.applications.length > 0 || activeQuote.promotion.rejected.length > 0)) {
+      const plist = el("div", undefined, "pos-promo-list");
+      for (const app of activeQuote.promotion.applications) {
+        plist.append(el("div", `✓ ${app.name} (-${money(app.discount)})`, "pos-badge pos-badge-ok"));
+      }
+      for (const rej of activeQuote.promotion.rejected) {
+        plist.append(el("div", `• ${describeRejectionReason(rej)}`, "pos-subtitle"));
+      }
+      promoBox.append(plist);
+    }
+    cartScroll.append(promoBox);
+
+    // Cart footer: Totals + Pay button
+    const cartFoot = el("div", undefined, "pos-pane-foot");
+    const subtotalVal = activeDraft?.lines
+      .reduce((acc, l) => acc.add(Decimal.parse(l.qty).mul(Decimal.parse(l.unitPrice))), Decimal.ZERO)
+      .toString() ?? "0";
+    const discVal = activeQuote?.discount ?? "0";
+    const taxVal = activeQuote?.tax ?? "0";
+    const totalVal = activeQuote?.total ?? subtotalVal;
+
+    const sumGrid = el("div", undefined, "pos-summary-grid");
+    sumGrid.append(el("span", t("Subtotal")), el("span", money(subtotalVal), "pos-num"));
+    if (!Decimal.parse(discVal).isZero()) {
+      sumGrid.append(el("span", t("Discount")), el("span", `-${money(discVal)}`, "pos-num pos-summary-discount"));
+    }
+    if (!Decimal.parse(taxVal).isZero()) {
+      sumGrid.append(el("span", t("Tax")), el("span", money(taxVal), "pos-num"));
+    }
+    sumGrid.append(
+      el("span", t("Total"), "pos-summary-grand"),
+      el("span", money(totalVal), "pos-summary-grand pos-num"),
+    );
+    cartFoot.append(sumGrid);
+
+    const payBtn = button(t("Pay {amount}", { amount: money(totalVal) }), () => {
+      if (!activeDraft || activeDraft.lines.length === 0) return;
+      tab = "pay";
+      tenderAmountInput = totalVal;
+      void refreshQuoteNow();
+    }, "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
+    payBtn.disabled = itemCount === 0 || drainModePaused;
+    payBtn.prepend(icon("credit-card"));
+    cartFoot.append(payBtn);
+
+    cartPane.append(cartHead, cartScroll, cartFoot);
+    layout.append(catalogPane, cartPane);
+    wrapper.append(layout);
+    return wrapper;
+  }
+
+  function renderPayView(): HTMLElement {
+    const body = el("div", undefined, "pos-body");
+    const split = el("div", undefined, "pos-split-screen");
+
+    const totalDec = Decimal.parse(activeQuote?.total ?? "0");
+    let paidDec = Decimal.ZERO;
+    for (const item of tenders) paidDec = paidDec.add(Decimal.parse(item.amount));
+    const remaining = totalDec.sub(paidDec).max(Decimal.ZERO);
+    const change = paidDec.sub(totalDec).max(Decimal.ZERO);
+
+    // Left: Payment methods & input
+    const leftCard = el("div", undefined, "pos-card");
+    const head = el("div", undefined, "pos-card-header");
+    const headLeft = el("div", undefined, "pos-row");
+    const backBtn = button(t("Back to Cart"), () => { tab = "sell"; render(); }, "pos-btn pos-btn-ghost");
+    backBtn.prepend(icon("chevron-left"));
+    headLeft.append(backBtn, el("h2", t("Payment"), "pos-title"));
+    head.append(headLeft);
+    leftCard.append(head);
+
+    if (!online) {
+      const offNote = el("div", undefined, "pos-alert pos-alert-warn");
+      offNote.append(el("span", offlineBlockers.length > 0 ? offlineBlockers.join(" ") : t("Offline mode: cash only")));
+      if (offlineCodeNeedsOnline && activeDraft?.promoCode) {
+        offNote.append(button("Remove code & continue cash", () => {
+          mutateDraft(d => ({ ...d, promoCode: "" }));
+        }, "pos-btn pos-btn-sm"));
+      }
+      leftCard.append(offNote);
+    }
+
+    const methods = activeCatalog?.payment_methods ?? [];
+    const methodLabel = el("span", "Payment Method", "pos-section-label");
+    const methodRow = el("div", undefined, "pos-row");
+    for (const m of methods) {
+      const disabledOffline = !online && m.kind !== "cash";
+      const btn = button(m.name, () => {
+        selectedMethodId = m.id;
+        tenderAmountInput = remaining.isPositive() ? remaining.toString() : totalDec.toString();
+        render();
+      }, selectedMethodId === m.id ? "pos-btn pos-btn-active" : "pos-btn");
+      btn.disabled = disabledOffline || submittingPayment;
+      methodRow.append(btn);
+    }
+    leftCard.append(methodLabel, methodRow);
+
+    const activeMethod = methods.find(m => m.id === selectedMethodId) ?? methods[0] ?? null;
+
+    if (activeMethod?.kind === "voucher") {
+      if (!online) {
+        leftCard.append(el("p", t("Vouchers require an online connection."), "pos-subtitle"));
+      } else {
+        const vForm = el("div", undefined, "pos-form-grid");
+        const codeField = el("div", undefined, "pos-field");
+        codeField.append(el("label", t("Voucher code")));
+        const codeIn = document.createElement("input");
+        codeIn.className = "pos-input";
+        codeIn.placeholder = t("Voucher code");
+        codeIn.value = voucherCodeInput;
+        codeIn.addEventListener("input", () => { voucherCodeInput = codeIn.value; });
+        codeField.append(codeIn);
+
+        const amtField = el("div", undefined, "pos-field");
+        amtField.append(el("label", t("Voucher amount")));
+        const amtIn = document.createElement("input");
+        amtIn.className = "pos-input pos-num";
+        amtIn.inputMode = "decimal";
+        amtIn.placeholder = t("Voucher amount");
+        amtIn.value = voucherAmountInput || remaining.toString();
+        amtIn.addEventListener("input", () => { voucherAmountInput = amtIn.value; });
+        amtField.append(amtIn);
+
+        const reserveBtn = button(t("Reserve Voucher"), () => env.run(async () => {
+          if (!activeRegister || !activeDraft) return;
+          const parsed = parseUserDecimal(amtIn.value, locale);
+          if (!parsed || !parsed.isPositive()) throw new Error("Enter a positive voucher amount.");
+          const ref = `RES-${activeDraft.cartKey}-${newRequestId().slice(0, 6)}`;
+          const voucherId = await api.reserveVoucher(
+            codeIn.value.trim(),
+            ref,
+            parsed.normalize().toString(),
+            activeRegister.company_id[0],
+          );
+          tenders = [
+            ...tenders,
+            {
+              method_id: activeMethod.id,
+              methodName: activeMethod.name,
+              kind: "voucher",
+              amount: parsed.normalize().toString(),
+              voucher_id: voucherId,
+              reservation: ref,
+            },
+          ];
+          voucherCodeInput = "";
+          voucherAmountInput = "";
+          await refreshQuoteNow();
+        }), "pos-btn pos-btn-primary");
+        reserveBtn.disabled = submittingPayment;
+        vForm.append(codeField, amtField, reserveBtn);
+        leftCard.append(vForm);
+      }
+    } else if (activeMethod) {
+      const quickLabel = el("span", "Quick Amounts", "pos-section-label");
+      const quickRow = el("div", undefined, "pos-quick-grid");
+      const exactBtn = button(`${t("Exact")} (${money(remaining.isPositive() ? remaining : totalDec)})`, () => {
+        tenderAmountInput = (remaining.isPositive() ? remaining : totalDec).toString();
+        render();
+      }, "pos-btn");
+      quickRow.append(exactBtn);
+      const denoms = currencySymbol === "Rp" ? ["10000", "20000", "50000", "100000"] : ["10", "20", "50", "100"];
+      for (const d of denoms) {
+        quickRow.append(button(money(d), () => {
+          tenderAmountInput = d;
+          render();
+        }, "pos-btn"));
+      }
+      leftCard.append(quickLabel, quickRow);
+
+      const inputRow = el("div", undefined, "pos-row");
+      const amtIn = document.createElement("input");
+      amtIn.type = "text";
+      amtIn.inputMode = "decimal";
+      amtIn.className = "pos-input pos-input-grow pos-input-amount pos-num";
+      amtIn.value = tenderAmountInput;
+      amtIn.setAttribute("aria-label", t("Amount"));
+      amtIn.addEventListener("input", () => { tenderAmountInput = amtIn.value; });
+
+      const addBtn = button(t("Add Tender"), () => {
+        const parsed = parseUserDecimal(amtIn.value, locale);
+        if (!parsed || !parsed.isPositive()) {
+          setError(new Error("Enter a positive payment amount."));
+          return;
+        }
+        tenders = [
+          ...tenders,
+          {
+            method_id: activeMethod.id,
+            methodName: activeMethod.name,
+            kind: activeMethod.kind,
+            amount: parsed.normalize().toString(),
+          },
+        ];
+        tenderAmountInput = "";
+        void refreshQuoteNow();
+      }, "pos-btn pos-btn-lg");
+      addBtn.disabled = submittingPayment;
+      inputRow.append(amtIn, addBtn);
+      leftCard.append(inputRow);
+    }
+
+    // Customer invoice toggle
+    const invLabel = el("label", undefined, "pos-checkbox-row");
+    const invCheck = document.createElement("input");
+    invCheck.type = "checkbox";
+    invCheck.checked = activeDraft?.invoice ?? false;
+    invCheck.disabled = !online || submittingPayment;
+    invCheck.addEventListener("change", () => {
+      mutateDraft(d => ({ ...d, invoice: invCheck.checked }));
+    });
+    invLabel.append(invCheck, el("span", t("Issue customer invoice")));
+    leftCard.append(invLabel);
+    if (activeDraft?.invoice && activeDraft.partnerId === null) {
+      leftCard.append(el("p", t("Select a customer before requesting an invoice."), "pos-badge pos-badge-err"));
+    }
+
+    // Right: Tender summary & Receive CTA
+    const rightCard = el("div", undefined, "pos-card");
+    const rightHead = el("div", undefined, "pos-card-header");
+    rightHead.append(el("h2", "Summary", "pos-title"));
+    rightCard.append(rightHead);
+
+    const kpiBox = el("div", undefined, "pos-kpi-box");
+    const sum = el("div", undefined, "pos-summary-grid");
+    sum.append(
+      el("span", t("Total")), el("strong", money(totalDec), "pos-num"),
+      el("span", t("Total paid")), el("span", money(paidDec), "pos-num"),
+      el("span", t("Amount due"), "pos-summary-grand"), el("strong", money(remaining), "pos-summary-grand pos-num"),
+      el("span", t("Change")), el("strong", money(change), "pos-num"),
+    );
+    kpiBox.append(sum);
+    rightCard.append(kpiBox);
+
+    if (tenders.length > 0) {
+      const tList = el("div", undefined, "pos-tender-list");
+      for (let i = 0; i < tenders.length; i++) {
+        const tnd = tenders[i]!;
+        const row = el("div", undefined, "pos-tender-row");
+        row.append(el("span", `${tnd.methodName}: ${money(tnd.amount)}`));
+        const removeBtn = button(tnd.kind === "voucher" ? t("Release Voucher") : t("Remove"), () => env.run(async () => {
+          if (tnd.kind === "voucher" && tnd.voucher_id && tnd.reservation && activeRegister) {
+            await api.releaseVoucher(tnd.voucher_id, tnd.reservation, activeRegister.company_id[0]);
+          }
+          tenders = tenders.filter((_, idx) => idx !== i);
+          await refreshQuoteNow();
+        }), "pos-btn pos-btn-sm pos-btn-danger");
+        removeBtn.disabled = submittingPayment;
+        row.append(removeBtn);
+        tList.append(row);
+      }
+      rightCard.append(tList);
+    }
+
+    const canConfirm =
+      !submittingPayment &&
+      !quoteUpdating &&
+      !drainModePaused &&
+      paidDec.gte(totalDec) &&
+      (!activeDraft?.invoice || activeDraft.partnerId !== null) &&
+      (online || (offlineBlockers.length === 0 && storage.durable));
+
+    const receiveBtn = button(
+      submittingPayment ? t("Submitting…") : t("Receive {amount}", { amount: money(totalDec) }),
+      () => { void submitPayment(); },
+      "pos-btn pos-btn-primary pos-btn-lg pos-btn-block",
+    );
+    receiveBtn.disabled = !canConfirm;
+    receiveBtn.prepend(icon("badge-check"));
+    rightCard.append(receiveBtn);
+
+    split.append(leftCard, rightCard);
+    body.append(split);
+    return body;
+  }
+
+  function renderReceiptView(): HTMLElement {
+    const body = el("div", undefined, "pos-body");
+    const split = el("div", undefined, "pos-split-screen");
+
+    const previewCard = el("div", undefined, "pos-card");
+    const stage = el("div", undefined, "pos-receipt-stage");
+    if (activeReceiptDoc) {
+      stage.append(renderReceiptElement(activeReceiptDoc, paperWidth));
+    } else {
+      stage.append(el("p", "No receipt selected.", "pos-subtitle"));
+    }
+    previewCard.append(stage);
+
+    const ctrlCard = el("div", undefined, "pos-card");
+    const ctrlHead = el("div", undefined, "pos-card-header");
+    ctrlHead.append(el("h2", t("Receipt"), "pos-title"));
+    ctrlCard.append(ctrlHead);
+
+    const widthRow = el("div", undefined, "pos-row-between");
+    const widthSeg = el("div", undefined, "pos-segmented");
+    widthSeg.append(
+      button("58 mm", () => { paperWidth = 58; render(); }, paperWidth === 58 ? "pos-btn pos-btn-active" : "pos-btn"),
+      button("80 mm", () => { paperWidth = 80; render(); }, paperWidth === 80 ? "pos-btn pos-btn-active" : "pos-btn"),
+    );
+    widthRow.append(el("span", t("Paper width"), "pos-section-label"), widthSeg);
+    ctrlCard.append(widthRow);
+
+    const actions = el("div", undefined, "pos-row");
+    const printBtn = button(t("Print"), () => env.run(() => printCurrentReceipt(false)), "pos-btn pos-btn-primary pos-btn-lg");
+    printBtn.prepend(icon("printer"));
+    const reprintBtn = button(t("Reprint"), () => env.run(() => printCurrentReceipt(true)), "pos-btn pos-btn-lg");
+    const nextBtn = button(t("Next Transaction"), () => {
+      tab = "sell";
+      render();
+    }, "pos-btn pos-btn-lg");
+    nextBtn.prepend(icon("plus"));
+    actions.append(printBtn, reprintBtn, nextBtn);
+
+    if (activeReceiptOrderId !== null) {
+      const openRec = button("Open ERP Record", () => env.run(() => env.open({
+        type: "ir.actions.act_window",
+        name: "Receipt",
+        res_model: "pos.order",
+        res_id: activeReceiptOrderId!,
+        views: [[false, "form"]],
+        target: "current",
+      })), "pos-btn");
+      openRec.prepend(icon("external-link"));
+      actions.append(openRec);
+    }
+    ctrlCard.append(actions);
+
+    split.append(previewCard, ctrlCard);
+    body.append(split);
+    return body;
+  }
+
+  function renderReturnsView(): HTMLElement {
+    const body = el("div", undefined, "pos-body");
+    const split = el("div", undefined, "pos-split-screen");
+
+    // Left: Receipt lookup
+    const lookupCard = el("div", undefined, "pos-card");
+    const lookupHead = el("div", undefined, "pos-card-header");
+    lookupHead.append(el("h2", t("Lookup Receipt"), "pos-title"));
+    lookupCard.append(lookupHead);
+    const searchRow = el("div", undefined, "pos-row");
+    const qIn = document.createElement("input");
+    qIn.className = "pos-input pos-input-grow";
+    qIn.placeholder = "POS/…";
+    qIn.value = returnLookupQuery;
+    qIn.addEventListener("input", () => { returnLookupQuery = qIn.value; });
+    searchRow.append(qIn, button("Search", () => { void openReturnsTab(); }, "pos-btn"));
+    lookupCard.append(searchRow);
+
+    const ordList = el("div", undefined, "pos-tender-list");
+    for (const ord of recentOrders) {
+      const pick = button(`${ord.name} · ${money(ord.total)}`, () => env.run(async () => {
+        if (!activeRegister) return;
+        returnOrder = ord;
+        returnLines = await api.listOrderLines(ord.id, activeRegister.company_id[0]);
+        returnQtys = new Map();
+        for (const l of returnLines) {
+          const rem = Decimal.parse(l.qty).sub(Decimal.parse(l.returned_qty)).max(Decimal.ZERO);
+          if (rem.isPositive()) returnQtys.set(l.id, rem.toString());
+        }
+        render();
+      }), returnOrder?.id === ord.id ? "pos-btn pos-btn-active pos-btn-block" : "pos-btn pos-btn-block");
+      ordList.append(pick);
+    }
+    lookupCard.append(ordList);
+
+    // Right: Return lines & refund submission
+    const retCard = el("div", undefined, "pos-card");
+    const retHead = el("div", undefined, "pos-card-header");
+    retHead.append(el("h2", t("Return Items"), "pos-title"));
+    retCard.append(retHead);
+    if (!returnOrder) {
+      const empty = el("div", undefined, "pos-empty-state");
+      empty.append(icon("undo-2"), el("p", "Select a paid receipt to return items.", "pos-subtitle"));
+      retCard.append(empty);
+    } else {
+      retCard.append(el("div", `${t("Original receipt")}: ${returnOrder.name}`, "pos-badge pos-badge-accent"));
+      const wrap = el("div", undefined, "pos-table-wrap");
+      const table = el("table", undefined, "pos-table");
+      const thead = el("thead");
+      const hr = el("tr");
+      hr.append(el("th", "Item"), el("th", "Remaining", "pos-num"), el("th", t("Return quantity"), "pos-num"));
+      thead.append(hr);
+      table.append(thead);
+      const tbody = el("tbody");
+      for (const l of returnLines) {
+        const rem = Decimal.parse(l.qty).sub(Decimal.parse(l.returned_qty)).max(Decimal.ZERO);
+        const tr = el("tr");
+        const qtyIn = document.createElement("input");
+        qtyIn.type = "text";
+        qtyIn.inputMode = "decimal";
+        qtyIn.className = "pos-input pos-qty-input";
+        qtyIn.value = returnQtys.get(l.id) ?? "0";
+        qtyIn.disabled = rem.isZero();
+        qtyIn.addEventListener("input", () => { returnQtys.set(l.id, qtyIn.value); });
+        const tdIn = el("td", undefined, "pos-num");
+        tdIn.append(qtyIn);
+        tr.append(el("td", l.is_gift ? `[${t("Gift")}] ${l.name}` : l.name), el("td", rem.toString(), "pos-num"), tdIn);
+        tbody.append(tr);
+      }
+      table.append(tbody);
+      wrap.append(table);
+      retCard.append(wrap);
+
+      const reasonField = el("div", undefined, "pos-field");
+      reasonField.append(el("label", t("Refund reason")));
+      const reasonIn = document.createElement("input");
+      reasonIn.className = "pos-input";
+      reasonIn.placeholder = t("Refund reason");
+      reasonIn.value = returnReason;
+      reasonIn.addEventListener("input", () => { returnReason = reasonIn.value; });
+      reasonField.append(reasonIn);
+      retCard.append(reasonField);
+
+      const modeSeg = el("div", undefined, "pos-segmented");
+      modeSeg.append(
+        button(t("Refund method"), () => { returnMode = "method"; render(); }, returnMode === "method" ? "pos-btn pos-btn-active" : "pos-btn"),
+        button(t("Issue refund voucher"), () => { returnMode = "voucher"; render(); }, returnMode === "voucher" ? "pos-btn pos-btn-active" : "pos-btn"),
+      );
+      retCard.append(modeSeg);
+
+      if (returnMode === "method") {
+        const sel = document.createElement("select");
+        sel.className = "pos-select";
+        for (const m of (activeCatalog?.payment_methods ?? []).filter(m => m.kind !== "voucher")) {
+          const opt = document.createElement("option");
+          opt.value = String(m.id);
+          opt.textContent = m.name;
+          opt.selected = returnMethodId === m.id;
+          sel.append(opt);
+        }
+        sel.addEventListener("change", () => { returnMethodId = Number(sel.value); });
+        retCard.append(sel);
+      }
+
+      const procBtn = button(t("Process Refund"), () => env.run(async () => {
+        if (!activeRegister || !activeSession || !returnOrder) return;
+        const lines: { line_id: number; qty: string }[] = [];
+        for (const l of returnLines) {
+          const val = parseUserDecimal(returnQtys.get(l.id) ?? "0", locale);
+          if (val && val.isPositive()) lines.push({ line_id: l.id, qty: val.normalize().toString() });
+        }
+        if (lines.length === 0) throw new Error("Select at least one line with positive return quantity.");
+        const res = await api.submitRefund(returnOrder.id, activeRegister.company_id[0], {
+          key: `ret-${generateCartKey(activeRegister.code)}`,
+          session_id: activeSession.id,
+          reason: returnReason.trim(),
+          lines,
+          payments: [],
+          ...(returnMode === "voucher" ? { issue_voucher: true } : { refund_method_id: returnMethodId }),
+        });
+        const official = await api.readReceipt(res.order_id, activeRegister.company_id[0]);
+        activeReceiptOrderId = res.order_id;
+        activeReceiptQueueId = null;
+        activeReceiptDoc = buildReceiptDocument({
+          storeName: activeRegister.name,
+          registerCode: activeRegister.code,
+          cashierName: activeSession.cashier_id[1],
+          referenceKey: res.receipt,
+          receipt: official,
+          paymentMethods: activeCatalog?.payment_methods ?? [],
+          currencySymbol,
+          locale,
+          originalReceipt: returnOrder.name,
+          ...(res.issued_voucher ? { issuedVoucherCode: res.issued_voucher.code } : {}),
+        });
+        returnReason = "";
+        returnOrder = null;
+        tab = "receipt";
+        render();
+      }), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
+      procBtn.disabled = !online;
+      retCard.append(procBtn);
+    }
+
+    split.append(lookupCard, retCard);
+    body.append(split);
+    return body;
+  }
+
+  function renderCashAndCloseView(): HTMLElement {
+    const body = el("div", undefined, "pos-body");
+    const split = el("div", undefined, "pos-split-screen");
+
+    // Left: Cash In/Out
+    const moveCard = el("div", undefined, "pos-card");
+    const moveHead = el("div", undefined, "pos-card-header");
+    moveHead.append(el("h2", t("Cash In / Out"), "pos-title"));
+    moveCard.append(moveHead);
+
+    const dirSeg = el("div", undefined, "pos-segmented");
+    dirSeg.append(
+      button(t("Cash In"), () => { cashMoveKind = "in"; render(); }, cashMoveKind === "in" ? "pos-btn pos-btn-active" : "pos-btn"),
+      button(t("Cash Out"), () => { cashMoveKind = "out"; render(); }, cashMoveKind === "out" ? "pos-btn pos-btn-active" : "pos-btn"),
+    );
+
+    const amtField = el("div", undefined, "pos-field");
+    amtField.append(el("label", t("Amount")));
+    const amtIn = document.createElement("input");
+    amtIn.className = "pos-input pos-num";
+    amtIn.placeholder = t("Amount");
+    amtIn.value = cashMoveAmount;
+    amtIn.addEventListener("input", () => { cashMoveAmount = amtIn.value; });
+    amtField.append(amtIn);
+
+    const reasonField = el("div", undefined, "pos-field");
+    reasonField.append(el("label", t("Reason")));
+    const reasonIn = document.createElement("input");
+    reasonIn.className = "pos-input";
+    reasonIn.placeholder = t("Reason");
+    reasonIn.value = cashMoveReason;
+    reasonIn.addEventListener("input", () => { cashMoveReason = reasonIn.value; });
+    reasonField.append(reasonIn);
+
+    const recBtn = button(t("Record Movement"), () => env.run(async () => {
+      if (!activeRegister || !activeSession) return;
+      const parsed = parseUserDecimal(amtIn.value, locale);
+      if (!parsed || !parsed.isPositive()) throw new Error("Enter a positive cash amount.");
+      const signed = cashMoveKind === "out" ? parsed.neg() : parsed;
+      await api.recordCashMovement(activeSession.id, activeRegister.company_id[0], signed.normalize().toString(), reasonIn.value.trim());
+      cashMoveAmount = "";
+      cashMoveReason = "";
+      await openCashTab();
+    }), "pos-btn pos-btn-primary");
+    recBtn.disabled = !online || activeSession?.state !== "open";
+    moveCard.append(dirSeg, amtField, reasonField, recBtn);
+
+    if (cashEvents.length > 0) {
+      const wrap = el("div", undefined, "pos-table-wrap");
+      const tbl = el("table", undefined, "pos-table");
+      const tb = el("tbody");
+      for (const ev of cashEvents) {
+        const tr = el("tr");
+        tr.append(el("td", ev.name), el("td", ev.user_id[1]), el("td", money(ev.amount), "pos-num"));
+        tb.append(tr);
+      }
+      tbl.append(tb);
+      wrap.append(tbl);
+      moveCard.append(wrap);
+    }
+
+    // Right: Shift Close summary
+    const closeCard = el("div", undefined, "pos-card");
+    const closeHead = el("div", undefined, "pos-card-header");
+    closeHead.append(el("h2", t("Close Shift"), "pos-title"));
+    closeCard.append(closeHead);
+    if (activeSession && activeRegister) {
+      const dl = el("dl", undefined, "pos-card-meta");
+      const add = (k: string, v: string) => { dl.append(el("dt", k), el("dd", v)); };
+      add(t("Opening cash"), money(activeSession.opening_cash));
+      add("Sales", money(activeSession.sales));
+      add("Refunds", money(activeSession.refunds));
+      const cashMovesTotal = cashEvents.reduce((acc, ev) => acc.add(Decimal.parse(ev.amount)), Decimal.ZERO);
+      add(t("Cash In / Out"), money(cashMovesTotal));
+      if (activeSession.state === "closed") {
+        add(t("Expected cash"), money(activeSession.expected_cash));
+        add(t("Counted cash"), money(activeSession.counted_cash));
+        add(t("Variance"), money(activeSession.cash_difference));
+      }
+      closeCard.append(dl);
+
+      if (queueDiag.pendingCount > 0) {
+        closeCard.append(el("div", t("Local queue pending: {count}", { count: queueDiag.pendingCount }), "pos-alert pos-alert-warn"));
+      }
+      if (openRestaurantChecks > 0) {
+        closeCard.append(el("div", `${openRestaurantChecks} open/unserved restaurant check(s) must be settled or served before closing.`, "pos-alert pos-alert-warn"));
+      }
+
+      if (activeSession.state === "open") {
+        const cntField = el("div", undefined, "pos-field");
+        cntField.append(el("label", t("Counted cash")));
+        const cntIn = document.createElement("input");
+        cntIn.className = "pos-input pos-input-amount pos-num";
+        cntIn.placeholder = t("Counted cash");
+        cntIn.value = closeCountedInput;
+        cntIn.addEventListener("input", () => { closeCountedInput = cntIn.value; });
+        cntField.append(cntIn);
+
+        const noteField = el("div", undefined, "pos-field");
+        noteField.append(el("label", t("Closing note")));
+        const noteIn = document.createElement("textarea");
+        noteIn.className = "pos-textarea";
+        noteIn.placeholder = t("Closing note");
+        noteIn.value = closeNoteInput;
+        noteIn.addEventListener("input", () => { closeNoteInput = noteIn.value; });
+        noteField.append(noteIn);
+
+        const closeBtn = button(t("Close Shift"), () => env.run(async () => {
+          const parsed = parseUserDecimal(cntIn.value, locale);
+          if (!parsed || parsed.isNegative()) throw new Error("Enter a nonnegative counted cash amount.");
+          activeSession = await api.closeSession(
+            activeSession!.id,
+            activeRegister!.company_id[0],
+            parsed.normalize().toString(),
+            noteIn.value.trim(),
+          );
+          announce("Shift closed.");
+          render();
+        }), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
+        closeBtn.disabled = !online;
+        closeCard.append(cntField, noteField, closeBtn);
+      } else if (activeSession.move_id) {
+        const journalBtn = button(t("View Closing Journal"), () => env.run(() => env.open({
+          type: "ir.actions.act_window",
+          name: "Closing Journal Entry",
+          res_model: "account.move",
+          res_id: activeSession!.move_id![0],
+          views: [[false, "form"]],
+          target: "current",
+        })), "pos-btn pos-btn-primary pos-btn-lg");
+        journalBtn.prepend(icon("external-link"));
+        closeCard.append(journalBtn);
+      }
+    }
+
+    split.append(moveCard, closeCard);
+    body.append(split);
+    return body;
+  }
+
+  function renderQueueView(): HTMLElement {
+    const body = el("div", undefined, "pos-body");
+    const container = el("div", undefined, "pos-container");
+    const card = el("div", undefined, "pos-card");
+    const head = el("div", undefined, "pos-card-header");
+    head.append(
+      el("h2", t("Sync Queue"), "pos-title"),
+      button(t("Check Status"), () => env.run(async () => {
+        await queueCoordinator?.drainOnce(true);
+        render();
+      }), "pos-btn"),
+    );
+    card.append(head);
+
+    if (queueItems.length === 0) {
+      const empty = el("div", undefined, "pos-empty-state");
+      empty.append(
+        icon("refresh-cw"),
+        el("p", t("No queued transactions on this device."), "pos-empty-state-title"),
+      );
+      card.append(empty);
+    } else {
+      const wrap = el("div", undefined, "pos-table-wrap");
+      const table = el("table", undefined, "pos-table");
+      const thead = el("thead");
+      const hr = el("tr");
+      hr.append(el("th", "Reference"), el("th", "Status"), el("th", t("Total"), "pos-num"), el("th", "Action"));
+      thead.append(hr);
+      table.append(thead);
+      const tbody = el("tbody");
+      for (const item of queueItems) {
+        const tr = el("tr");
+        const refCell = el("td");
+        refCell.append(
+          el("strong", item.receiptNumber ?? item.cartKey),
+          el("div", new Date(item.createdAtMs).toLocaleTimeString(locale), "pos-subtitle"),
+        );
+        if (item.lastError) refCell.append(el("div", item.lastError, "pos-subtitle"));
+        const badgeCls = item.status === "acknowledged"
+          ? "pos-badge pos-badge-ok"
+          : item.status === "rejected"
+            ? "pos-badge pos-badge-err"
+            : "pos-badge pos-badge-warn";
+        const stCell = el("td");
+        stCell.append(el("span", statusLabel(item.status), badgeCls));
+        const actCell = el("td");
+        if (item.status === "queued" || item.status === "unknown" || item.status === "sending") {
+          actCell.append(button(t("Check Status"), () => env.run(async () => {
+            await queueCoordinator?.checkStatus(item.id);
+            render();
+          }), "pos-btn pos-btn-sm"));
+        } else if (item.orderId !== null) {
+          actCell.append(button(t("Receipt"), () => env.run(async () => {
+            if (!activeRegister || !activeSession) return;
+            const official = await api.readReceipt(item.orderId!, activeRegister.company_id[0]);
+            activeReceiptOrderId = item.orderId;
+            activeReceiptQueueId = item.id;
+            activeReceiptDoc = buildReceiptDocument({
+              storeName: activeRegister.name,
+              registerCode: activeRegister.code,
+              cashierName: activeSession.cashier_id[1],
+              referenceKey: item.cartKey,
+              receipt: official,
+              paymentMethods: activeCatalog?.payment_methods ?? [],
+              currencySymbol,
+              locale,
+            });
+            tab = "receipt";
+            render();
+          }), "pos-btn pos-btn-sm"));
+        }
+        tr.append(refCell, stCell, el("td", money(item.expectedTotal), "pos-num"), actCell);
+        tbody.append(tr);
+      }
+      table.append(tbody);
+      wrap.append(table);
+      card.append(wrap);
+    }
+
+    container.append(card);
+
+    // Manager late-receipt acceptance section
+    if (canManager && activeRegister && lateReviewOrders.length > 0) {
+      const revCard = el("div", undefined, "pos-card");
+      const revHead = el("div", undefined, "pos-card-header");
+      revHead.append(el("h2", t("Needs manager review"), "pos-title"));
+      revCard.append(revHead);
+      const openSessions = (sessionsByRegister.get(activeRegister.id) ?? []).filter(s => s.state === "open");
+      const sel = document.createElement("select");
+      sel.className = "pos-select";
+      for (const s of openSessions) {
+        const opt = document.createElement("option");
+        opt.value = String(s.id);
+        opt.textContent = `${s.name} (${s.cashier_id[1]})`;
+        opt.selected = lateReviewTargetSessionId === s.id;
+        sel.append(opt);
+      }
+      sel.addEventListener("change", () => { lateReviewTargetSessionId = Number(sel.value); });
+      revCard.append(sel);
+      for (const ord of lateReviewOrders) {
+        const row = el("div", undefined, "pos-tender-row");
+        row.append(
+          el("span", `${ord.name} · ${money(ord.total)}`),
+          button(t("Accept Late Receipt"), () => env.run(async () => {
+            if (!lateReviewTargetSessionId) throw new Error("Open a shift on the original register first.");
+            await api.acceptLateReceipt(ord.id, lateReviewTargetSessionId, activeRegister!.company_id[0]);
+            await openQueueTab();
+          }), "pos-btn pos-btn-sm pos-btn-primary"),
+        );
+        revCard.append(row);
+      }
+      container.append(revCard);
+    }
+
+    body.append(container);
+    return body;
+  }
+
+  function renderDevicesAndDiagnosticsView(): HTMLElement {
+    const body = el("div", undefined, "pos-body");
+    const split = el("div", undefined, "pos-split-screen");
+
+    // Left: Printers & Scanner panel
+    const devCard = el("div", undefined, "pos-card");
+    const devHead = el("div", undefined, "pos-card-header");
+    devHead.append(el("h2", t("Devices"), "pos-title"));
+    devCard.append(devHead);
+    for (const p of bridgeCaps?.printers ?? []) {
+      const row = el("div", undefined, "pos-tender-row");
+      const cls = p.connected && p.paperStatus === "ok" ? "pos-badge pos-badge-ok" : "pos-badge pos-badge-err";
+      row.append(el("strong", p.name), el("span", `${p.widthMm}mm · ${p.paperStatus}`, cls));
+      devCard.append(row);
+    }
+
+    const testRow = el("div", undefined, "pos-row");
+    const testPrintBtn = button(t("Test Print"), () => env.run(async () => {
+      if (!activeRegister || !activeSession) return;
+      const doc = buildTestReceiptDocument(activeRegister.name, activeRegister.code, activeSession.cashier_id[1]);
+      const printer = bridgeCaps?.printers.find(p => p.role === "receipt")?.id ?? "browser-default";
+      const job = buildReceiptPrintJob({
+        registerId: activeRegister.id,
+        printerId: printer,
+        documentId: "test",
+        receipt: doc,
+        widthMm: paperWidth,
+        copyStatus: "test",
+        attemptKey: newRequestId().slice(0, 8),
+        openDrawer: false,
+      });
+      const rec = await bridge.submitPrint(job);
+      printJobs.unshift(rec);
+      render();
+    }), "pos-btn");
+    testPrintBtn.prepend(icon("printer"));
+
+    const testScanBtn = button(testScanMode ? "Exit Test Scan" : t("Test Scan"), () => {
+      testScanMode = !testScanMode;
+      render();
+    }, testScanMode ? "pos-btn pos-btn-active" : "pos-btn");
+    testScanBtn.prepend(icon("scan-barcode"));
+    testRow.append(testPrintBtn, testScanBtn);
+    devCard.append(testRow);
+
+    if (testScanMode || lastTestScan) {
+      devCard.append(el("div", `Last test scan: ${lastTestScan || "(scan a barcode now)"}`, "pos-badge pos-badge-accent"));
+    }
+
+    if (printJobs.length > 0) {
+      devCard.append(el("span", "Recent Print Jobs", "pos-section-label"));
+      const jobList = el("div", undefined, "pos-tender-list");
+      for (const job of printJobs.slice(0, 10)) {
+        const row = el("div", undefined, "pos-tender-row");
+        row.append(
+          el("span", `${job.document_kind} #${job.document_id} (${job.copy_status})`),
+          el("span", job.status, job.status === "confirmed" || job.status === "handed_off" ? "pos-badge pos-badge-ok" : "pos-badge pos-badge-err"),
+        );
+        if (job.error) row.append(el("span", job.error, "pos-subtitle"));
+        jobList.append(row);
+      }
+      devCard.append(jobList);
+    }
+
+    // Right: Diagnostics & Register Events Feed (Tahap 5)
+    const diagCard = el("div", undefined, "pos-card");
+    const diagHead = el("div", undefined, "pos-card-header");
+    diagHead.append(el("h2", t("Diagnostics"), "pos-title"));
+    diagCard.append(diagHead);
+    const dl = el("dl", undefined, "pos-card-meta");
+    const add = (k: string, v: string) => { dl.append(el("dt", k), el("dd", v)); };
+    const catAgeSec = activeCatalog ? Math.round((Date.now() - activeCatalog.fetched_at_ms) / 1000) : null;
+    add(t("Catalog age"), activeCatalog ? `#${activeCatalog.catalog_id} · ${catAgeSec}s` : "—");
+    add(t("Queue depth"), `${queueDiag.pendingCount}${queueDiag.oldestPendingAgeMs !== null ? ` (${Math.round(queueDiag.oldestPendingAgeMs / 1000)}s)` : ""}`);
+    add(t("Last ACK latency"), queueDiag.lastAckLatencyMs !== null ? `${queueDiag.lastAckLatencyMs} ms` : "—");
+    add(t("Last Request ID"), queueDiag.lastRequestId ?? "—");
+    add("Persistent storage", storage.durable ? "IndexedDB" : "Memory (offline cash blocked)");
+    diagCard.append(dl);
+
+    const drainBtn = button(
+      drainModePaused ? t("Resume sales") : t("Pause new sales (drain mode)"),
+      () => { drainModePaused = !drainModePaused; render(); },
+      drainModePaused ? "pos-btn pos-btn-primary" : "pos-btn",
+    );
+    diagCard.append(drainBtn);
+
+    const evHead = el("div", undefined, "pos-row-between");
+    evHead.append(
+      el("span", `${t("Register Events")} (cursor ${eventCursor})`, "pos-section-label"),
+      button(t("Poll Events"), () => env.run(pollEventsNow), "pos-btn pos-btn-sm"),
+    );
+    diagCard.append(evHead);
+    if (registerEvents.length > 0) {
+      const wrap = el("div", undefined, "pos-table-wrap");
+      const tbl = el("table", undefined, "pos-table");
+      const tb = el("tbody");
+      for (const ev of registerEvents.slice(0, 15)) {
+        const tr = el("tr");
+        tr.append(
+          el("td", String(ev.sequence)),
+          el("td", ev.type),
+          el("td", `${ev.resource.model}#${ev.resource.id}`),
+        );
+        tb.append(tr);
+      }
+      tbl.append(tb);
+      wrap.append(tbl);
+      diagCard.append(wrap);
+    }
+
+    split.append(devCard, diagCard);
+    body.append(split);
+    return body;
+  }
+
+  function render(): void {
+    if (disposed) return;
+    const isStandalone = tab !== "registers" && activeSession !== null;
+    standalone.setStandalone(isStandalone);
+    root.classList.toggle("pos-standalone", isStandalone);
+    root.replaceChildren(liveRegion, renderTopbar());
+    if (alertMessage) {
+      const bar = el("div", undefined, `pos-alert ${alertMessage.kind === "error" ? "pos-alert-error" : "pos-alert-warn"}`);
+      bar.setAttribute("role", "alert");
+      bar.append(el("span", alertMessage.text), button("×", () => { clearAlert(); render(); }, "pos-btn"));
+      root.append(bar);
+    }
+    switch (tab) {
+      case "registers": root.append(renderRegistersView()); break;
+      case "sell": root.append(renderSellView()); break;
+      case "pay": root.append(renderPayView()); break;
+      case "receipt": root.append(renderReceiptView()); break;
+      case "returns": root.append(renderReturnsView()); break;
+      case "cash": root.append(renderCashAndCloseView()); break;
+      case "queue": root.append(renderQueueView()); break;
+      case "devices": root.append(renderDevicesAndDiagnosticsView()); break;
+    }
+    if (liveAnnouncement) liveRegion.textContent = liveAnnouncement;
+  }
+
+  // Connectivity & hardware listeners (all cleaned up in dispose)
+  const onOnline = () => {
+    online = true;
+    announce(t("Online"));
+    void queueCoordinator?.drainOnce(true);
+    if (tab === "sell" || tab === "pay") scheduleQuote(true);
+    render();
+  };
+  const onOffline = () => {
+    online = false;
+    announce(t("Offline"));
+    if (tab === "sell" || tab === "pay") scheduleQuote(true);
+    render();
+  };
+  window.addEventListener("online", onOnline);
+  window.addEventListener("offline", onOffline);
+
+  const wedge = new KeyboardWedgeScanner({
+    onScan: value => { void handleScannedValue(value); },
+  });
+  const unsubBridgeScan = bridge.onScan(frame => {
+    if (!scanDeduper.admit(frame)) return;
+    void handleScannedValue(frame.value, frame.symbology);
+  });
+
+  // Initial load: jump straight to requested register/session if passed via action params or restored state
+  await loadRegistersScreen();
+  const targetConfigId = paramConfigId ?? restored.configId ?? null;
+  const targetSessionId = paramSessionId ?? restored.sessionId ?? null;
+  if (targetConfigId !== null) {
+    const reg = registers.find(r => r.id === targetConfigId);
+    if (reg) {
+      const sessions = sessionsByRegister.get(reg.id) ?? [];
+      const shift = targetSessionId !== null
+        ? sessions.find(s => s.id === targetSessionId)
+        : sessions.find(s => s.state === "open");
+      if (shift && shift.state === "open") {
+        await enterSession(reg, shift);
+      }
+    }
+  }
+
+  return {
+    captureState(): RestoredState {
+      return {
+        tab,
+        ...(activeRegister ? { configId: activeRegister.id } : {}),
+        ...(activeSession ? { sessionId: activeSession.id } : {}),
+        paperWidth,
+        scanMode,
+      };
+    },
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      if (quoteTimer !== null) clearTimeout(quoteTimer);
+      quoteAbort?.abort();
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      wedge.dispose();
+      unsubBridgeScan();
+      queueCoordinator?.dispose();
+      bridge.dispose();
+      standalone.dispose();
+      if (!overrides.storage) storage.close();
+      root.remove();
+      env.controls.replaceChildren();
+    },
+  };
+}

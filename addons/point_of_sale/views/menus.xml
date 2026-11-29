@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <erp>
+  <record id="terminal_action" model="ir.actions.client">
+    <field name="name">POS Terminal</field>
+    <field name="tag">point_of_sale.terminal</field>
+  </record>
   <menuitem id="menu_pos" name="Point of Sale" web_icon="lucide:store" sequence="36" groups="point_of_sale.group_cashier">
     <menuitem id="menu_overview" name="Overview" sequence="0" action="config_board_window" />
+    <menuitem id="menu_terminal" name="Terminal" sequence="1" action="terminal_action" />
     <menuitem id="menu_operations" name="Operations" sequence="5">
       <menuitem id="menu_shifts" name="Shifts" sequence="0" action="session_board_window" />
       <menuitem id="menu_receipts" name="Receipts" sequence="1" action="order_window" />
@@ -40,6 +45,9 @@
   </menuitem>
   <record id="menu_overview" model="ir.ui.menu">
     <field name="web_icon">lucide:panels-top-left</field>
+  </record>
+  <record id="menu_terminal" model="ir.ui.menu">
+    <field name="web_icon">lucide:monitor</field>
   </record>
   <record id="menu_operations" model="ir.ui.menu">
     <field name="web_icon">lucide:clipboard-list</field>

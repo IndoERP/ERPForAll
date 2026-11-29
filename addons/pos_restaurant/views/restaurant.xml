@@ -300,7 +300,12 @@
     <field name="view_mode">list,form</field>
     <field name="view_id" ref="bill_list"/>
   </record>
+  <record id="terminal_action" model="ir.actions.client">
+    <field name="name">Restaurant &amp; Kitchen</field>
+    <field name="tag">pos_restaurant.terminal</field>
+  </record>
   <menuitem id="menu_restaurant" name="Restaurant" parent="point_of_sale.menu_pos" sequence="10" groups="point_of_sale.group_cashier"/>
+  <menuitem id="menu_restaurant_terminal" name="Floor &amp; Kitchen" parent="menu_restaurant" sequence="5" groups="point_of_sale.group_cashier" action="terminal_action"/>
   <menuitem id="menu_checks" name="Restaurant Checks" parent="menu_restaurant" sequence="10" groups="point_of_sale.group_cashier" action="check_window"/>
   <menuitem id="menu_kitchen" name="Kitchen Tickets" parent="menu_restaurant" sequence="20" groups="point_of_sale.group_cashier" action="ticket_window"/>
   <menuitem id="menu_bills" name="Split Bills" parent="menu_restaurant" sequence="30" groups="point_of_sale.group_cashier" action="bill_window"/>
@@ -308,6 +313,7 @@
   <menuitem id="menu_tables" name="Dining Tables" parent="menu_restaurant" sequence="50" groups="point_of_sale.group_manager" action="table_window"/>
   <menuitem id="menu_stations" name="Preparation Stations" parent="menu_restaurant" sequence="60" groups="point_of_sale.group_manager" action="station_window"/>
   <record id="menu_restaurant" model="ir.ui.menu"><field name="web_icon">lucide:utensils</field></record>
+  <record id="menu_restaurant_terminal" model="ir.ui.menu"><field name="web_icon">lucide:layout-grid</field></record>
   <record id="menu_checks" model="ir.ui.menu"><field name="web_icon">lucide:clipboard-list</field></record>
   <record id="menu_kitchen" model="ir.ui.menu"><field name="web_icon">lucide:coffee</field></record>
   <record id="menu_bills" model="ir.ui.menu"><field name="web_icon">lucide:receipt</field></record>
