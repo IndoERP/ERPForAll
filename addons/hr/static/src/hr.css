@@ -397,3 +397,24 @@
   flex-direction: column;
   gap: 10px;
 }
+
+.hr-attendance {
+  display: grid;
+  gap: 1rem;
+  align-content: start;
+  width: min(100%, 52rem);
+  margin-inline: auto;
+  padding: clamp(.75rem, 2vw, 1.5rem);
+  box-sizing: border-box;
+}
+.hr-attendance-clock, .hr-attendance-history {
+  padding: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+}
+.hr-attendance h2 { margin: 0 0 .75rem; font-size: 1.05rem; }
+.hr-attendance [role="alert"]:empty { display: none; }
+.hr-attendance table { width: 100%; border-collapse: collapse; }
+.hr-attendance th, .hr-attendance td { padding: .5rem; text-align: start; border-bottom: 1px solid var(--line); }
+.hr-attendance-pagination { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: flex-end; margin-top: .75rem; }

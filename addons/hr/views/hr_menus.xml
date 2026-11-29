@@ -11,6 +11,12 @@
   <menuitem id="hr_directory_menu" name="Directory" parent="hr_menu_root" action="hr_employee_directory_action" sequence="20" groups="base.group_user"/>
   <menuitem id="hr_department_menu" name="Departments" parent="hr_menu_root" action="hr_department_action" sequence="30" groups="base.group_user"/>
 
+  <menuitem id="attendance_menu" name="Attendance" parent="hr_menu_root" sequence="25" groups="base.group_user" web_icon="lucide:clock"/>
+  <menuitem id="attendance_menu_self" name="My Attendance" parent="attendance_menu" action="attendance_self" sequence="1" web_icon="lucide:clock"/>
+  <menuitem id="attendance_menu_records" name="Attendance Records" parent="attendance_menu" action="attendance_records" groups="hr.group_hr_user" sequence="10" web_icon="lucide:list"/>
+  <menuitem id="attendance_menu_missing" name="Add Missing Attendance" parent="attendance_menu" action="attendance_add_missing" groups="hr.group_hr_user" sequence="20" web_icon="lucide:calendar-days"/>
+  <menuitem id="attendance_menu_changes" name="Correction History" parent="attendance_menu" action="attendance_changes" groups="hr.group_hr_user" sequence="30" web_icon="lucide:clipboard-list"/>
+
   <!-- Learning -->
   <menuitem id="hr_learning_menu" name="Learning" parent="hr_menu_root" sequence="40" groups="hr.group_hr_user"/>
   <menuitem id="hr_resume_line_menu" name="Resume Entries" parent="hr_learning_menu" action="hr_resume_line_action" sequence="10"/>

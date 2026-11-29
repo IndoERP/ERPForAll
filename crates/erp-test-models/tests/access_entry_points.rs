@@ -1095,6 +1095,16 @@ const AUDIT_ELEVATION: &str = "returns the given environment in superuser mode, 
 /// leave the engine. replaces them with scoped elevation blocks where it can.
 const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
+        "hr/attendance.rs::punch",
+        1,
+        "write the interval and immutable retry receipt for the current internal user's active employee in the validated company; no caller-supplied employee, times, or record IDs",
+    ),
+    (
+        "hr/attendance_correction.rs::action_apply",
+        1,
+        "write the validated interval and append its before/after audit row after the caller's HR role, owned wizard, active company, employee, attendance access, and revision have been checked",
+    ),
+    (
         "point_of_sale/events.rs::append",
         1,
         "append the next register event inside an authorized shift/receipt mutation; register lock, scope and resource IDs come from the mutated records, and delivery reads use the caller ACL",

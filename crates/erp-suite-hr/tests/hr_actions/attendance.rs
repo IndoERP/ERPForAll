@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use super::*;
+
+async fn punch(
+    orm: &Orm,
+    uid: i64,
+    direction: &str,
+    key: &str,
+) -> erp_fields::Result<serde_json::Value> {
+    orm.run(erp_sdk::UserId::new(uid)?, Context::new(), async |tx| {
+        let rec = tx.env().records("hr.attendance")?;
+        match rec
+            .call::<_, Value>(tx, "punch", (direction.to_owned(), key.to_owned()))
+            .await?
+        {
+            Value::Json(v) => Ok((*v).clone()),
+            _ => Err(erp_fields::Error::invariant("Expected a punch receipt.")),
+        }
+    })
+    .await
+}
+
+async fn people(db: &TestDb, orm: &Orm) -> (i64, i64, i64, i64, i64) {
+    let company = xid(db, "base", "main_company").await;
+    let groups = [
+        xid(db, "base", "group_system").await,
+        xid(db, "base", "group_user").await,
+        xid(db, "hr", "group_hr_user").await,
+        xid(db, "base", "group_user").await,
+    ];
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let vals = ["att-admin", "att-worker", "att-officer", "att-other"]
+        .into_iter()
+        .zip(groups)
+        .map(|(name, group)| {
+            named(name)
+                .set_cell("login", Cell::Str(name.into()))
+                .set_cell("company_id", Cell::Id(company))
+                .set_commands(
+                    "company_ids",
+                    [Command::Set(vec![RecId::from_real(company).unwrap()])],
+                )
+                .set_commands(
+                    "group_ids",
+                    [Command::Set(vec![RecId::from_real(group).unwrap()])],
+                )
+        })
+        .collect();
+    let users = tx
+        .env()
+        .records("res.users")
+        .unwrap()
+        .create(&mut tx, vals)
+        .await
+        .unwrap();
+    let [_, worker, officer, other] = users.ids()[..] else {
+        panic!("four users")
+    };
+    let person = create(
+        &mut tx,
+        "hr.employee",
+        employee("Worker", company, None).set_cell("user_id", Cell::Id(worker)),
+    )
+    .await;
+    create(
+        &mut tx,
+        "hr.employee",
+        employee("Other", company, None).set_cell("user_id", Cell::Id(other)),
+    )
+    .await;
+    tx.commit().await.unwrap();
+    (company, worker, officer, other, person)
+}
+
+const IN: &str = "b0fa3001-bd94-4413-ae7e-03e6fa03f743";
+const OUT: &str = "ff20519c-df3b-4d02-8689-a2f334d15361";
+const OTHER: &str = "bd3b86a9-c195-4286-826e-2994c6945f84";
+
+#[test]
+fn concurrent_check_in_and_check_out_replay_the_original_committed_receipts() {
+    run(|| async {
+        let (db, orm) = cloned_installed().await;
+        let (_, user, _, other, _) = people(&db, &orm).await;
+        let (left, right) = tokio::join!(punch(&orm, user, "in", IN), punch(&orm, user, "in", IN));
+        let first = left.unwrap();
+        assert_eq!(first, right.unwrap());
+        assert_eq!(
+            punch(&orm, user, "in", OTHER).await.unwrap_err().kind(),
+            ErrorKind::Validation
+        );
+        assert_eq!(
+            punch(&orm, user, "out", IN).await.unwrap_err().kind(),
+            ErrorKind::Conflict
+        );
+        let (left, right) =
+            tokio::join!(punch(&orm, user, "out", OUT), punch(&orm, user, "out", OUT));
+        let closed = left.unwrap();
+        assert_eq!(closed, right.unwrap());
+        assert_eq!(closed["attendance_id"], first["attendance_id"]);
+        assert!(closed["at_us"].as_i64() > first["at_us"].as_i64());
+        assert_eq!(first, punch(&orm, user, "in", IN).await.unwrap());
+        let foreign = punch(&orm, other, "in", IN).await.unwrap();
+        assert_ne!(first["attendance_id"], foreign["attendance_id"]);
+        let mut tx = orm
+            .begin(erp_sdk::UserId::new(user).unwrap())
+            .await
+            .unwrap();
+        let rec = records(
+            &tx,
+            "hr.attendance",
+            foreign["attendance_id"].as_i64().unwrap(),
+        );
+        assert_eq!(
+            rec.read(&mut tx, &["check_in"]).await.unwrap_err().kind(),
+            ErrorKind::Access
+        );
+        let mine = records(
+            &tx,
+            "hr.attendance",
+            first["attendance_id"].as_i64().unwrap(),
+        );
+        assert_eq!(
+            mine.write(&mut tx, RawVals::new().set_cell("check_out", Cell::Null))
+                .await
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Access
+        );
+        let history = tx
+            .env()
+            .records("hr.attendance")
+            .unwrap()
+            .call::<_, Value>(&mut tx, "my_history", ("".to_owned(), 1_i64))
+            .await
+            .unwrap();
+        assert_eq!(list(key(&history, "rows")).len(), 1);
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
+fn corrections_preserve_receipts_and_audit_and_enforce_intervals() {
+    run(|| async {
+        let (db, orm) = cloned_installed().await;
+        let (_, user, officer, _, person) = people(&db, &orm).await;
+        let entered = punch(&orm, user, "in", IN).await.unwrap();
+        let left = punch(&orm, user, "out", OUT).await.unwrap();
+        let id = left["attendance_id"].as_i64().unwrap();
+        let dt = erp_sdk::DateTime::from_micros(entered["at_us"].as_i64().unwrap());
+        let mut tx = orm
+            .begin(erp_sdk::UserId::new(officer).unwrap())
+            .await
+            .unwrap();
+        let vals = || {
+            RawVals::new()
+                .set_cell("attendance_id", Cell::Id(id))
+                .set_cell("employee_id", Cell::Id(person))
+                .set_cell("check_in", Cell::DateTime(dt))
+                .set_cell("expected_revision", Cell::Int(2))
+                .set_cell("reason", Cell::Str("Accidental early clock-out".into()))
+        };
+        let wizard = create(&mut tx, "hr.attendance.correction", vals()).await;
+        let stale = create(&mut tx, "hr.attendance.correction", vals()).await;
+        call(&mut tx, "hr.attendance.correction", wizard, "action_apply")
+            .await
+            .unwrap();
+        assert_eq!(
+            call(&mut tx, "hr.attendance.correction", stale, "action_apply")
+                .await
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Conflict
+        );
+        let add = RawVals::new()
+            .set_cell("employee_id", Cell::Id(person))
+            .set_cell("check_in", Cell::DateTime(dt))
+            .set_cell("reason", Cell::Str("Missing arrival".into()));
+        let overlap = create(&mut tx, "hr.attendance.correction", add).await;
+        assert!(
+            call(&mut tx, "hr.attendance.correction", overlap, "action_apply")
+                .await
+                .is_err()
+        );
+        let audit = tx
+            .env()
+            .records("hr.attendance.change")
+            .unwrap()
+            .search(&mut tx, &erp_sdk::Domain::TRUE)
+            .await
+            .unwrap();
+        assert_eq!(audit.len(), 1);
+        assert_eq!(
+            audit.cell(&mut tx, "actor_id").await.unwrap(),
+            Cell::Id(officer)
+        );
+        assert_eq!(
+            audit.cell(&mut tx, "previous_out").await.unwrap(),
+            Cell::DateTime(erp_sdk::DateTime::from_micros(
+                left["at_us"].as_i64().unwrap()
+            ))
+        );
+        assert_eq!(
+            audit.cell(&mut tx, "corrected_out").await.unwrap(),
+            Cell::Null
+        );
+        tx.commit().await.unwrap();
+        let next = punch(&orm, user, "out", OTHER).await.unwrap();
+        assert_ne!(left, next);
+        assert_eq!(left, punch(&orm, user, "out", OUT).await.unwrap());
+    });
+}
+
+#[test]
+fn distinct_simultaneous_requests_create_one_shift_and_other_staff_cannot_correct_it() {
+    run(|| async {
+        let (db, orm) = cloned_installed().await;
+        let (_, user, _, other, person) = people(&db, &orm).await;
+        let (a, b) = tokio::join!(punch(&orm, user, "in", IN), punch(&orm, user, "in", OTHER));
+        let errors = [&a, &b]
+            .into_iter()
+            .filter_map(|s| s.as_ref().err())
+            .collect::<Vec<_>>();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].kind(), ErrorKind::Validation);
+        let mut tx = orm
+            .begin(erp_sdk::UserId::new(other).unwrap())
+            .await
+            .unwrap();
+        let unauthorized = tx
+            .env()
+            .records("hr.attendance.correction")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("employee_id", Cell::Id(person))
+                        .set_cell("check_in", Cell::DateTime(erp_sdk::DateTime::now()))
+                        .set_cell("reason", Cell::Str("Not my shift".into())),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(unauthorized.kind(), ErrorKind::Access);
+        tx.rollback().await.unwrap();
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let domain =
+            erp_sdk::Domain::condition("employee_id", erp_sdk::Operator::Eq, person).unwrap();
+        assert_eq!(
+            tx.env()
+                .records("hr.attendance")
+                .unwrap()
+                .search(&mut tx, &domain)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        tx.rollback().await.unwrap();
+    });
+}

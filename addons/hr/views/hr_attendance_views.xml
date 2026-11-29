@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <record id="attendance_self" model="ir.actions.client">
+    <field name="name">My Attendance</field><field name="tag">hr.attendance.self</field>
+  </record>
+  <record id="attendance_list" model="ir.ui.view">
+    <field name="name">hr.attendance.list</field><field name="model">hr.attendance</field>
+    <field name="arch" type="xml"><list string="Attendance" create="false" edit="false" delete="false">
+      <dashboard><count name="open_shifts" string="Currently checked in" filter="open" color="info"/></dashboard>
+      <field name="employee_id"/><field name="check_in"/><field name="check_out"/><field name="company_id" optional="hide"/>
+    </list></field>
+  </record>
+  <record id="attendance_form" model="ir.ui.view">
+    <field name="name">hr.attendance.form</field><field name="model">hr.attendance</field>
+    <field name="arch" type="xml"><form string="Attendance" create="false" edit="false" delete="false">
+      <header><button type="object" name="action_correct" string="Correct attendance" class="btn-primary" groups="hr.group_hr_user"/></header>
+      <sheet><group><group><field name="employee_id" readonly="1"/><field name="company_id" readonly="1"/></group>
+        <group><field name="check_in" readonly="1"/><field name="check_out" readonly="1"/></group></group></sheet>
+    </form></field>
+  </record>
+  <record id="attendance_search" model="ir.ui.view">
+    <field name="name">hr.attendance.search</field><field name="model">hr.attendance</field>
+    <field name="arch" type="xml"><search><field name="employee_id"/><field name="check_in"/>
+      <filter name="open" string="Checked in" domain="[('check_out', '=', False)]"/>
+      <filter name="by_employee" string="Employee" context="{'group_by': 'employee_id'}"/>
+    </search></field>
+  </record>
+  <record id="attendance_records" model="ir.actions.act_window">
+    <field name="name">Attendance Records</field><field name="res_model">hr.attendance</field><field name="view_mode">list,form</field>
+  </record>
+  <record id="attendance_correction_form" model="ir.ui.view">
+    <field name="name">hr.attendance.correction.form</field><field name="model">hr.attendance.correction</field>
+    <field name="arch" type="xml"><form string="Attendance correction">
+      <group><field name="attendance_id" invisible="1"/><field name="expected_revision" invisible="1"/>
+        <field name="employee_id" readonly="attendance_id"/><field name="check_in"/><field name="check_out"/><field name="reason"/></group>
+      <footer><button name="action_apply" type="object" class="btn-primary" string="Apply correction"/>
+        <button special="cancel" string="Cancel" class="btn-secondary"/></footer>
+    </form></field>
+  </record>
+  <record id="attendance_add_missing" model="ir.actions.act_window">
+    <field name="name">Add Missing Attendance</field><field name="res_model">hr.attendance.correction</field>
+    <field name="view_mode">form</field><field name="target">new</field>
+  </record>
+  <record id="attendance_changes_list" model="ir.ui.view">
+    <field name="name">hr.attendance.change.list</field><field name="model">hr.attendance.change</field>
+    <field name="arch" type="xml"><list string="Correction history" create="false" edit="false" delete="false">
+      <field name="changed_at"/><field name="attendance_id"/><field name="actor_id"/><field name="reason"/>
+      <field name="previous_in"/><field name="previous_out"/><field name="corrected_in"/><field name="corrected_out"/>
+    </list></field>
+  </record>
+  <record id="attendance_changes" model="ir.actions.act_window">
+    <field name="name">Correction History</field><field name="res_model">hr.attendance.change</field><field name="view_mode">list</field>
+  </record>
+</erp>

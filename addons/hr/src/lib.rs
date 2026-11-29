@@ -5,6 +5,8 @@
 
 erp_sdk::addon!(name = "hr", depends = ["base", "web", "mail"]);
 
+pub mod attendance;
+pub mod attendance_correction;
 mod counts;
 pub mod department;
 pub mod departure_wizard;

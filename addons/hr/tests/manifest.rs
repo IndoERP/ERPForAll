@@ -132,3 +132,45 @@ fn hr_employee_declares_its_fields() {
     assert_eq!(field("employee_skill_ids").ty.type_name(), "one2many");
     assert_eq!(field("version_ids").ty.type_name(), "one2many");
 }
+
+#[test]
+fn attendance_tables_declare_scopes_temporal_guards_and_peak_lookup_indexes() {
+    let registry = linked_registry();
+    let objects = |model: &str| {
+        registry
+            .model(model)
+            .unwrap()
+            .table_objects
+            .iter()
+            .map(|o| o.name)
+            .collect::<BTreeSet<_>>()
+    };
+    let interval = objects("hr.attendance");
+    for name in [
+        "_positive",
+        "_overlap",
+        "_one_open",
+        "_employee_history",
+        "_company_history",
+    ] {
+        assert!(
+            interval.contains(name),
+            "Missing attendance table object {name}"
+        );
+    }
+    assert!(objects("hr.employee").contains("_user_company_uniq"));
+    assert!(objects("hr.attendance.punch").contains("_user_key"));
+    assert!(objects("hr.attendance.clock").contains("_employee"));
+    for model in [
+        "hr.attendance",
+        "hr.attendance.punch",
+        "hr.attendance.clock",
+        "hr.attendance.correction",
+        "hr.attendance.change",
+    ] {
+        assert!(
+            matches!(&registry.model(model).unwrap().company_access, erp_sdk::CompanyAccessState::Declared(restriction) if restriction.generates()),
+            "{model} must declare a company scope"
+        );
+    }
+}
