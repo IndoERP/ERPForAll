@@ -754,9 +754,11 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
   loadState.hidden = true;
   main.insertBefore(loadState, table);
   let shownQuery = "";
+  let queriedText = "";
   async function refresh() {
     const seq = ++ticket;
-    const query = JSON.stringify([folder, mode.value, search.value.trim(), scope.value, offset]);
+    queriedText = search.value.trim();
+    const query = JSON.stringify([folder, mode.value, queriedText, scope.value, offset]);
     if (shownQuery !== query) {
       shownQuery = query;
       body.replaceChildren();
@@ -948,9 +950,23 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
     next.disabled = offset + limit >= total;
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
-  search.oninput = () => {
+  function submitSearch() {
     clearTimeout(timer);
-    timer = setTimeout(reset, 100);
+    if (search.value.trim() !== queriedText) reset();
+  }
+  search.oninput = event => {
+    clearTimeout(timer);
+    const input = event instanceof InputEvent ? event : undefined;
+    if (input?.isComposing) return;
+    if (!search.value || input?.inputType === "insertFromPaste" || (input?.data?.length ?? 0) > 1) submitSearch();
+    else timer = setTimeout(submitSearch, 100);
+  };
+  search.addEventListener("compositionend", submitSearch);
+  search.onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      submitSearch();
+    }
   };
   scope.onchange = reset;
   mode.onchange = reset;

@@ -178,3 +178,44 @@ it("clears stale records on access refusal and allows retrying the same collecti
   expect(host.querySelector(".document-heading h1")?.textContent).toBe("Semua dokumen");
   handle.dispose();
 });
+
+it("searches a pasted filename or Enter immediately and coalesces typing and IME composition", async () => {
+  const host = document.createElement("div");
+  const terms: string[] = [];
+  const call = vi.fn(async (model, _method, args) => {
+    if (model === "documents.document") {
+      const filter = args.domain.find((item: string[]) => item[0] === "name");
+      if (filter) terms.push(filter[2]);
+    }
+    return { records: [], length: 0 };
+  });
+  const handle = await workspace({
+    host, rpc: { call }, currentCompanyId: 1, editorLocale: { lang: "en_US" },
+    run: (job: () => Promise<void>) => void job(), notice: vi.fn(),
+  } as unknown as ClientActionEnvironment);
+  const search = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+  function input(value: string, type: string, data: string, composing = false) {
+    search.value = value;
+    search.dispatchEvent(new InputEvent("input", { inputType: type, data, isComposing: composing }));
+  }
+  vi.useFakeTimers();
+  try {
+    input("File.pdf", "insertFromPaste", "File.pdf");
+    expect(terms).toEqual(["File.pdf"]);
+    input("a", "insertText", "a");
+    input("ab", "insertText", "b");
+    expect(terms).toEqual(["File.pdf"]);
+    search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(terms).toEqual(["File.pdf", "ab"]);
+    vi.advanceTimersByTime(150);
+    expect(terms).toHaveLength(2);
+    input("契約", "insertCompositionText", "契約", true);
+    vi.advanceTimersByTime(150);
+    expect(terms).toHaveLength(2);
+    search.dispatchEvent(new Event("compositionend"));
+    expect(terms.at(-1)).toBe("契約");
+  } finally {
+    handle.dispose();
+    vi.useRealTimers();
+  }
+});
