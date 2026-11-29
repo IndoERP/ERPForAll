@@ -1100,6 +1100,26 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "append the next register event inside an authorized shift/receipt mutation; register lock, scope and resource IDs come from the mutated records, and delivery reads use the caller ACL",
     ),
     (
+        "point_of_sale/replay.rs::find",
+        1,
+        "look up the internal batch for an authorized shift by that shift ID and a validated batch key; the public methods project status or perform separately authorized recovery",
+    ),
+    (
+        "point_of_sale/replay.rs::has_pending",
+        1,
+        "prevent closure of an authorized shift while a batch for that shift and its register is active; returns only whether such a batch exists",
+    ),
+    (
+        "point_of_sale/replay.rs::enqueue_replay_v1",
+        1,
+        "schedule the internal batch just inserted for the authorized shift using its database-returned ID; the job captures the submitting cashier and the public response projects batch status",
+    ),
+    (
+        "point_of_sale/replay.rs::_replay_cash_step",
+        1,
+        "lock the internal batch named by the queue and record one outcome; settlement uses the original cashier environment after checking the stored operator, any bound API key, shift access and approval policy",
+    ),
+    (
         "approvals/workflow.rs::steps",
         1,
         "compares the editor's visible steps with the complete saved plan of one authorized draft or revision; a difference returns a generic refusal, and only rows read with the editor's rights can be published or copied (approval_configuration.rs)",
