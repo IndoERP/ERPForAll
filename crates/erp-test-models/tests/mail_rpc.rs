@@ -4468,8 +4468,12 @@ async fn deleting_a_message_unlinks_its_files_by_the_record_they_belong_to() {
     link_file(&w, first, on_message).await;
     link_file(&w, second, on_record).await;
     let exists = |id: i64| format!("SELECT count(*) FROM ir_attachment WHERE id = {id}");
+    let deletion = || {
+        erp_orm::BeginOptions::new(erp_orm::SUPERUSER_ID)
+            .operation_identity(erp_orm::OperationIdentity::generate().unwrap())
+    };
     // deleting the first message
-    let mut tx = w.orm.begin(erp_orm::SUPERUSER_ID).await.unwrap();
+    let mut tx = w.orm.begin_opts(deletion()).await.unwrap();
     tx.env()
         .records("mail.message")
         .unwrap()
@@ -4493,7 +4497,7 @@ async fn deleting_a_message_unlinks_its_files_by_the_record_they_belong_to() {
     );
     // deleting the record deletes its messages and every file, those of its messages included
     let on_second = record_file(&w, "mail.message", second, "second-own.txt", None).await;
-    let mut tx = w.orm.begin(erp_orm::SUPERUSER_ID).await.unwrap();
+    let mut tx = w.orm.begin_opts(deletion()).await.unwrap();
     tx.env()
         .records(DOC_A)
         .unwrap()
