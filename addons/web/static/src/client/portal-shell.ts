@@ -17,7 +17,10 @@ import { productName } from "./product-name.js";
 import { clientActions, type ClientActionHandle } from "./registry.js";
 import { clearProtectedTabState } from "./session-boundary.js";
 import { setClientLanguage, t } from "./translate.js";
-import { ClientError, RpcClient } from "./transport.js";
+import { ClientErrorReporter, type ReportKind } from "./client-report.js";
+import { ErrorDialog } from "./error-dialog.js";
+import { loginReturnUrl } from "./login-return.js";
+import { ClientError, RpcClient, type Fetcher } from "./transport.js";
 
 /** One client action the portal user may open, as the bootstrap lists it. */
 export interface PortalAction { readonly id: number; readonly name: string; readonly tag: string }
@@ -42,10 +45,10 @@ export function readPortalActions(bootstrap: Record<string, unknown>): PortalAct
 }
 
 export interface PortalOptions {
-  /** The RPC client; the page's own by default. */
+  /** The page's `fetch`: RPC calls and error reports. The window's by default. */
+  fetcher?: Fetcher;
+  /** The RPC client; one on `fetcher`, bound to this shell's session expiry and connection status, by default. */
   rpc?: RpcClient;
-  /** Reload after the session expired; the login page, back to this address, by default. */
-  expire?: () => void;
   /** Ask the user a question with `choices`; the page's dialog by default (tests answer it themselves). */
   choose?: (title: string, message: string, choices: readonly string[]) => Promise<string | null>;
 }
@@ -63,9 +66,12 @@ export function portalQuery(search: string): string {
 
 const PORTAL_QUERY_KEYS = ["cids", "debug"] as const;
 
-/** The sign-in address after the session expired at `location`: back to the same screen, company choice and debug switch. */
+/**
+ * The sign-in address after the session expired at `location` (the internal shell's `loginReturnUrl`): back to the
+ * same screen with its company choice and debug switch, nothing else of the address.
+ */
 export function portalLoginAddress(location: Pick<Location, "pathname" | "search">): string {
-  return `/erp/login?redirect=${encodeURIComponent(location.pathname + portalQuery(location.search))}`;
+  return loginReturnUrl({ pathname: location.pathname, search: portalQuery(location.search) });
 }
 const PANEL_ID = "portal-panel";
 
@@ -78,16 +84,30 @@ export class PortalApp {
   private readonly companyId: number;
   private readonly csrf: string;
   private readonly messages: MessageServices;
+  private readonly errors: ErrorDialog;
+  private readonly reporter: ClientErrorReporter;
   private readonly ask: (title: string, message: string, choices: readonly string[]) => Promise<string | null>;
   private readonly tabs = new Map<number, HTMLButtonElement>();
   private readonly content: HTMLElement;
+  /** Aborted by `dispose`: late work of a torn-down shell does nothing. */
+  private readonly lifetime = new AbortController();
+  private readonly disposeListeners: (() => void)[] = [];
   private current: { id: number; handle: ClientActionHandle } | undefined;
   private generation = 0;
   private switching = false;
-  /** A save of the open screen had an unknown outcome: it is never retried, and the screen is not left. */
+  /** The action being loaded: a second request for it while it loads starts nothing. */
+  private loading: number | undefined;
+  /** Removes the sticky unknown-outcome warning. */
+  private dismissUncertain: (() => void) | undefined;
+  private expired = false;
+  /**
+   * A save of the open screen had an unknown outcome (from a tab switch, sign-out or the screen's own Save): it is
+   * never retried, and the screen is not left while it still holds the draft. Cleared once the draft is gone
+   * (discarded or reloaded by the screen) and when the screen closes.
+   */
   private uncertainSave = false;
 
-  constructor(host: HTMLElement, bootstrapValue: unknown, options: PortalOptions = {}) {
+  constructor(private readonly host: HTMLElement, bootstrapValue: unknown, options: PortalOptions = {}) {
     const bootstrap = object(bootstrapValue, "bootstrap");
     if (bootstrap["wire_major"] !== 1) throw new ClientError("unsupported", "Unsupported application version. Reload the page.");
     const identity = object(bootstrap["identity"], "identity"), locale = object(bootstrap["locale"], "locale");
@@ -101,9 +121,8 @@ export class PortalApp {
     setClientLanguage(this.editorLocale.lang, locale["direction"]);
     this.context = { allowed_company_ids: active, lang: locale["lang"], tz: text(locale["tz"], "timezone") };
     this.csrf = text(object(bootstrap["csrf"], "csrf")["logout"], "session token");
-    // The way back after a sign-in keeps the screen, the company choice and the debug switch.
-    const expire = options.expire ?? (() => window.location.assign(portalLoginAddress(window.location)));
-    this.rpc = options.rpc ?? new RpcClient(window.fetch.bind(window), expire);
+    const fetcher = options.fetcher ?? window.fetch.bind(window);
+    this.reporter = new ClientErrorReporter(fetcher, text(bootstrap["asset_version"], "asset version"));
 
     const header = el("header", undefined, "portal-header");
     const brand = el("strong", productName(host.ownerDocument), "portal-brand");
@@ -119,7 +138,11 @@ export class PortalApp {
       tab.setAttribute("aria-selected", "false");
       tab.setAttribute("aria-controls", PANEL_ID);
       tab.dataset["portalAction"] = String(action.id);
-      tab.addEventListener("click", () => { void this.open(action.id).catch(error => this.report(error)); });
+      // Focus moves with a switch that happened; a declined one returns it to the open screen's tab.
+      tab.addEventListener("click", () => {
+        void this.open(action.id).then(() => { if (this.current && this.current.id !== action.id) this.selectTab(this.current.id, true); },
+          error => this.report(error));
+      });
       tab.addEventListener("keydown", event => this.onTabKey(event, index));
       this.tabs.set(action.id, tab);
       nav.append(tab);
@@ -132,7 +155,33 @@ export class PortalApp {
     const notices = el("div", undefined, "client-notice");
     host.replaceChildren(header, this.content, notices);
     this.messages = new MessageServices(notices, error => this.report(error));
-    this.ask = options.choose ?? ((title, message, choices) => choose(title, message, choices, undefined, this.messages.dialogs));
+    this.errors = new ErrorDialog(this.messages.dialogs);
+    // As the internal shell: a 401 ends the session; the transport's connection events drive the status line.
+    this.rpc = options.rpc ?? new RpcClient(fetcher, () => this.expire(), undefined, undefined, (event, callOptions) => {
+      if (this.expired || this.lifetime.signal.aborted) return;
+      this.messages.network.observe(event, callOptions);
+    });
+    this.ask = options.choose ?? ((title, message, choices) => choose(title, message, choices, this.lifetime.signal, this.messages.dialogs));
+
+    // The internal shell's page-level boundaries: script errors and unhandled rejections are reported, and leaving
+    // the page with unsaved, busy or uncertain work asks the browser to confirm.
+    // A boundary that fails itself goes to the console, never back into the page error event.
+    const guarded = (error: unknown, kind: ReportKind): void => {
+      try { this.report(error, kind); } catch (failure) { console.error(failure); }
+    };
+    const scriptError = (event: ErrorEvent): void => { if (event.error instanceof Error) guarded(event.error, "error"); };
+    const rejected = (event: PromiseRejectionEvent): void => guarded(event.reason, "unhandledrejection");
+    const unload = (event: BeforeUnloadEvent): void => {
+      if (this.holdsWork()) { event.preventDefault(); event.returnValue = ""; }
+    };
+    window.addEventListener("error", scriptError);
+    window.addEventListener("unhandledrejection", rejected);
+    window.addEventListener("beforeunload", unload);
+    this.disposeListeners.push(
+      () => window.removeEventListener("error", scriptError),
+      () => window.removeEventListener("unhandledrejection", rejected),
+      () => window.removeEventListener("beforeunload", unload),
+    );
   }
 
   /** Open the action the address names when it is listed, the first one otherwise. */
@@ -148,12 +197,25 @@ export class PortalApp {
    */
   async open(id: number): Promise<void> {
     if (!this.tabs.has(id)) throw new ClientError("permission", t("This screen is not available in the portal."));
-    if (this.current?.id === id || this.switching) return;
-    if (!await this.leave()) { this.selectTab(this.current?.id, false); return; }
+    if (this.lifetime.signal.aborted || this.current?.id === id || this.loading === id || this.switching) return;
+    const left = await this.leave();
+    // The shell may have ended while the leave check waited (a save, a dialog): nothing more happens then.
+    if (this.lifetime.signal.aborted || this.expired) return;
+    if (!left) { this.selectTab(this.current?.id, false); return; }
+    this.loading = id;
+    try { await this.load(id); } finally { if (this.loading === id) this.loading = undefined; }
+  }
+
+  private async load(id: number): Promise<void> {
     const generation = ++this.generation;
     this.closeCurrent();
     this.selectTab(id, false);
     const stage = el("div", undefined, "portal-screen");
+    // A draft that became clean again (the screen's Discard or reload, or the user cleared it) ends the
+    // unknown-outcome latch: the warning goes, and a new draft gets the usual checks.
+    const settle = (): void => { if (generation === this.generation) this.settleUncertain(); };
+    stage.addEventListener("input", settle);
+    stage.addEventListener("change", settle);
     const panel = el("div", undefined, "portal-panel"), controls = el("div", undefined, "portal-controls");
     stage.append(panel, controls);
     this.content.replaceChildren(stage);
@@ -164,10 +226,13 @@ export class PortalApp {
       if (!clientActions.has(result.tag)) throw new ClientError("unsupported", t("This screen is not available on this page. Reload the page."));
       const handle = await clientActions.get(result.tag).create({
         host: stage, panel, controls, rpc: this.rpc, companies: [], messages: this.messages, editorLocale: this.editorLocale,
-        // A job of this screen that fails late is reported as a notice, and only while the screen is still open: it
-        // never replaces the screen, nor a screen opened since.
-        run: job => { void job().catch(error => { if (generation === this.generation) this.report(error); }); },
-        notice: message => { if (generation === this.generation) this.messages.notifications.add(message); },
+        // A job of this screen (its own Save among them) reports through the shell boundary, and only while the
+        // screen is still open: it never replaces the screen, nor a screen opened since.
+        run: job => {
+          if (this.lifetime.signal.aborted) return;
+          void job().catch(error => { if (generation === this.generation) this.report(error, "render", true); });
+        },
+        notice: message => { if (generation === this.generation) this.notice(message); },
         userId: this.userId, currentCompanyId: this.companyId, csrfToken: this.csrf,
         action: { id: result.id, name: result.name, tag: result.tag, params: result.params },
         restored: null,
@@ -178,13 +243,71 @@ export class PortalApp {
       const address = `/erp/action-${id}${portalQuery(window.location.search)}`;
       if (window.location.pathname + window.location.search !== address) history.replaceState(history.state, "", address);
     } catch (error) {
-      if (generation === this.generation) this.showError(error);
+      if (generation !== this.generation) return;
+      // A session that ended was already rendered by `expire`.
+      if (this.expired && error instanceof ClientError && error.kind === "session") return;
+      this.showError(error);
     }
   }
 
+  /** Tear the shell down (the internal shell's `dispose`): screen, listeners, dialogs, notices and timers. */
   dispose(): void {
     this.generation++;
-    this.closeCurrent();
+    const errors: unknown[] = [];
+    const release = (stop: () => void): void => { try { stop(); } catch (error) { errors.push(error); } };
+    release(() => this.lifetime.abort());
+    release(() => this.closeCurrent());
+    release(() => this.errors.dispose());
+    for (const stop of this.disposeListeners) release(stop);
+    this.disposeListeners.length = 0;
+    release(() => this.messages.dispose());
+    if (errors.length) throw new AggregateError(errors, "Portal shell cleanup failed.");
+  }
+
+  /**
+   * Session denial (the internal shell's `expire`): clear protected tab state, tear the shell down and show the
+   * sign-in link back to this screen. It bypasses the unsaved-change checks, so it says when a draft was lost.
+   */
+  expire(): void {
+    if (this.expired) return;
+    clearProtectedTabState();
+    let lostEdits: boolean;
+    try { lostEdits = this.holdsWork(); } catch { lostEdits = true; }
+    const signIn = portalLoginAddress(window.location);
+    this.expired = true;
+    try { this.dispose(); }
+    finally {
+      const main = el("main");
+      main.append(el("h1", t("Session expired")), el("p", t("Your session has expired. Sign in again.")));
+      if (lostEdits) {
+        const lost = el("p", t("Unsaved changes on this page were lost. Sign in, then enter them again."));
+        lost.setAttribute("role", "alert");
+        main.append(lost);
+      }
+      const link = el("a", t("Sign in"));
+      link.href = signIn;
+      main.append(link);
+      this.host.replaceChildren(main);
+    }
+  }
+
+  /** Whether the open screen holds work a page unload would lose: a draft, a pending save or an unknown outcome. */
+  private holdsWork(): boolean {
+    this.settleUncertain();
+    const edits = this.current?.handle.edits;
+    return edits?.dirty() === true || edits?.busy() === true;
+  }
+
+  /** End the unknown-outcome latch once the open screen no longer holds a draft. */
+  private settleUncertain(): void {
+    if (this.uncertainSave && !this.current?.handle.edits?.dirty()) this.clearUncertain();
+  }
+
+  private clearUncertain(): void {
+    this.uncertainSave = false;
+    const dismiss = this.dismissUncertain;
+    this.dismissUncertain = undefined;
+    dismiss?.();
   }
 
   /** [`canLeave`], once at a time, with any failure reported instead of left unhandled: the screen then stays. */
@@ -201,15 +324,17 @@ export class PortalApp {
 
   /**
    * Whether the open screen may be left: not while it is busy; with unsaved changes, after Save or Discard. A save
-   * whose outcome is unknown keeps the draft, says how to check it in a message that stays, and is never retried:
-   * the screen is not left until the page is reloaded.
+   * whose outcome is unknown keeps the draft, says how to check it in a message that stays, and is never retried. A
+   * session error propagates (`leave` reports it; the session boundary already rendered it). Any other save failure
+   * gets the internal shell's dialog (`saveFailure`: Remain or Discard).
    */
   private async canLeave(): Promise<boolean> {
-    if (this.uncertainSave) { this.warnUncertainSave(); return false; }
     const edits = this.current?.handle.edits;
+    this.settleUncertain();
+    if (this.uncertainSave) { this.warnUncertainSave(); return false; }
     if (!edits) return true;
     if (edits.busy()) {
-      this.messages.notifications.add(t("Wait for the current operation to finish."), { level: "warning" });
+      this.notice(t("Wait for the current operation to finish."));
       return false;
     }
     if (!edits.dirty()) return true;
@@ -221,18 +346,20 @@ export class PortalApp {
       await edits.save();
       return true;
     } catch (error) {
-      if (error instanceof ClientError && error.kind === "ambiguous") {
-        this.uncertainSave = true;
-        this.messages.network.set("offline");
-        this.warnUncertainSave();
-        return false;
-      }
+      if (isAmbiguous(error)) { this.latchUncertainSave(); return false; }
       return this.messages.saveFailure(error, { discard: () => edits.discard() });
     }
   }
 
+  private latchUncertainSave(): void {
+    this.uncertainSave = true;
+    this.messages.network.set("offline");
+    this.warnUncertainSave();
+  }
+
   private warnUncertainSave(): void {
-    this.messages.notifications.add(
+    this.dismissUncertain?.();
+    this.dismissUncertain = this.messages.notifications.add(
       t("Your changes may or may not have been saved. They are kept on this screen. Open this page again in another tab to check what was saved before you save again."),
       { level: "danger", sticky: true, title: t("Save outcome unknown") },
     );
@@ -265,16 +392,35 @@ export class PortalApp {
   private closeCurrent(): void {
     const current = this.current;
     this.current = undefined;
+    this.clearUncertain();
     current?.handle.dispose();
   }
 
-  /** A failure outside opening a screen: a notice, the screen stays. */
-  private report(error: unknown): void {
-    this.messages.notifications.add(errorMessage(error), { level: "danger" });
+  /** A notice of the shell or a screen; nothing once the shell ended (the internal shell's `notice`). */
+  private notice(message: string): void {
+    if (!this.expired && !this.lifetime.signal.aborted) this.messages.notice(message);
+  }
+
+  /**
+   * The shell's error boundary (the internal shell's `reportError`): nothing once the shell ended; a lost or
+   * uncertain connection marks the status line offline; an unexpected error is reported to the server; the error
+   * dialog shows it over the screen, which stays. An unknown outcome of the open screen's own save (`fromScreen`)
+   * latches like one from a tab switch or sign-out.
+   */
+  private report(error: unknown, kind: ReportKind = "render", fromScreen = false): void {
+    if (this.expired || this.lifetime.signal.aborted) return;
+    if (error instanceof ClientError && (error.kind === "network" || error.kind === "ambiguous")) this.messages.network.set("offline");
+    // Only a job that leaves an unsaved draft behind is a save of unknown outcome; any other ambiguous job is an
+    // ordinary failure for the error dialog.
+    if (fromScreen && isAmbiguous(error) && this.current?.handle.edits?.dirty()) { this.latchUncertainSave(); return; }
+    this.reporter.report(kind, error);
+    this.errors.show(error);
   }
 
   /** A screen that could not open: the error in its place. */
   private showError(error: unknown): void {
+    if (error instanceof ClientError && (error.kind === "network" || error.kind === "ambiguous")) this.messages.network.set("offline");
+    this.reporter.report("render", error);
     const alert = el("p", errorMessage(error), "portal-error");
     alert.setAttribute("role", "alert");
     this.content.replaceChildren(alert);
@@ -296,7 +442,7 @@ export class PortalApp {
     form.addEventListener("submit", event => {
       event.preventDefault();
       void this.leave().then(leave => {
-        if (!leave) return;
+        if (!leave || this.lifetime.signal.aborted) return;
         clearProtectedTabState();
         form.submit();
       });
@@ -305,4 +451,8 @@ export class PortalApp {
     menu.append(summary, form);
     return menu;
   }
+}
+
+function isAmbiguous(error: unknown): boolean {
+  return error instanceof ClientError && error.kind === "ambiguous";
 }

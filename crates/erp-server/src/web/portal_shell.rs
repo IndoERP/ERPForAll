@@ -22,6 +22,8 @@ pub(super) async fn portal_actions(
     tx: &mut erp_orm::Transaction,
 ) -> erp_fields::Result<Vec<PortalAction>> {
     let env = tx.env();
+    // Deliberately empty, not an error: without `ir.actions.client` or without the `web` addon's method nothing
+    // provides portal actions, and the user keeps the refusal they had before the portal shell.
     if env.registry().model(CLIENT_ACTION_MODEL).is_none() {
         return Ok(Vec::new());
     }
@@ -29,6 +31,7 @@ pub(super) async fn portal_actions(
     if !tx.has_method(records.model_id(), PORTAL_ACTIONS_METHOD) {
         return Ok(Vec::new());
     }
+    // Every other failure (the method's, a malformed answer) propagates: the caller answers "Portal unavailable".
     let answer: erp_fields::Value =
         erp_orm::call_method(tx, &records, PORTAL_ACTIONS_METHOD, ()).await?;
     let erp_fields::Value::Json(document) = answer else {
@@ -46,9 +49,29 @@ pub(super) async fn portal_actions(
 #[derive(Clone, Copy)]
 pub(super) struct PortalUnavailable;
 
-/// The HTTP refusal of a failed portal list: logged with its kind and message (the server log keeps the detail),
-/// answered with 503 and the generic "Portal unavailable" page. A portal with no action is not a failure: it is the
-/// empty list of [`portal_actions`] and keeps the internal-only refusal.
+/// The HTTP answer to a failed portal list. A refusal the request itself caused keeps the answer every other shell
+/// call gives it ([`super::auth_error`]): a company the user is not in (`?cids=`) is a 403, a malformed context a
+/// 400, a superseded registry "The application is updating; retry shortly.", an ended session a 401. Anything else
+/// (a broken portal configuration, a malformed answer, a database failure) is [`unavailable`].
+pub(super) fn refusal(error: erp_fields::Error) -> axum::response::Response {
+    let caused_by_request = error.is_superseded()
+        || matches!(
+            error.kind(),
+            erp_fields::ErrorKind::Access
+                | erp_fields::ErrorKind::AccessDenied
+                | erp_fields::ErrorKind::Validation
+                | erp_fields::ErrorKind::SessionExpired
+        );
+    if caused_by_request {
+        super::auth_error(error)
+    } else {
+        unavailable(error)
+    }
+}
+
+/// The HTTP refusal of a portal list that failed on the server's side: logged with its kind and message (the server
+/// log keeps the detail), answered with 503 and the generic "Portal unavailable" page. A portal with no action is not
+/// a failure: it is the empty list of [`portal_actions`] and keeps the internal-only refusal.
 pub(super) fn unavailable(error: erp_fields::Error) -> axum::response::Response {
     tracing::error!(
         target: "erp::http",
@@ -69,7 +92,7 @@ pub(super) fn unavailable(error: erp_fields::Error) -> axum::response::Response 
 /// actions, with its company choice) and to the shell otherwise; any other user goes to the login-success page.
 ///
 /// # Errors
-/// The group check's error; a failed portal list as [`unavailable`].
+/// The group check's error; a failed portal list as [`refusal`].
 pub(super) async fn sign_in_destination(
     tx: &mut erp_orm::Transaction,
     requested: &str,
@@ -82,7 +105,7 @@ pub(super) async fn sign_in_destination(
     {
         return Ok(requested.to_owned());
     }
-    let portal = Box::pin(portal_actions(tx)).await.map_err(unavailable)?;
+    let portal = Box::pin(portal_actions(tx)).await.map_err(refusal)?;
     Ok(if portal.is_empty() {
         routes::LOGIN_SUCCESS
     } else if portal_route(requested, &portal) {
@@ -186,6 +209,29 @@ mod tests {
             "{log}"
         );
         assert!(log.contains("secret detail"), "{log}");
+    }
+
+    #[test]
+    fn a_refusal_the_request_caused_keeps_its_status_and_only_server_failures_are_unavailable() {
+        for (error, status) in [
+            (
+                erp_fields::Error::access("One of the selected companies is not one of yours."),
+                axum::http::StatusCode::FORBIDDEN,
+            ),
+            (
+                erp_fields::Error::validation("allowed_company_ids is not a list"),
+                axum::http::StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            let answer = refusal(error);
+            assert_eq!(answer.status(), status);
+            assert!(answer.extensions().get::<PortalUnavailable>().is_none());
+        }
+        let answer = refusal(erp_fields::Error::programming(
+            "two portal actions share a tag",
+        ));
+        assert_eq!(answer.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert!(answer.extensions().get::<PortalUnavailable>().is_some());
     }
 
     #[test]

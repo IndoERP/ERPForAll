@@ -9,7 +9,7 @@
 
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{Value as Json, json};
-use erp_sdk::{ErrorKind, Load, Operation};
+use erp_sdk::{Load, Operation};
 
 /// The group whose members are internal users: they open every declared tag.
 const INTERNAL_GROUP: &str = "base.group_user";
@@ -34,10 +34,9 @@ async fn portal_action_rows(env: &Env, tx: &mut Transaction) -> Result<Vec<Json>
     }
     let model = env.records("ir.actions.client")?;
     // A caller refused read on client actions gets no portal shell, by design: no portal addon granted them one.
-    match model.check_access(tx, Operation::Read).await {
-        Ok(()) => {}
-        Err(error) if error.kind() == ErrorKind::Access => return Ok(Vec::new()),
-        Err(error) => return Err(error),
+    // `has_access` checks the company context first, so a refused one is an error, never an empty portal.
+    if !model.has_access(tx, Operation::Read).await? {
+        return Ok(Vec::new());
     }
     let domain = Domain::from_json(&json!([["tag", "in", tags]])).map_err(Error::from)?;
     let found = model
@@ -48,7 +47,8 @@ async fn portal_action_rows(env: &Env, tx: &mut Transaction) -> Result<Vec<Json>
         )
         .await?;
     if found.len() as u64 > MAX_PORTAL_ACTIONS {
-        return Err(Error::validation(format!(
+        // A configuration error of the portal addons, not of the request: the server answers "Portal unavailable".
+        return Err(Error::programming(format!(
             "A portal user may open at most {MAX_PORTAL_ACTIONS} portal client actions."
         )));
     }
@@ -73,7 +73,8 @@ async fn portal_action_rows(env: &Env, tx: &mut Transaction) -> Result<Vec<Json>
                 ));
             };
             if !seen.insert(tag.clone()) {
-                return Err(Error::validation(format!(
+                // As above: a configuration error, never the request's.
+                return Err(Error::programming(format!(
                     "Portal client action tag '{}' is opened by several actions the user may read.",
                     tag.chars()
                         .take(erp_sdk::client_actions::MAX_TAG_BYTES)

@@ -2081,6 +2081,15 @@ async fn portal_user_with_a_portal_action_gets_the_portal_shell_and_nothing_else
         assert!(!html.contains("Login successful."), "{html}");
     }
 
+    // A company the user is not in is the request's refusal (403), never "Portal unavailable".
+    let (status, _, body) = send(
+        &router,
+        get_accepting("/erp?cids=999999", "application/json", Some(&pat)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(!body.contains("Portal unavailable"), "{body}");
+
     // Any other address keeps the internal-only refusal: an internal action, a view, a menu.
     let refused = [
         format!("/erp/action-{}", shell.internal_action),

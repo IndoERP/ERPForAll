@@ -1705,7 +1705,7 @@ impl WebApp {
                     // Boxed: the shell handler's future stays the size it was for internal users.
                     let portal = Box::pin(portal_shell::portal_actions(&mut begun.tx))
                         .await
-                        .map_err(portal_shell::unavailable)?;
+                        .map_err(portal_shell::refusal)?;
                     if !portal.is_empty() && portal_shell::portal_route(&canonical, &portal) {
                         let document =
                             Box::pin(self.portal_bootstrap(&mut begun.tx, &signer, &prefs, portal))
@@ -2990,10 +2990,10 @@ fn compiled_brand_response(
     Ok(response)
 }
 
-/// Whether the request asks for HTML (an `Accept` item starting with `text/html`), as a browser
-/// navigation does. A header value that is not visible ASCII counts as not asking for HTML.
 /// The companies of a shell bootstrap: the user's allowed companies (the subject's resolved set, never the address)
-/// and the active ones of `env`. A user with no allowed or no active company gets no shell (403).
+/// and the active ones of `env`. A user with no allowed or no active company gets no shell (403). With an allowed
+/// company, the active set is never empty from HTTP: it is the defaults without `cids`, and the shell address policy
+/// refuses an empty `cids` value; the second check only keeps an empty set from reaching the bootstrap unnoticed.
 fn company_scope(env: &erp_orm::Env) -> HttpResult<(Vec<i64>, Vec<i64>)> {
     let ids: Vec<i64> = env
         .principal()
@@ -3022,6 +3022,8 @@ fn company_scope(env: &erp_orm::Env) -> HttpResult<(Vec<i64>, Vec<i64>)> {
     }
     Ok((ids, active))
 }
+/// Whether the request asks for HTML (an `Accept` item starting with `text/html`), as a browser
+/// navigation does. A header value that is not visible ASCII counts as not asking for HTML.
 fn accepts_html(headers: &HeaderMap) -> bool {
     headers.get_all(header::ACCEPT).iter().any(|value| {
         value.to_str().is_ok_and(|value| {

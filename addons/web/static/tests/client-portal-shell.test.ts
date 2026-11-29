@@ -1,6 +1,6 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
-import { afterEach, expect, test, vi } from "vitest";
-import { isPortalBootstrap, PortalApp, portalLoginAddress, portalQuery, readPortalActions } from "../src/client/portal-shell.js";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { isPortalBootstrap, PortalApp, portalLoginAddress, portalQuery, readPortalActions, type PortalOptions } from "../src/client/portal-shell.js";
 import { registerClientAction, type ClientActionEnvironment } from "../src/client/registry.js";
 import { registerTranslations, resetTranslations } from "../src/client/translate.js";
 import { ClientError, type RpcClient } from "../src/client/transport.js";
@@ -20,6 +20,8 @@ for (const tag of [TASKS, INVOICES]) {
 /** An editable screen: one input, dirty while it holds text; `busy` while a save is pending. */
 let editorBusy = false;
 let saveFailure: Error | undefined;
+/** When set, the editor's save waits for it. */
+let editorSaveGate: Promise<void> | undefined;
 let saveAttempts = 0;
 const saved: string[] = [];
 registerClientAction(EDITOR, {
@@ -34,6 +36,7 @@ registerClientAction(EDITOR, {
         busy: () => editorBusy,
         save: async () => {
           saveAttempts++;
+          if (editorSaveGate) await editorSaveGate;
           if (saveFailure) throw saveFailure;
           saved.push(input.value); input.value = "";
         },
@@ -65,6 +68,18 @@ function fakeRpc(calls: unknown[][], listed = withEditor): RpcClient {
     }),
   } as unknown as RpcClient;
 }
+/** The page fetch of the shell (error reports): answers 204 and records the paths. */
+const reported: string[] = [];
+const fetcher = vi.fn(async (input: RequestInfo | URL) => { reported.push(String(input)); return new Response(null, { status: 204 }); });
+/** A portal shell on the test fetch. */
+const created: PortalApp[] = [];
+function portal(root: HTMLElement, value: unknown, options: PortalOptions = {}): PortalApp {
+  const app = new PortalApp(root, value, { fetcher, ...options });
+  created.push(app);
+  return app;
+}
+/** Every dialog's text: the shell's dialogs stack in the document. */
+const dialogText = (): string => [...document.querySelectorAll("dialog")].map(dialog => dialog.textContent ?? "").join("\n");
 function host(): HTMLElement {
   const node = document.createElement("div");
   document.body.append(node);
@@ -73,13 +88,30 @@ function host(): HTMLElement {
 const tabs = (root: HTMLElement): HTMLButtonElement[] => [...root.querySelectorAll<HTMLButtonElement>(".portal-tab")];
 const flush = async (): Promise<void> => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 
+// jsdom has no modal dialogs: the shell's dialogs (error, save failure) open as in the other client tests.
+const showModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
+const closeDialog = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "close");
+beforeEach(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value(this: HTMLDialogElement) { this.open = true; } });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", { configurable: true, value(this: HTMLDialogElement) { this.open = false; } });
+});
+
 afterEach(() => {
+  // A failed test leaves its shell behind; its page listeners must not reach the next test.
+  // Disposing a second time is allowed and must not throw. (Before the dialog polyfill goes: dispose closes dialogs.)
+  for (const app of created.splice(0)) app.dispose();
+  if (showModal) Object.defineProperty(HTMLDialogElement.prototype, "showModal", showModal);
+  else Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+  if (closeDialog) Object.defineProperty(HTMLDialogElement.prototype, "close", closeDialog);
+  else Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
   mounted.length = 0;
   disposed.length = 0;
   saved.length = 0;
   editorBusy = false;
   saveFailure = undefined;
+  editorSaveGate = undefined;
   saveAttempts = 0;
+  reported.length = 0;
   resetTranslations();
   vi.restoreAllMocks();
   document.body.replaceChildren();
@@ -107,7 +139,7 @@ test("malformed portal actions are refused by name", () => {
 test("the portal shell shows the brand, one tab per portal action and a sign-out form, and opens the first action", async () => {
   const calls: unknown[][] = [];
   const root = host();
-  const app = new PortalApp(root, bootstrap(), { rpc: fakeRpc(calls) });
+  const app = portal(root, bootstrap(), { rpc: fakeRpc(calls) });
   await app.start();
 
   expect(root.querySelector(".portal-brand")?.textContent).toBe("ERPForAll");
@@ -136,7 +168,7 @@ test("a tab switches the screen, the address picks a listed action, and nothing 
   history.replaceState(null, "", "/erp/action-12");
   const calls: unknown[][] = [];
   const root = host();
-  const app = new PortalApp(root, bootstrap(), { rpc: fakeRpc(calls) });
+  const app = portal(root, bootstrap(), { rpc: fakeRpc(calls) });
   await app.start();
   expect(mounted.map(entry => entry.tag)).toEqual([INVOICES]);
 
@@ -155,7 +187,7 @@ test("a tab switches the screen, the address picks a listed action, and nothing 
 test("selecting the active tab is a no-op", async () => {
   const calls: unknown[][] = [];
   const root = host();
-  const app = new PortalApp(root, bootstrap(), { rpc: fakeRpc(calls) });
+  const app = portal(root, bootstrap(), { rpc: fakeRpc(calls) });
   await app.start();
   tabs(root)[0]!.click();
   await app.open(11);
@@ -170,7 +202,7 @@ test("leaving a screen with unsaved changes asks first: Cancel keeps the screen 
   const asked: string[][] = [];
   let answer: string | null = "Cancel";
   const root = host();
-  const app = new PortalApp(root, bootstrap({ portal_actions: withEditor }), {
+  const app = portal(root, bootstrap({ portal_actions: withEditor }), {
     rpc: fakeRpc([]),
     choose: async (title, _message, choices) => { asked.push([title, ...choices]); return answer; },
   });
@@ -202,7 +234,7 @@ test("leaving a screen with unsaved changes asks first: Cancel keeps the screen 
 
 test("a busy screen is not left, and Discard drops the change", async () => {
   const root = host();
-  const app = new PortalApp(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]), choose: async () => "Discard" });
+  const app = portal(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]), choose: async () => "Discard" });
   await app.start();
   editorBusy = true;
   await app.open(11);
@@ -218,7 +250,7 @@ test("a busy screen is not left, and Discard drops the change", async () => {
 
 test("a job of a screen that was left fails silently, and a failing job of the open screen leaves it in place", async () => {
   const root = host();
-  const app = new PortalApp(root, bootstrap(), { rpc: fakeRpc([]) });
+  const app = portal(root, bootstrap(), { rpc: fakeRpc([]) });
   await app.start();
   let reject!: (error: Error) => void;
   mounted[0]!.env.run(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
@@ -232,13 +264,16 @@ test("a job of a screen that was left fails silently, and a failing job of the o
   mounted[1]!.env.run(async () => { throw new Error("invoices job failed"); });
   await flush();
   expect(root.querySelector(".portal-content")?.textContent).toContain(`screen ${INVOICES}`);
-  expect(root.querySelector(".client-notice")?.textContent).toContain("invoices job failed");
+  // The internal shell's error boundary: the error dialog over the screen, and a report to the server.
+  // An unexpected error is shown without its internals, as in the internal shell.
+  await vi.waitFor(() => expect(document.querySelector("dialog.client-error-dialog")?.textContent).toContain("Unable to complete the operation"));
+  expect(reported).toEqual(["/erp/client-error"]);
   app.dispose();
 });
 
 test("the company choice and the debug switch follow tab changes, reloads and the sign-in after expiry", async () => {
   history.replaceState(null, "", "/erp/action-11?cids=3%2C1&debug=1");
-  const app = new PortalApp(host(), bootstrap(), { rpc: fakeRpc([]) });
+  const app = portal(host(), bootstrap(), { rpc: fakeRpc([]) });
   await app.start();
   await app.open(12);
   expect(window.location.pathname + window.location.search).toBe("/erp/action-12?cids=3%2C1&debug=1");
@@ -247,7 +282,7 @@ test("the company choice and the debug switch follow tab changes, reloads and th
   // A reload of the second tab opens it again, with the same companies.
   document.body.replaceChildren();
   mounted.length = 0;
-  const reloaded = new PortalApp(host(), bootstrap(), { rpc: fakeRpc([]) });
+  const reloaded = portal(host(), bootstrap(), { rpc: fakeRpc([]) });
   await reloaded.start();
   expect(mounted.map(entry => entry.tag)).toEqual([INVOICES]);
   expect(window.location.search).toBe("?cids=3%2C1&debug=1");
@@ -261,7 +296,7 @@ test("the company choice and the debug switch follow tab changes, reloads and th
 
 test("an address naming an unlisted action opens the first listed one", async () => {
   history.replaceState(null, "", "/erp/action-99");
-  const app = new PortalApp(host(), bootstrap(), { rpc: fakeRpc([]) });
+  const app = portal(host(), bootstrap(), { rpc: fakeRpc([]) });
   await app.start();
   expect(mounted.map(entry => entry.tag)).toEqual([TASKS]);
   app.dispose();
@@ -270,7 +305,7 @@ test("an address naming an unlisted action opens the first listed one", async ()
 test("the tabs are one tab stop, moved with the arrow keys, Home and End", async () => {
   const three = [...actions, { id: 13, name: "My orders", tag: TASKS }];
   const root = host();
-  const app = new PortalApp(root, bootstrap({ portal_actions: three }), { rpc: fakeRpc([], three) });
+  const app = portal(root, bootstrap({ portal_actions: three }), { rpc: fakeRpc([], three) });
   await app.start();
   const panel = root.querySelector<HTMLElement>("[role=tabpanel]")!;
   const [first, second, third] = tabs(root);
@@ -303,7 +338,7 @@ test("the tabs are one tab stop, moved with the arrow keys, Home and End", async
 test("a failed open shows the error in place of the screen", async () => {
   const rpc = { call: vi.fn(async () => { throw new Error("You may not read this client action."); }) } as unknown as RpcClient;
   const root = host();
-  const app = new PortalApp(root, bootstrap(), { rpc });
+  const app = portal(root, bootstrap(), { rpc });
   await app.start();
   const alert = root.querySelector(".portal-content [role=alert]");
   expect(alert?.textContent).toContain("You may not read this client action.");
@@ -314,7 +349,7 @@ test("a failed open shows the error in place of the screen", async () => {
 test("the portal shell's own texts follow the user's language", async () => {
   registerTranslations("id", { "Sign out": "Keluar", "Portal": "Portal" });
   const root = host();
-  const app = new PortalApp(root, bootstrap({ locale: { ...bootstrap()["locale"] as object, lang: "id_ID" } }), { rpc: fakeRpc([]) });
+  const app = portal(root, bootstrap({ locale: { ...bootstrap()["locale"] as object, lang: "id_ID" } }), { rpc: fakeRpc([]) });
   await app.start();
   expect(root.querySelector(".portal-user-menu button")?.textContent).toBe("Keluar");
   app.dispose();
@@ -324,7 +359,7 @@ test("the portal shell's own texts follow the user's language", async () => {
 async function ambiguousEditor(): Promise<{ root: HTMLElement; app: PortalApp; input: HTMLInputElement; asked: () => number }> {
   let asked = 0;
   const root = host();
-  const app = new PortalApp(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]), choose: async () => { asked++; return "Save"; } });
+  const app = portal(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]), choose: async () => { asked++; return "Save"; } });
   await app.start();
   const input = root.querySelector<HTMLInputElement>("input[name=note]")!;
   input.value = "draft text";
@@ -335,7 +370,7 @@ function expectUncertainSaveFeedback(root: HTMLElement, input: HTMLInputElement)
   expect(root.querySelector<HTMLInputElement>("input[name=note]")).toBe(input);
   expect(input.value).toBe("draft text");
   expect(root.querySelector(".client-notice")?.textContent).toContain("may or may not have been saved");
-  expect(root.querySelector<HTMLElement>(".client-network-status")?.dataset["state"]).not.toBe("online");
+  expect(root.querySelector<HTMLElement>(".client-network-status")?.dataset["state"]).toBe("offline");
   expect(mounted.map(entry => entry.tag)).toEqual([EDITOR]);
   expect(disposed).toEqual([]);
 }
@@ -372,7 +407,7 @@ test("an ambiguous save through sign-out keeps the draft, warns persistently and
 
 test("a declined keyboard switch leaves focus and selection on the open tab, and the draft in place", async () => {
   const root = host();
-  const app = new PortalApp(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]), choose: async () => "Cancel" });
+  const app = portal(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]), choose: async () => "Cancel" });
   await app.start();
   const input = root.querySelector<HTMLInputElement>("input[name=note]")!;
   input.value = "draft text";
@@ -386,5 +421,298 @@ test("a declined keyboard switch leaves focus and selection on the open tab, and
   expect(second!.getAttribute("aria-selected")).toBe("false");
   expect(input.value).toBe("draft text");
   expect(mounted.map(entry => entry.tag)).toEqual([EDITOR]);
+  app.dispose();
+});
+
+const clickDialog = (label: string): void => [...document.querySelectorAll<HTMLButtonElement>("dialog button")].find(button => button.textContent === label)!.click();
+
+test("an ambiguous save from the screen's own Save latches like a tab switch: no prompt, no retry", async () => {
+  let asked = 0;
+  const root = host();
+  const app = portal(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]), choose: async () => { asked++; return "Save"; } });
+  await app.start();
+  const input = root.querySelector<HTMLInputElement>("input[name=note]")!;
+  input.value = "draft text";
+  mounted[0]!.env.run(async () => { throw new ClientError("ambiguous", "The server returned an error after the request was sent."); });
+  await flush();
+  expectUncertainSaveFeedback(root, input);
+  expect(document.querySelector("dialog.client-error-dialog")).toBeNull();
+  tabs(root)[1]!.click();
+  await flush();
+  expect(asked).toBe(0);
+  expect(saveAttempts).toBe(0);
+  expectUncertainSaveFeedback(root, input);
+  app.dispose();
+});
+
+const unloadAsks = (): boolean => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; };
+const typeInto = (input: HTMLInputElement, value: string): void => { input.value = value; input.dispatchEvent(new Event("input", { bubbles: true })); };
+
+test("the unknown-outcome latch clears once the screen dropped the draft", async () => {
+  const { root, input } = await ambiguousEditor();
+  tabs(root)[1]!.click();
+  await flush();
+  expect(saveAttempts).toBe(1);
+  expect(unloadAsks()).toBe(true);
+  // The user checked in another tab and used the screen's own Discard: the draft is gone.
+  typeInto(input, "");
+  expect(root.querySelector(".client-notice")?.textContent).not.toContain("may or may not have been saved");
+  expect(unloadAsks()).toBe(false);
+  tabs(root)[1]!.click();
+  await flush();
+  expect(mounted.map(entry => entry.tag)).toEqual([EDITOR, TASKS]);
+  expect(saveAttempts).toBe(1);
+});
+
+test("a new draft after a cleared unknown outcome gets the usual checks again", async () => {
+  const { root, input, asked } = await ambiguousEditor();
+  tabs(root)[1]!.click();
+  await flush();
+  typeInto(input, "");
+  typeInto(input, "second draft");
+  saveFailure = undefined;
+  tabs(root)[1]!.click();
+  await flush();
+  expect(asked()).toBe(2);
+  expect(saved).toEqual(["second draft"]);
+  expect(mounted.map(entry => entry.tag)).toEqual([EDITOR, TASKS]);
+});
+
+test("after a discard no unload prompt and no lost-draft alert remain", async () => {
+  const { root, app, input } = await ambiguousEditor();
+  tabs(root)[1]!.click();
+  await flush();
+  typeInto(input, "");
+  expect(unloadAsks()).toBe(false);
+  app.expire();
+  expect(root.querySelector("h1")?.textContent).toBe("Session expired");
+  expect(root.querySelector("[role=alert]")).toBeNull();
+});
+
+test("an ambiguous job on a clean screen is an ordinary failure, not an unknown save", async () => {
+  const root = host();
+  const app = portal(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]) });
+  await app.start();
+  mounted[0]!.env.run(async () => { throw new ClientError("ambiguous", "The refresh answer was lost."); });
+  await vi.waitFor(() => expect(document.querySelector("dialog.client-error-dialog")?.textContent).toContain("The refresh answer was lost."));
+  expect(root.querySelector(".client-notice")?.textContent).not.toContain("may or may not have been saved");
+  // A further leave is not blocked by a latch.
+  tabs(root)[1]!.click();
+  await flush();
+  expect(mounted.map(entry => entry.tag)).toEqual([EDITOR, TASKS]);
+});
+
+test("a shell disposed while a leave check waits opens nothing", async () => {
+  const calls: unknown[][] = [];
+  let release!: () => void;
+  const root = host();
+  const app = portal(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc(calls), choose: async () => "Save" });
+  await app.start();
+  typeInto(root.querySelector<HTMLInputElement>("input[name=note]")!, "draft");
+  saveFailure = undefined;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  editorSaveGate = pending;
+  const opening = app.open(11);
+  await flush();
+  app.dispose();
+  release();
+  await opening;
+  expect(calls).toHaveLength(1);
+  expect(mounted.map(entry => entry.tag)).toEqual([EDITOR]);
+});
+
+test("a declined click returns focus to the open tab", async () => {
+  const root = host();
+  const app = portal(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]), choose: async () => "Cancel" });
+  await app.start();
+  typeInto(root.querySelector<HTMLInputElement>("input[name=note]")!, "draft");
+  const [first, second] = tabs(root);
+  second!.focus();
+  second!.click();
+  await flush();
+  expect(document.activeElement).toBe(first);
+  expect(tabs(root).map(tab => tab.getAttribute("aria-selected"))).toEqual(["true", "false", "false"]);
+  app.dispose();
+});
+
+test("a second click on a tab that is still loading starts no second load", async () => {
+  const calls: unknown[][] = [];
+  let answer!: () => void;
+  const slow = fakeRpc(calls);
+  const call = slow.call.bind(slow);
+  const root = host();
+  const app = portal(root, bootstrap(), { rpc: { call: async (...args: Parameters<RpcClient["call"]>) => {
+    if ((args[2]["ids"] as number[])[0] === 12) await new Promise<void>(resolve => { answer = resolve; });
+    return call(...args);
+  } } as unknown as RpcClient });
+  await app.start();
+  tabs(root)[1]!.click();
+  await flush();
+  tabs(root)[1]!.click();
+  await flush();
+  answer();
+  await flush();
+  expect(calls.map(entry => (entry[2] as { ids: number[] }).ids[0])).toEqual([11, 12]);
+  expect(mounted.map(entry => entry.tag)).toEqual([TASKS, INVOICES]);
+  app.dispose();
+});
+
+test("with the page's own transport: a 401 shows the sign-in page, a lost connection the offline status", async () => {
+  const envelope = (id: number, name: string, tag: string): Response => new Response(
+    JSON.stringify({ wire_major: 1, result: { kind: "client", id, name, tag, params: {} } }),
+    { status: 200, headers: { "Content-Type": "application/json" } });
+  let mode: "online" | "down" | "expired" = "online";
+  const page = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (path === "/erp/client-error") { reported.push(path); return new Response(null, { status: 204 }); }
+    if (mode === "down") throw new TypeError("Failed to fetch");
+    if (mode === "expired") return new Response("", { status: 401 });
+    const id = (JSON.parse(String(init?.body)) as { ids: number[] }).ids[0]!;
+    const action = actions.find(entry => entry.id === id)!;
+    return envelope(id, action.name, action.tag);
+  });
+  const root = host();
+  const app = new PortalApp(root, bootstrap(), { fetcher: page });
+  created.push(app);
+  await app.start();
+  const status = (): string | undefined => root.querySelector<HTMLElement>(".client-network-status")?.dataset["state"];
+  expect(status()).toBe("online");
+  mode = "down";
+  await app.open(12);
+  expect(status()).toBe("offline");
+  expect(root.querySelector(".portal-content [role=alert]")?.textContent).toContain("Unable to connect");
+  mode = "online";
+  await app.open(11);
+  expect(status()).not.toBe("offline");
+  expect(mounted.at(-1)!.tag).toBe(TASKS);
+  mode = "expired";
+  await app.open(12);
+  expect(root.querySelector("h1")?.textContent).toBe("Session expired");
+  expect(document.querySelector("dialog.client-error-dialog")).toBeNull();
+  expect(reported).toEqual([]);
+});
+
+test("an unhandled rejection reaches the error boundary once, without a loop", async () => {
+  const root = host();
+  const app = portal(root, bootstrap(), { rpc: fakeRpc([]) });
+  await app.start();
+  const event = new Event("unhandledrejection") as PromiseRejectionEvent;
+  Object.defineProperty(event, "reason", { value: new Error("rejected boom") });
+  window.dispatchEvent(event);
+  await vi.waitFor(() => expect(document.querySelector("dialog.client-error-dialog")?.textContent).toContain("Unable to complete the operation"));
+  await flush();
+  expect(reported).toEqual(["/erp/client-error"]);
+  expect(document.querySelectorAll("dialog.client-error-dialog")).toHaveLength(1);
+  app.dispose();
+});
+
+test("a failed save that is not ambiguous gets the save-failure dialog; Remain keeps the screen and the draft", async () => {
+  for (const failure of [new ClientError("network", "The connection was lost."), new ClientError("validation", "The note is too long.")]) {
+    const root = host();
+    const app = portal(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]), choose: async () => "Save" });
+    await app.start();
+    const input = root.querySelector<HTMLInputElement>("input[name=note]")!;
+    input.value = "draft text";
+    saveFailure = failure;
+    saveAttempts = 0;
+    const opening = app.open(11);
+    await vi.waitFor(() => expect(dialogText()).toContain("Changes could not be saved"));
+    expect(dialogText()).toContain(failure.message);
+    clickDialog("Remain");
+    await opening;
+    expect(saveAttempts).toBe(1);
+    expect(input.value).toBe("draft text");
+    expect(mounted.map(entry => entry.tag)).toEqual([EDITOR]);
+    app.dispose();
+    mounted.length = 0;
+    document.body.replaceChildren();
+  }
+});
+
+test("a session that ends during a screen job shows the sign-in page, not an error", async () => {
+  const root = host();
+  const app = portal(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]), choose: async () => "Save" });
+  await app.start();
+  root.querySelector<HTMLInputElement>("input[name=note]")!.value = "draft text";
+  const ended = vi.fn();
+  window.addEventListener("erp:session-ended", ended, { once: true });
+  // The transport ends the session (401) first, then the screen's save rejects with the session error.
+  mounted[0]!.env.run(async () => { app.expire(); throw new ClientError("session", "Your session has expired."); });
+  await flush();
+  expect(ended).toHaveBeenCalledTimes(1);
+  expect(root.querySelector("h1")?.textContent).toBe("Session expired");
+  expect(root.querySelector("[role=alert]")?.textContent).toContain("Unsaved changes on this page were lost.");
+  expect(document.querySelector("dialog.client-error-dialog")).toBeNull();
+});
+
+test("session expiry clears protected tab state and links back to the screen with its companies", async () => {
+  history.replaceState(null, "", "/erp/action-12?cids=3&menu=4");
+  window.sessionStorage.setItem("erp.session.portal", "secret");
+  window.sessionStorage.setItem("other", "kept");
+  const root = host();
+  const app = portal(root, bootstrap(), { rpc: fakeRpc([]) });
+  await app.start();
+  app.expire();
+  expect(window.sessionStorage.getItem("erp.session.portal")).toBeNull();
+  expect(window.sessionStorage.getItem("other")).toBe("kept");
+  expect(root.querySelector("h1")?.textContent).toBe("Session expired");
+  expect(root.querySelector("[role=alert]")).toBeNull();
+  expect(root.querySelector<HTMLAnchorElement>("a")?.getAttribute("href")).toBe(portalLoginAddress({ pathname: "/erp/action-12", search: "?cids=3" }));
+  expect(disposed).toEqual([INVOICES]);
+  window.sessionStorage.clear();
+});
+
+test("dispose releases the screen, the page listeners and the message services", async () => {
+  const root = host();
+  const app = portal(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]) });
+  await app.start();
+  root.querySelector<HTMLInputElement>("input[name=note]")!.value = "draft text";
+  const before = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(before);
+  expect(before.defaultPrevented).toBe(true);
+  const env = mounted[0]!.env;
+  app.dispose();
+  expect(disposed).toEqual([EDITOR]);
+  const after = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(after);
+  expect(after.defaultPrevented).toBe(false);
+  expect(() => env.messages.notifications.add("late")).toThrow();
+  env.run(async () => { throw new Error("after dispose"); });
+  await flush();
+  expect(reported).toEqual([]);
+});
+
+test("leaving the page asks only while the screen holds work", async () => {
+  const root = host();
+  const app = portal(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]) });
+  await app.start();
+  const unload = (): boolean => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; };
+  expect(unload()).toBe(false);
+  editorBusy = true;
+  expect(unload()).toBe(true);
+  editorBusy = false;
+  root.querySelector<HTMLInputElement>("input[name=note]")!.value = "x";
+  expect(unload()).toBe(true);
+  app.dispose();
+});
+
+test("script errors and unhandled rejections reach the error boundary", async () => {
+  const root = host();
+  const app = portal(root, bootstrap(), { rpc: fakeRpc([]) });
+  await app.start();
+  window.dispatchEvent(new ErrorEvent("error", { error: new Error("script boom") }));
+  await vi.waitFor(() => expect(document.querySelector("dialog.client-error-dialog")?.textContent).toContain("Unable to complete the operation"));
+  expect(reported).toEqual(["/erp/client-error"]);
+  app.dispose();
+});
+
+test("a lost connection while opening a screen shows the error in place and the status offline", async () => {
+  const root = host();
+  const rpc = { call: vi.fn(async () => { throw new ClientError("network", "The server could not be reached."); }) } as unknown as RpcClient;
+  const app = portal(root, bootstrap(), { rpc });
+  await app.start();
+  expect(root.querySelector(".portal-content [role=alert]")?.textContent).toContain("The server could not be reached.");
+  expect(root.querySelector<HTMLElement>(".client-network-status")?.dataset["state"]).toBe("offline");
+  expect(reported).toEqual([]);
   app.dispose();
 });

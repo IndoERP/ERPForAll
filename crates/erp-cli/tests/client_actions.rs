@@ -243,6 +243,30 @@ async fn run() {
     )
     .await;
     let board_menu = menu(&mut tx, "Board menu", board).await;
+    // The portal user may also read `board` (an internal-only tag) by a second, record-level grant, so its refusal
+    // below is the producer's tag check; `hidden_board`, the same internal tag, stays unreadable.
+    let hidden_board = action(
+        &mut tx,
+        "base.test_board",
+        "current",
+        "{}",
+        json!({"report": 2}),
+    )
+    .await;
+    create(
+        &mut tx,
+        "ir.access",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Portal reads one internal board".into()))
+            .set_cell("model_id", Cell::Id(client_model))
+            .set_cell("group_id", Cell::Id(portal_group))
+            .set_cell("operation", Cell::Str("r".into()))
+            .set_cell(
+                "domain",
+                Cell::Str(format!("[('id', '=', {board})]").into()),
+            ),
+    )
+    .await;
     let bad_params = action(
         &mut tx,
         "base.test_board",
@@ -411,8 +435,8 @@ async fn run() {
     tx.rollback().await.unwrap();
     drop(tx);
 
-    // A portal user, with read access to client actions: only the portal-capable tag opens, by id and as an
-    // action result; the internal-only one is refused naming its tag, though the record is readable.
+    // A portal user, with read access to the portal action and to one internal-only record: the portal-capable tag
+    // opens, by id and as an action result; the readable internal-only record is refused by its tag.
     let mut tx = orm
         .begin_opts(
             erp_orm::BeginOptions::for_principal(portal_principal.clone())
@@ -428,24 +452,48 @@ async fn run() {
         listed,
         [json!({"id": portal_board, "name": "Board", "tag": "base.test_portal_board"})]
     );
-    let opened = serde_json::to_value(support(&env, &mut tx, portal_board).await.unwrap()).unwrap();
-    assert_eq!(opened["result"]["tag"], "base.test_portal_board");
-    // The grant's domain keeps every other client action record out of the portal user's reach.
-    let readable = env
-        .records("ir.actions.client")
-        .unwrap()
-        .search(&mut tx, &erp_sdk::Domain::from_json(&json!([])).unwrap())
+    // A refused company context is an error, never an empty portal (`has_access` checks it first).
+    let foreign = env.with_context([(
+        "allowed_company_ids",
+        erp_fields::Value::list([erp_fields::Value::Int(999_999)]),
+    )]);
+    let error = erp_addon_web::metadata_test_support::test_portal_actions(&foreign, &mut tx)
         .await
-        .unwrap();
-    assert_eq!(readable.ids(), [portal_board]);
-    let error = support(&env, &mut tx, board).await.unwrap_err();
+        .unwrap_err();
     assert_eq!(
         error.kind(),
         erp_sdk::ErrorKind::Access,
         "{}",
         error.message()
     );
+    let opened = serde_json::to_value(support(&env, &mut tx, portal_board).await.unwrap()).unwrap();
+    assert_eq!(opened["result"]["tag"], "base.test_portal_board");
+    // The grants' domains keep every other client action record out of the portal user's reach.
+    let readable = env
+        .records("ir.actions.client")
+        .unwrap()
+        .search(&mut tx, &erp_sdk::Domain::from_json(&json!([])).unwrap())
+        .await
+        .unwrap();
+    let mut readable = readable.ids().to_vec();
+    readable.sort_unstable();
+    let mut expected = vec![portal_board, board];
+    expected.sort_unstable();
+    assert_eq!(readable, expected);
+    let error = support(&env, &mut tx, hidden_board).await.unwrap_err();
+    assert_eq!(
+        error.kind(),
+        erp_sdk::ErrorKind::Access,
+        "{}",
+        error.message()
+    );
+    // Readable, yet refused by the producer's tag check.
     let internal_only = "Client action tag 'base.test_board' is for internal users only.";
+    let error = support(&env, &mut tx, board).await.unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (erp_sdk::ErrorKind::Access, internal_only)
+    );
     let error = normalize(
         &env,
         &mut tx,
