@@ -65,11 +65,20 @@
   </record>
 
   <record id="project_task_type_action" model="ir.actions.act_window">
-    <field name="name">Stages</field>
+    <field name="name">Task Stages</field>
     <field name="res_model">project.task.type</field>
     <field name="view_mode">list,form</field>
     <field name="view_id" ref="project_task_type_view_list"/>
     <field name="search_view_id" ref="project_task_type_view_search"/>
     <field name="context">{'search_default_group_project': 1}</field>
+  </record>
+
+  <record id="project_task_type_default_action" model="ir.actions.act_window">
+    <field name="name">Default Stages</field>
+    <field name="res_model">project.task.type</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="project_task_type_view_list"/>
+    <field name="search_view_id" ref="project_task_type_view_search"/>
+    <field name="context">{'search_default_default_stages': 1, 'default_project_id': False}</field>
   </record>
 </erp>

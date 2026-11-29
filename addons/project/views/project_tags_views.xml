@@ -28,10 +28,21 @@
     </field>
   </record>
 
+  <record id="project_tags_view_search" model="ir.ui.view">
+    <field name="name">project.tags.search</field>
+    <field name="model">project.tags</field>
+    <field name="arch" type="xml">
+      <search string="Tags">
+        <field name="name"/>
+      </search>
+    </field>
+  </record>
+
   <record id="project_tags_action" model="ir.actions.act_window">
     <field name="name">Tags</field>
     <field name="res_model">project.tags</field>
     <field name="view_mode">list,form</field>
     <field name="view_id" ref="project_tags_view_list"/>
+    <field name="search_view_id" ref="project_tags_view_search"/>
   </record>
 </erp>

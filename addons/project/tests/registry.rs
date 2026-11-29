@@ -292,6 +292,8 @@ fn manifest_lists_exactly_the_shipped_files() {
             "views/project_task_views.xml",
             "views/project_project_views.xml",
             "views/project_overview_views.xml",
+            "views/project_reporting_views.xml",
+            "views/project_settings_views.xml",
             "views/project_menus.xml",
         ]
     );
@@ -305,7 +307,7 @@ fn manifest_lists_exactly_the_shipped_files() {
         demo.into_iter().collect::<BTreeSet<_>>(),
         shipped(&["demo"])
     );
-    assert_eq!(manifest["version"].as_str(), Some("1.0.0"));
+    assert_eq!(manifest["version"].as_str(), Some("1.1.0"));
     assert_eq!(manifest["icon"].as_str(), Some("lucide:folder-kanban"));
 }
 

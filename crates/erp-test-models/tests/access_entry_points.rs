@@ -1915,6 +1915,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "after the base write checked the caller's write right on the projects (record rules included), searches every task of those projects, archived ones and ones a record rule hides from the caller included, and writes only their `company_id` to the project's new company: a task of a project has its project's company (`_check_company_project`), so a task left behind would stay visible in the old company only and break that rule; the project rows are fenced first, reads no task field and returns nothing (test: access.rs, a_project_move_takes_the_tasks_its_manager_cannot_see)",
     ),
     (
+        "project/settings.rs::read_setting",
+        1,
+        "reads declared global Project settings (`project.auto_copy_default_stages`, `project.default_deadline_days`) with framework rights during project creation and task default_get; both keys are declared readable by `base.group_user` and return only the single typed setting value",
+    ),
+    (
         "purchase_stock/buy_route.rs::provision",
         1,
         "the addon loader or an authorized warehouse creation provisions one generated Buy rule for each eligible warehouse using its own company, receiving operation and locations; a rule already serving the same company or shared destination prevents a duplicate",

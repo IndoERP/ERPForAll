@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- Project Reporting: Tasks Analysis in Graph, Pivot, List and Form views. -->
+<erp>
+  <record id="project_task_view_graph" model="ir.ui.view">
+    <field name="name">project.task.graph</field>
+    <field name="model">project.task</field>
+    <field name="arch" type="xml">
+      <graph string="Tasks Analysis" type="bar">
+        <field name="stage_id"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
+
+  <record id="project_task_view_pivot" model="ir.ui.view">
+    <field name="name">project.task.pivot</field>
+    <field name="model">project.task</field>
+    <field name="arch" type="xml">
+      <pivot string="Tasks Analysis" display_quantity="1">
+        <field name="project_id" type="row"/>
+        <field name="stage_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+
+  <record id="project_task_reporting_action" model="ir.actions.act_window">
+    <field name="name">Tasks Analysis</field>
+    <field name="res_model">project.task</field>
+    <field name="view_mode">graph,pivot,list,form</field>
+    <field name="view_id" ref="project_task_view_graph"/>
+    <field name="search_view_id" ref="project_task_view_search"/>
+  </record>
+</erp>

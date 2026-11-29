@@ -704,3 +704,65 @@ test("opening a new form from a bookmarked private pipeline rechecks access befo
   })).rejects.toThrow("Pipeline is no longer available");
   expect(methods).not.toContain("default_get");
 });
+
+test("scoped stages marked fold=true start folded by default and unfold cleanly on click", async () => {
+  options.root = { default_group_by: ref("stage_id"), group_scope: ref("pipeline_id") };
+  const pipelines = [{ id: 5, display_name: "Website Redesign" }];
+  const stages = [
+    { id: 10, display_name: "New", fold: false },
+    { id: 20, display_name: "Done", fold: true },
+  ];
+  const { root } = await startApp("/erp/action-20?view_type=kanban", (model, method, body) => {
+    if (method === "default_get") return reply({ pipeline_id: 5 });
+    if (method === "fields_get" && model === "t.stage") return reply({ fold: { type: "boolean", string: "Folded" } });
+    if (method === "fields_get") return reply({ stage_id: { string: "Stage", type: "many2one", groupable: true, relation: "t.stage" } });
+    if (method === "web_search_read" && model === "t.pipeline") return reply({ records: pipelines, length: 1 });
+    if (method === "web_search_read" && model === "t.stage") return reply({ records: stages, length: 2 });
+    if (method === "web_read_group") {
+      const opening = (body["opening_info"] as Array<{ value: unknown; folded?: boolean }> | undefined) ?? [];
+      const doneFolded = opening.some(item => item.value === 20 && item.folded === true);
+      const groups = [
+        group([10, "New"], 1, [{ id: 1, name: "Open task", state: "draft" }], "stage_id"),
+        group([20, "Done"], 1, doneFolded ? undefined : [{ id: 2, name: "Finished task", state: "done" }], "stage_id"),
+      ];
+      return reply({ groups, length: 2 });
+    }
+    if (method === "web_search_read" && model === "t.note") {
+      return reply({ records: [{ id: 2, name: "Finished task", state: "done" }], length: 1 });
+    }
+    return undefined;
+  });
+  await vi.waitFor(() => expect(columns(root)).toHaveLength(2));
+  expect(columns(root)[0]!.classList.contains("is-folded")).toBe(false);
+  expect(columns(root)[1]!.classList.contains("is-folded")).toBe(true);
+  columns(root)[1]!.querySelector<HTMLButtonElement>(".kanban-column-unfold")!.click();
+  await vi.waitFor(() => {
+    expect(columns(root)[1]!.classList.contains("is-folded")).toBe(false);
+    expect(cardsOf(columns(root)[1]!)).toHaveLength(1);
+  });
+});
+
+test("column actions live inside a toggleable popover menu and progress segment filter shows a dismissible chip", async () => {
+  Object.assign(options.root!, { progress: true, archive: true });
+  const { root } = await startApp("/erp/action-20?view_type=kanban");
+  await vi.waitFor(() => expect(columns(root)).toHaveLength(2));
+  const draft = () => columns(root)[0]!;
+  const trigger = draft().querySelector<HTMLButtonElement>(".kanban-column-menu-trigger")!;
+  const menu = draft().querySelector<HTMLElement>(".kanban-column-menu")!;
+  expect(menu.hidden).toBe(true);
+  trigger.click();
+  expect(menu.hidden).toBe(false);
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(menu.hidden).toBe(true);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+  draft().querySelector<HTMLButtonElement>(".kanban-segment.tone-info")!.click();
+  await vi.waitFor(() => {
+    const chip = draft().querySelector<HTMLButtonElement>(".kanban-segment-active");
+    expect(chip).not.toBeNull();
+    expect(chip!.disabled).toBe(false);
+  });
+  draft().querySelector<HTMLButtonElement>(".kanban-segment-active")!.click();
+  await vi.waitFor(() => expect(draft().querySelector(".kanban-segment-active")).toBeNull());
+});

@@ -317,8 +317,10 @@ async fn the_task_button_opens_the_project_tasks_as_a_list() {
             (
                 "views",
                 Value::list([
+                    Value::list([Value::Bool(false), Value::str("kanban")]),
                     Value::list([Value::Bool(false), Value::str("list")]),
                     Value::list([Value::Bool(false), Value::str("form")]),
+                    Value::list([Value::Bool(false), Value::str("calendar")]),
                 ]),
             ),
             (

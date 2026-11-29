@@ -157,14 +157,14 @@ export function kanbanCard(options: Pick<KanbanCardsOptions, "layout" | "renderF
     const body = el("div", "kanban-card-body");
     if (layout.title) field(body, layout.title, record, "kanban-card-title");
     for (const line of layout.lines) {
-      if (hasMediaAside && isEmptyCardValue(record[line.name])) continue;
-      field(body, line, record, "kanban-card-line", hasMediaAside);
+      if (isEmptyCardValue(record[line.name])) continue;
+      field(body, line, record, "kanban-card-line", true);
     }
     if (layout.footer.length) {
       const footer = el("div", "kanban-card-footer");
       for (const item of layout.footer) {
-        if (hasMediaAside && isEmptyCardValue(record[item.name])) continue;
-        field(footer, item, record, `kanban-card-meta${item.name === "activity_state" ? " kanban-card-meta-end" : ""}`);
+        if (isEmptyCardValue(record[item.name])) continue;
+        field(footer, item, record, `kanban-card-meta${item.name === "activity_state" || item.widget === "badge" ? " kanban-card-meta-end" : ""}`);
       }
       if (footer.childElementCount > 0) body.append(footer);
     }

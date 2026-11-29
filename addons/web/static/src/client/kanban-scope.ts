@@ -6,14 +6,18 @@ import type { KanbanColumnData } from "./kanban-columns.js";
 import type { KanbanColumnKey } from "./kanban-fold.js";
 
 /** A bounded read in catalogue order. Both the relation and its records are read under the caller's rules. */
-export async function readCatalogue(rpc: RpcClient, model: string, domain: unknown[], context: Record<string, unknown>, limit: number) {
-  const page = object(await rpc.call(model, "web_search_read", { domain, context, specification: { display_name: {} }, limit }), "kanban catalogue");
+export async function readCatalogue(rpc: RpcClient, model: string, domain: unknown[], context: Record<string, unknown>, limit: number, withFold = false) {
+  const specification: Record<string, Record<string, never>> = withFold ? { display_name: {}, fold: {} } : { display_name: {} };
+  const page = object(await rpc.call(model, "web_search_read", { domain, context, specification, limit }), "kanban catalogue");
   const length = integer(page["length"], "catalogue length");
   const records = array(page["records"], "catalogue choices");
   if (records.length !== Math.min(limit, length)) throw new ClientError("server", "Invalid kanban catalogue page length.");
   const choices = records.map(checkedRelationChoice);
   if (new Set(choices.map(choice => choice.id)).size !== choices.length) throw new ClientError("server", "Duplicate kanban catalogue entry.");
-  return { choices, length };
+  const foldedIds = withFold
+    ? records.flatMap((row, index) => (row && typeof row === "object" && (row as Record<string, unknown>)["fold"] === true ? [choices[index]!.id] : []))
+    : [];
+  return { choices, length, foldedIds };
 }
 
 /** Resolve even a saved URL through a permitted read, so an archived or inaccessible scope never broadens the board. */

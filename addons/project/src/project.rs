@@ -399,7 +399,9 @@ impl ProjectProject {
             "task_ids",
             "project.task",
         )?;
-        give_template_stages(env, tx, &mut vals_list).await?;
+        if crate::settings::auto_copy_default_stages(tx).await? {
+            give_template_stages(env, tx, &mut vals_list).await?;
+        }
         check_first_task_ids(env, tx, &vals_list).await?;
         // a refused create leaves the caller's transaction usable
         tx.savepoint(async move |tx| {
@@ -503,7 +505,7 @@ impl ProjectProject {
         Ok(())
     }
 
-    /// Open the tasks of this project as a list (and form), creating new ones in this project.
+    /// Open the tasks of this project starting on the Kanban board, creating new ones in this project.
     #[method]
     #[rpc(effect = read)]
     async fn action_view_tasks(
@@ -523,8 +525,10 @@ impl ProjectProject {
             (
                 "views".into(),
                 Value::list([
+                    Value::list([Value::Bool(false), Value::str("kanban")]),
                     Value::list([Value::Bool(false), Value::str("list")]),
                     Value::list([Value::Bool(false), Value::str("form")]),
+                    Value::list([Value::Bool(false), Value::str("calendar")]),
                 ]),
             ),
             (

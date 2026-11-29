@@ -3333,7 +3333,7 @@ export class HumanApp {
     const results = el("div", undefined, "kanban-view");
     const body = el("div", undefined, "kanban-results");
     if (scopeField) {
-      const picker = button(selected?.display_name ?? `Choose ${scopeField.label}`, () => {
+      const picker = button("", () => {
         const dialog = selectCreateDialog({ dialogs: this.messages.dialogs, rpc: this.rpc, model: scopeField.relation!, domain: [], context,
           title: `Choose ${scopeField.label}`, signal: this.lifetime.signal,
           select: choice => {
@@ -3345,11 +3345,14 @@ export class HumanApp {
             });
           },
         });
-      }, "erp-button");
+      }, "erp-button kanban-scope-picker");
+      picker.append(el("span", selected?.display_name ?? `Choose ${scopeField.label}`), icon("chevron-down"));
       picker.setAttribute("aria-label", selected ? `${scopeField.label}: ${selected.display_name}. Change ${scopeField.label}` : `Choose ${scopeField.label}`);
       picker.setAttribute("aria-haspopup", "dialog");
       const toolbar = el("div", undefined, "kanban-scope");
-      toolbar.append(el("span", scopeField.label), picker);
+      const scopeLabel = el("span", undefined, "kanban-scope-label");
+      scopeLabel.append(icon("folder"), el("span", scopeField.label));
+      toolbar.append(scopeLabel, picker);
       results.append(toolbar);
     }
     results.append(body);
@@ -3479,6 +3482,7 @@ export class HumanApp {
       if (!column.folded && !column.records.length && column.count > 0) { await readColumn(column); return; }
       board?.refresh(column.key); boardChanged();
     };
+    let stageFoldSupported: boolean | undefined;
     const loadBoard = async (group: { spec: string; field: GroupableField }, current: () => boolean): Promise<void> => {
       body.setAttribute("aria-busy", "true");
       // What each open column showed: kept across a reload of the same grouping, and on the way back from a record.
@@ -3490,22 +3494,33 @@ export class HumanApp {
         const settings = limits ??= await this.kanbanLimits(context);
         bound = settings;
         const step = Math.min(pageSize, settings.maxCards);
-        const info = kanbanOpeningInfo(fold, step, new Map<KanbanColumnKey, number>([...loaded].map(([value, shown]): [KanbanColumnKey, number] => [value, Math.min(shown, settings.maxCards)])));
-        const scoped = selected && scopeField && group.spec === root.defaultGroupBy?.name
-          ? await readCatalogue(this.rpc, root.defaultGroupBy.relation!, [[scopeField.name, "=", selected.id]], context, settings.maxColumns)
+        const scopedRelation = selected && scopeField && group.spec === root.defaultGroupBy?.name ? root.defaultGroupBy.relation : undefined;
+        if (scopedRelation && stageFoldSupported === undefined) {
+          const meta = object(await this.rpc.call(scopedRelation, "fields_get", { attributes: ["type"], context }), "kanban stage fields");
+          const foldMeta = meta["fold"];
+          stageFoldSupported = Boolean(foldMeta && typeof foldMeta === "object" && !Array.isArray(foldMeta) && (foldMeta as Record<string, unknown>)["type"] === "boolean");
+        }
+        const scoped = scopedRelation
+          ? await readCatalogue(this.rpc, scopedRelation, [[scopeField!.name, "=", selected!.id]], context, settings.maxColumns, stageFoldSupported === true)
           : undefined;
         if (!current()) return;
         if (scoped && scoped.length > settings.maxColumns) {
           unavailable(`This ${scopeField!.label} has ${scoped.length} columns. The board limit is ${settings.maxColumns}.`, "Too many columns");
           return;
         }
+        const openedSet = new Set((fold?.opened ?? []).map(value => JSON.stringify(value)));
+        const defaultFolded = (scoped?.foldedIds ?? []).filter(id => !openedSet.has(JSON.stringify(id)));
+        const effectiveFold: KanbanFoldState | undefined = defaultFolded.length
+          ? { by: group.spec, folded: [...new Set([...(fold?.folded ?? []), ...defaultFolded])], opened: fold?.opened ?? [] }
+          : fold;
+        const info = kanbanOpeningInfo(effectiveFold, step, new Map<KanbanColumnKey, number>([...loaded].map(([value, shown]): [KanbanColumnKey, number] => [value, Math.min(shown, settings.maxCards)])));
         if (scoped) domain.push([group.field.name, "in", scoped.choices.map(choice => choice.id)]);
         answer = decodeKanbanGroups(await this.rpc.call(description.model, "web_read_group", {
           domain, groupby: [group.spec], aggregates: sum ? ["__count", `${sum.field}:sum`] : ["__count"], limit: settings.maxColumns, auto_unfold: true, ...(info ? { opening_info: info } : {}),
           unfold_read_specification: specification(view.fields), unfold_read_default_limit: step, context: { ...context, ...BIN_SIZE_CONTEXT }
         }), group.field, group.spec, settings.maxColumns, settings.maxCards, sum);
         if (scoped) {
-          answer = { columns: expandScopedColumns(group.field.name, scoped.choices, answer.columns, fold?.folded ?? []), length: scoped.length };
+          answer = { columns: expandScopedColumns(group.field.name, scoped.choices, answer.columns, effectiveFold?.folded ?? []), length: scoped.length };
         }
       } catch (error) {
         if (!current()) return;
@@ -3537,42 +3552,58 @@ export class HumanApp {
       };
       const field = description.fields.get(group.field.name);
       const assignable = field && !field.readonly && field.kind !== "datetime" && field.kind !== "date";
-      const headerControls = (state: KanbanColumnState): HTMLElement => {
+      const headerActions = (state: KanbanColumnState, columnBody: HTMLElement): HTMLElement => {
         const column = byKey(state.key);
-        const controls = el("div", undefined, "kanban-column-controls");
-        if (progress) {
-          const lookup = typeof column.value === "boolean" ? (column.value ? "True" : "False") : String(column.value);
-          const counts = Object.hasOwn(progressCounts, lookup) ? object(progressCounts[lookup], "column progress counts") : {};
-          const segments: {value: string | null; label: string; n: number; tone: string}[] = progress.colors.map(item => ({
-            ...item,
-            label: progress.field.selection?.find(([key]) => key === item.value)?.[1] ?? item.value,
-            n: integer(counts[item.value] ?? 0, "progress count"),
-          }));
-          const other = column.unfiltered - segments.reduce((total, segment) => total + segment.n, 0);
-          // The grouped and progress reads take separate snapshots; concurrent writes can change their counts.
-          if (other > 0) segments.push({value: null, label: "Other", n: other, tone: "muted"});
-          if (progress.help) controls.title = progress.help;
-          if (sumField && column.sum !== undefined) controls.append(el("span", `${sumField.label}: ${column.sum.toLocaleString(this.editorLocale.lang.replaceAll("_", "-"))}`));
-          for (const item of segments) {
-            const { label, n } = item;
-            const segment = button(`${label} (${n})`, () => this.run(async () => {
-              if (column.busy) return;
-              column.segment = column.segment === item.value ? undefined : item.value;
-              column.records = [];
-              await readColumn(column);
-            }), `kanban-segment tone-${item.tone}`);
-            segment.disabled = column.busy || (n === 0 && column.segment !== item.value);
-            segment.setAttribute("aria-pressed", String(column.segment === item.value));
-            controls.append(segment);
-          }
+        const actions = el("div", undefined, "kanban-column-actions");
+        if (root.quickCreate && view.canCreate !== false && context["create"] !== false && assignable) {
+          const add = button("", () => {
+            const existing = columnBody.querySelector<HTMLInputElement>(".kanban-quick-create input");
+            if (existing) { existing.focus(); return; }
+            const form = el("form", undefined, "kanban-quick-create");
+            const input = el("input", undefined, "kanban-quick-create-input");
+            input.type = "text";
+            input.required = true;
+            input.placeholder = "Card title…";
+            input.setAttribute("aria-label", `New card in ${column.label}`);
+            const row = el("div", undefined, "kanban-quick-create-actions");
+            const submit = el("button", "Add", "erp-button primary");
+            submit.type = "submit";
+            const cancelBtn = button("Cancel", () => cancel(), "erp-button");
+            row.append(submit, cancelBtn);
+            form.append(input, row);
+            const cancel = (): void => { form.remove(); add.focus(); };
+            input.addEventListener("keydown", event => { if (event.key === "Escape") { event.preventDefault(); cancel(); } });
+            form.addEventListener("submit", event => {
+              event.preventDefault();
+              const name = input.value.trim();
+              if (!name || mutationPending) return;
+              this.run(async () => {
+                mutationPending = true; submit.disabled = true;
+                try {
+                  await this.rpc.call(description.model, "name_create", { name, context: { ...context, [`default_${field.name}`]: column.value } }, { write: true });
+                  if (current()) await load();
+                } finally { mutationPending = false; submit.disabled = false; }
+              });
+            });
+            columnBody.prepend(form);
+            input.focus();
+          }, "kanban-column-action kanban-quick-add");
+          add.append(icon("plus"), el("span", "Add card", "visually-hidden"));
+          add.setAttribute("aria-label", "Add card");
+          add.title = "Add card";
+          actions.append(add);
         }
+        const menuItems: HTMLButtonElement[] = [];
         if (field?.relation && typeof column.value === "number" && field.kind === "many2one") {
           const id = column.value, relation = field.relation;
-          controls.append(button("Open column", () => this.run(() => this.openRelatedRecord(relation, id)), "erp-button"));
+          const openCol = button("", () => this.run(() => this.openRelatedRecord(relation, id)), "kanban-column-menu-item");
+          openCol.setAttribute("role", "menuitem");
+          openCol.append(icon("external-link"), el("span", "Open column"));
+          menuItems.push(openCol);
         }
         const active = description.fields.get("active");
         if (root.archivable && active?.kind === "boolean" && !active.readonly && view.canEdit !== false && context["edit"] !== false) {
-          controls.append(button("Archive column records", () => this.run(async () => {
+          const archiveCol = button("", () => this.run(async () => {
             if (mutationPending) return;
             mutationPending = true;
             try {
@@ -3588,35 +3619,111 @@ export class HumanApp {
               await this.rpc.call(description.model, "action_archive", { ids, context }, { write: true });
               if (current()) await load();
             } finally { mutationPending = false; }
-          }), "erp-button"));
+          }), "kanban-column-menu-item");
+          archiveCol.setAttribute("role", "menuitem");
+          archiveCol.append(icon("archive"), el("span", "Archive column records"));
+          menuItems.push(archiveCol);
         }
-        if (root.quickCreate && view.canCreate !== false && context["create"] !== false && assignable) {
-          const add = button("Add card", () => {
-            const form = el("form"), input = el("input"), submit = el("button", "Create");
-            input.required = true;
-            input.setAttribute("aria-label", `New card in ${column.label}`);
-            submit.type = "submit"; form.append(input, submit);
-            const cancel = (): void => { form.replaceWith(add); add.focus(); };
-            input.addEventListener("keydown", event => { if (event.key === "Escape") { event.preventDefault(); cancel(); } });
-            form.addEventListener("submit", event => {
-              event.preventDefault();
-              const name = input.value.trim();
-              if (!name || mutationPending) return;
-              this.run(async () => {
-                mutationPending = true; submit.disabled = true;
-                try {
-                  await this.rpc.call(description.model, "name_create", { name, context: { ...context, [`default_${field.name}`]: column.value } }, { write: true });
-                  if (current()) await load();
-                } finally { mutationPending = false; submit.disabled = false; }
-              });
-            });
-            add.replaceWith(form); input.focus();
-          }, "erp-button");
-          controls.append(add);
+        if (menuItems.length) {
+          const wrap = el("div", undefined, "kanban-column-menu-wrap");
+          const menu = el("div", undefined, "kanban-column-menu");
+          menu.setAttribute("role", "menu");
+          menu.hidden = true;
+          const closeMenu = (): void => { menu.hidden = true; trigger.setAttribute("aria-expanded", "false"); };
+          for (const item of menuItems) {
+            item.addEventListener("click", () => closeMenu());
+            menu.append(item);
+          }
+          const trigger = el("button", undefined, "kanban-column-action kanban-column-menu-trigger");
+          trigger.type = "button";
+          trigger.addEventListener("click", event => {
+            event.stopPropagation();
+            const opening = menu.hidden;
+            for (const other of body.querySelectorAll<HTMLElement>(".kanban-column-menu:not([hidden])")) {
+              other.hidden = true;
+              other.previousElementSibling?.setAttribute("aria-expanded", "false");
+            }
+            menu.hidden = !opening;
+            trigger.setAttribute("aria-expanded", String(opening));
+            if (opening) {
+              const onDocClick = (e: MouseEvent): void => {
+                if (!wrap.contains(e.target as globalThis.Node | null)) { closeMenu(); document.removeEventListener("click", onDocClick); }
+              };
+              const onKey = (e: KeyboardEvent): void => {
+                if (e.key === "Escape") { closeMenu(); trigger.focus(); document.removeEventListener("keydown", onKey); }
+              };
+              document.addEventListener("click", onDocClick);
+              document.addEventListener("keydown", onKey);
+            }
+          });
+          trigger.append(icon("sliders-horizontal"));
+          trigger.setAttribute("aria-label", `Column actions for ${column.label}`);
+          trigger.setAttribute("aria-haspopup", "menu");
+          trigger.setAttribute("aria-expanded", "false");
+          trigger.title = "Column actions";
+          wrap.append(trigger, menu);
+          actions.append(wrap);
+        }
+        return actions;
+      };
+      const headerControls = (state: KanbanColumnState): HTMLElement => {
+        const column = byKey(state.key);
+        const controls = el("div", undefined, "kanban-column-controls");
+        if (progress) {
+          const lookup = typeof column.value === "boolean" ? (column.value ? "True" : "False") : String(column.value);
+          const counts = Object.hasOwn(progressCounts, lookup) ? object(progressCounts[lookup], "column progress counts") : {};
+          const segments: {value: string | null; label: string; n: number; tone: string}[] = progress.colors.map(item => ({
+            ...item,
+            label: progress.field.selection?.find(([key]) => key === item.value)?.[1] ?? item.value,
+            n: integer(counts[item.value] ?? 0, "progress count"),
+          }));
+          const other = column.unfiltered - segments.reduce((total, segment) => total + segment.n, 0);
+          // The grouped and progress reads take separate snapshots; concurrent writes can change their counts.
+          if (other > 0) segments.push({value: null, label: "Other", n: other, tone: "muted"});
+          if (progress.help) controls.title = progress.help;
+          if (sumField && column.sum !== undefined) {
+            controls.append(el("div", `${sumField.label}: ${column.sum.toLocaleString(this.editorLocale.lang.replaceAll("_", "-"))}`, "kanban-column-sum"));
+          }
+          const bar = el("div", undefined, "kanban-progressbar");
+          bar.setAttribute("role", "group");
+          bar.setAttribute("aria-label", `${column.label} status breakdown`);
+          let activeSegment: { value: string | null; label: string; n: number; tone: string } | undefined;
+          for (const item of segments) {
+            const { label, n } = item;
+            const isActive = column.segment === item.value;
+            if (isActive) activeSegment = item;
+            const segment = button("", () => this.run(async () => {
+              if (column.busy) return;
+              column.segment = column.segment === item.value ? undefined : item.value;
+              column.records = [];
+              await readColumn(column);
+            }), `kanban-segment tone-${item.tone}${n === 0 && !isActive ? " is-empty" : ""}`);
+            segment.append(el("span", `${label} (${n})`, "visually-hidden"));
+            segment.style.flexGrow = String(Math.max(n, isActive ? 1 : 0));
+            segment.title = `${label}: ${n}`;
+            segment.setAttribute("aria-label", `${label} (${n})`);
+            segment.disabled = column.busy || (n === 0 && !isActive);
+            segment.setAttribute("aria-pressed", String(isActive));
+            bar.append(segment);
+          }
+          controls.append(bar);
+          if (activeSegment) {
+            const clear = button("", () => this.run(async () => {
+              if (column.busy) return;
+              column.segment = undefined;
+              column.records = [];
+              await readColumn(column);
+            }), `kanban-segment-active tone-${activeSegment.tone}`);
+            clear.append(el("span", `${activeSegment.label} (${activeSegment.n})`), icon("x"));
+            clear.setAttribute("aria-label", `Clear ${activeSegment.label} filter`);
+            clear.disabled = column.busy;
+            controls.append(clear);
+          }
         }
         return controls;
       };
       board = renderKanbanBoard({
+        headerActions,
         headerControls,
         ...(assignable && view.canEdit !== false && context["edit"] !== false && root.recordsDraggable ? {
           move: (id: number, target: KanbanColumnState, card: HTMLElement) => this.run(async () => {

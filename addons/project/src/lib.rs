@@ -8,6 +8,7 @@ erp_sdk::addon!(name = "project", depends = ["base", "web", "mail"]);
 
 mod counts;
 pub mod project;
+pub mod settings;
 pub mod stage;
 pub mod tags;
 pub mod task;

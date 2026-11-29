@@ -24,8 +24,8 @@
     </field>
   </record>
 
-  <!-- Project cards: name, customer and end date, the number of open tasks, then tags and the project manager; the
-       hidden color field tints the card's edge. -->
+  <!-- Project cards: name, customer, planned dates, open tasks count, tags and project manager; the hidden color
+       field tints the card's left edge. -->
   <record id="project_project_view_kanban" model="ir.ui.view">
     <field name="name">project.project.kanban</field>
     <field name="model">project.project</field>
@@ -39,11 +39,9 @@
               <field name="partner_id"/>
               <field name="date"/>
             </main>
-            <aside>
-              <field name="open_task_count" string="Open tasks"/>
-            </aside>
             <footer>
               <field name="tag_ids" widget="many2many_tags"/>
+              <field name="open_task_count" string="Open tasks"/>
               <field name="user_id" widget="many2one_avatar"/>
             </footer>
           </t>
@@ -121,6 +119,14 @@
     <field name="res_model">project.project</field>
     <field name="view_mode">kanban,list,form</field>
     <field name="view_id" ref="project_project_view_kanban"/>
+    <field name="search_view_id" ref="project_project_view_search"/>
+  </record>
+
+  <record id="project_project_config_action" model="ir.actions.act_window">
+    <field name="name">Projects</field>
+    <field name="res_model">project.project</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="project_project_view_list"/>
     <field name="search_view_id" ref="project_project_view_search"/>
   </record>
 </erp>

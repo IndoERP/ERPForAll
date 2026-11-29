@@ -76,7 +76,9 @@ export interface KanbanBoardOptions extends Pick<KanbanCardsOptions, "layout" | 
   columns: readonly KanbanColumnState[];
   /** The most cards one column holds (setting `web.kanban_max_column_cards`); past it the column says so instead of loading more. */
   maxCards: number;
-  /** Optional controls receive the same column state as paging and folding. */
+  /** Optional inline actions placed in the column's top header row (quick add, column menu). */
+  headerActions?: (column: KanbanColumnState, columnBody: HTMLElement) => HTMLElement;
+  /** Optional controls placed below the column title row (e.g. segmented progress bar). */
   headerControls?: (column: KanbanColumnState) => HTMLElement;
   move?: (id: number, target: KanbanColumnState, card: HTMLElement) => void;
   onToggle: (column: KanbanColumnState) => void;
@@ -118,6 +120,9 @@ export function renderKanbanBoard(options: KanbanBoardOptions): KanbanBoard {
     return node;
   };
   let dragging: HTMLElement | undefined;
+  const clearDropTargets = (): void => {
+    for (const col of board.querySelectorAll<HTMLElement>(".kanban-column.is-drop-target")) col.classList.remove("is-drop-target");
+  };
   const moveCard = (card: HTMLElement, target: KanbanColumnState): void => {
     if (card.closest<HTMLElement>(".kanban-column")?.dataset["key"] !== target.key) {
       options.move?.(Number(card.dataset["id"]), target, card);
@@ -132,10 +137,24 @@ export function renderKanbanBoard(options: KanbanBoardOptions): KanbanBoard {
     node.setAttribute("aria-label", `${column.label}, ${records(column.count)}`);
     node.dataset["key"] = column.key;
     if (options.move) {
-      node.addEventListener("dragover", event => { if (dragging) event.preventDefault(); });
+      node.addEventListener("dragover", event => {
+        if (!dragging) return;
+        event.preventDefault();
+        if (dragging.closest<HTMLElement>(".kanban-column")?.dataset["key"] !== column.key) {
+          node.classList.add("is-drop-target");
+        }
+      });
+      node.addEventListener("dragleave", event => {
+        if (!node.contains(event.relatedTarget as globalThis.Node | null)) node.classList.remove("is-drop-target");
+      });
       node.addEventListener("drop", event => {
         if (!dragging) return;
-        event.preventDefault(); moveCard(dragging, column); dragging = undefined;
+        event.preventDefault();
+        const card = dragging;
+        card.classList.remove("is-dragging");
+        clearDropTargets();
+        dragging = undefined;
+        moveCard(card, column);
       });
     }
     if (column.folded) {
@@ -148,20 +167,25 @@ export function renderKanbanBoard(options: KanbanBoardOptions): KanbanBoard {
       return node;
     }
     const bodyId = `${prefix}-column-${index}`;
+    const body = el("div", undefined, "kanban-column-body");
+    body.id = bodyId;
+    if (column.busy) body.setAttribute("aria-busy", "true");
     const head = el("div", undefined, "kanban-column-head");
+    const topRow = el("div", undefined, "kanban-column-head-top");
     const title = el("h2", column.label, "kanban-column-title");
     title.title = column.label;
+    const tools = el("div", undefined, "kanban-column-tools");
+    if (options.headerActions) tools.append(options.headerActions(column, body));
     const fold = action("", "kanban-column-fold", () => onToggle(column));
     fold.append(icon("chevron-left"));
     fold.setAttribute("aria-expanded", "true");
     fold.setAttribute("aria-controls", bodyId);
     fold.setAttribute("aria-label", `Fold column ${column.label}`);
     fold.title = "Fold";
-    head.append(title, el("span", String(column.count), "kanban-column-count"), fold);
+    tools.append(fold);
+    topRow.append(title, el("span", String(column.count), "kanban-column-count"), tools);
+    head.append(topRow);
     if (options.headerControls) head.append(options.headerControls(column));
-    const body = el("div", undefined, "kanban-column-body");
-    body.id = bodyId;
-    if (column.busy) body.setAttribute("aria-busy", "true");
     if (column.records.length) {
       const list = el("div", undefined, "kanban-column-cards");
       list.setAttribute("role", "list");
@@ -172,11 +196,17 @@ export function renderKanbanBoard(options: KanbanBoardOptions): KanbanBoard {
           card.draggable = true;
           card.addEventListener("dragstart", event => {
             dragging = card;
+            card.classList.add("is-dragging");
             event.dataTransfer?.setData("text/plain", String(record["id"]));
           });
-          card.addEventListener("dragend", () => { dragging = undefined; });
+          card.addEventListener("dragend", () => {
+            card.classList.remove("is-dragging");
+            clearDropTargets();
+            dragging = undefined;
+          });
           const select = el("select", undefined, "kanban-move");
           select.setAttribute("aria-label", `Move ${card.getAttribute("aria-label")} to column`);
+          select.title = "Move to column";
           select.append(new Option("Move to…", ""));
           for (const target of columns) if (target !== column) select.append(new Option(target.label, target.key));
           select.addEventListener("change", () => {

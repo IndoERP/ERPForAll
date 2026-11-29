@@ -376,7 +376,7 @@ async fn complete_new_task(
 #[methods(ProjectTask, addon = "project")]
 impl ProjectTask {
     /// A new task's company in the form: the `default_project_id` project's company, else the
-    /// user's current company.
+    /// user's current company; plus an optional default deadline offset from Project settings.
     #[method(override)]
     async fn default_get(
         this: &RecordSet<ProjectTask>,
@@ -386,17 +386,29 @@ impl ProjectTask {
     ) -> Result<ValueMap> {
         let mut vals: ValueMap = sup.call(tx, this.as_records(), (fields.clone(),)).await?;
         let env = this.env();
-        if !fields.iter().any(|field| field == "company_id") || vals.contains_key("company_id") {
-            return Ok(vals);
+        if fields.iter().any(|field| field == "company_id") && !vals.contains_key("company_id") {
+            let company = match context_id(env, "project_id")? {
+                Some(project) => project_company(env, tx, project).await?,
+                None => env.company_id()?,
+            };
+            vals.insert(
+                "company_id".into(),
+                company.map_or(Value::False, Value::Int),
+            );
         }
-        let company = match context_id(env, "project_id")? {
-            Some(project) => project_company(env, tx, project).await?,
-            None => env.company_id()?,
-        };
-        vals.insert(
-            "company_id".into(),
-            company.map_or(Value::False, Value::Int),
-        );
+        if fields.iter().any(|field| field == "date_deadline")
+            && !vals.contains_key("date_deadline")
+        {
+            let days = crate::settings::default_deadline_days(tx).await?;
+            if days > 0 {
+                let today = Date::context_today_at(env.tz(), DateTime::now())
+                    .map_err(|e| Error::internal(e.message().to_owned()))?;
+                vals.insert(
+                    "date_deadline".into(),
+                    Value::Date(Date::from_days(today.days() + days)),
+                );
+            }
+        }
         Ok(vals)
     }
 
