@@ -1549,7 +1549,7 @@ impl WebApp {
                             .map_err(auth_error)?;
                         // A portal user with a portal-capable client action lands on the portal shell.
                         let opens_portal = !internal_user
-                            && !portal_shell::portal_actions(&mut begun.tx)
+                            && !Box::pin(portal_shell::portal_actions(&mut begun.tx))
                                 .await
                                 .map_err(auth_error)?
                                 .is_empty();
@@ -1718,13 +1718,14 @@ impl WebApp {
                 if !internal_user {
                     // A portal user gets the portal shell when the addons give them a portal-capable client
                     // action and the address names nothing else; otherwise the internal-only refusal below.
-                    let portal = portal_shell::portal_actions(&mut begun.tx)
+                    // Boxed: the shell handler's future stays the size it was for internal users.
+                    let portal = Box::pin(portal_shell::portal_actions(&mut begun.tx))
                         .await
                         .map_err(auth_error)?;
                     if !portal.is_empty() && portal_shell::portal_route(&canonical, &portal) {
-                        let document = self
-                            .portal_bootstrap(&mut begun.tx, &signer, &prefs, portal)
-                            .await?;
+                        let document =
+                            Box::pin(self.portal_bootstrap(&mut begun.tx, &signer, &prefs, portal))
+                                .await?;
                         begun.tx.rollback().await.map_err(auth_error)?;
                         drop(begun.tx);
                         let mut result = self.document("erp-bootstrap", &document).await?;
