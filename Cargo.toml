@@ -44,6 +44,10 @@ members = [
     "addons/reporting",
     "addons/account_reporting",
     "addons/hr",
+    "addons/promotion",
+    "addons/membership",
+    "addons/point_of_sale",
+    "addons/pos_restaurant",
     # sample WebAssembly addons: Rust code packed as .erpaddon components
     "examples/wasm/sample_library_wasm",
     "examples/wasm/sample_library_wasm_policy",
@@ -118,6 +122,10 @@ erp-addon-mail = { path = "addons/mail" }
 erp-addon-web = { path = "addons/web" }
 erp-addon-approvals = { path = "addons/approvals" }
 erp-addon-crm = { path = "addons/crm" }
+erp-addon-promotion = { path = "addons/promotion" }
+erp-addon-membership = { path = "addons/membership" }
+erp-addon-point_of_sale = { path = "addons/point_of_sale" }
+erp-addon-pos_restaurant = { path = "addons/pos_restaurant" }
 erp-addon-sale_crm = { path = "addons/sale_crm" }
 erp-addon-web-map = { path = "addons/web_map" }
 erp-addon-theme-office-blue = { path = "addons/theme_office_blue" }

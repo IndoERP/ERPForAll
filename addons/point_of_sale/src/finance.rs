@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use crate::{
+    operations::{advance, session_env, state},
+    wire::*,
+};
+use erp_sdk::{
+    Command,
+    money::{Increment, RoundingMode},
+    prelude::*,
+    serde_json::Value as J,
+};
+use std::collections::BTreeMap;
+
+pub(crate) async fn invoice(
+    tx: &mut Transaction,
+    cfg: &Records,
+    r: &Records,
+    q: &J,
+    refund: bool,
+) -> Result<i64> {
+    let env = cfg.env().sudo(true);
+    let mut lines = Vec::new();
+    for (i, l) in array(&q["lines"], 512)?.iter().enumerate() {
+        let qty = positive(&l["qty"])?;
+        let unit = decimal(&l["taxable_unit"])?;
+        // Gifts have zero tax in the paid receipt. In particular a fixed-per-unit tax on the
+        // product must not create a new liability when invoicing a free gift.
+        let taxes = if l["is_gift"] == true {
+            Vec::new()
+        } else {
+            array(&l["tax_ids"], 256)?
+                .iter()
+                .map(|tax| RecId::from_real(id(tax)?).ok_or_else(|| invalid("Invalid tax ID.")))
+                .collect::<Result<Vec<_>>>()?
+        };
+        lines.push(Command::create(
+            RawVals::new()
+                .set_cell(
+                    "sequence",
+                    Cell::Int(
+                        i32::try_from(i + 1).map_err(|_| invalid("Too many invoice lines."))?,
+                    ),
+                )
+                .set_cell(
+                    "name",
+                    Cell::Str(
+                        l["name"]
+                            .as_str()
+                            .ok_or_else(|| invalid("Missing product description."))?
+                            .into(),
+                    ),
+                )
+                .set_cell("product_id", Cell::Id(id(&l["product_id"])?))
+                .set_cell("product_uom_id", Cell::Id(id(&l["uom_id"])?))
+                .set_cell("quantity", Cell::Decimal(qty))
+                .set_cell("price_unit", Cell::Decimal(unit))
+                .set_cell("account_id", Cell::Id(id(&l["income_account_id"])?))
+                .set_commands("tax_ids", [Command::set(taxes)]),
+        ));
+    }
+    let vals = RawVals::new()
+        .set_cell("company_id", r.cell(tx, "company_id").await?)
+        .set_cell("currency_id", r.cell(tx, "currency_id").await?)
+        .set_cell(
+            "move_type",
+            Cell::Str(if refund { "out_refund" } else { "out_invoice" }.into()),
+        )
+        .set_cell("ref", r.cell(tx, "name").await?)
+        .set_cell("journal_id", cfg.cell(tx, "sale_journal_id").await?)
+        .set_cell("partner_id", r.cell(tx, "partner_id").await?)
+        .set_cell("invoice_date", r.cell(tx, "business_date").await?)
+        .set_commands("invoice_line_ids", lines);
+    let m = env.records("account.move")?.create(tx, vec![vals]).await?;
+    verify_invoice(tx, &m, q, refund).await?;
+    m.call::<(), ()>(tx, "action_post", ()).await?;
+    m.int()
+}
+/// Comparing a grand total alone would allow a changed rate or account to move tax between
+/// ledger lines, even when the amount collected from the customer stays exactly the same.
+type TaxAmounts = BTreeMap<(i64, i64), Decimal>;
+
+fn tax_bucket(totals: &mut TaxAmounts, tax: i64, account: i64, value: Decimal) -> Result<()> {
+    let slot = totals.entry((tax, account)).or_default();
+    *slot = add(*slot, value)?;
+    Ok(())
+}
+
+fn receipt_taxes(lines: &[J]) -> Result<TaxAmounts> {
+    let mut taxes = TaxAmounts::new();
+    for line in lines {
+        let base = id(&line["income_account_id"])?;
+        for entry in array(&line["entries"], 256)? {
+            // Accounting uses the product's base account for a repartition without an account.
+            let account = optional_id(&entry["account_id"])?.unwrap_or(base);
+            tax_bucket(
+                &mut taxes,
+                id(&entry["tax_id"])?,
+                account,
+                decimal(&entry["amount"])?,
+            )?;
+        }
+    }
+    taxes.retain(|_, value| !value.is_zero());
+    Ok(taxes)
+}
+
+async fn verify_invoice(
+    tx: &mut Transaction,
+    invoice: &Records,
+    quote: &J,
+    refund: bool,
+) -> Result<()> {
+    let mismatch = || {
+        invalid(
+            "The invoice no longer matches the receipt's product or tax allocations. Review the invoice and tax configuration with Accounting.",
+        )
+    };
+    let lines = array(&quote["lines"], 512)?;
+    let expected_taxes = receipt_taxes(lines)?;
+    let mut actual_taxes = TaxAmounts::new();
+    let mut seen = std::collections::BTreeSet::new();
+    if amount(invoice.cell(tx, "amount_total").await?)? != decimal(&quote["total"])?
+        || amount(invoice.cell(tx, "amount_tax").await?)? != decimal(&quote["tax"])?
+    {
+        return Err(mismatch());
+    }
+    for line in invoice.related(tx, "line_ids").await?.iter() {
+        match text(line.cell(tx, "display_type").await?)?.as_str() {
+            "tax" => {
+                let balance = amount(line.cell(tx, "amount_currency").await?)?;
+                tax_bucket(
+                    &mut actual_taxes,
+                    relation(line.cell(tx, "tax_line_id").await?)?,
+                    relation(line.cell(tx, "account_id").await?)?,
+                    if refund { balance } else { -balance },
+                )?;
+            }
+            "product" => {
+                let Cell::Int(seq) = line.cell(tx, "sequence").await? else {
+                    return Err(mismatch());
+                };
+                let index = usize::try_from(seq)
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .ok_or_else(mismatch)?;
+                let stored = lines.get(index).ok_or_else(mismatch)?;
+                if !seen.insert(index)
+                    || line.cell(tx, "product_id").await? != Cell::Id(id(&stored["product_id"])?)
+                    || line.cell(tx, "account_id").await?
+                        != Cell::Id(id(&stored["income_account_id"])?)
+                    || amount(line.cell(tx, "price_subtotal").await?)? != decimal(&stored["net"])?
+                    || amount(line.cell(tx, "price_total").await?)? != decimal(&stored["total"])?
+                {
+                    return Err(mismatch());
+                }
+            }
+            "payment_term" => {}
+            _ => return Err(mismatch()),
+        }
+    }
+    actual_taxes.retain(|_, value| !value.is_zero());
+    if seen.len() != lines.len() || expected_taxes != actual_taxes {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
+type Balances = BTreeMap<(i64, Option<i64>, Option<i64>), Decimal>;
+fn book(
+    map: &mut Balances,
+    account: i64,
+    partner: Option<i64>,
+    invoice: Option<i64>,
+    value: Decimal,
+) -> Result<()> {
+    let item = map.entry((account, partner, invoice)).or_default();
+    *item = add(*item, value)?;
+    Ok(())
+}
+async fn receivable(env: &Env, tx: &mut Transaction, invoice: i64) -> Result<Records> {
+    env.records("account.move.line")?
+        .search(
+            tx,
+            &(Domain::condition("move_id", Operator::Eq, invoice)?
+                & Domain::condition("display_type", Operator::Eq, "payment_term")?),
+        )
+        .await
+}
+pub(crate) async fn close(
+    s: &Records,
+    tx: &mut Transaction,
+    counted: Decimal,
+    note: &str,
+) -> Result<()> {
+    let env = session_env(s, tx, false).await?;
+    let s = s.with_env(env.clone());
+    let svc = env.sudo(true);
+    advance(&s, tx).await?;
+    if state(&s, tx).await? != "open" || counted < Decimal::ZERO || note.len() > 500 {
+        return Err(invalid(
+            "Close an open shift with a nonnegative cash count.",
+        ));
+    }
+    s.call::<(), ()>(tx, "_pos_before_close_v1", ()).await?;
+    let cfg = s.related(tx, "config_id").await?;
+    let cur = relation(s.cell(tx, "currency_id").await?)?;
+    let cash_acc = relation(cfg.cell(tx, "cash_account_id").await?)?;
+    let currency = s.related(tx, "currency_id").await?;
+    let increment = Increment::new(amount(currency.cell(tx, "rounding").await?)?)?;
+    if increment.quantize(counted, RoundingMode::HalfAwayFromZero)? != counted {
+        return Err(invalid(
+            "Enter counted cash on the currency rounding increment.",
+        ));
+    }
+    let mut totals = Balances::new();
+    let mut expected = amount(s.cell(tx, "opening_cash").await?)?;
+    let receipts = svc
+        .records("pos.order")?
+        .search(
+            tx,
+            &Domain::condition("settlement_session_id", Operator::Eq, s.int()?)?,
+        )
+        .await?;
+    for r in receipts.iter() {
+        let refund = state(&r, tx).await? == "refund";
+        let direction = if refund { -Decimal::ONE } else { Decimal::ONE };
+        let payment = r.related(tx, "payment_ids").await?;
+        for p in payment.iter() {
+            let m = p.related(tx, "method_id").await?;
+            let n = amount(p.cell(tx, "amount").await?)?;
+            book(
+                &mut totals,
+                relation(m.cell(tx, "account_id").await?)?,
+                None,
+                None,
+                n,
+            )?;
+            if m.cell(tx, "kind").await? == Cell::Str("cash".into()) {
+                expected = add(expected, n)?;
+            }
+        }
+        let change = amount(r.cell(tx, "change").await?)?;
+        if !change.is_zero() {
+            book(&mut totals, cash_acc, None, None, -change)?;
+            expected = add(expected, -change)?;
+        }
+        if !r.cell(tx, "voucher_id").await?.is_null() {
+            book(
+                &mut totals,
+                relation(r.sudo(true).cell(tx, "refund_clearing_id").await?)?,
+                None,
+                None,
+                amount(r.cell(tx, "total").await?)?,
+            )?;
+        }
+        if let Cell::Id(id) = r.cell(tx, "invoice_id").await? {
+            let terms = receivable(&svc, tx, id).await?;
+            // A fully discounted zero-total invoice legitimately has no receivable.
+            if terms.is_empty() && !amount(r.cell(tx, "total").await?)?.is_zero() {
+                return Err(invalid("The invoice has no receivable lines."));
+            }
+            for term in terms.iter() {
+                if term.cell(tx, "amount_residual").await? != term.cell(tx, "balance").await? {
+                    return Err(invalid(
+                        "A POS invoice was matched outside this register. Clear the external payment match before closing.",
+                    ));
+                }
+                book(
+                    &mut totals,
+                    relation(term.cell(tx, "account_id").await?)?,
+                    Some(relation(term.cell(tx, "partner_id").await?)?),
+                    Some(id),
+                    -amount(term.cell(tx, "balance").await?)?,
+                )?;
+            }
+        } else {
+            let q: J = erp_sdk::serde_json::from_str(&text(r.cell(tx, "pricing").await?)?)
+                .map_err(|_| invalid("Invalid saved pricing."))?;
+            for l in array(&q["lines"], 512)? {
+                let income = id(&l["income_account_id"])?;
+                book(
+                    &mut totals,
+                    income,
+                    None,
+                    None,
+                    -direction * decimal(&l["net"])?,
+                )?;
+                for e in array(&l["entries"], 256)? {
+                    book(
+                        &mut totals,
+                        optional_id(&e["account_id"])?.unwrap_or(income),
+                        None,
+                        None,
+                        -direction * decimal(&e["amount"])?,
+                    )?;
+                }
+            }
+        }
+    }
+    for ev in s.related(tx, "cash_events").await?.iter() {
+        let n = amount(ev.cell(tx, "amount").await?)?;
+        expected = add(expected, n)?;
+        book(&mut totals, cash_acc, None, None, n)?;
+        book(
+            &mut totals,
+            relation(cfg.cell(tx, "cash_transfer_account_id").await?)?,
+            None,
+            None,
+            -n,
+        )?;
+    }
+    let diff = counted
+        .checked_sub(expected)
+        .ok_or_else(|| invalid("Cash difference exceeds the currency range."))?;
+    if diff.abs() > amount(cfg.cell(tx, "cash_tolerance").await?)? {
+        if !env.su() && !tx.has_group(&env, "point_of_sale.group_manager").await? {
+            return Err(Error::access(
+                "A supervisor must approve this cash difference.",
+            ));
+        }
+        if note.trim().is_empty() {
+            return Err(invalid(
+                "Enter the reason for approving this cash difference.",
+            ));
+        }
+    }
+    book(&mut totals, cash_acc, None, None, diff)?;
+    book(
+        &mut totals,
+        relation(cfg.cell(tx, "difference_account_id").await?)?,
+        None,
+        None,
+        -diff,
+    )?;
+    let check = totals
+        .values()
+        .try_fold(Decimal::ZERO, |sum, v| add(sum, *v))?;
+    if !check.is_zero() {
+        return Err(invalid("Receipt debits and credits do not balance."));
+    }
+    let mut commands = Vec::new();
+    let mut matches = Vec::new();
+    for ((acc, party, inv), v) in totals {
+        if v.is_zero() {
+            continue;
+        }
+        let name = if let Some(id) = inv {
+            matches.push((id, acc));
+            format!("POS invoice {id}")
+        } else {
+            text(s.cell(tx, "name").await?)?
+        };
+        commands.push(Command::create(
+            RawVals::new()
+                .set_cell("name", Cell::Str(name.into()))
+                .set_cell("account_id", Cell::Id(acc))
+                .set_cell("partner_id", party.map_or(Cell::Null, Cell::Id))
+                .set_cell(
+                    "date_maturity",
+                    if inv.is_some() {
+                        Cell::Date(env.context_today()?)
+                    } else {
+                        Cell::Null
+                    },
+                )
+                .set_cell("balance", Cell::Decimal(v))
+                .set_cell("amount_currency", Cell::Decimal(v))
+                .set_cell("currency_id", Cell::Id(cur)),
+        ));
+    }
+    let mut closed = RawVals::new()
+        .set_cell("state", Cell::Str("closed".into()))
+        .set_cell("live_register_id", Cell::Null)
+        .set_cell("counted_cash", Cell::Decimal(counted))
+        .set_cell("expected_cash", Cell::Decimal(expected))
+        .set_cell("cash_difference", Cell::Decimal(diff))
+        .set_cell("closing_note", Cell::Str(note.into()));
+    if !commands.is_empty() {
+        let entry = RawVals::new()
+            .set_cell("journal_id", cfg.cell(tx, "journal_id").await?)
+            .set_cell("ref", s.cell(tx, "name").await?)
+            .set_cell("company_id", s.cell(tx, "company_id").await?)
+            .set_cell("currency_id", Cell::Id(cur))
+            .set_cell("date", Cell::Date(env.context_today()?))
+            .set_cell("move_type", Cell::Str("entry".into()))
+            .set_commands("line_ids", commands);
+        let move_ = svc.records("account.move")?.create(tx, vec![entry]).await?;
+        move_.call::<(), ()>(tx, "action_post", ()).await?;
+        closed.insert("move_id".into(), Cell::Id(move_.int()?));
+        for (invoice, acc) in matches {
+            let terms = receivable(&svc, tx, invoice).await?;
+            let mut ids = Vec::new();
+            for t in terms.iter() {
+                if t.cell(tx, "account_id").await? == Cell::Id(acc) {
+                    ids.push(t.int()?);
+                }
+            }
+            let items = svc.records("account.move.line")?;
+            let other = items
+                .search(
+                    tx,
+                    &(Domain::condition("move_id", Operator::Eq, move_.int()?)?
+                        & Domain::condition("account_id", Operator::Eq, acc)?
+                        & Domain::condition(
+                            "name",
+                            Operator::Eq,
+                            format!("POS invoice {invoice}"),
+                        )?),
+                )
+                .await?;
+            ids.push(other.int()?);
+            items
+                .browse(ids)?
+                .call::<(), ()>(tx, "reconcile", ())
+                .await?;
+            for term in terms.iter() {
+                if term.cell(tx, "account_id").await? == Cell::Id(acc)
+                    && !amount(term.cell(tx, "amount_residual").await?)?.is_zero()
+                {
+                    return Err(invalid(
+                        "The closing entry did not fully settle the POS invoice.",
+                    ));
+                }
+            }
+        }
+    }
+    s.sudo(true).write(tx, closed).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erp_sdk::serde_json::json;
+    #[test]
+    fn matching_grand_totals_do_not_hide_changed_tax_accounts() {
+        let sample = |account| {
+            json!({"income_account_id":14,"entries":[
+            {"tax_id":1,"account_id":account,"amount":"2.50"},
+            {"tax_id":1,"account_id":null,"amount":"0.50"}]})
+        };
+        let original = receipt_taxes(&[sample(55)]).unwrap();
+        assert_eq!(original[&(1, 55)], Decimal::new(250, 2));
+        assert_eq!(original[&(1, 14)], Decimal::new(50, 2));
+        assert_ne!(original, receipt_taxes(&[sample(56)]).unwrap());
+    }
+}

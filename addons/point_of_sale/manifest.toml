@@ -1,0 +1,12 @@
+name = "Point of Sale"
+summary = "Retail registers, receipts, payments and cash reconciliation"
+category = "Sales/Point of Sale"
+icon = "lucide:store"
+author = "ERPForAll"
+license = "MIT OR Apache-2.0"
+version = "1.0.0"
+depends = ["base", "web", "product", "account", "stock", "hr", "promotion", "membership"]
+application = true
+exact_only = true
+data = ["security/groups.xml", "security/ir.access.csv", "views/operations.xml", "views/wizards.xml", "views/source_receipts.xml", "views/menus.xml"]
+demo = ["demo/res.partner.csv", "demo/res.users.csv", "demo/retail.xml"]

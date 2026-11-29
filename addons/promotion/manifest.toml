@@ -1,0 +1,10 @@
+name = "Promotion Manager"
+summary = "Price retail baskets with versioned campaigns, rewards and quotas"
+category = "Sales/Point of Sale"
+icon = "lucide:tags"
+author = "ERPForAll"
+license = "MIT OR Apache-2.0"
+version = "1.0.0"
+depends = ["base", "web", "product"]
+exact_only = true
+data = ["security/groups.xml", "security/ir.access.csv", "views/promotions.xml"]

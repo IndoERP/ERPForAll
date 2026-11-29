@@ -1,0 +1,27 @@
+id,name,model_id/id,group_id/id,operation,domain
+pos_config_cashier,pos.config cashier,model_pos_config,point_of_sale.group_cashier,r,
+pos_config_manager,pos.config manager,model_pos_config,point_of_sale.group_manager,crud,
+pos_payment_method_cashier,pos.payment.method cashier,model_pos_payment_method,point_of_sale.group_cashier,r,
+pos_payment_method_manager,pos.payment.method manager,model_pos_payment_method,point_of_sale.group_manager,crud,
+pos_session_cashier,pos.session cashier,model_pos_session,point_of_sale.group_cashier,r,"[('cashier_id', '=', user.id)]"
+pos_session_returns,Customer Service receipt lookup,model_pos_session,point_of_sale.group_returns,r,
+pos_session_manager,pos.session manager,model_pos_session,point_of_sale.group_manager,cr,
+pos_order_cashier,pos.order cashier,model_pos_order,point_of_sale.group_cashier,r,"[('session_id.cashier_id', '=', user.id)]"
+pos_order_returns,Customer Service receipt lookup,model_pos_order,point_of_sale.group_returns,r,
+pos_order_manager,pos.order manager,model_pos_order,point_of_sale.group_manager,r,
+pos_order_line_cashier,pos.order.line cashier,model_pos_order_line,point_of_sale.group_cashier,r,"[('order_id.session_id.cashier_id', '=', user.id)]"
+pos_order_line_returns,Customer Service receipt lookup,model_pos_order_line,point_of_sale.group_returns,r,
+pos_order_line_manager,pos.order.line manager,model_pos_order_line,point_of_sale.group_manager,r,
+pos_payment_cashier,pos.payment cashier,model_pos_payment,point_of_sale.group_cashier,r,"[('order_id.session_id.cashier_id', '=', user.id)]"
+pos_payment_returns,Customer Service receipt lookup,model_pos_payment,point_of_sale.group_returns,r,
+pos_payment_manager,pos.payment manager,model_pos_payment,point_of_sale.group_manager,r,
+pos_cash_event_cashier,pos.cash.event cashier,model_pos_cash_event,point_of_sale.group_cashier,r,"[('session_id.cashier_id', '=', user.id)]"
+pos_cash_event_manager,pos.cash.event manager,model_pos_cash_event,point_of_sale.group_manager,r,
+pos_catalog_cashier,pos.catalog cashier,model_pos_catalog,point_of_sale.group_cashier,r,"[('session_id.cashier_id', '=', user.id)]"
+pos_catalog_manager,pos.catalog manager,model_pos_catalog,point_of_sale.group_manager,r,
+pos_close_wizard_cashier,pos.close.wizard cashier,model_pos_close_wizard,point_of_sale.group_cashier,crud,
+pos_cash_wizard_cashier,pos.cash.wizard cashier,model_pos_cash_wizard,point_of_sale.group_cashier,crud,
+pos_return_wizard_returns,pos.return.wizard returns,model_pos_return_wizard,point_of_sale.group_returns,crud,
+pos_return_wizard_line_returns,pos.return.wizard.line returns,model_pos_return_wizard_line,point_of_sale.group_returns,crud,
+pos_review_wizard_manager,pos.review.wizard manager,model_pos_review_wizard,point_of_sale.group_manager,crud,
+register_journals,Select register journals,account.model_account_journal,point_of_sale.group_manager,r,"[('company_id', 'in', company_ids)]"

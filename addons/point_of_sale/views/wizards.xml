@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <record id="view_close_wizard" model="ir.ui.view">
+    <field name="name">pos.close.wizard.form</field>
+    <field name="model">pos.close.wizard</field>
+    <field name="arch" type="xml">
+      <form string="Close register">
+        <group>
+          <field name="session_id" readonly="1"/>
+          <field name="currency_id" invisible="1"/>
+          <field name="counted"/>
+          <field name="note" placeholder="Explain any difference in the cash count"/>
+        </group>
+        <footer>
+          <button name="action_confirm" type="object" string="Close register" class="btn-primary" data-hotkey="q"/>
+          <button special="cancel" string="Cancel" class="btn-secondary" data-hotkey="x"/>
+        </footer>
+      </form>
+    </field>
+  </record>
+  <record id="view_cash_wizard" model="ir.ui.view">
+    <field name="name">pos.cash.wizard.form</field>
+    <field name="model">pos.cash.wizard</field>
+    <field name="arch" type="xml">
+      <form string="Cash in / out">
+        <group>
+          <field name="session_id" readonly="1"/>
+          <field name="currency_id" invisible="1"/>
+          <field name="direction"/>
+          <field name="amount"/>
+          <field name="reason"/>
+        </group>
+        <footer>
+          <button name="action_confirm" type="object" string="Record movement" class="btn-primary" data-hotkey="q"/>
+          <button special="cancel" string="Cancel" class="btn-secondary" data-hotkey="x"/>
+        </footer>
+      </form>
+    </field>
+  </record>
+  <record id="view_return_wizard" model="ir.ui.view">
+    <field name="name">pos.return.wizard.form</field>
+    <field name="model">pos.return.wizard</field>
+    <field name="arch" type="xml">
+      <form string="Return receipt items">
+        <group>
+          <field name="order_id" readonly="1"/>
+          <field name="company_id" invisible="1"/>
+          <field name="config_id" invisible="1"/>
+          <field name="session_id" required="1" domain="[('state', '=', 'open'), ('company_id', '=', company_id)]"/>
+          <field name="payout"/>
+          <field name="method_id" invisible="payout != 'tender'" required="payout == 'tender'"
+                 domain="[('config_id', '=', config_id), ('kind', 'in', ['cash', 'bank']), ('active', '=', True)]"/>
+          <field name="reason" required="1"/>
+        </group>
+        <field name="line_ids" nolabel="1"/>
+        <footer>
+          <button name="action_confirm" type="object" string="Record return" class="btn-primary" data-hotkey="q"/>
+          <button special="cancel" string="Cancel" class="btn-secondary" data-hotkey="x"/>
+        </footer>
+      </form>
+    </field>
+  </record>
+  <record id="view_return_wizard_line_list" model="ir.ui.view">
+    <field name="name">pos.return.wizard.line.list</field>
+    <field name="model">pos.return.wizard.line</field>
+    <field name="arch" type="xml">
+      <list string="Original receipt items" create="0" delete="0">
+        <field name="line_id" readonly="1"/>
+        <field name="product_id" readonly="1"/>
+        <field name="available_qty" readonly="1"/>
+        <field name="qty"/>
+      </list>
+    </field>
+  </record>
+  <record id="view_return_wizard_line_form" model="ir.ui.view">
+    <field name="name">pos.return.wizard.line.form</field>
+    <field name="model">pos.return.wizard.line</field>
+    <field name="arch" type="xml">
+      <form string="Return quantity" create="0" delete="0">
+        <group>
+          <field name="line_id" readonly="1"/>
+          <field name="product_id" readonly="1"/>
+          <field name="available_qty" readonly="1"/>
+          <field name="qty"/>
+        </group>
+      </form>
+    </field>
+  </record>
+  <record id="view_review_wizard" model="ir.ui.view">
+    <field name="name">pos.review.wizard.form</field>
+    <field name="model">pos.review.wizard</field>
+    <field name="arch" type="xml">
+      <form string="Accept late receipt">
+        <group>
+          <field name="order_id" readonly="1"/>
+          <field name="config_id" invisible="1"/>
+          <field name="session_id" domain="[('state', '=', 'open'), ('config_id', '=', config_id)]"/>
+        </group>
+        <footer>
+          <button name="action_confirm" type="object" string="Accept and settle" class="btn-primary" data-hotkey="q"/>
+          <button special="cancel" string="Cancel" class="btn-secondary" data-hotkey="x"/>
+        </footer>
+      </form>
+    </field>
+  </record>
+</erp>

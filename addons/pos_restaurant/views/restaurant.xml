@@ -1,0 +1,317 @@
+<?xml version="1.0" encoding="utf-8"?>
+<erp>
+  <record id="floor_list" model="ir.ui.view">
+    <field name="name">pos.restaurant.floor.list</field>
+    <field name="model">pos.restaurant.floor</field>
+    <field name="arch" type="xml">
+      <list string="Dining Floors">
+        <field name="name"/>
+        <field name="config_id"/>
+        <field name="sequence"/>
+      </list>
+    </field>
+  </record>
+  <record id="floor_form" model="ir.ui.view">
+    <field name="name">pos.restaurant.floor.form</field>
+    <field name="model">pos.restaurant.floor</field>
+    <field name="arch" type="xml">
+      <form string="Dining Floors">
+        <sheet>
+          <group>
+            <group string="Floor">
+              <field name="id" invisible="1"/>
+              <field name="name"/>
+              <field name="config_id" readonly="id"/>
+            </group>
+            <group string="Display">
+              <field name="sequence"/>
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="floor_window" model="ir.actions.act_window">
+    <field name="name">Dining Floors</field>
+    <field name="res_model">pos.restaurant.floor</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="floor_list"/>
+  </record>
+  <record id="table_list" model="ir.ui.view">
+    <field name="name">pos.restaurant.table.list</field>
+    <field name="model">pos.restaurant.table</field>
+    <field name="arch" type="xml">
+      <list string="Dining Tables">
+        <field name="name"/>
+        <field name="floor_id"/>
+        <field name="seats"/>
+      </list>
+    </field>
+  </record>
+  <record id="table_form" model="ir.ui.view">
+    <field name="name">pos.restaurant.table.form</field>
+    <field name="model">pos.restaurant.table</field>
+    <field name="arch" type="xml">
+      <form string="Dining Tables">
+        <sheet>
+          <group>
+            <group string="Table">
+              <field name="id" invisible="1"/>
+              <field name="name"/>
+              <field name="floor_id" readonly="id"/>
+            </group>
+            <group string="Capacity">
+              <field name="seats"/>
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="table_window" model="ir.actions.act_window">
+    <field name="name">Dining Tables</field>
+    <field name="res_model">pos.restaurant.table</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="table_list"/>
+  </record>
+  <record id="station_list" model="ir.ui.view">
+    <field name="name">pos.restaurant.station.list</field>
+    <field name="model">pos.restaurant.station</field>
+    <field name="arch" type="xml">
+      <list string="Preparation Stations">
+        <field name="name"/>
+        <field name="config_id"/>
+      </list>
+    </field>
+  </record>
+  <record id="station_form" model="ir.ui.view">
+    <field name="name">pos.restaurant.station.form</field>
+    <field name="model">pos.restaurant.station</field>
+    <field name="arch" type="xml">
+      <form string="Preparation Stations">
+        <sheet>
+          <group>
+            <group string="Station">
+              <field name="id" invisible="1"/>
+              <field name="name"/>
+              <field name="config_id" readonly="id"/>
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="station_window" model="ir.actions.act_window">
+    <field name="name">Preparation Stations</field>
+    <field name="res_model">pos.restaurant.station</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="station_list"/>
+  </record>
+  <record id="check_list" model="ir.ui.view">
+    <field name="name">pos.restaurant.check.list</field>
+    <field name="model">pos.restaurant.check</field>
+    <field name="arch" type="xml">
+      <list string="Restaurant Checks" create="0" edit="0" delete="0">
+        <field name="name"/>
+        <field name="table_id"/>
+        <field name="service_mode"/>
+        <field name="guests"/>
+        <field name="state"/>
+        <field name="session_id"/>
+        <field name="order_id"/>
+      </list>
+    </field>
+  </record>
+  <record id="check_form" model="ir.ui.view">
+    <field name="name">pos.restaurant.check.form</field>
+    <field name="model">pos.restaurant.check</field>
+    <field name="arch" type="xml">
+      <form string="Restaurant Checks" create="0" edit="0" delete="0">
+        <sheet>
+          <group>
+            <group string="Service">
+              <field name="name"/>
+              <field name="service_mode"/>
+              <field name="table_id"/>
+              <field name="guests"/>
+            </group>
+            <group string="Settlement">
+              <field name="state"/>
+              <field name="session_id"/>
+              <field name="order_id"/>
+              <field name="merged_into_id"/>
+              <field name="revision"/>
+            </group>
+          </group>
+          <notebook>
+            <page name="line_ids" string="Items">
+              <field name="line_ids" readonly="1"/>
+            </page>
+            <page name="bill_ids" string="Bills">
+              <field name="bill_ids" readonly="1"/>
+            </page>
+          </notebook>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="check_window" model="ir.actions.act_window">
+    <field name="name">Restaurant Checks</field>
+    <field name="res_model">pos.restaurant.check</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="check_list"/>
+  </record>
+  <record id="line_list" model="ir.ui.view">
+    <field name="name">pos.restaurant.line.list</field>
+    <field name="model">pos.restaurant.line</field>
+    <field name="arch" type="xml">
+      <list string="Restaurant Items" create="0" edit="0" delete="0">
+        <field name="product_id"/>
+        <field name="qty"/>
+        <field name="course"/>
+        <field name="station_id"/>
+        <field name="check_id"/>
+      </list>
+    </field>
+  </record>
+  <record id="line_form" model="ir.ui.view">
+    <field name="name">pos.restaurant.line.form</field>
+    <field name="model">pos.restaurant.line</field>
+    <field name="arch" type="xml">
+      <form string="Restaurant Items" create="0" edit="0" delete="0">
+        <sheet>
+          <group>
+            <group string="Item">
+              <field name="check_id"/>
+              <field name="product_id"/>
+              <field name="qty"/>
+            </group>
+            <group string="Preparation">
+              <field name="station_id"/>
+              <field name="course"/>
+              <field name="note"/>
+            </group>
+          </group>
+          <notebook>
+            <page name="ticket_ids" string="Tickets">
+              <field name="ticket_ids" readonly="1"/>
+            </page>
+          </notebook>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="line_window" model="ir.actions.act_window">
+    <field name="name">Restaurant Items</field>
+    <field name="res_model">pos.restaurant.line</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="line_list"/>
+  </record>
+  <record id="ticket_list" model="ir.ui.view">
+    <field name="name">pos.restaurant.ticket.list</field>
+    <field name="model">pos.restaurant.ticket</field>
+    <field name="arch" type="xml">
+      <list string="Kitchen Tickets" create="0" edit="0" delete="0">
+        <field name="station_id"/>
+        <field name="line_id"/>
+        <field name="course"/>
+        <field name="qty"/>
+        <field name="cancelled_qty"/>
+        <field name="state"/>
+      </list>
+    </field>
+  </record>
+  <record id="ticket_form" model="ir.ui.view">
+    <field name="name">pos.restaurant.ticket.form</field>
+    <field name="model">pos.restaurant.ticket</field>
+    <field name="arch" type="xml">
+      <form string="Kitchen Tickets" create="0" edit="0" delete="0">
+        <header>
+          <button name="action_ready" type="object" string="Mark Ready" invisible="state != 'sent'"/>
+          <button name="action_serve" type="object" string="Mark Served" invisible="state != 'ready'"/>
+          <field name="state" widget="statusbar"/>
+        </header>
+        <sheet>
+          <group>
+            <group string="Preparation">
+              <field name="line_id"/>
+              <field name="station_id"/>
+              <field name="course"/>
+              <field name="note"/>
+            </group>
+            <group string="Quantities">
+              <field name="qty"/>
+              <field name="cancelled_qty"/>
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="ticket_window" model="ir.actions.act_window">
+    <field name="name">Kitchen Tickets</field>
+    <field name="res_model">pos.restaurant.ticket</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="ticket_list"/>
+  </record>
+  <record id="bill_list" model="ir.ui.view">
+    <field name="name">pos.restaurant.bill.list</field>
+    <field name="model">pos.restaurant.bill</field>
+    <field name="arch" type="xml">
+      <list string="Split Bills" create="0" edit="0" delete="0">
+        <field name="name"/>
+        <field name="check_id"/>
+        <field name="net"/>
+        <field name="discount"/>
+        <field name="tax"/>
+        <field name="total"/>
+        <field name="currency_id"/>
+      </list>
+    </field>
+  </record>
+  <record id="bill_form" model="ir.ui.view">
+    <field name="name">pos.restaurant.bill.form</field>
+    <field name="model">pos.restaurant.bill</field>
+    <field name="arch" type="xml">
+      <form string="Split Bills" create="0" edit="0" delete="0">
+        <sheet>
+          <group>
+            <group string="Bill">
+              <field name="name"/>
+              <field name="check_id"/>
+              <field name="sequence"/>
+              <field name="currency_id"/>
+            </group>
+            <group string="Amounts">
+              <field name="net"/>
+              <field name="discount"/>
+              <field name="tax"/>
+              <field name="total"/>
+              <field name="allocation"/>
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="bill_window" model="ir.actions.act_window">
+    <field name="name">Split Bills</field>
+    <field name="res_model">pos.restaurant.bill</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="bill_list"/>
+  </record>
+  <menuitem id="menu_restaurant" name="Restaurant" parent="point_of_sale.menu_pos" sequence="10" groups="point_of_sale.group_cashier"/>
+  <menuitem id="menu_checks" name="Restaurant Checks" parent="menu_restaurant" sequence="10" groups="point_of_sale.group_cashier" action="check_window"/>
+  <menuitem id="menu_kitchen" name="Kitchen Tickets" parent="menu_restaurant" sequence="20" groups="point_of_sale.group_cashier" action="ticket_window"/>
+  <menuitem id="menu_bills" name="Split Bills" parent="menu_restaurant" sequence="30" groups="point_of_sale.group_cashier" action="bill_window"/>
+  <menuitem id="menu_floor" name="Dining Floors" parent="menu_restaurant" sequence="40" groups="point_of_sale.group_manager" action="floor_window"/>
+  <menuitem id="menu_tables" name="Dining Tables" parent="menu_restaurant" sequence="50" groups="point_of_sale.group_manager" action="table_window"/>
+  <menuitem id="menu_stations" name="Preparation Stations" parent="menu_restaurant" sequence="60" groups="point_of_sale.group_manager" action="station_window"/>
+  <record id="menu_restaurant" model="ir.ui.menu"><field name="web_icon">lucide:utensils</field></record>
+  <record id="menu_checks" model="ir.ui.menu"><field name="web_icon">lucide:clipboard-list</field></record>
+  <record id="menu_kitchen" model="ir.ui.menu"><field name="web_icon">lucide:coffee</field></record>
+  <record id="menu_bills" model="ir.ui.menu"><field name="web_icon">lucide:receipt</field></record>
+  <record id="menu_floor" model="ir.ui.menu"><field name="web_icon">lucide:layers</field></record>
+  <record id="menu_tables" model="ir.ui.menu"><field name="web_icon">lucide:layout-grid</field></record>
+  <record id="menu_stations" model="ir.ui.menu"><field name="web_icon">lucide:sliders-horizontal</field></record>
+</erp>

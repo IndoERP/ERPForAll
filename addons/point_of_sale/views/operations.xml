@@ -1,0 +1,544 @@
+<?xml version="1.0" encoding="utf-8"?>
+<erp>
+  <record id="config_list" model="ir.ui.view">
+    <field name="name">pos.config.config_list</field>
+    <field name="model">pos.config</field>
+    <field name="arch" type="xml">
+      <list string="Registers">
+        <field name="name" />
+        <field name="code" />
+        <field name="company_id" />
+        <field name="pricelist_id" />
+        <field name="active" />
+      </list>
+    </field>
+  </record>
+  <record id="config_window" model="ir.actions.act_window">
+    <field name="name">Registers</field>
+    <field name="res_model">pos.config</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="config_list" />
+  </record>
+  <record id="config_form" model="ir.ui.view">
+    <field name="name">pos.config.config_form</field>
+    <field name="model">pos.config</field>
+    <field name="arch" type="xml">
+      <form string="Registers">
+        <header>
+          <button name="action_sessions" type="object" string="Shifts" />
+          <button name="action_schedule" type="object" string="Schedule shift" groups="point_of_sale.group_manager" />
+        </header>
+        <sheet>
+          <div class="oe_title">
+            <h1>
+              <field name="name" />
+            </h1>
+          </div>
+          <group>
+            <group string="Register">
+              <field name="store_code"/>
+              <field name="code" />
+              <field name="company_id" />
+              <field name="currency_id" />
+              <field name="active" />
+            </group>
+            <group string="Sales">
+              <field name="pricelist_id" />
+              <field name="membership_program_id" />
+              <field name="cash_tolerance" />
+            </group>
+          </group>
+          <notebook>
+            <page name="assortment" string="Assortment">
+              <field name="product_ids" widget="many2many_tags" />
+            </page>
+            <page name="fulfilment" string="Stock and accounting">
+              <group>
+                <group string="Stock operations">
+                  <field name="picking_type_id" />
+                  <field name="return_type_id" />
+                </group>
+                <group string="Journals">
+                  <field name="journal_id" />
+                  <field name="sale_journal_id" />
+                </group>
+                <group string="Posting accounts">
+                  <field name="income_account_id" />
+                  <field name="cash_account_id" />
+                  <field name="cash_transfer_account_id" />
+                  <field name="difference_account_id" />
+                </group>
+              </group>
+            </page>
+            <page name="payment_methods" string="Payment methods">
+              <field name="payment_method_ids" readonly="1" nolabel="1" />
+            </page>
+          </notebook>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="session_list" model="ir.ui.view">
+    <field name="name">pos.session.session_list</field>
+    <field name="model">pos.session</field>
+    <field name="arch" type="xml">
+      <list string="Shifts">
+        <field name="name" />
+        <field name="config_id" />
+        <field name="cashier_id" />
+        <field name="starts_at" />
+        <field name="state" widget="badge" />
+        <field name="sales" />
+        <field name="refunds" />
+        <field name="cash_difference" />
+        <field name="currency_id" invisible="1" />
+      </list>
+    </field>
+  </record>
+  <record id="session_window" model="ir.actions.act_window">
+    <field name="name">Shifts</field>
+    <field name="res_model">pos.session</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="session_list" />
+  </record>
+  <record id="session_form" model="ir.ui.view">
+    <field name="name">pos.session.session_form</field>
+    <field name="model">pos.session</field>
+    <field name="arch" type="xml">
+      <form string="Shifts">
+        <header>
+          <button name="action_open" type="object" string="Open shift" invisible="state != 'scheduled'" class="oe_highlight" />
+          <button name="action_cash_wizard" type="object" string="Cash movement" invisible="state != 'open'" />
+          <button name="action_close_wizard" type="object" string="Close shift" invisible="state != 'open'" />
+          <field name="state" widget="statusbar" readonly="1" />
+        </header>
+        <sheet>
+          <div class="oe_title">
+            <h1>
+              <field name="name" />
+            </h1>
+          </div>
+          <group>
+            <group string="Assignment">
+              <field name="config_id" />
+              <field name="cashier_id" />
+              <field name="employee_id" />
+            </group>
+            <group string="Schedule">
+              <field name="starts_at" />
+              <field name="ends_at" />
+              <field name="opening_cash" />
+            </group>
+          </group>
+          <notebook>
+            <page name="receipts" string="Receipts">
+              <field name="order_ids" readonly="1" nolabel="1" />
+            </page>
+            <page name="cash_movements" string="Cash movements">
+              <field name="cash_events" readonly="1" nolabel="1" />
+            </page>
+            <page name="closing" string="Reconciliation">
+              <group>
+                <group string="Receipts">
+                  <field name="sales" readonly="1" />
+                  <field name="refunds" readonly="1" />
+                  <field name="currency_id" readonly="1" />
+                </group>
+                <group string="Cash count">
+                  <field name="expected_cash" readonly="1" />
+                  <field name="counted_cash" readonly="1" />
+                  <field name="cash_difference" readonly="1" />
+                  <field name="closing_note" readonly="1" />
+                  <field name="move_id" readonly="1" />
+                </group>
+              </group>
+            </page>
+          </notebook>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="order_list" model="ir.ui.view">
+    <field name="name">pos.order.order_list</field>
+    <field name="model">pos.order</field>
+    <field name="arch" type="xml">
+      <list string="Receipts" create="0" edit="0" delete="0">
+        <field name="name" />
+        <field name="business_date" />
+        <field name="session_id" />
+        <field name="partner_id" />
+        <field name="state" widget="badge" />
+        <field name="total" />
+        <field name="tax" />
+        <field name="discount" />
+        <field name="currency_id" invisible="1" />
+      </list>
+    </field>
+  </record>
+  <record id="order_window" model="ir.actions.act_window">
+    <field name="name">Receipts</field>
+    <field name="res_model">pos.order</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="order_list" />
+  </record>
+  <record id="order_form" model="ir.ui.view">
+    <field name="name">pos.order.order_form</field>
+    <field name="model">pos.order</field>
+    <field name="arch" type="xml">
+      <form string="Receipts" create="0" edit="0" delete="0">
+        <header>
+          <button name="action_promotion_usage" string="Promotions" type="object" groups="point_of_sale.group_manager" invisible="state != 'paid'"/>
+          <button name="action_member_entries" string="Member transactions" type="object" invisible="not member_id"/>
+          <button name="action_return_wizard" type="object" string="Return items" invisible="state != 'paid'" groups="point_of_sale.group_returns" />
+          <button name="action_review_wizard" type="object" string="Accept late receipt" invisible="state != 'review'" groups="point_of_sale.group_manager" />
+          <field name="state" widget="statusbar" readonly="1" />
+        </header>
+        <sheet>
+          <div class="oe_title">
+            <h1>
+              <field name="name" />
+            </h1>
+          </div>
+          <group>
+            <group string="Receipt">
+              <field name="business_date" />
+              <field name="session_id" />
+              <field name="partner_id" />
+              <field name="member_id" />
+            </group>
+            <group string="Amounts">
+              <field name="total" />
+              <field name="tax" />
+              <field name="discount" />
+              <field name="change" />
+              <field name="currency_id" />
+            </group>
+          </group>
+          <notebook>
+            <page name="items" string="Items">
+              <field name="line_ids" readonly="1" nolabel="1" />
+            </page>
+            <page name="payments" string="Payments">
+              <field name="payment_ids" readonly="1" nolabel="1" />
+            </page>
+            <page name="trace" string="Related documents">
+              <group string="Source and settlement">
+                <field name="original_id" />
+                <field name="settlement_session_id" />
+                <field name="picking_id" />
+                <field name="invoice_id" />
+                <field name="voucher_id" />
+              </group>
+            </page>
+          </notebook>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="line_list" model="ir.ui.view">
+    <field name="name">pos.order.line.line_list</field>
+    <field name="model">pos.order.line</field>
+    <field name="arch" type="xml">
+      <list string="Receipt Items" create="0" edit="0" delete="0">
+        <field name="order_id" />
+        <field name="product_id" />
+        <field name="supplier_id" />
+        <field name="qty" />
+        <field name="returned_qty" />
+        <field name="net" />
+        <field name="tax" />
+        <field name="total" />
+        <field name="currency_id" invisible="1" />
+      </list>
+    </field>
+  </record>
+  <record id="line_window" model="ir.actions.act_window">
+    <field name="name">Receipt Items</field>
+    <field name="res_model">pos.order.line</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="line_list" />
+  </record>
+  <record id="line_form" model="ir.ui.view">
+    <field name="name">pos.order.line.line_form</field>
+    <field name="model">pos.order.line</field>
+    <field name="arch" type="xml">
+      <form string="Receipt Items" create="0" edit="0" delete="0">
+        <sheet>
+          <group>
+            <group string="Receipt Items">
+              <field name="order_id" />
+              <field name="product_id" />
+              <field name="supplier_id" />
+              <field name="qty" />
+              <field name="returned_qty" />
+              <field name="net" />
+              <field name="tax" />
+              <field name="total" />
+              <field name="currency_id" />
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="method_list" model="ir.ui.view">
+    <field name="name">pos.payment.method.method_list</field>
+    <field name="model">pos.payment.method</field>
+    <field name="arch" type="xml">
+      <list string="Payment Methods">
+        <field name="name" />
+        <field name="config_id" />
+        <field name="kind" />
+        <field name="code" />
+        <field name="account_id" />
+        <field name="active" />
+      </list>
+    </field>
+  </record>
+  <record id="method_window" model="ir.actions.act_window">
+    <field name="name">Payment Methods</field>
+    <field name="res_model">pos.payment.method</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="method_list" />
+  </record>
+  <record id="method_form" model="ir.ui.view">
+    <field name="name">pos.payment.method.method_form</field>
+    <field name="model">pos.payment.method</field>
+    <field name="arch" type="xml">
+      <form string="Payment Methods">
+        <sheet>
+          <div class="oe_title">
+            <h1>
+              <field name="name" />
+            </h1>
+          </div>
+          <group>
+            <group string="Tender">
+              <field name="code" />
+              <field name="config_id" />
+              <field name="kind" />
+              <field name="active" />
+            </group>
+            <group string="Posting">
+              <field name="account_id" />
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="payment_list" model="ir.ui.view">
+    <field name="name">pos.payment.payment_list</field>
+    <field name="model">pos.payment</field>
+    <field name="arch" type="xml">
+      <list string="Payments" create="0" edit="0" delete="0">
+        <field name="order_id" />
+        <field name="method_id" />
+        <field name="amount" />
+        <field name="voucher_id" />
+        <field name="currency_id" invisible="1" />
+      </list>
+    </field>
+  </record>
+  <record id="payment_window" model="ir.actions.act_window">
+    <field name="name">Payments</field>
+    <field name="res_model">pos.payment</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="payment_list" />
+  </record>
+  <record id="payment_form" model="ir.ui.view">
+    <field name="name">pos.payment.payment_form</field>
+    <field name="model">pos.payment</field>
+    <field name="arch" type="xml">
+      <form string="Payments" create="0" edit="0" delete="0">
+        <sheet>
+          <group>
+            <group string="Payments">
+              <field name="order_id" />
+              <field name="method_id" />
+              <field name="amount" />
+              <field name="voucher_id" />
+              <field name="currency_id" />
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="cash_list" model="ir.ui.view">
+    <field name="name">pos.cash.event.cash_list</field>
+    <field name="model">pos.cash.event</field>
+    <field name="arch" type="xml">
+      <list string="Cash Movements" create="0" edit="0" delete="0">
+        <field name="name" />
+        <field name="session_id" />
+        <field name="user_id" />
+        <field name="amount" />
+        <field name="currency_id" invisible="1" />
+      </list>
+    </field>
+  </record>
+  <record id="cash_window" model="ir.actions.act_window">
+    <field name="name">Cash Movements</field>
+    <field name="res_model">pos.cash.event</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="cash_list" />
+  </record>
+  <record id="cash_form" model="ir.ui.view">
+    <field name="name">pos.cash.event.cash_form</field>
+    <field name="model">pos.cash.event</field>
+    <field name="arch" type="xml">
+      <form string="Cash Movements" create="0" edit="0" delete="0">
+        <sheet>
+          <group>
+            <group string="Cash Movements">
+              <field name="name" />
+              <field name="session_id" />
+              <field name="user_id" />
+              <field name="amount" />
+              <field name="currency_id" />
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="session_board" model="ir.ui.view">
+    <field name="name">pos.session.session_board</field>
+    <field name="model">pos.session</field>
+    <field name="arch" type="xml">
+      <kanban string="Shift Overview" quick_create="0" records_draggable="0" default_group_by="state">
+        <templates>
+          <t t-name="card">
+            <main>
+              <field name="name" />
+              <field name="config_id" />
+              <field name="cashier_id" />
+            </main>
+            <footer>
+              <field name="starts_at" />
+              <field name="state" />
+              <field name="sales" />
+              <field name="refunds" />
+            </footer>
+          </t>
+        </templates>
+      </kanban>
+    </field>
+  </record>
+  <record id="session_board_window" model="ir.actions.act_window">
+    <field name="name">Shift Overview</field>
+    <field name="res_model">pos.session</field>
+    <field name="view_mode">kanban,list,form</field>
+    <field name="view_id" ref="session_board" />
+  </record>
+  <record id="config_board" model="ir.ui.view">
+    <field name="name">pos.config.config_board</field>
+    <field name="model">pos.config</field>
+    <field name="arch" type="xml">
+      <kanban string="Register Overview" quick_create="0" records_draggable="0">
+        <templates><t t-name="card">
+          <main><field name="name"/><field name="shift_status" widget="badge"/><field name="shift_cashier_id" widget="many2one_avatar"/></main>
+          <footer><field name="shift_sales" string="Sales"/><field name="shift_refunds" string="Refunds"/><field name="last_variance" string="Last closing variance"/><field name="currency_id" invisible="1"/></footer>
+        </t></templates>
+      </kanban>
+    </field>
+  </record>
+  <record id="config_board_window" model="ir.actions.act_window">
+    <field name="name">Register Overview</field>
+    <field name="res_model">pos.config</field>
+    <field name="view_mode">kanban,list,form</field>
+    <field name="view_id" ref="config_board" />
+  </record>
+  <record id="receipt_pivot" model="ir.ui.view">
+    <field name="name">pos.order.receipt_pivot</field>
+    <field name="model">pos.order</field>
+    <field name="arch" type="xml">
+      <pivot string="Retail Sales" display_quantity="1">
+        <field name="currency_id" type="row" />
+        <field name="business_date" type="row" />
+        <field name="total" type="measure" />
+        <field name="tax" type="measure" />
+        <field name="discount" type="measure" />
+      </pivot>
+    </field>
+  </record>
+  <record id="receipt_analysis" model="ir.actions.act_window">
+    <field name="name">Retail Sales</field>
+    <field name="res_model">pos.order</field>
+    <field name="view_mode">pivot,list,form</field>
+    <field name="view_id" ref="receipt_pivot" />
+    <field name="domain">[('state','!=','review')]</field>
+  </record>
+  <record id="sellout_pivot" model="ir.ui.view">
+    <field name="name">pos.order.line.sellout_pivot</field>
+    <field name="model">pos.order.line</field>
+    <field name="arch" type="xml">
+      <pivot string="Supplier Sell-out" display_quantity="1">
+        <field name="currency_id" type="row" />
+        <field name="supplier_id" type="row" />
+        <field name="product_id" type="row" />
+        <field name="qty" type="measure" />
+        <field name="net" type="measure" />
+        <field name="total" type="measure" />
+      </pivot>
+    </field>
+  </record>
+  <record id="sellout_analysis" model="ir.actions.act_window">
+    <field name="name">Supplier Sell-out</field>
+    <field name="res_model">pos.order.line</field>
+    <field name="view_mode">pivot,list,form</field>
+    <field name="view_id" ref="sellout_pivot" />
+    <field name="domain">[('order_id.state','!=','review')]</field>
+  </record>
+  <record id="tender_pivot" model="ir.ui.view">
+    <field name="name">pos.payment.tender_pivot</field>
+    <field name="model">pos.payment</field>
+    <field name="arch" type="xml">
+      <pivot string="Tender Analysis" display_quantity="1">
+        <field name="currency_id" type="row" />
+        <field name="method_id" type="row" />
+        <field name="amount" type="measure" />
+      </pivot>
+    </field>
+  </record>
+  <record id="tender_analysis" model="ir.actions.act_window">
+    <field name="name">Tender Analysis</field>
+    <field name="res_model">pos.payment</field>
+    <field name="view_mode">pivot,list,form</field>
+    <field name="view_id" ref="tender_pivot" />
+  </record>
+  <record id="closing_pivot" model="ir.ui.view">
+    <field name="name">pos.session.closing_pivot</field>
+    <field name="model">pos.session</field>
+    <field name="arch" type="xml">
+      <pivot string="Cash Variances" display_quantity="1">
+        <field name="currency_id" type="row" />
+        <field name="config_id" type="row" />
+        <field name="cashier_id" type="row" />
+        <field name="counted_cash" type="measure" />
+        <field name="expected_cash" type="measure" />
+        <field name="cash_difference" type="measure" />
+      </pivot>
+    </field>
+  </record>
+  <record id="closing_analysis" model="ir.actions.act_window">
+    <field name="name">Cash Variances</field>
+    <field name="res_model">pos.session</field>
+    <field name="view_mode">pivot,list,form</field>
+    <field name="view_id" ref="closing_pivot" />
+    <field name="domain">[('state','=','closed')]</field>
+  </record>
+  <record id="return_window" model="ir.actions.act_window">
+    <field name="name">Returns and Refunds</field><field name="res_model">pos.order</field>
+    <field name="view_mode">list,form,pivot</field><field name="view_id" ref="order_list"/>
+    <field name="domain">[('state','=','refund')]</field>
+  </record>
+  <record id="review_window" model="ir.actions.act_window">
+    <field name="name">Late Receipts</field>
+    <field name="res_model">pos.order</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="order_list" />
+    <field name="domain">[('state','=','review')]</field>
+  </record>
+</erp>

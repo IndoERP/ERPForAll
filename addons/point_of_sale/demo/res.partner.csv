@@ -1,0 +1,4 @@
+# noupdate: 1
+id,name,company_id/id
+demo_cashier_contact,Rina Wijaya,membership.demo_operator
+demo_cashier_partner_contact,Andi Saputra,membership.demo_participant

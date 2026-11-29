@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<erp>
+  <record id="promotion_redemption_source" model="ir.ui.view">
+    <field name="name">promotion.usage.form.pos.receipt</field>
+    <field name="model">promotion.usage</field>
+    <field name="inherit_id" ref="promotion.usage_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//field[@name='receipt_key']" position="after">
+        <field name="pos_order_id" readonly="1" invisible="not pos_order_id" groups="point_of_sale.group_cashier"/>
+      </xpath>
+    </field>
+  </record>
+  <record id="membership_entry_source" model="ir.ui.view">
+    <field name="name">membership.entry.form.pos.receipt</field>
+    <field name="model">membership.entry</field>
+    <field name="inherit_id" ref="membership.ledger_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//field[@name='source_id']" position="after">
+        <field name="pos_order_id" readonly="1" invisible="not pos_order_id" groups="point_of_sale.group_cashier"/>
+      </xpath>
+    </field>
+  </record>
+</erp>

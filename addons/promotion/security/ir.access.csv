@@ -1,0 +1,14 @@
+id,name,model_id/id,group_id/id,operation,domain
+campaign_read,Read campaigns,model_promotion_campaign,group_promotion_user,r,
+campaign_config,Manage campaigns,model_promotion_campaign,group_promotion_manager,crud,
+offer_read,Read offers,model_promotion_rule,group_promotion_user,r,
+offer_config,Manage offers,model_promotion_rule,group_promotion_manager,crud,
+tag_read,Read product tags,model_promotion_product_tag,group_promotion_user,r,
+tag_config,Manage product tags,model_promotion_product_tag,group_promotion_manager,crud,
+balance_read,Read available quotas,model_promotion_balance,group_promotion_user,r,
+definition_read,Inspect applied definitions,model_promotion_definition,group_promotion_manager,r,
+usage_read,Review redemptions,model_promotion_usage,group_promotion_manager,r,
+receipt_read,Review receipt allocations,model_promotion_receipt,group_promotion_manager,r,
+sim_own,Simulate baskets,model_promotion_simulation,group_promotion_user,crud,"[('create_uid', '=', user.id)]"
+sim_item_own,Simulate basket items,model_promotion_simulation_item,group_promotion_user,crud,"[('create_uid', '=', user.id)]"
+sim_tender_own,Simulate payments,model_promotion_simulation_tender,group_promotion_user,crud,"[('create_uid', '=', user.id)]"

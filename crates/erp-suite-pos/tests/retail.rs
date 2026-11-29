@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! PostgreSQL scenarios kept separate from the registry and arithmetic tests.
+#![allow(clippy::unwrap_used, clippy::panic, reason = "integration assertions")]
+mod support;
+use erp_fields::{Cell, Decimal, Value};
+use erp_orm::{Records, SUPERUSER_ID, Transaction};
+use serde_json::{Value as Json, json};
+
+fn body(value: Value) -> Json {
+    if let Value::Json(v) = value {
+        (*v).clone()
+    } else {
+        panic!("expected a receipt object")
+    }
+}
+async fn call(s: &Records, tx: &mut Transaction, m: &'static str, v: &Json) -> Json {
+    body(s.call::<_, Value>(tx, m, (v.to_string(),)).await.unwrap())
+}
+
+#[test]
+fn settle_return_and_reconcile_offline_receipts() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(scenario())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+async fn scenario() {
+    let (db, orm) = support::demo().await;
+    let config = support::xid(&db, "point_of_sale", "demo_register").await;
+    let product = support::xid(&db, "point_of_sale", "demo_service").await;
+    let cash = support::xid(&db, "point_of_sale", "demo_cash").await;
+    // The Jakarta demo user staffs the returns desk; the Bandung user is an ordinary cashier.
+    for (user, company, reference, authorized) in [
+        ("demo_cashier", "demo_operator", "MEMBER-JKT", true),
+        (
+            "demo_cashier_partner",
+            "demo_participant",
+            "MEMBER-BDG",
+            false,
+        ),
+    ] {
+        let uid = support::xid(&db, "point_of_sale", user).await;
+        let company_id = support::xid(&db, "membership", company).await;
+        let mut role_tx = orm.begin(erp_orm::UserId::new(uid).unwrap()).await.unwrap();
+        let env = role_tx
+            .env()
+            .with_context_replaced(erp_orm::Context::new().with_company_id(company_id));
+        let receipt = env
+            .records("pos.order")
+            .unwrap()
+            .search(
+                &mut role_tx,
+                &erp_sdk::Domain::field("key").unwrap().eq(reference),
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt.len(), 1);
+        let wizard = receipt
+            .call::<(), Value>(&mut role_tx, "action_return_wizard", ())
+            .await;
+        assert_eq!(
+            wizard.is_ok(),
+            authorized,
+            "customer service returns access for {user}"
+        );
+    }
+    let open = support::shift(&orm, config).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let s = tx
+        .env()
+        .records("pos.session")
+        .unwrap()
+        .browse([open])
+        .unwrap();
+    let mut cart = json!({"key":"retail-1","lines":[{"key":"service","product_id":product,"qty":"2"}],"payments":[]});
+    let quote = call(&s, &mut tx, "quote_v1", &cart).await;
+    let total = quote["total"].as_str().unwrap().parse::<Decimal>().unwrap();
+    assert!(total > Decimal::ZERO);
+    cart["payments"] = json!([{"method_id":cash,"amount":total.to_string()}]);
+    let paid = call(&s, &mut tx, "submit_v1", &cart).await;
+    assert_eq!(paid, call(&s, &mut tx, "submit_v1", &cart).await);
+    let r = tx
+        .env()
+        .records("pos.order")
+        .unwrap()
+        .browse([paid["order_id"].as_i64().unwrap()])
+        .unwrap();
+    let line = r.related(&mut tx, "line_ids").await.unwrap();
+    let refund = json!({"key":"return-1","reason":"Customer return","session_id":open,"lines":[{"line_id":line.int().unwrap(),"qty":"1"}],"payments":[],"refund_method_id":cash});
+    let credit = call(&r, &mut tx, "refund_v1", &refund).await;
+    assert_eq!(credit, call(&r, &mut tx, "refund_v1", &refund).await);
+    let reversal = credit["total"]
+        .as_str()
+        .unwrap()
+        .parse::<Decimal>()
+        .unwrap();
+    assert!(reversal < Decimal::ZERO && -reversal < total);
+    let catalog = body(
+        s.call::<(), Value>(&mut tx, "catalog_v1", ())
+            .await
+            .unwrap(),
+    );
+    let updates = body(
+        s.call::<_, Value>(
+            &mut tx,
+            "catalog_changes_v1",
+            (catalog["catalog_id"].as_i64().unwrap(),),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(updates["catalog_id"], catalog["catalog_id"]);
+    assert_eq!(updates["products"], json!([]));
+    assert_eq!(updates["removed_product_ids"], json!([]));
+    let printed = body(
+        r.call::<(), Value>(&mut tx, "receipt_v1", ())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(printed["signed_total"], paid["total"]);
+    assert_eq!(printed["payments"].as_array().unwrap().len(), 1);
+    assert!(printed["lines"][0].get("income_account_id").is_none());
+    let due = total + reversal;
+    s.call::<_, ()>(&mut tx, "close_v1", (due.to_string(), String::new()))
+        .await
+        .unwrap();
+    assert_eq!(
+        s.cell(&mut tx, "cash_difference").await.unwrap(),
+        Cell::Decimal(Decimal::ZERO)
+    );
+    assert_eq!(
+        s.related(&mut tx, "move_id")
+            .await
+            .unwrap()
+            .cell(&mut tx, "state")
+            .await
+            .unwrap(),
+        Cell::Str("posted".into())
+    );
+    cart["key"] = json!("offline-1");
+    cart["catalog_id"] = catalog["catalog_id"].clone();
+    cart["expected_total"] = quote["total"].clone();
+    let late = call(&s, &mut tx, "submit_v1", &cart).await;
+    assert_eq!(late["state"], "review");
+    assert_eq!(
+        s.cell(&mut tx, "sales").await.unwrap(),
+        Cell::Decimal(total)
+    );
+    tx.commit().await.unwrap();
+    let next = support::shift(&orm, config).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let held = tx
+        .env()
+        .records("pos.order")
+        .unwrap()
+        .browse([late["order_id"].as_i64().unwrap()])
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            body(
+                held.call::<_, Value>(&mut tx, "accept_late_v1", (next,))
+                    .await
+                    .unwrap()
+            )["state"],
+            "paid"
+        );
+    }
+    assert_eq!(held.related(&mut tx, "payment_ids").await.unwrap().len(), 1);
+    let received = held
+        .related(&mut tx, "settlement_session_id")
+        .await
+        .unwrap();
+    assert_eq!(received.int().unwrap(), next);
+    assert_eq!(
+        received.cell(&mut tx, "sales").await.unwrap(),
+        Cell::Decimal(total)
+    );
+}

@@ -1,0 +1,638 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use crate::{
+    bills, kitchen,
+    models::{Check, Session},
+};
+use erp_sdk::{
+    Operation,
+    prelude::*,
+    serde_json::{Value as Json, json},
+};
+
+const MAX_ITEMS: usize = 256;
+const MAX_GUESTS: i32 = 1000;
+const CASHIER: &str = "point_of_sale.group_cashier";
+
+pub(crate) fn privileged(record: &Records) -> Env {
+    record.env().without_default_overrides().sudo(true)
+}
+
+pub(crate) async fn write(tx: &mut Transaction, rec: &Records, vals: RawVals) -> Result<()> {
+    rec.with_env(privileged(rec)).write(tx, vals).await
+}
+
+pub(crate) async fn children(
+    tx: &mut Transaction,
+    parent: &Records,
+    model: &str,
+    field: &str,
+) -> Result<Records> {
+    parent
+        .env()
+        .records(model)?
+        .search(tx, &Domain::field(field)?.eq(parent.int()?))
+        .await
+}
+
+pub(crate) async fn number(tx: &mut Transaction, record: &Records, field: &str) -> Result<Decimal> {
+    match record.cell(tx, field).await? {
+        Cell::Decimal(n) => Ok(n),
+        _ => Err(Error::invariant(format!("Missing decimal {field}."))),
+    }
+}
+
+pub(crate) async fn string(tx: &mut Transaction, record: &Records, field: &str) -> Result<String> {
+    match record.cell(tx, field).await? {
+        Cell::Str(s) => Ok(s.to_string()),
+        _ => Err(Error::invariant(format!("Missing text {field}."))),
+    }
+}
+
+pub(super) async fn linked(
+    tx: &mut Transaction,
+    rec: &Records,
+    field: &str,
+    model: &str,
+) -> Result<Records> {
+    let Cell::Id(id) = rec.cell(tx, field).await? else {
+        return Err(Error::invariant(format!("Missing {field}.")));
+    };
+    visible(tx, rec.env(), model, id).await
+}
+
+pub(super) async fn visible(
+    tx: &mut Transaction,
+    env: &Env,
+    model: &str,
+    id: i64,
+) -> Result<Records> {
+    if id <= 0 {
+        return Err(Error::validation("Record IDs must be positive."));
+    }
+    let r = env.records(model)?.browse([id])?;
+    r.check_access(tx, Operation::Read).await?;
+    if r.exists(tx).await?.is_empty() {
+        return Err(Error::validation("The selected record no longer exists."));
+    }
+    Ok(r)
+}
+
+pub(super) async fn cashier(tx: &mut Transaction, r: &Records) -> Result<()> {
+    r.ensure_one()?;
+    if !r.env().su() && !tx.has_group(r.env(), CASHIER).await? {
+        return Err(Error::access(
+            "Restaurant service requires POS cashier access.",
+        ));
+    }
+    r.check_access(tx, Operation::Read).await
+}
+
+pub(super) async fn session(tx: &mut Transaction, check: &Records) -> Result<Records> {
+    linked(tx, check, "session_id", "pos.session").await
+}
+
+fn check_revision(actual: i32, expected: i64) -> Result<i32> {
+    if i64::from(actual) != expected {
+        return Err(Error::conflict(
+            "The restaurant check was changed. Reload the check before retrying.",
+        ));
+    }
+    actual
+        .checked_add(1)
+        .ok_or_else(|| Error::invariant("Check revision exhausted."))
+}
+
+pub(super) async fn lock_check(
+    tx: &mut Transaction,
+    rec: &Records,
+    expected: i64,
+    allow_paid: bool,
+) -> Result<i32> {
+    cashier(tx, rec).await?;
+    rec.lock_for_update(tx, true).await?;
+    let state = string(tx, rec, "state").await?;
+    if state != "open" && !(allow_paid && state == "paid") {
+        return Err(Error::validation(
+            "This check is no longer open for this operation.",
+        ));
+    }
+    let Cell::Int(rev) = rec.cell(tx, "revision").await? else {
+        return Err(Error::invariant("Missing check revision."));
+    };
+    check_revision(rev, expected)
+}
+
+pub(super) async fn bump(tx: &mut Transaction, c: &Records, rev: i32, vals: RawVals) -> Result<()> {
+    write(tx, c, vals.set_cell("revision", Cell::Int(rev))).await
+}
+
+async fn check_scope(
+    tx: &mut Transaction,
+    config: i64,
+    record: &Records,
+    table: bool,
+) -> Result<()> {
+    let owner = if table {
+        linked(tx, record, "floor_id", "pos.restaurant.floor").await?
+    } else {
+        record.clone()
+    };
+    if owner.cell(tx, "config_id").await? != Cell::Id(config) {
+        return Err(Error::validation(
+            "Choose a table or station from this point of sale.",
+        ));
+    }
+    Ok(())
+}
+
+async fn config_id(tx: &mut Transaction, record: &Records) -> Result<i64> {
+    let Cell::Id(id) = record.cell(tx, "config_id").await? else {
+        return Err(Error::invariant("Missing POS configuration."));
+    };
+    Ok(id)
+}
+
+pub(super) fn parsed(payload: &str) -> Result<Json> {
+    if payload.len() > 65_536 {
+        return Err(Error::validation(
+            "Restaurant requests are limited to 64 KiB.",
+        ));
+    }
+    erp_sdk::serde_json::from_str(payload)
+        .map_err(|_| Error::validation("Invalid restaurant request JSON."))
+}
+
+pub(super) fn result(v: Json) -> Value {
+    Value::Json(Arc::new(v))
+}
+
+#[extend(Session, addon = "pos_restaurant")]
+pub struct DiningSession {}
+
+#[methods(Session, addon = "pos_restaurant")]
+impl DiningSession {
+    #[method]
+    #[rpc(effect=write)]
+    async fn open_check_v1(
+        this: &RecordSet<Session>,
+        tx: &mut Transaction,
+        name: String,
+        guests: i64,
+        table_id: Option<i64>,
+    ) -> Result<Value> {
+        let s = this.as_records();
+        cashier(tx, s).await?;
+        s.lock_for_update(tx, true).await?;
+        if string(tx, s, "state").await? != "open" {
+            return Err(Error::validation("Open the POS session first."));
+        }
+        if name.trim().is_empty()
+            || name.chars().count() > 100
+            || !(1..=i64::from(MAX_GUESTS)).contains(&guests)
+        {
+            return Err(Error::validation(
+                "A check needs a name (up to 100 characters) and 1 to 1000 guests.",
+            ));
+        }
+        let mut vals = RawVals::new()
+            .set_cell("name", Cell::Str(name.trim().into()))
+            .set_cell("session_id", Cell::Id(s.int()?))
+            .set_cell("guests", Cell::Int(guests as i32))
+            .set_cell(
+                "service_mode",
+                Cell::Str(
+                    if table_id.is_some() {
+                        "dine_in"
+                    } else {
+                        "takeaway"
+                    }
+                    .into(),
+                ),
+            );
+        if let Some(id) = table_id {
+            let table = visible(tx, s.env(), "pos.restaurant.table", id).await?;
+            let cfg = config_id(tx, s).await?;
+            check_scope(tx, cfg, &table, true).await?;
+            vals.insert("table_id".into(), Cell::Id(id));
+        }
+        // Closing and opening a check change different rows. Touch the common session so
+        // REPEATABLE READ forces a retry instead of closing over an invisible new check.
+        let Cell::Int(current) = s.cell(tx, "revision").await? else {
+            return Err(Error::invariant("Missing session revision."));
+        };
+        let next = current
+            .checked_add(1)
+            .ok_or_else(|| Error::invariant("Session revision exhausted."))?;
+        write(tx, s, RawVals::new().set_cell("revision", Cell::Int(next))).await?;
+        let check = privileged(s)
+            .records("pos.restaurant.check")?
+            .create(tx, vec![vals])
+            .await?;
+        Ok(result(json!({"check_id":check.int()?,"revision":1})))
+    }
+
+    #[method(override)]
+    async fn _pos_before_close_v1(
+        this: &RecordSet<Session>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        let s = this.as_records();
+        for row in s.iter() {
+            // Session close already authorized and locked the session. Check every waiter's active orders.
+            let pending = privileged(&row)
+                .records("pos.restaurant.check")?
+                .search_with(
+                    tx,
+                    &(Domain::field("session_id")?.eq(row.int()?)
+                        & (Domain::field("state")?.eq("open")
+                            | Domain::field("state")?.eq("paid"))),
+                    &erp_sdk::SearchOptions::new().limit(1),
+                )
+                .await?;
+            if !pending.is_empty() {
+                return Err(Error::validation(
+                    "Settle or cancel all open restaurant checks and finish serving paid orders before closing the POS session.",
+                ));
+            }
+        }
+        sup.call(tx, s, ()).await
+    }
+}
+
+#[methods(Check, addon = "pos_restaurant")]
+impl Check {
+    #[method]
+    #[rpc(effect=write)]
+    async fn add_item_v1(
+        this: &RecordSet<Check>,
+        tx: &mut Transaction,
+        expected_revision: i64,
+        item: String,
+    ) -> Result<Value> {
+        let c = this.as_records();
+        let revision = lock_check(tx, c, expected_revision, false).await?;
+        let item = parsed(&item)?;
+        if item.as_object().is_none_or(|m| {
+            m.keys().any(|k| {
+                !["product_id", "station_id", "course", "qty", "note"].contains(&k.as_str())
+            })
+        }) {
+            return Err(Error::validation("Invalid restaurant item fields."));
+        }
+        let id = |key: &str| {
+            item[key]
+                .as_i64()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| Error::validation(format!("A positive {key} is required.")))
+        };
+        let product_id = id("product_id")?;
+        let station_id = id("station_id")?;
+        let course = id("course")?;
+        let quantity = line_qty(
+            item["qty"]
+                .as_str()
+                .ok_or_else(|| Error::validation("Specify qty as a decimal string."))?,
+        )?;
+        let note = match &item["note"] {
+            Json::Null => None,
+            Json::String(s) => Some(s.as_str()),
+            _ => return Err(Error::validation("The kitchen note must be text.")),
+        };
+        if quantity.is_zero()
+            || !(1..=99).contains(&course)
+            || note.as_ref().is_some_and(|v| v.chars().count() > 256)
+        {
+            return Err(Error::validation(
+                "Specify a positive item quantity, course 1–99 and a note up to 256 characters.",
+            ));
+        }
+        let cfg = config_id(tx, c).await?;
+        let station = visible(tx, c.env(), "pos.restaurant.station", station_id).await?;
+        check_scope(tx, cfg, &station, false).await?;
+        visible(tx, c.env(), "product.product", product_id).await?;
+        let assortment = visible(tx, c.env(), "pos.config", cfg)
+            .await?
+            .cell(tx, "product_ids")
+            .await?;
+        if !matches!(assortment, Cell::Ids(ids) if ids.iter().any(|id|id.get()==product_id)) {
+            return Err(Error::validation(
+                "Choose an item from the register assortment.",
+            ));
+        }
+        if children(tx, c, "pos.restaurant.line", "check_id")
+            .await?
+            .ids()
+            .len()
+            >= MAX_ITEMS
+        {
+            return Err(Error::validation(
+                "A restaurant check supports at most 256 item lines.",
+            ));
+        }
+        let mut vals = RawVals::new()
+            .set_cell("check_id", Cell::Id(c.int()?))
+            .set_cell("product_id", Cell::Id(product_id))
+            .set_cell("station_id", Cell::Id(station_id))
+            .set_cell("course", Cell::Int(course as i32))
+            .set_cell("qty", Cell::Decimal(quantity));
+        if let Some(note) = note {
+            vals.insert("note".into(), Cell::Str(note.into()));
+        }
+        let line = privileged(c)
+            .records("pos.restaurant.line")?
+            .create(tx, vec![vals])
+            .await?;
+        bump(tx, c, revision, RawVals::new()).await?;
+        Ok(result(json!({"line_id":line.int()?,"revision":revision})))
+    }
+
+    #[method]
+    #[rpc(effect=write)]
+    async fn change_quantity_v1(
+        this: &RecordSet<Check>,
+        tx: &mut Transaction,
+        expected_revision: i64,
+        line_id: i64,
+        qty: String,
+    ) -> Result<i64> {
+        let c = this.as_records();
+        let rev = lock_check(tx, c, expected_revision, false).await?;
+        let line = visible(tx, c.env(), "pos.restaurant.line", line_id).await?;
+        if line.cell(tx, "check_id").await? != Cell::Id(c.int()?) {
+            return Err(Error::validation("Item belongs to another check."));
+        }
+        let qty = line_qty(&qty)?;
+        kitchen::reduce(tx, &line, qty).await?;
+        write(
+            tx,
+            &line,
+            RawVals::new().set_cell("qty", Cell::Decimal(qty)),
+        )
+        .await?;
+        bump(tx, c, rev, RawVals::new()).await?;
+        Ok(i64::from(rev))
+    }
+
+    #[method]
+    #[rpc(effect=write)]
+    async fn send_course_v1(
+        this: &RecordSet<Check>,
+        tx: &mut Transaction,
+        expected_revision: i64,
+        course: i64,
+    ) -> Result<Value> {
+        let c = this.as_records();
+        let rev = lock_check(tx, c, expected_revision, false).await?;
+        let course = i32::try_from(course)
+            .ok()
+            .filter(|v| (1..=99).contains(v))
+            .ok_or_else(|| Error::validation("Choose a course from 1 to 99."))?;
+        let lines = children(tx, c, "pos.restaurant.line", "check_id").await?;
+        let mut tickets = Vec::new();
+        for l in lines.iter() {
+            if l.cell(tx, "course").await? == Cell::Int(course)
+                && let Some(id) = kitchen::send(tx, &l).await?
+            {
+                tickets.push(id);
+            }
+        }
+        if tickets.is_empty() {
+            return Err(Error::validation("This course has no unsent items."));
+        }
+        bump(tx, c, rev, RawVals::new()).await?;
+        Ok(result(json!({"revision":rev,"ticket_ids":tickets})))
+    }
+
+    #[method]
+    #[rpc(effect=write)]
+    async fn update_ticket_v1(
+        this: &RecordSet<Check>,
+        tx: &mut Transaction,
+        expected_revision: i64,
+        ticket_id: i64,
+        state: String,
+    ) -> Result<i64> {
+        let c = this.as_records();
+        let rev = lock_check(tx, c, expected_revision, true).await?;
+        let ticket = visible(tx, c.env(), "pos.restaurant.ticket", ticket_id).await?;
+        let line = linked(tx, &ticket, "line_id", "pos.restaurant.line").await?;
+        if line.cell(tx, "check_id").await? != Cell::Id(c.int()?) {
+            return Err(Error::validation("Ticket belongs to another check."));
+        }
+        kitchen::transition(&string(tx, &ticket, "state").await?, &state)?;
+        write(
+            tx,
+            &ticket,
+            RawVals::new().set_cell("state", Cell::Str(state.into())),
+        )
+        .await?;
+        let mut vals = RawVals::new();
+        if string(tx, c, "state").await? == "paid" && kitchen::finished(tx, c).await? {
+            vals.insert("state".into(), Cell::Str("closed".into()));
+        }
+        bump(tx, c, rev, vals).await?;
+        Ok(i64::from(rev))
+    }
+
+    #[method]
+    #[rpc(effect=write)]
+    async fn move_table_v1(
+        this: &RecordSet<Check>,
+        tx: &mut Transaction,
+        expected_revision: i64,
+        table_id: i64,
+    ) -> Result<i64> {
+        let c = this.as_records();
+        let rev = lock_check(tx, c, expected_revision, false).await?;
+        let table = visible(tx, c.env(), "pos.restaurant.table", table_id).await?;
+        let cfg = config_id(tx, c).await?;
+        check_scope(tx, cfg, &table, true).await?;
+        bump(
+            tx,
+            c,
+            rev,
+            RawVals::new()
+                .set_cell("table_id", Cell::Id(table_id))
+                .set_cell("service_mode", Cell::Str("dine_in".into())),
+        )
+        .await?;
+        Ok(i64::from(rev))
+    }
+
+    #[method]
+    #[rpc(effect=write)]
+    async fn merge_check_v1(
+        this: &RecordSet<Check>,
+        tx: &mut Transaction,
+        expected_revision: i64,
+        source_id: i64,
+        source_revision: i64,
+    ) -> Result<i64> {
+        let dest = this.as_records();
+        let source = visible(tx, dest.env(), "pos.restaurant.check", source_id).await?;
+        if dest.int()? == source_id {
+            return Err(Error::validation("Select two different checks."));
+        }
+        let (drev, srev) = if dest.int()? < source_id {
+            (
+                lock_check(tx, dest, expected_revision, false).await?,
+                lock_check(tx, &source, source_revision, false).await?,
+            )
+        } else {
+            let srev = lock_check(tx, &source, source_revision, false).await?;
+            (lock_check(tx, dest, expected_revision, false).await?, srev)
+        };
+        if dest.cell(tx, "session_id").await? != source.cell(tx, "session_id").await? {
+            return Err(Error::validation(
+                "Checks can merge only within the same POS session.",
+            ));
+        }
+        let (Cell::Int(a), Cell::Int(b)) = (
+            dest.cell(tx, "guests").await?,
+            source.cell(tx, "guests").await?,
+        ) else {
+            return Err(Error::invariant("Missing guest count."));
+        };
+        let lines = children(tx, &source, "pos.restaurant.line", "check_id").await?;
+        let destination_items = children(tx, dest, "pos.restaurant.line", "check_id").await?;
+        if a + b > MAX_GUESTS || lines.ids().len() + destination_items.ids().len() > MAX_ITEMS {
+            return Err(Error::validation(
+                "The merged check would exceed 1000 guests or 256 items.",
+            ));
+        }
+        if !lines.is_empty() {
+            write(
+                tx,
+                &lines,
+                RawVals::new().set_cell("check_id", Cell::Id(dest.int()?)),
+            )
+            .await?;
+        }
+        bump(
+            tx,
+            &source,
+            srev,
+            RawVals::new()
+                .set_cell("state", Cell::Str("merged".into()))
+                .set_cell("merged_into_id", Cell::Id(dest.int()?)),
+        )
+        .await?;
+        bump(
+            tx,
+            dest,
+            drev,
+            RawVals::new().set_cell("guests", Cell::Int(a + b)),
+        )
+        .await?;
+        Ok(i64::from(drev))
+    }
+
+    #[method]
+    #[rpc(effect=write)]
+    async fn cancel_check_v1(
+        this: &RecordSet<Check>,
+        tx: &mut Transaction,
+        expected_revision: i64,
+    ) -> Result<i64> {
+        let c = this.as_records();
+        let rev = lock_check(tx, c, expected_revision, false).await?;
+        let served_items = c
+            .env()
+            .records("pos.restaurant.ticket")?
+            .search_with(
+                tx,
+                &(Domain::field("line_id.check_id")?.eq(c.int()?)
+                    & Domain::field("state")?.eq("served")),
+                &erp_sdk::SearchOptions::new().limit(1),
+            )
+            .await?;
+        if !served_items.is_empty() {
+            return Err(Error::validation(
+                "Served portions cannot be cancelled. Use a POS return.",
+            ));
+        }
+        for l in children(tx, c, "pos.restaurant.line", "check_id")
+            .await?
+            .iter()
+        {
+            kitchen::reduce(tx, &l, Decimal::ZERO).await?;
+            write(
+                tx,
+                &l,
+                RawVals::new().set_cell("qty", Cell::Decimal(Decimal::ZERO)),
+            )
+            .await?;
+        }
+        bump(
+            tx,
+            c,
+            rev,
+            RawVals::new().set_cell("state", Cell::Str("cancelled".into())),
+        )
+        .await?;
+        Ok(i64::from(rev))
+    }
+}
+
+fn line_qty(text: &str) -> Result<Decimal> {
+    let qty = bills::dec(text)?;
+    if qty < Decimal::ZERO || qty > Decimal::from(1_000_000) || qty.normalize().scale() > 6 {
+        return Err(Error::validation(
+            "Quantity must be 0–1,000,000 with at most six decimal places.",
+        ));
+    }
+    Ok(qty)
+}
+
+use crate::models::Ticket;
+
+/// Kitchen staff can also advance a ticket from its native form. Route through the same
+/// aggregate and revision check used by a future kitchen screen.
+async fn advance_ticket(tx: &mut Transaction, t: &Records, next: &str) -> Result<()> {
+    cashier(tx, t).await?;
+    let item = linked(tx, t, "line_id", "pos.restaurant.line").await?;
+    let check = linked(tx, &item, "check_id", "pos.restaurant.check").await?;
+    let Cell::Int(rev) = check.cell(tx, "revision").await? else {
+        return Err(Error::invariant("Missing check revision."));
+    };
+    let _: i64 = check
+        .call(
+            tx,
+            "update_ticket_v1",
+            (i64::from(rev), t.int()?, next.to_owned()),
+        )
+        .await?;
+    Ok(())
+}
+
+#[methods(Ticket, addon = "pos_restaurant")]
+impl Ticket {
+    #[method]
+    #[rpc(effect=write)]
+    async fn action_ready(this: &RecordSet<Ticket>, tx: &mut Transaction) -> Result<()> {
+        advance_ticket(tx, this.as_records(), "ready").await
+    }
+    #[method]
+    #[rpc(effect=write)]
+    async fn action_serve(this: &RecordSet<Ticket>, tx: &mut Transaction) -> Result<()> {
+        advance_ticket(tx, this.as_records(), "served").await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn revisions_detect_cross_terminal_conflict() {
+        assert_eq!(check_revision(8, 8).unwrap(), 9);
+        assert!(check_revision(8, 7).is_err());
+    }
+    #[test]
+    fn quantity_preserves_precision_and_checks_bounds() {
+        for bad in ["1.0000001", "-1", "1000001", "x"] {
+            assert!(line_qty(bad).is_err());
+        }
+        assert_eq!(line_qty("0.125").unwrap(), Decimal::new(125, 3));
+    }
+}

@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<erp>
+  <record id="campaign_list" model="ir.ui.view">
+    <field name="name">promotion.campaign.list</field><field name="model">promotion.campaign</field>
+    <field name="arch" type="xml"><list string="Campaigns"><field name="name"/><field name="company_id"/><field name="store_codes"/><field name="date_from"/><field name="date_to"/><field name="active"/></list></field>
+  </record>
+  <record id="campaign_form" model="ir.ui.view">
+    <field name="name">promotion.campaign.form</field><field name="model">promotion.campaign</field>
+    <field name="arch" type="xml"><form string="Campaign"><sheet>
+      <div class="oe_title"><h1><field name="name" placeholder="Campaign name"/></h1></div>
+      <group><group string="Availability"><field name="company_id"/><field name="store_codes"/><field name="active"/></group>
+      <group string="Period"><field name="date_from"/><field name="date_to"/><field name="currency_id" readonly="1"/></group></group>
+      <notebook><page name="offers" string="Offers"><field name="rule_ids" context="{'list_view_ref': 'promotion.offer_list', 'form_view_ref': 'promotion.offer_form'}"/></page>
+      <page name="details" string="Description"><field name="description"/></page></notebook>
+    </sheet></form></field>
+  </record>
+  <record id="campaign_search" model="ir.ui.view">
+    <field name="name">promotion.campaign.search</field><field name="model">promotion.campaign</field>
+    <field name="arch" type="xml"><search><field name="name"/><field name="company_id"/><field name="store_codes"/>
+      <filter name="enabled" string="Enabled" domain="[('active','=',True)]"/>
+      <filter name="archived" string="Archived" domain="[('active','=',False)]" context="{'active_test': False}"/>
+    </search></field>
+  </record>
+  <record id="campaign_window" model="ir.actions.act_window"><field name="name">Campaigns</field><field name="res_model">promotion.campaign</field><field name="view_mode">list,form</field><field name="view_id" ref="campaign_list"/><field name="search_view_id" ref="campaign_search"/></record>
+  <record id="offer_list" model="ir.ui.view">
+    <field name="name">promotion.rule.list</field><field name="model">promotion.rule</field>
+    <field name="arch" type="xml"><list><field name="sequence"/><field name="name"/><field name="campaign_id"/><field name="kind"/><field name="scope"/><field name="stackable"/><field name="date_to"/></list></field>
+  </record>
+  <record id="offer_form" model="ir.ui.view">
+    <field name="name">promotion.rule.form</field><field name="model">promotion.rule</field>
+    <field name="arch" type="xml"><form string="Offer"><header><button name="action_products" string="Qualifying products" type="object"/></header><sheet>
+      <div class="oe_title"><h1><field name="name" placeholder="Offer name"/></h1></div>
+      <group><group string="Offer"><field name="campaign_id"/><field name="kind"/><field name="active"/></group>
+      <group string="Priority"><field name="sequence"/><field name="stackable"/><field name="currency_id" readonly="1"/></group></group>
+      <group><group string="Qualifying purchase">
+        <field name="scope"/><field name="product_ids" widget="many2many_tags" invisible="scope != 'products'"/>
+        <field name="category_id" invisible="scope != 'category'"/><field name="tag_id" invisible="scope != 'tag'"/>
+        <field name="min_qty"/><field name="minimum"/><field name="member_only" invisible="kind == 'member'"/>
+        <field name="store_codes"/><field name="payment_codes"/><field name="code"/>
+      </group><group string="Benefit">
+        <field name="percent" invisible="kind in ['fixed','buy','spend']"/>
+        <field name="fixed" invisible="kind in ['percent','buy','spend']"/>
+        <field name="max_discount" invisible="kind in ['buy','spend']"/>
+        <field name="gift_product_id" invisible="kind not in ['buy','spend']"/>
+        <field name="gift_qty" invisible="kind not in ['buy','spend']"/>
+      </group></group>
+      <group><group string="Offer period"><field name="date_from"/><field name="date_to"/></group>
+      <group string="Shared quotas"><field name="uses_limit"/><field name="quantity_limit"/></group></group>
+    </sheet></form></field>
+  </record>
+  <record id="offer_window" model="ir.actions.act_window"><field name="name">Offers</field><field name="res_model">promotion.rule</field><field name="view_mode">list,form</field></record>
+  <record id="tag_list" model="ir.ui.view"><field name="name">promotion.product.tag.list</field><field name="model">promotion.product.tag</field><field name="arch" type="xml"><list><field name="name"/><field name="company_id"/></list></field></record>
+  <record id="tag_form" model="ir.ui.view"><field name="name">promotion.product.tag.form</field><field name="model">promotion.product.tag</field><field name="arch" type="xml"><form><sheet><group><field name="name"/><field name="company_id"/><field name="product_ids" widget="many2many_tags"/></group></sheet></form></field></record>
+  <record id="tag_window" model="ir.actions.act_window"><field name="name">Product Tags</field><field name="res_model">promotion.product.tag</field><field name="view_mode">list,form</field></record>
+  <record id="usage_list" model="ir.ui.view"><field name="name">promotion.usage.list</field><field name="model">promotion.usage</field><field name="arch" type="xml"><list create="0" edit="0" delete="0"><field name="date"/><field name="receipt_key"/><field name="rule_id"/><field name="store_code"/><field name="qty"/><field name="currency_id"/><field name="discount"/><field name="reversed"/></list></field></record>
+  <record id="usage_search" model="ir.ui.view">
+    <field name="name">promotion.usage.search</field><field name="model">promotion.usage</field>
+    <field name="arch" type="xml"><search>
+      <field name="receipt_key"/><field name="store_code"/><field name="rule_id"/><field name="company_id"/>
+      <filter name="active" string="Redeemed" domain="[('reversed','=',False)]"/>
+      <filter name="reversed" string="Reversed" domain="[('reversed','=',True)]"/>
+      <group string="Group By"><filter name="rule" string="Offer" context="{'group_by':'rule_id'}"/>
+        <filter name="store" string="Store" context="{'group_by':'store_code'}"/>
+        <filter name="currency" string="Currency" context="{'group_by':'currency_id'}"/></group>
+    </search></field>
+  </record>
+  <record id="usage_pivot" model="ir.ui.view">
+    <field name="name">promotion.usage.pivot</field><field name="model">promotion.usage</field>
+    <field name="arch" type="xml"><pivot string="Promotion Usage" display_quantity="1">
+      <field name="company_id" type="row"/><field name="rule_id" type="row"/><field name="store_code" type="col"/>
+      <field name="qty" type="measure"/>
+    </pivot></field>
+  </record>
+  <record id="usage_report_window" model="ir.actions.act_window">
+    <field name="name">Promotion Usage</field><field name="res_model">promotion.usage</field>
+    <field name="view_mode">pivot,list,form</field><field name="view_id" ref="usage_pivot"/>
+    <field name="search_view_id" ref="usage_search"/><field name="domain">[('reversed','=',False)]</field>
+  </record>
+  <record id="usage_window" model="ir.actions.act_window"><field name="name">Promotion Redemptions</field><field name="res_model">promotion.usage</field><field name="view_mode">list,form</field></record>
+  <record id="usage_form" model="ir.ui.view">
+    <field name="name">promotion.usage.form</field><field name="model">promotion.usage</field>
+    <field name="arch" type="xml"><form string="Promotion Redemption" create="0" edit="0" delete="0"><sheet>
+      <group><group string="Receipt"><field name="receipt_key"/><field name="date"/><field name="store_code"/><field name="reversed"/></group>
+        <group string="Applied offer"><field name="rule_id"/><field name="qty"/><field name="currency_id"/><field name="discount"/><field name="definition_id"/></group></group>
+      <group string="Line allocations"><field name="allocations"/></group></sheet></form></field>
+  </record>
+  <record id="definition_form" model="ir.ui.view">
+    <field name="name">promotion.definition.form</field><field name="model">promotion.definition</field>
+    <field name="arch" type="xml"><form string="Applied Promotion Definition" create="0" edit="0" delete="0"><sheet>
+      <group><field name="rule_id"/><field name="version"/></group>
+      <group string="Frozen definition"><field name="document"/></group></sheet></form></field>
+  </record>
+  <record id="simulation_form" model="ir.ui.view"><field name="name">promotion.simulation.form</field><field name="model">promotion.simulation</field>
+    <field name="arch" type="xml"><form string="Simulate a Basket"><header><button name="action_simulate" string="Calculate" type="object" class="btn-primary"/></header><sheet>
+    <group><group string="Store"><field name="company_id"/><field name="store_code"/><field name="date"/></group><group string="Customer"><field name="member"/><field name="code"/></group></group>
+    <group string="Basket"><field name="item_ids" context="{'list_view_ref': 'promotion.sim_item_list', 'form_view_ref': 'promotion.sim_item_form'}"/></group>
+    <group string="Tender"><field name="tender_ids" context="{'list_view_ref': 'promotion.sim_tender_list', 'form_view_ref': 'promotion.sim_tender_form'}"/></group>
+    <group string="Result"><field name="result" readonly="1"/></group>
+    </sheet></form></field>
+  </record>
+  <record id="sim_item_list" model="ir.ui.view">
+    <field name="name">promotion.simulation.item.list</field><field name="model">promotion.simulation.item</field>
+    <field name="arch" type="xml"><list><field name="product_id"/><field name="qty"/><field name="unit_price"/></list></field>
+  </record>
+  <record id="sim_item_form" model="ir.ui.view">
+    <field name="name">promotion.simulation.item.form</field><field name="model">promotion.simulation.item</field>
+    <field name="arch" type="xml"><form><sheet><group><field name="product_id"/><field name="qty"/><field name="unit_price"/></group></sheet></form></field>
+  </record>
+  <record id="sim_tender_list" model="ir.ui.view">
+    <field name="name">promotion.simulation.tender.list</field><field name="model">promotion.simulation.tender</field>
+    <field name="arch" type="xml"><list><field name="method"/><field name="amount"/></list></field>
+  </record>
+  <record id="sim_tender_form" model="ir.ui.view">
+    <field name="name">promotion.simulation.tender.form</field><field name="model">promotion.simulation.tender</field>
+    <field name="arch" type="xml"><form><sheet><group><field name="method"/><field name="amount"/></group></sheet></form></field>
+  </record>
+  <record id="simulation_window" model="ir.actions.act_window"><field name="name">Simulate a Basket</field><field name="res_model">promotion.simulation</field><field name="view_mode">form</field><field name="view_id" ref="simulation_form"/></record>
+</erp>

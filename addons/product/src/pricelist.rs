@@ -789,3 +789,26 @@ mod pricelist_formula_tests {
         assert_eq!(price, Decimal::from_str("84.99").unwrap());
     }
 }
+
+#[methods(ProductPricelist, addon = "product")]
+impl ProductPricelist {
+    /// Internal entry point for addons pricing a variant in its sales unit.
+    #[method]
+    async fn _unit_price_at(
+        this: &RecordSet<ProductPricelist>,
+        tx: &mut Transaction,
+        product_id: i64,
+        quantity: Decimal,
+        at: DateTime,
+    ) -> Result<Decimal> {
+        this.as_records()
+            .check_access(tx, erp_sdk::Operation::Read)
+            .await?;
+        this.env()
+            .records("product.product")?
+            .browse([product_id])?
+            .check_access(tx, erp_sdk::Operation::Read)
+            .await?;
+        Self::get_product_price(this, tx, product_id, quantity, Some(at)).await
+    }
+}

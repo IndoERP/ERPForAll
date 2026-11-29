@@ -1631,6 +1631,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "erp-addon-membership"
+version = "0.1.0"
+dependencies = [
+ "erp-sdk",
+]
+
+[[package]]
+name = "erp-addon-point_of_sale"
+version = "0.1.0"
+dependencies = [
+ "erp-sdk",
+]
+
+[[package]]
+name = "erp-addon-pos_restaurant"
+version = "0.1.0"
+dependencies = [
+ "erp-sdk",
+]
+
+[[package]]
 name = "erp-addon-product"
 version = "0.1.0"
 dependencies = [
@@ -1661,6 +1682,17 @@ dependencies = [
  "erp-addon-base",
  "erp-addon-product",
  "erp-addon-stock",
+ "erp-sdk",
+]
+
+[[package]]
+name = "erp-addon-promotion"
+version = "0.1.0"
+dependencies = [
+ "erp-addon-base",
+ "erp-addon-product",
+ "erp-addon-uom",
+ "erp-addon-web",
  "erp-sdk",
 ]
 
@@ -2158,9 +2190,13 @@ dependencies = [
  "erp-addon-delivery",
  "erp-addon-hr",
  "erp-addon-mail",
+ "erp-addon-membership",
+ "erp-addon-point_of_sale",
+ "erp-addon-pos_restaurant",
  "erp-addon-product",
  "erp-addon-product-mail",
  "erp-addon-product_expiry",
+ "erp-addon-promotion",
  "erp-addon-purchase",
  "erp-addon-purchase-mail",
  "erp-addon-purchase-three-way-match",
@@ -2651,6 +2687,41 @@ dependencies = [
  "erp-fields",
  "erp-modules",
  "erp-orm",
+ "erp-rpc",
+ "erp-sdk",
+ "erp-security",
+ "erp-testkit",
+ "erp-views",
+ "serde_json",
+ "tokio",
+ "tokio-postgres",
+]
+
+[[package]]
+name = "erp-suite-pos"
+version = "0.1.0"
+dependencies = [
+ "erp-addon-account",
+ "erp-addon-analytic",
+ "erp-addon-barcodes",
+ "erp-addon-barcodes_gs1_nomenclature",
+ "erp-addon-base",
+ "erp-addon-hr",
+ "erp-addon-mail",
+ "erp-addon-membership",
+ "erp-addon-point_of_sale",
+ "erp-addon-pos_restaurant",
+ "erp-addon-product",
+ "erp-addon-promotion",
+ "erp-addon-reporting",
+ "erp-addon-stock",
+ "erp-addon-uom",
+ "erp-addon-web",
+ "erp-data",
+ "erp-fields",
+ "erp-modules",
+ "erp-orm",
+ "erp-registry",
  "erp-rpc",
  "erp-sdk",
  "erp-security",

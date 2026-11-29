@@ -47,6 +47,10 @@ pub const LINKED: &[&str] = &[
     "stock_dropshipping",
     "ai_base",
     "hr",
+    "promotion",
+    "membership",
+    "point_of_sale",
+    "pos_restaurant",
 ];
 
 /// The reason for an addon that is only its manifest and its dependency declaration: offering it

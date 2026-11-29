@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<erp noupdate="1">
+  <record id="demo_floor" model="pos.restaurant.floor">
+    <field name="name">Ruang Makan</field>
+    <field name="config_id" ref="point_of_sale.demo_register"/>
+  </record>
+  <record id="demo_table_a" model="pos.restaurant.table">
+    <field name="name">Meja 01</field>
+    <field name="floor_id" ref="demo_floor"/>
+    <field name="seats">4</field>
+  </record>
+  <record id="demo_table_b" model="pos.restaurant.table">
+    <field name="name">Meja 02</field>
+    <field name="floor_id" ref="demo_floor"/>
+    <field name="seats">6</field>
+  </record>
+  <record id="demo_station_kitchen" model="pos.restaurant.station">
+    <field name="name">Dapur Utama</field>
+    <field name="config_id" ref="point_of_sale.demo_register"/>
+  </record>
+  <record id="demo_station_bar" model="pos.restaurant.station">
+    <field name="name">Bar Minuman</field>
+    <field name="config_id" ref="point_of_sale.demo_register"/>
+  </record>
+</erp>

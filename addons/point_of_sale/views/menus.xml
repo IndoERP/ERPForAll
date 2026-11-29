@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<erp>
+  <menuitem id="menu_pos" name="Point of Sale" web_icon="lucide:store" sequence="36" groups="point_of_sale.group_cashier">
+    <menuitem id="menu_overview" name="Overview" sequence="0" action="config_board_window" />
+    <menuitem id="menu_operations" name="Operations" sequence="5">
+      <menuitem id="menu_shifts" name="Shifts" sequence="0" action="session_board_window" />
+      <menuitem id="menu_receipts" name="Receipts" sequence="1" action="order_window" />
+      <menuitem id="menu_tenders" name="Payments" sequence="2" action="payment_window" />
+      <menuitem id="menu_cash" name="Cash Movements" sequence="3" action="cash_window" />
+      <menuitem id="menu_review" name="Late Receipts" sequence="4" action="review_window" groups="point_of_sale.group_manager" />
+    </menuitem>
+    <menuitem id="menu_promotions" name="Promotions" sequence="20" groups="point_of_sale.group_manager">
+      <menuitem id="menu_campaign" name="Campaigns" sequence="0" action="promotion.campaign_window" />
+      <menuitem id="menu_offer" name="Offers" sequence="1" action="promotion.offer_window" />
+      <menuitem id="menu_tag" name="Product Tags" sequence="2" action="promotion.tag_window" />
+      <menuitem id="menu_simulation" name="Simulate a Basket" sequence="3" action="promotion.simulation_window" />
+      <menuitem id="menu_usage" name="Redemptions" sequence="4" action="promotion.usage_window" />
+    </menuitem>
+    <menuitem id="menu_membership" name="Membership" sequence="30">
+      <menuitem id="menu_cards" name="Member Cards" sequence="0" action="membership.action_cards" />
+      <menuitem id="menu_vouchers" name="Vouchers" sequence="1" action="membership.action_vouchers" />
+      <menuitem id="menu_ledger" name="Point Ledger" sequence="2" action="membership.action_ledger" />
+      <menuitem id="menu_redemptions" name="Rewards Redeemed" sequence="3" action="membership.action_redemptions" />
+      <menuitem id="menu_settlements" name="Network Settlements" sequence="4" action="membership.action_settlements" groups="point_of_sale.group_manager" />
+    </menuitem>
+    <menuitem id="menu_reporting" name="Reporting" sequence="40" groups="point_of_sale.group_manager">
+      <menuitem id="menu_receipt" name="Retail Sales" sequence="0" action="receipt_analysis" />
+      <menuitem id="menu_usage_report" name="Promotion Usage" sequence="4" action="promotion.usage_report_window"/>
+      <menuitem id="menu_returns" name="Returns and Refunds" sequence="5" action="return_window" />
+      <menuitem id="menu_sellout" name="Supplier Sell-out" sequence="1" action="sellout_analysis" />
+      <menuitem id="menu_tender" name="Tender Analysis" sequence="2" action="tender_analysis" />
+      <menuitem id="menu_closing" name="Cash Variances" sequence="3" action="closing_analysis" />
+    </menuitem>
+    <menuitem id="menu_configuration" name="Configuration" sequence="50" groups="point_of_sale.group_manager">
+      <menuitem id="menu_registers" name="Registers" sequence="0" action="config_window" />
+      <menuitem id="menu_methods" name="Payment Methods" sequence="1" action="method_window" />
+      <menuitem id="menu_programs" name="Membership Programs" sequence="2" action="membership.action_programs" />
+      <menuitem id="menu_rewards" name="Membership Rewards" sequence="3" action="membership.action_rewards" />
+    </menuitem>
+  </menuitem>
+  <record id="menu_overview" model="ir.ui.menu">
+    <field name="web_icon">lucide:panels-top-left</field>
+  </record>
+  <record id="menu_operations" model="ir.ui.menu">
+    <field name="web_icon">lucide:clipboard-list</field>
+  </record>
+  <record id="menu_shifts" model="ir.ui.menu">
+    <field name="web_icon">lucide:calendar</field>
+  </record>
+  <record id="menu_receipts" model="ir.ui.menu">
+    <field name="web_icon">lucide:receipt</field>
+  </record>
+  <record id="menu_tenders" model="ir.ui.menu">
+    <field name="web_icon">lucide:credit-card</field>
+  </record>
+  <record id="menu_cash" model="ir.ui.menu">
+    <field name="web_icon">lucide:wallet</field>
+  </record>
+  <record id="menu_review" model="ir.ui.menu">
+    <field name="web_icon">lucide:clock</field>
+  </record>
+  <record id="menu_promotions" model="ir.ui.menu">
+    <field name="web_icon">lucide:tags</field>
+  </record>
+  <record id="menu_campaign" model="ir.ui.menu">
+    <field name="web_icon">lucide:calendar</field>
+  </record>
+  <record id="menu_offer" model="ir.ui.menu">
+    <field name="web_icon">lucide:tag</field>
+  </record>
+  <record id="menu_tag" model="ir.ui.menu">
+    <field name="web_icon">lucide:tags</field>
+  </record>
+  <record id="menu_simulation" model="ir.ui.menu">
+    <field name="web_icon">lucide:calculator</field>
+  </record>
+  <record id="menu_usage" model="ir.ui.menu">
+    <field name="web_icon">lucide:receipt</field>
+  </record>
+  <record id="menu_membership" model="ir.ui.menu">
+    <field name="web_icon">lucide:contact</field>
+  </record>
+  <record id="menu_cards" model="ir.ui.menu">
+    <field name="web_icon">lucide:credit-card</field>
+  </record>
+  <record id="menu_vouchers" model="ir.ui.menu">
+    <field name="web_icon">lucide:ticket</field>
+  </record>
+  <record id="menu_ledger" model="ir.ui.menu">
+    <field name="web_icon">lucide:list</field>
+  </record>
+  <record id="menu_redemptions" model="ir.ui.menu">
+    <field name="web_icon">lucide:gift</field>
+  </record>
+  <record id="menu_settlements" model="ir.ui.menu">
+    <field name="web_icon">lucide:building</field>
+  </record>
+  <record id="menu_reporting" model="ir.ui.menu">
+    <field name="web_icon">lucide:chart-column</field>
+  </record>
+  <record id="menu_receipt" model="ir.ui.menu">
+    <field name="web_icon">lucide:receipt</field>
+  </record>
+  <record id="menu_returns" model="ir.ui.menu">
+    <field name="web_icon">lucide:undo-2</field>
+  </record>
+  <record id="menu_sellout" model="ir.ui.menu">
+    <field name="web_icon">lucide:package</field>
+  </record>
+  <record id="menu_tender" model="ir.ui.menu">
+    <field name="web_icon">lucide:credit-card</field>
+  </record>
+  <record id="menu_closing" model="ir.ui.menu">
+    <field name="web_icon">lucide:scale</field>
+  </record>
+  <record id="menu_configuration" model="ir.ui.menu">
+    <field name="web_icon">lucide:settings</field>
+  </record>
+  <record id="menu_registers" model="ir.ui.menu">
+    <field name="web_icon">lucide:store</field>
+  </record>
+  <record id="menu_methods" model="ir.ui.menu">
+    <field name="web_icon">lucide:wallet</field>
+  </record>
+  <record id="menu_programs" model="ir.ui.menu">
+    <field name="web_icon">lucide:contact</field>
+  </record>
+  <record id="menu_rewards" model="ir.ui.menu">
+    <field name="web_icon">lucide:gift</field>
+  </record>
+  <record id="menu_usage_report" model="ir.ui.menu"><field name="web_icon">lucide:tags</field></record>
+</erp>

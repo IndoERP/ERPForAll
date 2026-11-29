@@ -1,0 +1,479 @@
+<?xml version="1.0" encoding="utf-8"?>
+<erp>
+  <record id="programs_list" model="ir.ui.view">
+    <field name="name">membership.program.list.programs_list</field>
+    <field name="model">membership.program</field>
+    <field name="arch" type="xml">
+      <list string="Membership Programs">
+        <field name="name" />
+        <field name="manager_id" />
+        <field name="currency_id" />
+        <field name="active" />
+      </list>
+    </field>
+  </record>
+  <record id="programs_form" model="ir.ui.view">
+    <field name="name">membership.program.form.programs_form</field>
+    <field name="model">membership.program</field>
+    <field name="arch" type="xml">
+      <form string="Membership Programs">
+        <header>
+          <button name="action_expire_points" type="object" string="Process annual expiry" groups="membership.group_member_manager" />
+        </header>
+        <sheet>
+          <group>
+            <group string="Network">
+              <field name="name" />
+              <field name="policy_locked" invisible="1"/>
+              <field name="manager_id" readonly="policy_locked"/>
+              <field name="company_ids" />
+              <field name="currency_id" readonly="policy_locked"/>
+              <field name="active" />
+            </group>
+            <group string="Point policy">
+              <field name="earn_step" />
+              <field name="point_value" readonly="policy_locked"/>
+              <field name="annual_reset" />
+              <field name="timezone" />
+              <field name="voucher_days" />
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="action_programs" model="ir.actions.act_window">
+    <field name="name">Membership Programs</field>
+    <field name="res_model">membership.program</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="programs_list" />
+  </record>
+  <record id="cards_list" model="ir.ui.view">
+    <field name="name">membership.card.list.cards_list</field>
+    <field name="model">membership.card</field>
+    <field name="arch" type="xml">
+      <list string="Member Cards">
+        <field name="name" />
+        <field name="partner_id" />
+        <field name="phone" />
+        <field name="type_id" />
+        <field name="program_id" />
+        <field name="balance" />
+        <field name="active" />
+      </list>
+    </field>
+  </record>
+  <record id="cards_form" model="ir.ui.view">
+    <field name="name">membership.card.form.cards_form</field>
+    <field name="model">membership.card</field>
+    <field name="arch" type="xml">
+      <form string="Member Cards">
+        <sheet>
+          <group>
+            <group string="Member">
+              <field name="name" />
+              <field name="partner_id" />
+              <field name="phone" />
+              <field name="type_id" />
+            </group>
+            <group string="Program">
+              <field name="program_id" />
+              <field name="balance" />
+              <field name="active" />
+            </group>
+          </group>
+          <notebook>
+            <page name="entry_ids" string="Point history">
+              <field name="entry_ids" readonly="1" />
+            </page>
+            <page name="voucher_ids" string="Vouchers">
+              <field name="voucher_ids" readonly="1" />
+            </page>
+          </notebook>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="cards_search" model="ir.ui.view">
+    <field name="name">membership.card.search</field>
+    <field name="model">membership.card</field>
+    <field name="arch" type="xml">
+      <search string="Member Cards">
+        <field name="name"/>
+        <field name="phone"/>
+        <field name="partner_id"/>
+        <group>
+          <filter name="group_program" string="Program" context="{'group_by':'program_id'}"/>
+          <filter name="group_member_type" string="Membership type" context="{'group_by':'type_id'}"/>
+        </group>
+      </search>
+    </field>
+  </record>
+  <record id="action_cards" model="ir.actions.act_window">
+    <field name="name">Member Cards</field>
+    <field name="res_model">membership.card</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="cards_list" />
+    <field name="search_view_id" ref="cards_search"/>
+  </record>
+  <record id="types_list" model="ir.ui.view">
+    <field name="name">membership.type.list.types_list</field>
+    <field name="model">membership.type</field>
+    <field name="arch" type="xml">
+      <list string="Member Types">
+        <field name="name" />
+        <field name="program_id" />
+      </list>
+    </field>
+  </record>
+  <record id="types_form" model="ir.ui.view">
+    <field name="name">membership.type.form.types_form</field>
+    <field name="model">membership.type</field>
+    <field name="arch" type="xml">
+      <form string="Member Types">
+        <sheet>
+          <group>
+            <group string="Type">
+              <field name="name" />
+              <field name="program_id" />
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="action_types" model="ir.actions.act_window">
+    <field name="name">Member Types</field>
+    <field name="res_model">membership.type</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="types_list" />
+  </record>
+  <record id="rewards_list" model="ir.ui.view">
+    <field name="name">membership.reward.list.rewards_list</field>
+    <field name="model">membership.reward</field>
+    <field name="arch" type="xml">
+      <list string="Gift and Lottery Catalog">
+        <field name="name" />
+        <field name="program_id" />
+        <field name="kind" />
+        <field name="points_cost" />
+        <field name="quota" />
+        <field name="consumed" />
+        <field name="date_to" />
+        <field name="active" />
+      </list>
+    </field>
+  </record>
+  <record id="rewards_form" model="ir.ui.view">
+    <field name="name">membership.reward.form.rewards_form</field>
+    <field name="model">membership.reward</field>
+    <field name="arch" type="xml">
+      <form string="Gift and Lottery Catalog">
+        <sheet>
+          <group>
+            <group string="Catalog">
+              <field name="name" />
+              <field name="program_id" />
+              <field name="kind" />
+              <field name="product_id" invisible="kind != 'gift'" />
+              <field name="active" />
+            </group>
+            <group string="Redemption">
+              <field name="points_cost" />
+              <field name="quota" />
+              <field name="consumed" />
+              <field name="date_from" />
+              <field name="date_to" />
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="action_rewards" model="ir.actions.act_window">
+    <field name="name">Gift and Lottery Catalog</field>
+    <field name="res_model">membership.reward</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="rewards_list" />
+  </record>
+  <record id="vouchers_list" model="ir.ui.view">
+    <field name="name">membership.voucher.list.vouchers_list</field>
+    <field name="model">membership.voucher</field>
+    <field name="arch" type="xml">
+      <list string="Vouchers" create="0" edit="0" delete="0">
+        <field name="name" />
+        <field name="card_id" />
+        <field name="program_id" />
+        <field name="issued" />
+        <field name="balance" />
+        <field name="expires" />
+      </list>
+    </field>
+  </record>
+  <record id="vouchers_form" model="ir.ui.view">
+    <field name="name">membership.voucher.form.vouchers_form</field>
+    <field name="model">membership.voucher</field>
+    <field name="arch" type="xml">
+      <form string="Vouchers" create="0" edit="0" delete="0">
+        <sheet>
+          <group>
+            <group string="Voucher">
+              <field name="name" />
+              <field name="bearer_code" groups="membership.group_member_service" />
+              <field name="program_id" />
+              <field name="card_id" />
+              <field name="expires" />
+            </group>
+            <group string="Balance">
+              <field name="currency_id" />
+              <field name="issued" />
+              <field name="balance" />
+              <field name="reserved_amount" />
+              <field name="reserve_until" />
+            </group>
+          </group>
+          <notebook>
+            <page name="entry_ids" string="Transactions">
+              <field name="entry_ids" readonly="1" />
+            </page>
+          </notebook>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="action_vouchers" model="ir.actions.act_window">
+    <field name="name">Vouchers</field>
+    <field name="res_model">membership.voucher</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="vouchers_list" />
+  </record>
+  <record id="ledger_list" model="ir.ui.view">
+    <field name="name">membership.entry.list.ledger_list</field>
+    <field name="model">membership.entry</field>
+    <field name="arch" type="xml">
+      <list string="Member Ledger" create="0" edit="0" delete="0">
+        <field name="date" />
+        <field name="name" />
+        <field name="kind" />
+        <field name="card_id" />
+        <field name="company_id" />
+        <field name="points" />
+        <field name="balance_after" />
+      </list>
+    </field>
+  </record>
+  <record id="ledger_form" model="ir.ui.view">
+    <field name="name">membership.entry.form.ledger_form</field>
+    <field name="model">membership.entry</field>
+    <field name="arch" type="xml">
+      <form string="Member Ledger" create="0" edit="0" delete="0">
+        <header>
+          <button name="action_prepare_gift_delivery" type="object" string="Prepare gift delivery" invisible="not gift_product_id or picking_id" groups="stock.group_stock_user" />
+        </header>
+        <sheet>
+          <group>
+            <group string="Transaction">
+              <field name="name" />
+              <field name="date" />
+              <field name="kind" />
+              <field name="card_id" />
+              <field name="program_id" />
+              <field name="company_id" />
+              <field name="source_id" />
+            </group>
+            <group string="Amounts">
+              <field name="currency_id" />
+              <field name="points" />
+              <field name="balance_after" />
+              <field name="amount" />
+              <field name="voucher_id" />
+              <field name="reward_id" />
+              <field name="gift_product_id" invisible="1"/>
+              <field name="quantity" />
+              <field name="picking_id" />
+            </group>
+          </group>
+          <notebook>
+            <page name="coupon_ids" string="Lottery coupons">
+              <field name="coupon_ids" readonly="1" />
+            </page>
+          </notebook>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="action_ledger" model="ir.actions.act_window">
+    <field name="name">Member Ledger</field>
+    <field name="res_model">membership.entry</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="ledger_list" />
+  </record>
+  <record id="action_redemptions" model="ir.actions.act_window">
+    <field name="name">Redemptions</field>
+    <field name="res_model">membership.entry</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="ledger_list" />
+    <field name="domain">[('kind','in',['reward','point_voucher'])]</field>
+  </record>
+  <record id="settlements_list" model="ir.ui.view">
+    <field name="name">membership.settlement.list.settlements_list</field>
+    <field name="model">membership.settlement</field>
+    <field name="arch" type="xml">
+      <list string="Network Settlement" create="0" edit="0" delete="0">
+        <field name="date" />
+        <field name="name" />
+        <field name="company_id" />
+        <field name="amount" />
+        <field name="currency_id" />
+        <field name="participant_move_id" />
+        <field name="operator_move_id" />
+      </list>
+    </field>
+  </record>
+  <record id="settlements_form" model="ir.ui.view">
+    <field name="name">membership.settlement.form.settlements_form</field>
+    <field name="model">membership.settlement</field>
+    <field name="arch" type="xml">
+      <form string="Network Settlement" create="0" edit="0" delete="0">
+        <header>
+          <button name="action_post" type="object" string="Post settlement" invisible="operator_move_id" class="btn-primary" groups="account.group_account_manager" />
+        </header>
+        <sheet>
+          <group>
+            <group string="Source">
+              <field name="name" />
+              <field name="program_id" />
+              <field name="company_id" />
+              <field name="date" />
+              <field name="entry_id" />
+            </group>
+            <group string="Settlement">
+              <field name="currency_id" />
+              <field name="amount" />
+              <field name="participant_move_id" />
+              <field name="operator_move_id" />
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="settlements_search" model="ir.ui.view">
+    <field name="name">membership.settlement.search</field>
+    <field name="model">membership.settlement</field>
+    <field name="arch" type="xml">
+      <search string="Network Settlement">
+        <field name="name"/>
+        <field name="company_id"/>
+        <field name="program_id"/>
+        <filter name="pending" string="Awaiting posting" domain="[('operator_move_id','=',False)]"/>
+        <group>
+          <filter name="group_month" string="Settlement month" context="{'group_by':'date:month'}"/>
+          <filter name="group_store" string="Operating company" context="{'group_by':'company_id'}"/>
+        </group>
+      </search>
+    </field>
+  </record>
+  <record id="action_settlements" model="ir.actions.act_window">
+    <field name="name">Network Settlement</field>
+    <field name="res_model">membership.settlement</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="settlements_list" />
+    <field name="search_view_id" ref="settlements_search" />
+  </record>
+  <record id="finance_list" model="ir.ui.view">
+    <field name="name">membership.finance.list.finance_list</field>
+    <field name="model">membership.finance</field>
+    <field name="arch" type="xml">
+      <list string="Program Accounting">
+        <field name="program_id" />
+        <field name="company_id" />
+        <field name="journal_id" />
+      </list>
+    </field>
+  </record>
+  <record id="finance_form" model="ir.ui.view">
+    <field name="name">membership.finance.form.finance_form</field>
+    <field name="model">membership.finance</field>
+    <field name="arch" type="xml">
+      <form string="Program Accounting">
+        <sheet>
+          <group>
+            <group string="Company">
+              <field name="program_id" />
+              <field name="company_id" />
+              <field name="journal_id" />
+              <field name="gift_operation_id" />
+            </group>
+            <group string="Accounts">
+              <field name="receivable_id" />
+              <field name="payable_id" />
+              <field name="liability_id" />
+              <field name="benefit_id" />
+              <field name="voucher_clearing_id" />
+              <field name="breakage_id" />
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="action_finance" model="ir.actions.act_window">
+    <field name="name">Program Accounting</field>
+    <field name="res_model">membership.finance</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="finance_list" />
+  </record>
+  <record id="redeem_form" model="ir.ui.view">
+    <field name="name">membership.redeem.wizard.form.redeem_form</field>
+    <field name="model">membership.redeem.wizard</field>
+    <field name="arch" type="xml">
+      <form string="Redeem Member Points">
+        <sheet>
+          <group>
+            <field name="card_id" />
+            <field name="kind" />
+            <field name="reward_id" invisible="kind != 'reward'" />
+            <field name="quantity" />
+          </group>
+        </sheet>
+        <footer>
+          <button name="action_redeem" type="object" string="Redeem" class="btn-primary" />
+          <button string="Close" special="cancel" />
+        </footer>
+      </form>
+    </field>
+  </record>
+  <record id="action_redeem" model="ir.actions.act_window">
+    <field name="name">Redeem Points</field>
+    <field name="res_model">membership.redeem.wizard</field>
+    <field name="view_mode">form</field>
+    <field name="view_id" ref="redeem_form" />
+    <field name="target">new</field>
+  </record>
+  <menuitem id="menu_membership" name="Membership" web_icon="lucide:badge-check" sequence="72" groups="membership.group_member_operator" action="action_cards">
+    <menuitem id="menu_cards" name="Member Cards" action="action_cards" sequence="5" />
+    <menuitem id="menu_redeem" name="Redeem Points" groups="membership.group_member_service" action="action_redeem" sequence="15" />
+    <menuitem id="menu_vouchers" name="Vouchers" action="action_vouchers" sequence="25" />
+    <menuitem id="menu_rewards" name="Reward Catalog" action="action_rewards" sequence="35" />
+    <menuitem id="menu_redemptions" name="Redemptions" action="action_redemptions" sequence="45" />
+    <menuitem id="menu_ledger" name="Member Ledger" action="action_ledger" sequence="55" />
+    <menuitem id="menu_settlements" name="Settlements" action="action_settlements" sequence="65" groups="membership.group_member_manager" />
+    <menuitem id="menu_config" name="Configuration" groups="membership.group_member_manager" sequence="80">
+      <menuitem id="menu_programs" name="Programs" action="action_programs" />
+      <menuitem id="menu_types" name="Member Types" action="action_types" />
+      <menuitem id="menu_finance" name="Program Accounting" action="action_finance" />
+    </menuitem>
+  </menuitem>
+  <record id="menu_cards" model="ir.ui.menu"><field name="web_icon">lucide:contact</field></record>
+  <record id="menu_redeem" model="ir.ui.menu"><field name="web_icon">lucide:gift</field></record>
+  <record id="menu_vouchers" model="ir.ui.menu"><field name="web_icon">lucide:ticket</field></record>
+  <record id="menu_rewards" model="ir.ui.menu"><field name="web_icon">lucide:list</field></record>
+  <record id="menu_redemptions" model="ir.ui.menu"><field name="web_icon">lucide:gift</field></record>
+  <record id="menu_ledger" model="ir.ui.menu"><field name="web_icon">lucide:book-open</field></record>
+  <record id="menu_settlements" model="ir.ui.menu"><field name="web_icon">lucide:landmark</field></record>
+  <record id="menu_config" model="ir.ui.menu"><field name="web_icon">lucide:settings</field></record>
+  <record id="menu_programs" model="ir.ui.menu"><field name="web_icon">lucide:sliders-horizontal</field></record>
+  <record id="menu_types" model="ir.ui.menu"><field name="web_icon">lucide:tags</field></record>
+  <record id="menu_finance" model="ir.ui.menu"><field name="web_icon">lucide:landmark</field></record>
+</erp>

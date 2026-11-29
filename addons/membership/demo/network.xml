@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp noupdate="1">
+  <record id="demo_operator" model="res.company">
+    <field name="name">Nusantara Retail Bersama</field>
+    <field name="currency_id" ref="base.IDR"/>
+    <field name="tz">Asia/Jakarta</field>
+    <field name="account_fiscal_country_id" ref="base.id"/>
+  </record>
+  <record id="demo_participant" model="res.company">
+    <field name="name">Nusantara Resto Sejahtera</field>
+    <field name="currency_id" ref="base.IDR"/>
+    <field name="tz">Asia/Jakarta</field>
+    <field name="account_fiscal_country_id" ref="base.id"/>
+  </record>
+  <record id="demo_program" model="membership.program">
+    <field name="name">Sahabat Nusantara</field>
+    <field name="manager_id" ref="demo_operator"/>
+    <field name="company_ids" eval="[Command.link(ref('membership.demo_participant'))]"/>
+    <field name="currency_id" ref="base.IDR"/>
+    <field name="earn_step">10000</field>
+    <field name="point_value">100</field>
+    <field name="annual_reset" eval="True"/>
+  </record>
+  <record id="demo_family" model="membership.type">
+    <field name="name">Keluarga</field>
+    <field name="program_id" ref="demo_program"/>
+  </record>
+  <record id="demo_customer" model="res.partner">
+    <field name="name">Laras Wulandari</field>
+  </record>
+  <record id="demo_card" model="membership.card">
+    <field name="name">SAHABAT-0001</field>
+    <field name="program_id" ref="demo_program"/>
+    <field name="partner_id" ref="demo_customer"/>
+    <field name="type_id" ref="demo_family"/>
+  </record>
+  <record id="demo_due_from" model="account.account">
+    <field name="name">Piutang Penyelesaian Antaranggota</field>
+    <field name="account_type">asset_current</field>
+    <field name="company_ids" eval="[Command.set([ref('membership.demo_operator'), ref('membership.demo_participant')])]"/>
+    <field name="code_mapping_ids" eval="[Command.create({'company_id': ref('membership.demo_operator'), 'code': '139100'}), Command.create({'company_id': ref('membership.demo_participant'), 'code': '139100'})]"/>
+  </record>
+  <record id="demo_due_to" model="account.account">
+    <field name="name">Utang Penyelesaian Antaranggota</field>
+    <field name="account_type">liability_current</field>
+    <field name="company_ids" eval="[Command.set([ref('membership.demo_operator'), ref('membership.demo_participant')])]"/>
+    <field name="code_mapping_ids" eval="[Command.create({'company_id': ref('membership.demo_operator'), 'code': '239100'}), Command.create({'company_id': ref('membership.demo_participant'), 'code': '239100'})]"/>
+  </record>
+  <record id="demo_expense" model="account.account">
+    <field name="name">Beban Program Sahabat Nusantara</field>
+    <field name="account_type">expense</field>
+    <field name="company_ids" eval="[Command.set([ref('membership.demo_operator'), ref('membership.demo_participant')])]"/>
+    <field name="code_mapping_ids" eval="[Command.create({'company_id': ref('membership.demo_operator'), 'code': '619100'}), Command.create({'company_id': ref('membership.demo_participant'), 'code': '619100'})]"/>
+  </record>
+  <record id="demo_liability" model="account.account">
+    <field name="name">Liabilitas Poin dan Voucher</field>
+    <field name="account_type">liability_current</field>
+    <field name="company_ids" eval="[Command.set([ref('membership.demo_operator'), ref('membership.demo_participant')])]"/>
+    <field name="code_mapping_ids" eval="[Command.create({'company_id': ref('membership.demo_operator'), 'code': '239110'}), Command.create({'company_id': ref('membership.demo_participant'), 'code': '239110'})]"/>
+  </record>
+  <record id="demo_voucher_clearing" model="account.account">
+    <field name="name">Kliring Pembayaran Voucher</field>
+    <field name="account_type">asset_current</field>
+    <field name="company_ids" eval="[Command.set([ref('membership.demo_operator'), ref('membership.demo_participant')])]"/>
+    <field name="code_mapping_ids" eval="[Command.create({'company_id': ref('membership.demo_operator'), 'code': '139110'}), Command.create({'company_id': ref('membership.demo_participant'), 'code': '139110'})]"/>
+  </record>
+  <record id="demo_breakage" model="account.account">
+    <field name="name">Pendapatan Poin Kedaluwarsa</field>
+    <field name="account_type">income_other</field>
+    <field name="company_ids" eval="[Command.set([ref('membership.demo_operator'), ref('membership.demo_participant')])]"/>
+    <field name="code_mapping_ids" eval="[Command.create({'company_id': ref('membership.demo_operator'), 'code': '719100'}), Command.create({'company_id': ref('membership.demo_participant'), 'code': '719100'})]"/>
+  </record>
+  <record id="demo_journal" model="account.journal">
+    <field name="name">Penyelesaian Sahabat Nusantara</field>
+    <field name="code">MBR</field>
+    <field name="type">general</field>
+    <field name="company_id" ref="demo_operator"/>
+  </record>
+  <record id="demo_operator_finance" model="membership.finance">
+    <field name="program_id" ref="demo_program"/>
+    <field name="company_id" ref="demo_operator"/>
+    <field name="journal_id" ref="demo_journal"/>
+    <field name="receivable_id" ref="demo_due_from"/>
+    <field name="payable_id" ref="demo_due_to"/>
+    <field name="benefit_id" ref="demo_expense"/>
+    <field name="liability_id" ref="demo_liability"/>
+    <field name="voucher_clearing_id" ref="demo_voucher_clearing"/>
+    <field name="breakage_id" ref="demo_breakage"/>
+    <field name="gift_operation_id" search="[('company_id', '=', ref('membership.demo_operator')), ('code', '=', 'outgoing'), ('generated_role', '=', 'out_type_id')]"/>
+  </record>
+  <record id="demo_journal_partner" model="account.journal">
+    <field name="name">Penyelesaian Sahabat Nusantara</field>
+    <field name="code">MBR</field>
+    <field name="type">general</field>
+    <field name="company_id" ref="demo_participant"/>
+  </record>
+  <record id="demo_participant_finance" model="membership.finance">
+    <field name="program_id" ref="demo_program"/>
+    <field name="company_id" ref="demo_participant"/>
+    <field name="journal_id" ref="demo_journal_partner"/>
+    <field name="receivable_id" ref="demo_due_from"/>
+    <field name="payable_id" ref="demo_due_to"/>
+    <field name="benefit_id" ref="demo_expense"/>
+    <field name="liability_id" ref="demo_liability"/>
+    <field name="voucher_clearing_id" ref="demo_voucher_clearing"/>
+    <field name="breakage_id" ref="demo_breakage"/>
+    <field name="gift_operation_id" search="[('company_id', '=', ref('membership.demo_participant')), ('code', '=', 'outgoing'), ('generated_role', '=', 'out_type_id')]"/>
+  </record>
+  <record id="demo_lottery" model="membership.reward">
+    <field name="name">Undian Belanja Nusantara</field>
+    <field name="kind">lottery</field>
+    <field name="program_id" ref="demo_program"/>
+    <field name="date_from">2026-01-01</field>
+    <field name="date_to">2030-12-31</field>
+    <field name="points_cost">2</field>
+    <field name="quota">500</field>
+  </record>
+  <record id="demo_mug_tmpl" model="product.template" context="{'allowed_company_ids': [ref('membership.demo_operator'), ref('membership.demo_participant')]}">
+    <field name="name">Cangkir Sahabat Nusantara</field>
+    <field name="type">consu</field>
+    <field name="categ_id" ref="product.product_category_goods"/>
+    <field name="uom_id" ref="uom.product_uom_unit"/>
+    <field name="is_storable" eval="True"/>
+    <field name="list_price">35000</field>
+    <field name="taxes_id" eval="[Command.clear()]"/>
+    <field name="supplier_taxes_id" eval="[Command.clear()]"/>
+  </record>
+  <record id="demo_gift" model="membership.reward">
+    <field name="name">Cangkir Sahabat</field>
+    <field name="kind">gift</field>
+    <field name="program_id" ref="demo_program"/>
+    <field name="product_id" search="[('product_tmpl_id', '=', ref('membership.demo_mug_tmpl'))]"/>
+    <field name="date_from">2026-01-01</field>
+    <field name="date_to">2030-12-31</field>
+    <field name="points_cost">10</field>
+    <field name="quota">100</field>
+  </record>
+</erp>

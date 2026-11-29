@@ -1,0 +1,4 @@
+# noupdate: 1
+id,name,login,partner_id/id,company_id/id,company_ids/id,group_ids/id
+demo_cashier,Rina Wijaya,demo.pos.jakarta@example.invalid,point_of_sale.demo_cashier_contact,membership.demo_operator,membership.demo_operator,point_of_sale.group_returns
+demo_cashier_partner,Andi Saputra,demo.pos.bandung@example.invalid,point_of_sale.demo_cashier_partner_contact,membership.demo_participant,membership.demo_participant,point_of_sale.group_cashier

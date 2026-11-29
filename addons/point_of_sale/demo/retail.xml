@@ -1,0 +1,275 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp noupdate="1">
+  <record id="demo_till" model="account.account">
+    <field name="name">Kas Gerai</field>
+    <field name="code">101110</field>
+    <field name="account_type">asset_cash</field>
+    <field name="company_ids" eval="[Command.link(ref('membership.demo_operator'))]"/>
+  </record>
+  <record id="demo_till_partner" model="account.account">
+    <field name="name">Kas Gerai</field>
+    <field name="code">101110</field>
+    <field name="account_type">asset_cash</field>
+    <field name="company_ids" eval="[Command.link(ref('membership.demo_participant'))]"/>
+  </record>
+  <record id="demo_bank_clearing" model="account.account">
+    <field name="name">Kliring Pembayaran QRIS</field>
+    <field name="account_type">asset_current</field>
+    <field name="company_ids" eval="[Command.set([ref('membership.demo_operator'), ref('membership.demo_participant')])]"/>
+    <field name="code_mapping_ids" eval="[Command.create({'company_id': ref('membership.demo_operator'), 'code': '131220'}), Command.create({'company_id': ref('membership.demo_participant'), 'code': '131220'})]"/>
+  </record>
+  <record id="demo_cash_transfer" model="account.account">
+    <field name="name">Transfer Kas Gerai</field>
+    <field name="account_type">asset_current</field>
+    <field name="company_ids" eval="[Command.set([ref('membership.demo_operator'), ref('membership.demo_participant')])]"/>
+    <field name="code_mapping_ids" eval="[Command.create({'company_id': ref('membership.demo_operator'), 'code': '139210'}), Command.create({'company_id': ref('membership.demo_participant'), 'code': '139210'})]"/>
+  </record>
+  <record id="demo_sales_income" model="account.account">
+    <field name="name">Pendapatan Penjualan Gerai</field>
+    <field name="account_type">income</field>
+    <field name="company_ids" eval="[Command.set([ref('membership.demo_operator'), ref('membership.demo_participant')])]"/>
+    <field name="code_mapping_ids" eval="[Command.create({'company_id': ref('membership.demo_operator'), 'code': '419010'}), Command.create({'company_id': ref('membership.demo_participant'), 'code': '419010'})]"/>
+  </record>
+  <record id="demo_variance" model="account.account">
+    <field name="name">Selisih Perhitungan Kas</field>
+    <field name="account_type">expense</field>
+    <field name="company_ids" eval="[Command.set([ref('membership.demo_operator'), ref('membership.demo_participant')])]"/>
+    <field name="code_mapping_ids" eval="[Command.create({'company_id': ref('membership.demo_operator'), 'code': '619110'}), Command.create({'company_id': ref('membership.demo_participant'), 'code': '619110'})]"/>
+  </record>
+  <record id="demo_customer_ar" model="account.account">
+    <field name="name">Piutang Pelanggan Gerai</field>
+    <field name="account_type">asset_receivable</field>
+    <field name="company_ids" eval="[Command.set([ref('membership.demo_operator'), ref('membership.demo_participant')])]"/>
+    <field name="code_mapping_ids" eval="[Command.create({'company_id': ref('membership.demo_operator'), 'code': '121110'}), Command.create({'company_id': ref('membership.demo_participant'), 'code': '121110'})]"/>
+    <field name="reconcile" eval="True"/>
+  </record>
+  <record id="demo_tax_payable" model="account.account">
+    <field name="name">Utang Pajak Gerai</field>
+    <field name="account_type">liability_current</field>
+    <field name="company_ids" eval="[Command.set([ref('membership.demo_operator'), ref('membership.demo_participant')])]"/>
+    <field name="code_mapping_ids" eval="[Command.create({'company_id': ref('membership.demo_operator'), 'code': '239210'}), Command.create({'company_id': ref('membership.demo_participant'), 'code': '239210'})]"/>
+  </record>
+  <record id="demo_pricelist" model="product.pricelist">
+    <field name="name">Harga Gerai Nusantara</field>
+    <field name="currency_id" ref="base.IDR"/>
+  </record>
+  <record id="demo_sales_journal" model="account.journal">
+    <field name="name">Faktur Gerai Jakarta</field>
+    <field name="code">GINV</field>
+    <field name="type">sale</field>
+    <field name="company_id" ref="membership.demo_operator"/>
+    <field name="default_account_id" ref="demo_sales_income"/>
+  </record>
+  <record id="demo_closing_journal" model="account.journal">
+    <field name="name">Penutupan Gerai Jakarta</field>
+    <field name="code">GPOS</field>
+    <field name="type">general</field>
+    <field name="company_id" ref="membership.demo_operator"/>
+  </record>
+  <record id="demo_tax_group" model="account.tax.group">
+    <field name="name">Pajak Gerai</field>
+    <field name="company_id" ref="membership.demo_operator"/>
+    <field name="country_id" ref="base.id"/>
+  </record>
+  <record id="demo_tax" model="account.tax">
+    <field name="name">Pajak Penjualan Demo 10%</field>
+    <field name="type_tax_use">sale</field>
+    <field name="amount_type">percent</field>
+    <field name="amount">10</field>
+    <field name="company_id" ref="membership.demo_operator"/>
+    <field name="country_id" ref="base.id"/>
+    <field name="tax_group_id" ref="demo_tax_group"/>
+    <field name="invoice_repartition_line_ids" eval="[(5, 0, 0), (0, 0, {'repartition_type': 'base', 'document_type': 'invoice', 'factor_percent': 100}), (0, 0, {'repartition_type': 'tax', 'document_type': 'invoice', 'factor_percent': 100, 'account_id': ref('demo_tax_payable')})]"/>
+    <field name="refund_repartition_line_ids" eval="[(5, 0, 0), (0, 0, {'repartition_type': 'base', 'document_type': 'refund', 'factor_percent': 100}), (0, 0, {'repartition_type': 'tax', 'document_type': 'refund', 'factor_percent': 100, 'account_id': ref('demo_tax_payable')})]"/>
+  </record>
+  <record id="demo_sales_journal_partner" model="account.journal">
+    <field name="name">Faktur Gerai Bandung</field>
+    <field name="code">GINV</field>
+    <field name="type">sale</field>
+    <field name="company_id" ref="membership.demo_participant"/>
+    <field name="default_account_id" ref="demo_sales_income"/>
+  </record>
+  <record id="demo_closing_journal_partner" model="account.journal">
+    <field name="name">Penutupan Gerai Bandung</field>
+    <field name="code">GPOS</field>
+    <field name="type">general</field>
+    <field name="company_id" ref="membership.demo_participant"/>
+  </record>
+  <record id="demo_tax_group_partner" model="account.tax.group">
+    <field name="name">Pajak Gerai</field>
+    <field name="company_id" ref="membership.demo_participant"/>
+    <field name="country_id" ref="base.id"/>
+  </record>
+  <record id="demo_tax_partner" model="account.tax">
+    <field name="name">Pajak Penjualan Demo 10%</field>
+    <field name="type_tax_use">sale</field>
+    <field name="amount_type">percent</field>
+    <field name="amount">10</field>
+    <field name="company_id" ref="membership.demo_participant"/>
+    <field name="country_id" ref="base.id"/>
+    <field name="tax_group_id" ref="demo_tax_group_partner"/>
+    <field name="invoice_repartition_line_ids" eval="[(5, 0, 0), (0, 0, {'repartition_type': 'base', 'document_type': 'invoice', 'factor_percent': 100}), (0, 0, {'repartition_type': 'tax', 'document_type': 'invoice', 'factor_percent': 100, 'account_id': ref('demo_tax_payable')})]"/>
+    <field name="refund_repartition_line_ids" eval="[(5, 0, 0), (0, 0, {'repartition_type': 'base', 'document_type': 'refund', 'factor_percent': 100}), (0, 0, {'repartition_type': 'tax', 'document_type': 'refund', 'factor_percent': 100, 'account_id': ref('demo_tax_payable')})]"/>
+  </record>
+  <record id="demo_service_tmpl" model="product.template" context="{'allowed_company_ids': [ref('membership.demo_operator'), ref('membership.demo_participant')], 'create_product_product': False}">
+    <field name="name">Kelas Seduh Kopi</field>
+    <field name="type">service</field>
+    <field name="categ_id" ref="product.product_category_services"/>
+    <field name="uom_id" ref="uom.product_uom_unit"/>
+    <field name="list_price">50000</field>
+    <field name="taxes_id" eval="[Command.clear()]"/>
+    <field name="supplier_taxes_id" eval="[Command.clear()]"/>
+  </record>
+  <record id="demo_service" model="product.product">
+    <field name="product_tmpl_id" ref="demo_service_tmpl"/>
+    <field name="default_code">KLS-SDH</field>
+    <field name="barcode">8990000000018</field>
+  </record>
+  <record id="demo_price_service" model="product.pricelist.item">
+    <field name="pricelist_id" ref="demo_pricelist"/>
+    <field name="applied_on">1_product</field>
+    <field name="product_tmpl_id" ref="demo_service_tmpl"/>
+    <field name="compute_price">fixed</field>
+    <field name="fixed_price">50000</field>
+  </record>
+  <record id="demo_coffee_tmpl" model="product.template" context="{'allowed_company_ids': [ref('membership.demo_operator'), ref('membership.demo_participant')], 'create_product_product': False}">
+    <field name="name">Kopi Sangrai Nusantara 200 g</field>
+    <field name="type">consu</field>
+    <field name="categ_id" ref="product.product_category_goods"/>
+    <field name="uom_id" ref="uom.product_uom_unit"/>
+    <field name="list_price">80000</field>
+    <field name="is_storable" eval="True"/>
+    <field name="taxes_id" eval="[Command.set([ref('demo_tax'), ref('demo_tax_partner')])]"/>
+    <field name="supplier_taxes_id" eval="[Command.clear()]"/>
+  </record>
+  <record id="demo_coffee" model="product.product">
+    <field name="product_tmpl_id" ref="demo_coffee_tmpl"/>
+    <field name="default_code">KOP-200</field>
+    <field name="barcode">8990000000025</field>
+  </record>
+  <record id="demo_price_coffee" model="product.pricelist.item">
+    <field name="pricelist_id" ref="demo_pricelist"/>
+    <field name="applied_on">1_product</field>
+    <field name="product_tmpl_id" ref="demo_coffee_tmpl"/>
+    <field name="compute_price">fixed</field>
+    <field name="fixed_price">80000</field>
+  </record>
+  <record id="demo_register" model="pos.config">
+    <field name="name">Gerai Jakarta</field>
+    <field name="code">JKT-01</field>
+    <field name="company_id" ref="membership.demo_operator"/>
+    <field name="pricelist_id" ref="demo_pricelist"/>
+    <field name="picking_type_id" search="[('company_id', '=', ref('membership.demo_operator')), ('code', '=', 'outgoing'), ('generated_role', '=', 'out_type_id')]"/>
+    <field name="return_type_id" search="[('company_id', '=', ref('membership.demo_operator')), ('code', '=', 'incoming'), ('generated_role', '=', 'in_type_id')]"/>
+    <field name="journal_id" ref="demo_closing_journal"/>
+    <field name="sale_journal_id" ref="demo_sales_journal"/>
+    <field name="income_account_id" ref="demo_sales_income"/>
+    <field name="difference_account_id" ref="demo_variance"/>
+    <field name="cash_account_id" ref="demo_till"/>
+    <field name="cash_transfer_account_id" ref="demo_cash_transfer"/>
+    <field name="membership_program_id" ref="membership.demo_program"/>
+    <field name="cash_tolerance">1000</field>
+    <field name="product_ids" eval="[Command.set([ref('demo_service'), ref('demo_coffee')])]"/>
+  </record>
+  <record id="demo_cash" model="pos.payment.method">
+    <field name="name">Tunai</field>
+    <field name="code">CASH</field>
+    <field name="kind">cash</field>
+    <field name="config_id" ref="demo_register"/>
+    <field name="account_id" ref="demo_till"/>
+  </record>
+  <record id="demo_bank" model="pos.payment.method">
+    <field name="name">QRIS</field>
+    <field name="code">QRIS</field>
+    <field name="kind">bank</field>
+    <field name="config_id" ref="demo_register"/>
+    <field name="account_id" ref="demo_bank_clearing"/>
+  </record>
+  <record id="demo_voucher" model="pos.payment.method">
+    <field name="name">Voucher Sahabat</field>
+    <field name="code">VOUCHER</field>
+    <field name="kind">voucher</field>
+    <field name="config_id" ref="demo_register"/>
+    <field name="account_id" ref="membership.demo_voucher_clearing"/>
+  </record>
+  <record id="demo_employee" model="hr.employee">
+    <field name="name">Rina Wijaya</field>
+    <field name="company_id" ref="membership.demo_operator"/>
+    <field name="user_id" ref="demo_cashier"/>
+    <field name="job_title">Kasir Gerai Jakarta</field>
+    <field name="work_email">demo.pos.jakarta@example.invalid</field>
+  </record>
+  <function model="pos.config" name="_seed_demo_opening">
+    <value eval="[ref('demo_register')]"/>
+    <value eval="ref('demo_coffee')"/>
+    <value eval="ref('membership.demo_gift')"/>
+    <value eval="ref('demo_cashier')"/>
+    <value eval="ref('demo_employee')"/>
+  </function>
+  <record id="demo_register_partner" model="pos.config">
+    <field name="name">Gerai Bandung</field>
+    <field name="code">BDG-01</field>
+    <field name="company_id" ref="membership.demo_participant"/>
+    <field name="pricelist_id" ref="demo_pricelist"/>
+    <field name="picking_type_id" search="[('company_id', '=', ref('membership.demo_participant')), ('code', '=', 'outgoing'), ('generated_role', '=', 'out_type_id')]"/>
+    <field name="return_type_id" search="[('company_id', '=', ref('membership.demo_participant')), ('code', '=', 'incoming'), ('generated_role', '=', 'in_type_id')]"/>
+    <field name="journal_id" ref="demo_closing_journal_partner"/>
+    <field name="sale_journal_id" ref="demo_sales_journal_partner"/>
+    <field name="income_account_id" ref="demo_sales_income"/>
+    <field name="difference_account_id" ref="demo_variance"/>
+    <field name="cash_account_id" ref="demo_till_partner"/>
+    <field name="cash_transfer_account_id" ref="demo_cash_transfer"/>
+    <field name="membership_program_id" ref="membership.demo_program"/>
+    <field name="cash_tolerance">1000</field>
+    <field name="product_ids" eval="[Command.set([ref('demo_service'), ref('demo_coffee')])]"/>
+  </record>
+  <record id="demo_cash_partner" model="pos.payment.method">
+    <field name="name">Tunai</field>
+    <field name="code">CASH</field>
+    <field name="kind">cash</field>
+    <field name="config_id" ref="demo_register_partner"/>
+    <field name="account_id" ref="demo_till_partner"/>
+  </record>
+  <record id="demo_bank_partner" model="pos.payment.method">
+    <field name="name">QRIS</field>
+    <field name="code">QRIS</field>
+    <field name="kind">bank</field>
+    <field name="config_id" ref="demo_register_partner"/>
+    <field name="account_id" ref="demo_bank_clearing"/>
+  </record>
+  <record id="demo_voucher_partner" model="pos.payment.method">
+    <field name="name">Voucher Sahabat</field>
+    <field name="code">VOUCHER</field>
+    <field name="kind">voucher</field>
+    <field name="config_id" ref="demo_register_partner"/>
+    <field name="account_id" ref="membership.demo_voucher_clearing"/>
+  </record>
+  <record id="demo_employee_partner" model="hr.employee">
+    <field name="name">Andi Saputra</field>
+    <field name="company_id" ref="membership.demo_participant"/>
+    <field name="user_id" ref="demo_cashier_partner"/>
+    <field name="job_title">Kasir Gerai Bandung</field>
+    <field name="work_email">demo.pos.bandung@example.invalid</field>
+  </record>
+  <function model="pos.config" name="_seed_demo_opening">
+    <value eval="[ref('demo_register_partner')]"/>
+    <value eval="ref('demo_coffee')"/>
+    <value eval="ref('membership.demo_gift')"/>
+    <value eval="ref('demo_cashier_partner')"/>
+    <value eval="ref('demo_employee_partner')"/>
+  </function>
+  <record id="demo_campaign" model="promotion.campaign">
+    <field name="name">Sambutan Gerai Jakarta</field>
+    <field name="company_id" ref="membership.demo_operator"/>
+    <field name="store_codes">JKT-01</field>
+  </record>
+  <record id="demo_offer" model="promotion.rule">
+    <field name="name">Diskon Sambutan 10%</field>
+    <field name="campaign_id" ref="demo_campaign"/>
+    <field name="kind">percent</field>
+    <field name="scope">all</field>
+    <field name="percent">10</field>
+    <field name="code">DEMO10</field>
+  </record>
+</erp>

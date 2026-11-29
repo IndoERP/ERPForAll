@@ -1,0 +1,3 @@
+# noupdate: 1
+id,name,login,partner_id/id,company_id/id,company_ids/id,group_ids/id
+user_expiry,Membership Expiry Scheduler,membership.expiry@example.invalid,membership.expiry_contact,base.main_company,base.main_company,base.group_user

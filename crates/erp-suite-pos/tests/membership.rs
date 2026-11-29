@@ -1,0 +1,546 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Deferred database coverage for a membership network with two legal entities and one IDR ledger.
+#![allow(clippy::unwrap_used, clippy::panic, reason = "integration assertions")]
+mod support;
+
+use erp_fields::{Cell, Decimal};
+use erp_orm::{Context, Env, Records, SUPERUSER_ID, Transaction};
+use erp_sdk::Domain;
+
+fn record(env: &Env, model: &str, id: i64) -> Records {
+    env.records(model).unwrap().browse([id]).unwrap()
+}
+fn company(tx: &Transaction, id: i64) -> Env {
+    tx.env()
+        .with_context_replaced(Context::new().with_company_id(id))
+}
+
+#[test]
+fn earn_redeem_reserve_concurrently_and_post_both_companies() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(scenario())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn scenario() {
+    let (db, orm) = support::demo().await;
+    let card_id = support::xid(&db, "membership", "demo_card").await;
+    let operator = support::xid(&db, "membership", "demo_operator").await;
+    let store = support::xid(&db, "membership", "demo_participant").await;
+    let outsider = support::xid(&db, "base", "main_company").await;
+    let currency = support::xid(&db, "base", "IDR").await;
+    let other = support::xid(&db, "base", "USD").await;
+    let lottery = support::xid(&db, "membership", "demo_lottery").await;
+    let gift = support::xid(&db, "membership", "demo_gift").await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let op = company(&tx, operator);
+    let card = record(&op, "membership.card", card_id);
+    // The seeded closed shifts sold IDR 100,000 in Jakarta and IDR 50,000 in Bandung.
+    // Ten points earned, five converted to a voucher, and five earned on the second sale.
+    assert_eq!(
+        card.cell(&mut tx, "balance").await.unwrap(),
+        Cell::Decimal(Decimal::from(10))
+    );
+    let accounts = tx
+        .env()
+        .records("membership.settlement")
+        .unwrap()
+        .search(
+            &mut tx,
+            &Domain::field("program_id").unwrap().eq(support::xid(
+                &db,
+                "membership",
+                "demo_program",
+            )
+            .await),
+        )
+        .await
+        .unwrap();
+    assert_eq!(accounts.len(), 3);
+    for claim in accounts.iter() {
+        let event = claim.related(&mut tx, "entry_id").await.unwrap();
+        let receipt = event.related(&mut tx, "pos_order_id").await.unwrap();
+        assert_eq!(receipt.len(), 1);
+        assert_eq!(
+            receipt.cell(&mut tx, "name").await.unwrap(),
+            claim.cell(&mut tx, "name").await.unwrap()
+        );
+        assert_eq!(
+            receipt.cell(&mut tx, "company_id").await.unwrap(),
+            event.cell(&mut tx, "company_id").await.unwrap()
+        );
+        let posted = claim.related(&mut tx, "operator_move_id").await.unwrap();
+        assert_eq!(
+            posted.cell(&mut tx, "state").await.unwrap(),
+            Cell::Str("posted".into())
+        );
+    }
+    let args = (
+        "first-purchase".to_owned(),
+        Decimal::from(200_000),
+        currency,
+    );
+    let earned: i64 = card
+        .call(&mut tx, "_pos_earn_v1", args.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        card.call::<_, i64>(&mut tx, "_pos_earn_v1", args)
+            .await
+            .unwrap(),
+        earned
+    );
+    assert!(
+        card.call::<_, i64>(&mut tx, "_pos_validate_v1", (other,))
+            .await
+            .is_err()
+    );
+    let unknown = record(&company(&tx, outsider), "membership.card", card_id);
+    assert!(
+        unknown
+            .call::<_, i64>(&mut tx, "_pos_validate_v1", (currency,))
+            .await
+            .is_err()
+    );
+
+    let branch = company(&tx, store);
+    let member = record(&branch, "membership.card", card_id);
+    let ventry: i64 = member
+        .call(&mut tx, "redeem_voucher_v1", ("CS-001".to_owned(), 5_i64))
+        .await
+        .unwrap();
+    let voucher = record(&branch, "membership.entry", ventry)
+        .related(&mut tx, "voucher_id")
+        .await
+        .unwrap();
+    let vid = voucher.int().unwrap();
+    let code: String = voucher
+        .call(&mut tx, "_pos_issued_code_v1", ("CS-001".to_owned(),))
+        .await
+        .unwrap();
+    assert!(code.starts_with("V-"));
+    assert!(
+        voucher
+            .call::<_, String>(&mut tx, "_pos_issued_code_v1", ("unrelated".to_owned(),))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        voucher.cell(&mut tx, "balance").await.unwrap(),
+        Cell::Decimal(Decimal::from(500))
+    );
+    let wizard = branch
+        .records("membership.redeem.wizard")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                erp_sdk::RawVals::new()
+                    .set_cell("card_id", Cell::Id(card_id))
+                    .set_cell("reward_id", Cell::Id(lottery))
+                    .set_cell("kind", Cell::Str("reward".into()))
+                    .set_cell("quantity", Cell::Int(2)),
+            ],
+        )
+        .await
+        .unwrap();
+    let result: erp_fields::Value = wizard.call(&mut tx, "action_redeem", ()).await.unwrap();
+    assert_eq!(
+        wizard
+            .call::<_, erp_fields::Value>(&mut tx, "action_redeem", ())
+            .await
+            .unwrap(),
+        result
+    );
+    let erp_fields::Value::Json(result) = result else {
+        panic!("missing redemption form")
+    };
+    assert_eq!(result["res_model"], "membership.entry");
+    let raffle = result["res_id"].as_i64().unwrap();
+    assert_eq!(
+        record(&branch, "membership.entry", raffle)
+            .related(&mut tx, "coupon_ids")
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let item: i64 = member
+        .call(&mut tx, "redeem_reward_v1", ("mug".to_owned(), gift, 1_i64))
+        .await
+        .unwrap();
+    let gift_entry = record(&branch, "membership.entry", item);
+    let (): () = gift_entry
+        .call(&mut tx, "action_prepare_gift_delivery", ())
+        .await
+        .unwrap();
+    let pick = gift_entry.related(&mut tx, "picking_id").await.unwrap();
+    let (): () = gift_entry
+        .call(&mut tx, "action_prepare_gift_delivery", ())
+        .await
+        .unwrap();
+    assert_eq!(
+        gift_entry.cell(&mut tx, "picking_id").await.unwrap(),
+        Cell::Id(pick.int().unwrap())
+    );
+    let (): () = pick.call(&mut tx, "button_validate", ()).await.unwrap();
+    assert_eq!(
+        pick.cell(&mut tx, "state").await.unwrap(),
+        Cell::Str("done".into())
+    );
+    assert_eq!(
+        member.cell(&mut tx, "balance").await.unwrap(),
+        Cell::Decimal(Decimal::from(11))
+    );
+    tx.commit().await.unwrap();
+
+    let cashier = support::xid(&db, "point_of_sale", "demo_cashier_partner").await;
+    let bdg = support::xid(&db, "point_of_sale", "demo_register_partner").await;
+    let shift = support::shift(&orm, bdg).await;
+    let coffee = support::xid(&db, "point_of_sale", "demo_coffee").await;
+    let partner = support::xid(&db, "membership", "demo_customer").await;
+    let program = support::xid(&db, "membership", "demo_program").await;
+    let clearing = support::xid(&db, "membership", "demo_voucher_clearing").await;
+    let mut user = orm
+        .begin(erp_orm::UserId::new(cashier).unwrap())
+        .await
+        .unwrap();
+    let user_env = company(&user, store);
+    let quote = serde_json::json!({"key":"CASHIER-MEMBER","lines":[{"product_id":coffee,"qty":"1","key":"coffee"}],"member_id":card_id,"partner_id":partner,"payments":[]});
+    let quote: erp_fields::Value = record(&user_env, "pos.session", shift)
+        .call(&mut user, "quote_v1", (quote.to_string(),))
+        .await
+        .unwrap();
+    let erp_fields::Value::Json(quote) = quote else {
+        panic!("missing quote")
+    };
+    assert_eq!(
+        Decimal::from_str_exact(quote["total"].as_str().unwrap()).unwrap(),
+        Decimal::from(88_000)
+    );
+    assert_eq!(
+        Decimal::from_str_exact(quote["tax"].as_str().unwrap()).unwrap(),
+        Decimal::from(8_000)
+    );
+    let program = record(&user_env, "membership.program", program);
+    assert_eq!(
+        program
+            .call::<_, i64>(&mut user, "_pos_voucher_clearing_v1", (store, currency))
+            .await
+            .unwrap(),
+        clearing
+    );
+    assert!(
+        program
+            .call::<_, i64>(&mut user, "_pos_voucher_clearing_v1", (operator, currency))
+            .await
+            .is_err()
+    );
+    assert!(
+        program
+            .call::<_, i64>(&mut user, "_pos_voucher_clearing_v1", (store, other))
+            .await
+            .is_err()
+    );
+    assert!(
+        !user
+            .has_field_access(
+                &user_env,
+                "membership.voucher",
+                "bearer_code",
+                erp_orm::FieldOp::Read
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        record(&user_env, "membership.card", card_id)
+            .call::<_, i64>(
+                &mut user,
+                "redeem_voucher_v1",
+                ("UNAUTHORIZED".to_owned(), 1_i64)
+            )
+            .await
+            .is_err()
+    );
+    let vouchers = user_env.records("membership.voucher").unwrap();
+    let lookup: i64 = vouchers
+        .call(
+            &mut user,
+            "reserve_v1",
+            (
+                code.clone(),
+                "Customer scan / BDG 02".to_owned(),
+                "50".to_owned(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(lookup, vid);
+    let (): () = vouchers
+        .browse([lookup])
+        .unwrap()
+        .call(
+            &mut user,
+            "release_v1",
+            ("Customer scan / BDG 02".to_owned(),),
+        )
+        .await
+        .unwrap();
+    user.commit().await.unwrap();
+
+    // Two independent transactions overlap while the winning reservation still owns its row lock.
+    let mut first = orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = company(&first, store);
+    let vouchers = env.records("membership.voucher").unwrap();
+    let reserve = (code.clone(), "CHECK-01".to_owned(), "350".to_owned());
+    assert_eq!(
+        vouchers
+            .call::<_, i64>(&mut first, "reserve_v1", reserve.clone())
+            .await
+            .unwrap(),
+        vid
+    );
+    let mut second = orm.begin(SUPERUSER_ID).await.unwrap();
+    let rival = company(&second, store)
+        .records("membership.voucher")
+        .unwrap();
+    let race = (code.clone(), "CHECK-02".to_owned(), "350".to_owned());
+    assert!(
+        rival
+            .call::<_, i64>(&mut second, "reserve_v1", race.clone())
+            .await
+            .is_err()
+    );
+    second.rollback().await.unwrap();
+    first.commit().await.unwrap();
+
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = company(&tx, store);
+    let vouchers = env.records("membership.voucher").unwrap();
+    assert!(
+        vouchers
+            .call::<_, i64>(&mut tx, "reserve_v1", race)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        vouchers
+            .call::<_, i64>(&mut tx, "reserve_v1", reserve)
+            .await
+            .unwrap(),
+        vid
+    );
+    let voucher = record(&env, "membership.voucher", vid);
+    let pay = (
+        "receipt-09".to_owned(),
+        "CHECK-01".to_owned(),
+        Decimal::from(350),
+        currency,
+    );
+    let event: i64 = voucher
+        .call(&mut tx, "_pos_consume_v1", pay.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        voucher
+            .call::<_, i64>(&mut tx, "_pos_consume_v1", pay)
+            .await
+            .unwrap(),
+        event
+    );
+    assert_eq!(
+        voucher.cell(&mut tx, "balance").await.unwrap(),
+        Cell::Decimal(Decimal::from(150))
+    );
+    let restore = (
+        "return-09".to_owned(),
+        "receipt-09".to_owned(),
+        Decimal::from(125),
+        currency,
+    );
+    let back: i64 = voucher
+        .call(&mut tx, "_pos_restore_v1", restore.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        voucher
+            .call::<_, i64>(&mut tx, "_pos_restore_v1", restore)
+            .await
+            .unwrap(),
+        back
+    );
+    assert_eq!(
+        voucher.cell(&mut tx, "balance").await.unwrap(),
+        Cell::Decimal(Decimal::from(275))
+    );
+    assert!(
+        voucher
+            .call::<_, i64>(
+                &mut tx,
+                "_pos_restore_v1",
+                (
+                    "over".to_owned(),
+                    "receipt-09".to_owned(),
+                    Decimal::from(226),
+                    currency
+                )
+            )
+            .await
+            .is_err()
+    );
+
+    let clear = env
+        .records("membership.settlement")
+        .unwrap()
+        .search(&mut tx, &Domain::field("entry_id").unwrap().eq(event))
+        .await
+        .unwrap();
+    assert_eq!(
+        clear.cell(&mut tx, "amount").await.unwrap(),
+        Cell::Decimal(Decimal::from(-350))
+    );
+    let (): () = clear.call(&mut tx, "action_post", ()).await.unwrap();
+    let (): () = clear.call(&mut tx, "action_post", ()).await.unwrap();
+    let mut moves = Vec::new();
+    for (field, co) in [
+        ("participant_move_id", store),
+        ("operator_move_id", operator),
+    ] {
+        let m = clear.related(&mut tx, field).await.unwrap();
+        moves.push(m.int().unwrap());
+        assert_eq!(
+            m.cell(&mut tx, "state").await.unwrap(),
+            Cell::Str("posted".into())
+        );
+        assert_eq!(m.cell(&mut tx, "company_id").await.unwrap(), Cell::Id(co));
+        let lines = m.related(&mut tx, "line_ids").await.unwrap();
+        let mut amounts = lines
+            .cells(&mut tx, "balance")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| match c {
+                Cell::Decimal(d) => d,
+                _ => panic!("expected a posted monetary line"),
+            })
+            .collect::<Vec<_>>();
+        amounts.sort();
+        assert_eq!(amounts, [Decimal::from(-350), Decimal::from(350)]);
+    }
+    assert_ne!(moves[0], moves[1]);
+    // Simulate the earning year's close. A refund of this sale in the new year must not
+    // deduct the unused points for which the operator has already recorded breakage.
+    record(&op, "membership.entry", earned)
+        .write(
+            &mut tx,
+            erp_sdk::RawVals::new().set_cell(
+                "date",
+                Cell::Date(erp_fields::Date::from_ymd(2020, 12, 30).unwrap()),
+            ),
+        )
+        .await
+        .unwrap();
+    let past = erp_fields::Date::from_days(0);
+    record(&env, "membership.card", card_id)
+        .write(
+            &mut tx,
+            erp_sdk::RawVals::new().set_cell("cycle_year", Cell::Int(2020)),
+        )
+        .await
+        .unwrap();
+    voucher
+        .write(
+            &mut tx,
+            erp_sdk::RawVals::new().set_cell("expires", Cell::Date(past)),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let worker = support::xid(&db, "membership", "user_expiry").await;
+    let mut job = orm
+        .begin(erp_orm::UserId::new(worker).unwrap())
+        .await
+        .unwrap();
+    let sched = job.env().records("membership.program").unwrap();
+    let args = erp_orm::jobs::StepArgs {
+        payload: serde_json::Value::Null,
+        progress: None,
+        attempt: 1,
+    };
+    let outcome: erp_orm::jobs::StepOutcome = sched
+        .call(&mut job, "_expire_due", (args.clone(),))
+        .await
+        .unwrap();
+    assert_eq!(outcome.processed, 2);
+    let again: erp_orm::jobs::StepOutcome =
+        sched.call(&mut job, "_expire_due", (args,)).await.unwrap();
+    assert_eq!(again.processed, 0);
+    job.commit().await.unwrap();
+
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = company(&tx, store);
+    assert_eq!(
+        record(&env, "membership.card", card_id)
+            .cell(&mut tx, "balance")
+            .await
+            .unwrap(),
+        Cell::Decimal(Decimal::ZERO)
+    );
+    let voucher = record(&env, "membership.voucher", vid);
+    assert_eq!(
+        voucher.cell(&mut tx, "balance").await.unwrap(),
+        Cell::Decimal(Decimal::ZERO)
+    );
+    voucher
+        .call::<_, i64>(
+            &mut tx,
+            "_pos_restore_v1",
+            (
+                "after-expiry".to_owned(),
+                "receipt-09".to_owned(),
+                Decimal::from(75),
+                currency,
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        voucher.cell(&mut tx, "balance").await.unwrap(),
+        Cell::Decimal(Decimal::from(75))
+    );
+    assert!(matches!(voucher.cell(&mut tx,"expires").await.unwrap(),Cell::Date(d) if d>past));
+    let op = company(&tx, operator);
+    let card = record(&op, "membership.card", card_id);
+    let refund_args = (
+        "return-after-cycle".to_owned(),
+        "first-purchase".to_owned(),
+        Decimal::from(200_000),
+        currency,
+    );
+    let refund_id: i64 = card
+        .call(&mut tx, "_pos_refund_v1", refund_args.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        card.call::<_, i64>(&mut tx, "_pos_refund_v1", refund_args)
+            .await
+            .unwrap(),
+        refund_id
+    );
+    assert_eq!(
+        card.cell(&mut tx, "balance").await.unwrap(),
+        Cell::Decimal(Decimal::from(-9))
+    );
+    tx.commit().await.unwrap();
+}

@@ -1,0 +1,11 @@
+id,name,model_id/id,group_id/id,operation,domain
+floor_cashier,Read dining floors,model_pos_restaurant_floor,point_of_sale.group_cashier,r,
+floor_manager,Manage dining floors,model_pos_restaurant_floor,point_of_sale.group_manager,crud,
+table_cashier,Read dining tables,model_pos_restaurant_table,point_of_sale.group_cashier,r,
+table_manager,Manage dining tables,model_pos_restaurant_table,point_of_sale.group_manager,crud,
+station_cashier,Read preparation stations,model_pos_restaurant_station,point_of_sale.group_cashier,r,
+station_manager,Manage preparation stations,model_pos_restaurant_station,point_of_sale.group_manager,crud,
+check_cashier,Read restaurant checks,model_pos_restaurant_check,point_of_sale.group_cashier,r,
+line_cashier,Read restaurant items,model_pos_restaurant_line,point_of_sale.group_cashier,r,
+ticket_cashier,Read kitchen tickets,model_pos_restaurant_ticket,point_of_sale.group_cashier,r,
+bill_cashier,Read split bills,model_pos_restaurant_bill,point_of_sale.group_cashier,r,

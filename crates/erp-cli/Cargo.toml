@@ -18,6 +18,10 @@ erp-addon-barcodes = { workspace = true }
 erp-addon-uom = { workspace = true }
 erp-addon-approvals.workspace = true
 erp-addon-crm.workspace = true
+erp-addon-promotion.workspace = true
+erp-addon-membership.workspace = true
+erp-addon-point_of_sale.workspace = true
+erp-addon-pos_restaurant.workspace = true
 erp-addon-sale_crm.workspace = true
 erp-addon-mail = { workspace = true }
 erp-addon-product = { workspace = true }
