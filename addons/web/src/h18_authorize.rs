@@ -112,7 +112,8 @@ fn children(node: &wire::ViewNode) -> Result<&[u32]> {
         | Notebook { children }
         | Page { children, .. }
         | SearchGroup { children, .. } => Ok(children),
-        Map { .. }
+        Gantt { .. }
+        | Map { .. }
         | Dashboard { .. }
         | Field { .. }
         | Button { .. }
@@ -161,7 +162,8 @@ fn children_mut(node: &mut wire::ViewNode) -> Result<Option<&mut Vec<u32>>> {
         | Notebook { children }
         | Page { children, .. }
         | SearchGroup { children, .. } => Ok(Some(children)),
-        Map { .. }
+        Gantt { .. }
+        | Map { .. }
         | Dashboard { .. }
         | Field { .. }
         | Button { .. }
@@ -1487,6 +1489,41 @@ mod tests {
             _ => panic!("pivot"),
         }
     }
+    #[test]
+    fn h18_authorize_keeps_a_readable_gantt_timeline_and_refuses_an_unreadable_root() {
+        let model = "hr.employee.shift";
+        let field = |name: &str| wire::FieldRef::new(model.to_owned(), name.to_owned());
+        let mut root = wire::ViewNode::Gantt {
+            date_start: field("start_at"),
+            date_stop: field("end_at"),
+            group_by: Some(field("employee_id")),
+            label_field: Some(field("name")),
+            color: None,
+            label: Some("Employee Timeline".to_owned()),
+            default_scale: wire::GanttScale::Week,
+            expand_groups: true,
+            create: false,
+        };
+        super::validate_builtin_field_models(model, &root).unwrap();
+        assert!(!super::relieve_root(&mut root));
+        assert_eq!(
+            super::decision(&root, false).unwrap_err().kind(),
+            erp_sdk::ErrorKind::Access
+        );
+        let decision = super::decision(&root, true).unwrap();
+        let mut view = wire::View::new(
+            wire::ViewIdentity::generated(),
+            wire::ViewType::Gantt,
+            "web.gantt".to_owned(),
+            0,
+            vec![root.clone()],
+        );
+        let pruned = super::prune(&mut view, &[decision], &DescriptionBudget::new()).unwrap();
+        assert_eq!(pruned.mapping, [0]);
+        assert_eq!(view.root, 0);
+        assert_eq!(view.nodes, [root]);
+    }
+
     #[test]
     fn h18_authorize_prunes_calendar_fields_and_refuses_an_unreadable_root() {
         let reference =
