@@ -3,6 +3,11 @@ import type { ActionResult, ActionView } from "../generated/human-ui.js";
 import { array, integer, object, text } from "./metadata.js";
 import { ClientError } from "./transport.js";
 
+/** Open an existing record through the server-authorized current-window action. */
+export function recordFormAction(model: string, id: number, name: string) {
+  return { type: "ir.actions.act_window", name, res_model: model, res_id: id, views: [[false, "form"]], target: "current" } as const;
+}
+
 function closed(value: Record<string, unknown>, keys: string[]): void {
   for (const key of Object.keys(value)) if (!keys.includes(key)) throw new ClientError("unsupported", `Unknown action result member: ${key}.`);
   for (const key of keys) if (!Object.hasOwn(value, key)) throw new ClientError("server", `Missing action result member: ${key}.`);

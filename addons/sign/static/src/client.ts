@@ -5,6 +5,7 @@ import {
   el,
   errorMessage,
   openWorkspacePdf,
+  recordFormAction,
   registerClientAction,
   relatedId,
   workspacePage,
@@ -422,13 +423,7 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
         async () => {
           await save();
           await call("action_send", {});
-          await env.open({
-            type: "ir.actions.act_window",
-            res_model: model,
-            res_id: owner,
-            views: [[false, "form"]],
-            target: "current",
-          });
+          await env.open(recordFormAction(model, owner, tr("Signing request", "Permintaan tanda tangan")));
         },
         true,
       ),
@@ -537,13 +532,7 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
           line.append(
             nav(r.name + " · " + String(record.status), () =>
               env.run(() =>
-                env.open({
-                  type: "ir.actions.act_window",
-                  res_model: "sign.request",
-                  res_id: record.request,
-                  views: [[false, "form"]],
-                  target: "current",
-                }),
+                env.open(recordFormAction("sign.request", record.request, tr("Signing request", "Permintaan tanda tangan"))),
               ),
             ),
           );

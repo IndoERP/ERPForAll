@@ -9,6 +9,7 @@ import {
   openDocumentViewer,
   readViewerLimits,
   loadPdfRenderer,
+  recordFormAction,
   registerClientAction,
   relatedId,
   icon,
@@ -300,12 +301,12 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
   }
   const uploadButton = button(tr("Upload files", "Unggah berkas"), () => upload(), "erp-button erp-button-primary");
   const newRequest = control(tr("Request a file", "Minta berkas"), async () => {
-    await env.open({
-      type: "ir.actions.act_window",
-      res_model: "documents.request",
-      views: [[false, "form"]],
-      target: "current",
-      context: { ...context, ...(folder ? { default_folder_id: folder } : {}) },
+    if (!env.openAction) throw Error(tr("File request navigation is unavailable.", "Navigasi permintaan berkas tidak tersedia."));
+    await env.openAction({
+      xmlId: "documents.request_action",
+      viewMode: "form",
+      domain: [],
+      context: folder ? { default_folder_id: folder } : {},
     });
   }, true);
   toolbar.append(search, scope, mode, uploadButton, newRequest);
@@ -361,13 +362,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
         tr("Open record", "Buka detail"),
         () =>
           env.run(() =>
-            env.open({
-              type: "ir.actions.act_window",
-              res_model: "documents.document",
-              res_id: row.id,
-              views: [[false, "form"]],
-              target: "current",
-            }),
+            env.open(recordFormAction("documents.document", row.id, tr("Document", "Dokumen"))),
           ),
         "erp-button",
       ),
@@ -402,8 +397,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
         bar = el("div", undefined, "document-tools");
       group.append(el("strong", "v" + String(version["sequence"]) + " · " + String(version["name"])));
       bar.append(control(tr("Version details", "Detail versi"), async () => {
-        await env.open({ type: "ir.actions.act_window", res_model: "documents.version", res_id: version.id,
-          views: [[false, "form"]], target: "current" });
+        await env.open(recordFormAction("documents.version", version.id, tr("Version details", "Detail versi")));
       }));
       const attachment = relatedId(version["attachment_id"]);
       if (attachment) {
@@ -526,13 +520,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
           String(row["name"]),
           () =>
             env.run(() =>
-              env.open({
-                type: "ir.actions.act_window",
-                res_model: "documents.request",
-                res_id: row.id,
-                views: [[false, "form"]],
-                target: "current",
-              }),
+              env.open(recordFormAction("documents.request", row.id, tr("File request", "Permintaan berkas"))),
             ),
           "document-filename",
         ),

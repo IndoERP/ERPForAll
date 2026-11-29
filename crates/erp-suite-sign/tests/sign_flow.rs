@@ -6,6 +6,9 @@
     reason = "integration fixtures and assertions"
 )]
 
+#[path = "support/relation_views.rs"]
+mod relation_views;
+
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use erp_addon_base::attachments::{StageRequest, Uploader};
 use erp_addon_mail::outgoing::{Delivery, Envelope, PreparedSender, Transport, TransportService};
@@ -113,6 +116,8 @@ fn run_scenario(bridge: bool) {
             let transport = Arc::new(TransportService(Arc::new(FakeRelay {
                 company,mailbox:Arc::clone(&mailbox),
             })));
+            let published = outcome.orm.env(SUPERUSER_ID, Context::new())
+                .generation_attachment::<erp_sdk::views::PublishedViewTypes>().unwrap();
             let orm = Orm::builder(Arc::clone(&registry),db.pool().clone())
                 .policy(Arc::new(policy) as Arc<dyn erp_orm::PolicyProvider>)
                 .resolver(erp_security::resolver::Resolver::for_registry(&registry).unwrap())
@@ -124,6 +129,7 @@ fn run_scenario(bridge: bool) {
                 .require_job_kinds(erp_addon_sign::job_kinds())
                 .unlink_hook(erp_addon_base::attachments::UNLINK_HOOK).build().unwrap();
             let orm = orm.rebuild(Arc::clone(&registry))
+                .generation_attachment(GenerationAttachment::new(Arc::clone(&registry), published))
                 .generation_attachment(GenerationAttachment::new(Arc::clone(&registry),store))
                 .generation_attachment(GenerationAttachment::new(Arc::clone(&registry),signer))
                 .generation_attachment(GenerationAttachment::new(Arc::clone(&registry),transport))
@@ -473,7 +479,11 @@ async fn delivery_and_completion(
     assert!(
         matches!(Box::pin(execute(&mut tx,&session,PublicAction::Download{document_id:document})).await.unwrap(),PublicReply::Pdf{bytes,..} if bytes==SEALED_PDF)
     );
+    relation_views::check_request(&mut tx, request, document).await;
+    relation_views::check_template(&mut tx, company).await;
     if let (Some(source), Some(newer)) = (&source, newer) {
+        relation_views::check_document_link(&mut tx, source.document, source.version, request)
+            .await;
         verify_archive(&mut tx, company, request, source, newer).await;
     }
     let evidence: i64 = tx

@@ -19,6 +19,20 @@
       </list>
     </field>
   </record>
+  <record id="signing_link_form" model="ir.ui.view">
+    <field name="name">documents.sign.link.form</field>
+    <field name="model">documents.sign.link</field>
+    <field name="arch" type="xml">
+      <form string="Signing Request" create="0" edit="0" delete="0">
+        <sheet>
+          <group>
+            <field name="request_id"/>
+            <field name="version_id"/>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
   <record id="source_sign_form" model="ir.ui.view">
     <field name="name">documents.document.form.sign</field>
     <field name="model">documents.document</field>

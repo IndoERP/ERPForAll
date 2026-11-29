@@ -106,6 +106,7 @@ export { Pager, parsePagerRange } from "./pager.js";
 export type { PagerProps } from "./pager.js";
 export { ViewSwitcher } from "./view-switcher.js";
 export type { ViewSwitcherEntry, ViewSwitcherProps } from "./view-switcher.js";
+export { recordFormAction } from "./actions.js";
 export { ActionMenus, executeActionMenuItem, loadAvailablePrintItems } from "./action-menus.js";
 export type { ActionMenuItem, ActionMenuEnvironment, ActionMenuOptions, PrintMenuLoadOptions } from "./action-menus.js";
 

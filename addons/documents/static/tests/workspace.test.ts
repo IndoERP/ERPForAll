@@ -58,6 +58,7 @@ it("opens an authorized folder with a bounded metadata query and loads version h
     editorLocale: { lang: "en_US" },
     run,
     notice: vi.fn(),
+    open: vi.fn(),
   } as unknown as ClientActionEnvironment;
   const handle = await workspace(env);
   const button = (s: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === s)!;
@@ -82,6 +83,16 @@ it("opens an authorized folder with a bounded metadata query and loads version h
   button("Summary.pdf").click();
   await vi.waitFor(() => expect(host.textContent).toContain("Version history"));
   expect(host.querySelector("a")?.getAttribute("href")).toBe("/erp/content/5?download=true");
+  button("Open record").click();
+  expect(env.open).toHaveBeenCalledWith({
+    type: "ir.actions.act_window", name: "Document", res_model: "documents.document", res_id: 2,
+    views: [[false, "form"]], target: "current",
+  });
+  button("Version details").click();
+  expect(env.open).toHaveBeenCalledWith({
+    type: "ir.actions.act_window", name: "Version details", res_model: "documents.version", res_id: 4,
+    views: [[false, "form"]], target: "current",
+  });
   expect(calls.every((c) => (c.args.limit as number) <= 60)).toBe(true);
   expect(rpc.call.mock.calls.filter(([model]) => model === "ir.config.setting")).toHaveLength(1);
   handle.dispose();
@@ -90,7 +101,7 @@ it("opens an authorized folder with a bounded metadata query and loads version h
 
 it("opens a new file request in its folder and assigns an open request by account login", async () => {
   const host = document.createElement("div");
-  const open = vi.fn();
+  const open = vi.fn(), openAction = vi.fn();
   let pending = Promise.resolve();
   const call = vi.fn(async (model, method, args) => {
     if (method === "erp_assign_user") return true;
@@ -100,7 +111,7 @@ it("opens a new file request in its folder and assigns an open request by accoun
     return { records: [], length: 0 };
   });
   const handle = await workspace({
-    rpc: { call }, host, open, currentCompanyId: 7, editorLocale: { lang: "en_US" },
+    rpc: { call }, host, open, openAction, currentCompanyId: 7, editorLocale: { lang: "en_US" },
     run: (job: () => Promise<void>) => { pending = job(); }, notice: vi.fn(),
   } as unknown as ClientActionEnvironment);
   const action = (label: string) => [...host.querySelectorAll("button")].find((item) => item.textContent === label)!;
@@ -111,9 +122,15 @@ it("opens a new file request in its folder and assigns an open request by accoun
   await vi.waitFor(() => expect(host.textContent).toContain("Proof"));
   action("Request a file").click();
   await pending;
-  await vi.waitFor(() => expect(open).toHaveBeenCalledWith(expect.objectContaining({
-    res_model: "documents.request", context: expect.objectContaining({ default_folder_id: 12 }),
-  })));
+  expect(openAction).toHaveBeenCalledWith({
+    xmlId: "documents.request_action", viewMode: "form", domain: [], context: { default_folder_id: 12 },
+  });
+  action("Proof").click();
+  await pending;
+  expect(open).toHaveBeenCalledWith({
+    type: "ir.actions.act_window", name: "File request", res_model: "documents.request", res_id: 19,
+    views: [[false, "form"]], target: "current",
+  });
   host.querySelector<HTMLInputElement>("tbody details input")!.value = "records@example.test";
   action("Assign").click();
   await pending;

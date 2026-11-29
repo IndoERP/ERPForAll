@@ -13,6 +13,24 @@
       </list>
     </field>
   </record>
+  <record id="document_form" model="ir.ui.view">
+    <field name="name">Signing document</field>
+    <field name="model">sign.document</field>
+    <field name="arch" type="xml">
+      <form string="Signing Document" create="0" edit="0" delete="0">
+        <sheet>
+          <group>
+            <field name="name"/>
+            <field name="source_attachment_id"/>
+            <field name="source_sha256"/>
+            <field name="sealed_attachment_id" invisible="not sealed_attachment_id"/>
+            <field name="sealed_sha256" invisible="not sealed_attachment_id"/>
+            <field name="certificate_sha256" invisible="not sealed_attachment_id"/>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
   <record id="template_document_list" model="ir.ui.view">
     <field name="name">Signing template documents</field>
     <field name="model">sign.document</field>
@@ -36,6 +54,23 @@
       </list>
     </field>
   </record>
+  <record id="recipient_form" model="ir.ui.view">
+    <field name="name">Signing recipient</field>
+    <field name="model">sign.recipient</field>
+    <field name="arch" type="xml">
+      <form string="Signing Recipient" create="0" edit="0" delete="0">
+        <sheet>
+          <group>
+            <field name="name"/>
+            <field name="email"/>
+            <field name="role"/>
+            <field name="sequence"/>
+            <field name="state" widget="badge"/>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
   <record id="evidence_list" model="ir.ui.view">
     <field name="name">Signing evidence</field>
     <field name="model">sign.evidence</field>
@@ -45,6 +80,21 @@
         <field name="recipient_id"/>
         <field name="occurred_epoch"/>
       </list>
+    </field>
+  </record>
+  <record id="evidence_form" model="ir.ui.view">
+    <field name="name">Signing evidence detail</field>
+    <field name="model">sign.evidence</field>
+    <field name="arch" type="xml">
+      <form string="Signing Evidence" create="0" edit="0" delete="0">
+        <sheet>
+          <group>
+            <field name="name"/>
+            <field name="recipient_id"/>
+            <field name="occurred_epoch"/>
+          </group>
+        </sheet>
+      </form>
     </field>
   </record>
   <record id="request_list" model="ir.ui.view">

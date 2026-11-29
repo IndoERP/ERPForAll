@@ -40,7 +40,10 @@ it("keeps unsaved recipients in the draft and sends only after saving their orde
   expect(rpc.call.mock.calls.at(-2)?.[2].recipients).toEqual([
     { name: "Nadia", email: "nadia@example.invalid", role: "signer", sequence: 1 },
   ]);
-  expect(open).toHaveBeenCalled();
+  expect(open).toHaveBeenCalledWith({
+    type: "ir.actions.act_window", name: "Signing request", res_model: "sign.request", res_id: 6,
+    views: [[false, "form"]], target: "current",
+  });
   expect(handle.edits?.dirty()).toBe(false);
   handle.dispose();
 });
