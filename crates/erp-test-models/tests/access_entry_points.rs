@@ -1910,6 +1910,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "after the caller's write check on the templates whose `uom_id` changes, searches their variants (archived too) and calls the `_update_uom` hook on them with privileges and `skip_uom_conversion`, as the reference ERP's template write does (`product_template.py:839`), so documents of dependent addons follow the unit change; base product's hook changes nothing and the target unit was validated and registered first",
     ),
     (
+        "project/project.rs::write",
+        1,
+        "after the base write checked the caller's write right on the projects (record rules included), searches every task of those projects, archived ones and ones a record rule hides from the caller included, and writes only their `company_id` to the project's new company: a task of a project has its project's company (`_check_company_project`), so a task left behind would stay visible in the old company only and break that rule; the project rows are fenced first, reads no task field and returns nothing (test: access.rs, a_project_move_takes_the_tasks_its_manager_cannot_see)",
+    ),
+    (
         "purchase_stock/buy_route.rs::provision",
         1,
         "the addon loader or an authorized warehouse creation provisions one generated Buy rule for each eligible warehouse using its own company, receiving operation and locations; a rule already serving the same company or shared destination prevents a duplicate",

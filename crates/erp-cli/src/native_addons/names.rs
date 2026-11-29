@@ -52,6 +52,7 @@ pub const LINKED: &[&str] = &[
     "membership",
     "point_of_sale",
     "pos_restaurant",
+    "project",
 ];
 
 /// The reason for an addon that is only its manifest and its dependency declaration: offering it
