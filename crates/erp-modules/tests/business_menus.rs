@@ -84,9 +84,16 @@ fn shipped_business_apps_have_operational_homes_and_active_menus_have_icons() {
                                 ("web_icon", FieldValue::Text(icon)) => {
                                     menu.icon = Some(icon.clone())
                                 }
-                                ("action", FieldValue::Eval { expr, .. })
-                                    if expr.as_str() == "False" =>
-                                {
+                                ("action", FieldValue::Eval { expr, .. }) => {
+                                    // The loader maps None to a null reference. Boolean False is
+                                    // a distinct value and cannot be assigned to ir.ui.menu.action.
+                                    let ast = erp_expr::parse(expr.as_str()).unwrap();
+                                    let value = erp_expr::eval_ast(
+                                        &ast,
+                                        &erp_expr::EvalContext::standard(),
+                                    )
+                                    .unwrap();
+                                    assert_eq!(value, erp_expr::ExprValue::None, "{key}.action");
                                     menu.action = None;
                                 }
                                 ("active", FieldValue::Eval { expr, .. }) => {

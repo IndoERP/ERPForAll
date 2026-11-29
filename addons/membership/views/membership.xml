@@ -466,7 +466,7 @@
     </menuitem>
   </menuitem>
   <!-- Clear the action also on databases upgrading from an actionable root. -->
-  <record id="menu_membership" model="ir.ui.menu"><field name="action" eval="False"/></record>
+  <record id="menu_membership" model="ir.ui.menu"><field name="action" eval="None"/></record>
   <record id="menu_cards" model="ir.ui.menu"><field name="web_icon">lucide:contact</field></record>
   <record id="menu_redeem" model="ir.ui.menu"><field name="web_icon">lucide:gift</field></record>
   <record id="menu_vouchers" model="ir.ui.menu"><field name="web_icon">lucide:ticket</field></record>

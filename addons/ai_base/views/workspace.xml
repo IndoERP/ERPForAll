@@ -8,5 +8,5 @@
   <menuitem id="workspace_menu" name="AI Assistant" groups="base.group_user"
             web_icon="lucide:message-square" sequence="20"/>
   <!-- Clear the action also on databases upgrading from an actionable root. -->
-  <record id="workspace_menu" model="ir.ui.menu"><field name="action" eval="False"/></record>
+  <record id="workspace_menu" model="ir.ui.menu"><field name="action" eval="None"/></record>
 </erp>
