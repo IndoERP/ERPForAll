@@ -3,7 +3,7 @@ summary = "Journals, ledgers, taxes, invoices and payments"
 category = "Accounting"
 author = "Arkana"
 license = "MIT OR Apache-2.0"
-version = "1.17.0"
+version = "1.18.0"
 required_migrations = ["migrations/1.17/post-procurement-ledger.sql"]
 depends = ["base", "web", "product", "analytic"]
 application = true
@@ -30,6 +30,7 @@ data = [
     "views/res_company_views.xml",
     "views/account_payment_term_views.xml",
     "views/account_menus.xml",
+    "views/res_partner_bank_views.xml",
     "views/account_dashboard_views.xml",
     "views/account_move_views.xml",
     "views/account_invoice_views.xml",

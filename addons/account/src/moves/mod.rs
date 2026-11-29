@@ -124,6 +124,45 @@ pub struct AccountMove {
         string = "Partner"
     )]
     pub partner_id: Option<RecId>,
+    /// The bank account the amount is paid to: one of the company's own accounts on a customer
+    /// invoice or vendor credit note, one of the partner's on a vendor bill or customer credit
+    /// note (`crate::invoice::bank`).
+    #[field(
+        many2one,
+        comodel = "res.partner.bank",
+        check_company = true,
+        copy = false,
+        ondelete = "restrict",
+        index = "btree_not_null",
+        string = "Recipient Bank"
+    )]
+    pub partner_bank_id: Option<RecId>,
+    /// The live account for a draft document preview. Issued reports never prefetch its live bank.
+    #[field(
+        many2one,
+        comodel = "res.partner.bank",
+        compute = "_compute_draft_recipient_bank",
+        string = "Draft Receiving Bank"
+    )]
+    pub draft_recipient_bank_id: Option<RecId>,
+    /// Payment instructions fixed when the customer invoice was issued.
+    #[field(
+        text,
+        readonly = true,
+        copy = false,
+        string = "Issued Bank Instructions"
+    )]
+    pub issued_bank_instructions: Option<Arc<str>>,
+    /// Whose bank accounts `partner_bank_id` may hold: the company's partner on a customer
+    /// invoice or vendor credit note, the commercial partner otherwise.
+    #[field(
+        many2one,
+        comodel = "res.partner",
+        compute = "_compute_bank_partner_id",
+        check_company = false,
+        string = "Bank Account Holder"
+    )]
+    pub bank_partner_id: Option<RecId>,
     /// The payment whose entry this is; written by the payment service only.
     #[field(
         many2one,
@@ -339,6 +378,21 @@ impl AccountMove {
                 values.insert("currency_id".to_owned(), Value::Int(currency));
             }
         }
+        // a new customer invoice or vendor credit note proposes the company's bank account; only
+        // for the move type defaulted here, never for a type the caller gives with the record
+        let defaulted_type = match values.get("move_type") {
+            Some(Value::Str(kind)) if names.iter().any(|n| n == "move_type") => Some(kind.clone()),
+            _ => None,
+        };
+        if names.iter().any(|n| n == "partner_bank_id")
+            && !values.contains_key("partner_bank_id")
+            && let Some(company) = company
+            && let Some(kind) = defaulted_type
+            && let Some(bank) =
+                crate::invoice::bank::company_default_bank(tx, env, company, &kind).await?
+        {
+            values.insert("partner_bank_id".to_owned(), Value::Int(bank));
+        }
         Ok(values)
     }
     /// Fills the defaults of a draft and checks the balance of the new
@@ -352,12 +406,15 @@ impl AccountMove {
     ) -> Result<Records> {
         let env = this.env().clone();
         let skip = skip_balance_check(&env)?;
-        refuse_context_defaults(&env, &["state", PAYMENT_LINK])?;
+        refuse_context_defaults(&env, &["state", PAYMENT_LINK, "issued_bank_instructions"])?;
         refuse_sync_owned_defaults(&env)?;
+        let mut bank_defaults = crate::invoice::bank::DefaultBanks::new();
         for vals in &mut vals_list {
             refuse_state(vals, "state")?;
             refuse_sync_owned(vals)?;
             refuse_payment_link(vals)?;
+            refuse_issued_instructions(vals)?;
+            vals.insert("issued_bank_instructions".into(), Cell::Null);
             // given with the record, so no default (context or stored) can stand in for Post
             if !vals.contains("state") {
                 vals.insert("state".into(), Cell::Str("draft".into()));
@@ -365,6 +422,7 @@ impl AccountMove {
             crate::invoice::prepare_create(tx, &env, vals).await?;
             fill_defaults(tx, &env, vals).await?;
             crate::invoice::fill_create_taxes(tx, &env, vals).await?;
+            crate::invoice::bank::fill_create_bank(tx, &env, vals, &mut bank_defaults).await?;
         }
         let records = unchecked(this.as_records());
         let created = sup.call(tx, &records, (vals_list,)).await?;
@@ -392,6 +450,7 @@ impl AccountMove {
     ) -> Result<()> {
         refuse_state(&vals, "state")?;
         refuse_payment_link(&vals)?;
+        refuse_issued_instructions(&vals)?;
         let skip = skip_balance_check(this.env())?;
         if vals.contains("journal_id") && !vals.contains("name") {
             vals.insert("name".into(), Cell::Null);
@@ -431,7 +490,41 @@ impl AccountMove {
             .await?;
         }
         refuse_sync_owned(&vals)?;
-        sup.call(tx, &unchecked(this.as_records()), (vals,)).await?;
+        let records = this.as_records();
+        let changes = crate::invoice::bank::write_bank_changes(tx, records, &vals).await?;
+        if records.len() == 1 {
+            if let Some(bank) = changes.assign.keys().next() {
+                vals.insert("partner_bank_id".into(), Cell::Id(*bank));
+            } else if !changes.clear.is_empty() {
+                vals.insert("partner_bank_id".into(), Cell::Null);
+            }
+            sup.call(tx, &unchecked(records), (vals,)).await?;
+        } else if changes.clear.is_empty() && changes.assign.is_empty() {
+            sup.call(tx, &unchecked(records), (vals,)).await?;
+        } else {
+            // Keep shared relation commands on the original batch. Clear obsolete choices before
+            // changing the holder, then apply each replacement against its final holder.
+            tx.savepoint(async move |tx| {
+                if !changes.clear.is_empty() {
+                    records
+                        .browse(changes.clear)?
+                        .write(tx, RawVals::new().set_cell("partner_bank_id", Cell::Null))
+                        .await?;
+                }
+                sup.call(tx, &unchecked(records), (vals,)).await?;
+                for (bank, ids) in changes.assign {
+                    records
+                        .browse(ids)?
+                        .write(
+                            tx,
+                            RawVals::new().set_cell("partner_bank_id", Cell::Id(bank)),
+                        )
+                        .await?;
+                }
+                Ok(())
+            })
+            .await?;
+        }
         if sync && redated {
             crate::invoice::sync_lines_redated(tx, this.env(), &this.ids()).await?;
         } else if sync {
@@ -502,6 +595,15 @@ fn refuse_sync_owned_defaults(env: &Env) -> Result<()> {
              entry is computed from its lines."
         ))),
     }
+}
+
+fn refuse_issued_instructions(vals: &RawVals) -> Result<()> {
+    if vals.contains("issued_bank_instructions") {
+        return Err(Error::user(
+            "The bank instructions of an issued invoice are set only when it is posted.",
+        ));
+    }
+    Ok(())
 }
 
 /// The entry's link to its payment, set by the payment service only.

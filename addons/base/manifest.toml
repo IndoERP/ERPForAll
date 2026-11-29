@@ -5,7 +5,7 @@ summary = "The kernel of ERPForAll, needed for every installation"
 category = "Hidden"
 author = "Arkana"
 license = "MIT OR Apache-2.0"
-version = "1.24.3"
+version = "1.25.0"
 auto_install = true
 depends = []
 # Loaded by the data loader. ir.capability: which groups hold the core capabilities.
@@ -31,6 +31,7 @@ data = [
     "data/currency_views.xml",
     "data/country_views.xml",
     "data/partner_views.xml",
+    "data/partner_bank_views.xml",
     "data/technical_views.xml",
 ]
 # Loaded only when the database is created with demo data: invented partners, extra active currencies and
@@ -39,4 +40,5 @@ demo = [
     "demo/res_currency_demo.xml",
     "demo/res_currency_rate_demo.xml",
     "demo/res_partner_demo.xml",
+    "demo/res_partner_bank_demo.xml",
 ]
