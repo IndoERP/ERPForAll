@@ -66,6 +66,7 @@ pub(crate) async fn invoice(
             Cell::Str(if refund { "out_refund" } else { "out_invoice" }.into()),
         )
         .set_cell("ref", r.cell(tx, "name").await?)
+        .set_cell("invoice_origin", r.cell(tx, "name").await?)
         .set_cell("journal_id", cfg.cell(tx, "sale_journal_id").await?)
         .set_cell("partner_id", r.cell(tx, "partner_id").await?)
         .set_cell("invoice_date", r.cell(tx, "business_date").await?)

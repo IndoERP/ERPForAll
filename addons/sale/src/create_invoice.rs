@@ -92,13 +92,19 @@ async fn create_draft(tx: &mut Transaction, order: &Records, order_id: i64) -> R
     let limit = erp_sdk::params::get_int(tx, &crate::ADDON, LIMIT_KEY).await?;
     let (move_type, items) = invoice_items(tx, &env, order_id, limit).await?;
     let is_refund = move_type == "out_refund";
-    let vals = RawVals::new()
+    let name = order.cell(tx, "name").await?;
+    let mut vals = RawVals::new()
         .set_cell("move_type", Cell::Str(move_type.into()))
         .set_cell("company_id", company)
-        .set_cell("ref", order.cell(tx, "name").await?)
+        .set_cell("ref", name.clone())
+        .set_cell("invoice_origin", name)
         .set_cell("partner_id", order.cell(tx, "partner_invoice_id").await?)
         .set_cell("currency_id", order.cell(tx, "currency_id").await?)
         .set_commands("invoice_line_ids", items);
+    // without an order salesperson the invoice takes Accounting's default
+    if let salesperson @ Cell::Id(_) = order.cell(tx, "user_id").await? {
+        vals.insert("invoice_user_id".into(), salesperson);
+    }
     let invoice = invoices.create(tx, vec![vals]).await?;
     invoice.check_access(tx, Operation::Read).await?;
     let views = tx.query(

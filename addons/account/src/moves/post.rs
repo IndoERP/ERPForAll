@@ -52,7 +52,7 @@ pub const POSTER_GROUP: &str = "account.group_account_user";
 
 /// What a caller may still change on a posted or cancelled entry: its reference. Every other
 /// field is refused by name, the invoice fields included (due date, totals, payment state, invoice
-/// lines). Observed: the reference refuses its posted readonly fields (lines, invoice lines,
+/// lines, salesperson, source document). Observed: the reference refuses its posted readonly fields (lines, invoice lines,
 /// dates, partner, currency, payment terms,
 /// refused at `:4061-4071`) and leaves the rest to its views. Modified: a default-deny list in
 /// the ORM (R1b; the payment fields of its list are written by the payment slice,
@@ -1214,7 +1214,8 @@ pub async fn reverse_move_with_options(
             .query(
                 "SELECT m.state::text, m.name::text, m.move_type::text, m.journal_id::int8, \
                         m.company_id::int8, m.currency_id::int8, m.partner_id::int8, m.date, \
-                        COALESCE(c.account_storno, false) \
+                        COALESCE(c.account_storno, false), m.invoice_user_id::int8, \
+                        m.invoice_origin::text \
                  FROM account_move m \
                  JOIN res_company c ON c.id = m.company_id \
                  WHERE m.id = $1",
@@ -1236,6 +1237,8 @@ pub async fn reverse_move_with_options(
         let partner_id: Option<i64> = hrow.try_get(6).map_err(db)?;
         let _orig_date: Date = hrow.try_get(7).map_err(db)?;
         let storno: bool = hrow.try_get(8).map_err(db)?;
+        let salesperson: Option<i64> = hrow.try_get(9).map_err(db)?;
+        let origin: Option<String> = hrow.try_get(10).map_err(db)?;
 
         let journal_id = override_journal.unwrap_or(orig_journal_id);
         let rev_type = match orig_type.as_str() {
@@ -1271,6 +1274,19 @@ pub async fn reverse_move_with_options(
             mvals.insert("partner_id".into(), Cell::Id(pid));
         }
         mvals.insert("ref".into(), Cell::Str(ref_label.into()));
+        // a credit note keeps the salesperson (an empty one too, so no default stands in) and
+        // the source document of the invoice it corrects
+        if crate::invoice::is_sale(rev_type) {
+            mvals.insert(
+                "invoice_user_id".into(),
+                salesperson.map_or(Cell::Null, Cell::Id),
+            );
+        }
+        if crate::invoice::is_invoice(rev_type)
+            && let Some(origin) = origin
+        {
+            mvals.insert("invoice_origin".into(), Cell::Str(origin.into()));
+        }
 
         let unchecked_moves = super::unchecked(&env.records("account.move")?);
         let created = unchecked_moves.create(tx, vec![mvals]).await?;

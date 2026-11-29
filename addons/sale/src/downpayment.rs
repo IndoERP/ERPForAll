@@ -316,16 +316,21 @@ impl SaleAdvancePaymentInv {
                         )],
                     );
 
-                let inv_vals = RawVals::new()
+                let mut inv_vals = RawVals::new()
                     .set_cell("move_type", Cell::Str("out_invoice".into()))
                     .set_cell("company_id", company)
-                    .set_cell("ref", Cell::Str(order_name.into()))
+                    .set_cell("ref", Cell::Str(order_name.as_str().into()))
+                    .set_cell("invoice_origin", Cell::Str(order_name.into()))
                     .set_cell(
                         "partner_id",
                         order_raw.cell(tx, "partner_invoice_id").await?,
                     )
                     .set_cell("currency_id", currency_cell)
                     .set_commands("invoice_line_ids", [Command::create(inv_line)]);
+                // without an order salesperson the invoice takes Accounting's default
+                if let salesperson @ Cell::Id(_) = order_raw.cell(tx, "user_id").await? {
+                    inv_vals.insert("invoice_user_id".into(), salesperson);
+                }
 
                 let invoice = invoices.create(tx, vec![inv_vals]).await?;
                 invoice.check_access(tx, Operation::Read).await?;
