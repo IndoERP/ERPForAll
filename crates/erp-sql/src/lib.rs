@@ -49,7 +49,7 @@ pub use erp_registry::ident::{index_name, quote, quote_arc, shorten_identifier};
 /// (`E'a\\b'`, backslashes and quotes doubled), which means the same whatever the server's
 /// `standard_conforming_strings` is; text without one is the plain form.
 pub fn literal(text: &str) -> String {
-    debug_assert!(!text.contains('\0'), "NUL byte in literal {text:?}");
+    debug_assert!(!text.contains('\0'), "NUL byte in literal");
     let quoted = text.replace('\'', "''");
     if text.contains('\\') {
         format!("E'{}'", quoted.replace('\\', "\\\\"))
@@ -79,6 +79,18 @@ pub(crate) fn validate_language(lang: Option<&str>) -> erp_fields::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn nul_diagnostic_omits_the_input() {
+        let panic = std::panic::catch_unwind(|| literal("sample\0value"))
+            .expect_err("input with a NUL byte must be rejected");
+        let message = panic
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+        assert!(message == Some("NUL byte in literal"));
+    }
 
     #[test]
     fn quoting() {

@@ -301,9 +301,9 @@ async fn a_refused_rpc_call_has_one_warn_line_with_the_id_of_its_response() {
         ]
     );
     let lines = f.log.matching(id);
-    assert_eq!(lines.len(), 1, "{:#?}", f.log.lines());
+    assert_eq!(lines.len(), 1);
     let line = &lines[0];
-    assert!(line.contains(" WARN  erp::rpc: rpc call refused"), "{line}");
+    assert!(line.contains(" WARN  erp::rpc: rpc call refused"));
     for part in [
         "status=400",
         "name=werkzeug.exceptions.BadRequest",
@@ -312,16 +312,12 @@ async fn a_refused_rpc_call_has_one_warn_line_with_the_id_of_its_response() {
         &format!("uid={}", f.uid),
         &format!("request_id={id}"),
     ] {
-        assert!(line.contains(part), "{part} missing in {line}");
+        assert!(line.contains(part), "missing expected log field {part}");
     }
-    assert!(
-        !line.contains("addon="),
-        "no WASM addon on a native method: {line}"
-    );
+    assert!(!line.contains("addon="), "no WASM addon on a native method");
     assert!(
         f.log.lines().iter().all(|l| !l.contains(secret)),
-        "no argument value reaches the log: {:#?}",
-        f.log.lines()
+        "an argument value reached the log"
     );
 }
 
@@ -549,9 +545,9 @@ async fn a_client_error_report_is_logged_with_the_user_and_the_failed_calls_id()
     assert!(body.is_empty(), "never echoed");
     let own = header(&response, "x-request-id").to_owned();
     let lines = f.log.matching("client error report");
-    assert_eq!(lines.len(), 1, "{:#?}", f.log.lines());
+    assert_eq!(lines.len(), 1);
     let line = &lines[0];
-    assert!(line.contains(" WARN  erp::client:"), "{line}");
+    assert!(line.contains(" WARN  erp::client:"));
     for part in [
         format!("uid={}", f.uid),
         format!("request_id={own}"),
@@ -562,13 +558,12 @@ async fn a_client_error_report_is_logged_with_the_user_and_the_failed_calls_id()
         r#"text="call failed""#.to_owned(),
         r#"stack="at foo (a.js:1:1)\nat bar""#.to_owned(),
     ] {
-        assert!(line.contains(&part), "{part} missing in {line}");
+        assert!(line.contains(&part), "missing expected log field {part}");
     }
     assert_eq!(
         f.log.lines().len(),
         1,
-        "one line, one event: {:#?}",
-        f.log.lines()
+        "expected one log line for the event"
     );
 }
 

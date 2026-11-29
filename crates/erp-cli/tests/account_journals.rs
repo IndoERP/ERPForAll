@@ -225,13 +225,14 @@ async fn set_code_length(tx: &mut Transaction, value: i64) -> Result<i64> {
         .await
 }
 
-fn assert_refused(result: Result<impl std::fmt::Debug>, message: &str) {
-    let error = result.unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::Validation, "{error:?}");
+fn assert_refused<T>(result: Result<T>, message: &str) {
+    let Err(error) = result else {
+        panic!("expected the journal operation to be refused");
+    };
+    assert_eq!(error.kind(), ErrorKind::Validation);
     assert!(
         error.message().contains(message),
-        "expected {message:?} in {:?}",
-        error.message()
+        "journal refusal omitted the expected explanation"
     );
 }
 
@@ -1586,7 +1587,7 @@ async fn an_unreadable_default_account_gets_one_refusal_on_every_journal_type_bo
             assert_eq!(
                 error.kind(),
                 ErrorKind::Validation,
-                "{journal_type} journal, account #{account}: {error:?}"
+                "{journal_type} journal, account #{account}"
             );
             assert_eq!(
                 error.message(),

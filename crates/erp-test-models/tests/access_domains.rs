@@ -759,7 +759,7 @@ async fn spec_grp_027_web_read_filters_inaccessible_x2many_records() {
             panic!("a record dictionary")
         };
         let Some(Value::List(lines)) = record.get("some_ids") else {
-            panic!("some_ids as a list: {record:?}")
+            panic!("expected some_ids to be a list")
         };
         lines
             .iter()

@@ -601,9 +601,12 @@ fn assert_error(error: &Error, kind: ErrorKind, message: &str) {
 /// `actual` is `expected`, an access refusal (kind and message).
 #[track_caller]
 fn same_refusal(actual: &Error, expected: &Error) {
-    assert_eq!(expected.kind(), ErrorKind::Access, "{expected:?}");
-    assert_eq!(actual.kind(), expected.kind(), "{actual:?}");
-    assert_eq!(actual.message(), expected.message());
+    assert_eq!(expected.kind(), ErrorKind::Access);
+    assert_eq!(actual.kind(), expected.kind());
+    assert!(
+        actual.message() == expected.message(),
+        "access refusal messages differ"
+    );
 }
 
 fn block_of(env: &Env) -> BlockId {

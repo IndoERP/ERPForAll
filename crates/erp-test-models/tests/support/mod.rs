@@ -80,7 +80,10 @@ pub fn ids(records: &erp_sdk::Records) -> Vec<i64> {
 
 /// Rows of a raw query as text cells (`NULL` → `None`).
 pub async fn rows(tx: &mut Transaction, sql: &str) -> Vec<Vec<Option<String>>> {
-    let rows = tx.query(sql, &[]).await.expect(sql);
+    let rows = tx
+        .query(sql, &[])
+        .await
+        .unwrap_or_else(|_| panic!("fixture query failed"));
     rows.iter()
         .map(|r| {
             (0..r.len())

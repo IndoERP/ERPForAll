@@ -826,7 +826,7 @@ fn record<'a>(payload: &'a DecodedPayload, model: &str, id: i64) -> BTreeMap<&'a
         .upserts()
         .iter()
         .find(|r| r.model().as_str() == model && r.id() == id as u64)
-        .unwrap_or_else(|| panic!("no {model} {id} in {payload:?}"));
+        .unwrap_or_else(|| panic!("payload lacks {model} record {id}"));
     found
         .fields()
         .iter()

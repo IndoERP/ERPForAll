@@ -500,7 +500,7 @@ async fn found_about(orm: &Orm, uid: i64, model: &str, doc_model: &str, id: i64)
             assert_eq!(
                 error.kind(),
                 erp_fields::ErrorKind::Access,
-                "{model} search as {uid}: {error:?}"
+                "expected an access refusal for {model} search"
             );
             Vec::new()
         }

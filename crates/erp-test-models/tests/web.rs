@@ -227,10 +227,10 @@ async fn spec_grp_023_web_read_basics() {
     .unwrap();
     let first = support::deep(&with_date[0]);
     let Value::Map(row) = &first else {
-        panic!("{with_date:?}")
+        panic!("expected a record with its write date")
     };
     let Some(Value::Map(author)) = row.get("author_id") else {
-        panic!("{row:?}")
+        panic!("expected an author record")
     };
     assert_eq!(author.get("id"), Some(&int(c.ged)));
     assert!(matches!(author.get("write_date"), Some(Value::DateTime(_))));
@@ -895,7 +895,7 @@ async fn spec_grp_032_web_save_multi_keeps_values_that_render_alike() {
         .iter()
         .map(|r| match support::deep(r) {
             Value::Map(m) => m.get("char").cloned().unwrap(),
-            other => panic!("not a record: {other:?}"),
+            _ => panic!("expected a record"),
         })
         .collect();
     assert_eq!(chars, vec![s("NaN"), s("inf"), s("1"), s("1.0")]);

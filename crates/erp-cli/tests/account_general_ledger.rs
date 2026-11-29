@@ -234,7 +234,7 @@ async fn oracle() {
     let mut sums = [Decimal::ZERO; 3];
     let mut codes = Vec::new();
     for row in accounts {
-        assert_eq!(row["level"], 0, "{row}");
+        assert!(row["level"] == 0, "expected a top-level ledger account");
         let id = LineId::parse(line_id(row)).unwrap();
         let account = id.segments()[1].value().parse::<i64>().unwrap();
         assert_eq!(line_id(row), account_id(report, account));

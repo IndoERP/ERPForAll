@@ -150,7 +150,7 @@ async fn password_login_and_its_refusals() {
         let refused = login(&w.auth, who, password).await;
         let error: Error = match refused {
             Err(e) => e.into(),
-            Ok(_) => panic!("{who}/{password} logged in"),
+            Ok(_) => panic!("login unexpectedly accepted invalid credentials"),
         };
         assert_eq!(
             (error.kind(), error.message()),
@@ -1635,7 +1635,7 @@ async fn until_count(h: &erp_testkit::Harness, from: &str, n: i64) {
     while count(h, from).await != n {
         assert!(
             started.elapsed() < Duration::from_secs(30),
-            "{from} never had {n} rows"
+            "timed out waiting for {n} rows"
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }

@@ -67,7 +67,7 @@ pub fn is_valid_pg_name(name: &str) -> bool {
 ///
 /// Identifiers come from the registry, which rejects NUL bytes; PostgreSQL would reject them too.
 pub fn quote(ident: &str) -> String {
-    debug_assert!(!ident.contains('\0'), "NUL byte in identifier {ident:?}");
+    debug_assert!(!ident.contains('\0'), "NUL byte in identifier");
     format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
@@ -79,6 +79,18 @@ pub fn quote_arc(ident: &str) -> std::sync::Arc<str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn nul_diagnostic_omits_the_input() {
+        let panic = std::panic::catch_unwind(|| quote("sample\0value"))
+            .expect_err("input with a NUL byte must be rejected");
+        let message = panic
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+        assert!(message == Some("NUL byte in identifier"));
+    }
 
     #[test]
     fn crc32_matches_zlib() {

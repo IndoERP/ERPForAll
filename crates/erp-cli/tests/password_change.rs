@@ -1077,20 +1077,26 @@ async fn access_manager_resets_a_user_with_a_unicode_password_and_it_is_audited(
     let event = stderr
         .lines()
         .find(|l| l.contains("password_changed"))
-        .unwrap_or_else(|| panic!("no audit event in server stderr:\n{stderr}"));
+        .expect("missing password change audit event");
     let tokens: Vec<&str> = event.split_whitespace().collect();
     for want in [
         format!("actor={manager_uid}"),
         format!("target_user={target}"),
         "event=password_changed".to_owned(),
     ] {
-        assert!(tokens.contains(&want.as_str()), "{want} not in {event}");
+        assert!(
+            tokens.contains(&want.as_str()),
+            "missing audit field {want}"
+        );
     }
     assert!(
         tokens.iter().any(|t| t.starts_with("operation=")),
-        "{event}"
+        "missing audit operation"
     );
-    assert!(tokens.iter().any(|t| t.starts_with("client=")), "{event}");
+    assert!(
+        tokens.iter().any(|t| t.starts_with("client=")),
+        "missing audit client"
+    );
     assert_eq!(
         stderr
             .lines()

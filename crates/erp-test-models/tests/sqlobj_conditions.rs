@@ -88,12 +88,24 @@ fn assert_no_server_text(error: &Error) {
     let context = server
         .where_()
         .expect("a raise in a DO block has a CONTEXT line");
-    assert_eq!(server.message(), RAISED);
-    assert_eq!(server.detail(), Some(DETAIL));
-    assert_eq!(server.hint(), Some(HINT));
+    assert!(
+        server.message() == RAISED,
+        "unexpected database error message"
+    );
+    assert!(
+        server.detail() == Some(DETAIL),
+        "unexpected database error detail"
+    );
+    assert!(
+        server.hint() == Some(HINT),
+        "unexpected database error hint"
+    );
     let shown = format!("{error} {} {:?}", error.message(), error.context());
     for secret in [RAISED, DETAIL, HINT, context] {
-        assert!(!shown.contains(secret), "{secret:?} leaked into {shown}");
+        assert!(
+            !shown.contains(secret),
+            "database error text reached the public diagnostic"
+        );
     }
 }
 

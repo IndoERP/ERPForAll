@@ -663,7 +663,7 @@ pub async fn until_count(h: &Harness, from: &str, expected: i64) {
         }
         assert!(
             started.elapsed() < Duration::from_secs(30),
-            "{from} counted {found}, expected {expected}"
+            "timed out with {found} rows, expected {expected}"
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
