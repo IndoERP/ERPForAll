@@ -2684,6 +2684,7 @@ dependencies = [
  "erp-addon-mail",
  "erp-addon-uom",
  "erp-addon-web",
+ "erp-data",
  "erp-fields",
  "erp-modules",
  "erp-orm",
