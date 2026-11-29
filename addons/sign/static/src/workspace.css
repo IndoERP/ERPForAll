@@ -1,86 +1,433 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 .sign-editor {
-  padding: 1rem;
+  --sign-gutter: clamp(0.75rem, 2vw, 1.75rem);
   display: grid;
-  grid-template-columns: minmax(16rem, 1fr) minmax(16rem, 21rem);
-  gap: 0.8rem 1rem;
+  grid-template-columns: minmax(0, 1fr) clamp(17rem, 27vw, 22rem);
+  column-gap: clamp(0.75rem, 1.5vw, 1.25rem);
   align-items: start;
+  padding: 0 var(--sign-gutter) var(--sign-gutter);
+  color: var(--text);
 }
-.sign-editor > p,
-.sign-editor > .sign-editor-toolbar {
-  grid-column: 1/-1;
+
+.sign-editor-header {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 1rem;
+  padding-block: 0.85rem;
+}
+
+.sign-document-controls,
+.sign-draft-actions,
+.sign-inspector-actions {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem;
+}
+
+.sign-document-controls {
+  flex: 1 1 18rem;
+}
+
+.sign-document-controls > label {
+  min-width: 0;
+  max-width: min(100%, 25rem);
+  flex: 0 1 17.5rem;
+}
+
+.sign-editor .erp-button {
+  min-height: 2.125rem;
+  padding: 0.35rem 0.65rem;
+  border-radius: var(--radius-control);
+  line-height: 1.25;
+}
+
+.sign-editor .erp-icon {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+
+.sign-editor .sign-icon-button {
+  flex: none;
+  inline-size: 2.25rem;
+  min-block-size: 2.25rem;
+  padding: 0;
+}
+
+.sign-editor-status {
+  grid-column: 1 / -1;
+  margin: 0 0 0.8rem;
+  color: var(--muted);
+}
+
+.sign-editor-status:empty {
   margin: 0;
 }
-.sign-editor-toolbar,
-.sign-field-list {
+
+.sign-editor-status[data-tone="error"] {
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--danger-line);
+  border-radius: var(--radius-control);
+  background: var(--danger-bg);
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.sign-editor-viewer,
+.sign-editor-inspector {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+
+.sign-viewer-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.8rem;
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.sign-toolbar-group {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
+  gap: 0.35rem;
 }
-.sign-editor aside {
-  padding: 1rem;
-  border: 1px solid var(--erp-border, #d0d9db);
-  border-radius: 0.6rem;
-  display: grid;
-  gap: 0.55rem;
+
+.sign-page-count,
+.sign-zoom-value {
+  min-width: 3.1rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
 }
-.sign-editor h2 {
-  margin: 0.3rem 0;
-  font-size: 1.12rem;
-}
-.sign-editor input:not([type="checkbox"]),
-.sign-editor select {
-  font: inherit;
-  padding: 0.45rem;
-  border: 1px solid #9baaa7;
-  border-radius: 0.35rem;
-  min-width: 0;
-  max-width: 100%;
-}
-.sign-editor aside p {
-  margin: 0.2rem 0;
-}
-.sign-recipients fieldset {
-  min-width: 0;
-  padding: 0.65rem;
-  display: grid;
-  gap: 0.45rem;
-  border: 1px solid #b8c4c2;
-  border-radius: 0.4rem;
-  margin: 0.35rem 0;
-}
+
 .sign-pdf-scroll {
+  box-sizing: border-box;
+  min-height: clamp(16rem, 68vh, 47rem);
+  max-height: clamp(16rem, 68vh, 47rem);
   overflow: auto;
-  background: #e4e9e8;
-  border: 1px solid #c8d3cf;
-  min-height: 14rem;
-  max-height: 72vh;
-  margin-top: 0.6rem;
+  overscroll-behavior-inline: contain;
+  padding: 1rem;
+  border-radius: 0 0 var(--radius-panel) var(--radius-panel);
+  background: var(--surface-subtle);
+  scrollbar-gutter: stable;
 }
+
 .sign-pdf-surface {
   position: relative;
-  margin: 0.7rem auto;
-  box-shadow: 0 2px 7px #24363035;
+  margin-inline: auto;
+  box-shadow: var(--shadow-sm);
   background: white;
 }
+
 .sign-pdf-surface canvas {
   width: 100%;
   height: 100%;
   display: block;
 }
-@media (max-width: 800px) {
-  .sign-editor {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .sign-pdf-scroll {
-    max-height: 60vh;
-  }
-  .sign-editor > p,
-  .sign-editor > .sign-editor-toolbar {
-    grid-column: auto;
-  }
+
+.sign-pdf-surface .erp-page-field {
+  border-color: var(--selected-text);
+  border-radius: 0.25rem;
+  background: var(--selected);
+  color: var(--selected-text);
+  padding-inline: 0.3rem 0.65rem;
+  font-size: clamp(0.65rem, 1vw, 0.8rem);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+
+.sign-pdf-surface .erp-page-field[aria-pressed="true"] {
+  border-color: var(--accent);
+  outline-color: var(--accent);
+}
+
+.sign-pdf-surface .erp-page-field:focus-visible {
+  outline-color: var(--focus);
+}
+
+.sign-pdf-empty {
+  min-height: 14rem;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 0.6rem;
+  text-align: center;
+  padding: 0.75rem;
+}
+
+.sign-pdf-empty h2,
+.sign-pdf-empty p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.sign-pdf-empty h2 {
+  font-size: 1.05rem;
+}
+
+.sign-pdf-empty p {
+  max-width: 28rem;
+  color: var(--muted);
+}
+
+.sign-pdf-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 2.625rem;
+  height: 2.625rem;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--selected-line);
+  background: var(--selected);
+  color: var(--selected-text);
+}
+
+.sign-pdf-empty-icon .erp-icon {
+  width: 1.3rem;
+  height: 1.3rem;
+}
+
+.sign-inspector-panel {
+  min-width: 0;
+  padding: 0.8rem 0.9rem;
+}
+
+.sign-inspector-panel + .sign-inspector-panel {
+  border-top: 1px solid var(--line);
+}
+
+.sign-inspector-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  margin-bottom: 0.55rem;
+}
+
+.sign-inspector-header h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.sign-field-properties,
+.sign-recipient-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 0.6rem 0.55rem;
+}
+
+.sign-control {
+  min-width: 0;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.sign-control > span,
+.sign-required {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 550;
+}
+
+.sign-control input,
+.sign-control textarea,
+.sign-control select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.125rem;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid var(--input-line);
+  border-radius: var(--radius-control);
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+}
+
+.sign-control select {
+  text-overflow: ellipsis;
+}
+
+.sign-control textarea {
+  resize: vertical;
+}
+
+.sign-control :disabled {
+  opacity: 0.6;
+}
+
+.sign-control :focus-visible,
+.sign-required :focus-visible,
+.sign-pdf-scroll:focus-visible,
+.sign-batch-panel summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.sign-field-options {
+  grid-column: 1 / -1;
+}
+
+.sign-required {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+  min-block-size: 2.125rem;
+}
+
+.sign-required input {
+  accent-color: var(--accent);
+}
+
+.sign-inspector-actions,
+.sign-field-list {
+  margin-top: 0.55rem;
+}
+
+.sign-field-list {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.sign-field-list:empty {
+  margin-top: 0;
+}
+
+.sign-field-list .sign-field-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) fit-content(45%);
+  gap: 0.45rem;
+  align-items: center;
+  text-align: start;
+  justify-content: stretch;
+}
+
+.sign-field-row[aria-pressed="true"] {
+  --button-bg: var(--selected);
+  --button-fg: var(--selected-text);
+  --button-border: var(--selected-line);
+}
+
+.sign-field-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sign-field-row-role,
+.sign-inspector-empty,
+.sign-inspector-hint {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.sign-inspector-empty,
+.sign-inspector-hint {
+  margin: 0.55rem 0 0;
+}
+
+.sign-inspector-hint {
+  line-height: 1.45;
+}
+
+.sign-recipient-card {
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  padding: 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+}
+
+.sign-recipient-card + .sign-recipient-card {
+  margin-top: 0.6rem;
+}
+
+.sign-recipient-card legend {
+  padding-inline: 0.3rem;
+  font-weight: 600;
+}
+
+.sign-recipient-card > button {
+  margin-top: 0.55rem;
+}
+
+.sign-recipient-wide {
+  grid-column: 1 / -1;
+}
+
+.sign-batch-panel summary {
+  cursor: pointer;
+  min-height: 1.5rem;
+  font-weight: 600;
+}
+
+.sign-batch-panel p,
+.sign-batch-panel label + label {
+  margin-block: 0.6rem;
+}
+
 .sign-editor [hidden] {
   display: none;
+}
+
+@media (max-width: 760px) {
+  .sign-editor {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0.75rem;
+  }
+
+  .sign-editor-header,
+  .sign-editor-status {
+    margin-bottom: 0;
+  }
+
+  .sign-editor-status:empty {
+    display: none;
+  }
+
+  .sign-pdf-scroll {
+    min-height: 14rem;
+    max-height: max(14rem, 51vh);
+  }
+
+  .sign-pdf-empty {
+    min-height: 11rem;
+  }
+}
+
+@media (max-width: 460px) {
+  .sign-document-controls > label {
+    flex: 1 1 9rem;
+  }
+
+  .sign-draft-actions .erp-button,
+  .sign-document-controls .erp-button {
+    min-height: 2.4rem;
+  }
+
+  .sign-viewer-tools {
+    padding-inline: 0.45rem;
+  }
+
+  .sign-toolbar-group {
+    gap: 0.2rem;
+  }
 }

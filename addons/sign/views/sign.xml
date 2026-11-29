@@ -103,10 +103,29 @@
     <field name="arch" type="xml">
       <list string="Signing Requests">
         <field name="name"/>
-        <field name="state" widget="badge"/>
-        <field name="sender_id"/>
+        <field name="state" widget="badge" options="{'tone_info': ['sent'], 'tone_warning': ['sealing'], 'tone_success': ['completed'], 'tone_danger': ['declined', 'expired'], 'tone_muted': ['draft', 'cancelled']}"/>
+        <field name="sender_id" string="Sender"/>
+        <field name="recipient_ids" string="Recipients"/>
+        <field name="validity_days" string="Validity (days)"/>
         <field name="company_id"/>
       </list>
+    </field>
+  </record>
+  <record id="request_search" model="ir.ui.view">
+    <field name="name">Signing request search</field>
+    <field name="model">sign.request</field>
+    <field name="arch" type="xml">
+      <search>
+        <field name="name"/>
+        <field name="sender_id"/>
+        <field name="template_id"/>
+        <filter name="draft" string="Draft" domain="[('state', '=', 'draft')]"/>
+        <filter name="awaiting_signatures" string="Awaiting signatures" domain="[('state', '=', 'sent')]"/>
+        <filter name="completed" string="Completed" domain="[('state', '=', 'completed')]"/>
+        <separator/>
+        <filter name="by_status" string="Status" context="{'group_by': 'state'}"/>
+        <filter name="by_sender" string="Sender" context="{'group_by': 'sender_id'}"/>
+      </search>
     </field>
   </record>
   <record id="request_form" model="ir.ui.view">
@@ -115,22 +134,25 @@
     <field name="arch" type="xml">
       <form string="Signing Request">
         <header>
-          <button name="action_edit" type="object" string="Edit PDF Fields" class="btn-primary" invisible="state != 'draft'"/>
-          <button name="action_send" type="object" string="Send for Signature" class="btn-primary" invisible="state != 'draft'"/>
+          <button name="action_edit" type="object" string="Prepare PDF and Recipients" class="btn-primary" invisible="state != 'draft'"/>
+          <button name="action_send" type="object" string="Send for Signature" invisible="state != 'draft' or not document_ids or not recipient_ids"/>
           <button name="action_remind" type="object" string="Send Reminders" invisible="state != 'sent'"/>
           <button name="action_cancel" type="object" string="Cancel Request" invisible="state != 'sent'"/>
           <button name="action_retry_seal" type="object" string="Retry Seal" invisible="state != 'sealing' or not seal_error"/>
-          <field name="state" widget="statusbar"/>
+          <field name="state" widget="statusbar" statusbar_visible="draft,sent,sealing,completed"/>
         </header>
         <sheet>
+          <div class="oe_title"><h1><field name="name" readonly="state != 'draft'"/></h1></div>
           <group>
-            <field name="name" readonly="state != 'draft'"/>
-            <field name="company_id" readonly="1"/>
-            <field name="sender_id"/>
-            <field name="template_id"/>
-            <field name="validity_days" readonly="state != 'draft'"/>
-            <field name="seal_error" invisible="not seal_error"/>
-            <field name="evidence_attachment_id" invisible="state != 'completed'"/>
+            <group string="Request">
+              <field name="sender_id" string="Sender"/>
+              <field name="company_id" readonly="1"/>
+            </group>
+            <group string="Signing">
+              <field name="template_id" invisible="not template_id"/>
+              <field name="validity_days" string="Validity (days)" readonly="state != 'draft'"/>
+              <field name="seal_error" invisible="not seal_error"/>
+            </group>
           </group>
           <notebook>
             <page string="Documents" name="documents">
@@ -140,6 +162,9 @@
               <field name="recipient_ids" readonly="1" context="{'list_view_ref': 'sign.recipient_list'}"/>
             </page>
             <page string="Evidence" name="evidence">
+              <group>
+                <field name="evidence_attachment_id" string="Evidence report" invisible="not evidence_attachment_id"/>
+              </group>
               <field name="evidence_ids" readonly="1" context="{'list_view_ref': 'sign.evidence_list'}"/>
             </page>
           </notebook>
@@ -154,8 +179,19 @@
       <list string="Signing Templates">
         <field name="name"/>
         <field name="company_id"/>
+        <field name="document_ids" string="Documents"/>
         <field name="active"/>
       </list>
+    </field>
+  </record>
+  <record id="template_search" model="ir.ui.view">
+    <field name="name">Signing template search</field>
+    <field name="model">sign.template</field>
+    <field name="arch" type="xml">
+      <search>
+        <field name="name"/>
+        <filter name="archived" string="Archived" domain="[('active', '=', False)]"/>
+      </search>
     </field>
   </record>
   <record id="template_form" model="ir.ui.view">
@@ -168,12 +204,17 @@
           <button name="action_prepare" type="object" string="Prepare Request" class="btn-primary" invisible="not active"/>
         </header>
         <sheet>
-          <group>
-            <field name="name"/>
-            <field name="company_id"/>
+          <div class="oe_title"><h1><field name="name"/></h1></div>
+          <group string="Template settings">
+            <field name="id" invisible="1"/>
+            <field name="company_id" readonly="id"/>
             <field name="active"/>
           </group>
-          <field name="document_ids" readonly="1" context="{'list_view_ref': 'sign.template_document_list'}"/>
+          <notebook>
+            <page name="documents" string="Documents">
+              <field name="document_ids" readonly="1" context="{'list_view_ref': 'sign.template_document_list'}"/>
+            </page>
+          </notebook>
         </sheet>
       </form>
     </field>
@@ -182,11 +223,13 @@
     <field name="name">Signing Requests</field>
     <field name="res_model">sign.request</field>
     <field name="view_mode">list,form</field>
+    <field name="search_view_id" ref="request_search"/>
   </record>
   <record id="template_action" model="ir.actions.act_window">
     <field name="name">Signing Templates</field>
     <field name="res_model">sign.template</field>
     <field name="view_mode">list,form</field>
+    <field name="search_view_id" ref="template_search"/>
   </record>
   <menuitem id="sign_menu" name="Sign" action="request_action" groups="base.group_user" web_icon="lucide:pen-tool" sequence="35"/>
   <menuitem id="requests_menu" name="Requests" parent="sign_menu" action="request_action" groups="base.group_user" sequence="10"/>

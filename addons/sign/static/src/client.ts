@@ -4,6 +4,7 @@ import {
   createPageFieldLayer,
   el,
   errorMessage,
+  icon,
   openWorkspacePdf,
   recordFormAction,
   registerClientAction,
@@ -11,6 +12,7 @@ import {
   workspacePage,
   type ClientActionEnvironment,
   type ClientActionHandle,
+  type IconName,
   type PageFieldBox,
   type PdfDocument,
 } from "@erpforall/client";
@@ -65,20 +67,28 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
     page = 1,
     zoom = 1,
     active = "",
-    pendingPdf = false;
+    pendingPdf = false,
+    pageReady = false,
+    loading = true,
+    loaded = false;
+  let retryPreview: () => Promise<void>;
   const text = (label: string, value = "") => {
     const input = el("input");
     input.value = value;
     input.setAttribute("aria-label", label);
-    input.placeholder = label;
     return input;
+  };
+  const labelled = (label: string, control: HTMLElement) => {
+    const field = el("label", undefined, "sign-control");
+    field.append(el("span", label), control);
+    return field;
   };
   const call = (method: string, args: Record<string, unknown>) =>
     env.rpc.call(model, method, { ids: [owner], context, ...args }, { write: true });
   const root = el("section", undefined, "sign-editor"),
-    header = el("div", undefined, "sign-editor-toolbar"),
-    side = el("aside"),
-    viewer = el("section");
+    header = el("header", undefined, "sign-editor-header"),
+    side = el("aside", undefined, "sign-editor-inspector"),
+    viewer = el("section", undefined, "sign-editor-viewer");
   const select = el("select"),
     kind = el("select"),
     role = text(tr("Field role", "Peran bidang"), "signer"),
@@ -99,48 +109,84 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
   const required = el("input");
   required.type = "checkbox";
   required.checked = true;
-  const requiredLabel = el("label", tr("Required", "Wajib"));
+  const requiredLabel = el("label", tr("Required", "Wajib"), "sign-required");
   requiredLabel.prepend(required);
-  const pageLabel = el("span"),
-    status = el("p");
+  const pageLabel = el("span", undefined, "sign-page-count"),
+    zoomLabel = el("span", undefined, "sign-zoom-value"),
+    status = el("p", undefined, "sign-editor-status");
   status.setAttribute("role", "status");
+  pageLabel.setAttribute("aria-live", "polite");
   const surface = el("div", undefined, "sign-pdf-surface"),
     canvas = el("canvas"),
     reader = el("div", undefined, "sign-pdf-scroll");
   const roleList = el("div", undefined, "sign-recipients"),
     fieldsList = el("div", undefined, "sign-field-list");
-  const updateStatus = (s: string) => {
-    if (!disposed) status.textContent = s;
+  const fieldEmpty = el("p", undefined, "sign-inspector-empty");
+  const recipientsEmpty = el("p", tr("No recipients yet.", "Belum ada penerima."), "sign-inspector-empty");
+  const empty = el("div", undefined, "sign-pdf-empty");
+  const emptyIcon = el("span", undefined, "sign-pdf-empty-icon");
+  emptyIcon.append(icon("file-text"));
+  const emptyHeading = el("h2"), emptyMessage = el("p");
+  empty.append(emptyIcon, emptyHeading, emptyMessage);
+
+  const updateStatus = (message: string, failed = false) => {
+    if (disposed) return;
+    status.textContent = message;
+    status.dataset["tone"] = failed ? "error" : "neutral";
   };
-  const generic = (label: string, action: () => Promise<void>, primary = false) =>
-    button(
-      label,
-      () =>
-        env.run(async () => {
-          if (busy) return;
-          busy = true;
-          try {
-            await action();
-          } finally {
-            busy = false;
-          }
-        }),
-      primary ? "erp-button erp-button-primary" : "erp-button",
-    );
+
+  function control(label: string, action: () => void, symbol?: IconName, options: { primary?: boolean; iconOnly?: boolean } = {}) {
+    const node = button(options.iconOnly ? "" : label, action, options.primary ? "erp-button erp-button-primary" : "erp-button");
+    if (symbol) node.prepend(icon(symbol));
+    if (options.iconOnly) {
+      node.setAttribute("aria-label", label);
+      node.title = label;
+      node.classList.add("sign-icon-button");
+    }
+    return node;
+  }
+
+  function generic(label: string, action: () => Promise<void>, symbol?: IconName, primary = false) {
+    return control(label, () => env.run(async () => {
+      if (busy || loading) return;
+      busy = true;
+      syncControls();
+      try {
+        await action();
+      } catch (error) {
+        updateStatus(errorMessage(error), true);
+      } finally {
+        busy = false;
+        if (!disposed) syncControls();
+      }
+    }), symbol, { primary });
+  }
+
   function paint() {
     const fields = source?.fields.filter((f) => f.page === page) ?? [];
+    const focused = document.activeElement as HTMLElement | null;
+    const focusedField = focused && fieldsList.contains(focused) ? focused.dataset["field"] : undefined;
+    const canvasField = focused && layer.element.contains(focused) ? focused.dataset["field"] : undefined;
     layer.paint(fields, active);
+    if (canvasField) [...layer.element.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.dataset["field"] === canvasField)?.focus();
     fieldsList.replaceChildren();
-    for (const f of fields)
-      fieldsList.append(
-        button(
-          (names[f.kind] ?? f.kind) + " · " + f.role,
-          () => {
-            selectField(f.key);
-          },
-          "erp-button",
-        ),
+    for (const f of fields) {
+      const item = control("", () => selectField(f.key), "pen-tool");
+      item.classList.add("sign-field-row");
+      item.dataset["field"] = f.key;
+      item.setAttribute("aria-pressed", String(active === f.key));
+      item.append(
+        el("span", names[f.kind] ?? f.kind, "sign-field-row-type"),
+        el("span", f.role, "sign-field-row-role"),
       );
+      fieldsList.append(item);
+      if (focusedField === f.key) item.focus();
+    }
+    fieldEmpty.hidden = fields.length > 0;
+    fieldEmpty.textContent = source
+      ? tr("No fields on this page.", "Belum ada bidang di halaman ini.")
+      : tr("Add a PDF before placing fields.", "Tambahkan PDF sebelum menempatkan bidang.");
+    syncControls();
   }
   function selectField(key: string) {
     const value = source?.fields.find((f) => f.key === key);
@@ -154,7 +200,7 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
     paint();
   }
   function toggleOptions() {
-    choices.hidden = !(kind.value === "selection" || kind.value === "radio");
+    choicesControl.hidden = choices.hidden = !(kind.value === "selection" || kind.value === "radio");
   }
   function properties() {
     const r = role.value.trim();
@@ -174,7 +220,7 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
     return { role: r, required: required.checked, kind: kind.value, options };
   }
   function add(x: number, y: number) {
-    if (!source || !pdf || pendingPdf) return;
+    if (!source || !pageReady || pendingPdf || disposed) return;
     const f: Field = {
       ...properties(),
       key: "field_" + crypto.randomUUID().slice(0, 8),
@@ -195,7 +241,7 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
       try {
         add(x, y);
       } catch (error) {
-        env.notice(errorMessage(error));
+        updateStatus(errorMessage(error), true);
       }
     },
     select: selectField,
@@ -222,81 +268,138 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
     paint();
   }
   kind.onchange = toggleOptions;
+  const kindControl = labelled(tr("Field type", "Jenis bidang"), kind);
+  const roleControl = labelled(tr("Field role", "Peran bidang"), role);
+  const choicesControl = labelled(tr("Choices, comma-separated", "Pilihan, pisahkan dengan koma"), choices);
+  choicesControl.classList.add("sign-field-options");
   toggleOptions();
-  function nav(label: string, fn: () => void) {
-    return button(label, fn, "erp-button");
+
+  function syncControls() {
+    const available = Boolean(pdf) && !pendingPdf && !loading && !busy;
+    const fieldTools = available && pageReady;
+    const selected = fieldTools && !!active;
+    const ready = loaded && !loading && !busy;
+    select.disabled = !ready || !sources.length;
+    uploadButton.disabled = !ready;
+    saveButton.disabled = !ready;
+    if (sendButton) sendButton.disabled = !ready;
+    side.inert = !ready;
+    layer.element.inert = !fieldTools;
+    for (const input of [kind, role, choices, required]) input.disabled = !fieldTools;
+    addFieldButton.disabled = !fieldTools;
+    propertyActions.hidden = !active;
+    applyFieldButton.disabled = removeFieldButton.disabled = !selected;
+    previousButton.disabled = !available || page <= 1;
+    nextButton.disabled = !available || page >= (pdf?.pages ?? 0);
+    zoomOutButton.disabled = !available || zoom <= 0.5;
+    zoomInButton.disabled = !available || zoom >= 2;
+    pageLabel.textContent = pdf ? page + " / " + pdf.pages : "– / –";
+    zoomLabel.textContent = pdf ? Math.round(zoom * 100) + "%" : "–";
   }
+
+  function previewState(message: string, detail = "", failed = false) {
+    empty.hidden = !message;
+    surface.hidden = !!message;
+    emptyHeading.textContent = message;
+    emptyMessage.textContent = detail;
+    emptyMessage.hidden = !detail;
+    retryButton.hidden = !failed;
+  }
+
   async function draw() {
     const doc = pdf;
-    if (!doc) return;
+    if (!doc || disposed) return;
     drawing?.abort();
     const token = new AbortController();
     drawing = token;
     pendingPdf = true;
+    pageReady = false;
     layer.element.hidden = true;
+    syncControls();
     try {
       const target = page,
         size = await doc.size(target);
       if (token.signal.aborted || disposed) return;
-      const w = Math.max(240, Math.min(820, reader.clientWidth || 720)) * zoom;
+      const viewport = reader.clientWidth || 720;
+      const width = Math.min(820, Math.max(1, viewport - 32)) * zoom;
       const next = el("canvas");
-      await doc.draw(target, next, (w / size.width) * (window.devicePixelRatio || 1), 0, token.signal);
+      await doc.draw(target, next, (width / size.width) * (window.devicePixelRatio || 1), 0, token.signal);
       if (token.signal.aborted || disposed) return;
       canvas.width = next.width;
       canvas.height = next.height;
       canvas.getContext("2d")?.drawImage(next, 0, 0);
-      surface.style.width = w + "px";
+      surface.style.width = width + "px";
       surface.style.aspectRatio = size.width + "/" + size.height;
-      pageLabel.textContent = target + " / " + doc.pages + " · " + Math.round(zoom * 100) + "%";
-      paint();
+      previewState("");
+      pageReady = true;
       layer.element.hidden = false;
+      paint();
     } catch (error) {
-      if (!token.signal.aborted) throw error;
+      if (!token.signal.aborted && !disposed) {
+        retryPreview = draw;
+        previewState(tr("PDF preview unavailable", "Pratinjau PDF tidak tersedia"), errorMessage(error), true);
+      }
     } finally {
-      if (drawing === token) pendingPdf = false;
+      if (drawing === token) {
+        pendingPdf = false;
+        if (!disposed) syncControls();
+      }
     }
   }
+
   async function view(id: number) {
     const ticket = ++serial;
     drawing?.abort();
     const old = pdf;
     pdf = undefined;
+    pendingPdf = pageReady = false;
     if (old) await old.close();
     if (ticket !== serial || disposed) return;
-    source = sources.find((s) => s.id === id);
+    source = sources.find((document) => document.id === id);
+    downloadLink.hidden = !source;
+    if (source) downloadLink.href = "/erp/content/" + source.attachment;
+    else downloadLink.removeAttribute("href");
     page = 1;
     zoom = 1;
     active = "";
     paint();
-    surface.hidden = true;
     if (!source) {
-      pageLabel.textContent = "";
-      updateStatus(tr("Add a PDF to place signing fields.", "Tambahkan PDF untuk menempatkan bidang."));
+      previewState(
+        tr("Add a PDF to get started", "Tambahkan PDF untuk memulai"),
+        tr("Choose Add PDF to upload a document and place its signing fields.", "Pilih Tambah PDF untuk mengunggah dokumen dan menempatkan bidang tanda tangan."),
+      );
       return;
     }
-    updateStatus(tr("Opening PDF…", "Membuka PDF…"));
-    const { blob } = await env.rpc.getFile("/erp/content/" + source.attachment, "application/pdf");
-    if (ticket !== serial || disposed) return;
-    const opened = await openWorkspacePdf(await blob.arrayBuffer());
-    if (ticket !== serial || disposed) {
-      await opened.close();
-      return;
+    previewState(tr("Opening PDF…", "Membuka PDF…"));
+    try {
+      const { blob } = await env.rpc.getFile("/erp/content/" + source.attachment, "application/pdf");
+      if (ticket !== serial || disposed) return;
+      const opened = await openWorkspacePdf(await blob.arrayBuffer());
+      if (ticket !== serial || disposed) {
+        await opened.close();
+        return;
+      }
+      if (opened.pages > 1000) {
+        await opened.close();
+        throw Error(tr("PDF exceeds 1,000 pages.", "PDF melebihi 1.000 halaman."));
+      }
+      pdf = opened;
+      await draw();
+    } catch (error) {
+      if (ticket === serial && !disposed) {
+        retryPreview = () => view(id);
+        previewState(tr("PDF preview unavailable", "Pratinjau PDF tidak tersedia"), errorMessage(error), true);
+      }
     }
-    if (opened.pages > 1000) {
-      await opened.close();
-      throw Error(tr("PDF exceeds 1,000 pages.", "PDF melebihi 1.000 halaman."));
-    }
-    pdf = opened;
-    surface.hidden = false;
-    updateStatus("");
-    await draw();
   }
   function recipientRows() {
     roleList.replaceChildren();
+    recipientsEmpty.hidden = recipients.length > 0;
     recipients.forEach((r, i) => {
-      const row = el("fieldset"),
+      const row = el("fieldset", undefined, "sign-recipient-card"),
         legend = el("legend", tr("Recipient", "Penerima") + " " + (i + 1));
-      row.append(legend);
+      const inputs = el("div", undefined, "sign-recipient-inputs");
+      row.append(legend, inputs);
       for (const [key, label] of [
         ["name", tr("Full name", "Nama lengkap")],
         ["email", tr("Email", "Email")],
@@ -314,30 +417,34 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
           if (key === "sequence") r.sequence = Number(input.value);
           else r[key] = input.value;
         };
-        row.append(input);
+        const wrapper = labelled(label, input);
+        if (key === "name" || key === "email") wrapper.classList.add("sign-recipient-wide");
+        inputs.append(wrapper);
       }
       row.append(
-        nav(tr("Remove recipient", "Hapus penerima"), () => {
+        control(tr("Remove recipient", "Hapus penerima"), () => {
           recipients.splice(i, 1);
           recipientChanged = true;
           recipientRows();
-        }),
+          const adjacent = roleList.children[Math.min(i, recipients.length - 1)];
+          (adjacent?.querySelector("input") ?? addRecipientButton).focus();
+        }, "trash"),
       );
       roleList.append(row);
     });
   }
-  async function save() {
+  async function save(announce = true) {
     if (recipientChanged) {
       await call("erp_set_recipients", { recipients });
       recipientChanged = false;
     }
     for (const id of Array.from(changed)) {
       const doc = sources.find((s) => s.id === id);
-      if (!doc) throw Error("Missing draft PDF.");
+      if (!doc) throw Error(tr("Missing draft PDF.", "PDF draf tidak ditemukan."));
       await call("erp_set_fields", { document_id: id, fields: doc.fields });
       changed.delete(id);
     }
-    updateStatus(tr("Draft saved.", "Draf tersimpan."));
+    if (announce) updateStatus(tr("Draft saved.", "Draf tersimpan."));
   }
   const read = (m: string, domain: unknown[], fields: string[], limit: number) =>
     workspacePage(env.rpc, {
@@ -367,7 +474,7 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
     for (const row of docs.records) {
       const a = relatedId(row["source_attachment_id"]);
       const values = row["fields"];
-      if (!a || !Array.isArray(values)) throw Error("Invalid signing document.");
+      if (!a || !Array.isArray(values)) throw Error(tr("Invalid signing document.", "Dokumen tanda tangan tidak valid."));
       sources.push({
         id: row.id,
         name: String(row["name"]),
@@ -386,7 +493,8 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
       });
     recipientRows();
     const id = preferred ?? sources[0]?.id ?? 0;
-    select.value = String(id);
+    if (!sources.length) select.add(new Option(tr("No PDFs", "Belum ada PDF"), ""));
+    else select.value = String(id);
     await view(id);
   }
   select.onchange = () => env.run(() => view(Number(select.value)));
@@ -396,107 +504,141 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
   file.hidden = true;
   file.onchange = () =>
     env.run(async () => {
-      const f = file.files?.[0];
-      if (!f || busy) return;
+      const selected = file.files?.[0];
+      if (!selected || busy || loading) return;
       busy = true;
+      syncControls();
+      updateStatus(tr("Uploading PDF…", "Mengunggah PDF…"));
       try {
-        if (!env.csrfToken) throw Error("Missing upload session.");
-        await save();
-        const staged = await env.rpc.postAttachmentUpload(f, env.csrfToken, controller.signal);
-        const id = await call("erp_add_document", { name: f.name, upload_id: staged.upload_id });
+        if (!env.csrfToken) throw Error(tr("Missing upload session.", "Sesi unggah tidak tersedia."));
+        await save(false);
+        const staged = await env.rpc.postAttachmentUpload(selected, env.csrfToken, controller.signal);
+        const id = await call("erp_add_document", { name: selected.name, upload_id: staged.upload_id });
         await load(relatedId(id));
+        updateStatus(tr("PDF added.", "PDF ditambahkan."));
+      } catch (error) {
+        updateStatus(errorMessage(error), true);
       } finally {
         file.value = "";
         busy = false;
+        if (!disposed) syncControls();
       }
     });
-  header.append(
-    select,
-    file,
-    nav(tr("Add PDF", "Tambah PDF"), () => file.click()),
-    generic(tr("Save draft", "Simpan draf"), save, !template),
+  const uploadButton = control(tr("Add PDF", "Tambah PDF"), () => file.click(), "plus");
+  const saveButton = generic(tr("Save draft", "Simpan draf"), () => save(), "save", template);
+  const sendButton = template ? undefined : generic(
+    tr("Send for signature", "Kirim untuk ditandatangani"),
+    async () => {
+      updateStatus(tr("Sending for signature…", "Mengirim untuk ditandatangani…"));
+      await save(false);
+      await call("action_send", {});
+      await env.open(recordFormAction(model, owner, tr("Signing request", "Permintaan tanda tangan")));
+    },
+    "send",
+    true,
   );
-  if (!template)
-    header.append(
-      generic(
-        tr("Send for signature", "Kirim untuk ditandatangani"),
-        async () => {
-          await save();
-          await call("action_send", {});
-          await env.open(recordFormAction(model, owner, tr("Signing request", "Permintaan tanda tangan")));
-        },
-        true,
-      ),
-    );
-  const tools = el("div", undefined, "sign-editor-toolbar");
-  tools.append(
-    nav("−", () => {
-      zoom = Math.max(0.5, zoom - 0.25);
-      env.run(draw);
-    }),
-    nav("+", () => {
-      zoom = Math.min(2, zoom + 0.25);
-      env.run(draw);
-    }),
-    nav(tr("Previous page", "Halaman sebelumnya"), () => {
-      if (page > 1) {
-        page--;
-        env.run(draw);
-      }
-    }),
-    pageLabel,
-    nav(tr("Next page", "Halaman berikut"), () => {
-      if (pdf && page < pdf.pages) {
-        page++;
-        env.run(draw);
-      }
-    }),
-  );
+  const documentControls = el("div", undefined, "sign-document-controls");
+  documentControls.append(labelled(tr("PDF document", "Dokumen PDF"), select), file, uploadButton);
+  const draftActions = el("div", undefined, "sign-draft-actions");
+  draftActions.append(saveButton);
+  if (sendButton) draftActions.append(sendButton);
+  header.append(documentControls, draftActions);
+
+  const tools = el("div", undefined, "sign-viewer-tools");
+  const downloadLabel = tr("Download PDF", "Unduh PDF");
+  const downloadLink = el("a", undefined, "erp-button sign-icon-button");
+  downloadLink.append(icon("download"));
+  downloadLink.setAttribute("aria-label", downloadLabel);
+  downloadLink.title = downloadLabel;
+  downloadLink.download = "";
+  downloadLink.hidden = true;
+  const pages = el("div", undefined, "sign-toolbar-group"), magnification = el("div", undefined, "sign-toolbar-group");
+  pages.setAttribute("role", "group");
+  pages.setAttribute("aria-label", tr("Page navigation", "Navigasi halaman"));
+  magnification.setAttribute("role", "group");
+  magnification.setAttribute("aria-label", tr("Zoom", "Perbesaran"));
+  const adjustPage = (delta: number) => {
+    if (!pdf || pendingPdf || page + delta < 1 || page + delta > pdf.pages) return;
+    page += delta;
+    active = "";
+    env.run(draw);
+  };
+  const adjustZoom = (delta: number) => {
+    if (!pdf || pendingPdf) return;
+    zoom = Math.max(0.5, Math.min(2, zoom + delta));
+    env.run(draw);
+  };
+  const previousButton = control(tr("Previous page", "Halaman sebelumnya"), () => adjustPage(-1), "chevron-left", { iconOnly: true });
+  const nextButton = control(tr("Next page", "Halaman berikutnya"), () => adjustPage(1), "chevron-right", { iconOnly: true });
+  const zoomOutButton = control(tr("Zoom out", "Perkecil"), () => adjustZoom(-0.25), "zoom-out", { iconOnly: true });
+  const zoomInButton = control(tr("Zoom in", "Perbesar"), () => adjustZoom(0.25), "zoom-in", { iconOnly: true });
+  pages.append(previousButton, pageLabel, nextButton);
+  magnification.append(zoomOutButton, zoomLabel, zoomInButton);
+  magnification.append(downloadLink);
+  tools.append(pages, magnification);
+  const retryButton = control(tr("Retry preview", "Ulangi pratinjau"), () => env.run(() => retryPreview()), "refresh-cw");
+  retryButton.hidden = true;
+  empty.append(retryButton);
   surface.append(canvas, layer.element);
-  reader.append(surface);
+  reader.tabIndex = 0;
+  reader.setAttribute("aria-label", tr("PDF preview", "Pratinjau PDF"));
+  reader.setAttribute("role", "region");
+  reader.append(surface, empty);
   viewer.append(tools, reader);
-  side.append(
-    el("h2", tr("PDF fields", "Bidang PDF")),
-    kind,
-    role,
-    choices,
-    requiredLabel,
+
+  const fieldPanel = el("section", undefined, "sign-inspector-panel");
+  const fieldHeader = el("div", undefined, "sign-inspector-header");
+  const fieldTitle = el("h2", tr("Fields", "Bidang"));
+  const addFieldButton = generic(tr("Add field", "Tambah bidang"), async () => add(0.1, 0.1), "plus");
+  fieldHeader.append(fieldTitle, addFieldButton);
+  const propertiesPanel = el("div", undefined, "sign-field-properties");
+  propertiesPanel.append(kindControl, roleControl, choicesControl, requiredLabel);
+  const propertyActions = el("div", undefined, "sign-inspector-actions");
+  const applyFieldButton = generic(tr("Update field", "Perbarui bidang"), async () => changeProperties());
+  const removeFieldButton = control(tr("Remove field", "Hapus bidang"), () => {
+    if (!source || !active) return;
+    source.fields = source.fields.filter((field) => field.key !== active);
+    active = "";
+    changed.add(source.id);
+    paint();
+    addFieldButton.focus();
+  }, "trash", { iconOnly: true });
+  propertyActions.append(applyFieldButton, removeFieldButton);
+  fieldPanel.append(
+    fieldHeader, propertiesPanel, propertyActions, fieldsList, fieldEmpty,
     el(
       "p",
       tr(
-        "Click the page to place a field. Use the arrow keys to move it, or Shift and arrows to resize.",
-        "Klik halaman untuk menaruh bidang. Gunakan tombol panah untuk memindahkan, atau Shift dan panah untuk mengubah ukuran.",
+        "Click the PDF to place a field. Use arrow keys to move it, or Shift and arrows to resize.",
+        "Klik PDF untuk menempatkan bidang. Gunakan panah untuk memindahkan atau Shift dan panah untuk mengubah ukuran.",
       ),
+      "sign-inspector-hint",
     ),
-    generic(tr("Add field", "Tambah bidang"), async () => add(0.1, 0.1)),
-    generic(tr("Apply to selected", "Terapkan ke pilihan"), async () => changeProperties()),
-    nav(tr("Remove field", "Hapus bidang"), () => {
-      if (source && active) {
-        source.fields = source.fields.filter((f) => f.key !== active);
-        active = "";
-        changed.add(source.id);
-        paint();
-      }
-    }),
-    fieldsList,
   );
-  if (!template)
-    side.append(
-      el("h2", tr("Recipients", "Penerima")),
-      roleList,
-      nav(tr("Add recipient", "Tambah penerima"), () => {
-        recipients.push({
-          name: "",
-          email: "",
-          role: recipients.length ? "signer_" + (recipients.length + 1) : "signer",
-          sequence: recipients.length + 1,
-        });
-        recipientChanged = true;
-        recipientRows();
-      }),
-    );
+  side.append(fieldPanel);
+
+  const addRecipientButton = control(tr("Add recipient", "Tambah penerima"), () => {
+    const next = recipients.length + 1;
+    const sequence = Math.max(0, ...recipients.map((recipient) => recipient.sequence)) + 1;
+    // Share role names with the fields authored for this request before inventing a new role.
+    const roles = new Set(recipients.map((recipient) => recipient.role));
+    let fallback = next === 1 ? "signer" : "signer_" + next;
+    for (let number = next + 1; roles.has(fallback); number++) fallback = "signer_" + number;
+    const fieldRole = sources.flatMap((document) => document.fields).find((field) => !roles.has(field.role))?.role;
+    recipients.push({ name: "", email: "", role: fieldRole ?? fallback, sequence });
+    recipientChanged = true;
+    recipientRows();
+    roleList.lastElementChild?.querySelector("input")?.focus();
+  }, "plus");
+  if (!template) {
+    const panel = el("section", undefined, "sign-inspector-panel");
+    const heading = el("div", undefined, "sign-inspector-header");
+    heading.append(el("h2", tr("Recipients", "Penerima")), addRecipientButton);
+    panel.append(heading, roleList, recipientsEmpty);
+    side.append(panel);
+  }
   if (template) {
-    const panel = el("details"),
+    const panel = el("details", undefined, "sign-inspector-panel sign-batch-panel"),
       caption = el("summary", tr("Prepare a batch", "Siapkan permintaan massal"));
     const instructions = el(
       "p",
@@ -516,7 +658,7 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
     result.setAttribute("aria-live", "polite");
     async function batch(send: boolean) {
       const requests = batchFromRows(rows.value, Number(days.value));
-      await save();
+      await save(false);
       const data = await call("erp_prepare_batch", { requests, send });
       if (!Array.isArray(data)) throw Error("Invalid batch response.");
       result.replaceChildren();
@@ -530,7 +672,7 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
           line.textContent = r.name + " · " + String(record.message);
         } else
           line.append(
-            nav(r.name + " · " + String(record.status), () =>
+            control(r.name + " · " + (record.status === "sent" ? tr("Sent", "Terkirim") : tr("Draft", "Draf")), () =>
               env.run(() =>
                 env.open(recordFormAction("sign.request", record.request, tr("Signing request", "Permintaan tanda tangan"))),
               ),
@@ -543,24 +685,45 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
         .filter((line) => failed.has(line.split("\t")[0]?.trim() ?? ""))
         .join("\n");
     }
-    panel.append(
-      caption,
-      instructions,
-      rows,
-      days,
+    const batchActions = el("div", undefined, "sign-inspector-actions");
+    batchActions.append(
       generic(tr("Create batch drafts", "Buat draf massal"), () => batch(false)),
-      generic(tr("Send invitations", "Kirim undangan"), () => batch(true)),
-      result,
+      generic(tr("Send invitations", "Kirim undangan"), () => batch(true), "send", true),
+    );
+    panel.append(
+      caption, instructions,
+      labelled(tr("Recipient rows", "Baris penerima"), rows),
+      labelled(tr("Validity in days", "Masa berlaku (hari)"), days),
+      batchActions, result,
     );
     side.append(panel);
   }
   root.append(header, status, viewer, side);
   env.host.append(root);
-  try {
-    await load();
-  } catch (error) {
-    updateStatus(errorMessage(error));
+  async function initialLoad() {
+    loading = true;
+    syncControls();
+    previewState(tr("Loading documents…", "Memuat dokumen…"));
+    try {
+      await load();
+      loaded = true;
+    } catch (error) {
+      retryPreview = initialLoad;
+      previewState(tr("Could not load documents", "Dokumen gagal dimuat"), errorMessage(error), true);
+    } finally {
+      loading = false;
+      if (!disposed) syncControls();
+    }
   }
+  let previousWidth = reader.clientWidth;
+  const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(([entry]) => {
+    const width = entry?.contentRect.width;
+    if (!width || width === previousWidth || disposed) return;
+    previousWidth = width;
+    if (pdf) env.run(draw);
+  });
+  resize?.observe(reader);
+  await initialLoad();
   return {
     edits: {
       busy: () => busy,
@@ -569,13 +732,14 @@ export async function editor(env: ClientActionEnvironment): Promise<ClientAction
       discard() {
         changed.clear();
         recipientChanged = false;
-        env.run(() => load());
+        env.run(initialLoad);
       },
     },
     dispose() {
       disposed = true;
       serial++;
       controller.abort();
+      resize?.disconnect();
       drawing?.abort();
       if (pdf) void pdf.close().catch((e) => env.notice(errorMessage(e)));
       root.remove();

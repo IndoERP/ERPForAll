@@ -13,7 +13,28 @@ pub(super) async fn check_request(tx: &mut Transaction, request: i64, document: 
         .unwrap()
         .browse([request])
         .unwrap();
-    let form = views(tx, &parent, &["form"]).await;
+    let form = views(tx, &parent, &["form", "list", "search"]).await;
+    let list = &form["views"][1]["nodes"];
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .any(|node| { node["field"]["name"] == "state" && node["widget"] == "badge" })
+    );
+    for field in ["sender_id", "recipient_ids", "validity_days"] {
+        assert!(
+            list.as_array()
+                .unwrap()
+                .iter()
+                .any(|node| node["field"]["name"] == field)
+        );
+    }
+    let search = form["views"][2]["nodes"].as_array().unwrap();
+    assert!(
+        search
+            .iter()
+            .any(|node| node["name"] == "awaiting_signatures")
+    );
     let documents = lines(
         tx,
         &parent,
