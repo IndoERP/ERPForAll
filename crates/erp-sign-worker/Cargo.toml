@@ -14,7 +14,7 @@ serde_json.workspace = true
 sha2.workspace = true
 sealwax-core = "=0.9.1"
 sealwax-sign = "=0.9.1"
-openssl = "0.10"
+openssl = { version = "0.10", features = ["vendored"] }
 cryptoki = "0.12"
 hex = "0.4"
 lopdf = { version = "=0.45.0", default-features = false }
