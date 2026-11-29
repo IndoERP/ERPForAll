@@ -172,6 +172,53 @@ async fn owner_reaper_never_touches_an_unrelated_kind() {
 }
 
 #[tokio::test]
+async fn caller_allowlist_guards_claim_execution_and_reaping_of_other_and_unknown_kinds() {
+    let h = harness().await;
+    let ids = enqueue(
+        &h,
+        vec![
+            EnqueueRequest::new(CALLER.name),
+            EnqueueRequest::new(MAINT.name),
+        ],
+    )
+    .await;
+    let only = builder(&h)
+        .only_caller_kinds(&[CALLER.name.to_owned()])
+        .unwrap()
+        .build()
+        .unwrap();
+    let claimed = only.claim(8).await.unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].job(), ids[0]);
+    assert!(only.next_due().await.unwrap().is_none());
+    let other = builder(&h)
+        .build()
+        .unwrap()
+        .claim(8)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(other.job(), ids[1]);
+    assert_eq!(
+        only.run_claimed(other).await.unwrap_err().kind(),
+        ErrorKind::Access
+    );
+    // A kind written by another binary must remain outside the allowlist even if this
+    // process has never registered its name.
+    exec(
+        &h,
+        "UPDATE erp_job SET kind='other.unknown' WHERE kind='base.test_maintenance'",
+    )
+    .await;
+    exec(&h, "UPDATE erp_job SET lease_until=clock_timestamp()-interval '1 second' WHERE state='running'").await;
+    assert_eq!(only.reap(8).await.unwrap().requeued, 1);
+    assert_eq!(state(&h, ids[0]).await, "ready");
+    assert_eq!(state(&h, ids[1]).await, "running");
+    h.cleanup().await.unwrap();
+}
+
+#[tokio::test]
 async fn runners_share_database_and_process_capacity() {
     let h = harness().await;
     let db = Arc::new(Semaphore::new(1));

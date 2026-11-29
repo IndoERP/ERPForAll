@@ -935,3 +935,41 @@ fn sql_object_role_configuration_is_explicit_and_bounded() {
         }
     }
 }
+
+#[test]
+fn in_app_kinds_are_opt_in_and_require_an_enabled_runner_and_distinct_names() {
+    let (dir, text) = fixture();
+    let path = dir.path().join("server.toml");
+    fs::write(&path, &text).unwrap();
+    assert!(
+        ServerConfig::load(&path)
+            .unwrap()
+            .jobs_in_app_kinds()
+            .is_none()
+    );
+    let kind = "point_of_sale.replay_cash";
+    fs::write(
+        &path,
+        format!("{text}jobs_run_in_app=true\njobs_in_app_kinds=['{kind}']\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        ServerConfig::load(&path)
+            .unwrap()
+            .jobs_in_app_kinds()
+            .unwrap(),
+        &[kind]
+    );
+    for extra in [
+        "jobs_in_app_kinds=['point_of_sale.replay_cash']",
+        "jobs_run_in_app=true\njobs_in_app_kinds=[]",
+        "jobs_run_in_app=true\njobs_in_app_kinds=['invalid name']",
+        "jobs_run_in_app=true\njobs_in_app_kinds=['a.b','a.b']",
+    ] {
+        fs::write(&path, format!("{text}{extra}\n")).unwrap();
+        assert!(matches!(
+            ServerConfig::load(&path),
+            Err(erp_server::config::ConfigError::InAppKinds)
+        ));
+    }
+}

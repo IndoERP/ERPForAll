@@ -294,7 +294,49 @@ async fn a_kind_at_its_concurrency_cap_is_not_claimed_again() {
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed[0].kind().name, "test_jobs.plain");
     runner.pretend_running_for_tests("test_jobs.capped", 0);
-    assert_eq!(runner.claim(8).await.unwrap().len(), 2);
+    let claimed = runner.claim(8).await.unwrap();
+    assert_eq!(claimed.len(), 1, "a batch must respect the one-job cap");
+    assert!(runner.claim(8).await.unwrap().is_empty());
+    runner
+        .run_claimed(claimed.into_iter().next().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(runner.claim(8).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_kind_cap_is_shared_across_workers_and_singleton_and_plain_jobs() {
+    let h = harness().await;
+    let request = || EnqueueRequest::new("test_jobs.capped");
+    enqueue(
+        &h,
+        vec![
+            request(),
+            request().singleton(erp_orm::jobs::JobKey::new("other-branch").unwrap()),
+            request(),
+        ],
+    )
+    .await;
+    let worker = || {
+        erp_orm::jobs::JobRunner::builder(h.orm().clone(), support::jobs::PassResolver)
+            .only_caller_kinds(&["test_jobs.capped".to_owned()])
+            .unwrap()
+            .build()
+            .unwrap()
+    };
+    let (first, second) = (worker(), worker());
+    let (a, b) = tokio::join!(first.claim(8), second.claim(8));
+    assert_eq!(a.unwrap().len() + b.unwrap().len(), 1);
+    assert_eq!(first.metrics().claim_statements, 1);
+    assert_eq!(second.metrics().claim_statements, 1);
+    assert!(second.claim(8).await.unwrap().is_empty());
+    exec(&h, "UPDATE erp_job SET lease_until=statement_timestamp()-interval '1 second' WHERE state='running'").await;
+    assert!(
+        second.claim(8).await.unwrap().is_empty(),
+        "a slow chunk still owns its slot until reaping"
+    );
+    assert_eq!(second.reap(8).await.unwrap().requeued, 1);
+    assert_eq!(second.claim(8).await.unwrap().len(), 1);
 }
 
 #[tokio::test]

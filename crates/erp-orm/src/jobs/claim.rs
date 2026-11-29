@@ -1,8 +1,8 @@
 //! Claim and reap (D7; design §5.2).
 //!
 //! A claim is one short `READ COMMITTED` transaction, so it never raises a serialization
-//! failure; a job without a singleton key is claimed by one statement in one round trip. A
-//! singleton key needs two statements (see [`SINGLETON_CANDIDATES_SQL`]). The reaper returns jobs
+//! failure; an uncapped job without a singleton key is claimed by one statement in one round trip. A
+//! concurrency cap or singleton key needs two statements (see [`GUARDED_CANDIDATES_SQL`]). The reaper returns jobs
 //! whose lease ran out, skipping any row a running chunk still holds.
 
 use std::sync::Arc;
@@ -100,33 +100,62 @@ RETURNING ",
     claimed_columns!()
 );
 
-/// Statement 1 of a singleton claim: ready candidates with a key, each tried for the key's
-/// transaction-level advisory lock. `$1` kinds, `$2` limit.
-pub(crate) const SINGLETON_CANDIDATES_SQL: &str = "\
-SELECT id, singleton_key, pg_try_advisory_xact_lock(1703, hashtext(singleton_key)) AS got
-  FROM erp_job
- WHERE state = 'ready' AND run_after <= clock_timestamp() AND kind = ANY($1)
-   AND singleton_key IS NOT NULL
- ORDER BY failure_rank, priority, run_after, id
- FOR NO KEY UPDATE SKIP LOCKED
- LIMIT $2";
+/// Evaluate each declared limit once per statement. Zero denotes an uncapped kind. The
+/// count includes a timed-out job until the reaper can lock its row: a slow chunk may still
+/// be running. The owner's count also enforces the live-node share.
+macro_rules! capacities {
+    () => {
+        "WITH capacity AS MATERIALIZED (
+          SELECT k.name, CASE WHEN k.cap > 0
+              THEN LEAST(k.cap - active.total, k.share - active.owned) END AS remaining
+            FROM unnest($1::text[], $2::int8[], $3::int8[]) AS k(name, cap, share)
+            CROSS JOIN LATERAL (
+              SELECT count(*) AS total, count(*) FILTER (WHERE r.lease_owner = $4) AS owned
+                FROM erp_job r WHERE k.cap > 0 AND r.kind = k.name AND r.state = 'running') active
+        )"
+    };
+}
 
-/// Statement 2, in a fresh snapshot: claim the candidates whose key lock was obtained and for
-/// which no other job with the key is running on a live lease. `$1` ids (one per key), `$2`
-/// owner, `$3` kinds, `$4` lease seconds per kind. A holder that committed `running` released
-/// the key lock only at its commit, so this statement sees it; one statement would race.
-pub(crate) const SINGLETON_CLAIM_SQL: &str = concat!(
-    "\
-UPDATE erp_job j
-   SET state = 'running', lease_owner = $2, lease_epoch = j.lease_epoch + 1,
-       lease_until = clock_timestamp() + make_interval(secs => (
-           SELECT k.secs FROM unnest($3::text[], $4::float8[]) AS k(name, secs) WHERE k.name = j.kind)),
-       attempts = j.attempts + 1, started_at = clock_timestamp()
- WHERE j.id = ANY($1) AND j.state = 'ready'
-   AND NOT EXISTS (SELECT 1 FROM erp_job r
-                    WHERE r.singleton_key = j.singleton_key AND r.state = 'running'
-                      AND r.lease_until > clock_timestamp())
-RETURNING ",
+/// Skip occupied branches and kinds *before* taking a bounded batch. Only attempt advisory
+/// locks for that batch. Separate namespaces serialize kind capacity and singleton keys.
+pub(crate) const GUARDED_CANDIDATES_SQL: &str = concat!(
+    capacities!(),
+    ",
+    candidates AS MATERIALIZED (
+      SELECT j.id, j.kind, j.singleton_key, j.failure_rank, j.priority, j.run_after, c.remaining
+        FROM erp_job j JOIN capacity c ON j.kind = c.name
+       WHERE j.state = 'ready' AND j.run_after <= statement_timestamp()
+         AND (j.singleton_key IS NOT NULL OR j.kind = ANY($7::text[]))
+         AND (c.remaining IS NULL OR c.remaining > 0)
+         AND NOT EXISTS (SELECT 1 FROM erp_job r WHERE r.state = 'running'
+                          AND r.singleton_key = j.singleton_key AND r.lease_until > statement_timestamp())
+       ORDER BY j.failure_rank, j.priority, j.run_after, j.id
+       FOR NO KEY UPDATE OF j SKIP LOCKED LIMIT $5)
+    SELECT id, singleton_key,
+           (remaining IS NULL OR pg_try_advisory_xact_lock($6::int4, hashtext(kind))) AND
+           (singleton_key IS NULL OR pg_try_advisory_xact_lock(1703, hashtext(singleton_key))) AS got
+      FROM candidates ORDER BY failure_rank, priority, run_after, id"
+);
+
+/// Statement 2 uses a fresh READ COMMITTED snapshot after acquiring the transaction-scoped
+/// locks. Rank the batch by claim order so several candidates cannot consume the same slot.
+pub(crate) const GUARDED_CLAIM_SQL: &str = concat!(
+    capacities!(),
+    ",
+    ranked AS (
+      SELECT j.id, j.kind, row_number() OVER (PARTITION BY j.kind ORDER BY candidate.ord) AS slot
+        FROM unnest($5::int8[]) WITH ORDINALITY AS candidate(id, ord)
+        JOIN erp_job j ON j.id = candidate.id
+       WHERE j.state = 'ready' AND NOT EXISTS (SELECT 1 FROM erp_job r WHERE r.state = 'running'
+              AND r.singleton_key = j.singleton_key AND r.lease_until > statement_timestamp()))
+    UPDATE erp_job j
+       SET state = 'running', lease_owner = $4, lease_epoch = j.lease_epoch + 1,
+           lease_until = clock_timestamp() + make_interval(secs => (
+               SELECT k.secs FROM unnest($1::text[], $6::float8[]) AS k(name, secs) WHERE k.name = j.kind)),
+           attempts = j.attempts + 1, started_at = clock_timestamp()
+      FROM ranked JOIN capacity c ON c.name = ranked.kind
+     WHERE j.id = ranked.id AND (c.remaining IS NULL OR ranked.slot <= c.remaining)
+    RETURNING ",
     claimed_columns!()
 );
 
@@ -253,12 +282,11 @@ fn lease_of(
 
 /// The candidates of statement 1 kept for statement 2: those whose key lock was obtained, the
 /// first of each key (two ready jobs of one key must not both start).
-pub(crate) fn pick_per_key(candidates: &[(i64, String, bool)]) -> Vec<i64> {
-    let mut seen: Vec<&str> = Vec::new();
+pub(crate) fn pick_per_key(candidates: &[(i64, Option<String>, bool)]) -> Vec<i64> {
+    let mut seen = std::collections::HashSet::new();
     let mut ids = Vec::new();
     for (id, key, got) in candidates {
-        if *got && !seen.contains(&key.as_str()) {
-            seen.push(key);
+        if *got && key.as_deref().is_none_or(|k| seen.insert(k)) {
             ids.push(*id);
         }
     }
@@ -272,19 +300,22 @@ mod tests {
     #[test]
     fn only_the_first_candidate_of_a_key_is_kept_and_only_when_its_lock_was_obtained() {
         let candidates = vec![
-            (1, "a".to_owned(), true),
-            (2, "a".to_owned(), true),
-            (3, "b".to_owned(), false),
-            (4, "c".to_owned(), true),
-            (5, "b".to_owned(), true),
+            (1, Some("a".to_owned()), true),
+            (2, Some("a".to_owned()), true),
+            (3, Some("b".to_owned()), false),
+            (4, Some("c".to_owned()), true),
+            (5, Some("b".to_owned()), true),
+            (6, None, true),
+            (7, None, false),
+            (8, None, true),
         ];
-        assert_eq!(pick_per_key(&candidates), [1, 4, 5]);
+        assert_eq!(pick_per_key(&candidates), [1, 4, 5, 6, 8]);
         assert!(pick_per_key(&[]).is_empty());
     }
 
     #[test]
     fn the_claim_statements_return_the_columns_the_decoder_reads() {
-        for sql in [CLAIM_SQL, SINGLETON_CLAIM_SQL] {
+        for sql in [CLAIM_SQL, GUARDED_CLAIM_SQL] {
             assert!(sql.contains("RETURNING j.id, j.job_uuid, j.kind, j.kind_version"));
             assert!(sql.ends_with("j.last_error_code"));
         }

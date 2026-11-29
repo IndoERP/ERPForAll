@@ -130,3 +130,32 @@ async fn a_holder_whose_lease_expired_no_longer_blocks_its_key() {
     // the second job may now start: a dead holder cannot be waited for forever
     assert_eq!(runner(&h).claim(8).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_branch_behind_an_active_singleton_backlog_can_still_run() {
+    let h = harness().await;
+    let runner = runner(&h);
+    enqueue(&h, vec![keyed("jakarta")]).await;
+    assert_eq!(runner.claim(1).await.unwrap().len(), 1);
+    let mut backlog: Vec<_> = (0..16).map(|_| keyed("jakarta")).collect();
+    backlog.push(keyed("surabaya"));
+    enqueue(&h, backlog).await;
+
+    let claimed = runner.claim(1).await.unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].singleton_key(), Some("surabaya"));
+}
+
+#[tokio::test]
+async fn a_full_plain_backlog_gives_a_waiting_keyed_branch_a_turn() {
+    let h = harness().await;
+    let runner = runner(&h);
+    let mut requests: Vec<_> = (0..8).map(|_| EnqueueRequest::new(KEYED.name)).collect();
+    requests.push(keyed("bandung"));
+    enqueue(&h, requests).await;
+    assert_eq!(runner.claim(1).await.unwrap()[0].singleton_key(), None);
+    assert_eq!(
+        runner.claim(1).await.unwrap()[0].singleton_key(),
+        Some("bandung")
+    );
+}

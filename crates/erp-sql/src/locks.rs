@@ -8,6 +8,7 @@
 //! - `1703` singleton jobs ([`JOBS_LOCK_CLASS`]);
 //! - `1704` mail scheduler per record ([`MAIL_SCHEDULED_THREAD_LOCK_CLASS`]);
 //! - `1706` composer uploads per user ([`MAIL_PENDING_UPLOAD_LOCK_CLASS`]);
+//! - `1707` capped job kinds ([`JOB_KIND_CAP_LOCK_CLASS`]);
 //! - `0x41435050` fiscal periods ([`ACCOUNT_FISCAL_PERIOD_LOCK_CLASS`]);
 //! - `0x45525046` (`ERPF`) node and install locks (`erp_orm::node::LOCK_CLASS`);
 //! - `0x45525153` attachment budget per subject ([`ATTACHMENT_SUBJECT_BUDGET_LOCK_CLASS`]).
@@ -18,6 +19,10 @@
 /// second key is `hashtext(singleton_key)`. Used only with `pg_try_advisory_xact_lock` in the
 /// claim and `pg_advisory_xact_lock` in every chunk, never as a session lock.
 pub const JOBS_LOCK_CLASS: i32 = 1703;
+
+/// Serializes claim decisions for a capped job kind within a database. The second key is
+/// `hashtext(kind)` and the transaction ends before the handler starts.
+pub const JOB_KIND_CAP_LOCK_CLASS: i32 = 1707;
 
 /// First key of the transaction-level advisory lock that serializes the schedulers of one record
 /// (`mail.scheduled.message`): the second key is

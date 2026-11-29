@@ -837,18 +837,18 @@ async fn spawn_job_runners(
     };
     let ordinary = if config.jobs_run_in_app() {
         let view = membership.subscribe();
-        Some(
-            erp_orm::jobs::JobRunner::builder(
-                orm.clone(),
-                erp_security::jobs::SecurityJobPrincipalResolver,
-            )
-            .node_view(move || view.borrow().clone())
-            .process_slots(Arc::clone(&process))
-            .database_slots(Arc::clone(&database))
-            .exclude_elevated()
-            .build()
-            .map_err(build_error)?,
+        let mut builder = erp_orm::jobs::JobRunner::builder(
+            orm.clone(),
+            erp_security::jobs::SecurityJobPrincipalResolver,
         )
+        .node_view(move || view.borrow().clone())
+        .process_slots(Arc::clone(&process))
+        .database_slots(Arc::clone(&database))
+        .exclude_elevated();
+        if let Some(kinds) = config.jobs_in_app_kinds() {
+            builder = builder.only_caller_kinds(kinds).map_err(build_error)?;
+        }
+        Some(builder.build().map_err(build_error)?)
     } else {
         None
     };

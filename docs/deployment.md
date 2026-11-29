@@ -623,6 +623,16 @@ contain a sign-in prompt. The database keeps addressed e-mail pending until a Ma
 configured, and marks recipients without a usable address as failed. Relaying Maildir messages to
 external mail systems is an operator transport choice.
 
+### Dedicating a server job runner
+
+Enable an ordinary runner with the top-level server setting `jobs_run_in_app = true`.
+To dedicate a serving node to offline POS replay, also set
+`jobs_in_app_kinds = ["point_of_sale.replay_cash"]` and install the matching POS addon.
+The worker claims and recovers only the named caller-principal kinds. An empty list,
+duplicate name, unknown kind, or elevated kind is refused. Omitting the selector keeps the
+existing general runner behavior. Provide other workers for any other job kinds you need.
+Remove the new selector before rolling back to a binary that predates it.
+
 ### Company SMTP relays
 
 On existing databases, follow the deployment upgrade procedure for `base`, `mail`, and the

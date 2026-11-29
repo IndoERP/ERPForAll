@@ -598,6 +598,7 @@ fn the_addon_lock_classes_are_registered_and_distinct() {
         erp_sql::partition::PARTITION_LOCK_SPACE,
         erp_sql::partition::STEP_LOCK_SPACE,
         erp_sql::locks::JOBS_LOCK_CLASS,
+        erp_sql::locks::JOB_KIND_CAP_LOCK_CLASS,
         erp_sql::locks::MAIL_SCHEDULED_THREAD_LOCK_CLASS,
         erp_sql::locks::MAIL_PENDING_UPLOAD_LOCK_CLASS,
         erp_sql::locks::ACCOUNT_FISCAL_PERIOD_LOCK_CLASS,

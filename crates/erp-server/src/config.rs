@@ -30,6 +30,10 @@ pub enum ConfigError {
     AuditRetentionDays,
     #[error("outbox_retention_days must be an integer from 1 to 36500")]
     OutboxRetentionDays,
+    #[error(
+        "jobs_in_app_kinds requires jobs_run_in_app=true and a nonempty list of distinct job kind names"
+    )]
+    InAppKinds,
     /// Configuration or secret file cannot be read securely.
     #[error("server configuration or protected secret file is invalid")]
     Invalid,
@@ -108,6 +112,7 @@ struct RawConfig {
     http_max_connection_age_secs: Option<u64>,
     /// Run the job queue's runner in this process (4); absent means off.
     jobs_run_in_app: Option<bool>,
+    jobs_in_app_kinds: Option<Vec<String>>,
     attachment_maintenance_run_in_app: Option<bool>,
     #[serde(default)]
     smtp_profiles: BTreeMap<String, smtp::RawProfile>,
@@ -291,6 +296,7 @@ pub struct ServerConfig {
     assets: PathBuf,
     connections: ConnectionLimits,
     jobs_run_in_app: bool,
+    jobs_in_app_kinds: Option<Vec<String>>,
     attachment_maintenance_run_in_app: bool,
     smtp_profiles: SmtpProfiles,
     mail_delivery_dir: Option<PathBuf>,
@@ -548,6 +554,18 @@ impl ServerConfig {
             .map(|files| files.load(resolve))
             .transpose()?;
         let callbacks = crate::web::callback::Callbacks::load(raw.callbacks, resolve)?;
+        let jobs_run_in_app = raw.jobs_run_in_app.unwrap_or(false);
+        if let Some(names) = &raw.jobs_in_app_kinds {
+            let mut seen = std::collections::BTreeSet::new();
+            if !jobs_run_in_app
+                || names.is_empty()
+                || names
+                    .iter()
+                    .any(|name| !erp_orm::jobs::is_valid_kind_name(name) || !seen.insert(name))
+            {
+                return Err(ConfigError::InAppKinds);
+            }
+        }
         Ok(Self {
             database: raw.database,
             sql_object_definer_role: definer,
@@ -566,7 +584,8 @@ impl ServerConfig {
             addons: raw.addons_path.iter().map(|path| resolve(path)).collect(),
             assets: resolve(&raw.assets_manifest),
             connections,
-            jobs_run_in_app: raw.jobs_run_in_app.unwrap_or(false),
+            jobs_run_in_app,
+            jobs_in_app_kinds: raw.jobs_in_app_kinds,
             attachment_maintenance_run_in_app: raw
                 .attachment_maintenance_run_in_app
                 .unwrap_or(false),
@@ -686,6 +705,10 @@ impl ServerConfig {
     pub fn jobs_run_in_app(&self) -> bool {
         self.jobs_run_in_app
     }
+    /// Optional node-local selection for the ordinary caller-principal job runner.
+    pub fn jobs_in_app_kinds(&self) -> Option<&[String]> {
+        self.jobs_in_app_kinds.as_deref()
+    }
 
     /// Whether this node runs the fixed elevated attachment handlers (default off).
     /// Node configuration: selects this process's execution topology before opening its owner pool.
@@ -764,6 +787,7 @@ impl erp_orm::node::SharedSettings for ServerConfig {
             assets: _,
             connections,
             jobs_run_in_app: _,
+            jobs_in_app_kinds: _,
             attachment_maintenance_run_in_app: _,
             smtp_profiles,
             mail_delivery_dir: _,
@@ -829,6 +853,7 @@ impl erp_orm::node::SharedSettings for ServerConfig {
             "server.assets_manifest",
             "server.startup_limits",
             "server.jobs_run_in_app",
+            "server.jobs_in_app_kinds",
             "server.attachment_maintenance_run_in_app",
         ] {
             out.node(name)?;

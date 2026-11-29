@@ -6,7 +6,7 @@
 //! `jobs.max_running_per_db` the live worker count leaves it (4).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -99,17 +99,20 @@ enum KindSelection {
     #[default]
     All,
     Maintenance(Vec<&'static JobKindDecl>),
+    Caller(Vec<&'static JobKindDecl>),
 }
 impl KindSelection {
     fn admits(&self, decl: &JobKindDecl) -> bool {
         match self {
             Self::All => true,
-            Self::Maintenance(kinds) => kinds.iter().any(|k| std::ptr::eq(*k, decl)),
+            Self::Maintenance(kinds) | Self::Caller(kinds) => {
+                kinds.iter().any(|k| std::ptr::eq(*k, decl))
+            }
         }
     }
     fn validate(&self) -> Result<()> {
         let kinds = match self {
-            Self::All => return Ok(()),
+            Self::All | Self::Caller(_) => return Ok(()),
             Self::Maintenance(kinds) => kinds,
         };
         if kinds.is_empty() {
@@ -148,6 +151,7 @@ pub(crate) struct Inner {
     pub process_slots: Arc<Semaphore>,
     pub running: Mutex<HashMap<&'static str, u32>>,
     pub last_reap: Mutex<Option<Instant>>,
+    prefer_guarded: AtomicBool,
     pub counters: Counters,
     pub wake: tokio::sync::Notify,
     /// The wake-up of the `erp_jobs` channel through the signal listener, when the ORM has one.
@@ -183,6 +187,7 @@ pub struct JobRunnerBuilder {
     selection: KindSelection,
     excluded: Vec<&'static str>,
     exclude_elevated: bool,
+    caller_kinds: Option<Vec<&'static JobKindDecl>>,
 }
 
 /// Claims and runs the jobs of one database.
@@ -215,6 +220,7 @@ impl JobRunner {
             selection: KindSelection::All,
             excluded: Vec::new(),
             exclude_elevated: false,
+            caller_kinds: None,
         }
     }
 
@@ -328,8 +334,8 @@ impl JobRunner {
     }
 
     /// Claim up to `limit` due jobs of the kinds this runner can run: jobs without a singleton
-    /// key in one statement, then, when the batch is not full, jobs with one in a transaction of
-    /// two statements (1). `limit` is bounded by `jobs.claim_batch`.
+    /// key or a kind cap take one statement. Guarded jobs take a two-statement transaction.
+    /// A full unguarded batch gives guarded work first choice on the next pass.
     ///
     /// # Errors
     ///
@@ -348,6 +354,14 @@ impl JobRunner {
                 .per_process_share(self.live_workers())
                 .saturating_sub(in_use),
         );
+        self.claim_batch(limit, snapshot).await
+    }
+
+    pub(super) async fn claim_batch(
+        &self,
+        limit: u32,
+        snapshot: Arc<super::JobSettingsSnapshot>,
+    ) -> Result<Vec<ClaimedJob>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -355,27 +369,51 @@ impl JobRunner {
         if kinds.is_empty() {
             return Ok(Vec::new());
         }
-        let leases = self.leases(&kinds, settings);
-        self.inner
-            .counters
-            .claim_statements
-            .fetch_add(1, Ordering::Relaxed);
-        let mut claimed = claim::claim_plain(
-            &self.inner.orm,
-            &kinds,
-            &leases,
-            i64::from(limit),
-            self.inner.owner,
-            Arc::clone(&snapshot),
-        )
-        .await?;
-        let wanted = usize::try_from(limit).unwrap_or(usize::MAX);
-        if claimed.len() < wanted {
-            let rest = i64::try_from(wanted - claimed.len()).unwrap_or(i64::MAX);
-            claimed.extend(
-                self.claim_singletons(&kinds, &leases, rest, &snapshot)
-                    .await?,
-            );
+        let plain: Vec<_> = kinds
+            .iter()
+            .copied()
+            .filter(|k| k.max_concurrency.is_none())
+            .collect();
+        let guarded_first = self.inner.prefer_guarded.swap(false, Ordering::Relaxed);
+        let mut claimed = Vec::new();
+        for guarded in [guarded_first, !guarded_first] {
+            let remaining = i64::from(limit)
+                - i64::try_from(claimed.len()).map_err(|_| {
+                    Error::internal("Claimed job count exceeds its validated range.")
+                })?;
+            if remaining == 0 {
+                if guarded {
+                    self.inner.prefer_guarded.store(true, Ordering::Relaxed);
+                }
+                break;
+            }
+            let result = if guarded {
+                self.claim_guarded(&kinds, remaining, &snapshot).await
+            } else if plain.is_empty() {
+                continue;
+            } else {
+                self.inner
+                    .counters
+                    .claim_statements
+                    .fetch_add(1, Ordering::Relaxed);
+                claim::claim_plain(
+                    &self.inner.orm,
+                    &plain,
+                    &self.leases(&plain, snapshot.settings()),
+                    remaining,
+                    self.inner.owner,
+                    Arc::clone(&snapshot),
+                )
+                .await
+            };
+            match result {
+                Ok(batch) => claimed.extend(batch),
+                Err(error) if claimed.is_empty() => return Err(error),
+                Err(error) => {
+                    tracing::error!(target: "erp::jobs", error = %error, "supplementary job claim failed; running the committed batch");
+                    break;
+                }
+            }
         }
         self.inner
             .counters
@@ -384,19 +422,51 @@ impl JobRunner {
         Ok(claimed)
     }
 
-    /// The singleton path: candidates with their key lock, then the claim in a fresh snapshot.
-    async fn claim_singletons(
+    /// Candidates holding all required kind and singleton locks, then a fresh capacity check.
+    async fn claim_guarded(
         &self,
         kinds: &[&'static JobKindDecl],
-        leases: &[f64],
         limit: i64,
         snapshot: &Arc<super::JobSettingsSnapshot>,
     ) -> Result<Vec<ClaimedJob>> {
         let names: Vec<&str> = kinds.iter().map(|k| k.name).collect();
+        let leases = self.leases(kinds, snapshot.settings());
+        let capped_names: Vec<_> = kinds
+            .iter()
+            .filter(|k| k.max_concurrency.is_some())
+            .map(|k| k.name)
+            .collect();
+        let workers = self.live_workers();
+        let caps: Vec<i64> = kinds
+            .iter()
+            .map(|k| k.max_concurrency.map_or(0, |n| i64::from(n.get())))
+            .collect();
+        let shares: Vec<i64> = kinds
+            .iter()
+            .map(|k| {
+                k.max_concurrency
+                    .map_or(0, |n| i64::from(n.get().div_ceil(workers)))
+            })
+            .collect();
+        self.inner
+            .counters
+            .claim_statements
+            .fetch_add(1, Ordering::Relaxed);
         let mut tx = self.inner.orm.begin_opts(claim::claim_options()?).await?;
         let outcome = async {
             let rows = tx
-                .query(claim::SINGLETON_CANDIDATES_SQL, &[&names, &limit])
+                .query(
+                    claim::GUARDED_CANDIDATES_SQL,
+                    &[
+                        &names,
+                        &caps,
+                        &shares,
+                        &self.inner.owner,
+                        &limit,
+                        &erp_sql::locks::JOB_KIND_CAP_LOCK_CLASS,
+                        &capped_names,
+                    ],
+                )
                 .await?;
             let mut candidates = Vec::with_capacity(rows.len());
             for row in &rows {
@@ -405,7 +475,7 @@ impl JobRunner {
                 };
                 candidates.push((
                     row.try_get::<_, i64>(0).map_err(decode)?,
-                    row.try_get::<_, String>(1).map_err(decode)?,
+                    row.try_get::<_, Option<String>>(1).map_err(decode)?,
                     row.try_get::<_, bool>(2).map_err(decode)?,
                 ));
             }
@@ -427,8 +497,8 @@ impl JobRunner {
             }
             let rows = tx
                 .query(
-                    claim::SINGLETON_CLAIM_SQL,
-                    &[&ids, &self.inner.owner, &names, &leases.to_vec()],
+                    claim::GUARDED_CLAIM_SQL,
+                    &[&names, &caps, &shares, &self.inner.owner, &ids, &leases],
                 )
                 .await?;
             rows.iter()
@@ -438,7 +508,7 @@ impl JobRunner {
                     })?;
                     let lease = kinds
                         .iter()
-                        .zip(leases)
+                        .zip(&leases)
                         .find(|(k, _)| k.name == kind)
                         .map(|(_, secs)| Duration::from_secs_f64(*secs))
                         .ok_or_else(|| {
@@ -500,7 +570,7 @@ impl JobRunner {
         let settings = snapshot.settings();
         let (only, excluded): (Option<Vec<&str>>, Vec<&str>) = match &self.inner.selection {
             KindSelection::All => (None, self.inner.excluded.clone()),
-            KindSelection::Maintenance(kinds) => (
+            KindSelection::Maintenance(kinds) | KindSelection::Caller(kinds) => (
                 Some(kinds.iter().map(|k| k.name).collect()),
                 self.inner.excluded.clone(),
             ),
@@ -640,6 +710,35 @@ UPDATE erp_job j
  WHERE j.id = x.id AND j.state = 'running' AND j.lease_until < clock_timestamp()
 RETURNING (j.state = 'dead')";
 
+fn resolve_caller_kinds(
+    names: &[String],
+    registered: &HashMap<&str, &'static JobKindDecl>,
+) -> Result<Vec<&'static JobKindDecl>> {
+    if names.is_empty() {
+        return Err(Error::programming("Set one nonempty caller job kind list."));
+    }
+    let mut allowed: Vec<&JobKindDecl> = Vec::new();
+    for name in names {
+        let decl = registered.get(name.as_str()).copied().ok_or_else(|| {
+            Error::programming(format!(
+                "Caller job kind '{name}' is not registered in this binary."
+            ))
+        })?;
+        if decl.elevated || decl.principal != super::PrincipalPolicy::Caller {
+            return Err(Error::programming(format!(
+                "Job kind '{name}' requires a privileged runner."
+            )));
+        }
+        if allowed.iter().any(|k| k.name == decl.name) {
+            return Err(Error::programming(format!(
+                "Duplicate caller job kind '{name}'."
+            )));
+        }
+        allowed.push(decl);
+    }
+    Ok(allowed)
+}
+
 impl JobRunnerBuilder {
     /// The identity this runner writes to `lease_owner`: the node id of its membership. Without
     /// it the runner draws a random one.
@@ -686,6 +785,22 @@ impl JobRunnerBuilder {
         self
     }
 
+    /// Restrict an ordinary runner to exactly these registered, non-elevated caller kinds.
+    /// Reaping uses the same positive list, including during mixed-version deployments.
+    ///
+    /// # Errors
+    ///
+    /// An empty list, duplicate, unknown, elevated or system kind is a configuration error.
+    pub fn only_caller_kinds(mut self, names: &[String]) -> Result<Self> {
+        if self.caller_kinds.is_some() {
+            return Err(Error::programming(
+                "Caller job kinds were configured twice.",
+            ));
+        }
+        self.caller_kinds = Some(resolve_caller_kinds(names, super::enqueue::kind_map())?);
+        Ok(self)
+    }
+
     /// Exclude registered names from claiming, execution and reaping. Calls are additive.
     /// Unregistered names are refused at build, preserving the existing public contract.
     pub fn exclude_kinds(mut self, kinds: impl IntoIterator<Item = &'static str>) -> Self {
@@ -706,6 +821,14 @@ impl JobRunnerBuilder {
     /// `Internal` when no entropy is available for the owner identity; `Programming` when
     /// selected kind declarations do not satisfy the execution boundary.
     pub fn build(mut self) -> Result<JobRunner> {
+        if let Some(kinds) = self.caller_kinds.take() {
+            if !matches!(self.selection, KindSelection::All) {
+                return Err(Error::programming(
+                    "Caller and maintenance runner selections cannot be combined.",
+                ));
+            }
+            self.selection = KindSelection::Caller(kinds);
+        }
         self.selection.validate()?;
         let registered = super::enqueue::kind_map();
         if let Some(unknown) = self
@@ -729,6 +852,13 @@ impl JobRunnerBuilder {
         {
             return Err(Error::programming(
                 "Maintenance runner inclusion conflicts with excluded kinds.",
+            ));
+        }
+        if let KindSelection::Caller(kinds) = &self.selection
+            && kinds.iter().any(|decl| self.excluded.contains(&decl.name))
+        {
+            return Err(Error::programming(
+                "Caller runner inclusion conflicts with excluded kinds.",
             ));
         }
         let owner = match self.owner {
@@ -764,6 +894,7 @@ impl JobRunnerBuilder {
             process_slots,
             running: Mutex::new(HashMap::new()),
             last_reap: Mutex::new(None),
+            prefer_guarded: AtomicBool::new(false),
             counters: Counters::default(),
             wake: tokio::sync::Notify::new(),
             listener_wake,
@@ -772,5 +903,45 @@ impl JobRunnerBuilder {
         });
         super::wake::register(orm_id, &inner);
         Ok(JobRunner { inner })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jobs::{HandlerRef, PrincipalPolicy};
+
+    const STEP: HandlerRef = HandlerRef::Step {
+        model: "test.model",
+        method: "process",
+    };
+    static SALE: JobKindDecl = JobKindDecl::new("test", "test.sale", STEP);
+    static OTHER: JobKindDecl = JobKindDecl::new("test", "test.other", STEP);
+    static ELEVATED: JobKindDecl = JobKindDecl::new("test", "test.elevated", STEP).elevated();
+    static SYSTEM: JobKindDecl =
+        JobKindDecl::new("base", "base.system", STEP).principal(PrincipalPolicy::System);
+
+    #[test]
+    fn only_explicit_registered_ordinary_caller_kinds_are_admitted() {
+        let registered = HashMap::from([
+            (SALE.name, &SALE),
+            (OTHER.name, &OTHER),
+            (ELEVATED.name, &ELEVATED),
+            (SYSTEM.name, &SYSTEM),
+        ]);
+        let kinds = resolve_caller_kinds(&[SALE.name.to_owned()], &registered).unwrap();
+        let selection = KindSelection::Caller(kinds);
+        assert!(selection.admits(&SALE));
+        assert!(!selection.admits(&OTHER));
+        for names in [
+            vec![],
+            vec![SALE.name, SALE.name],
+            vec!["other.unknown"],
+            vec![SYSTEM.name],
+            vec![ELEVATED.name],
+        ] {
+            let names: Vec<_> = names.into_iter().map(str::to_owned).collect();
+            assert!(resolve_caller_kinds(&names, &registered).is_err());
+        }
     }
 }

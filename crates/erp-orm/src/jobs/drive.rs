@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use erp_fields::{Error, Result};
-use tokio::sync::{OwnedSemaphorePermit, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use super::backoff::Backoff;
@@ -465,15 +465,26 @@ impl JobRunner {
             .await;
     }
 
-    /// Jobs this runner may start now: free slots of the database, the process and the share the
-    /// live workers leave, bounded by `jobs.claim_batch`.
-    fn free_slots(&self) -> u32 {
-        let db_free = self.inner.db_slots.available_permits();
-        let process_free = self.inner.process_slots.available_permits();
-        let in_use = (self.settings().workers_per_db() as usize).saturating_sub(db_free);
-        let share_free = (self.slot_limit() as usize).saturating_sub(in_use);
-        let free = db_free.min(process_free).min(share_free);
-        u32::try_from(free).unwrap_or(u32::MAX)
+    /// Reserve actual worker capacity before leasing rows. Other databases and the maintenance
+    /// runner can take process slots while the claim is waiting for PostgreSQL.
+    async fn claim_for_run(
+        &self,
+        snapshot: Arc<super::JobSettingsSnapshot>,
+    ) -> Result<(usize, Vec<(ClaimedJob, RunPermits)>)> {
+        let settings = snapshot.settings();
+        let local_limit = settings
+            .workers_per_db()
+            .min(settings.per_process_share(self.live_workers()));
+        let db_floor = settings.workers_per_db() - local_limit;
+        let slots = reserve_run_slots(
+            &self.inner.db_slots,
+            &self.inner.process_slots,
+            settings.claim_batch().min(local_limit),
+            db_floor as usize,
+        )?;
+        let reserved = slots.len();
+        let claimed = self.claim_batch(reserved as u32, snapshot).await?;
+        Ok((reserved, claimed.into_iter().zip(slots).collect()))
     }
 
     /// Whether this node may claim: ready when it has a registry view.
@@ -519,14 +530,13 @@ impl JobRunner {
                 ..TickReport::default()
             });
         }
-        self.refresh_settings().await?;
+        let snapshot = self.refresh_settings().await?;
         let reaped = self.reap_if_due().await?;
-        let claimed = self.claim(self.free_slots()).await?;
+        let (_, claimed) = self.claim_for_run(snapshot).await?;
         let count = u32::try_from(claimed.len()).unwrap_or(u32::MAX);
         let mut runs = JoinSet::new();
-        for job in claimed {
+        for (job, permits) in claimed {
             let runner = self.clone();
-            let permits = self.permits()?;
             runs.spawn(async move {
                 let result = runner.run_claimed(job).await;
                 drop(permits);
@@ -543,17 +553,6 @@ impl JobRunner {
             reaped,
             held_back: false,
         })
-    }
-
-    /// Take one database slot and one process slot for a run.
-    fn permits(&self) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit)> {
-        let db = Arc::clone(&self.inner.db_slots)
-            .try_acquire_owned()
-            .map_err(|_| Error::internal("a job was claimed with no database slot free"))?;
-        let process = Arc::clone(&self.inner.process_slots)
-            .try_acquire_owned()
-            .map_err(|_| Error::internal("a job was claimed with no process slot free"))?;
-        Ok((db, process))
     }
 
     /// Ask the runner loop to look for work now (an enqueue in this process, a notification).
@@ -609,55 +608,50 @@ impl JobRunner {
             }
             // A failed read may supply a bounded retry wait, never permission to claim.
             let refreshed = match self.refresh_settings().await {
-                Ok(_) => true,
+                Ok(snapshot) => Some(snapshot),
                 Err(error) => {
                     tracing::error!(target: "erp::jobs", error = %error, "job policy reload failed; new admission stopped");
-                    false
+                    None
                 }
             };
-            if refreshed && !core_schedules_ready {
+            if refreshed.is_some() && !core_schedules_ready {
                 match super::retention::ensure_core_schedules(&self.inner.orm).await {
                     Ok(()) => core_schedules_ready = true,
                     Err(error) => tracing::error!(target: "erp::jobs", error = %error,
                         "core job schedules could not be ensured; retrying after the poll interval"),
                 }
             }
-            if refreshed && self.node_may_claim() {
+            if let Some(snapshot) = refreshed.filter(|_| self.node_may_claim()) {
                 if let Err(error) = self.reap_if_due().await {
                     tracing::warn!(target: "erp::jobs", error = %error, "the job reaper failed; it runs again at its next turn");
                 }
-                let free = self.free_slots();
-                if free > 0 {
-                    match self.claim(free).await {
-                        Ok(claimed) => {
-                            let full = u32::try_from(claimed.len()).unwrap_or(u32::MAX)
-                                >= free.min(self.settings().claim_batch());
-                            for job in claimed {
-                                match self.permits() {
-                                    Ok(permits) => {
-                                        let runner = self.clone();
-                                        running.spawn(async move {
-                                            if let Err(error) = runner.run_claimed(job).await {
-                                                tracing::error!(target: "erp::jobs", error = %error, "claimed job refused by runner boundary; lease retained");
-                                            }
-                                            drop(permits);
-                                        });
-                                    }
-                                    Err(error) => {
-                                        tracing::error!(target: "erp::jobs", error = %error, "no slot for a claimed job; its lease will expire");
-                                    }
+                match self.claim_for_run(snapshot).await {
+                    Ok((reserved, claimed)) if reserved > 0 => {
+                        let count = claimed.len();
+                        for (job, permits) in claimed {
+                            let runner = self.clone();
+                            running.spawn(async move {
+                                if let Err(error) = runner.run_claimed(job).await {
+                                    tracing::error!(target: "erp::jobs", error = %error, "claimed job refused by runner boundary; lease retained");
+                                }
+                                drop(permits);
+                            });
+                        }
+                        if count == reserved {
+                            wait = Duration::ZERO;
+                        } else {
+                            match self.next_due().await {
+                                Ok(Some(next)) => wait = wait.min(contention_wait(count, next)),
+                                Ok(None) => {}
+                                Err(error) => {
+                                    tracing::warn!(target: "erp::jobs", error = %error, "next due job lookup failed; using poll interval")
                                 }
                             }
-                            if full {
-                                // the batch was full: more may be due
-                                wait = Duration::ZERO;
-                            } else if let Ok(Some(next)) = self.next_due().await {
-                                wait = wait.min(next);
-                            }
                         }
-                        Err(error) => {
-                            tracing::warn!(target: "erp::jobs", error = %error, "a job claim failed; trying again after the poll interval");
-                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(target: "erp::jobs", error = %error, "a job claim failed; trying again after the poll interval")
                     }
                 }
             }
@@ -687,6 +681,47 @@ impl JobRunner {
             }
         }
         while running.join_next().await.is_some() {}
+    }
+}
+
+type RunPermits = (OwnedSemaphorePermit, OwnedSemaphorePermit);
+
+fn reserve_run_slots(
+    database: &Arc<Semaphore>,
+    process: &Arc<Semaphore>,
+    max: u32,
+    db_floor: usize,
+) -> Result<Vec<RunPermits>> {
+    let mut slots = Vec::new();
+    for _ in 0..max {
+        let db = match Arc::clone(database).try_acquire_owned() {
+            Ok(slot) => slot,
+            Err(TryAcquireError::NoPermits) => break,
+            Err(TryAcquireError::Closed) => {
+                return Err(Error::internal("database job slots closed"));
+            }
+        };
+        if database.available_permits() < db_floor {
+            break;
+        }
+        match Arc::clone(process).try_acquire_owned() {
+            Ok(slot) => slots.push((db, slot)),
+            Err(TryAcquireError::NoPermits) => break,
+            Err(TryAcquireError::Closed) => {
+                return Err(Error::internal("process job slots closed"));
+            }
+        }
+    }
+    Ok(slots)
+}
+
+/// A due row might be locked by a peer or blocked behind a running singleton. Wakes and local
+/// completions still interrupt this delay. A genuinely future job retains its exact due time.
+fn contention_wait(claimed: usize, next: Duration) -> Duration {
+    if claimed == 0 && next.is_zero() {
+        Duration::from_millis(100)
+    } else {
+        next
     }
 }
 
@@ -722,5 +757,38 @@ impl JobRunnerHandle {
     /// Whether the loop has ended (it only ends after [`shutdown`](Self::shutdown) or a panic).
     pub fn is_finished(&self) -> bool {
         self.task.is_finished()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reservations_cover_only_runnable_jobs_across_competing_runners() {
+        let db = Arc::new(Semaphore::new(4));
+        let process = Arc::new(Semaphore::new(3));
+        let other_db = Arc::new(Semaphore::new(4));
+        let first = reserve_run_slots(&db, &process, 8, 2).unwrap();
+        assert_eq!(first.len(), 2);
+        let second = reserve_run_slots(&other_db, &process, 8, 0).unwrap();
+        assert_eq!(second.len(), 1);
+        assert!(reserve_run_slots(&db, &process, 8, 0).unwrap().is_empty());
+        assert_eq!(db.available_permits(), 2);
+        assert_eq!(other_db.available_permits(), 3);
+        assert_eq!(process.available_permits(), 0);
+        drop(first);
+        drop(second);
+        assert_eq!(db.available_permits(), 4);
+        assert_eq!(other_db.available_permits(), 4);
+        assert_eq!(process.available_permits(), 3);
+    }
+
+    #[test]
+    fn only_a_due_backlog_without_any_claim_backs_off() {
+        assert!(contention_wait(0, Duration::ZERO) > Duration::ZERO);
+        assert_eq!(contention_wait(1, Duration::ZERO), Duration::ZERO);
+        let due = Duration::from_millis(12);
+        assert_eq!(contention_wait(0, due), due);
     }
 }

@@ -69,6 +69,11 @@ CREATE TABLE IF NOT EXISTS erp_job (
 CREATE UNIQUE INDEX IF NOT EXISTS erp_job_uuid ON erp_job (job_uuid);
 CREATE INDEX IF NOT EXISTS erp_job_claim ON erp_job (failure_rank, priority, run_after) INCLUDE (id, kind)
     WHERE state = 'ready';
+-- A guarded claim must be able to skip a large backlog of ordinary uncapped work.
+CREATE INDEX IF NOT EXISTS erp_job_ready_singleton ON erp_job (failure_rank, priority, run_after, id)
+    WHERE state = 'ready' AND singleton_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS erp_job_ready_kind ON erp_job (kind, failure_rank, priority, run_after, id)
+    WHERE state = 'ready';
 CREATE INDEX IF NOT EXISTS erp_job_running ON erp_job (id) WHERE state = 'running';
 CREATE UNIQUE INDEX IF NOT EXISTS erp_job_dedup ON erp_job (kind, dedup_key)
     WHERE dedup_key IS NOT NULL AND state <> 'dead';
