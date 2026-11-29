@@ -177,6 +177,7 @@ export async function terminal(
   let paperWidth: PaperWidthMm = restored.paperWidth ?? 80;
   let scanMode: ScanMode = restored.scanMode ?? "item";
   let searchQuery = "";
+  let confirmClearCart = false;
   let alertMessage: { kind: "error" | "warn"; text: string } | null = null;
   let liveAnnouncement = "";
 
@@ -521,9 +522,12 @@ export async function terminal(
           return;
         }
         await lookupMemberCard(res.code);
+        scanMode = "item";
+        render();
         break;
       case "voucher":
         voucherCodeInput = res.code;
+        scanMode = "item";
         tab = "pay";
         announce(`Voucher code scanned. Enter amount to reserve.`);
         render();
@@ -1192,19 +1196,21 @@ export async function terminal(
       }
     });
 
-    const modeSelect = document.createElement("select");
-    modeSelect.className = "pos-select";
-    modeSelect.setAttribute("aria-label", t("Scan mode"));
-    for (const [val, lbl] of [["item", t("Item")], ["member", t("Member Card")], ["voucher", t("Voucher")]] as const) {
-      const opt = document.createElement("option");
-      opt.value = val;
-      opt.textContent = lbl;
-      opt.selected = scanMode === val;
-      modeSelect.append(opt);
+    const modeSeg = el("div", undefined, "pos-segmented");
+    modeSeg.setAttribute("role", "group");
+    modeSeg.setAttribute("aria-label", t("Scan mode"));
+    for (const [val, lbl, tip] of [
+      ["item", "Product", "Scan product barcode"],
+      ["member", "Card", "Scan loyalty card"],
+      ["voucher", t("Voucher"), "Scan voucher code"],
+    ] as const) {
+      const b = button(lbl, () => {
+        scanMode = val;
+        render();
+      }, scanMode === val ? "pos-btn pos-btn-active" : "pos-btn");
+      b.title = tip;
+      modeSeg.append(b);
     }
-    modeSelect.addEventListener("change", () => {
-      scanMode = modeSelect.value as ScanMode;
-    });
 
     const syncCatBtn = button("", () => env.run(async () => {
       if (!activeSession || !activeRegister) return;
@@ -1218,7 +1224,7 @@ export async function terminal(
     }), "pos-btn");
     syncCatBtn.setAttribute("aria-label", "Refresh catalog");
     syncCatBtn.append(icon("refresh-cw"));
-    catHead.append(scanInput, modeSelect, syncCatBtn);
+    catHead.append(scanInput, modeSeg, syncCatBtn);
 
     const catScroll = el("div", undefined, "pos-pane-scroll");
     const grid = el("div", undefined, "pos-catalog-grid");
@@ -1300,12 +1306,26 @@ export async function terminal(
     }), "pos-btn pos-btn-sm");
     holdBtn.disabled = itemCount === 0;
 
-    const clearBtn = button(t("Clear Cart"), () => {
-      if (!activeDraft) return;
-      mutateDraft(d => ({ ...d, lines: [], promoCode: "", invoice: false }));
-    }, "pos-btn pos-btn-sm pos-btn-ghost");
-    clearBtn.disabled = itemCount === 0;
-    cartHeadActions.append(holdBtn, clearBtn);
+    if (confirmClearCart && itemCount > 0) {
+      const yesClear = button("Confirm Clear?", () => {
+        confirmClearCart = false;
+        if (!activeDraft) return;
+        mutateDraft(d => ({ ...d, lines: [], promoCode: "", invoice: false }));
+      }, "pos-btn pos-btn-sm pos-btn-danger");
+      const noClear = button("Cancel", () => {
+        confirmClearCart = false;
+        render();
+      }, "pos-btn pos-btn-sm pos-btn-ghost");
+      cartHeadActions.append(yesClear, noClear);
+    } else {
+      const clearBtn = button(t("Clear Cart"), () => {
+        if (!activeDraft || itemCount === 0) return;
+        confirmClearCart = true;
+        render();
+      }, "pos-btn pos-btn-sm pos-btn-ghost");
+      clearBtn.disabled = itemCount === 0;
+      cartHeadActions.append(holdBtn, clearBtn);
+    }
     cartHead.append(cartHeadActions);
 
     const cartScroll = el("div", undefined, "pos-pane-scroll");
@@ -1634,7 +1654,7 @@ export async function terminal(
     const headLeft = el("div", undefined, "pos-row");
     const backBtn = button(t("Back to Cart"), () => { tab = "sell"; render(); }, "pos-btn pos-btn-ghost");
     backBtn.prepend(icon("chevron-left"));
-    headLeft.append(backBtn, el("h2", t("Payment"), "pos-title"));
+    headLeft.append(backBtn, el("h2", `1. ${t("Payment")}`, "pos-title"));
     head.append(headLeft);
     leftCard.append(head);
 
@@ -1745,7 +1765,7 @@ export async function terminal(
       amtIn.setAttribute("aria-label", t("Amount"));
       amtIn.addEventListener("input", () => { tenderAmountInput = amtIn.value; });
 
-      const addBtn = button(t("Add Tender"), () => {
+      const applyEnteredTender = () => {
         const parsed = parseUserDecimal(amtIn.value, locale);
         if (!parsed || !parsed.isPositive()) {
           setError(new Error("Enter a positive payment amount."));
@@ -1762,7 +1782,15 @@ export async function terminal(
         ];
         tenderAmountInput = "";
         void refreshQuoteNow();
-      }, "pos-btn pos-btn-lg");
+      };
+      amtIn.addEventListener("keydown", e => {
+        if (e.key === "Enter" && !submittingPayment) {
+          e.preventDefault();
+          applyEnteredTender();
+        }
+      });
+
+      const addBtn = button(t("Add Tender"), applyEnteredTender, "pos-btn pos-btn-primary pos-btn-lg");
       addBtn.disabled = submittingPayment;
       inputRow.append(amtIn, addBtn);
       leftCard.append(inputRow);
@@ -1786,7 +1814,7 @@ export async function terminal(
     // Right: Tender summary & Receive CTA
     const rightCard = el("div", undefined, "pos-card");
     const rightHead = el("div", undefined, "pos-card-header");
-    rightHead.append(el("h2", "Summary", "pos-title"));
+    rightHead.append(el("h2", "2. Confirm & Receive", "pos-title"));
     rightCard.append(rightHead);
 
     const kpiBox = el("div", undefined, "pos-kpi-box");
@@ -1795,10 +1823,18 @@ export async function terminal(
       el("span", t("Total")), el("strong", money(totalDec), "pos-num"),
       el("span", t("Total paid")), el("span", money(paidDec), "pos-num"),
       el("span", t("Amount due"), "pos-summary-grand"), el("strong", money(remaining), "pos-summary-grand pos-num"),
-      el("span", t("Change")), el("strong", money(change), "pos-num"),
     );
     kpiBox.append(sum);
     rightCard.append(kpiBox);
+
+    if (change.isPositive()) {
+      const chgBox = el("div", undefined, "pos-change-banner");
+      chgBox.append(
+        el("span", t("Change"), "pos-change-banner-label"),
+        el("span", money(change), "pos-change-banner-value"),
+      );
+      rightCard.append(chgBox);
+    }
 
     if (tenders.length > 0) {
       const tList = el("div", undefined, "pos-tender-list");
@@ -1818,6 +1854,15 @@ export async function terminal(
         tList.append(row);
       }
       rightCard.append(tList);
+    }
+
+    if (remaining.isPositive()) {
+      const hint = el("div", undefined, "pos-step-hint");
+      hint.append(
+        icon("credit-card"),
+        el("span", `Enter the customer payment on the left and tap "Add Tender" (${money(remaining)} remaining).`),
+      );
+      rightCard.append(hint);
     }
 
     const canConfirm =
@@ -1860,6 +1905,10 @@ export async function terminal(
     ctrlHead.append(el("h2", t("Receipt"), "pos-title"));
     ctrlCard.append(ctrlHead);
 
+    const doneBanner = el("div", undefined, "pos-success-banner");
+    doneBanner.append(icon("badge-check"), el("span", "Payment recorded — ready for receipt print or next customer."));
+    ctrlCard.append(doneBanner);
+
     const widthRow = el("div", undefined, "pos-row-between");
     const widthSeg = el("div", undefined, "pos-segmented");
     widthSeg.append(
@@ -1870,15 +1919,15 @@ export async function terminal(
     ctrlCard.append(widthRow);
 
     const actions = el("div", undefined, "pos-row");
-    const printBtn = button(t("Print"), () => env.run(() => printCurrentReceipt(false)), "pos-btn pos-btn-primary pos-btn-lg");
+    const printBtn = button(t("Print"), () => env.run(() => printCurrentReceipt(false)), "pos-btn pos-btn-lg");
     printBtn.prepend(icon("printer"));
     const reprintBtn = button(t("Reprint"), () => env.run(() => printCurrentReceipt(true)), "pos-btn pos-btn-lg");
     const nextBtn = button(t("Next Transaction"), () => {
       tab = "sell";
       render();
-    }, "pos-btn pos-btn-lg");
+    }, "pos-btn pos-btn-primary pos-btn-lg");
     nextBtn.prepend(icon("plus"));
-    actions.append(printBtn, reprintBtn, nextBtn);
+    actions.append(nextBtn, printBtn, reprintBtn);
 
     if (activeReceiptOrderId !== null) {
       const openRec = button("Open ERP Record", () => env.run(() => env.open({
@@ -2115,19 +2164,23 @@ export async function terminal(
     closeHead.append(el("h2", "Shift Summary & Close", "pos-title"));
     closeCard.append(closeHead);
     if (activeSession && activeRegister) {
-      const dl = el("dl", undefined, "pos-card-meta");
-      const add = (k: string, v: string) => { dl.append(el("dt", k), el("dd", v)); };
-      add(t("Opening cash"), money(activeSession.opening_cash));
-      add("Sales", money(activeSession.sales));
-      add("Refunds", money(activeSession.refunds));
       const cashMovesTotal = cashEvents.reduce((acc, ev) => acc.add(Decimal.parse(ev.amount)), Decimal.ZERO);
-      add(t("Cash In / Out"), money(cashMovesTotal));
+      const stats = el("div", undefined, "pos-stat-tiles");
+      const addTile = (k: string, v: string) => {
+        const tile = el("div", undefined, "pos-stat-tile");
+        tile.append(el("span", k, "pos-stat-tile-label"), el("span", v, "pos-stat-tile-value"));
+        stats.append(tile);
+      };
+      addTile(t("Opening cash"), money(activeSession.opening_cash));
+      addTile("Sales", money(activeSession.sales));
+      addTile("Refunds", money(activeSession.refunds));
+      addTile(t("Cash In / Out"), money(cashMovesTotal));
       if (activeSession.state === "closed") {
-        add(t("Expected cash"), money(activeSession.expected_cash));
-        add(t("Counted cash"), money(activeSession.counted_cash));
-        add(t("Variance"), money(activeSession.cash_difference));
+        addTile(t("Expected cash"), money(activeSession.expected_cash));
+        addTile(t("Counted cash"), money(activeSession.counted_cash));
+        addTile(t("Variance"), money(activeSession.cash_difference));
       }
-      closeCard.append(dl);
+      closeCard.append(stats);
 
       if (queueDiag.pendingCount > 0) {
         closeCard.append(el("div", t("Local queue pending: {count}", { count: queueDiag.pendingCount }), "pos-alert pos-alert-warn"));

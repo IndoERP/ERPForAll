@@ -1055,6 +1055,100 @@ html[data-pos-standalone="true"] [data-client-content] {
   border-radius: var(--pos-radius-md);
 }
 
+.pos-change-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1.1rem;
+  border-radius: var(--pos-radius-md);
+  background: var(--success-bg, var(--surface-subtle));
+  border: 2px solid var(--success-line, var(--success));
+  color: var(--success);
+}
+
+.pos-change-banner-label {
+  font-size: 0.9rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.pos-change-banner-value {
+  font-size: 1.45rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-step-hint {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--pos-radius-sm);
+  background: var(--warning-bg, var(--surface-subtle));
+  border: 1px solid var(--warning-line, var(--warning));
+  color: var(--warning);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.pos-success-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--pos-radius-md);
+  background: var(--success-bg, var(--surface-subtle));
+  border: 1px solid var(--success-line, var(--success));
+  color: var(--success);
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.pos-inline-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.pos-inline-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--label, var(--muted));
+  white-space: nowrap;
+}
+
+.pos-stat-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+  gap: 0.6rem;
+}
+
+.pos-stat-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.75rem 0.85rem;
+  border-radius: var(--pos-radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+}
+
+.pos-stat-tile-label {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.pos-stat-tile-value {
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
 .pos-tender-list {
   display: flex;
   flex-direction: column;

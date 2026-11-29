@@ -186,6 +186,7 @@ export async function restaurantTerminal(
   let itemNoteInput = "";
   let menuSearchQuery = "";
   let tableOpsOpen = false;
+  let confirmCancelCheck = false;
   let conflictAction: PendingConflictAction | null = null;
   let kitchenStationFilter: number | null = null;
   let kitchenStateFilter: "all" | "sent" | "ready" | "served" = "all";
@@ -590,7 +591,8 @@ export async function restaurantTerminal(
       const surfaceCls = tbl.seats <= 4 ? "pos-table-surface pos-table-surface-round" : "pos-table-surface";
       const surface = el("div", undefined, surfaceCls);
       if (active) {
-        surface.append(el("span", `rev ${active.revision}`, "pos-table-corner-badge"));
+        const tableLabel = active.state === "paid" ? "Paid" : "Active";
+        surface.append(el("span", tableLabel, "pos-table-corner-badge"));
       }
       surface.append(
         el("span", tbl.name, "pos-table-name"),
@@ -802,16 +804,30 @@ export async function restaurantTerminal(
         );
       }
 
-      opsDrawer.append(
-        button(t("Cancel Check"), () => {
-          void withConflictHandling("Cancel check", async rev => {
-            await restApi.cancelCheck(currentCheck!.id, register!.company_id[0], rev);
-            currentCheck = null;
-            tableOpsOpen = false;
-            view = "floors";
-          });
-        }, "pos-btn pos-btn-sm pos-btn-danger"),
-      );
+      if (confirmCancelCheck) {
+        opsDrawer.append(
+          button("Confirm Cancel?", () => {
+            confirmCancelCheck = false;
+            void withConflictHandling("Cancel check", async rev => {
+              await restApi.cancelCheck(currentCheck!.id, register!.company_id[0], rev);
+              currentCheck = null;
+              tableOpsOpen = false;
+              view = "floors";
+            });
+          }, "pos-btn pos-btn-sm pos-btn-danger"),
+          button("Keep Check", () => {
+            confirmCancelCheck = false;
+            render();
+          }, "pos-btn pos-btn-sm pos-btn-ghost"),
+        );
+      } else {
+        opsDrawer.append(
+          button(t("Cancel Check"), () => {
+            confirmCancelCheck = true;
+            render();
+          }, "pos-btn pos-btn-sm pos-btn-danger"),
+        );
+      }
       checkPane.append(opsDrawer);
     }
 
@@ -881,9 +897,13 @@ export async function restaurantTerminal(
         row.append(top);
 
         const metaRow = el("div", undefined, "pos-row");
+        const lineQtyDec = Decimal.parse(line.qty);
+        const lineUnsent = lineQtyDec.sub(sentQty).max(Decimal.ZERO);
         metaRow.append(
           el("span", line.station_id[1], "pos-badge"),
-          el("span", `sent ${sentQty.normalize().toString()}/${Decimal.parse(line.qty).normalize().toString()}`, sentQty.gte(Decimal.parse(line.qty)) ? "pos-badge pos-badge-ok" : "pos-badge pos-badge-warn"),
+          lineUnsent.isZero()
+            ? el("span", "In Kitchen", "pos-badge pos-badge-ok")
+            : el("span", `${lineUnsent.normalize().toString()} not sent`, "pos-badge pos-badge-warn"),
         );
         row.append(metaRow);
 
@@ -922,7 +942,8 @@ export async function restaurantTerminal(
     const checkFoot = el("div", undefined, "pos-pane-foot");
     const sumGrid = el("div", undefined, "pos-summary-grid");
     sumGrid.append(
-      el("span", `Items (${activeLines.length})`), el("span", `${totalUnsentQty.isPositive() ? `${totalUnsentQty.normalize().toString()} unsent` : "All synced"}`, "pos-num"),
+      el("span", `Items (${activeLines.length})`),
+      el("span", totalUnsentQty.isPositive() ? `${totalUnsentQty.normalize().toString()} not sent to kitchen` : "All sent to kitchen", "pos-num"),
       el("span", t("Total"), "pos-summary-grand"), el("span", money(estSubtotal), "pos-summary-grand pos-num"),
     );
     checkFoot.append(sumGrid);
@@ -965,7 +986,7 @@ export async function restaurantTerminal(
     const menuPane = el("section", undefined, "pos-pane");
     const menuCtrl = el("div", undefined, "pos-rest-menu-controls");
 
-    // Row 1: Menu Search + Station segmented pills + Course segmented pills
+    // Row 1: Menu Search + clearly labeled Station & Course selectors
     const topRow = el("div", undefined, "pos-row");
     const searchIn = document.createElement("input");
     searchIn.type = "search";
@@ -977,42 +998,52 @@ export async function restaurantTerminal(
       renderMenuGrid();
     });
 
+    const stationGroup = el("div", undefined, "pos-inline-group");
+    stationGroup.append(el("span", "Kitchen:", "pos-inline-label"));
     const stationRail = el("div", undefined, "pos-segmented");
     for (const st of stations) {
       stationRail.append(button(st.name, () => { selectedStationId = st.id; render(); }, selectedStationId === st.id ? "pos-btn pos-btn-active" : "pos-btn"));
     }
+    stationGroup.append(stationRail);
 
+    const courseGroup = el("div", undefined, "pos-inline-group");
+    courseGroup.append(el("span", "Course:", "pos-inline-label"));
     const courseRail = el("div", undefined, "pos-segmented");
     for (const c of [1, 2, 3]) {
-      courseRail.append(button(`C${c}`, () => { selectedCourse = c; render(); }, selectedCourse === c ? "pos-btn pos-btn-active" : "pos-btn"));
+      courseRail.append(button(t("Course {n}", { n: c }), () => { selectedCourse = c; render(); }, selectedCourse === c ? "pos-btn pos-btn-active" : "pos-btn"));
     }
-    topRow.append(searchIn, stationRail, courseRail);
+    courseGroup.append(courseRail);
+    topRow.append(searchIn, stationGroup, courseGroup);
 
-    // Row 2: Kitchen Note + quick hospitality chips + Qty + Quick Add Item button
+    // Row 2: Kitchen Note + quick hospitality chips + Qty + secondary Add Item control
     const noteRow = el("div", undefined, "pos-row");
     const noteIn = document.createElement("input");
     noteIn.className = "pos-input pos-input-grow";
-    noteIn.placeholder = t("Kitchen note");
+    noteIn.placeholder = `${t("Kitchen note")} (optional)`;
     noteIn.value = itemNoteInput;
     noteIn.addEventListener("input", () => { itemNoteInput = noteIn.value; });
 
+    const qtyGroup = el("div", undefined, "pos-inline-group");
+    qtyGroup.append(el("span", "Qty:", "pos-inline-label"));
     const qtyIn = document.createElement("input");
     qtyIn.className = "pos-input";
-    qtyIn.style.inlineSize = "4.25rem";
+    qtyIn.style.inlineSize = "3.75rem";
     qtyIn.style.textAlign = "center";
     qtyIn.value = itemQtyInput;
     qtyIn.setAttribute("aria-label", "Quantity");
     qtyIn.addEventListener("input", () => { itemQtyInput = qtyIn.value; });
+    qtyGroup.append(qtyIn);
 
     const quickAddBtn = button(t("Add Item"), () => {
       const targetId = selectedProductId ?? catalog?.products[0]?.product_id ?? null;
       if (targetId) addDish(targetId, itemQtyInput);
-    }, "pos-btn pos-btn-primary");
+    }, "pos-btn pos-btn-sm");
     quickAddBtn.disabled = currentCheck.state !== "open" || !catalog?.products.length;
     quickAddBtn.prepend(icon("plus"));
-    noteRow.append(noteIn, qtyIn, quickAddBtn);
+    noteRow.append(noteIn, qtyGroup, quickAddBtn);
 
     const chipsRow = el("div", undefined, "pos-rest-quick-notes");
+    chipsRow.append(el("span", "Quick note:", "pos-inline-label"));
     for (const chip of ["Less ice", "No sugar", "Spicy", "Separate sauce"]) {
       chipsRow.append(button(chip, () => {
         itemNoteInput = itemNoteInput ? `${itemNoteInput}, ${chip}` : chip;
@@ -1023,6 +1054,9 @@ export async function restaurantTerminal(
     menuPane.append(menuCtrl);
 
     const menuScroll = el("div", undefined, "pos-pane-scroll");
+    const menuHint = el("p", "Tap any menu card below to add directly to this table.", "pos-subtitle");
+    menuHint.style.marginBottom = "0.65rem";
+    menuScroll.append(menuHint);
     const menuGrid = el("div", undefined, "pos-catalog-grid");
 
     const renderMenuGrid = () => {
@@ -1196,10 +1230,18 @@ export async function restaurantTerminal(
       el("span", t("Total")), el("strong", money(totalDec), "pos-num"),
       el("span", t("Total paid")), el("span", money(paidDec), "pos-num"),
       el("span", t("Amount due"), "pos-summary-grand"), el("strong", money(remDec), "pos-summary-grand pos-num"),
-      el("span", t("Change")), el("strong", money(chgDec), "pos-num"),
     );
     kpiBox.append(sum);
     right.append(kpiBox);
+
+    if (chgDec.isPositive()) {
+      const chgBox = el("div", undefined, "pos-change-banner");
+      chgBox.append(
+        el("span", t("Change"), "pos-change-banner-label"),
+        el("span", money(chgDec), "pos-change-banner-value"),
+      );
+      right.append(chgBox);
+    }
 
     const mRow = el("div", undefined, "pos-row");
     for (const m of (catalog?.payment_methods ?? []).filter(m => m.kind !== "voucher")) {
@@ -1223,16 +1265,32 @@ export async function restaurantTerminal(
     amtIn.className = "pos-input pos-input-grow pos-input-amount pos-num";
     amtIn.value = checkoutAmountInput;
     amtIn.addEventListener("input", () => { checkoutAmountInput = amtIn.value; });
-    const addTnd = button(t("Add Tender"), () => {
+    const applyRestTender = () => {
       const m = catalog?.payment_methods.find(x => x.id === checkoutMethodId);
       const parsed = parseUserDecimal(amtIn.value, locale);
       if (!m || !parsed || !parsed.isPositive()) return;
       checkoutTenders = [...checkoutTenders, { method_id: m.id, methodName: m.name, amount: parsed.normalize().toString() }];
       checkoutAmountInput = "";
       render();
-    }, "pos-btn pos-btn-lg");
+    };
+    amtIn.addEventListener("keydown", e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        applyRestTender();
+      }
+    });
+    const addTnd = button(t("Add Tender"), applyRestTender, "pos-btn pos-btn-primary pos-btn-lg");
     amtRow.append(amtIn, addTnd);
     right.append(mRow, quickRow, amtRow);
+
+    if (remDec.isPositive()) {
+      const hint = el("div", undefined, "pos-step-hint");
+      hint.append(
+        icon("credit-card"),
+        el("span", `Tap "Add Tender" to apply payment (${money(remDec)} remaining).`),
+      );
+      right.append(hint);
+    }
 
     if (checkoutTenders.length > 0) {
       const tList = el("div", undefined, "pos-tender-list");
@@ -1355,8 +1413,8 @@ export async function restaurantTerminal(
     }
 
     const stateRail = el("div", undefined, "pos-segmented");
-    for (const st of ["all", "sent", "ready", "served"] as const) {
-      stateRail.append(button(st.toUpperCase(), () => { kitchenStateFilter = st; render(); }, kitchenStateFilter === st ? "pos-btn pos-btn-active" : "pos-btn"));
+    for (const [st, lbl] of [["all", "All"], ["sent", "Pending"], ["ready", "Ready"], ["served", "Served"]] as const) {
+      stateRail.append(button(lbl, () => { kitchenStateFilter = st; render(); }, kitchenStateFilter === st ? "pos-btn pos-btn-active" : "pos-btn"));
     }
 
     filterLeft.append(stationRail, stateRail);
