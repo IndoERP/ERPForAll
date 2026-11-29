@@ -23,6 +23,7 @@ Jalankan satu layanan cabang per lokasi sebagai **monolit modular**. Mulai denga
 
 ```text
 Desktop ── API lokal ── middleware cabang ── JSON-2 atas nama kasir ── ERP
+                              └── PostgreSQL 18 di gerai
 Web Neon ── session ERP ───────────────────────────────────────────── ERP
 Web/desktop ── permintaan perangkat ── spool / driver ── printer dan scanner
 ERP ── feed per register ── relay ── RabbitMQ ── inbox cabang ── proyeksi terminal
@@ -30,7 +31,7 @@ ERP ── feed per register ── relay ── RabbitMQ ── inbox cabang �
 
 - **commands** menyimpan permintaan, memeriksa scope dan menyerahkan satu operasi pada adapter ERP. **sync** menangani cursor, versi katalog, rekonsiliasi dan proyeksi. Keduanya mengakses penyimpanan melalui transaksi yang eksplisit.
 - **devices** menyimpan profil, pairing, rute, antrean dan hasil perangkat. Buat adapter terpisah per protokol yang benar-benar dipakai gerai. **transport** menangani autentikasi, validasi ukuran, timeout dan korelasi. Tempatkan aturan nominal, state dan retry pada komponen pemiliknya.
-- Untuk satu daemon dengan beberapa terminal, gunakan SQLite WAL pada disk lokal persisten, foreign key, transaksi pendek, dan satu pengirim aktif per register/shift. Tempatkan file pada volume milik layanan. Simpan kredensial di keystore OS. Pengembangan multi-host aktif untuk satu register memerlukan penyimpanan bersama, lease dengan fencing token dan uji failover sebelum diaktifkan.
+- Gunakan **PostgreSQL 18 sebagai database middleware per gerai** sejak pilot. Jalankan satu primary lokal, terpisah dari database ERP pusat, pada penyimpanan persisten. Daemon Rust memiliki skema dan pool koneksi terbatas. Terminal mengakses daemon melalui API. Browser POS tetap mengelola draf web dalam IndexedDB. Simpan kredensial daemon di keystore OS.
 - Pasang gerai baru lewat konfigurasi terversi yang menyebut sumber ERP, perusahaan, register, perangkat dan kapabilitas. Perubahan mapping diuji sebelum aktivasi. Sediakan impor konfigurasi, dry run, dan kembali ke revisi sebelumnya. Hindari cabang kode khusus pelanggan.
 
 ## 3. Kontrak perintah desktop
@@ -51,6 +52,8 @@ Mulai dengan daftar aksi eksplisit yang dipetakan ke `pos.session.action_open`, 
 
 ## 4. Penyimpanan, state dan pemulihan
 
+SQLite WAL mengizinkan satu penulis pada suatu waktu. Pada supermarket, penerimaan transaksi dari banyak register berjalan bersamaan dengan pembaruan inbox, pekerjaan cetak dan pemulihan antrean. Dengan PostgreSQL, daemon bisa memproses register berbeda secara paralel dan memberi urutan pada pekerjaan yang saling bergantung. Angka kapasitas harus diukur pada jalur kasir hingga ERP. [Konkurensi SQLite WAL](https://www.sqlite.org/wal.html#concurrency) · [Penguncian baris PostgreSQL](https://www.postgresql.org/docs/18/explicit-locking.html#LOCKING-ROWS)
+
 | Entitas lokal | Identitas unik / data minimum | Invarian |
 |---|---|---|
 | `commands` | sumber, perusahaan, register, shift, operator, command ID, cart key jika ada, versi, fingerprint, payload final, status, waktu percobaan, hasil resmi | Commit intent sebelum ACK lokal. Bedakan status diterima lokal, sedang dikirim, hasil belum pasti, selesai, ditolak, dan perlu pemeriksaan. |
@@ -60,6 +63,12 @@ Mulai dengan daftar aksi eksplisit yang dipetakan ke `pos.session.action_open`, 
 | `terminal_bindings`, `audit` | ID terminal, izin, versi pairing, korelasi dan perubahan status | Pencabutan hak berlaku untuk operasi baru. Rekonsiliasi antrean tertunda mempertahankan atribusi kasir semula. |
 
 Ambil lease untuk satu pengiriman, lalu lakukan HTTP di luar transaksi penyimpanan. Saat boot, ubah kiriman yang kehilangan lease menjadi **hasil belum pasti**. Timeout/5xx dan 429 memakai retry terbatas dengan backoff, jitter dan `Retry-After`. Untuk 409, bedakan benturan isi dengan transaksi masih berlangsung. 401 meminta autentikasi ulang, 403 menghentikan operasi, dan kesalahan bisnis 422 ditampilkan untuk koreksi. Simpan payload baru dengan identitas baru hanya sesudah status intent lama diketahui. Saat disk penuh atau rusak, blokir penerimaan uang baru jika intent belum bisa disimpan dan pertahankan akses ke riwayat pemulihan.
+
+**Penulisan serentak.** Tetapkan constraint unik untuk identitas perintah dalam scope sumber/register dan cocokkan fingerprint pada setiap replay. Commit perintah beserta status antreannya secara atomik sebelum memberi HTTP 202, dengan `fsync` dan `synchronous_commit` aktif. Balasan 202 berarti tersimpan di gerai. Bukti pembayaran final berasal dari ERP. Worker mengklaim register yang siap melalui transaksi pendek dan `FOR UPDATE SKIP LOCKED`, kemudian mengambil kepala antrean sesuai urutan register/shift. Simpan token generasi pada lease dan wajibkan token itu saat menyimpan hasil. Bila hasil kiriman terdahulu masih ambigu, tahan operasi yang bergantung padanya, termasuk tutup shift. Register lain tetap berjalan. Retry ke ERP memakai key dan payload asal walau kepemilikan lease berganti. [Penguncian antrean PostgreSQL](https://www.postgresql.org/docs/18/sql-select.html#SQL-FOR-UPDATE-SHARE) · [Durabilitas commit](https://www.postgresql.org/docs/18/runtime-config-wal.html)
+
+Indeks parsial untuk pekerjaan siap diproses dan indeks riwayat berdasarkan register, shift, waktu serta ID mendukung pengiriman dan pencarian struk. Batasi konkurensi replay dan polling monitor agar pool tetap mempunyai kapasitas untuk transaksi baru. Ukur waktu tunggu pool, durasi commit dan tunggu lock sebelum menambah koneksi. Saat PostgreSQL gerai tidak dapat mengonfirmasi commit, tampilkan status penyimpanan yang belum pasti, tahan penerimaan uang lewat middleware dan periksa kembali ID perintah semula.
+
+Simpan backup beserta arsip WAL di luar host gerai. Ukur waktu pemulihan dan rentang data yang bisa hilang bila disk gerai rusak saat WAN terputus. Jika kasir harus tetap berjualan setelah satu host hilang dengan seluruh intent yang sudah diakui tetap utuh, rancang standby sinkron di gerai, cegah dua primary aktif dan uji alih peran. Sebelum mengirim antrean dari hasil restore, cocokkan struk dan status ambigu dengan ERP.
 
 **Offline.** Izinkan draf, pencarian dan transaksi tunai yang bisa dihitung tepat dari snapshot shift yang masih sah. Kesetaraan kalkulator klien dengan fixture backend merupakan syarat aktivasi pembayaran offline. Sebelum itu, simpan draf dan lanjutkan bayar saat tersambung. Voucher bersama, redemption, retur, buka/tutup shift, uang masuk/keluar, submit pembayaran provider dan perubahan meja bersama memerlukan koneksi pada pilot. Struk terlambat yang masuk status `review` harus diperiksa manager di ERP. Tampilkan transaksi tertunda saat tutup shift. Perangkat yang offline tidak bisa membuktikan bahwa seluruh terminal lain telah mengirim antreannya.
 
@@ -89,6 +98,8 @@ Bridge menerima job terstruktur untuk template/printer terdaftar. Pairing mengik
 
 ## 7. Operasi cabang, pilot dan serah terima
 
+Panel operasional dipaketkan dan dilayani oleh **server middleware masing-masing gerai**. Frontend TypeScript memakai runtime Elang dan tema ERP yang dibundel lokal. Operator berizin membuka panel melalui loopback atau LAN yang dipasangkan untuk pairing, tes perangkat, cetak salinan dan pemulihan antrean. Di ERP pusat, menu usulan **POS → Monitoring Gerai** memakai list/form baca-saja. Daemon mengirim snapshot kesehatan dan heartbeat melalui koneksi HTTPS keluar beridentitas gerai. Pusat menyimpan waktu laporan dan menandai snapshot kedaluwarsa ketika kabar berhenti. Kredensial pengirim dibatasi ke ringkasan gerainya. Rancangan empat layar, batas aksi lokal dan alur saat WAN putus ada di [plan Neon](pos-web-neon-plan.md#panel-operasional-middleware).
+
 Tampilkan satu panel yang membedakan koneksi ERP, broker dan masing-masing perangkat. Tampilkan umur perintah tertua, jumlah **hasil belum pasti**, umur katalog, selisih posisi relay/konsumen, pekerjaan karantina, cetakan tertunda, ruang disk, serta waktu sinkronisasi terakhir. Log memuat source, register, correlation ID, command/event/job ID dan perubahan state. Rahasia, payload finansial lengkap dan kode voucher dikeluarkan dari log. Supervisor bisa mencari struk, mencoba pengiriman yang aman, dan melihat alasan setiap tindakan. Rekonsiliasi harian membandingkan jumlah serta nominal struk per shift dan tender dengan ERP, berikut poin, pemakaian promo, kas fisik dan jurnal tutup shift.
 
 | Tahap | Artefak yang diterima | Bukti penerimaan |
@@ -101,3 +112,16 @@ Tampilkan satu panel yang membedakan koneksi ERP, broker dan masing-masing peran
 | 5. Pilot satu gerai | Paket berversi, konfigurasi per gerai, runbook backup/restore, pemeriksaan harian dan rollback | Mulai mode baca/banding, aktifkan satu terminal pengirim, baru tambah terminal setelah rekonsiliasi kasir dan Finance cocok. Pada rollback hentikan perintah baru, pertahankan inbox/outbox dan selesaikan intent lama memakai versi yang memahami skemanya. |
 
 Target pilot yang harus diukur pada perangkat dan jaringan yang dicatat adalah nol struk ganda, nol intent yang sudah diterima lokal hilang setelah restart, pemindaian sampai item terlihat p95 ≤100 ms dari katalog hangat, dan konvergensi event p95 ≤5 detik pada koneksi sehat. Ukur juga backlog 1.000 event setelah putus, waktu drain, penggunaan disk dan tingkat karantina. Lampirkan hasil yang benar-benar dijalankan beserta versi backend, relay, middleware, klien dan firmware. Pengujian yang memerlukan PostgreSQL atau perangkat fisik dijadwalkan sesuai ketersediaan lingkungan pilot.
+
+### Kapasitas supermarket dengan 50 kasir
+
+Profil berikut adalah **asumsi untuk uji penerimaan**, yang perlu dikalibrasi dengan jumlah item per struk, jenis tender dan data jam sibuk gerai. Gunakan 50 terminal desktop pada 50 register dengan shift aktif agar semua kiriman melewati middleware. ERP mengurutkan event per register. Jika topologi toko menggunakan satu register bersama, ukur kontensinya dengan profil tersendiri. Ukur terminal web pada jalur langsung ke ERP secara terpisah. Sertakan satu printer per register atau simulator spool yang setara, pembaca event dan panel monitoring yang sedang dibuka. [Urutan event register](../addons/point_of_sale/src/events.rs)
+
+| Skenario | Beban yang diberikan | Yang harus dibuktikan |
+|---|---|---|
+| Jam sibuk dan lonjakan pembayaran | Jalankan 60 menit pada 2 struk/menit/kasir, rata-rata 20 item/struk. Total 100 struk dan 2.000 item per menit. Tambahkan lonjakan 50 pembayaran serentak dengan produk terlaris dan promo yang sama. | Ukur p95/p99 terpisah untuk penyimpanan lokal hingga 202 dan checkout hingga ACK ERP. Sasaran awal p95 masing-masing ≤200 ms di LAN dan ≤2 detik online. Periksa juga efek pada stok bersama, poin dan penggunaan promo. |
+| Lonjakan scan | Pada katalog hangat, pindai 2 item/detik/kasir secara serentak selama 10 detik, total 100 scan/detik. | Tampilan item p95 ≤100 ms. Ukur jumlah penulisan draf dan permintaan quote. Barcode dicari di katalog lokal dan hanya revisi keranjang terkini yang memerlukan quote. |
+| WAN putus lalu pulih | Satu jam pada 100 struk/menit menghasilkan 6.000 intent. Gunakan fixture tunai yang layak offline, atau siapkan antrean sintetis selama fitur penerimaan tunai offline belum diaktifkan. Sesudah tersambung, lanjutkan kedatangan 100 struk baru/menit. | Untuk menghabiskan antrean lama dalam 30 menit dibutuhkan rata-rata **300 struk selesai/menit** hingga ACK ERP, termasuk 200 struk lama/menit. Ukur umur antrean per register, latensi penjualan baru dan pembatasan laju di ERP selama pemulihan. |
+| Restart dan rekonsiliasi | Hentikan daemon setelah commit lokal dan setelah ERP menyimpan struk sebelum ACK diterima. Ulangi dengan printer terputus dan event duplikat. | Cocokkan seluruh key yang diterima dengan struk, total per tender, poin, efek stok, dan jurnal shift. Nol kehilangan intent setelah restart dan nol efek finansial ganda. |
+
+Catat spesifikasi server, jenis disk, ukuran pool, versi ERP, RTT, p95/p99, penggunaan CPU, latensi disk/WAL, tunggu lock dan umur pekerjaan tertua. Ukur byte tabel, indeks dan WAL per jam sibuk untuk menentukan ruang antrean sesuai durasi gangguan yang disepakati. Kesiapan untuk 50 kasir memerlukan hasil pada perangkat representatif. Jalankan uji beban PostgreSQL tersebut setelah penahanan tes database dicabut.
