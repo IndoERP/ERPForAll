@@ -379,7 +379,8 @@ fn a_project_imported_with_its_first_task_starts_it_in_the_first_stage() {
 
 /// The maintainer's case: an action context `default_task_ids = [[0, 0, {"name": "Kickoff"}]]`
 /// and a project given by name only, created through the ORM and imported. The default first task
-/// waits for the project's stages, as an explicit one does, and starts in the project's own "New".
+/// is created after the project's stages, in the same base create, as an explicit one is, and
+/// starts in the project's own "New".
 #[test]
 fn a_default_first_task_starts_in_the_first_stage_on_create_and_import() {
     run(|| async {

@@ -604,9 +604,10 @@ async fn counts_follow_a_task_to_another_project() {
     h.cleanup().await.unwrap();
 }
 
-/// Tasks given with their project are added once the project has its stages, so they start in
-/// its first unfolded stage like a task created afterwards: with copied template stages, with the
-/// project's own stages, and for an existing task linked to the new project.
+/// Tasks given with their project are created after the project's stages, in the same base
+/// create, so they start in its first unfolded stage like a task created afterwards: with copied
+/// template stages, with the project's own stages, and for an existing task linked to the new
+/// project.
 #[tokio::test]
 async fn a_project_created_with_its_first_task_starts_it_in_the_first_stage() {
     let h = harness().await;
@@ -833,8 +834,8 @@ async fn count_projects_named(tx: &mut Transaction, name: &str) -> i64 {
         .get(0)
 }
 
-/// A first task from a `default_task_ids` action context waits for the project's stages like an
-/// explicit one: it starts in the first stage of the project's copies of the template stages,
+/// A first task from a `default_task_ids` action context is created after the project's stages,
+/// in the same base create, like an explicit one: it starts in the first stage of the project's copies of the template stages,
 /// from the ORM, from the form's save, in a batch, and in the project's own first unfolded stage
 /// when the values give stages.
 #[tokio::test]

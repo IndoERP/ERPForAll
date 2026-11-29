@@ -4,7 +4,8 @@
 //! all three; a project of one company, its tasks and its stages are hidden from a project user of
 //! another company, while the shared project and the template stages stay visible. A manager who
 //! moves a project to another company moves every task of it, also those hidden from them. A role
-//! that creates projects and tasks but edits neither adds a project's first task inline.
+//! that creates projects and tasks but edits neither adds a project's first task inline, and a
+//! create grant whose domain reads `task_ids` is decided with the project's first tasks in place.
 
 use erp_fields::{Cell, ErrorKind, Value};
 use erp_orm::{Command, Orm, RawVals, SUPERUSER_ID, Transaction, UserId};
@@ -971,6 +972,211 @@ fn a_role_that_creates_projects_but_cannot_edit_them_adds_the_first_task_inline(
             projects_named(&client, "Shared Project").await,
             [seed.shared_project]
         );
+
+        drop(orm);
+        drop(installed);
+        drop(client);
+        db.cleanup().await.unwrap();
+    });
+}
+
+/// Create projects from `vals_list` as `uid`, under `context` when given: committed on success,
+/// rolled back after a refusal.
+async fn create_projects(
+    orm: &Orm,
+    uid: i64,
+    context: Option<(&'static str, Value)>,
+    vals_list: Vec<RawVals>,
+) -> erp_fields::Result<Vec<i64>> {
+    let mut tx = begin(orm, uid).await;
+    let mut set = tx.env().records("project.project").unwrap();
+    if let Some(context) = context {
+        set = set.with_context([context]);
+    }
+    let outcome = match set.create(&mut tx, vals_list).await {
+        Ok(created) => tx.flush().await.map(|()| created.ids()),
+        Err(err) => Err(err),
+    };
+    match outcome {
+        Ok(ids) => {
+            tx.commit().await.unwrap();
+            Ok(ids)
+        }
+        Err(err) => {
+            tx.rollback().await.unwrap();
+            Err(err)
+        }
+    }
+}
+
+/// A create refusal of `project.project` (not of a stage or a task); `what` names the attempt.
+fn project_create_refused(outcome: erp_fields::Result<Vec<i64>>, what: &str) {
+    let error = outcome.expect_err(what);
+    assert_eq!(error.kind(), ErrorKind::Access, "{what}: {error}");
+    assert!(
+        error.message().contains("(project.project)"),
+        "{what}: the refusal names project.project: {error}"
+    );
+}
+
+#[test]
+fn a_create_grant_that_needs_a_kickoff_task_is_decided_with_the_first_tasks() {
+    run(|| async {
+        let (db, installed) = cloned_installed().await;
+        let client = db.client().await.unwrap();
+        seed(&client, &installed).await;
+        let company = xid(&client, "base", "main_company").await;
+        let group_user = xid(&client, "base", "group_user").await;
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let group = create(&mut tx, "res.groups", named("Kickoff Creators")).await;
+        let mut rows = Vec::new();
+        for (label, model, operation, domain) in [
+            ("read", "model_project_project", "r", None),
+            (
+                "create",
+                "model_project_project",
+                "c",
+                Some("[('task_ids.name', '=', 'Kickoff')]"),
+            ),
+            ("stages", "model_project_task_type", "cr", None),
+            ("tasks", "model_project_task", "cr", None),
+        ] {
+            let mut row = RawVals::new()
+                .set_cell("name", Cell::Str(format!("Kickoff {label}").into()))
+                .set_cell("model_id", Cell::Id(xid(&client, "project", model).await))
+                .set_cell("group_id", Cell::Id(group))
+                .set_cell("operation", Cell::Str(operation.into()));
+            if let Some(domain) = domain {
+                row.insert("domain".into(), Cell::Str(domain.into()));
+            }
+            rows.push(row);
+        }
+        tx.env()
+            .records("ir.access")
+            .unwrap()
+            .create(&mut tx, rows)
+            .await
+            .unwrap();
+        let creator = create(
+            &mut tx,
+            "res.users",
+            user("kickoff-creator", company, &[group_user, group]),
+        )
+        .await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        let orm = policy_orm(&db, &installed).await;
+        let in_new = |name: &str, project: i64| {
+            vec![(name.to_owned(), Some("New".to_owned()), Some(project), true)]
+        };
+        let with_task = |project: &str, task: &str| {
+            named(project).set_commands("task_ids", [Command::create(named(task))])
+        };
+
+        // a project created with its Kickoff task qualifies
+        let qualifying = create_projects(
+            &orm,
+            creator,
+            None,
+            vec![with_task("Qualifying", "Kickoff")],
+        )
+        .await
+        .unwrap_or_else(|e| panic!("a project created with its Kickoff task: {e}"))[0];
+        assert_eq!(
+            tasks_with_stage(&client, qualifying).await,
+            in_new("Kickoff", qualifying)
+        );
+
+        // ... and the grant is for creating only
+        let mut tx = begin(&orm, creator).await;
+        let outcome = records(&tx, "project.project", qualifying)
+            .write(&mut tx, named("Qualifying (renamed)"))
+            .await;
+        refused(outcome, "a kickoff creator renaming a project");
+        tx.rollback().await.unwrap();
+        drop(tx);
+        assert_eq!(projects_named(&client, "Qualifying").await, [qualifying]);
+
+        // a project whose first task is not a Kickoff does not qualify: nothing is created
+        let outcome = create_projects(
+            &orm,
+            creator,
+            None,
+            vec![with_task("Nonqualifying", "Planning")],
+        )
+        .await;
+        project_create_refused(outcome, "a project created without a Kickoff task");
+        assert_eq!(
+            projects_named(&client, "Nonqualifying").await,
+            Vec::<i64>::new()
+        );
+        let planning: i64 = client
+            .query_one(
+                "SELECT count(*)::int8 FROM project_task WHERE name = 'Planning'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(planning, 0, "the refused project's task is not created");
+
+        // nor does a project without tasks
+        let outcome = create_projects(&orm, creator, None, vec![named("Bare")]).await;
+        project_create_refused(outcome, "a project created without tasks");
+        assert_eq!(projects_named(&client, "Bare").await, Vec::<i64>::new());
+
+        // the Kickoff task from a default_task_ids context qualifies
+        let defaulted = create_projects(
+            &orm,
+            creator,
+            Some(kickoff_context()),
+            vec![named("Defaulted")],
+        )
+        .await
+        .unwrap_or_else(|e| panic!("a project with a default Kickoff task: {e}"))[0];
+        assert_eq!(
+            tasks_with_stage(&client, defaulted).await,
+            in_new("Kickoff", defaulted)
+        );
+
+        // so does an imported Kickoff task
+        let mut tx = begin(&orm, creator).await;
+        let set = tx.env().records("project.project").unwrap();
+        let answer = rpc_on(
+            &mut tx,
+            set,
+            "load",
+            load_args(&["name", "task_ids/name"], &[&["Imported", "Kickoff"]]),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("a kickoff creator importing a project and its task: {e}"));
+        let imported = loaded_id(&answer);
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(
+            tasks_with_stage(&client, imported).await,
+            in_new("Kickoff", imported)
+        );
+
+        // a batch with one project that does not qualify creates neither
+        let outcome = create_projects(
+            &orm,
+            creator,
+            None,
+            vec![
+                with_task("Qualifying 2", "Kickoff"),
+                with_task("Nonqualifying 2", "Planning"),
+            ],
+        )
+        .await;
+        project_create_refused(outcome, "a batch with a project without a Kickoff task");
+        for name in ["Qualifying 2", "Nonqualifying 2"] {
+            assert_eq!(
+                projects_named(&client, name).await,
+                Vec::<i64>::new(),
+                "{name}"
+            );
+        }
 
         drop(orm);
         drop(installed);

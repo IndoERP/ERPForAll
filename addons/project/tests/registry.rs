@@ -143,6 +143,19 @@ fn the_stage_project_is_the_stored_scope_of_the_task_board() {
     }
 }
 
+/// The base create applies a new record's x2many values in field order: a new project's stages
+/// must come before its first tasks, which start in the project's first unfolded stage.
+#[test]
+fn the_stages_of_a_new_project_come_before_its_tasks() {
+    let registry = registry();
+    let spec = registry.model("project.project").unwrap();
+    assert!(
+        spec.field_id("type_ids").unwrap() < spec.field_id("task_ids").unwrap(),
+        "project.project declares type_ids after task_ids: the base create applies x2many \
+         values in field order, so the first tasks would be created before the stages"
+    );
+}
+
 #[test]
 fn counts_are_computed_integers_that_are_not_stored() {
     let registry = registry();

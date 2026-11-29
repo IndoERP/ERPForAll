@@ -24,24 +24,37 @@ pub async fn harness_with_history() -> Harness {
         .unwrap()
 }
 
+/// A harness with the real addons and `extra`, an addon of the test binary itself.
+pub async fn harness_with(extra: &'static erp_sdk::AddonDescriptor) -> Harness {
+    builder_with(&[extra]).build().await.unwrap()
+}
+
 fn builder() -> erp_testkit::HarnessBuilder {
-    Harness::builder([
+    builder_with(&[])
+}
+
+fn builder_with(extra: &[&'static erp_sdk::AddonDescriptor]) -> erp_testkit::HarnessBuilder {
+    let addons: Vec<&'static erp_sdk::AddonDescriptor> = [
         &erp_addon_base::ADDON,
         &erp_addon_web::ADDON,
         &erp_addon_mail::ADDON,
         &erp_addon_project::ADDON,
-    ])
-    // the external ids table the data loader owns; the history looks `mail.mt_note` up in it
-    .before_schema(
-        "CREATE TABLE IF NOT EXISTS ir_model_data (\
-         id bigserial PRIMARY KEY, \
-         module text NOT NULL, \
-         name text NOT NULL, \
-         model text NOT NULL, \
-         res_id int8 NOT NULL, \
-         noupdate boolean NOT NULL DEFAULT false\
-         )",
-    )
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    .collect();
+    Harness::builder(addons)
+        // the external ids table the data loader owns; the history looks `mail.mt_note` up in it
+        .before_schema(
+            "CREATE TABLE IF NOT EXISTS ir_model_data (\
+             id bigserial PRIMARY KEY, \
+             module text NOT NULL, \
+             name text NOT NULL, \
+             model text NOT NULL, \
+             res_id int8 NOT NULL, \
+             noupdate boolean NOT NULL DEFAULT false\
+             )",
+        )
 }
 
 pub fn text(value: &str) -> Cell {
