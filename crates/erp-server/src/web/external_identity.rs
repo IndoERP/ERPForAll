@@ -145,19 +145,11 @@ impl WebApp {
             .begin_session(login.session().secret(), CredentialOptions::new())
             .await
             .map_err(auth_error)?;
-        let env = begun.tx.env();
-        let internal_user = begun
-            .tx
-            .has_group(&env, "base.group_user")
-            .await
-            .map_err(auth_error)?;
-        begun.tx.rollback().await.map_err(auth_error)?;
         let target = self.redirect(Some(&destination))?;
-        let mut result = redirect(if internal_user {
-            &target
-        } else {
-            routes::LOGIN_SUCCESS
-        })?;
+        // The same destination policy as the password sign-in.
+        let target = super::portal_shell::sign_in_destination(&mut begun.tx, &target).await?;
+        begun.tx.rollback().await.map_err(auth_error)?;
+        let mut result = redirect(&target)?;
         let value = format!(
             "{}.{}",
             self.config.database(),

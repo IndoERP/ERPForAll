@@ -20,6 +20,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         WireMajor,
         LoginPage,
         Bootstrap,
+        PortalAction,
         AttachmentUploadLimits,
         Identity,
         Company,

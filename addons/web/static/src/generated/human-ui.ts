@@ -84,7 +84,24 @@ rpc_body_bytes: number | null,
 /**
  *Wire member `thread_reconnect_ms`.
  */
-thread_reconnect_ms: [number, number] | null, };
+thread_reconnect_ms: [number, number] | null,
+/**
+ *Wire member `portal_actions`.
+ */
+portal_actions?: Array<PortalAction>, };
+export type PortalAction = {
+/**
+ *Wire member `id`.
+ */
+id: WireId,
+/**
+ *Wire member `name`.
+ */
+name: string,
+/**
+ *Wire member `tag`.
+ */
+tag: string, };
 export type AttachmentUploadLimits = {
 /**
  *Wire member `max_file_bytes`.

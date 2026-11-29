@@ -32,11 +32,10 @@ fn check_board<'a>(
     })
 }
 fn tags() -> Result<Vec<ClientActionDecl>> {
-    Ok(vec![ClientActionDecl::new(
-        "base.test_board",
-        "Test board",
-        check_board,
-    )?])
+    Ok(vec![
+        ClientActionDecl::new("base.test_board", "Test board", check_board)?,
+        ClientActionDecl::new("base.test_portal_board", "Portal board", check_board)?.portal(),
+    ])
 }
 erp_sdk::client_action_declarations!(tags);
 
@@ -129,6 +128,13 @@ async fn internal_user(tx: &mut Transaction, login: &str, extra: &[&str]) -> i64
     for name in extra {
         member.push(xid(tx, name, "res.groups").await);
     }
+    user_in(tx, login, &member).await
+}
+async fn portal_user(tx: &mut Transaction, login: &str) -> i64 {
+    let portal = xid(tx, "group_portal", "res.groups").await;
+    user_in(tx, login, &[portal]).await
+}
+async fn user_in(tx: &mut Transaction, login: &str, member: &[i64]) -> i64 {
     let company = xid(tx, "main_company", "res.company").await;
     let partner = create(
         tx,
@@ -149,7 +155,7 @@ async fn internal_user(tx: &mut Transaction, login: &str, extra: &[&str]) -> i64
             .set_cell("lang", Cell::Str("en_US".into()))
             .set_cell("tz", Cell::Str("UTC".into()))
             .set_commands("company_ids", [groups(&[company])])
-            .set_commands("group_ids", [groups(&member)]),
+            .set_commands("group_ids", [groups(member)]),
     )
     .await
 }
@@ -195,6 +201,39 @@ async fn run() {
     let mut tx = loaded.orm.begin(SUPERUSER_ID).await.unwrap();
     internal_user(&mut tx, "board-admin", &["group_system"]).await;
     let user = internal_user(&mut tx, "board-user", &[]).await;
+    let portal = portal_user(&mut tx, "board-portal").await;
+    // What an addon shipping portal screens grants: portal users read its portal client actions, by tag.
+    let client_model: i64 = tx
+        .query(
+            "SELECT id FROM ir_model WHERE model = 'ir.actions.client'",
+            &[],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    let portal_group = xid(&mut tx, "group_portal", "res.groups").await;
+    create(
+        &mut tx,
+        "ir.access",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Portal reads client actions".into()))
+            .set_cell("model_id", Cell::Id(client_model))
+            .set_cell("group_id", Cell::Id(portal_group))
+            .set_cell("operation", Cell::Str("r".into()))
+            .set_cell(
+                "domain",
+                Cell::Str("[('tag', 'in', ['base.test_portal_board'])]".into()),
+            ),
+    )
+    .await;
+    let portal_board = action(
+        &mut tx,
+        "base.test_portal_board",
+        "current",
+        "{}",
+        json!({"report": 1}),
+    )
+    .await;
     let board = action(
         &mut tx,
         "base.test_board",
@@ -204,6 +243,30 @@ async fn run() {
     )
     .await;
     let board_menu = menu(&mut tx, "Board menu", board).await;
+    // The portal user may also read `board` (an internal-only tag) by a second, record-level grant, so its refusal
+    // below is the producer's tag check; `hidden_board`, the same internal tag, stays unreadable.
+    let hidden_board = action(
+        &mut tx,
+        "base.test_board",
+        "current",
+        "{}",
+        json!({"report": 2}),
+    )
+    .await;
+    create(
+        &mut tx,
+        "ir.access",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Portal reads one internal board".into()))
+            .set_cell("model_id", Cell::Id(client_model))
+            .set_cell("group_id", Cell::Id(portal_group))
+            .set_cell("operation", Cell::Str("r".into()))
+            .set_cell(
+                "domain",
+                Cell::Str(format!("[('id', '=', {board})]").into()),
+            ),
+    )
+    .await;
     let bad_params = action(
         &mut tx,
         "base.test_board",
@@ -270,6 +333,15 @@ async fn run() {
         )
         .await
         .unwrap()
+    };
+    let portal_principal = {
+        let mut tx = orm
+            .begin(erp_orm::UserId::new(portal).unwrap())
+            .await
+            .unwrap();
+        let principal = tx.env().principal().clone();
+        tx.rollback().await.unwrap();
+        principal
     };
     let support = erp_addon_web::metadata_test_support::test_load_client_action;
 
@@ -351,6 +423,105 @@ async fn run() {
     assert_eq!(
         serde_json::to_value(notified).unwrap()["result"]["kind"],
         "notification"
+    );
+    // The internal user lists the portal action too, and only it: the portal list is by tag.
+    let listed = erp_addon_web::metadata_test_support::test_portal_actions(&env, &mut tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed,
+        [json!({"id": portal_board, "name": "Board", "tag": "base.test_portal_board"})]
+    );
+    tx.rollback().await.unwrap();
+    drop(tx);
+
+    // A portal user, with read access to the portal action and to one internal-only record: the portal-capable tag
+    // opens, by id and as an action result; the readable internal-only record is refused by its tag.
+    let mut tx = orm
+        .begin_opts(
+            erp_orm::BeginOptions::for_principal(portal_principal.clone())
+                .read_only("ir.actions.client.erp_load_web_client_action"),
+        )
+        .await
+        .unwrap();
+    let env = tx.env();
+    let listed = erp_addon_web::metadata_test_support::test_portal_actions(&env, &mut tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed,
+        [json!({"id": portal_board, "name": "Board", "tag": "base.test_portal_board"})]
+    );
+    // A refused company context is an error, never an empty portal (`has_access` checks it first).
+    let foreign = env.with_context([(
+        "allowed_company_ids",
+        erp_fields::Value::list([erp_fields::Value::Int(999_999)]),
+    )]);
+    let error = erp_addon_web::metadata_test_support::test_portal_actions(&foreign, &mut tx)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.kind(),
+        erp_sdk::ErrorKind::Access,
+        "{}",
+        error.message()
+    );
+    let opened = serde_json::to_value(support(&env, &mut tx, portal_board).await.unwrap()).unwrap();
+    assert_eq!(opened["result"]["tag"], "base.test_portal_board");
+    // The grants' domains keep every other client action record out of the portal user's reach.
+    let readable = env
+        .records("ir.actions.client")
+        .unwrap()
+        .search(&mut tx, &erp_sdk::Domain::from_json(&json!([])).unwrap())
+        .await
+        .unwrap();
+    let mut readable = readable.ids().to_vec();
+    readable.sort_unstable();
+    let mut expected = vec![portal_board, board];
+    expected.sort_unstable();
+    assert_eq!(readable, expected);
+    let error = support(&env, &mut tx, hidden_board).await.unwrap_err();
+    assert_eq!(
+        error.kind(),
+        erp_sdk::ErrorKind::Access,
+        "{}",
+        error.message()
+    );
+    // Readable, yet refused by the producer's tag check.
+    let internal_only = "Client action tag 'base.test_board' is for internal users only.";
+    let error = support(&env, &mut tx, board).await.unwrap_err();
+    assert_eq!(
+        (error.kind(), error.message()),
+        (erp_sdk::ErrorKind::Access, internal_only)
+    );
+    let error = normalize(
+        &env,
+        &mut tx,
+        json_value(
+            json!({"type": "ir.actions.client", "tag": "base.test_board", "params": {"report": 3}}),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.message(), internal_only);
+    normalize(
+        &env,
+        &mut tx,
+        json_value(json!({"type": "ir.actions.client", "tag": "base.test_portal_board", "params": {"report": 3}})),
+    )
+    .await
+    .unwrap();
+    // An undeclared tag gets the registry's refusal, for a portal user too.
+    let error = normalize(
+        &env,
+        &mut tx,
+        json_value(json!({"type": "ir.actions.client", "tag": "base.unknown_tag"})),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.message(),
+        "Client action tag 'base.unknown_tag' is not declared by an installed addon."
     );
     tx.rollback().await.unwrap();
     drop(tx);

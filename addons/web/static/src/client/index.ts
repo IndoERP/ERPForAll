@@ -16,6 +16,7 @@ import { object, text } from "./metadata.js";
 import type { LoginPage as Login } from "../generated/human-ui.js";
 import { prepareClientMount } from "./mount-point.js";
 import { productName } from "./product-name.js";
+import { isPortalBootstrap, PortalApp } from "./portal-shell.js";
 class LoginPage extends Component<{ page: Login; productName: string }> {
   static override template = "web.HumanLogin";
   private form: HTMLFormElement | null = null;
@@ -91,6 +92,9 @@ export async function boot(documentRoot: Document = document): Promise<void> {
         page.can_link_external = canLink;
       }
       await mount(LoginPage, host, { templates, props: { page, productName: productName(documentRoot) }, dev: false, onError: fail });
+    } else if (isPortalBootstrap(value)) {
+      // A portal user's shell: no menus, no apps, only the portal actions the server listed.
+      await new PortalApp(host, value).start();
     } else {
       registerBuiltinSystrayItems(systrayItems);
       await mount(Shell, host, { templates, props: { host, bootstrap: value }, dev: false, onError: fail });

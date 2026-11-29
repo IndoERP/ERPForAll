@@ -4,13 +4,19 @@
 //! An addon that ships a whole-screen client action declares its tag here, with a validator for the
 //! parameters of `ir.actions.client.params`. The server serves an `ir.actions.client` (menu, direct open,
 //! action result) only for a tag an installed addon declared; the browser binds the same tag to code with
-//! `registerClientAction`..
+//! `registerClientAction`.
+//!
+//! A tag is for internal users unless its declaration says [`ClientActionDecl::portal`]: only such a tag may be
+//! opened by a portal user, in the web client's portal shell (no menus, no apps). The flag grants no data access; the
+//! action record and everything its screen reads still go through the caller's access rules.
 use crate::serde_json::{Map, Value as Json};
 use crate::{AddonDescriptor, BoxFuture, Env, Error, Registry, Result, Transaction};
 use std::collections::BTreeMap;
 
 /// Longest tag, in bytes.
 pub const MAX_TAG_BYTES: usize = 64;
+/// The most portal-capable tags the installed addons may declare together: the portal shell's tab bound.
+pub const MAX_PORTAL_TAGS: usize = 32;
 
 /// Validates and normalizes the `params` of one client action, with the caller's own rights.
 pub type ParamsValidator = for<'a> fn(
@@ -26,11 +32,13 @@ pub struct ClientActionDecl {
     tag: &'static str,
     label: &'static str,
     validate: ParamsValidator,
+    portal: bool,
 }
 impl std::fmt::Debug for ClientActionDecl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClientActionDecl")
             .field("tag", &self.tag)
+            .field("portal", &self.portal)
             .finish_non_exhaustive()
     }
 }
@@ -65,7 +73,20 @@ impl ClientActionDecl {
             tag,
             label,
             validate,
+            portal: false,
         })
+    }
+    /// Let portal users (outside `base.group_user`) open this action in the web client's portal shell.
+    /// Opt-in: a declaration without it stays internal-only. It adds no permission: the portal user still
+    /// needs read access to the `ir.actions.client` record and to whatever the screen reads.
+    #[must_use]
+    pub const fn portal(mut self) -> Self {
+        self.portal = true;
+        self
+    }
+    /// Whether portal users may open this action ([`Self::portal`]).
+    pub const fn is_portal(&self) -> bool {
+        self.portal
     }
     /// The tag.
     pub const fn tag(&self) -> &'static str {
@@ -137,6 +158,13 @@ impl ClientActionRegistry {
     pub fn get(&self, tag: &str) -> Option<&ClientActionDecl> {
         self.tags.get(tag)
     }
+    /// The declared tags portal users may open ([`ClientActionDecl::portal`]), in tag order.
+    pub fn portal_tags(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.tags
+            .values()
+            .filter(|decl| decl.portal)
+            .map(|decl| decl.tag)
+    }
     /// Run the tag's validator on `params`: the normalized parameters.
     /// # Errors
     /// `Validation` naming the tag when no installed addon declares it; the validator's own error.
@@ -206,5 +234,97 @@ pub fn registry_of(registry: &Registry) -> Result<ClientActionRegistry> {
             }
         }
     }
-    Ok(ClientActionRegistry { tags })
+    let registry = ClientActionRegistry { tags };
+    check_portal_tags(&registry)?;
+    Ok(registry)
+}
+
+/// Refuse more than [`MAX_PORTAL_TAGS`] portal-capable tags, when the registry is built.
+fn check_portal_tags(registry: &ClientActionRegistry) -> Result<()> {
+    let count = registry.portal_tags().count();
+    if count > MAX_PORTAL_TAGS {
+        return Err(Error::programming(format!(
+            "The installed addons declare {count} portal client action tags; at most {MAX_PORTAL_TAGS} are allowed."
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn accept<'a>(
+        _env: &'a Env,
+        _tx: &'a mut Transaction,
+        params: &'a Map<String, Json>,
+    ) -> BoxFuture<'a, Result<Map<String, Json>>> {
+        Box::pin(async move { Ok(params.clone()) })
+    }
+
+    #[test]
+    fn a_declaration_is_internal_only_unless_marked_portal() {
+        let internal = ClientActionDecl::new("demo.board", "Board", accept).unwrap();
+        let portal = ClientActionDecl::new("demo.my_tasks", "My tasks", accept)
+            .unwrap()
+            .portal();
+        assert!(!internal.is_portal());
+        assert!(portal.is_portal());
+        assert_eq!(portal.tag(), "demo.my_tasks");
+        assert_eq!(portal.label(), "My tasks");
+        assert!(format!("{portal:?}").contains("portal: true"));
+    }
+
+    #[test]
+    fn the_registry_lists_only_portal_tags_in_tag_order() {
+        let decls = [
+            ClientActionDecl::new("demo.zeta", "Zeta", accept)
+                .unwrap()
+                .portal(),
+            ClientActionDecl::new("demo.board", "Board", accept).unwrap(),
+            ClientActionDecl::new("demo.alpha", "Alpha", accept)
+                .unwrap()
+                .portal(),
+        ];
+        let registry = ClientActionRegistry {
+            tags: decls.iter().map(|decl| (decl.tag, *decl)).collect(),
+        };
+        assert_eq!(
+            registry.portal_tags().collect::<Vec<_>>(),
+            ["demo.alpha", "demo.zeta"]
+        );
+        let empty = ClientActionRegistry {
+            tags: BTreeMap::new(),
+        };
+        assert_eq!(empty.portal_tags().count(), 0);
+    }
+
+    #[test]
+    fn more_portal_tags_than_the_shell_bound_are_refused_by_name() {
+        let names: Vec<&'static str> = (0..=MAX_PORTAL_TAGS)
+            .map(|n| &*Box::leak(format!("demo.tab_{n}").into_boxed_str()))
+            .collect();
+        let registry_of = |count: usize| ClientActionRegistry {
+            tags: names[..count]
+                .iter()
+                .map(|tag| {
+                    (
+                        *tag,
+                        ClientActionDecl::new(tag, "Tab", accept).unwrap().portal(),
+                    )
+                })
+                .collect(),
+        };
+        assert!(check_portal_tags(&registry_of(MAX_PORTAL_TAGS)).is_ok());
+        let error = check_portal_tags(&registry_of(MAX_PORTAL_TAGS + 1)).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "The installed addons declare 33 portal client action tags; at most 32 are allowed."
+        );
+        // Internal-only tags do not count.
+        let mut mixed = registry_of(MAX_PORTAL_TAGS);
+        let internal = ClientActionDecl::new("demo.board", "Board", accept).unwrap();
+        mixed.tags.insert(internal.tag, internal);
+        assert!(check_portal_tags(&mixed).is_ok());
+    }
 }
