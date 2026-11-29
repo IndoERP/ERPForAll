@@ -76,7 +76,7 @@ pub(crate) async fn bank_partner(
 
 /// The bank accounts that belong to `holder` (their owner's commercial entity) and fit `company`
 /// (no company, or the company or one of its parents).
-fn fitting(holder: i64, company: i64) -> Result<Domain> {
+pub(super) fn fitting(holder: i64, company: i64) -> Result<Domain> {
     Ok(Domain::and([
         Domain::condition("partner_id.commercial_partner_id", Operator::Eq, holder)?,
         Domain::or([
@@ -94,7 +94,10 @@ pub(crate) async fn default_partner_bank(
     company: i64,
     holder: i64,
 ) -> Result<Option<i64>> {
-    let domain = fitting(holder, company)?;
+    let domain = Domain::and([
+        fitting(holder, company)?,
+        Domain::condition("active", Operator::Eq, true)?,
+    ]);
     let found = env
         .records("res.partner.bank")?
         .search_with(tx, &domain, &SearchOptions::new().limit(1))
@@ -186,25 +189,26 @@ pub(crate) async fn fill_create_bank(
     Ok(())
 }
 
-/// Prepares a write of a new partner, company or type without a recipient bank account on draft
-/// entries: when they agree on side, company and holder, a bank account that no longer belongs to
-/// the new holder or no longer fits the company is replaced with the new default (possibly empty);
-/// one that still belongs and fits stays. A customer invoice or vendor credit note is paid to the
-/// company, so a new partner alone changes nothing there. An entry that stops being an invoice
-/// loses its bank account. A write that touches a posted or cancelled entry is left alone, so the
-/// posted-entry guard names the caller's fields.
-pub(crate) async fn prepare_write_bank(
+/// Rows whose current bank choice must change when the document's holder or company changes.
+#[derive(Default)]
+pub(crate) struct BankChanges {
+    pub clear: Vec<i64>,
+    pub assign: BTreeMap<i64, Vec<i64>>,
+}
+
+pub(crate) async fn write_bank_changes(
     tx: &mut Transaction,
     records: &Records,
-    vals: &mut RawVals,
-) -> Result<()> {
+    vals: &RawVals,
+) -> Result<BankChanges> {
+    let mut changes = BankChanges::default();
     if records.is_empty()
         || vals.contains("partner_bank_id")
         || !["partner_id", "company_id", "move_type"]
             .iter()
             .any(|f| vals.contains(f))
     {
-        return Ok(());
+        return Ok(changes);
     }
     let env = records.env();
     let states = records.cells(tx, "state").await?;
@@ -212,7 +216,7 @@ pub(crate) async fn prepare_write_bank(
         .iter()
         .any(|state| !matches!(state, Cell::Str(s) if s.as_ref() == "draft"))
     {
-        return Ok(());
+        return Ok(BankChanges::default());
     }
     let mut current = Vec::new();
     for cell in records.cells(tx, "partner_bank_id").await? {
@@ -255,57 +259,89 @@ pub(crate) async fn prepare_write_bank(
             "the entry columns read for a bank account differ in length",
         ));
     }
-    // what decides the holder: the side, the company, and the partner when the partner is paid
-    let mut keys = BTreeSet::new();
-    for ((kind, company), partner) in kinds.iter().zip(&companies).zip(&partners) {
-        let kind_side = kind.as_deref().and_then(side);
-        let partner = if kind_side == Some(Side::Outbound) {
-            *partner
-        } else {
-            None
+    let mut groups =
+        BTreeMap::<(Option<Arc<str>>, i64, Option<i64>), Vec<(i64, Option<i64>)>>::new();
+    for (index, id) in records.ids().into_iter().enumerate() {
+        let kind = kinds[index].clone();
+        if kind.as_deref().and_then(side) == Some(Side::Inbound)
+            && !vals.contains("company_id")
+            && !vals.contains("move_type")
+        {
+            continue;
+        }
+        if let Some(company) = companies[index] {
+            let partner = if kind.as_deref().and_then(side) == Some(Side::Outbound) {
+                partners[index]
+            } else {
+                None
+            };
+            groups
+                .entry((kind, company, partner))
+                .or_default()
+                .push((id, current[index]));
+        }
+    }
+    for ((kind, company, partner), group) in groups {
+        let holder = bank_partner(
+            tx,
+            env,
+            company,
+            kind.as_deref().unwrap_or("entry"),
+            partner,
+        )
+        .await?;
+        let candidates = group
+            .iter()
+            .filter_map(|(_, bank)| *bank)
+            .collect::<BTreeSet<_>>();
+        let eligible = match holder {
+            Some(holder) if !candidates.is_empty() => env
+                .with_context([("active_test", Value::Bool(false))])
+                .records("res.partner.bank")?
+                .search(
+                    tx,
+                    &Domain::and([
+                        fitting(holder, company)?,
+                        Domain::condition(
+                            "id",
+                            Operator::In,
+                            candidates.into_iter().collect::<Vec<_>>(),
+                        )?,
+                    ]),
+                )
+                .await?
+                .ids()
+                .into_iter()
+                .collect(),
+            _ => BTreeSet::new(),
         };
-        // an entry that is no invoice has no holder, whatever its company
-        let company = if kind_side.is_some() { *company } else { None };
-        keys.insert((kind_side.map(|s| s == Side::Inbound), company, partner));
-    }
-    // Entries that disagree (several sides, companies or vendors) have no one holder: their
-    // values stay, and `_check_partner_bank` refuses any bank account that no longer belongs.
-    let [(inbound, company, _)] = keys.into_iter().collect::<Vec<_>>()[..] else {
-        return Ok(());
-    };
-    // the company is paid on inbound documents: only a new company or type changes the holder
-    if inbound == Some(true) && !vals.contains("company_id") && !vals.contains("move_type") {
-        return Ok(());
-    }
-    let target = match (inbound, company) {
-        (None, _) => None,
-        (Some(_), None) => return Ok(()),
-        (Some(_), Some(company)) => {
-            let kind = kinds
-                .first()
-                .and_then(|k| k.clone())
-                .ok_or_else(|| Error::invariant("an invoice has no move type"))?;
-            let partner = partners.first().copied().flatten();
-            match bank_partner(tx, env, company, &kind, partner).await? {
-                None => None,
-                Some(holder) => {
-                    let set: Vec<i64> = current.iter().flatten().copied().collect();
-                    if set.len() == current.len() && all_fit(tx, env, &set, holder, company).await?
-                    {
-                        return Ok(());
-                    }
-                    default_partner_bank(tx, env, company, holder).await?
+        let mut replacement = None;
+        for (id, bank) in group {
+            if bank.is_some_and(|bank| eligible.contains(&bank)) {
+                continue;
+            }
+            let new = match replacement {
+                Some(value) => value,
+                None => {
+                    let value = match holder {
+                        Some(holder) => default_partner_bank(tx, env, company, holder).await?,
+                        None => None,
+                    };
+                    replacement = Some(value);
+                    value
+                }
+            };
+            if bank != new {
+                if bank.is_some() {
+                    changes.clear.push(id);
+                }
+                if let Some(new) = new {
+                    changes.assign.entry(new).or_default().push(id);
                 }
             }
         }
-    };
-    if current.iter().any(|bank| *bank != target) {
-        vals.insert(
-            "partner_bank_id".into(),
-            target.map_or(Cell::Null, Cell::Id),
-        );
     }
-    Ok(())
+    Ok(changes)
 }
 
 /// The problem of an entry's recipient bank account, `NULL` when there is none: `entry` (not an
@@ -339,6 +375,21 @@ fn decode(error: impl std::error::Error + Send + Sync + 'static) -> Error {
 
 #[methods(AccountMove, addon = "account")]
 impl AccountMove {
+    #[compute(depends = ["state", "move_type", "partner_bank_id"])]
+    fn _compute_draft_recipient_bank(batch: &mut Batch<'_, AccountMove>) -> Result<()> {
+        for i in batch.indices() {
+            let bank = if batch.get(i, AccountMove::STATE)?.as_deref() == Some("draft")
+                && batch.get(i, AccountMove::MOVE_TYPE)?.as_deref() == Some("out_invoice")
+            {
+                batch.get(i, AccountMove::PARTNER_BANK_ID)?
+            } else {
+                None
+            };
+            batch.set(i, AccountMove::DRAFT_RECIPIENT_BANK_ID, bank)?;
+        }
+        Ok(())
+    }
+
     /// The partner whose bank accounts the entry may take (see [`bank_partner`]).
     #[compute(depends = [
         "move_type",

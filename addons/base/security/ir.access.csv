@@ -59,6 +59,7 @@ access_partner_category_internal,Read contact tags,base.model_res_partner_catego
 access_partner_industry_system,Manage industries,base.model_res_partner_industry,base.group_system,crud,
 access_partner_industry_internal,Read industries,base.model_res_partner_industry,base.group_user,r,
 access_partner_bank_system,Manage bank accounts,base.model_res_partner_bank,base.group_system,cru,
+access_partner_bank_owner,Only bank accounts of visible contacts,base.model_res_partner_bank,,crud,"[('partner_id','access','read')]"
 access_partner_bank_internal,Read bank accounts,base.model_res_partner_bank,base.group_user,r,
 access_attachment_system,Manage attachments,base.model_ir_attachment,base.group_system,crud,
 access_attachment_internal_read,Read the own attachments,base.model_ir_attachment,base.group_user,r,"[('create_uid', '=', user.id)]"

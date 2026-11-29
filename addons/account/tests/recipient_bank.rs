@@ -474,11 +474,65 @@ async fn posting_refuses_an_archived_recipient_bank_account() {
         .expect_err("an archived recipient bank account");
     assert_eq!(error.kind(), ErrorKind::UserError, "{error}");
     let expected = format!(
-        "Bill {}: the recipient bank account ARCHIVED-1 is archived; choose an active bank \
-         account before confirming.",
+        "Bill {}: the recipient bank account is archived or unavailable for this document; choose an active account before confirming.",
         bill.ids()[0]
     );
     assert!(error.message().contains(&expected), "{error}");
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+async fn posting_rechecks_the_selected_banks_company_without_disclosing_the_number() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx, "Original company").await;
+    let other = company(&mut tx, "Other company").await;
+    let vendor = partner(&mut tx, "Original vendor").await;
+    let bank_id = bank(&mut tx, bank_vals(vendor, "PRIVATE-999")).await;
+    let bill = create(&mut tx, b.company, invoice("in_invoice", vendor)).await;
+    assert_eq!(recipient(&mut tx, &bill).await, Some(bank_id));
+    banks(&tx)
+        .browse([bank_id])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("company_id", Cell::Id(other)),
+        )
+        .await
+        .unwrap();
+    let error = bill
+        .call::<(), ()>(&mut tx, "action_post", ())
+        .await
+        .expect_err("account has moved outside the company");
+    assert!(
+        error.message().contains("unavailable") && !error.message().contains("PRIVATE-999"),
+        "{error}"
+    );
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+async fn automatic_bank_selection_ignores_archived_accounts_even_with_active_test_disabled() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx, "Active selection").await;
+    let vendor = partner(&mut tx, "Vendor").await;
+    bank(
+        &mut tx,
+        bank_vals(vendor, "ARCHIVED-FIRST")
+            .set_cell("sequence", Cell::Int(1))
+            .set_cell("active", Cell::Bool(false)),
+    )
+    .await;
+    let active = bank(&mut tx, bank_vals(vendor, "ACTIVE-SECOND")).await;
+    let bill = moves(&tx, b.company)
+        .with_context([("active_test", Value::Bool(false))])
+        .create(&mut tx, vec![invoice("in_invoice", vendor)])
+        .await
+        .unwrap();
+    assert_eq!(recipient(&mut tx, &bill).await, Some(active));
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }
@@ -896,7 +950,7 @@ async fn another_contact_of_the_same_vendor_keeps_the_bank() {
     let b = books(&mut tx, "Same vendor").await;
     let vendor = partner(&mut tx, "Same vendor").await;
     let clerk = contact(&mut tx, b.company, "Same vendor clerk", vendor).await;
-    bank(&mut tx, bank_vals(vendor, "SAME-1")).await;
+    let first = bank(&mut tx, bank_vals(vendor, "SAME-1")).await;
     let second = bank(
         &mut tx,
         bank_vals(vendor, "SAME-2").set_cell("sequence", Cell::Int(20)),
@@ -908,14 +962,24 @@ async fn another_contact_of_the_same_vendor_keeps_the_bank() {
         invoice("in_invoice", vendor).set_cell("partner_bank_id", Cell::Id(second)),
     )
     .await;
-    bill.write(
+    let blank = create(
         &mut tx,
-        RawVals::new().set_cell("partner_id", Cell::Id(clerk)),
+        b.company,
+        invoice("in_invoice", vendor).set_cell("partner_bank_id", Cell::Null),
     )
-    .await
-    .unwrap();
+    .await;
+    moves(&tx, b.company)
+        .browse([bill.ids()[0], blank.ids()[0]])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("partner_id", Cell::Id(clerk)),
+        )
+        .await
+        .unwrap();
     tx.flush().await.unwrap();
     assert_eq!(recipient(&mut tx, &bill).await, Some(second));
+    assert_eq!(recipient(&mut tx, &blank).await, Some(first));
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }

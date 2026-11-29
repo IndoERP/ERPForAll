@@ -82,9 +82,12 @@ The printed accounting documents, built on the shared document parts of the web 
             <t t-if="o.move_type == 'out_invoice' and o.state == 'posted' and o.name" t-call="web.document_note" label.translate="Payment">
                 Please quote <strong t-out="o.name"/> as the reference of your payment<t t-if="o.invoice_date_due"> and pay by <strong t-field="o.invoice_date_due"/></t>.
             </t>
-            <t t-if="o.partner_bank_id and o.move_type == 'out_invoice'" t-call="web.document_note" label.translate="Bank Account">
-                <span t-field="o.partner_bank_id.account_number"/><t t-if="o.partner_bank_id.bank_name"> - <span t-field="o.partner_bank_id.bank_name"/></t><t t-if="o.partner_bank_id.bank_bic"> (BIC <span t-field="o.partner_bank_id.bank_bic"/>)</t><br/>
-                Account holder: <span t-out="o.partner_bank_id.holder_name or o.partner_bank_id.partner_id.name"/>
+            <t t-if="o.draft_recipient_bank_id" t-call="web.document_note" label.translate="Bank Account">
+                <span t-field="o.draft_recipient_bank_id.account_number"/><t t-if="o.draft_recipient_bank_id.bank_name"> - <span t-field="o.draft_recipient_bank_id.bank_name"/></t><t t-if="o.draft_recipient_bank_id.bank_bic"> (BIC <span t-field="o.draft_recipient_bank_id.bank_bic"/>)</t><br/>
+                Account holder: <span t-out="o.draft_recipient_bank_id.holder_name or o.draft_recipient_bank_id.partner_id.name"/>
+            </t>
+            <t t-if="o.state != 'draft' and o.issued_bank_instructions" t-call="web.document_note" label.translate="Bank Account">
+                <span t-field="o.issued_bank_instructions"/>
             </t>
         </div>
     </template>

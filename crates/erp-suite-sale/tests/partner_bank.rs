@@ -463,6 +463,38 @@ fn the_customer_invoice_prints_the_receiving_bank_account() {
                 "{expected} is not printed:\n{html}"
             );
         }
+        invoice
+            .call::<(), ()>(&mut tx, "action_post", ())
+            .await
+            .unwrap();
+        let issued = printed(&mut tx, &invoice).await;
+        let master = tx
+            .env()
+            .records("res.partner.bank")
+            .unwrap()
+            .browse([b.company_bank])
+            .unwrap();
+        master
+            .write(
+                &mut tx,
+                RawVals::new()
+                    .set_cell("account_number", text("NEW-12345"))
+                    .set_cell("bank_name", text("New bank"))
+                    .set_cell("bank_bic", text("NEWBIC"))
+                    .set_cell("holder_name", text("New holder")),
+            )
+            .await
+            .unwrap();
+        tx.flush().await.unwrap();
+        assert_eq!(printed(&mut tx, &invoice).await, issued);
+        let fresh = sales_invoice(&mut tx, &b).await;
+        let fresh_html = printed(&mut tx, &fresh).await;
+        for value in ["NEW-12345", "New bank", "NEWBIC", "New holder"] {
+            assert!(
+                fresh_html.contains(value) && !issued.contains(value),
+                "{value}"
+            );
+        }
         let bill = purchase_bill(&mut tx, &b).await;
         tx.flush().await.unwrap();
         let html = printed(&mut tx, &bill).await;
@@ -692,6 +724,38 @@ fn a_bank_account_of_another_company_is_hidden() {
             bank_vals(b.vendor, "OTHER-COMPANY-1").set_cell("company_id", Cell::Id(other)),
         )
         .await;
+        let private = create(
+            &mut tx,
+            other,
+            "res.partner",
+            RawVals::new()
+                .set_cell("name", text("Private holder"))
+                .set_cell("company_id", Cell::Id(other)),
+        )
+        .await;
+        let private_bank = create(
+            &mut tx,
+            other,
+            "res.partner.bank",
+            bank_vals(private, "PRIVATE-HOLDER"),
+        )
+        .await;
+        let shared = create(
+            &mut tx,
+            b.company,
+            "res.partner",
+            RawVals::new()
+                .set_cell("name", text("Shared holder"))
+                .set_cell("company_id", Cell::Null),
+        )
+        .await;
+        let shared_bank = create(
+            &mut tx,
+            b.company,
+            "res.partner.bank",
+            bank_vals(shared, "SHARED-HOLDER"),
+        )
+        .await;
         user(
             &mut tx,
             b.company,
@@ -712,7 +776,10 @@ fn a_bank_account_of_another_company_is_hidden() {
         let (mut tx, env) = as_user(&orm, seller, b.company).await;
         let seen = readable_banks(&mut tx, &env).await;
         assert!(
-            seen.contains(&b.vendor_bank) && !seen.contains(&hidden),
+            seen.contains(&b.vendor_bank)
+                && seen.contains(&shared_bank)
+                && !seen.contains(&private_bank)
+                && !seen.contains(&hidden),
             "{seen:?}"
         );
         let error = env
