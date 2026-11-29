@@ -15,7 +15,7 @@
     reason = "tests"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use company_rows_support::UserKind::{External, Internal};
@@ -514,28 +514,26 @@ async fn world() -> World {
             ),
         ),
     ]);
+    let mut covered = BTreeSet::new();
     for line in ACCESS_CSV.lines().skip(1).filter(|l| !l.trim().is_empty()) {
         let f = csv_fields(line);
         let [_, name, model, group, ops, domain] = f.as_slice() else {
             panic!("a row of six columns: {line}");
         };
-        // the activity models and the scheduled message model are
-        // not in this fixture's registry; their rows are exercised by `addons/mail/tests/activity.rs`
-        // and `mail_scheduled.rs`
-        if model.starts_with("model_mail_activity") || model == "model_mail_scheduled_message" {
+        // Install all shipped rules for the thread models seeded above.
+        let xmlid = model.strip_prefix("mail.").unwrap_or(model);
+        let Some(&(_, model_id)) = models.get(xmlid) else {
             continue;
-        }
+        };
+        covered.insert(model_id);
         let domain = (!domain.is_empty()).then_some(domain.as_str());
-        rule(
-            &client,
-            name,
-            models[model.as_str()].1,
-            groups[group.as_str()],
-            ops,
-            domain,
-        )
-        .await;
+        rule(&client, name, model_id, groups[group.as_str()], ops, domain).await;
     }
+    assert_eq!(
+        covered.len(),
+        models.len(),
+        "thread model missing shipped ACL"
+    );
     // the test models' own rules: the models decide who may post (write by default)
     let doc_a = model_row(&client, DOC_A, "RPC Doc A").await;
     let doc_r = model_row(&client, DOC_R, "RPC Doc R").await;
@@ -826,12 +824,31 @@ fn record<'a>(payload: &'a DecodedPayload, model: &str, id: i64) -> BTreeMap<&'a
         .upserts()
         .iter()
         .find(|r| r.model().as_str() == model && r.id() == id as u64)
-        .unwrap_or_else(|| panic!("payload lacks {model} record {id}"));
+        .unwrap_or_else(|| panic!("expected {model} record in mail payload"));
     found
         .fields()
         .iter()
         .map(|f| (f.name().as_str(), f.value()))
         .collect()
+}
+
+#[test]
+fn missing_mail_record_omits_payload_and_id_from_the_diagnostic() {
+    let decoder = Decoder::new(WireLimits::default());
+    let schema = decoder
+        .decode_schema(br#"{"models":{},"schema":"test","wire":1}"#)
+        .unwrap();
+    let Outcome::Decoded(payload) = decoder.with_schema(schema).decode_answer(
+        br#"{"asof":{"own":null,"xip":[],"xmax":"2","xmin":"2"},"records":{},"schema":"test","wire":1}"#,
+    ).unwrap() else {
+        panic!("expected a decoded fixture");
+    };
+    let panic = std::panic::catch_unwind(|| record(&payload, "mail.message", 42))
+        .expect_err("an absent mail record must fail");
+    assert!(
+        panic.downcast_ref::<String>().map(String::as_str)
+            == Some("expected mail.message record in mail payload")
+    );
 }
 
 fn ids(value: &serde_json::Value) -> Vec<i64> {

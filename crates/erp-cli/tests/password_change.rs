@@ -1086,7 +1086,7 @@ async fn access_manager_resets_a_user_with_a_unicode_password_and_it_is_audited(
     ] {
         assert!(
             tokens.contains(&want.as_str()),
-            "missing audit field {want}"
+            "password-change audit event is missing a required field"
         );
     }
     assert!(

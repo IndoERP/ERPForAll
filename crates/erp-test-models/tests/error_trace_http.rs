@@ -312,7 +312,10 @@ async fn a_refused_rpc_call_has_one_warn_line_with_the_id_of_its_response() {
         &format!("uid={}", f.uid),
         &format!("request_id={id}"),
     ] {
-        assert!(line.contains(part), "missing expected log field {part}");
+        assert!(
+            line.contains(part),
+            "RPC refusal log entry is missing a required field"
+        );
     }
     assert!(!line.contains("addon="), "no WASM addon on a native method");
     assert!(
@@ -558,7 +561,10 @@ async fn a_client_error_report_is_logged_with_the_user_and_the_failed_calls_id()
         r#"text="call failed""#.to_owned(),
         r#"stack="at foo (a.js:1:1)\nat bar""#.to_owned(),
     ] {
-        assert!(line.contains(&part), "missing expected log field {part}");
+        assert!(
+            line.contains(&part),
+            "client error log entry is missing a required field"
+        );
     }
     assert_eq!(
         f.log.lines().len(),

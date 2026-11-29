@@ -1587,7 +1587,7 @@ async fn an_unreadable_default_account_gets_one_refusal_on_every_journal_type_bo
             assert_eq!(
                 error.kind(),
                 ErrorKind::Validation,
-                "{journal_type} journal, account #{account}"
+                "expected a validation error for the {journal_type} journal"
             );
             assert_eq!(
                 error.message(),
