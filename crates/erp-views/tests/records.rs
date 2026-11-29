@@ -78,6 +78,59 @@ fn check(arch: &str, view_type: &str) -> Result<Vec<ArchWarning>, ArchIssue> {
     .map(ArchWarnings::into_vec)
 }
 
+#[test]
+fn pending_extension_fields_are_checked_when_the_owner_loads_and_on_normal_edits() {
+    let root = ViewDescriptor::new(
+        1,
+        "parent",
+        "ir.ui.view",
+        r#"<form><field name="name"/></form>"#,
+    );
+    let extension = |id, parent, field| {
+        ViewDescriptor::new(
+            id,
+            "extension",
+            "ir.ui.view",
+            format!(r#"<form position="inside"><field name="{field}"/></form>"#),
+        )
+        .extension_of(parent)
+    };
+    let views = ViewCatalogue::new(vec![
+        root,
+        extension(2, 1, "pos_order_id"),
+        extension(3, 2, "inherit_id"),
+        extension(4, 1, "model"),
+    ])
+    .unwrap();
+    let check = |view: &CombinedView, registry: &Fields| {
+        validate_combined(view.arch(), Some("form"), Some("ir.ui.view"), registry)
+    };
+    let pending = HashSet::from([2]);
+    let parent = views.combine_many_deferring(&[1], &pending).unwrap();
+    assert_eq!(parent[0].applied_view_ids(), &[1, 4]);
+    assert!(check(&parent[0], &Fields::new()).is_ok());
+
+    // An explicitly written descendant always checks its required ancestors, even if their
+    // owners have not loaded. Likewise an ordinary user edit always checks the full tree.
+    let descendant = views.combine_many_deferring(&[3], &pending).unwrap();
+    let complete = views.combine_many(&[1]).unwrap();
+    for view in [&descendant[0], &complete[0]] {
+        assert!(matches!(
+            check(view, &Fields::new()),
+            Err(ArchIssue::UnknownField { field, origin, .. })
+                if field == "pos_order_id" && origin == at(2, 1)
+        ));
+    }
+
+    let mut registry = Fields::new();
+    registry.fields.insert("pos_order_id");
+    let loaded = views
+        .combine_many_deferring(&[1, 2], &HashSet::new())
+        .unwrap();
+    assert_eq!(loaded[0], complete[0]);
+    assert!(loaded.iter().all(|view| check(view, &registry).is_ok()));
+}
+
 /// Lines are counted per element start tag, CRLF and multi-line tags included; spec content
 /// keeps the line of its own view, and a `$0` copy keeps the line of what it copies.
 #[test]

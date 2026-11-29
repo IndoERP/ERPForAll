@@ -408,35 +408,26 @@ mod probes {
     }
 }
 
-/// During a module operation, the sibling views whose external ids all belong to data not
-/// loaded yet in it are not combined: they still hold the arch of before the upgrade.
-/// A view without external id is combined.
-async fn loaded_only(
-    tx: &mut Transaction,
+/// Only external ids can establish that a view belongs to an unloaded module. An unowned user
+/// view or a view with any already loaded alias participates. Written views always participate.
+fn deferred_views(
     state: &LoadState,
-    candidates: Vec<i64>,
-) -> Result<Vec<i64>> {
-    let xmlids = tree::external_ids(tx, &candidates).await?;
-    let mut kept = Vec::with_capacity(candidates.len());
-    for id in candidates {
-        let loaded = match xmlids.get(&id) {
-            None => true,
-            Some(names) => {
-                let mut any = false;
-                for (module, name) in names {
-                    if state.is_loaded(module, name)? {
-                        any = true;
-                        break;
-                    }
-                }
-                any
+    aliases: HashMap<i64, Vec<(String, String)>>,
+) -> Result<HashSet<i64>> {
+    let mut deferred = HashSet::new();
+    for (id, names) in aliases {
+        let mut loaded = false;
+        for (module, name) in names {
+            if state.is_loaded(&module, &name)? {
+                loaded = true;
+                break;
             }
-        };
-        if loaded {
-            kept.push(id);
+        }
+        if !loaded {
+            deferred.insert(id);
         }
     }
-    Ok(kept)
+    Ok(deferred)
 }
 
 /// The fetched view `id`.
@@ -798,13 +789,30 @@ async fn check(
         Loading::Context => load_state(records)?,
         Loading::AfterModule(pending) => Some(LoadState::after_module(pending)),
     };
-    let combined = match state {
-        Some(state) => loaded_only(tx, &state, targets.combined).await?,
-        None => targets.combined,
+    let mut all = targets.validated.clone();
+    let combinations = if let Some(state) = state {
+        // A primary combines its active extensions implicitly. Filtering only explicit primary
+        // targets still applies old extension XML against a registry without the owning addon.
+        let written_ids: HashSet<_> = ids.iter().copied().collect();
+        let candidates: Vec<_> = catalogue
+            .views()
+            .iter()
+            .filter(|view| view.active() && !written_ids.contains(&view.id()))
+            .map(|view| view.id())
+            .collect();
+        let deferred = deferred_views(&state, tree::external_ids(tx, &candidates).await?)?;
+        all.extend(
+            targets
+                .combined
+                .into_iter()
+                .filter(|id| !deferred.contains(id)),
+        );
+        catalogue.combine_many_deferring(&all, &deferred)
+    } else {
+        all.extend(targets.combined);
+        catalogue.combine_many(&all)
     };
-    let mut all: Vec<i64> = targets.validated.clone();
-    all.extend(combined);
-    let results = match catalogue.combine_many(&all) {
+    let results = match combinations {
         Ok(results) => results,
         Err(e) => {
             return Err(invalid(tx, &views, first, ids, InvalidView::Combine(e)).await?);
@@ -985,6 +993,28 @@ mod tests {
             chunks: chunks.into_iter().map(Value::List).collect(),
             batch,
         }
+    }
+
+    #[test]
+    fn view_deferral_respects_all_aliases_and_current_module_progress() {
+        let state = state(names(&["point_of_sale"]), vec![names(&["earlier"])], None);
+        let aliases = HashMap::from([
+            (1, vec![("point_of_sale".into(), "pos_form".into())]),
+            (2, vec![("m".into(), "later".into())]),
+            (3, vec![("m".into(), "earlier".into())]),
+            (
+                4,
+                vec![
+                    ("point_of_sale".into(), "alias".into()),
+                    ("promotion".into(), "form".into()),
+                ],
+            ),
+        ]);
+        // A custom view without any external id has no entry in this map and is never deferred.
+        assert_eq!(
+            deferred_views(&state, aliases).unwrap(),
+            HashSet::from([1, 2])
+        );
     }
 
     /// The reader's complexity pin (review A2-R4): every name of a batch of 4,096 looked up at
