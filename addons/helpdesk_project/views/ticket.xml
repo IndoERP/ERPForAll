@@ -6,6 +6,9 @@
     <field name="model">helpdesk.ticket</field>
     <field name="inherit_id" ref="helpdesk.view_ticket_form"/>
     <field name="arch" type="xml">
+      <xpath expr="//header" position="inside">
+        <button name="action_helpdesk_task" type="object" string="Create or open follow-up task" groups="project.group_project_user"/>
+      </xpath>
       <xpath expr="//notebook" position="inside">
         <page name="project_followup" string="Project" groups="project.group_project_user">
           <group>
@@ -14,7 +17,6 @@
             <field name="followup_task_id" domain="[('company_id', '=', company_id), ('partner_id.commercial_partner_id', '=', organization_id)]"
                    options="{'no_create': True}"/>
           </group>
-          <button name="action_helpdesk_task" type="object" string="Create or open follow-up task"/>
         </page>
       </xpath>
     </field>
