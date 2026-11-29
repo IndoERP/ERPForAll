@@ -359,6 +359,32 @@ async fn a_context_default_salesperson_wins_over_the_partner() {
 }
 
 #[tokio::test]
+async fn a_default_customer_supplies_its_salesperson() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx, "Default customer").await;
+    let seller = user(&mut tx, "default-customer-seller").await;
+    let customer = partner(
+        &mut tx,
+        b.company,
+        RawVals::new()
+            .set_cell("name", text("Customer"))
+            .set_cell("user_id", Cell::Id(seller)),
+    )
+    .await;
+    let records =
+        moves(&tx, b.company).with_context([("default_partner_id", Value::Int(customer))]);
+    let base = RawVals::new().set_cell("move_type", text("out_invoice"));
+    let invoice = records.create(&mut tx, vec![base.clone()]).await.unwrap();
+    assert_eq!(salesperson(&invoice, &mut tx).await, Cell::Id(seller));
+    let blank = records
+        .create(&mut tx, vec![base.set_cell("partner_id", Cell::Null)])
+        .await
+        .unwrap();
+    assert_eq!(salesperson(&blank, &mut tx).await, Cell::Null);
+}
+
+#[tokio::test]
 async fn turning_a_draft_invoice_into_a_bill_clears_the_salesperson() {
     let h = harness().await;
     let mut tx = h.begin().await.unwrap();

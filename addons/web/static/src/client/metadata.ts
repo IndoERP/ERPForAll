@@ -168,7 +168,7 @@ export interface View {
   /** `read`: a saved record opens read-first with an Edit command (`<form edit_mode="read">`). */
   editMode?: "read" | "edit";
 }
-export interface Description { model: string; fields: Map<string, Field>; views: Map<string, View> }
+export interface Description { model: string; searchViewId?: number; fields: Map<string, Field>; views: Map<string, View> }
 /** The combined record policy for repeated field occurrences in one view. */
 export function combineFields(fields: readonly Field[]): Field[] {
   const combined = new Map<string, Field>();

@@ -912,6 +912,42 @@ test("search_default_<name> opens the list with the search view's filter on, the
   expect(again.root.querySelector(".erp-facet-filter")).toBeNull();
 });
 
+test("the Invoices menu uses its action's search view for My Invoices and Salesperson", async () => {
+  const model = "account.move";
+  const searchViewId = 81;
+  const nameField = { ...listField("name", "Number"), field: { model, name: "name" } };
+  const list = { type: "list", identity: { kind: "stored", id: 2 }, schema_major: 1, renderer: "web.list", root: 0,
+    nodes: [{ kind: "list", children: [1] }, nameField] };
+  const invoice = { ...noteDescription, model, fields: { [model]: { name: noteDescription.fields["test.note"].name } }, views: [list] };
+  const search = { ...invoice, views: [{ type: "search", identity: { kind: "stored", id: searchViewId },
+    schema_major: 1, renderer: "web.search", root: 0, nodes: [
+      { kind: "search", children: [1, 2] },
+      { kind: "search_filter", name: "my_invoices", label: "My Invoices", domain: { schema: 1, nodes: [
+        str("invoice_user_id"), str("="), { kind: "name", name: "uid" }, { kind: "tuple", items: [0, 1, 2] }, { kind: "list", items: [3] }
+      ] } },
+      { kind: "search_filter", name: "groupby_salesperson", label: "Salesperson", context: groupByContext("invoice_user_id") }
+    ] }] };
+  const { root, of } = await startNotes(call => {
+    if (call.method === "erp_load_web_menus") return { wire_major: 1, registry_version: "r1", roots: [10],
+      nodes: [{ module: null, id: 10, parent_id: null, label: "Invoices", action_id: 20, children: [], icon: null }] };
+    if (call.method === "erp_load_web_action_views") return { action: {
+      wire_major: 1, id: 20, name: "Invoices", model, target: "current", views: [{ id: 2, type: "list" }],
+      domain: null, context: null, search_view_id: searchViewId }, views: invoice };
+    if (call.method === "get_views" && (call.body["views"] as unknown[][]).some(pair => pair[1] === "search")) {
+      expect(call.body["views"]).toEqual([[searchViewId, "search"]]);
+      return search;
+    }
+    if (call.method === "fields_get") return { invoice_user_id: { string: "Salesperson", type: "many2one", groupable: true, relation: "res.users" } };
+    if (call.method === "web_search_read") return { records: [{ id: 1, name: "INV-001" }], length: 1 };
+    return undefined;
+  }, { path: "/erp/action-20?menu=10" });
+  root.querySelector<HTMLButtonElement>(".search-menu-toggle")!.click();
+  const item = (section: string, label: string) => [...root.querySelectorAll<HTMLButtonElement>(section + " .erp-search-menu-item")].find(button => button.textContent === label);
+  await vi.waitFor(() => expect(item(".erp-groupby-section", "Salesperson")).toBeDefined());
+  item(".erp-filters-section", "My Invoices")!.click();
+  await vi.waitFor(() => expect(of("web_search_read").at(-1)?.body["domain"]).toEqual([["invoice_user_id", "=", 2]]));
+});
+
 /// (partial: a group-by default groups the list; an unknown name is named in a warning and the list opens without it)
 test("a group-by default groups the list and a default the search view does not declare is named, not dropped", async () => {
   const { root, of } = await startNotes(notesWithContext(searchDefaults(["search_default_by_priority", 1], ["search_default_ghost", 1])));

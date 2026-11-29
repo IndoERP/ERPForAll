@@ -60,7 +60,23 @@ pub(crate) async fn fill_create_salesperson(
     if !text_of(vals.get("move_type")).is_some_and(|kind| is_sale(&kind)) {
         return Ok(());
     }
-    let partner = id_cell(vals.get("partner_id"), "partner_id")?;
+    let partner = if vals.contains("partner_id") {
+        id_cell(vals.get("partner_id"), "partner_id")?
+    } else {
+        let defaults = env
+            .records("account.move")?
+            .default_get(tx, &["partner_id"])
+            .await?;
+        match defaults.get("partner_id") {
+            Some(Value::Int(id)) => Some(*id),
+            Some(Value::False | Value::Bool(false)) | None => None,
+            _ => {
+                return Err(Error::validation(
+                    "Invalid default partner for the invoice.",
+                ));
+            }
+        }
+    };
     if let Some(user) = salesperson_for(tx, env, partner).await? {
         vals.insert("invoice_user_id".into(), Cell::Id(user));
     }
@@ -115,8 +131,10 @@ impl AccountMove {
         if !(draft && customer && empty) {
             return Ok(OnchangeResult::none());
         }
-        let partner = id_of(&entry.cell(tx, "partner_id").await?, "partner_id")?;
-        if let Some(user) = salesperson_for(tx, this.env(), partner).await? {
+        let Some(partner) = id_of(&entry.cell(tx, "partner_id").await?, "partner_id")? else {
+            return Ok(OnchangeResult::none());
+        };
+        if let Some(user) = salesperson_for(tx, this.env(), Some(partner)).await? {
             entry
                 .write_base(
                     tx,

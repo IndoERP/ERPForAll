@@ -517,6 +517,105 @@ fn manual_invoice_takes_the_creating_internal_user() {
 }
 
 #[test]
+fn opening_a_blank_invoice_then_selecting_a_customer_uses_the_customers_salesperson() {
+    fn object<const N: usize>(items: [(&str, Value); N]) -> Value {
+        Value::Map(std::sync::Arc::new(
+            items
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+        ))
+    }
+
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        tx.env()
+            .records("res.partner")
+            .unwrap()
+            .browse([f.customer])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("user_id", Cell::Id(f.seller)),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let orm = policy_orm(&f.db, &f.installed).await;
+        let mut tx = orm.begin(UserId::new(f.clerk).unwrap()).await.unwrap();
+        let env = tx.env().with_company(f.company).unwrap();
+        let moves = env.records("account.move").unwrap();
+        let form = |partner, changes| {
+            object([
+                (
+                    "values",
+                    object([
+                        ("move_type", Value::str("out_invoice")),
+                        ("state", Value::str("draft")),
+                        ("company_id", Value::Int(f.company)),
+                        ("partner_id", partner),
+                        ("invoice_user_id", Value::False),
+                    ]),
+                ),
+                ("field_names", changes),
+                ("fields_spec", object([("invoice_user_id", object([]))])),
+            ])
+        };
+        let blank = moves
+            .web_call(&mut tx, "onchange", &form(Value::False, Value::list([])))
+            .await
+            .unwrap();
+        let blank_changes = blank.dict().unwrap().get("value").unwrap();
+        assert!(
+            !blank_changes
+                .dict()
+                .unwrap()
+                .get_opt("invoice_user_id")
+                .unwrap()
+                .is_some_and(|v| v.is_truthy())
+        );
+
+        let selected = moves
+            .web_call(
+                &mut tx,
+                "onchange",
+                &form(
+                    Value::Int(f.customer),
+                    Value::list([Value::str("partner_id")]),
+                ),
+            )
+            .await
+            .unwrap();
+        let changed = selected.dict().unwrap().get("value").unwrap();
+        let proposed = changed.dict().unwrap().get("invoice_user_id").unwrap();
+        let selected = match proposed {
+            Value::Int(id) => id,
+            value => match value.dict().unwrap().get("id").unwrap() {
+                Value::Int(id) => id,
+                _ => panic!("unexpected salesperson returned by onchange"),
+            },
+        };
+        assert_eq!(selected, f.seller);
+        let saved = manual_invoice(
+            &f,
+            &env,
+            &mut tx,
+            RawVals::new().set_cell("invoice_user_id", Cell::Id(selected)),
+        )
+        .await;
+        assert_eq!(
+            saved.cell(&mut tx, "invoice_user_id").await.unwrap(),
+            Cell::Id(f.seller)
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+        f.db.cleanup().await.unwrap();
+    });
+}
+
+#[test]
 fn purchase_order_bill_carries_the_order_number() {
     run(async {
         let f = setup().await;
