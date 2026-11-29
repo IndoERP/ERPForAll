@@ -282,6 +282,27 @@ pub struct AccountMove {
     /// Readable payments linked to or reconciled with this move.
     #[field(integer, compute = "_compute_payment_count", string = "Payment Count")]
     pub payment_count: i32,
+    /// Salesperson of a customer invoice or credit note: the partner's, else its commercial
+    /// partner's, else the internal user who creates it (`invoice::header`). Empty elsewhere.
+    #[field(
+        many2one,
+        comodel = "res.users",
+        copy = false,
+        check_company = false,
+        ondelete = "set null",
+        index = "btree_not_null",
+        string = "Salesperson"
+    )]
+    pub invoice_user_id: Option<RecId>,
+    /// The order or receipt the invoice or bill was made from, written by the flow that made it.
+    #[field(
+        char,
+        copy = false,
+        readonly = true,
+        string = "Source Document",
+        help = "The document(s) the invoice or bill was made from."
+    )]
+    pub invoice_origin: Option<Arc<str>>,
 }
 
 #[methods(AccountMove, addon = "account")]
@@ -395,8 +416,8 @@ impl AccountMove {
         }
         Ok(values)
     }
-    /// Fills the defaults of a draft and checks the balance of the new
-    /// entries once, after their lines.
+    /// Fills the defaults of a draft (a customer document without a given salesperson takes one,
+    /// `invoice::header`) and checks the balance of the new entries once, after their lines.
     #[method(override)]
     async fn create(
         this: &RecordSet<AccountMove>,
@@ -423,6 +444,7 @@ impl AccountMove {
             fill_defaults(tx, &env, vals).await?;
             crate::invoice::fill_create_taxes(tx, &env, vals).await?;
             crate::invoice::bank::fill_create_bank(tx, &env, vals, &mut bank_defaults).await?;
+            crate::invoice::fill_create_salesperson(tx, &env, vals).await?;
         }
         let records = unchecked(this.as_records());
         let created = sup.call(tx, &records, (vals_list,)).await?;
@@ -440,7 +462,8 @@ impl AccountMove {
     /// again at the new date. On a posted or cancelled entry only
     /// [`post::POSTED_MOVE_WRITABLE`] may be written; a written state is refused there too, since
     /// the state changes only through Post, Reset to Draft and Cancel. The totals and the payment
-    /// status ([`SYNC_OWNED_FIELDS`]) are refused on a draft as well.
+    /// status ([`SYNC_OWNED_FIELDS`]) are refused on a draft as well. A draft retyped to a vendor
+    /// document or a journal entry loses its salesperson.
     #[method(override)]
     async fn write(
         this: &RecordSet<AccountMove>,
@@ -489,6 +512,8 @@ impl AccountMove {
             )
             .await?;
         }
+        // after the posted-entry guard, so a refused retype names only the fields the caller wrote
+        crate::invoice::clear_salesperson_on_type_change(&mut vals);
         refuse_sync_owned(&vals)?;
         let records = this.as_records();
         let changes = crate::invoice::bank::write_bank_changes(tx, records, &vals).await?;

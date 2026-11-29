@@ -2504,6 +2504,11 @@ export class HumanApp {
         if (route.model && route.model !== model) throw new ClientError("validation", "URL model does not match the action.");
         const views = actionViews(action);
         const description = describeViews(await this.viewDescriptions(model, views, {}, context, entry ? undefined : actionId), model, this.registry);
+        if (!entry && action["search_view_id"] !== undefined) {
+          const selected = integer(action["search_view_id"], "action search view id");
+          if (selected < 1) throw new ClientError("server", "Invalid action search view id.");
+          description.searchViewId = selected;
+        }
         const viewType = route.view_type ?? defaultViewType(views, route.id, description.views.get("kanban")?.fields);
         const view = description.views.get(viewType);
         if (!view) throw new ClientError("unsupported", "The requested view is unavailable.");
@@ -2757,9 +2762,10 @@ export class HumanApp {
   }
 
   /** What a header can be expanded by: the model's groupable fields, its summable fields and the search view's group-by items. */
-  private async pivotCatalogue(model: string, context: Record<string, unknown>): Promise<{ groupable: ReturnType<typeof decodePivotFields>["groupable"]; measures: ReturnType<typeof decodePivotFields>["measures"]; items: PivotGroupItem[]; /** What the search bar's Group By menu offers. */ groupBy: GroupByCatalogue }> {
+  private async pivotCatalogue(description: Description, context: Record<string, unknown>): Promise<{ groupable: ReturnType<typeof decodePivotFields>["groupable"]; measures: ReturnType<typeof decodePivotFields>["measures"]; items: PivotGroupItem[]; /** What the search bar's Group By menu offers. */ groupBy: GroupByCatalogue }> {
+    const { model } = description;
     const [nodes, raw] = await Promise.all([
-      this.searchViewNodes(model, context),
+      this.searchViewNodes(description, context),
       this.rpc.call(model, "fields_get", { attributes: ["string", "type", "groupable", "selection", "aggregator"], context })
     ]);
     const decoded = decodePivotFields(raw);
@@ -2816,7 +2822,7 @@ export class HumanApp {
   private async pivotView(staging: HTMLElement, panel: HTMLElement, actionTitle: string, description: Description, view: View, route: Route, generation: number, availableViews: [number | null, string][], scope: { baseDomain: unknown[]; context: Record<string, unknown>; searchDefaults?: ReadonlyMap<string, unknown> }): Promise<{ dispose: () => void }> {
     const { context, baseDomain } = scope;
     if (route.id !== undefined) throw new ClientError("validation", "The pivot view shows a whole table; the address cannot name one record.");
-    const [limits, catalogue] = await Promise.all([this.pivotLimits(context), this.pivotCatalogue(description.model, context)]);
+    const [limits, catalogue] = await Promise.all([this.pivotLimits(context), this.pivotCatalogue(description, context)]);
     const config = applyContext(readPivotView(view, catalogue), context);
     const params: PivotParams = {};
     for (const key of PIVOT_PARAMS) if (route[key] !== undefined) params[key] = route[key];
@@ -2843,7 +2849,7 @@ export class HumanApp {
       // The search's Group By sets the rows (reference pivot_model.js), in the order chosen, with date intervals.
       groupBy: { load: async () => catalogue.groupBy, multiple: true, maxLevels: PIVOT_MAX_LEVELS }
     });
-    await this.prepareSearch(searchModel, description.model, context, route, () => this.restoreDashboardFilters(searchModel, description, route, generation, baseDomain, context), scope.searchDefaults ?? new Map(), generation);
+    await this.prepareSearch(searchModel, description, context, route, () => this.restoreDashboardFilters(searchModel, description, route, generation, baseDomain, context), scope.searchDefaults ?? new Map(), generation);
     if (route.search && !new URL(routeUrl(route), window.location.origin).searchParams.has("search_facets")) {
       // The pivot arch declares only its groupings and measures, so `name` is looked for in the model's fields as well: the list builds this facet on `name`.
       const field = searchModel.getSearchableFields().find(f => f.name === "name") ?? (description.fields.get("name")?.kind === "char" ? description.fields.get("name") : undefined) ?? searchModel.getSearchableFields()[0];
@@ -2998,7 +3004,7 @@ export class HumanApp {
       userId: this.userId, companyId: this.companyId, initialDomain: baseDomain
     });
     // The list's dashboard cards narrow the calendar the same way (the pivot does this too).
-    await this.prepareSearch(searchModel, description.model, context, route, () => this.restoreDashboardFilters(searchModel, description, route, generation, baseDomain, context), scope.searchDefaults ?? new Map(), generation);
+    await this.prepareSearch(searchModel, description, context, route, () => this.restoreDashboardFilters(searchModel, description, route, generation, baseDomain, context), scope.searchDefaults ?? new Map(), generation);
     if (route.search && !new URL(routeUrl(route), window.location.origin).searchParams.has("search_facets")) {
       // The calendar arch names few fields, so `name` is looked for in the model's fields as well: the list builds this facet on `name`.
       const field = searchModel.getSearchableFields().find(f => f.name === "name") ?? (description.fields.get("name")?.kind === "char" ? description.fields.get("name") : undefined) ?? searchModel.getSearchableFields()[0];
@@ -3103,7 +3109,7 @@ export class HumanApp {
     if (route.id !== undefined) throw new ClientError("validation", "The graph view draws a whole chart; the address cannot name one record.");
     const [settings, catalogue] = await Promise.all([
       this.rpc.call("ir.config.setting", "erp_read_values", { scope: { kind: "global" }, keys: ["web.graph_max_groups"], context }, { signal: this.lifetime.signal }),
-      this.pivotCatalogue(description.model, context)
+      this.pivotCatalogue(description, context)
     ]);
     const response = object(settings, "graph settings");
     if (response["wire_major"] !== 1) throw new ClientError("unsupported", "Unsupported settings response. Reload the page.");
@@ -3137,7 +3143,7 @@ export class HumanApp {
       groupBy: { load: async () => catalogue.groupBy, multiple: true, maxLevels: GRAPH_MAX_GROUPINGS }
     });
     // The list's dashboard cards kept in the address narrow the chart the same way.
-    await this.prepareSearch(searchModel, description.model, context, route, () => this.restoreDashboardFilters(searchModel, description, route, generation, baseDomain, context), scope.searchDefaults ?? new Map(), generation);
+    await this.prepareSearch(searchModel, description, context, route, () => this.restoreDashboardFilters(searchModel, description, route, generation, baseDomain, context), scope.searchDefaults ?? new Map(), generation);
     if (route.search && !new URL(routeUrl(route), window.location.origin).searchParams.has("search_facets")) {
       const field = searchModel.getSearchableFields().find(f => f.name === "name") ?? (description.fields.get("name")?.kind === "char" ? description.fields.get("name") : undefined) ?? searchModel.getSearchableFields()[0];
       if (!field) throw new ClientError("unsupported", "Text search is not available for this model.");
@@ -3292,7 +3298,7 @@ export class HumanApp {
       }),
       userId: this.userId, companyId: this.companyId, initialDomain: scopedDomain,
       // The Group By menu of the list; the board draws the first grouping (the reference's kanban does the same).
-      groupBy: { load: () => this.groupByCatalogue(description.model, context), multiple: true, maxLevels: 32, persist: true, accept: params => {
+      groupBy: { load: () => this.groupByCatalogue(description, context), multiple: true, maxLevels: 32, persist: true, accept: params => {
         const proposed = { ...route };
         for (const key of ["search", "search_facets", "search_filters", "search_groupby"] as const) { const value = params.get(key); if (value === null) delete proposed[key]; else proposed[key] = value; }
         try { routeUrl(proposed); }
@@ -3303,7 +3309,7 @@ export class HumanApp {
       } }
     });
     if (route.search_groupby || root.defaultGroupBy) await searchModel.loadGroupByCatalogue();
-    await this.prepareSearch(searchModel, description.model, context, route, () => this.restoreDashboardFilters(searchModel, description, route, generation, scopedDomain, context), scope.searchDefaults ?? new Map(), generation);
+    await this.prepareSearch(searchModel, description, context, route, () => this.restoreDashboardFilters(searchModel, description, route, generation, scopedDomain, context), scope.searchDefaults ?? new Map(), generation);
     searchModel.clearListState(); // a list's open groups and paging are not the board's
     if (route.search && !new URL(routeUrl(route), window.location.origin).searchParams.has("search_facets")) {
       const field = searchModel.getSearchableFields().find(f => f.name === "name") ?? searchModel.getSearchableFields()[0];
@@ -3748,12 +3754,13 @@ export class HumanApp {
     if (view.type === "list" || description.views.has("list") || description.views.has("search")) {
       return undefined;
     }
-    return this.searchViewPanel(description.model, context, viewType);
+    return this.searchViewPanel(description, context, viewType);
   }
 
-  /** The nodes of `model`'s default search view (shared through the metadata cache); none when the model has no search view. */
-  private async searchViewPanel(model: string, context: Record<string, unknown>, viewType: string): Promise<SectionsPanel | undefined> {
-    const searchView = await this.viewDescriptions(model, [[null, "search"]], {}, context).catch((error: unknown) => {
+  /** Resolve this action's search panel, using the model default for actions without a selected view. */
+  private async searchViewPanel(description: Description, context: Record<string, unknown>, viewType: string): Promise<SectionsPanel | undefined> {
+    const { model } = description;
+    const searchView = await this.viewDescriptions(model, [[description.searchViewId ?? null, "search"]], {}, context).catch((error: unknown) => {
       if (error instanceof ClientError && error.kind === "validation" && error.message.startsWith("No default view of type 'search'")) return undefined;
       throw error;
     });
@@ -3808,7 +3815,7 @@ export class HumanApp {
       }),
       userId: this.userId, companyId: this.companyId, initialDomain: baseDomain,
     });
-    await this.prepareSearch(searchModel, description.model, context, route, () => this.restoreDashboardFilters(searchModel, description, route, generation, baseDomain, context), scope.searchDefaults ?? new Map(), generation);
+    await this.prepareSearch(searchModel, description, context, route, () => this.restoreDashboardFilters(searchModel, description, route, generation, baseDomain, context), scope.searchDefaults ?? new Map(), generation);
 
     const sectionsPanel = await this.sectionsPanelFor(description, view, context, "hierarchy");
     let sidebar: SearchPanelSidebar | undefined;
@@ -3955,7 +3962,7 @@ export class HumanApp {
       }),
       userId: this.userId, companyId: this.companyId, initialDomain: baseDomain,
     });
-    await this.prepareSearch(searchModel, description.model, context, route, () => this.restoreDashboardFilters(searchModel, description, route, generation, baseDomain, context), scope.searchDefaults ?? new Map(), generation);
+    await this.prepareSearch(searchModel, description, context, route, () => this.restoreDashboardFilters(searchModel, description, route, generation, baseDomain, context), scope.searchDefaults ?? new Map(), generation);
 
     const container = el("div", undefined, view.type === "gantt" ? "gantt-container" : `${view.type}-view`);
     const body = el("div", undefined, `${view.type}-results`);
@@ -4124,8 +4131,9 @@ export class HumanApp {
     return { dispose: () => { request++; gantt?.dispose(); matrix?.dispose(); sidebar?.dispose(); searchBar.dispose(); } };
   }
 
-  private async searchViewNodes(model: string, context: Record<string, unknown>): Promise<Node[]> {
-    const searchView = await this.viewDescriptions(model, [[null, "search"]], {}, context).catch((error: unknown) => {
+  private async searchViewNodes(description: Description, context: Record<string, unknown>): Promise<Node[]> {
+    const { model } = description;
+    const searchView = await this.viewDescriptions(model, [[description.searchViewId ?? null, "search"]], {}, context).catch((error: unknown) => {
       // A model with no search view has no declared items; the server answers it with this sentence (select_view).
       if (error instanceof ClientError && error.kind === "validation" && error.message.startsWith("No default view of type 'search'")) return undefined;
       throw error;
@@ -4142,9 +4150,10 @@ export class HumanApp {
   }
 
   /** What the Group By menu offers for `model`: the search view's declared items and the fields the server can group by. */
-  private async groupByCatalogue(model: string, context: Record<string, unknown>): Promise<GroupByCatalogue> {
+  private async groupByCatalogue(description: Description, context: Record<string, unknown>): Promise<GroupByCatalogue> {
+    const { model } = description;
     const [nodes, fields] = await Promise.all([
-      this.searchViewNodes(model, context),
+      this.searchViewNodes(description, context),
       this.rpc.call(model, "fields_get", { attributes: ["string", "type", "groupable", "selection", "aggregator", "currency_field"], context })
     ]);
     return buildGroupByCatalogue(nodes, this.searchExpression(context), decodeGroupableFields(fields, true), true, true);
@@ -4154,9 +4163,10 @@ export class HumanApp {
    *  from the address and, when the address holds no search (a first open), applies the action's `search_default_<name>`
    *  values. A default that cannot be applied is named in a warning and the view opens without it. Returns the address
    *  parameters. */
-  private async prepareSearch(searchModel: SearchModel, model: string, context: Record<string, unknown>, route: Route, params: () => Promise<URLSearchParams> | URLSearchParams, defaults: ReadonlyMap<string, unknown>, generation: number): Promise<URLSearchParams> {
+  private async prepareSearch(searchModel: SearchModel, description: Description, context: Record<string, unknown>, route: Route, params: () => Promise<URLSearchParams> | URLSearchParams, defaults: ReadonlyMap<string, unknown>, generation: number): Promise<URLSearchParams> {
+    const { model } = description;
     let arch: Promise<SearchArch> | undefined;
-    const readArch = (): Promise<SearchArch> => arch ??= this.searchViewNodes(model, context).then(nodes => readSearchArch(nodes, this.searchExpression(context)), error => { arch = undefined; throw error; });
+    const readArch = (): Promise<SearchArch> => arch ??= this.searchViewNodes(description, context).then(nodes => readSearchArch(nodes, this.searchExpression(context)), error => { arch = undefined; throw error; });
     searchModel.declareViewFilters(readArch);
     // A list of a saved action keeps its favorites in `ir.filters`; a related list (opened by a button) has none.
     const actionId = route.method_action === undefined && route.action !== undefined ? rpcId(route.action) : undefined;
@@ -4290,7 +4300,7 @@ export class HumanApp {
       userId: this.userId,
       companyId: this.companyId,
       initialDomain: baseDomain,
-      groupBy: { load: () => this.groupByCatalogue(description.model, context), multiple: true, maxLevels: 32, persist: true, accept: params => {
+      groupBy: { load: () => this.groupByCatalogue(description, context), multiple: true, maxLevels: 32, persist: true, accept: params => {
         if (!params.has("search_groupby")) return;
         const proposed = { ...route };
         for (const key of ["search", "search_facets", "search_filters", "search_groupby"] as const) { const value = params.get(key); if (value === null) delete proposed[key]; else proposed[key] = value; }
@@ -4351,7 +4361,7 @@ export class HumanApp {
     // The address this navigation commits must not keep the dropped card, or a reload or a shared link brings it back.
     const keptFilters = urlParams.get("search_filters");
     if (keptFilters === null) delete route.search_filters; else route.search_filters = keptFilters;
-    await this.prepareSearch(searchModel, description.model, context, route, () => urlParams, scope?.searchDefaults ?? new Map(), generation);
+    await this.prepareSearch(searchModel, description, context, route, () => urlParams, scope?.searchDefaults ?? new Map(), generation);
     const restoredList = searchModel.getListState();
     if (restoredList) { offset = restoredList.offset;
       if (restoredList.limit !== undefined) {

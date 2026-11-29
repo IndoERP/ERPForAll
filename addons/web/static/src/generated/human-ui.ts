@@ -266,6 +266,10 @@ target: ActionTarget,
  */
 views: Array<ActionView>,
 /**
+ *Wire member `search_view_id`.
+ */
+search_view_id?: WireId,
+/**
  *Wire member `domain`.
  */
 domain: WireDocument | null,

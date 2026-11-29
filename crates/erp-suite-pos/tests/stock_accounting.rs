@@ -127,6 +127,10 @@ async fn scenario() {
             Cell::Str("posted".into())
         );
         assert_eq!(
+            invoice.cell(&mut tx, "invoice_origin").await.unwrap(),
+            receipt.cell(&mut tx, "name").await.unwrap()
+        );
+        assert_eq!(
             invoice.cell(&mut tx, "amount_residual").await.unwrap(),
             Cell::Decimal(Decimal::ZERO)
         );

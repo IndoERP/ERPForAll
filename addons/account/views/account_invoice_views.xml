@@ -15,6 +15,7 @@
         </dashboard>
         <field name="name" string="Number"/>
         <field name="partner_id"/>
+        <field name="invoice_origin"/>
         <field name="invoice_date"/>
         <field name="invoice_date_due"/>
         <field name="amount_untaxed"/>
@@ -149,7 +150,9 @@
             </page>
             <page string="Other Info" name="other_info">
               <group>
-                <group>
+                <group name="invoice_info">
+                  <field name="invoice_user_id" readonly="state != 'draft'" invisible="move_type not in ('out_invoice', 'out_refund')" domain="[('share', '=', False)]"/>
+                  <field name="invoice_origin"/>
                   <field name="payment_state" readonly="1"/>
                 </group>
                 <group>
@@ -173,12 +176,17 @@
         <field name="partner_id"/>
         <field name="ref"/>
         <field name="journal_id"/>
+        <field name="invoice_user_id"/>
+        <field name="invoice_origin"/>
         <filter name="draft" string="Draft" domain="[('state', '=', 'draft')]"/>
         <filter name="posted" string="Posted" domain="[('state', '=', 'posted')]"/>
         <separator/>
         <filter name="unpaid" string="Unpaid" domain="[('state', '=', 'posted'), ('payment_state', 'in', ('not_paid', 'partial'))]"/>
+        <separator/>
+        <filter name="my_invoices" string="My Invoices" domain="[('invoice_user_id', '=', uid)]"/>
         <group>
           <filter name="groupby_partner" string="Partner" context="{'group_by': 'partner_id'}"/>
+          <filter name="groupby_salesperson" string="Salesperson" context="{'group_by': 'invoice_user_id'}"/>
           <filter name="groupby_journal" string="Journal" context="{'group_by': 'journal_id'}"/>
           <filter name="groupby_invoice_date" string="Invoice Date" context="{'group_by': 'invoice_date'}"/>
         </group>
