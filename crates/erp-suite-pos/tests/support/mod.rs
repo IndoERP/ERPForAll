@@ -74,7 +74,7 @@ fn system(pool: Pool) -> ModuleSystem {
 }
 
 pub async fn demo() -> (TestDb, Orm) {
-    let db = TemplateDb::clone_or_init("erp-suite-pos:retail-demo:v2", |pool| async move {
+    let db = TemplateDb::clone_or_init("erp-suite-pos:retail-demo:v3", |pool| async move {
         let system = system(pool);
         let init = Box::pin(
             system.initialize(

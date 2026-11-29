@@ -788,8 +788,33 @@ fn check_selector(env: &Env, tx: &Transaction, revision: &Stored) -> Result<()> 
     }
 }
 
+fn allow_background(outcome: PolicyOutcome) -> Result<()> {
+    match outcome {
+        PolicyOutcome::Unmanaged | PolicyOutcome::Allow { .. } => Ok(()),
+        PolicyOutcome::Approve { .. } => Err(Error::access(
+            "This operation requires interactive approval.",
+        )),
+        PolicyOutcome::Deny { .. } => Err(Error::access("Approval policy denies this operation.")),
+    }
+}
+
 #[methods(IrApprovalPolicy, addon = "base")]
 impl IrApprovalPolicy {
+    /// Check a nested call on company-owned records before running it in a background job.
+    /// The caller supplies the verified target company. An approval must go through JSON-2.
+    #[method]
+    async fn _require_background_call(
+        this: &RecordSet<IrApprovalPolicy>,
+        tx: &mut Transaction,
+        model: String,
+        method: String,
+        target_company: i64,
+    ) -> Result<()> {
+        let call =
+            ApprovalCall::on_records(&model, &method, &[Some(CompanyId::new(target_company)?)])?;
+        allow_background(resolve(this.env(), tx, &call).await?)
+    }
+
     /// Check the new revisions. A refusal after the insert poisons the transaction (F1),
     /// so no caller can commit a refused revision.
     #[method(override)]
@@ -1398,6 +1423,30 @@ mod tests {
     use erp_sdk::ErrorKind;
 
     use super::*;
+
+    #[test]
+    fn deferred_calls_respect_all_approval_outcomes() -> Result<()> {
+        let revision = PolicyRevisionId::new(17)?;
+        allow_background(PolicyOutcome::Unmanaged)?;
+        allow_background(PolicyOutcome::Allow { revision })?;
+        let approvers = EligibleApprovers {
+            users: Box::new([UserId::new(5)?]),
+            companies: Box::new([]),
+        };
+        for blocked in [
+            PolicyOutcome::Deny { revision },
+            PolicyOutcome::Approve {
+                revision,
+                approvers,
+            },
+        ] {
+            assert_eq!(
+                allow_background(blocked).err().map(|e| e.kind()),
+                Some(ErrorKind::Access)
+            );
+        }
+        Ok(())
+    }
 
     /// builder cannot build agent, service, public or link principals before and
     /// )

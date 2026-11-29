@@ -41,7 +41,7 @@ async fn receipt_result(r: &Records, tx: &mut Transaction) -> Result<J> {
 fn fingerprint(j: &J) -> String {
     j.to_string()
 }
-async fn replay(r: &Records, tx: &mut Transaction, payload: &J) -> Result<J> {
+pub(crate) async fn replay(r: &Records, tx: &mut Transaction, payload: &J) -> Result<J> {
     if text(r.sudo(true).cell(tx, "payload").await?)? != fingerprint(payload) {
         return Err(Error::conflict(
             "Request key already used with a different receipt.",

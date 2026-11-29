@@ -503,9 +503,14 @@ impl PosSession {
     }
     #[method]
     async fn _pos_before_close_v1(
-        _this: &RecordSet<PosSession>,
-        _tx: &mut Transaction,
+        this: &RecordSet<PosSession>,
+        tx: &mut Transaction,
     ) -> Result<()> {
+        if crate::replay::has_pending(this.ensure_one()?.as_records(), tx).await? {
+            return Err(invalid(
+                "Finish the pending offline receipt batch before closing the shift.",
+            ));
+        }
         Ok(())
     }
     #[method]

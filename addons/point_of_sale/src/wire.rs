@@ -149,8 +149,12 @@ pub(crate) struct Cart(pub J);
 impl Cart {
     pub(crate) fn parse(input: &str) -> Result<Self> {
         let j = json(input)?;
+        Self::validate(&j)?;
+        Ok(Self(j))
+    }
+    pub(crate) fn validate(j: &J) -> Result<()> {
         object(
-            &j,
+            j,
             &[
                 "key",
                 "lines",
@@ -192,7 +196,7 @@ impl Cart {
         if !j["invoice"].is_null() && !j["invoice"].is_boolean() {
             return Err(invalid("Invoice must be a boolean."));
         }
-        Ok(Self(j))
+        Ok(())
     }
 }
 #[cfg(test)]

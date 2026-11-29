@@ -15,6 +15,67 @@ const GENERATE_INVALID: &str =
     "The provided API key is invalid or does not belong to the current user.";
 const REVOKE_INVALID: &str = "The provided API key is invalid.";
 
+/// Capture a direct user's key identity for a fixed-purpose deferred action. Current RPC user
+/// keys inherit their subject's rights. A restricted or delegated key cannot be widened into
+/// an unscoped job principal. A session has no key to recheck.
+///
+/// # Errors
+/// Returns an access error for any other principal or scope.
+pub fn background_user_key(principal: &Principal) -> Result<Option<ApiKeyId>> {
+    use erp_orm::{MethodAllow, ModelAllow};
+    match (principal.kind(), principal.actor(), principal.scope()) {
+        (PrincipalKind::User, None, None) => Ok(None),
+        (
+            PrincipalKind::User,
+            Some(Actor::ApiKey {
+                id,
+                kind: ActorKeyKind::User,
+                ..
+            }),
+            Some(scope),
+        ) if *id == scope.key()
+            && !scope.read_only()
+            && matches!(scope.models(), ModelAllow::All)
+            && matches!(scope.methods(), MethodAllow::All) =>
+        {
+            Ok(Some(*id))
+        }
+        _ => Err(Error::access(
+            "A direct user session or writable user RPC key is required.",
+        )),
+    }
+}
+
+/// Revalidate the original key before a deferred write. The ID came from authenticated
+/// admission, never from a client-supplied key number. No secret is stored in the job.
+///
+/// # Errors
+/// Returns an access error when the credential or current user is ineligible,
+/// and the database error if the credential could not be checked.
+pub async fn require_background_user_key(tx: &mut Transaction, key: ApiKeyId) -> Result<()> {
+    let env = tx.env();
+    if env.principal().kind() != PrincipalKind::User {
+        return Err(Error::access(
+            "A direct user is required for a deferred write.",
+        ));
+    }
+    let authorized = tx
+        .query(
+            "SELECT 1 FROM res_users_apikeys
+         WHERE id=$1 AND user_id=$2 AND kind='user' AND scope='rpc'
+           AND capabilities='subject' AND models IS NULL AND methods IS NULL AND read_only IS FALSE
+           AND (expiration_date IS NULL OR expiration_date >= now() AT TIME ZONE 'UTC') FOR SHARE",
+            &[&key.get(), &env.uid()],
+        )
+        .await?;
+    if authorized.is_empty() {
+        return Err(Error::access(
+            "The original operator key was revoked, restricted or expired.",
+        ));
+    }
+    Ok(())
+}
+
 fn column<T: tokio_postgres::types::FromSqlOwned>(
     row: &tokio_postgres::Row,
     i: usize,
@@ -289,4 +350,32 @@ pub async fn collect_expired(tx: &mut Transaction, limit: u32) -> Result<u64> {
     tx.audit_origin(AuditOrigin::Auth)?;
     tx.audit_auth(AuthEvent::ApiKeysCollected(ApiKeysCollected::new(ids)?))?;
     Ok(rows.len() as u64)
+}
+
+#[cfg(test)]
+mod deferred_key_tests {
+    use super::*;
+    use erp_orm::{MethodAllow, ModelAllow, PrincipalBuilder, Scope, UserId};
+
+    #[test]
+    fn only_direct_sessions_or_unrestricted_named_user_keys_may_defer_writes() -> Result<()> {
+        let user = UserId::new(9)?;
+        let key = ApiKeyId::new(11)?;
+        let session = PrincipalBuilder::user(user).build()?;
+        assert_eq!(background_user_key(&session)?, None);
+        for (read_only, methods, eligible) in [
+            (false, MethodAllow::All, true),
+            (true, MethodAllow::All, false),
+            (false, MethodAllow::named(["read"])?, false),
+        ] {
+            let scope = Scope::builder(key, "cashier")
+                .models(ModelAllow::All)
+                .methods(methods)
+                .read_only(read_only)
+                .build()?;
+            let p = PrincipalBuilder::user(user).scope(scope).build()?;
+            assert_eq!(background_user_key(&p).ok(), eligible.then_some(Some(key)));
+        }
+        Ok(())
+    }
 }

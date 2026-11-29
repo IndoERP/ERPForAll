@@ -24,6 +24,7 @@ mod models;
 mod operations;
 mod pricing;
 mod receipt_links;
+mod replay;
 mod terminal;
 mod wire;
 mod wizards;
