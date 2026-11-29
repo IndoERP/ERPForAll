@@ -23,7 +23,7 @@
     <field name="view_mode">list,form</field>
     <field name="view_id" ref="base.partner_list"/>
     <field name="search_view_id" ref="base.partner_search"/>
-    <field name="context">{'search_default_customer': 1, 'default_customer_rank': 1}</field>
+    <field name="context">{'search_default_customer': 1}</field>
   </record>
   <record id="res_partner_action_customer_list" model="ir.actions.act_window.view">
     <field name="act_window_id" ref="res_partner_action_customer"/>
@@ -44,7 +44,7 @@
     <field name="view_mode">list,form</field>
     <field name="view_id" ref="base.partner_list"/>
     <field name="search_view_id" ref="base.partner_search"/>
-    <field name="context">{'search_default_supplier': 1, 'default_supplier_rank': 1}</field>
+    <field name="context">{'search_default_supplier': 1}</field>
   </record>
   <record id="res_partner_action_supplier_list" model="ir.actions.act_window.view">
     <field name="act_window_id" ref="res_partner_action_supplier"/>

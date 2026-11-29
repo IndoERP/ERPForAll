@@ -410,26 +410,52 @@ fn a_sales_only_user_finds_customers_and_vendors_by_rank() {
         let internal = xmlid(&mut tx, "base", "group_user").await;
         let salesman = xmlid(&mut tx, "sales_team", "group_sale_salesman").await;
         let env = tx.env().with_company(f.company).unwrap();
-        let user = |login: &str, groups: Vec<i64>| {
+        let currency: i64 = tx
+            .query(
+                "SELECT currency_id::int8 FROM res_company WHERE id=$1",
+                &[&f.company],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let other_company = create(
+            &mut tx,
+            &env,
+            "res.company",
+            RawVals::new()
+                .set_cell("name", text("Other rank company"))
+                .set_cell("currency_id", Cell::Id(currency)),
+        )
+        .await
+        .ids()[0];
+        let user = |login: &str, company: i64, groups: Vec<i64>| {
             RawVals::new()
                 .set_cell("name", text(login))
                 .set_cell("login", text(login))
-                .set_cell("company_id", Cell::Id(f.company))
-                .set_commands("company_ids", [Command::set([id(f.company)])])
+                .set_cell("company_id", Cell::Id(company))
+                .set_commands("company_ids", [Command::set([id(company)])])
                 .set_commands("group_ids", [Command::set(groups.into_iter().map(id))])
         };
         create(
             &mut tx,
             &env,
             "res.users",
-            user("ranks-admin", vec![system, internal]),
+            user("ranks-admin", f.company, vec![system, internal]),
         )
         .await;
         let seller = create(
             &mut tx,
             &env,
             "res.users",
-            user("ranks-seller", vec![salesman]),
+            user("ranks-seller", f.company, vec![salesman]),
+        )
+        .await
+        .ids()[0];
+        let other_seller = create(
+            &mut tx,
+            &env,
+            "res.users",
+            user("ranks-other-seller", other_company, vec![salesman]),
         )
         .await
         .ids()[0];
@@ -468,17 +494,43 @@ fn a_sales_only_user_finds_customers_and_vendors_by_rank() {
         }
         tx.rollback().await.unwrap();
         drop(tx);
+        let mut other = orm.begin(UserId::new(other_seller).unwrap()).await.unwrap();
+        let env = other.env().with_company(other_company).unwrap();
+        for (field, partner) in [("customer_rank", f.customer), ("supplier_rank", f.vendor)] {
+            let records = env.records("res.partner").unwrap();
+            assert_eq!(
+                records
+                    .browse([partner])
+                    .unwrap()
+                    .cell(&mut other, field)
+                    .await
+                    .unwrap(),
+                Cell::Int(0),
+                "shared contacts have no rank in the other company"
+            );
+            let found = records
+                .search(
+                    &mut other,
+                    &Domain::from_json(&json!([[field, ">", 0]])).unwrap(),
+                )
+                .await
+                .unwrap()
+                .ids();
+            assert!(!found.contains(&partner));
+        }
+        other.rollback().await.unwrap();
+        drop(other);
         drop(orm);
         f.db.cleanup().await.unwrap();
     });
 }
 
-/// The backfill is linked as account's only 1.18 step, at `post`, and is the step the manifest
-/// requires as `migrations/1.18/post-backfill_partner_ranks.sql` (a native step provides an entry
+/// The backfill is linked as account's only 1.20 step, at `post`, and is the step the manifest
+/// requires as `migrations/1.20/post-backfill_partner_ranks.sql` (a native step provides an entry
 /// of its version, stage and name).
 #[test]
 fn the_rank_backfill_is_the_required_post_step_of_account_1_18() {
-    let version = erp_modules::migrations::parse_migration_folder_version("1.18").unwrap();
+    let version = erp_modules::migrations::parse_migration_folder_version("1.20").unwrap();
     let steps: Vec<(&str, &str)> = erp_data::migration::MIGRATIONS
         .iter()
         .filter(|m| {
@@ -498,11 +550,11 @@ fn the_rank_backfill_is_the_required_post_step_of_account_1_18() {
         .split('.')
         .map(|part| part.parse().unwrap())
         .collect();
-    assert!(release >= vec![1, 18], "{release:?}");
+    assert!(release >= vec![1, 20], "{release:?}");
     let (_, list) = manifest.split_once("required_migrations = [").unwrap();
     let (required, _) = list.split_once(']').unwrap();
     assert!(
-        required.contains("\"migrations/1.18/post-backfill_partner_ranks.sql\""),
+        required.contains("\"migrations/1.20/post-backfill_partner_ranks.sql\""),
         "{required}"
     );
 }

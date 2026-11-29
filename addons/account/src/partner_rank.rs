@@ -9,126 +9,69 @@
 //! Two postings for the same partner write the same row: under repeatable read the later one fails
 //! with a serialization error and `Orm::run` retries its whole posting.
 
-use std::collections::BTreeMap;
-
 use erp_addon_base::ResPartner;
 use erp_sdk::migrations::SemverVersion;
 use erp_sdk::prelude::*;
 
-use crate::invoice::INVOICE_TYPES;
-
 #[extend(ResPartner, addon = "account")]
 struct PartnerRank {
     /// Posted customer invoices and credit notes of the partner and of its contacts.
-    #[field(integer, default = 0, copy = false, string = "Customer Rank")]
+    #[field(
+        integer,
+        company_dependent = true,
+        copy = false,
+        string = "Customer Rank"
+    )]
     pub customer_rank: i32,
     /// Posted vendor bills and refunds of the partner and of its contacts.
-    #[field(integer, default = 0, copy = false, string = "Vendor Rank")]
+    #[field(
+        integer,
+        company_dependent = true,
+        copy = false,
+        string = "Vendor Rank"
+    )]
     pub supplier_rank: i32,
 }
 
-fn db(error: impl std::fmt::Display) -> Error {
-    Error::db(format!("The partner ranks could not be read: {error}"))
+/// Notify the ORM after SQL has updated the physical maps. Company-dependent reads and their
+/// nonstored dependents project the active company's entry. The framework rejects a global stored
+/// compute depending on a company property, as its result would expose another company's value.
+async fn notify(tx: &mut Transaction, ids: Vec<i64>) -> Result<()> {
+    if !ids.is_empty() {
+        tx.env()
+            .records("res.partner")?
+            .browse(ids)?
+            .modified_external(tx, &["customer_rank", "supplier_rank"])
+            .await?;
+    }
+    Ok(())
 }
 
-/// Raise the ranks for the invoices among `move_ids`: each invoice, credit note, bill or refund
-/// counts once for its partner and once more for the partner's commercial entity when that is
-/// another partner. Other entries are ignored. No statement for an empty list; otherwise one
-/// SELECT, then one UPDATE when a document qualifies, whatever the number of documents.
+/// Count the documents being posted in their issuing company. The SQL returns each affected
+/// partner once even if the batch includes multiple companies or both customers and vendors.
 ///
 /// # Errors
 ///
-/// Database errors.
+/// Returns database or dependency-notification errors.
 pub async fn increase_ranks(tx: &mut Transaction, move_ids: &[i64]) -> Result<()> {
     if move_ids.is_empty() {
         return Ok(());
     }
     tx.flush().await?;
-    let types: Vec<&str> = INVOICE_TYPES.to_vec();
     let rows = tx
-        .query(
-            "SELECT m.partner_id::int8, COALESCE(p.commercial_partner_id, p.id)::int8, \
-             m.move_type::text FROM account_move m JOIN res_partner p ON p.id = m.partner_id \
-             WHERE m.id = ANY($1::int8[]) AND m.move_type = ANY($2::text[])",
-            &[&move_ids, &types],
-        )
+        .query(include_str!("partner_rank/increment.sql"), &[&move_ids])
         .await?;
-    // partner -> (customer documents, vendor documents)
-    let mut counts: BTreeMap<i64, (i32, i32)> = BTreeMap::new();
-    for row in &rows {
-        let partner: i64 = row.try_get(0).map_err(db)?;
-        let commercial: i64 = row.try_get(1).map_err(db)?;
-        let move_type: String = row.try_get(2).map_err(db)?;
-        let customer = match move_type.as_str() {
-            "out_invoice" | "out_refund" => true,
-            "in_invoice" | "in_refund" => false,
-            other => {
-                return Err(Error::invariant(format!(
-                    "The partner ranks read an entry of type {other}, which is not an invoice."
-                )));
-            }
-        };
-        let targets: &[i64] = if commercial == partner {
-            &[partner]
-        } else {
-            &[partner, commercial]
-        };
-        for id in targets {
-            let entry = counts.entry(*id).or_default();
-            if customer {
-                entry.0 += 1;
-            } else {
-                entry.1 += 1;
-            }
-        }
-    }
-    if counts.is_empty() {
-        return Ok(());
-    }
-    let ids: Vec<i64> = counts.keys().copied().collect();
-    let customer: Vec<i32> = counts.values().map(|c| c.0).collect();
-    let vendor: Vec<i32> = counts.values().map(|c| c.1).collect();
-    // a counter, not a user edit: write_uid and write_date stay as they are
-    tx.execute(
-        "UPDATE res_partner r SET customer_rank = COALESCE(r.customer_rank, 0) + u.c, \
-         supplier_rank = COALESCE(r.supplier_rank, 0) + u.v \
-         FROM unnest($1::int8[], $2::int4[], $3::int4[]) AS u(id, c, v) WHERE r.id = u.id",
-        &[&ids, &customer, &vendor],
-    )
-    .await?;
-    tx.invalidate_model("res.partner", Some(&["customer_rank", "supplier_rank"]))
-        .await
+    let ids = rows.iter().map(|row| row.get::<_, i64>(0)).collect();
+    notify(tx, ids).await
 }
 
-/// Ranks for the documents posted before 1.18: the number of posted customer and vendor documents
-/// of each partner, counted as [`increase_ranks`] counts them. The counts are absolute, so running
-/// it again changes nothing.
-#[erp_sdk::migration(addon = "account", version = "1.18", stage = post)]
+/// Initialize each company's counts from its posted documents before the addon upgrade.
+#[erp_sdk::migration(addon = "account", version = "1.20", stage = post)]
 pub async fn backfill_partner_ranks(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
-    // a counter, not a user edit: write_uid and write_date stay as they are
-    tx.execute(
-        "WITH docs AS ( \
-             SELECT t.id, m.move_type FROM account_move m \
-             JOIN res_partner p ON p.id = m.partner_id \
-             CROSS JOIN LATERAL (VALUES (p.id), \
-                 (CASE WHEN p.commercial_partner_id <> p.id THEN p.commercial_partner_id END)) \
-                 AS t(id) \
-             WHERE m.state = 'posted' AND t.id IS NOT NULL \
-               AND m.move_type IN ('out_invoice', 'out_refund', 'in_invoice', 'in_refund') \
-         ), counts AS ( \
-             SELECT id, \
-                    count(*) FILTER (WHERE move_type IN ('out_invoice', 'out_refund'))::int4 AS c, \
-                    count(*) FILTER (WHERE move_type IN ('in_invoice', 'in_refund'))::int4 AS v \
-             FROM docs GROUP BY id \
-         ) \
-         UPDATE res_partner r SET customer_rank = COALESCE(n.c, 0), supplier_rank = COALESCE(n.v, 0) \
-         FROM res_partner p LEFT JOIN counts n ON n.id = p.id \
-         WHERE r.id = p.id \
-           AND (r.customer_rank IS DISTINCT FROM COALESCE(n.c, 0) \
-                OR r.supplier_rank IS DISTINCT FROM COALESCE(n.v, 0))",
-        &[],
-    )
-    .await?;
-    tx.invalidate_model("res.partner", Some(&["customer_rank", "supplier_rank"]))
-        .await
+    tx.flush().await?;
+    let rows = tx
+        .query(include_str!("partner_rank/backfill.sql"), &[])
+        .await?;
+    let ids = rows.iter().map(|row| row.get::<_, i64>(0)).collect();
+    notify(tx, ids).await
 }

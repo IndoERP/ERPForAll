@@ -244,9 +244,11 @@ async fn document(tx: &mut Transaction, b: &Books, move_type: &str, partner: i64
 }
 
 /// (customer rank, vendor rank) of `partner`, read through the ORM.
-async fn ranks(tx: &mut Transaction, partner: i64) -> (i32, i32) {
+async fn ranks(tx: &mut Transaction, company: i64, partner: i64) -> (i32, i32) {
     let record = tx
         .env()
+        .with_company(company)
+        .unwrap()
         .records("res.partner")
         .unwrap()
         .browse([partner])
@@ -275,15 +277,15 @@ async fn increase_ranks_counts_partner_and_company_once_each() {
     let bill = document(&mut tx, &b, "in_invoice", b.vendor).await;
     tx.flush().await.unwrap();
     for partner in [b.contact, b.customer, b.vendor] {
-        assert_eq!(ranks(&mut tx, partner).await, (0, 0));
+        assert_eq!(ranks(&mut tx, b.company, partner).await, (0, 0));
     }
     let ids = [first.ids()[0], second.ids()[0], bill.ids()[0]];
     let before = tx.query_count();
     increase_ranks(&mut tx, &ids).await.unwrap();
-    assert_eq!(tx.query_count() - before, 2, "one read and one update");
-    assert_eq!(ranks(&mut tx, b.contact).await, (2, 0));
-    assert_eq!(ranks(&mut tx, b.customer).await, (2, 0));
-    assert_eq!(ranks(&mut tx, b.vendor).await, (0, 1));
+    assert_eq!(tx.query_count() - before, 1, "one batched update");
+    assert_eq!(ranks(&mut tx, b.company, b.contact).await, (2, 0));
+    assert_eq!(ranks(&mut tx, b.company, b.customer).await, (2, 0));
+    assert_eq!(ranks(&mut tx, b.company, b.vendor).await, (0, 1));
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }
@@ -307,12 +309,12 @@ async fn posting_ranks_customer_and_vendor() {
     let invoice = document(&mut tx, &b, "out_invoice", b.customer).await;
     let bill = document(&mut tx, &b, "in_invoice", b.vendor).await;
     post(&mut tx, &invoice).await;
-    assert_eq!(ranks(&mut tx, b.customer).await, (1, 0));
+    assert_eq!(ranks(&mut tx, b.company, b.customer).await, (1, 0));
     post(&mut tx, &bill).await;
-    assert_eq!(ranks(&mut tx, b.vendor).await, (0, 1));
+    assert_eq!(ranks(&mut tx, b.company, b.vendor).await, (0, 1));
     let credit = document(&mut tx, &b, "out_refund", b.customer).await;
     post(&mut tx, &credit).await;
-    assert_eq!(ranks(&mut tx, b.customer).await, (2, 0));
+    assert_eq!(ranks(&mut tx, b.company, b.customer).await, (2, 0));
     // a plain entry naming the partners changes no rank
     let line = |partner: i64, debit: i64, credit: i64| {
         Command::create(
@@ -339,10 +341,18 @@ async fn posting_ranks_customer_and_vendor() {
         .await
         .unwrap();
     post(&mut tx, &entry).await;
-    assert_eq!(ranks(&mut tx, b.customer).await, (2, 0));
-    assert_eq!(ranks(&mut tx, b.vendor).await, (0, 1));
+    assert_eq!(ranks(&mut tx, b.company, b.customer).await, (2, 0));
+    assert_eq!(ranks(&mut tx, b.company, b.vendor).await, (0, 1));
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
+}
+
+#[test]
+fn accounting_contact_menus_filter_without_inventing_a_first_document() {
+    let views = include_str!("../views/partner_rank_views.xml");
+    assert!(views.contains("{'search_default_customer': 1}"));
+    assert!(views.contains("{'search_default_supplier': 1}"));
+    assert!(!views.contains("default_customer_rank") && !views.contains("default_supplier_rank"));
 }
 
 #[tokio::test]
@@ -374,8 +384,8 @@ async fn backfill_counts_posted_documents_only() {
     }
     // a stale count is replaced, not added to
     tx.execute(
-        "UPDATE res_partner SET supplier_rank = 7 WHERE id = $1",
-        &[&b.customer],
+        "UPDATE res_partner SET supplier_rank = jsonb_build_object($2::int8::text, 7) WHERE id = $1",
+        &[&b.customer, &b.company],
     )
     .await
     .unwrap();
@@ -387,11 +397,19 @@ async fn backfill_counts_posted_documents_only() {
         (b.vendor, (0, 2)),
     ];
     for (partner, counts) in expected {
-        assert_eq!(ranks(&mut tx, partner).await, counts, "partner {partner}");
+        assert_eq!(
+            ranks(&mut tx, b.company, partner).await,
+            counts,
+            "partner {partner}"
+        );
     }
     backfill_partner_ranks(&mut tx, &from).await.unwrap();
     for (partner, counts) in expected {
-        assert_eq!(ranks(&mut tx, partner).await, counts, "partner {partner}");
+        assert_eq!(
+            ranks(&mut tx, b.company, partner).await,
+            counts,
+            "partner {partner}"
+        );
     }
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
@@ -404,14 +422,14 @@ async fn posting_for_a_contact_ranks_the_contact_and_its_company_once_each() {
     let b = books(&mut tx).await;
     let invoice = document(&mut tx, &b, "out_invoice", b.contact).await;
     post(&mut tx, &invoice).await;
-    assert_eq!(ranks(&mut tx, b.contact).await, (1, 0));
-    assert_eq!(ranks(&mut tx, b.customer).await, (1, 0));
+    assert_eq!(ranks(&mut tx, b.company, b.contact).await, (1, 0));
+    assert_eq!(ranks(&mut tx, b.company, b.customer).await, (1, 0));
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }
 
 #[tokio::test]
-async fn increase_ranks_reads_a_plain_entry_but_ranks_nobody() {
+async fn increase_ranks_skips_plain_entries() {
     let h = harness().await;
     let mut tx = h.begin().await.unwrap();
     let b = books(&mut tx).await;
@@ -430,8 +448,12 @@ async fn increase_ranks_reads_a_plain_entry_but_ranks_nobody() {
     tx.flush().await.unwrap();
     let before = tx.query_count();
     increase_ranks(&mut tx, &entry.ids()).await.unwrap();
-    assert_eq!(tx.query_count() - before, 1, "the read only, no update");
-    assert_eq!(ranks(&mut tx, b.customer).await, (0, 0));
+    assert_eq!(
+        tx.query_count() - before,
+        1,
+        "one batch, no matching update"
+    );
+    assert_eq!(ranks(&mut tx, b.company, b.customer).await, (0, 0));
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }
@@ -456,7 +478,7 @@ async fn resetting_cancelling_and_reposting_never_lowers_a_rank() {
         .unwrap();
     let invoice = document(&mut tx, &b, "out_invoice", b.customer).await;
     post(&mut tx, &invoice).await;
-    assert_eq!(ranks(&mut tx, b.customer).await, (1, 0));
+    assert_eq!(ranks(&mut tx, b.company, b.customer).await, (1, 0));
     for (method, state, expected) in [
         ("button_draft", "draft", (1, 0)),
         ("button_cancel", "cancel", (1, 0)),
@@ -466,7 +488,11 @@ async fn resetting_cancelling_and_reposting_never_lowers_a_rank() {
     ] {
         invoice.call::<(), ()>(&mut tx, method, ()).await.unwrap();
         assert_eq!(invoice.cell(&mut tx, "state").await.unwrap(), text(state));
-        assert_eq!(ranks(&mut tx, b.customer).await, expected, "after {method}");
+        assert_eq!(
+            ranks(&mut tx, b.company, b.customer).await,
+            expected,
+            "after {method}"
+        );
     }
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
