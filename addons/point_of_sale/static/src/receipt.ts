@@ -24,6 +24,7 @@ export interface ReceiptDocument {
   readonly maskedMemberCard?: string;
   readonly rounding: string;
   readonly currencySymbol: string;
+  readonly currencyPosition?: "before" | "after";
   readonly locale: string;
   readonly lines: readonly QuotedLine[];
   readonly subtotal: string;
@@ -51,6 +52,7 @@ export function buildReceiptDocument(input: {
   paymentMethods: readonly CatalogPaymentMethod[];
   timestamp?: string;
   currencySymbol?: string;
+  currencyPosition?: "before" | "after";
   locale?: string;
   duplicate?: boolean;
   duplicateReason?: string;
@@ -83,6 +85,7 @@ export function buildReceiptDocument(input: {
     ...(input.memberCard ? { maskedMemberCard: maskMemberCard(input.memberCard) } : {}),
     rounding: input.receipt.rounding,
     currencySymbol: input.currencySymbol ?? "Rp",
+    currencyPosition: input.currencyPosition,
     locale: input.locale ?? "id-ID",
     lines: input.receipt.lines,
     subtotal: subtotal.normalize().toString(),
@@ -152,6 +155,7 @@ export function renderReceiptElement(doc: ReceiptDocument, widthMm: PaperWidthMm
   const money = (v: string) => formatMoney(v, {
     locale: doc.locale,
     symbol: doc.currencySymbol,
+    position: doc.currencyPosition,
     rounding: doc.rounding,
   });
 

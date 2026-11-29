@@ -155,7 +155,7 @@ export class BrowserDeviceBridge implements PosDeviceBridge {
     const existing = this.jobs.get(job.job_id);
     if (existing) {
       if (existing.content_hash !== job.content_hash) throw new PrintJobConflictError(job.job_id);
-      return existing;
+      if (existing.status !== "failed_before_send") return existing;
     }
     if (this.disposed) {
       return this.store(job, "failed_before_send", false, "Device bridge has been disposed.");
@@ -284,7 +284,7 @@ export class MockDeviceBridge implements PosDeviceBridge {
     const existing = this.jobs.get(job.job_id);
     if (existing) {
       if (existing.content_hash !== job.content_hash) throw new PrintJobConflictError(job.job_id);
-      return existing;
+      if (existing.status !== "failed_before_send") return existing;
     }
     const printer = this.printers.find(p => p.id === job.printer_id);
     if (!printer || !printer.connected || printer.paperStatus === "offline") {

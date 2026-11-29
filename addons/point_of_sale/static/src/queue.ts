@@ -75,25 +75,11 @@ export class PosQueueCoordinator {
     return this.partKey;
   }
 
-  /** On startup/reload, move any previously `sending` items from dead tabs into `unknown` reconciliation. */
+  /** Load the partition without overwriting a concurrently claimed or acknowledged row. */
   async recoverOnBoot(): Promise<QueuedTransaction[]> {
     const items = await this.opts.storage.getQueue(this.partKey);
-    const nowMs = this.now();
-    for (const item of items) {
-      if (item.status === "sending" && (item.leaseOwner === this.ownerId || item.leaseExpiresAtMs <= nowMs)) {
-        await this.opts.storage.putQueueItem({
-          ...item,
-          status: "unknown",
-          leaseOwner: null,
-          leaseExpiresAtMs: 0,
-          updatedAtMs: nowMs,
-          nextRetryAtMs: nowMs,
-        });
-      }
-    }
-    const updated = await this.opts.storage.getQueue(this.partKey);
-    await this.notify(updated);
-    return updated;
+    await this.notify(items);
+    return items;
   }
 
   /**
@@ -171,9 +157,11 @@ export class PosQueueCoordinator {
         const nowMs = this.now();
         for (const item of items) {
           if (this.disposed || this.paused) break;
-          if (item.status !== "queued" && item.status !== "unknown") continue;
-          if (!forceNow && item.nextRetryAtMs > nowMs) continue;
-          await this.processOne(item.id);
+          if (item.status === "sending") {
+            if (item.leaseExpiresAtMs <= nowMs) await this.processOne(item.id, true);
+          } else if (item.status === "queued" || item.status === "unknown") {
+            if (forceNow || item.nextRetryAtMs <= nowMs) await this.processOne(item.id, item.status === "unknown");
+          }
         }
       });
     } finally {
@@ -200,9 +188,7 @@ export class PosQueueCoordinator {
 
   /** Mark a receipt as printed once inside storage so reloads/replays never auto-print twice. */
   async markPrinted(itemId: string): Promise<void> {
-    const item = await this.opts.storage.getQueueItem(itemId);
-    if (!item || item.printedOnce) return;
-    await this.opts.storage.putQueueItem({ ...item, printedOnce: true, updatedAtMs: this.now() });
+    await this.opts.storage.markQueuePrinted(itemId);
     await this.notify();
   }
 
@@ -334,7 +320,7 @@ export class PosQueueCoordinator {
     }
 
     // 409 conflict or definitive 4xx validation / permission refusal -> freeze & surface to operator
-    if (clientErr && (clientErr.kind === "validation" || clientErr.kind === "permission")) {
+    if (clientErr && clientErr.status !== 429 && (clientErr.kind === "validation" || clientErr.kind === "permission")) {
       const isConflict = clientErr.status === 409;
       await this.opts.storage.updateOwnedQueueItem(claimed.id, this.ownerId, current => ({
         ...current,
@@ -374,9 +360,9 @@ export class PosQueueCoordinator {
     const nowMs = this.now();
     let earliest: number | null = null;
     for (const item of items) {
-      if (item.status !== "queued" && item.status !== "unknown") continue;
-      if (item.nextRetryAtMs >= Number.MAX_SAFE_INTEGER) continue;
-      if (earliest === null || item.nextRetryAtMs < earliest) earliest = item.nextRetryAtMs;
+      if (item.status !== "queued" && item.status !== "unknown" && item.status !== "sending") continue;
+      const due = item.status === "sending" ? item.leaseExpiresAtMs : item.nextRetryAtMs;
+      if (due < Number.MAX_SAFE_INTEGER && (earliest === null || due < earliest)) earliest = due;
     }
     if (earliest === null) return;
     const delay = Math.max(250, Math.min(MAX_BACKOFF_MS, earliest - nowMs));

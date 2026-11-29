@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { type ClientActionEnvironment } from "@erpforall/client";
 import { RpcClient } from "../../../web/static/src/client/transport.js";
 import { MockDeviceBridge } from "../src/devices.js";
-import { MemoryPosStorage } from "../src/storage.js";
+import { MemoryPosStorage, partitionKey } from "../src/storage.js";
 import { terminal } from "../src/terminal.js";
 import {
   JAKARTA_CATALOG_FIXTURE,
@@ -16,12 +16,19 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-test("Jakarta end-to-end shift flow: open shift, scan 2x, member + DEMO10, exact cash, double-click guard, print & close", async () => {
+const partition = partitionKey({ origin: location.origin, userId: 5, companyId: 10, configId: 7, sessionId: 31 });
+
+async function openTestShift(options: {
+  submit?: () => Response;
+  cashMovement?: (key: string | null) => Response;
+  storage?: MemoryPosStorage;
+  alreadyOpen?: boolean;
+} = {}) {
   const host = document.createElement("main");
   const controls = document.createElement("div");
   document.body.append(controls, host);
 
-  let sessionState: "scheduled" | "open" | "closed" = "scheduled";
+  let sessionState: "scheduled" | "open" | "closed" = options.alreadyOpen ? "open" : "scheduled";
   let submitCalls = 0;
   let lastSubmitKey: string | null = null;
   let closeCalled = false;
@@ -73,9 +80,12 @@ test("Jakarta end-to-end shift flow: open shift, scan 2x, member + DEMO10, exact
     if (path.endsWith("/pos.session/submit_v1")) {
       submitCalls++;
       lastSubmitKey = new Headers(init?.headers).get("idempotency-key");
-      return ok(JAKARTA_SUBMIT_FIXTURE);
+      return options.submit?.() ?? ok(JAKARTA_SUBMIT_FIXTURE);
     }
     if (path.endsWith("/pos.order/receipt_v1")) return ok(JAKARTA_RECEIPT_FIXTURE);
+    if (path.endsWith("/pos.session/cash_movement_v1") && options.cashMovement) {
+      return options.cashMovement(new Headers(init?.headers).get("idempotency-key"));
+    }
     if (path.endsWith("/pos.cash.event/search_read")) return ok([]);
     if (path.endsWith("/pos.session/close_v1")) {
       expect(body["counted"]).toBe("290000");
@@ -110,7 +120,7 @@ test("Jakarta end-to-end shift flow: open shift, scan 2x, member + DEMO10, exact
     openAction: vi.fn(async () => {}),
   } as unknown as ClientActionEnvironment;
 
-  const storage = new MemoryPosStorage(true);
+  const storage = options.storage ?? new MemoryPosStorage(true);
   const bridge = new MockDeviceBridge();
   const handle = await terminal(env, { storage, bridge, initialOnline: true });
 
@@ -127,10 +137,19 @@ test("Jakarta end-to-end shift flow: open shift, scan 2x, member + DEMO10, exact
 
   // 1. Open scheduled Jakarta shift
   expect(host.textContent).toContain("Gerai Jakarta");
-  findBtn("Open Shift").click();
+  findBtn(options.alreadyOpen ? "Resume Shift" : "Open Shift").click();
   await flush();
   expect(sessionState).toBe("open");
 
+  return { host, findBtn, flush, bridge, handle, storage,
+    get submitCalls() { return submitCalls; },
+    get lastSubmitKey() { return lastSubmitKey; },
+    get closeCalled() { return closeCalled; },
+  };
+}
+
+async function tenderJakartaSale(shift: Awaited<ReturnType<typeof openTestShift>>) {
+  const { host, findBtn, flush, bridge } = shift;
   // 2. Scan barcode 8990000000018 twice via bridge (2 × Kelas Seduh Kopi)
   bridge.emitScan({ device_id: "usb-1", scan_event_id: "s1", value: "8990000000018" });
   bridge.emitScan({ device_id: "usb-1", scan_event_id: "s1", value: "8990000000018" }); // duplicate frame ignored
@@ -156,19 +175,36 @@ test("Jakarta end-to-end shift flow: open shift, scan 2x, member + DEMO10, exact
   await flush();
   findBtn("Add Tender").click();
   await flush();
+}
+
+test("Jakarta end-to-end shift flow: open shift, scan 2x, member + DEMO10, exact cash, double-click guard, print & close", async () => {
+  const shift = await openTestShift();
+  const { host, findBtn, flush, bridge, handle } = shift;
+  await tenderJakartaSale(shift);
   const recv = findBtn("Receive Rp90,000");
   recv.click();
   recv.click(); // rapid double-click blocked
   await flush();
-  expect(submitCalls).toBe(1);
-  expect(lastSubmitKey).toMatch(/^[0-9a-f-]{36}$/);
+  expect(shift.submitCalls).toBe(1);
+  expect(shift.lastSubmitKey).toMatch(/^[0-9a-f-]{36}$/);
   expect(host.textContent).toContain("POS/10/31/reg-jkt-6c425ac0");
+
+  // A known pre-spool failure is retryable as the same original.
+  bridge.setPrinterStatus("receipt-80", { paperStatus: "out" });
+  findBtn("Print").click();
+  await flush();
+  expect((await shift.storage.getQueue(partition))[0]?.printedOnce).toBe(false);
+  expect(bridge.executedJobs).toHaveLength(0);
+  expect(findBtn("Reprint").disabled).toBe(true);
+  bridge.setPrinterStatus("receipt-80", { paperStatus: "ok" });
 
   // 5. Print & Reprint (DUPLICATE)
   findBtn("Print").click();
   await flush();
+  expect(findBtn("Print").disabled).toBe(true);
   findBtn("Reprint").click();
   await flush();
+  expect((await shift.storage.getQueue(partition))[0]?.printedOnce).toBe(true);
   expect(bridge.executedJobs).toHaveLength(2);
   expect(bridge.executedJobs[0]!.copy_status).toBe("original");
   expect(bridge.executedJobs[1]!.copy_status).toBe("duplicate");
@@ -183,7 +219,7 @@ test("Jakarta end-to-end shift flow: open shift, scan 2x, member + DEMO10, exact
   const closeBtns = [...host.querySelectorAll("button")].filter(b => b.textContent?.trim() === "Close Shift");
   closeBtns.at(-1)!.click();
   await flush();
-  expect(closeCalled).toBe(true);
+  expect(shift.closeCalled).toBe(true);
   expect(host.textContent).toContain("View Closing Journal");
 
   // 7. captureState <= 16 KiB and dispose cleans DOM cleanly
@@ -191,4 +227,105 @@ test("Jakarta end-to-end shift flow: open shift, scan 2x, member + DEMO10, exact
   expect(snap.length).toBeLessThan(16 * 1024);
   handle.dispose();
   expect(host.children.length).toBe(0);
+});
+
+test("a refused payment keeps the cart editable and never offers a successful receipt", async () => {
+  const shift = await openTestShift({ submit: () => Response.json({ message: "Price changed" }, { status: 422 }) });
+  try {
+    await tenderJakartaSale(shift);
+    shift.findBtn("Receive Rp90,000").click();
+    await shift.flush();
+    expect((await shift.storage.getQueue(partition))[0]?.status).toBe("rejected");
+    expect(shift.host.querySelector(".pos-success-banner")).toBeNull();
+    expect(shift.host.querySelector(".pos-receipt-paper")).toBeNull();
+    expect(shift.host.textContent).toContain("Price changed");
+    expect((await shift.storage.getDrafts(partition))[0]?.lines[0]?.qty).toBe("2");
+  } finally {
+    shift.handle.dispose();
+  }
+});
+
+test("an unconfirmed online payment opens the sync queue without offering a receipt", async () => {
+  const shift = await openTestShift({ submit: () => Response.json({}, { status: 503 }) });
+  try {
+    await tenderJakartaSale(shift);
+    shift.findBtn("Receive Rp90,000").click();
+    await shift.flush();
+    expect((await shift.storage.getQueue(partition))[0]?.status).toBe("unknown");
+    expect(shift.host.textContent).toContain("Awaiting server confirmation");
+    expect(shift.host.querySelector(".pos-success-banner")).toBeNull();
+    expect(shift.host.querySelector(".pos-receipt-paper")).toBeNull();
+    expect((await shift.storage.getDrafts(partition))).toHaveLength(0);
+  } finally {
+    shift.handle.dispose();
+  }
+});
+
+test("cash movement double click and retry after restart use one idempotency key", async () => {
+  const keys: (string | null)[] = [];
+  const storage = new MemoryPosStorage(true);
+  const cashMovement = (key: string | null) => {
+    keys.push(key);
+    return keys.length === 1 ? Response.json({}, { status: 503 }) : Response.json(72);
+  };
+  let shift = await openTestShift({ cashMovement, storage });
+  const cashTab = async () => {
+    shift.findBtn("Cash & Close").click();
+    await shift.flush();
+  };
+  const enter = (label: string, value: string) => {
+    const input = shift.host.querySelector<HTMLInputElement>('input[placeholder="' + label + '"]')!;
+    input.value = value;
+    input.dispatchEvent(new Event("input"));
+  };
+  try {
+    await cashTab();
+    enter("Amount", "50000");
+    enter("Reason", "Setoran");
+    const record = shift.findBtn("Record Movement");
+    record.click();
+    record.click();
+    await shift.flush();
+    expect(keys).toHaveLength(1);
+    shift.handle.dispose();
+    shift = await openTestShift({ cashMovement, storage, alreadyOpen: true });
+    await cashTab();
+    expect(shift.host.querySelector<HTMLInputElement>('input[placeholder="Reason"]')?.value).toBe("Setoran");
+    shift.findBtn("Retry Movement").click();
+    await shift.flush();
+    expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(keys[1]).toBe(keys[0]);
+    enter("Amount", "50000");
+    enter("Reason", "Setoran");
+    shift.findBtn("Record Movement").click();
+    await shift.flush();
+    expect(keys).toHaveLength(3);
+    expect(keys[2]).not.toBe(keys[0]);
+  } finally {
+    shift.handle.dispose();
+  }
+});
+
+test("cash retries outside RPC retention require reconciliation without another financial write", async () => {
+  const storage = new MemoryPosStorage(true);
+  await storage.putMeta(partition, "cash_movement", {
+    key: "01950000-0000-7000-8000-000000000001", delta: "-50000", reason: "Setoran",
+    startedAt: Date.now() - 3_600_001,
+  });
+  const cashMovement = vi.fn(() => Response.json(72));
+  const shift = await openTestShift({ cashMovement, storage, alreadyOpen: true });
+  try {
+    shift.findBtn("Cash & Close").click();
+    await shift.flush();
+    const retry = shift.findBtn("Retry Movement");
+    expect(retry.disabled).toBe(true);
+    retry.click();
+    shift.findBtn("I checked the cash events").click();
+    await shift.flush();
+    expect(cashMovement).not.toHaveBeenCalled();
+    expect(await storage.getMeta(partition, "cash_movement")).toBeNull();
+    expect(shift.findBtn("Record Movement").disabled).toBe(false);
+  } finally {
+    shift.handle.dispose();
+  }
 });

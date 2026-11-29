@@ -114,6 +114,7 @@ export interface PosStorage {
   getQueue(partition: string): Promise<QueuedTransaction[]>;
   getQueueItem(id: string): Promise<QueuedTransaction | null>;
   putQueueItem(item: QueuedTransaction): Promise<void>;
+  markQueuePrinted(id: string): Promise<void>;
   /** Claim a queued/unknown item only if its lease is absent or expired; returns updated item or null. */
   claimQueueItem(id: string, owner: string, nowMs: number, leaseMs: number): Promise<QueuedTransaction | null>;
   /** Commit an ACK/state transition only if `owner` still holds the active lease (guards stale ACKs). */
@@ -129,6 +130,7 @@ export interface PosStorage {
   /** Prune unreferenced old catalog snapshots while keeping the latest and any referenced by queued items. */
   pruneCatalogs(partition: string, keepIds: ReadonlySet<number>): Promise<void>;
 
+  updateMeta<T>(partition: string, key: string, mutate: (current: T | null) => T | null): Promise<T | null>;
   getMeta<T>(partition: string, key: string): Promise<T | null>;
   putMeta(partition: string, key: string, value: unknown): Promise<void>;
 
@@ -267,6 +269,14 @@ export class IndexedDbPosStorage implements PosStorage {
     }
   }
 
+  async markQueuePrinted(id: string): Promise<void> {
+    const tx = this.db.transaction("queue", "readwrite");
+    const store = tx.objectStore("queue");
+    const row = await requestPromise<QueuedTransaction | undefined>(store.get(id));
+    if (row && !row.printedOnce) store.put({ ...row, printedOnce: true });
+    await txDone(tx);
+  }
+
   async claimQueueItem(id: string, owner: string, nowMs: number, leaseMs: number): Promise<QueuedTransaction | null> {
     try {
       const tx = this.db.transaction("queue", "readwrite");
@@ -280,7 +290,7 @@ export class IndexedDbPosStorage implements PosStorage {
         await txDone(tx);
         return null;
       }
-      if (existing.leaseOwner !== null && existing.leaseOwner !== owner && existing.leaseExpiresAtMs > nowMs) {
+      if (existing.leaseOwner !== null && existing.leaseExpiresAtMs > nowMs) {
         await txDone(tx);
         return null;
       }
@@ -365,6 +375,18 @@ export class IndexedDbPosStorage implements PosStorage {
     await txDone(tx);
   }
 
+  async updateMeta<T>(partition: string, key: string, mutate: (current: T | null) => T | null): Promise<T | null> {
+    const tx = this.db.transaction("meta", "readwrite");
+    const store = tx.objectStore("meta");
+    const id = `${partition}|${key}`;
+    const row = await requestPromise<MetaRecord | undefined>(store.get(id));
+    const next = mutate(row ? row.value as T : null);
+    if (next === null) store.delete(id);
+    else store.put({ id, partition, value: next });
+    await txDone(tx);
+    return next;
+  }
+
   async getMeta<T>(partition: string, key: string): Promise<T | null> {
     const tx = this.db.transaction("meta", "readonly");
     const row = (await requestPromise(tx.objectStore("meta").get(`${partition}|${key}`))) as MetaRecord | undefined;
@@ -446,6 +468,12 @@ export class MemoryPosStorage implements PosStorage {
     this.queue.set(item.id, structuredClone(item));
   }
 
+  async markQueuePrinted(id: string): Promise<void> {
+    this.checkWrite();
+    const row = this.queue.get(id);
+    if (row) this.queue.set(id, { ...row, printedOnce: true });
+  }
+
   async claimQueueItem(id: string, owner: string, nowMs: number, leaseMs: number): Promise<QueuedTransaction | null> {
     this.checkWrite();
     const existing = this.queue.get(id);
@@ -453,7 +481,7 @@ export class MemoryPosStorage implements PosStorage {
     if (existing.status === "acknowledged" || existing.status === "review" || existing.status === "rejected") {
       return null;
     }
-    if (existing.leaseOwner !== null && existing.leaseOwner !== owner && existing.leaseExpiresAtMs > nowMs) {
+    if (existing.leaseOwner !== null && existing.leaseExpiresAtMs > nowMs) {
       return null;
     }
     const claimed: QueuedTransaction = {
@@ -506,6 +534,16 @@ export class MemoryPosStorage implements PosStorage {
     for (const [k, row] of this.catalogs.entries()) {
       if (row.partition === partition && !keepIds.has(row.catalogId)) this.catalogs.delete(k);
     }
+  }
+
+  async updateMeta<T>(partition: string, key: string, mutate: (current: T | null) => T | null): Promise<T | null> {
+    this.checkWrite();
+    const id = `${partition}|${key}`;
+    const row = this.meta.get(id);
+    const next = mutate(row ? structuredClone(row.value) as T : null);
+    if (next === null) this.meta.delete(id);
+    else this.meta.set(id, { id, partition, value: structuredClone(next) });
+    return next;
   }
 
   async getMeta<T>(partition: string, key: string): Promise<T | null> {

@@ -2,6 +2,7 @@
 import { describe, expect, test, vi } from "vitest";
 import {
   buildReceiptPrintJob,
+  BrowserDeviceBridge,
   MockDeviceBridge,
   PrintJobConflictError,
 } from "../src/devices.js";
@@ -114,6 +115,14 @@ describe("Receipt rendering & Device bridge print semantics", () => {
       attemptKey: "orig",
       openDrawer: true,
     });
+    const print = vi.fn().mockImplementationOnce(() => { throw new Error("Dialog unavailable"); });
+    const browser = new BrowserDeviceBridge(print);
+    expect((await browser.submitPrint(origJob)).status).toBe("failed_before_send");
+    expect((await browser.submitPrint(origJob)).status).toBe("handed_off");
+    expect((await browser.submitPrint(origJob)).status).toBe("handed_off");
+    expect(print).toHaveBeenCalledTimes(2);
+    browser.dispose();
+
     const res1 = await bridge.submitPrint(origJob);
     expect(res1.status).toBe("confirmed");
     expect(res1.open_drawer_executed).toBe(true);

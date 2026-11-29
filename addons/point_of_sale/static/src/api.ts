@@ -629,23 +629,17 @@ export class PosApi {
   }
 
   async readCurrencySymbol(currencyId: number, companyId: number): Promise<{ symbol: string; position: "before" | "after" }> {
-    try {
-      const raw = await this.rpc.call("res.currency", "read", {
-        ids: [currencyId],
-        fields: ["symbol", "position"],
-        context: this.ctx(companyId),
-      });
-      const rows = asArray(raw, "res.currency.read", 1);
-      if (rows.length === 1) {
-        const r = asObject(rows[0], "res.currency");
-        const symbol = strOrEmpty(r["symbol"]) || "Rp";
-        const position = r["position"] === "after" ? "after" : "before";
-        return { symbol, position };
-      }
-    } catch {
-      // Fallback to IDR symbol if res.currency read is restricted
-    }
-    return { symbol: "Rp", position: "before" };
+    const raw = await this.rpc.call("res.currency", "read", {
+      ids: [currencyId],
+      fields: ["symbol", "position"],
+      context: this.ctx(companyId),
+    });
+    const rows = asArray(raw, "res.currency.read", 1);
+    const row = asObject(rows[0], `res.currency(${currencyId})`);
+    const symbol = asNonEmptyString(row["symbol"], "res.currency.symbol");
+    const position = row["position"];
+    if (position !== "before" && position !== "after") throw new Error("Invalid res.currency.position.");
+    return { symbol, position };
   }
 
   async pollRegisterEvents(

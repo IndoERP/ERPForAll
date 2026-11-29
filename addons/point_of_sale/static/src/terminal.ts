@@ -1,7 +1,7 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 /**
  * Retail POS Web Terminal (`point_of_sale.terminal`) client action.
- * Implements all retail cashier workflows from `docs/pos-web-neon-plan.md`:
+ * Implements all retail cashier workflows from the Neon cashier plan:
  * - Register & shift selection (contextual Open / Resume)
  * - Sell workspace (catalog, barcode scan, held drafts, quote freshness, member/customer, promo codes)
  * - Payment workspace (cash/bank/voucher tenders, voucher reservation lifecycle, double-submit lock, offline cash guard)
@@ -12,6 +12,7 @@
  */
 import {
   button,
+  ClientError,
   el,
   errorMessage,
   icon,
@@ -78,6 +79,21 @@ import {
 } from "./wire.js";
 
 type ScreenTab = "registers" | "sell" | "pay" | "receipt" | "returns" | "cash" | "queue" | "devices";
+
+interface CashMovementIntent {
+  readonly key: string;
+  readonly delta: string;
+  readonly reason: string;
+  readonly startedAt: number;
+}
+
+// RPC deduplication can be configured as low as one hour.
+const CASH_MOVEMENT_RETRY_MS = 60 * 60 * 1000;
+
+function cashRetryExpired(movement: CashMovementIntent): boolean {
+  const age = Date.now() - movement.startedAt;
+  return age < 0 || age >= CASH_MOVEMENT_RETRY_MS;
+}
 
 interface ActiveTender extends TenderInput {
   readonly methodName: string;
@@ -238,6 +254,8 @@ export async function terminal(
   let cashMoveKind: "in" | "out" = "in";
   let cashMoveAmount = "";
   let cashMoveReason = "";
+  let pendingMovement: CashMovementIntent | null = null;
+  let recordingMovement = false;
   let closeCountedInput = "";
   let closeNoteInput = "";
   let lateReviewOrders: PosOrderSummary[] = [];
@@ -637,8 +655,12 @@ export async function terminal(
       sessionId: session.id,
     };
     const pk = partitionKey(part);
+    cashMoveAmount = "";
+    cashMoveReason = "";
+    pendingMovement = null;
 
-    const sym = await api.readCurrencySymbol(reg.currency_id[0], reg.company_id[0]);
+    const sym = online ? await api.readCurrencySymbol(reg.currency_id[0], reg.company_id[0])
+      : { symbol: reg.currency_id[1], position: "before" as const };
     currencySymbol = sym.symbol;
     currencyPosition = sym.position;
 
@@ -686,6 +708,15 @@ export async function terminal(
       onUpdate: (items, diag) => {
         queueItems = [...items];
         queueDiag = diag;
+        if (activeReceiptQueueId && tab === "receipt") {
+          const receipt = items.find(item => item.id === activeReceiptQueueId);
+          if (receipt?.status === "rejected") {
+            activeReceiptDoc = null;
+            activeReceiptOrderId = null;
+            tab = "queue";
+            alertMessage = { kind: "error", text: receipt.lastError ?? t("Payment refused by ERP.") };
+          }
+        }
         // Prune old catalogs not referenced by any queued item
         if (activeCatalog) {
           const keep = new Set<number>([activeCatalog.catalog_id]);
@@ -768,6 +799,7 @@ export async function terminal(
       const payloadJson = encodeCartPayload(withExpected);
       const cartKey = activeDraft.cartKey;
       const memberCardDisplay = activeDraft.memberMaskedCard;
+      const submittedDraft = activeDraft;
       const draftId = activeDraft.id;
       const partKey = currentPartitionKey()!;
 
@@ -783,19 +815,32 @@ export async function terminal(
         offline: !online,
       });
 
-      // Reset draft immediately for next sale so double-clicks cannot resubmit the old cart
-      activeDraft = newEmptyDraft(partKey);
       const savedTenders = [...tenders];
+      if (online) await queueCoordinator.drainOnce(true);
+      const settled = (await storage.getQueueItem(queued.id)) ?? queued;
+      if (settled.status === "rejected") {
+        activeReceiptDoc = null;
+        activeReceiptOrderId = null;
+        activeReceiptQueueId = null;
+        tab = "pay";
+        await storage.putDraft(submittedDraft);
+        throw new Error(settled.lastError ?? t("Payment refused by ERP."));
+      }
+
+      activeDraft = newEmptyDraft(partKey);
       tenders = [];
       activeQuote = null;
       activeMemberCard = null;
       pendingOwnerSwap = null;
-
-      if (online) {
-        await queueCoordinator.drainOnce(true);
-      }
-      const settled = (await storage.getQueueItem(queued.id)) ?? queued;
       activeReceiptQueueId = settled.id;
+      if (settled.status !== "acknowledged" && settled.status !== "review" && !settled.offline) {
+        activeReceiptDoc = null;
+        activeReceiptOrderId = null;
+        tab = "queue";
+        alertMessage = { kind: "warn", text: t("Awaiting server confirmation") };
+        announce(alertMessage.text);
+        return;
+      }
 
       if (settled.status === "acknowledged" && settled.orderId !== null) {
         activeReceiptOrderId = settled.orderId;
@@ -809,6 +854,7 @@ export async function terminal(
             receipt: official,
             paymentMethods: activeCatalog?.payment_methods ?? [],
             currencySymbol,
+            currencyPosition,
             locale,
             memberCard: memberCardDisplay,
             ...(settled.response?.issued_voucher ? { issuedVoucherCode: settled.response.issued_voucher.code } : {}),
@@ -850,6 +896,7 @@ export async function terminal(
       ...(maskedCard ? { maskedMemberCard: maskedCard } : {}),
       rounding: quote.rounding,
       currencySymbol,
+      currencyPosition,
       locale,
       lines: quote.lines,
       subtotal: quote.lines
@@ -887,12 +934,13 @@ export async function terminal(
     });
     const rec = await bridge.submitPrint(job);
     printJobs.unshift(rec);
-    if (!duplicate && activeReceiptQueueId && queueCoordinator) {
+    if (!duplicate && activeReceiptQueueId && queueCoordinator && rec.status !== "failed_before_send") {
       await queueCoordinator.markPrinted(activeReceiptQueueId);
     }
     if (rec.error) {
       alertMessage = { kind: "warn", text: `Print status (${rec.status}): ${rec.error}` };
     } else {
+      clearAlert();
       announce(`Print job ${rec.status}`);
     }
     render();
@@ -913,11 +961,80 @@ export async function terminal(
     render();
   }
 
+  async function restorePendingMovement(partition: string): Promise<void> {
+    pendingMovement = await storage.getMeta<CashMovementIntent>(partition, "cash_movement");
+    if (pendingMovement) {
+      const delta = Decimal.parse(pendingMovement.delta);
+      cashMoveKind = delta.isNegative() ? "out" : "in";
+      cashMoveAmount = delta.abs().toString();
+      cashMoveReason = pendingMovement.reason;
+    }
+  }
+
+  async function clearPendingMovement(partition: string, key: string): Promise<void> {
+    pendingMovement = await storage.updateMeta<CashMovementIntent>(partition, "cash_movement",
+      current => current?.key === key ? null : current);
+  }
+
+  async function recordCashMovement(): Promise<void> {
+    const partition = currentPartitionKey();
+    if (!partition || !activeSession || !activeRegister || !storage.durable || recordingMovement) return;
+    const sessionId = activeSession.id;
+    const companyId = activeRegister.company_id[0];
+    const retry = pendingMovement;
+    const parsed = retry ? Decimal.parse(retry.delta).abs() : parseUserDecimal(cashMoveAmount, locale);
+    if (!parsed?.isPositive()) { setError(new Error(t("Enter a positive cash amount."))); return; }
+    const delta = retry?.delta ?? (cashMoveKind === "out" ? parsed.neg() : parsed).normalize().toString();
+    const reason = retry?.reason ?? cashMoveReason.trim();
+    recordingMovement = true;
+    clearAlert();
+    render();
+    try {
+      // Claim the intent before sending so another tab or a restarted terminal can replay the same request.
+      const proposed = retry ?? { key: newRequestId(), delta, reason, startedAt: Date.now() };
+      const movement = await storage.updateMeta<CashMovementIntent>(partition, "cash_movement", current =>
+        retry ? current : current ?? proposed);
+      if (!movement || movement.key !== proposed.key) {
+        cashMoveAmount = "";
+        cashMoveReason = "";
+        await openCashTab();
+        throw new Error(t("Cash movement updated in another tab. Check the cash events."));
+      }
+      pendingMovement = movement;
+      if (cashRetryExpired(movement)) {
+        throw new Error(t("Check the cash events before clearing this expired attempt."));
+      }
+      try {
+        await api.recordCashMovement(sessionId, companyId, delta, reason, movement.key);
+      } catch (err) {
+        // A refused fresh request has no effect. Keep an ambiguous attempt available for exact replay.
+        if (!(err instanceof ClientError && err.diagnostics?.name === "erp.idempotency_result_expired")) {
+          if (!retry && err instanceof ClientError && (err.kind === "validation" || err.kind === "permission") &&
+              err.status !== 409 && err.status !== 429 && err.diagnostics?.name !== "erp.idempotency_mismatch") {
+            await clearPendingMovement(partition, movement.key);
+          }
+          throw err;
+        }
+        // The RPC tombstone proves that this exact mutation committed. Reload the cash events below.
+      }
+      await clearPendingMovement(partition, movement.key);
+      cashMoveAmount = "";
+      cashMoveReason = "";
+      await openCashTab();
+    } catch (err) {
+      setError(err);
+    } finally {
+      recordingMovement = false;
+      if (!disposed) render();
+    }
+  }
+
   async function openCashTab(): Promise<void> {
     if (!activeRegister || !activeSession) return;
     tab = "cash";
     clearAlert();
     try {
+      await restorePendingMovement(currentPartitionKey()!);
       activeSession = await api.readSession(activeSession.id, activeRegister.company_id[0]);
       cashEvents = await api.listCashEvents(activeSession.id, activeRegister.company_id[0]);
       if (restaurantInstalled) {
@@ -1106,7 +1223,7 @@ export async function terminal(
       const featured = openShift ?? scheduledShift ?? sessions[0];
       if (featured) {
         addMeta(t("Cashier"), featured.cashier_id[1]);
-        addMeta(t("Opening cash"), formatMoney(featured.opening_cash, { locale, symbol: "Rp", rounding: "1" }));
+        addMeta(t("Opening cash"), `${featured.currency_id[1]} ${featured.opening_cash}`);
       }
       if (pendingLocal > 0) {
         addMeta(t("Sync Queue"), t("Local queue pending: {count}", { count: pendingLocal }));
@@ -1905,9 +2022,15 @@ export async function terminal(
     ctrlHead.append(el("h2", t("Receipt"), "pos-title"));
     ctrlCard.append(ctrlHead);
 
-    const doneBanner = el("div", undefined, "pos-success-banner");
-    doneBanner.append(icon("badge-check"), el("span", t("Payment recorded — ready for receipt print or next customer.")));
-    ctrlCard.append(doneBanner);
+    if (activeReceiptDoc) {
+      const pending = activeReceiptDoc.state === "offline_pending" || activeReceiptDoc.state === "review";
+      const label = activeReceiptDoc.state === "offline_pending" ? t("Pending sync")
+        : activeReceiptDoc.state === "review" ? t("Awaiting manager review")
+        : t("Payment recorded — ready for receipt print or next customer.");
+      const banner = el("div", undefined, pending ? "pos-alert pos-alert-warn" : "pos-success-banner");
+      banner.append(icon(pending ? "clock" : "badge-check"), el("span", label));
+      ctrlCard.append(banner);
+    }
 
     const widthRow = el("div", undefined, "pos-row-between");
     const widthSeg = el("div", undefined, "pos-segmented");
@@ -1920,8 +2043,11 @@ export async function terminal(
 
     const actions = el("div", undefined, "pos-row");
     const printBtn = button(t("Print"), () => env.run(() => printCurrentReceipt(false)), "pos-btn pos-btn-lg");
+    const printed = !!queueItems.find(item => item.id === activeReceiptQueueId)?.printedOnce;
+    printBtn.disabled = !activeReceiptDoc || printed;
     printBtn.prepend(icon("printer"));
     const reprintBtn = button(t("Reprint"), () => env.run(() => printCurrentReceipt(true)), "pos-btn pos-btn-lg");
+    reprintBtn.disabled = !activeReceiptDoc || (activeReceiptQueueId !== null && !printed);
     const nextBtn = button(t("Next Transaction"), () => {
       tab = "sell";
       render();
@@ -2079,6 +2205,7 @@ export async function terminal(
           receipt: official,
           paymentMethods: activeCatalog?.payment_methods ?? [],
           currencySymbol,
+          currencyPosition,
           locale,
           originalReceipt: returnOrder.name,
           ...(res.issued_voucher ? { issuedVoucherCode: res.issued_voucher.code } : {}),
@@ -2131,18 +2258,29 @@ export async function terminal(
     reasonIn.addEventListener("input", () => { cashMoveReason = reasonIn.value; });
     reasonField.append(reasonIn);
 
-    const recBtn = button(t("Record Movement"), () => env.run(async () => {
-      if (!activeRegister || !activeSession) return;
-      const parsed = parseUserDecimal(amtIn.value, locale);
-      if (!parsed || !parsed.isPositive()) throw new Error("Enter a positive cash amount.");
-      const signed = cashMoveKind === "out" ? parsed.neg() : parsed;
-      await api.recordCashMovement(activeSession.id, activeRegister.company_id[0], signed.normalize().toString(), reasonIn.value.trim());
-      cashMoveAmount = "";
-      cashMoveReason = "";
-      await openCashTab();
-    }), "pos-btn pos-btn-primary");
-    recBtn.disabled = !online || activeSession?.state !== "open";
+    const movementLocked = recordingMovement || pendingMovement !== null;
+    for (const btn of dirSeg.querySelectorAll("button")) btn.disabled = movementLocked;
+    amtIn.disabled = movementLocked;
+    reasonIn.disabled = movementLocked;
+    const expired = pendingMovement !== null && cashRetryExpired(pendingMovement);
+    const recBtn = button(pendingMovement ? t("Retry Movement") : t("Record Movement"), () => env.run(recordCashMovement),
+      "pos-btn pos-btn-primary");
+    recBtn.disabled = !online || !storage.durable || activeSession?.state !== "open" || recordingMovement || expired;
     moveCard.append(dirSeg, amtField, reasonField, recBtn);
+    if (!storage.durable) {
+      moveCard.append(el("p", t("Cash movements require browser storage to recover interrupted requests."), "pos-alert pos-alert-warn"));
+    }
+    if (expired && pendingMovement) {
+      const key = pendingMovement.key;
+      const partition = currentPartitionKey()!;
+      moveCard.append(el("p", t("Check the cash events before clearing this expired attempt."), "pos-alert pos-alert-warn"),
+        button(t("I checked the cash events — clear attempt"), () => env.run(async () => {
+          await clearPendingMovement(partition, key);
+          cashMoveAmount = "";
+          cashMoveReason = "";
+          render();
+        }), "pos-btn"));
+    }
 
     if (cashEvents.length > 0) {
       const wrap = el("div", undefined, "pos-table-wrap");
@@ -2220,7 +2358,7 @@ export async function terminal(
           announce(t("Shift closed."));
           render();
         }), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
-        closeBtn.disabled = !online;
+        closeBtn.disabled = !online || recordingMovement || pendingMovement !== null;
         closeCard.append(cntField, noteField, closeBtn);
       } else if (activeSession.move_id) {
         const journalBtn = button(t("View Closing Journal"), () => env.run(() => env.open({
@@ -2306,6 +2444,7 @@ export async function terminal(
               receipt: official,
               paymentMethods: activeCatalog?.payment_methods ?? [],
               currencySymbol,
+              currencyPosition,
               locale,
             });
             tab = "receipt";

@@ -111,6 +111,39 @@ describe("Stage 1 & 3 · POS local queue, lost-ACK recovery, leases & late revie
     coord2.dispose();
   });
 
+  test("reload before lease expiry reconciles after expiry without a second submit or reload", async () => {
+    vi.useFakeTimers();
+    const storage = new MemoryPosStorage(true);
+    const calls: string[] = [];
+    const rpc = new RpcClient(async url => {
+      calls.push(String(url));
+      if (String(url).endsWith("/search_read")) return Response.json([{ id: 81 }]);
+      if (String(url).endsWith("/receipt_v1")) return Response.json(JAKARTA_RECEIPT_FIXTURE);
+      throw new Error("Unexpected submit after commit");
+    }, () => {});
+    const opts = { storage, rpc, partition: PART, context: {}, leaseMs: 30000 };
+    const first = new PosQueueCoordinator(opts);
+    const next = new PosQueueCoordinator(opts);
+    try {
+      const item = await first.enqueueFromDraft({ draftId: "active", cartKey: "lease", payloadJson: "{}",
+        expectedTotal: "90000", cashReceived: "90000", businessDate: "2026-11-29", catalogId: null, offline: false });
+      await storage.claimQueueItem(item.id, first.ownerId, Date.now(), 30000);
+      first.dispose();
+      await vi.advanceTimersByTimeAsync(1000);
+      await next.recoverOnBoot();
+      await next.drainOnce(true);
+      await vi.advanceTimersByTimeAsync(28000);
+      expect(calls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect((await storage.getQueueItem(item.id))?.status).toBe("acknowledged");
+      expect(calls.map(url => url.split("/").pop())).toEqual(["search_read", "receipt_v1"]);
+    } finally {
+      first.dispose();
+      next.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   test("stale lease owner cannot overwrite a row claimed by a newer sender", async () => {
     const storage = new MemoryPosStorage(true);
     const pk = partitionKey(PART);

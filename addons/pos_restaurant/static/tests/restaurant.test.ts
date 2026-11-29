@@ -15,7 +15,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-test("Restaurant full lifecycle: table open, revision conflict recovery, send course, KDS ready/served, split bills & checkout", async () => {
+test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision conflict recovery, send course, KDS ready/served, split bills & checkout", async (currency) => {
   const host = document.createElement("main");
   const controls = document.createElement("div");
   document.body.append(controls, host);
@@ -49,7 +49,7 @@ test("Restaurant full lifecycle: table open, revision conflict recovery, send co
     if (path.endsWith("/pos.config/search_read")) {
       return ok([{
         id: 7, name: "Gerai Jakarta", code: "JKT-01",
-        company_id: [10, "PT Nusantara Kopi"], currency_id: [12, "IDR"],
+        company_id: [10, "PT Nusantara Kopi"], currency_id: [12, currency],
         membership_program_id: null, cash_tolerance: "1000",
         shift_status: "Open", shift_cashier_id: [5, "Rina Wijaya"],
         shift_sales: "0", shift_refunds: "0", last_variance: "0",
@@ -59,12 +59,13 @@ test("Restaurant full lifecycle: table open, revision conflict recovery, send co
       return ok([{
         id: 31, name: "JKT-01 Shift Pagi", config_id: [7, "Gerai Jakarta"],
         company_id: [10, "PT Nusantara Kopi"], cashier_id: [5, "Rina Wijaya"],
-        currency_id: [12, "IDR"], state: "open",
+        currency_id: [12, currency], state: "open",
         starts_at: "2026-11-29 08:00:00", ends_at: "2026-11-29 17:00:00",
         opening_cash: "200000", counted_cash: "0", expected_cash: "0",
         cash_difference: "0", sales: "0", refunds: "0", closing_note: "", move_id: null,
       }]);
     }
+    if (path.endsWith("/res.currency/read")) return ok([{ symbol: currency === "USD" ? "$" : "Rp", position: "before" }]);
     if (path.endsWith("/pos.session/catalog_v1")) return ok(JAKARTA_CATALOG_FIXTURE);
     if (path.endsWith("/pos.restaurant.floor/search_read")) {
       return ok([{ id: 1, name: "Ruang Makan", config_id: [7, "Gerai Jakarta"], sequence: 10 }]);
@@ -187,6 +188,9 @@ test("Restaurant full lifecycle: table open, revision conflict recovery, send co
   await flush();
   expect(host.textContent).toContain("Meja 01 · rev 1");
 
+  const symbol = currency === "USD" ? "$" : "Rp";
+  expect(host.querySelector(".pos-product-price")?.textContent).toContain(symbol);
+
   // 2. Add item triggers simulated 409 revision conflict -> reloads rev 2 -> Confirm & Retry succeeds at rev 3!
   findBtn("Add Item").click();
   await flush();
@@ -226,6 +230,7 @@ test("Restaurant full lifecycle: table open, revision conflict recovery, send co
   await flush();
   expect(host.textContent).toContain("POS/10/31/reg-jkt-6c425ac0");
 
+  expect(host.querySelector(".pos-receipt-paper")?.textContent).toContain(symbol);
   handle.dispose();
   expect(host.children.length).toBe(0);
 });

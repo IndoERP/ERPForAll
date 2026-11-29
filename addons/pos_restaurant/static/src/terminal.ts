@@ -212,6 +212,7 @@ export async function restaurantTerminal(
 
   let register: PosRegisterRecord | null = null;
   let session: PosSessionRecord | null = null;
+  let currency: { symbol: string; position: "before" | "after" };
   let catalog: StoredCatalog | null = null;
   let bridgeCaps: BridgeCapabilities | null = null;
 
@@ -267,7 +268,7 @@ export async function restaurantTerminal(
   live.setAttribute("aria-live", "polite");
   env.host.append(root);
 
-  const money = (v: string | Decimal) => formatMoney(v, { locale, symbol: "Rp", rounding: catalog?.rounding ?? "1" });
+  const money = (v: string | Decimal) => formatMoney(v, { locale, ...currency, rounding: catalog?.rounding ?? "1" });
 
   function announce(msg: string): void {
     live.textContent = msg;
@@ -291,6 +292,7 @@ export async function restaurantTerminal(
       render();
       return;
     }
+    currency = await posApi.readCurrencySymbol(register.currency_id[0], register.company_id[0]);
     const sessions = await posApi.listSessions(register.id, register.company_id[0]);
     session = (paramSession ? sessions.find(s => s.id === paramSession) : sessions.find(s => s.state === "open")) ?? null;
     floors = await restApi.listFloors(register.id, register.company_id[0]);
@@ -1302,7 +1304,7 @@ export async function restaurantTerminal(
       checkoutAmountInput = (remDec.isPositive() ? remDec : totalDec).toString();
       render();
     }, "pos-btn"));
-    for (const d of ["10000", "20000", "50000", "100000"]) {
+    for (const d of (currency.symbol === "Rp" ? ["10000", "20000", "50000", "100000"] : ["10", "20", "50", "100"])) {
       quickRow.append(button(money(d), () => {
         checkoutAmountInput = d;
         render();
@@ -1380,6 +1382,8 @@ export async function restaurantTerminal(
             cashierName: session!.cashier_id[1],
             referenceKey: `restaurant-${currentCheck!.id}`,
             receipt: official,
+            currencySymbol: currency.symbol,
+            currencyPosition: currency.position,
             paymentMethods: catalog?.payment_methods ?? [],
             locale,
           });
