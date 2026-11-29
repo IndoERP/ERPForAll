@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <record id="ticket_followup_form" model="ir.ui.view">
+    <field name="name">helpdesk.ticket.form.stock</field>
+    <field name="model">helpdesk.ticket</field>
+    <field name="inherit_id" ref="helpdesk.view_ticket_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//notebook" position="inside">
+        <page name="stock_followup" string="Returns" groups="stock.group_stock_user">
+          <group>
+            <field name="followup_delivery_id" domain="[('company_id', '=', company_id), ('partner_id.commercial_partner_id', '=', organization_id), ('state', '=', 'done'), ('picking_type_id.code', '=', 'outgoing')]"
+                   options="{'no_create': True}"/>
+          </group>
+          <button name="action_helpdesk_return" type="object" string="Create or open return"/>
+          <button name="action_helpdesk_exchange" type="object" string="Arrange replacement"/>
+        </page>
+      </xpath>
+    </field>
+  </record>
+</erp>

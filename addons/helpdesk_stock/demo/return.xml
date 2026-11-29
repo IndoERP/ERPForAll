@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp noupdate="1">
+  <function model="helpdesk.ticket" name="_demo_damaged_delivery_return" eval="[ref('helpdesk.ticket_damaged_delivery'), ref('product.product_demo_mouse')]"/>
+</erp>

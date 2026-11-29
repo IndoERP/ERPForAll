@@ -66,6 +66,11 @@ erp-addon-valuation.workspace = true
 erp-addon-hr.workspace = true
 # projects: projects, tasks with per-project stages, tags
 erp-addon-project.workspace = true
+erp-addon-helpdesk.workspace = true
+erp-addon-helpdesk-project.workspace = true
+erp-addon-helpdesk-sale.workspace = true
+erp-addon-helpdesk-stock.workspace = true
+erp-addon-helpdesk-account.workspace = true
 erp-server.workspace = true
 # `erp report-worker`: the render worker the report pool starts
 erp-report-typst.workspace = true

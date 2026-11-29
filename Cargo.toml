@@ -50,6 +50,11 @@ members = [
     "addons/point_of_sale",
     "addons/pos_restaurant",
     "addons/project",
+    "addons/helpdesk",
+    "addons/helpdesk_project",
+    "addons/helpdesk_sale",
+    "addons/helpdesk_stock",
+    "addons/helpdesk_account",
     # sample WebAssembly addons: Rust code packed as .erpaddon components
     "examples/wasm/sample_library_wasm",
     "examples/wasm/sample_library_wasm_policy",
@@ -162,6 +167,11 @@ erp-addon-reporting = { path = "addons/reporting" }
 erp-addon-account-reporting = { path = "addons/account_reporting" }
 erp-addon-hr = { path = "addons/hr" }
 erp-addon-project = { path = "addons/project" }
+erp-addon-helpdesk = { path = "addons/helpdesk" }
+erp-addon-helpdesk-project = { path = "addons/helpdesk_project" }
+erp-addon-helpdesk-sale = { path = "addons/helpdesk_sale" }
+erp-addon-helpdesk-stock = { path = "addons/helpdesk_stock" }
+erp-addon-helpdesk-account = { path = "addons/helpdesk_account" }
 # Fixture addon crates (tests only)
 erp-addon-test_ext_a = { path = "crates/erp-test-models/addons/test_ext_a" }
 erp-addon-test_ext_b = { path = "crates/erp-test-models/addons/test_ext_b" }

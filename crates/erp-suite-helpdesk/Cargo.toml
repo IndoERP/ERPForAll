@@ -1,0 +1,38 @@
+[package]
+name = "erp-suite-helpdesk"
+description = "Installed Helpdesk, portal and after-sales workflow tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+erp-addon-account.workspace = true
+erp-addon-analytic.workspace = true
+erp-addon-barcodes.workspace = true
+erp-addon-barcodes_gs1_nomenclature.workspace = true
+erp-addon-base.workspace = true
+erp-addon-helpdesk.workspace = true
+erp-addon-helpdesk-account.workspace = true
+erp-addon-helpdesk-project.workspace = true
+erp-addon-helpdesk-sale.workspace = true
+erp-addon-helpdesk-stock.workspace = true
+erp-addon-mail.workspace = true
+erp-addon-product.workspace = true
+erp-addon-project.workspace = true
+erp-addon-reporting.workspace = true
+erp-addon-sale.workspace = true
+erp-addon-sales_team.workspace = true
+erp-addon-stock.workspace = true
+erp-addon-uom.workspace = true
+erp-addon-web.workspace = true
+erp-modules.workspace = true
+erp-orm.workspace = true
+erp-fields.workspace = true
+erp-security = { workspace = true, features = ["test-support"] }
+erp-testkit.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

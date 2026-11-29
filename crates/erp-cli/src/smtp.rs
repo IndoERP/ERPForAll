@@ -34,6 +34,7 @@ pub(crate) struct Relay {
 }
 pub(crate) struct Message {
     pub to: String,
+    pub reply_to: Option<String>,
     pub subject: String,
     pub text: String,
     pub message_id: String,
@@ -128,7 +129,8 @@ fn message(relay: &Relay, msg: Message, to: Address) -> Result<Vec<u8>> {
         .to(Mailbox::new(None, to))
         .message_id(Some(format!("<{}>", msg.message_id)))
         .subject(msg.subject);
-    if let Some(reply) = &relay.reply {
+    let reply_to = msg.reply_to.as_deref().map(address).transpose()?;
+    if let Some(reply) = reply_to.as_ref().or(relay.reply.as_ref()) {
         builder = builder.reply_to(Mailbox::new(None, reply.clone()));
     }
     let body = SinglePart::builder()

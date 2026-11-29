@@ -1,0 +1,5 @@
+id,name,model_id/id,group_id/id,operation,domain
+mailbox_manager,Manage support mailboxes,model_helpdesk_mailbox,helpdesk.group_helpdesk_manager,crud,
+mailbox_connector,Read own mailbox binding,model_helpdesk_mailbox,base.group_user,r,"[('user_id','=',user.id)]"
+mail_receipt_manager,Review incoming support mail,model_helpdesk_incoming,helpdesk.group_helpdesk_manager,r,
+mail_review_wizard,Review received mail,model_helpdesk_incoming_review,helpdesk.group_helpdesk_manager,crud,"[('create_uid','=',user.id)]"

@@ -33,6 +33,8 @@ pub struct MailOutgoing {
     pub message_id: Option<RecId>,
     #[field(char, required = true)]
     pub recipient: Option<Arc<str>>,
+    #[field(char, readonly = true)]
+    pub reply_to: Option<Arc<str>>,
     #[field(char, required = true)]
     pub subject: Option<Arc<str>>,
     #[field(text, groups = ".")]
@@ -187,31 +189,33 @@ fn recipients(request: &OutgoingRequest<'_>) -> Result<BTreeSet<String>> {
     request
         .recipients
         .iter()
-        .map(|address| {
-            let (local, domain) = address.rsplit_once('@').ok_or_else(invalid_address)?;
-            if local.is_empty()
-                || domain.is_empty()
-                || local.len() > 64
-                || address.len() > 254
-                || !local
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".!#$%&'*+-/=?^_`{|}~".contains(&b))
-                || local.starts_with('.')
-                || local.ends_with('.')
-                || local.contains("..")
-                || domain.split('.').any(|s| {
-                    s.is_empty()
-                        || s.len() > 63
-                        || s.starts_with('-')
-                        || s.ends_with('-')
-                        || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
-            {
-                return Err(invalid_address());
-            }
-            Ok(format!("{local}@{}", domain.to_ascii_lowercase()))
-        })
+        .map(|address| single_address(address))
         .collect()
+}
+
+pub(crate) fn single_address(address: &str) -> Result<String> {
+    let (local, domain) = address.rsplit_once('@').ok_or_else(invalid_address)?;
+    if local.is_empty()
+        || domain.is_empty()
+        || local.len() > 64
+        || address.len() > 254
+        || !local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".!#$%&'*+-/=?^_`{|}~".contains(&b))
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+        || domain.split('.').any(|s| {
+            s.is_empty()
+                || s.len() > 63
+                || s.starts_with('-')
+                || s.ends_with('-')
+                || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return Err(invalid_address());
+    }
+    Ok(format!("{local}@{}", domain.to_ascii_lowercase()))
 }
 
 fn invalid_address() -> Error {

@@ -44,6 +44,7 @@ fn configured_relay(port: u16, security: &str) -> Relay {
 
 fn fixture_message() -> Message {
     Message {
+        reply_to: None,
         to: "reader@example.test".into(),
         subject: "Your quotation".into(),
         text: "Quotation attached.".into(),
@@ -179,4 +180,14 @@ async fn mandatory_starttls_refuses_a_plaintext_only_relay_before_authentication
     assert!(transcript.starts_with("EHLO "));
     assert!(!transcript.contains("AUTH"));
     assert!(!transcript.contains("MAIL FROM"));
+}
+
+#[test]
+fn frozen_reply_address_overrides_the_default_company_reply_mailbox() {
+    let mut msg = fixture_message();
+    msg.reply_to = Some("support@example.test".into());
+    let raw = message(&relay(25000), msg, address("reader@example.test").unwrap()).unwrap();
+    let text = String::from_utf8(raw).unwrap();
+    assert!(text.contains("Reply-To: support@example.test\r\n"));
+    assert!(!text.contains("Reply-To: reply@example.test"));
 }

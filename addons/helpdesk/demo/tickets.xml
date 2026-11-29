@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp noupdate="1">
+  <record id="tag_returns" model="helpdesk.tag">
+    <field name="name">Product returns</field><field name="team_id" ref="team_support"/>
+  </record>
+  <record id="ticket_damaged_delivery" model="helpdesk.ticket">
+    <field name="name">Replacement requested for damaged delivery</field>
+    <field name="partner_id" ref="base.partner_demo_griya_persada"/>
+    <field name="team_id" ref="team_support"/><field name="priority">2</field>
+    <field name="tag_ids" eval="[Command.link(ref('tag_returns'))]"/>
+    <field name="description">One unit arrived with a cracked housing. Please arrange a return and confirm the credit reference.</field>
+  </record>
+</erp>

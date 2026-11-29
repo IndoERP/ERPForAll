@@ -1608,6 +1608,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "erp-addon-helpdesk"
+version = "0.1.0"
+dependencies = [
+ "erp-sdk",
+]
+
+[[package]]
+name = "erp-addon-helpdesk-account"
+version = "0.1.0"
+dependencies = [
+ "erp-sdk",
+]
+
+[[package]]
+name = "erp-addon-helpdesk-project"
+version = "0.1.0"
+dependencies = [
+ "erp-sdk",
+]
+
+[[package]]
+name = "erp-addon-helpdesk-sale"
+version = "0.1.0"
+dependencies = [
+ "erp-sdk",
+]
+
+[[package]]
+name = "erp-addon-helpdesk-stock"
+version = "0.1.0"
+dependencies = [
+ "erp-sdk",
+]
+
+[[package]]
 name = "erp-addon-hr"
 version = "0.1.0"
 dependencies = [
@@ -2209,6 +2244,11 @@ dependencies = [
  "erp-addon-base",
  "erp-addon-crm",
  "erp-addon-delivery",
+ "erp-addon-helpdesk",
+ "erp-addon-helpdesk-account",
+ "erp-addon-helpdesk-project",
+ "erp-addon-helpdesk-sale",
+ "erp-addon-helpdesk-stock",
  "erp-addon-hr",
  "erp-addon-mail",
  "erp-addon-membership",
@@ -2696,6 +2736,38 @@ dependencies = [
  "serde_json",
  "thiserror",
  "ts-rs",
+]
+
+[[package]]
+name = "erp-suite-helpdesk"
+version = "0.1.0"
+dependencies = [
+ "erp-addon-account",
+ "erp-addon-analytic",
+ "erp-addon-barcodes",
+ "erp-addon-barcodes_gs1_nomenclature",
+ "erp-addon-base",
+ "erp-addon-helpdesk",
+ "erp-addon-helpdesk-account",
+ "erp-addon-helpdesk-project",
+ "erp-addon-helpdesk-sale",
+ "erp-addon-helpdesk-stock",
+ "erp-addon-mail",
+ "erp-addon-product",
+ "erp-addon-project",
+ "erp-addon-reporting",
+ "erp-addon-sale",
+ "erp-addon-sales_team",
+ "erp-addon-stock",
+ "erp-addon-uom",
+ "erp-addon-web",
+ "erp-fields",
+ "erp-modules",
+ "erp-orm",
+ "erp-security",
+ "erp-testkit",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

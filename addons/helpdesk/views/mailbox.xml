@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<erp>
+  <record id="mailbox_list" model="ir.ui.view"><field name="name">Support mailboxes</field><field name="model">helpdesk.mailbox</field><field name="arch" type="xml">
+    <list><field name="name"/><field name="team_id"/><field name="connection_status"/><field name="last_sync"/></list>
+  </field></record>
+  <record id="mailbox_form" model="ir.ui.view"><field name="name">Support mailbox</field><field name="model">helpdesk.mailbox</field><field name="arch" type="xml">
+    <form><header><button name="action_test_connection" type="object" string="Test on Next Poll"/></header><sheet><group><field name="name"/><field name="team_id"/><field name="user_id" domain="[('share','=',False)]"/><field name="active"/><field name="connection_status"/><field name="last_sync"/></group></sheet></form>
+  </field></record>
+  <record id="mailboxes" model="ir.actions.act_window"><field name="name">Support Mailboxes</field><field name="res_model">helpdesk.mailbox</field><field name="view_mode">list,form</field></record>
+  <menuitem id="menu_mailboxes" parent="menu_configuration" name="Mailboxes" action="mailboxes"/>
+  <record id="incoming_list" model="ir.ui.view"><field name="name">Received support emails</field><field name="model">helpdesk.incoming</field><field name="arch" type="xml">
+    <list><field name="name"/><field name="sender"/><field name="disposition"/><field name="reason"/><field name="ticket_id"/></list>
+  </field></record>
+  <record id="incoming_form" model="ir.ui.view"><field name="name">Received support email</field><field name="model">helpdesk.incoming</field><field name="arch" type="xml">
+    <form><header><button name="action_review" type="object" string="Review and Route" invisible="disposition != 'review'"/></header><sheet><group><field name="name"/><field name="sender"/><field name="mailbox_id"/><field name="delivery_key"/><field name="disposition"/><field name="reason"/><field name="ticket_id"/><field name="body"/></group></sheet></form>
+  </field></record>
+  <record id="incoming_mail" model="ir.actions.act_window"><field name="name">Incoming Mail</field><field name="res_model">helpdesk.incoming</field><field name="view_mode">list,form</field></record>
+  <menuitem id="menu_incoming" parent="menu_configuration" name="Incoming Mail" action="incoming_mail"/>
+  <record id="incoming_review_form" model="ir.ui.view"><field name="name">Review incoming email</field><field name="model">helpdesk.incoming.review</field><field name="arch" type="xml">
+    <form><sheet><group><field name="incoming_id" readonly="1"/><field name="ticket_id"/><field name="body"/></group></sheet>
+      <footer><button name="action_publish" type="object" string="Publish Verified Message" class="btn-primary"/><button special="cancel" string="Cancel"/></footer>
+    </form>
+  </field></record>
+</erp>

@@ -1,0 +1,9 @@
+name = "Helpdesk and Project"
+summary = "Project tasks for customer support tickets"
+category = "Services/Helpdesk"
+version = "1.0.0"
+license = "MIT OR Apache-2.0"
+author = "ERPForAll"
+depends = ["base", "helpdesk", "project"]
+auto_install = true
+data = ["views/ticket.xml"]

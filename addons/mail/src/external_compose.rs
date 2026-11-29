@@ -106,6 +106,16 @@ pub struct Draft<'a> {
 
 /// Post once and persist the immutable bodies and attachments in the same business transaction.
 pub async fn send(tx: &mut Transaction, record: &Records, draft: Draft<'_>) -> Result<()> {
+    send_customer_update(tx, record, draft, None, None).await
+}
+
+pub(crate) async fn send_customer_update(
+    tx: &mut Transaction,
+    record: &Records,
+    draft: Draft<'_>,
+    reply_to: Option<&str>,
+    public_file: Option<OutgoingAttachment>,
+) -> Result<()> {
     record.ensure_one()?;
     record.check_access(tx, Operation::Write).await?;
     if !record.env().su() && !tx.has_group(record.env(), "base.group_user").await? {
@@ -144,7 +154,7 @@ pub async fn send(tx: &mut Transaction, record: &Records, draft: Draft<'_>) -> R
         ));
     }
     tx.savepoint(async |tx| {
-        let mut files = Vec::new();
+        let mut files: Vec<_> = public_file.into_iter().collect();
         if let Some(document) = draft.document {
             files.push(crate::external_preview::attachment(tx, record, document).await?);
         }
@@ -179,7 +189,7 @@ pub async fn send(tx: &mut Transaction, record: &Records, draft: Draft<'_>) -> R
                 bytes,
             });
         }
-        enqueue(
+        let deliveries = enqueue(
             tx,
             OutgoingRequest {
                 message_id: posted.message_id,
@@ -191,6 +201,13 @@ pub async fn send(tx: &mut Transaction, record: &Records, draft: Draft<'_>) -> R
             },
         )
         .await?;
+        if let Some(address) = reply_to {
+            tx.execute(
+                "UPDATE mail_outgoing SET reply_to=$1::text WHERE id=ANY($2::bigint[])",
+                &[&address, &deliveries],
+            )
+            .await?;
+        }
         Ok(())
     })
     .await

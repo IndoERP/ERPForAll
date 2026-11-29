@@ -11,5 +11,7 @@ deploying ERPForAll from this repository.
 - [Deployment](deployment.md): a release build, roles and configuration, running as a service (systemd, Docker),
   HTTPS behind a reverse proxy, upgrades, backups and rollback.
 
+The [Helpdesk guide](helpdesk.md) covers ticket operations, the customer portal and connecting a support mailbox.
+
 Contributing rules (licence, sign-off, build and test commands) are in [CONTRIBUTING.md](../CONTRIBUTING.md);
 reporting a security problem is in [SECURITY.md](../SECURITY.md).

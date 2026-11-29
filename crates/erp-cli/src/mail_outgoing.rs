@@ -24,6 +24,7 @@ impl PreparedSender for smtp::Relay {
         Box::pin(async move {
             let message = smtp::Message {
                 to: envelope.recipient,
+                reply_to: envelope.reply_to,
                 text: envelope.body,
                 subject: envelope.subject,
                 message_id: envelope.message_id,

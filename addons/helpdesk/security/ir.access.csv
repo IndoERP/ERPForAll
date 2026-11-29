@@ -1,0 +1,12 @@
+id,name,model_id/id,group_id/id,operation,domain
+ticket_agent,Tickets for agents,helpdesk.model_helpdesk_ticket,helpdesk.group_helpdesk_agent,cru,
+team_agent,Support teams,helpdesk.model_helpdesk_team,helpdesk.group_helpdesk_agent,r,
+team_manager,Manage support teams,helpdesk.model_helpdesk_team,helpdesk.group_helpdesk_manager,crud,
+stage_agent,Ticket stages,helpdesk.model_helpdesk_stage,helpdesk.group_helpdesk_agent,r,
+stage_manager,Manage ticket stages,helpdesk.model_helpdesk_stage,helpdesk.group_helpdesk_manager,crud,
+tag_agent,Ticket routing tags,helpdesk.model_helpdesk_tag,helpdesk.group_helpdesk_agent,r,
+tag_manager,Manage routing tags,helpdesk.model_helpdesk_tag,helpdesk.group_helpdesk_manager,crud,
+holiday_agent,Service holidays,helpdesk.model_helpdesk_holiday,helpdesk.group_helpdesk_agent,r,
+holiday_manager,Manage service holidays,helpdesk.model_helpdesk_holiday,helpdesk.group_helpdesk_manager,crud,
+cycle_agent,Completed service cycles,helpdesk.model_helpdesk_sla_cycle,helpdesk.group_helpdesk_agent,r,
+staff_change_agent,Choose support agent,model_helpdesk_staff_change,helpdesk.group_helpdesk_agent,crud,"[('create_uid','=',user.id)]"

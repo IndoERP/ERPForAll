@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! An operator can publish reviewed mail only to a ticket of the receiving mailbox's team.
+use super::*;
+use erp_sdk::serde_json::json;
+
+#[model(
+    name = "helpdesk.incoming.review",
+    description = "Review Support Email",
+    kind = "transient",
+    company_access = parent(edge = "ticket_id"),
+    transient_max_age_seconds = 3600
+)]
+pub struct Review {
+    #[field(
+        many2one,
+        comodel = "helpdesk.incoming",
+        required = true,
+        ondelete = "cascade"
+    )]
+    pub incoming_id: Option<RecId>,
+    #[field(
+        many2one,
+        comodel = "helpdesk.ticket",
+        required = true,
+        ondelete = "cascade"
+    )]
+    pub ticket_id: Option<RecId>,
+    #[field(text, required = true, string = "Verified customer message")]
+    pub body: Option<Arc<str>>,
+}
+
+#[methods(Incoming, addon = "helpdesk")]
+impl Incoming {
+    #[method]
+    #[rpc(effect=read)]
+    async fn action_review(this: &RecordSet<Incoming>, tx: &mut Transaction) -> Result<Value> {
+        let r = this.ensure_one()?.as_records();
+        r.check_access(tx, Operation::Read).await?;
+        if r.cell(tx, "disposition").await? != Cell::Str("review".into()) {
+            return Err(Error::user("This email has already been processed."));
+        }
+        let body = match r.cell(tx, "body").await? {
+            Cell::Str(v) => v.to_string(),
+            _ => String::new(),
+        };
+        Ok(Value::Json(Arc::new(
+            json!({"type":"ir.actions.act_window","name":"Review incoming email",
+            "res_model":"helpdesk.incoming.review","view_mode":"form","target":"new",
+            "context":{"default_incoming_id":r.int()?,"default_body":body}}),
+        )))
+    }
+}
+
+#[methods(Review, addon = "helpdesk")]
+impl Review {
+    #[method]
+    #[rpc(effect=write)]
+    async fn action_publish(this: &RecordSet<Review>, tx: &mut Transaction) -> Result<Value> {
+        let w = this.ensure_one()?.as_records();
+        w.check_access(tx, Operation::Write).await?;
+        if !tx
+            .has_group(w.env(), "helpdesk.group_helpdesk_manager")
+            .await?
+        {
+            return Err(Error::access(
+                "Only a Helpdesk manager can publish reviewed mail.",
+            ));
+        }
+        let receipt = w.related(tx, "incoming_id").await?;
+        receipt
+            .ensure_one()?
+            .check_access(tx, Operation::Read)
+            .await?;
+        let rows = tx
+            .query(
+                "SELECT i.disposition::text,b.team_id::bigint FROM helpdesk_incoming i
+            JOIN helpdesk_mailbox b ON b.id=i.mailbox_id WHERE i.id=$1 FOR UPDATE OF i,b",
+                &[&receipt.int()?],
+            )
+            .await?;
+        let row = rows.first().ok_or_else(bad)?;
+        let state: String = row.try_get(0).map_err(|_| bad())?;
+        if state != "review" {
+            return Err(Error::user("This email has already been processed."));
+        }
+        let ticket = w.related(tx, "ticket_id").await?;
+        ticket
+            .ensure_one()?
+            .check_access(tx, Operation::Write)
+            .await?;
+        ticket.lock_for_update(tx, true).await?;
+        if ticket.cell(tx, "team_id").await? != Cell::Id(row.try_get(1).map_err(|_| bad())?) {
+            return Err(Error::validation(
+                "Choose a ticket in the receiving mailbox's team.",
+            ));
+        }
+        let Cell::Str(body) = w.cell(tx, "body").await? else {
+            return Err(Error::validation("Enter the verified customer message."));
+        };
+        if ticket.cell(tx, "state").await? == Cell::Str("resolved".into()) {
+            ticket.call::<_, ()>(tx, "action_reopen", ()).await?;
+        }
+        crate::portal::append_public(tx, &ticket, "customer", &body, None).await?;
+        crate::workflow::public_reply(tx, &ticket, false).await?;
+        tx.execute(
+            "UPDATE helpdesk_incoming SET disposition='reviewed',ticket_id=$1 WHERE id=$2",
+            &[&ticket.int()?, &receipt.int()?],
+        )
+        .await?;
+        Ok(Value::Json(Arc::new(
+            json!({"type":"ir.actions.act_window_close"}),
+        )))
+    }
+}

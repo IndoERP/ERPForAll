@@ -1,0 +1,31 @@
+/*! SPDX-License-Identifier: MIT OR Apache-2.0 */
+.helpdesk-portal { margin: 0 auto; max-width: 64rem; padding: clamp(1rem, 3vw, 2.5rem); }
+.helpdesk-page { display: grid; gap: 1.2rem; }
+.helpdesk-page > button { justify-self: start; }
+.helpdesk-page :is(h2,h3,p,dl,dd,ul,ol) { margin: 0; }
+.helpdesk-heading,.helpdesk-list button strong { min-width: 0; overflow-wrap: anywhere; }
+.helpdesk-heading p,.helpdesk-ref { font-variant-numeric: tabular-nums; color: var(--text-muted, #54616c); }
+.helpdesk-heading h2 { font-size: clamp(1.5rem, 3vw, 2.25rem); }
+.helpdesk-list,.helpdesk-timeline { list-style: none; padding: 0; }
+.helpdesk-list li { border-bottom: 1px solid var(--border-color, #c9d2d8); }
+.helpdesk-list button { width: 100%; display: grid; text-align: start; grid-template-columns: minmax(6rem, auto) 1fr auto; gap: 1rem; padding: .85rem; align-items: center; }
+.helpdesk-card,.helpdesk-facts { border: 1px solid var(--border-color, #c9d2d8); border-radius: .6rem; padding: 1.1rem; background: var(--surface, Canvas); }
+.helpdesk-facts { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+.helpdesk-facts dt,.helpdesk-timeline small { font-size: .85rem; color: var(--text-muted, #54616c); }
+.helpdesk-facts dd { margin-top: .35rem; font-weight: 600; }
+.helpdesk-overdue,.helpdesk-error { color: var(--danger, #a42e15); }
+.helpdesk-overdue { display: block; font-size: .85rem; margin-top: .3rem; }
+.helpdesk-card > p,.helpdesk-timeline p,.helpdesk-next-action { white-space: pre-wrap; overflow-wrap: anywhere; }
+.helpdesk-timeline li { display: grid; gap: .35rem; padding: .8rem 0; border-bottom: 1px solid var(--border-color, #c9d2d8); }
+.helpdesk-timeline li:last-child { border: 0; }
+.helpdesk-timeline button,.helpdesk-form button { justify-self: start; }
+.helpdesk-form,.helpdesk-field { display: grid; gap: .5rem; }
+.helpdesk-form { gap: .8rem; }
+.helpdesk-form-actions { display: flex; gap: .6rem; flex-wrap: wrap; }
+.helpdesk-field :is(input,textarea,select) { max-width: 100%; box-sizing: border-box; width: 100%; padding: .5rem; font: inherit; color: inherit; background: var(--surface, Canvas); border: 1px solid var(--border-color, #939ca3); border-radius: .3rem; }
+.helpdesk-field textarea { resize: vertical; }
+.helpdesk-promise summary { cursor: pointer; }
+@media (max-width: 40rem) {
+  .helpdesk-list button { grid-template-columns: 1fr auto; }
+  .helpdesk-list button strong { grid-column: 1 / -1; order: 3; }
+}

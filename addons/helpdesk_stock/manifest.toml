@@ -1,0 +1,10 @@
+name = "Helpdesk and Inventory"
+summary = "Returns and replacement shipments for customer support tickets"
+category = "Services/Helpdesk"
+version = "1.0.0"
+license = "MIT OR Apache-2.0"
+author = "ERPForAll"
+depends = ["base", "helpdesk", "stock"]
+auto_install = true
+data = ["views/ticket.xml"]
+demo = ["demo/return.xml"]

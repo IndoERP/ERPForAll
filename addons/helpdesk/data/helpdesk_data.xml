@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp noupdate="1">
+  <record id="sequence_ticket" model="ir.sequence">
+    <field name="name">Helpdesk tickets</field><field name="code">helpdesk.ticket</field>
+    <field name="prefix">HD-</field><field name="padding">6</field>
+  </record>
+  <record id="stage_new" model="helpdesk.stage">
+    <field name="name">New</field><field name="sequence">10</field><field name="state">new</field>
+  </record>
+  <record id="stage_open" model="helpdesk.stage">
+    <field name="name">In progress</field><field name="sequence">20</field><field name="state">open</field>
+  </record>
+  <record id="stage_waiting" model="helpdesk.stage">
+    <field name="name">Waiting for customer</field><field name="sequence">30</field><field name="state">waiting</field>
+  </record>
+  <record id="stage_resolved" model="helpdesk.stage">
+    <field name="name">Resolved</field><field name="sequence">40</field><field name="state">resolved</field>
+  </record>
+  <record id="team_support" model="helpdesk.team">
+    <field name="name">Customer Support</field><field name="company_id" ref="base.main_company"/>
+    <field name="portal_enabled" eval="True"/>
+  </record>
+</erp>

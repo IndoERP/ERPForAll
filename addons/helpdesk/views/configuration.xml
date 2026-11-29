@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <record id="view_team_list" model="ir.ui.view">
+    <field name="name">view_team_list</field>
+    <field name="model">helpdesk.team</field>
+    <field name="arch" type="xml">
+      <list string="Support teams">
+        <field name="name"/>
+        <field name="company_id"/>
+        <field name="portal_enabled"/>
+        <field name="active"/>
+      </list>
+    </field>
+  </record>
+  <record id="view_team_form" model="ir.ui.view">
+    <field name="name">view_team_form</field>
+    <field name="model">helpdesk.team</field>
+    <field name="arch" type="xml">
+      <form string="Support teams"><header><button type="object" name="action_ticket_board" string="Open ticket board"/><button type="object" name="action_staff" string="Manage agents"/></header><sheet><group>
+        <field name="name"/>
+        <field name="company_id"/>
+        <field name="portal_enabled"/>
+        <field name="active"/>
+        <field name="member_ids" widget="many2many_tags" readonly="1"/>
+        <field name="timezone"/>
+        <field name="working_days"/>
+        <field name="start_hour"/>
+        <field name="end_hour"/>
+        <field name="response_minutes"/>
+        <field name="resolution_minutes"/>
+        <field name="update_minutes"/>
+        <field name="pause_waiting"/>
+      </group></sheet></form>
+    </field>
+  </record>
+  <record id="action_team" model="ir.actions.act_window">
+    <field name="name">Support teams</field>
+    <field name="res_model">helpdesk.team</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="view_team_list"/>
+  </record>
+  <record id="view_stage_list" model="ir.ui.view">
+    <field name="name">view_stage_list</field>
+    <field name="model">helpdesk.stage</field>
+    <field name="arch" type="xml">
+      <list string="Ticket stages">
+        <field name="sequence"/>
+        <field name="name"/>
+        <field name="state"/>
+      </list>
+    </field>
+  </record>
+  <record id="view_stage_form" model="ir.ui.view">
+    <field name="name">view_stage_form</field>
+    <field name="model">helpdesk.stage</field>
+    <field name="arch" type="xml">
+      <form string="Ticket stages"><sheet><group>
+        <field name="sequence"/>
+        <field name="name"/>
+        <field name="state"/>
+      </group></sheet></form>
+    </field>
+  </record>
+  <record id="action_stage" model="ir.actions.act_window">
+    <field name="name">Ticket stages</field>
+    <field name="res_model">helpdesk.stage</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="view_stage_list"/>
+  </record>
+  <record id="view_tag_list" model="ir.ui.view">
+    <field name="name">view_tag_list</field>
+    <field name="model">helpdesk.tag</field>
+    <field name="arch" type="xml">
+      <list string="Routing tags">
+        <field name="name"/>
+        <field name="team_id"/>
+        <field name="agent_ids" widget="many2many_tags" readonly="1"/>
+      </list>
+    </field>
+  </record>
+  <record id="view_tag_form" model="ir.ui.view">
+    <field name="name">view_tag_form</field>
+    <field name="model">helpdesk.tag</field>
+    <field name="arch" type="xml">
+      <form string="Routing tags"><header><button type="object" name="action_staff" string="Manage specialists"/></header><sheet><group>
+        <field name="name"/>
+        <field name="team_id"/>
+        <field name="agent_ids" widget="many2many_tags" readonly="1"/>
+      </group></sheet></form>
+    </field>
+  </record>
+  <record id="action_tag" model="ir.actions.act_window">
+    <field name="name">Routing tags</field>
+    <field name="res_model">helpdesk.tag</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="view_tag_list"/>
+  </record>
+  <record id="view_holiday_list" model="ir.ui.view">
+    <field name="name">view_holiday_list</field>
+    <field name="model">helpdesk.holiday</field>
+    <field name="arch" type="xml">
+      <list string="Service holidays">
+        <field name="name"/>
+        <field name="team_id"/>
+        <field name="day"/>
+      </list>
+    </field>
+  </record>
+  <record id="view_holiday_form" model="ir.ui.view">
+    <field name="name">view_holiday_form</field>
+    <field name="model">helpdesk.holiday</field>
+    <field name="arch" type="xml">
+      <form string="Service holidays"><sheet><group>
+        <field name="name"/>
+        <field name="team_id"/>
+        <field name="day"/>
+      </group></sheet></form>
+    </field>
+  </record>
+  <record id="action_holiday" model="ir.actions.act_window">
+    <field name="name">Service holidays</field>
+    <field name="res_model">helpdesk.holiday</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="view_holiday_list"/>
+  </record>
+  <record id="view_staff_change_form" model="ir.ui.view">
+    <field name="name">Choose support agent</field><field name="model">helpdesk.staff.change</field>
+    <field name="arch" type="xml"><form><sheet><group>
+      <field name="team_id" readonly="1"/><field name="ticket_id" invisible="1"/><field name="tag_id" invisible="1"/>
+      <field name="directory" invisible="1" readonly="1"/><field name="current_staff" readonly="1"/>
+      <field name="agent_key" widget="helpdesk.agent_picker"/><field name="remove" invisible="ticket_id"/>
+    </group></sheet><footer><button type="object" name="action_apply" string="Apply" class="btn-primary"/>
+      <button special="cancel" string="Cancel"/></footer></form></field>
+  </record>
+</erp>

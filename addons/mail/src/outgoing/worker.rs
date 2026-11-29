@@ -12,6 +12,7 @@ use std::time::Duration;
 
 pub struct Envelope {
     pub recipient: String,
+    pub reply_to: Option<String>,
     pub subject: String,
     pub body: String,
     pub message_id: String,
@@ -54,7 +55,7 @@ enum Reservation {
 async fn reserve(tx: &mut Transaction, id: i64, job: &str) -> Result<Reservation> {
     let rows = tx.query(
         "SELECT company_id::bigint, recipient::text, subject::text, body::text, message_id::bigint,
-                source_model::text, source_id::bigint, state::text, attempts::integer, smtp_message_id::text
+                source_model::text, source_id::bigint, state::text, attempts::integer, smtp_message_id::text, reply_to::text
            FROM mail_outgoing WHERE id=$1::bigint AND job_uuid=$2::text FOR UPDATE",
         &[&id,&job],
     ).await?;
@@ -140,6 +141,7 @@ async fn reserve(tx: &mut Transaction, id: i64, job: &str) -> Result<Reservation
         })
         .collect::<Result<Vec<_>>>()?;
     let envelope = Envelope {
+        reply_to: r.try_get(10).map_err(|_| invalid_row())?,
         recipient: r.try_get(1).map_err(|_| invalid_row())?,
         subject: r.try_get(2).map_err(|_| invalid_row())?,
         body: r.try_get(3).map_err(|_| invalid_row())?,

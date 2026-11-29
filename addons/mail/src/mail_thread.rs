@@ -59,6 +59,43 @@ pub struct MailThread {
 
 #[methods(MailThread, addon = "mail")]
 impl MailThread {
+    /// Queue an explicit plain-text customer notification from a business addon.
+    /// This private entry point is only available to server-side callers.
+    #[method]
+    async fn _send_customer_email(
+        this: &RecordSet<MailThread>,
+        tx: &mut Transaction,
+        recipient: String,
+        subject: String,
+        body: String,
+        reply_to: String,
+        attachment: Option<(String, Vec<u8>)>,
+    ) -> Result<()> {
+        let recipient = crate::outgoing::single_address(&recipient)?;
+        let reply_to = (!reply_to.is_empty())
+            .then(|| crate::outgoing::single_address(&reply_to))
+            .transpose()?;
+        let file = attachment.map(|(filename, bytes)| crate::outgoing::OutgoingAttachment {
+            filename,
+            mime_type: "application/octet-stream".into(),
+            bytes,
+        });
+        crate::external_compose::send_customer_update(
+            tx,
+            this.as_records(),
+            crate::external_compose::Draft {
+                email_to: &recipient,
+                subject: &subject,
+                body: &body,
+                attachment_ids: Vec::new(),
+                document: None,
+            },
+            reply_to.as_deref(),
+            file,
+        )
+        .await
+    }
+
     /// The partners of the record's follower rows.
     #[compute(depends = ["message_follower_ids", "message_follower_ids.partner_id"])]
     fn _compute_message_partner_ids(batch: &mut Batch<'_, MailThread>) -> Result<()> {

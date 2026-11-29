@@ -1,0 +1,13 @@
+[package]
+name = "erp-addon-helpdesk-stock"
+description = "Returns and replacement shipments for customer support tickets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+erp-sdk.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <record id="ticket_followup_form" model="ir.ui.view">
+    <field name="name">helpdesk.ticket.form.account</field>
+    <field name="model">helpdesk.ticket</field>
+    <field name="inherit_id" ref="helpdesk.view_ticket_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//notebook" position="inside">
+        <page name="account_followup" string="Credit notes" groups="account.group_account_user">
+          <group>
+            <field name="followup_invoice_id" domain="[('company_id', '=', company_id), ('partner_id.commercial_partner_id', '=', organization_id), ('state', '=', 'posted'), ('move_type', '=', 'out_invoice')]"
+                   options="{'no_create': True}"/>
+          </group>
+          <button name="action_helpdesk_credit_note" type="object" string="Open credit note"/>
+        </page>
+      </xpath>
+    </field>
+  </record>
+  <record id="credit_wizard_form" model="ir.ui.view">
+    <field name="name">account.move.reversal.form.helpdesk</field>
+    <field name="model">account.move.reversal</field>
+    <field name="inherit_id" ref="account.view_account_move_reversal_form"/>
+    <field name="arch" type="xml">
+      <field name="refund_method" position="after">
+        <field name="helpdesk_ticket_id" invisible="1"/>
+      </field>
+    </field>
+  </record>
+</erp>

@@ -1,0 +1,3 @@
+id,name,model_id/id,group_id/id,operation,domain
+portal_action,My Support Tickets screen,base.model_ir_actions_client,base.group_portal,r,"[('tag','=','helpdesk.my_tickets')]"
+portal_grant_manager,Customer supervisors,helpdesk.model_helpdesk_portal_grant,helpdesk.group_helpdesk_manager,crud,

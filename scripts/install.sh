@@ -259,7 +259,7 @@ build_binaries() {
 
 # ---- 4. web client ------------------------------------------------------------------------------
 build_web() {
-  local client_addons=web,approvals,ai_base,reporting,stock_account,hr,crm,point_of_sale,pos_restaurant,theme_office_blue
+  local client_addons=web,approvals,ai_base,reporting,stock_account,hr,crm,helpdesk,point_of_sale,pos_restaurant,theme_office_blue
   step "4/8 Building the web client"
   dry "scripts/web-toolchain.sh install; pnpm --dir web install --frozen-lockfile; node web/scripts/build-human-ui.mjs --addons $client_addons" && return 0
   ( cd "$ROOT"

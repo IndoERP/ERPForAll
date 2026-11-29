@@ -15,7 +15,7 @@ cargo build --release -p erp-cli --bin erp -p erp-ui-compiler-cli --bin erp-ui-c
 eval "$(scripts/web-toolchain.sh env)"
 pnpm --dir web install --frozen-lockfile
 ERP_UI_COMPILER="$PWD/target/release/erp-ui-compile" node web/scripts/build-human-ui.mjs \
-  --addons web,approvals,ai_base,reporting,stock_account,hr,crm,theme_office_blue
+  --addons web,approvals,ai_base,reporting,stock_account,hr,crm,helpdesk,theme_office_blue
 rsync -a --exclude node_modules --exclude target addons/ /srv/erp/addons/
 install -m 0755 target/release/erp /usr/local/bin/erp
 mkdir -p /srv/erp/assets && cp -r web/dist/human-ui/. /srv/erp/assets/

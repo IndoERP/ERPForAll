@@ -1,0 +1,175 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <record id="view_ticket_search" model="ir.ui.view">
+    <field name="name">helpdesk.ticket.search</field><field name="model">helpdesk.ticket</field>
+    <field name="arch" type="xml">
+      <search string="Tickets">
+        <field name="name"/><field name="reference"/><field name="partner_id"/><field name="team_id"/><field name="tag_ids"/>
+        <filter name="open" string="Open" domain="[('state','!=','resolved')]"/>
+        <separator/>
+        <filter name="mine" string="My tickets" domain="[('user_id','=',uid),('state','!=','resolved')]"/>
+        <filter name="unassigned" string="Unassigned" domain="[('user_id','=',False),('state','!=','resolved')]"/>
+        <filter name="waiting" string="Waiting for customer" domain="[('state','=','waiting')]"/>
+        <filter name="risk" string="SLA at risk" domain="[('state','!=','resolved'),('risk_at','!=',False),('risk_at','&lt;=','now')]"/>
+        <filter name="missed_update" string="Update overdue" domain="[('next_update_at','!=',False),('next_update_at','&lt;','now')]"/>
+        <separator/>
+        <filter name="answered" string="First response sent" domain="[('first_response_at','!=',False)]"/>
+        <filter name="resolved" string="Resolved" domain="[('state','=','resolved')]"/>
+        <filter name="rated" string="Rated" domain="[('rating','&gt;',0)]"/>
+        <group>
+          <filter name="by_team" string="Team" context="{'group_by':'team_id'}"/>
+          <filter name="by_agent" string="Agent" context="{'group_by':'user_id'}"/>
+          <filter name="by_stage" string="Stage" context="{'group_by':'stage_id'}"/>
+        </group>
+      </search>
+    </field>
+  </record>
+  <record id="view_ticket_list" model="ir.ui.view">
+    <field name="name">helpdesk.ticket.list</field><field name="model">helpdesk.ticket</field>
+    <field name="arch" type="xml">
+      <list string="Support tickets">
+        <dashboard>
+          <count name="open" string="Open" filter="open" color="info"/>
+          <count name="mine" string="My tickets" filter="mine"/>
+          <count name="unassigned" string="Unassigned" filter="unassigned" color="warning"/>
+          <count name="waiting" string="Waiting for customer" filter="waiting"/>
+          <count name="risk" string="SLA at risk" filter="risk" color="danger"/>
+          <count name="missed_update" string="Update overdue" filter="missed_update" color="danger"/>
+        </dashboard>
+        <field name="priority" widget="priority"/><field name="reference"/><field name="name"/>
+        <field name="partner_id"/><field name="team_id"/><field name="user_id"/><field name="stage_id"/>
+        <field name="next_update_at"/>
+      </list>
+    </field>
+  </record>
+  <record id="view_ticket_board" model="ir.ui.view">
+    <field name="name">helpdesk.ticket.board</field><field name="model">helpdesk.ticket</field>
+    <field name="arch" type="xml">
+      <kanban string="Ticket board" default_group_by="stage_id" records_draggable="1">
+        <templates><t t-name="card">
+          <main><field name="reference"/><field name="name"/><field name="partner_id"/><field name="next_update_at"/></main>
+          <footer><field name="user_id"/><field name="team_id"/><field name="priority" widget="priority"/></footer>
+        </t></templates>
+      </kanban>
+    </field>
+  </record>
+  <record id="view_ticket_form" model="ir.ui.view">
+    <field name="name">helpdesk.ticket.form</field><field name="model">helpdesk.ticket</field>
+    <field name="arch" type="xml">
+      <form string="Support ticket">
+        <header>
+          <button name="action_take" type="object" string="Take ticket" invisible="user_id or state == 'resolved'"/>
+          <button name="action_staff" type="object" string="Assign agent"/>
+          <button name="action_public_conversation" type="object" string="Reply to customer"/>
+          <button name="action_resolve" type="object" string="Resolve" invisible="state == 'resolved'"/>
+          <button name="action_reopen" type="object" string="Reopen" invisible="state != 'resolved'"/>
+        </header>
+        <sheet>
+          <field name="company_id" invisible="1" readonly="1"/>
+          <field name="organization_id" invisible="1" readonly="1"/>
+          <div class="oe_title"><field name="reference" readonly="1"/><h1><field name="name" placeholder="Ticket subject"/></h1></div>
+          <group>
+            <group><field name="partner_id"/><field name="team_id"/><field name="user_id" readonly="1"/><field name="assignment_reason" readonly="1"/></group>
+            <group><field name="stage_id"/><field name="state" readonly="1"/><field name="priority" widget="priority"/><field name="tag_ids" widget="many2many_tags" domain="[('team_id','=',team_id)]"/></group>
+          </group>
+          <notebook>
+            <page name="ticket" string="Customer request">
+              <group><field name="description"/><field name="next_action" readonly="1"/><field name="next_update_at" readonly="1"/></group>
+            </page>
+            <page name="service" string="Service commitments">
+              <group>
+                <group><field name="opened_at" readonly="1"/><field name="response_due_at" readonly="1"/><field name="first_response_at" readonly="1"/><field name="first_response_minutes" readonly="1"/><field name="response_met" readonly="1"/></group>
+                <group><field name="resolution_due_at" readonly="1"/><field name="paused_at" readonly="1"/><field name="resolved_at" readonly="1"/><field name="resolution_work_minutes" readonly="1"/><field name="resolution_met" readonly="1"/><field name="rating" readonly="1"/></group>
+              </group>
+              <field name="cycle_ids" readonly="1"/>
+            </page>
+          </notebook>
+        </sheet>
+        <chatter/>
+      </form>
+    </field>
+  </record>
+  <record id="action_tickets" model="ir.actions.act_window">
+    <field name="name">Support tickets</field><field name="res_model">helpdesk.ticket</field>
+    <field name="view_mode">list,kanban,form</field><field name="view_id" ref="view_ticket_list"/><field name="search_view_id" ref="view_ticket_search"/>
+  </record>
+  <record id="action_board" model="ir.actions.act_window">
+    <field name="name">Ticket board</field><field name="res_model">helpdesk.ticket</field>
+    <field name="view_mode">kanban,list,form</field><field name="view_id" ref="view_ticket_board"/><field name="search_view_id" ref="view_ticket_search"/>
+  </record>
+  <record id="view_backlog_pivot" model="ir.ui.view">
+    <field name="name">view_backlog_pivot</field>
+    <field name="model">helpdesk.ticket</field>
+    <field name="arch" type="xml">
+      <pivot string="Backlog by team" display_quantity="1"><field name="team_id" type="row"/><field name="state" type="col"/></pivot>
+    </field>
+  </record>
+  <record id="action_backlog" model="ir.actions.act_window">
+    <field name="name">Backlog by team</field>
+    <field name="res_model">helpdesk.ticket</field>
+    <field name="view_mode">pivot,list,form</field>
+    <field name="view_id" ref="view_backlog_pivot"/>
+    <field name="domain">[('state','!=','resolved')]</field>
+  </record>
+  <record id="view_response_pivot" model="ir.ui.view">
+    <field name="name">view_response_pivot</field>
+    <field name="model">helpdesk.ticket</field>
+    <field name="arch" type="xml">
+      <pivot string="First response time" display_quantity="1"><field name="team_id" type="row"/><field name="response_met" type="col"/><field name="first_response_minutes" type="measure"/></pivot>
+    </field>
+  </record>
+  <record id="action_response" model="ir.actions.act_window">
+    <field name="name">First response time</field>
+    <field name="res_model">helpdesk.ticket</field>
+    <field name="view_mode">pivot,list,form</field>
+    <field name="view_id" ref="view_response_pivot"/>
+    <field name="domain">[('first_response_at','!=',False)]</field>
+  </record>
+  <record id="view_resolution_pivot" model="ir.ui.view">
+    <field name="name">view_resolution_pivot</field>
+    <field name="model">helpdesk.ticket</field>
+    <field name="arch" type="xml">
+      <pivot string="Resolution time" display_quantity="1"><field name="team_id" type="row"/><field name="resolution_met" type="col"/><field name="resolution_work_minutes" type="measure"/></pivot>
+    </field>
+  </record>
+  <record id="action_resolution" model="ir.actions.act_window">
+    <field name="name">Resolution time</field>
+    <field name="res_model">helpdesk.ticket</field>
+    <field name="view_mode">pivot,list,form</field>
+    <field name="view_id" ref="view_resolution_pivot"/>
+    <field name="domain">[('state','=','resolved')]</field>
+  </record>
+  <record id="view_rating_pivot" model="ir.ui.view">
+    <field name="name">view_rating_pivot</field>
+    <field name="model">helpdesk.ticket</field>
+    <field name="arch" type="xml">
+      <pivot string="Customer ratings" display_quantity="1"><field name="team_id" type="row"/><field name="rating" type="col"/></pivot>
+    </field>
+  </record>
+  <record id="action_rating" model="ir.actions.act_window">
+    <field name="name">Customer ratings</field>
+    <field name="res_model">helpdesk.ticket</field>
+    <field name="view_mode">pivot,list,form</field>
+    <field name="view_id" ref="view_rating_pivot"/>
+    <field name="domain">[('rating','&gt;',0)]</field>
+  </record>
+  <record id="view_cycle_list" model="ir.ui.view">
+    <field name="name">helpdesk.sla.cycle.list</field><field name="model">helpdesk.sla.cycle</field>
+    <field name="arch" type="xml"><list string="Resolution history" create="0" edit="0" delete="0">
+      <field name="ticket_id"/><field name="team_id"/><field name="started_at"/><field name="due_at"/>
+      <field name="ended_at"/><field name="met"/><field name="working_minutes"/>
+    </list></field>
+  </record>
+  <record id="view_cycle_pivot" model="ir.ui.view">
+    <field name="name">helpdesk.sla.cycle.pivot</field><field name="model">helpdesk.sla.cycle</field>
+    <field name="arch" type="xml"><pivot string="Resolution history" display_quantity="1">
+      <field name="team_id" type="row"/><field name="met" type="col"/>
+      <field name="working_minutes" type="measure"/>
+    </pivot></field>
+  </record>
+  <record id="action_cycle_history" model="ir.actions.act_window">
+    <field name="name">Resolution history</field><field name="res_model">helpdesk.sla.cycle</field>
+    <field name="view_mode">pivot,list</field><field name="view_id" ref="view_cycle_pivot"/>
+  </record>
+</erp>

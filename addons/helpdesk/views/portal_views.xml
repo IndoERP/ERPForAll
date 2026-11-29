@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <record id="portal_tickets_action" model="ir.actions.client">
+    <field name="name">My Support Tickets</field>
+    <field name="tag">helpdesk.my_tickets</field>
+  </record>
+  <record id="portal_grant_list" model="ir.ui.view">
+    <field name="name">helpdesk.portal.grant.list</field>
+    <field name="model">helpdesk.portal.grant</field>
+    <field name="arch" type="xml"><list string="Customer Supervisors">
+      <field name="contact_id"/><field name="organization_id"/><field name="company_id"/>
+    </list></field>
+  </record>
+  <record id="portal_grant_form" model="ir.ui.view">
+    <field name="name">helpdesk.portal.grant.form</field>
+    <field name="model">helpdesk.portal.grant</field>
+    <field name="arch" type="xml"><form string="Customer Supervisor">
+      <sheet><group>
+        <field name="company_id"/><field name="organization_id" domain="[('parent_id','=',False)]"/>
+        <field name="contact_id" domain="[('commercial_partner_id','=',organization_id)]"/>
+      </group></sheet>
+    </form></field>
+  </record>
+  <record id="portal_grants_action" model="ir.actions.act_window">
+    <field name="name">Customer Supervisors</field><field name="res_model">helpdesk.portal.grant</field>
+    <field name="view_mode">list,form</field>
+  </record>
+  <menuitem id="menu_customer_supervisors" name="Customer Supervisors" parent="menu_configuration"
+    action="portal_grants_action" sequence="90" groups="helpdesk.group_helpdesk_manager"/>
+</erp>

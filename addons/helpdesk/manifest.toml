@@ -1,0 +1,22 @@
+name = "Helpdesk"
+summary = "Support teams, customer tickets, service commitments and after-sales follow-up"
+version = "1.0.0"
+license = "MIT OR Apache-2.0"
+author = "ERPForAll"
+category = "Services"
+application = true
+icon = "lucide:headset"
+depends = ["base", "web", "mail"]
+data = [
+    "security/groups.xml",
+    "security/ir.access.csv",
+    "security/ir.access-portal.csv",
+    "security/ir.access-mailbox.csv",
+    "data/helpdesk_data.xml",
+    "views/configuration.xml",
+    "views/tickets.xml",
+    "views/menus.xml",
+    "views/portal_views.xml",
+    "views/mailbox.xml",
+]
+demo = ["demo/tickets.xml"]

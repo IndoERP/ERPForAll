@@ -56,12 +56,22 @@ pub static DESCRIPTORS: &[&AddonDescriptor] = &[
     &erp_addon_point_of_sale::ADDON,
     &erp_addon_pos_restaurant::ADDON,
     &erp_addon_project::ADDON,
+    &erp_addon_helpdesk::ADDON,
+    &erp_addon_helpdesk_project::ADDON,
+    &erp_addon_helpdesk_sale::ADDON,
+    &erp_addon_helpdesk_stock::ADDON,
+    &erp_addon_helpdesk_account::ADDON,
 ];
 
 /// Expected SQL registrations of native addons; independent of the linked declarations.
 pub static SQL_MANIFESTS: &[&erp_registry::SqlObjectManifest] = &[
     &erp_addon_account::reconcile::history_guard::MANIFEST,
     &erp_addon_stock::schema_guards::MANIFEST,
+    &erp_addon_helpdesk::BRIDGE_SQL,
+    &erp_addon_helpdesk_project::SQL_MANIFEST,
+    &erp_addon_helpdesk_sale::SQL_MANIFEST,
+    &erp_addon_helpdesk_stock::SQL_MANIFEST,
+    &erp_addon_helpdesk_account::SQL_MANIFEST,
     &erp_addon_stock_account::history_guards::MANIFEST,
     &erp_addon_valuation::MANIFEST,
     &erp_addon_account_reporting::schema::MANIFEST,
