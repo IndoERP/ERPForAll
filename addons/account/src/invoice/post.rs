@@ -2,7 +2,7 @@
 //! The posting service (`action_post`) calls [`check_postable`] and
 //! [`before_post`]; both do nothing for entries that are not invoices.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use erp_sdk::prelude::*;
 
@@ -58,8 +58,34 @@ fn decimal(cell: &Cell) -> Result<Decimal> {
 ///
 /// A user error listing every refused invoice and why.
 pub async fn check_postable(tx: &mut Transaction, env: &Env, moves: &[i64]) -> Result<()> {
+    validate_invoices(tx, env, moves).await.map(|_| ())
+}
+
+/// Persist the exact caller-visible payment instructions validated in the same posting transaction.
+pub(crate) async fn check_and_snapshot(tx: &mut Transaction, env: &Env, ids: &[i64]) -> Result<()> {
+    let snapshots = validate_invoices(tx, env, ids).await?;
+    let instructions: Vec<Option<String>> =
+        ids.iter().map(|id| snapshots.get(id).cloned()).collect();
+    tx.execute(
+        "UPDATE account_move m SET issued_bank_instructions = s.instructions
+        FROM unnest($1::int8[], $2::text[]) AS s(id, instructions)
+        WHERE m.id = s.id AND m.issued_bank_instructions IS DISTINCT FROM s.instructions",
+        &[&ids, &instructions],
+    )
+    .await?;
+    env.records("account.move")?
+        .browse(ids.iter().copied())?
+        .modified_external(tx, &["issued_bank_instructions"])
+        .await
+}
+
+async fn validate_invoices(
+    tx: &mut Transaction,
+    env: &Env,
+    moves: &[i64],
+) -> Result<BTreeMap<i64, String>> {
     if moves.is_empty() {
-        return Ok(());
+        return Ok(BTreeMap::new());
     }
     let records = env.records("account.move")?.browse(moves.iter().copied())?;
     let types = records.cells(tx, "move_type").await?;
@@ -79,8 +105,9 @@ pub async fn check_postable(tx: &mut Transaction, env: &Env, moves: &[i64]) -> R
         .map(|(id, _)| *id)
         .collect();
     if invoices.is_empty() {
-        return Ok(());
+        return Ok(BTreeMap::new());
     }
+    let banks = records.cells(tx, "partner_bank_id").await?;
     let with_lines: BTreeSet<i64> = {
         let lines = env
             .records("account.move.line")?
@@ -100,6 +127,58 @@ pub async fn check_postable(tx: &mut Transaction, env: &Env, moves: &[i64]) -> R
         }
         owners
     };
+    let companies = records.cells(tx, "company_id").await?;
+    let mut groups = BTreeMap::<(i64, bool, Option<i64>), Vec<(i64, i64)>>::new();
+    for (i, id) in ids.iter().enumerate() {
+        let Some(kind) = kinds[i].as_deref() else {
+            continue;
+        };
+        let Some(bank) = id_cell(Some(nth(&banks, i, "partner_bank_id")?), "partner_bank_id")?
+        else {
+            continue;
+        };
+        let company = id_cell(Some(nth(&companies, i, "company_id")?), "company_id")?
+            .ok_or_else(|| Error::invariant("an invoice has no company"))?;
+        let inbound = super::bank::side(kind) == Some(super::bank::Side::Inbound);
+        let partner = if inbound {
+            None
+        } else {
+            id_cell(Some(nth(&partners, i, "partner_id")?), "partner_id")?
+        };
+        groups
+            .entry((company, inbound, partner))
+            .or_default()
+            .push((*id, bank));
+    }
+    let mut eligible = BTreeSet::new();
+    for ((company, inbound, partner), group) in groups {
+        let kind = if inbound { "out_invoice" } else { "in_invoice" };
+        if let Some(holder) = super::bank::bank_partner(tx, env, company, kind, partner).await? {
+            let wanted: Vec<i64> = group.iter().map(|(_, bank)| *bank).collect();
+            let banks: BTreeSet<_> = env
+                .records("res.partner.bank")?
+                .search(
+                    tx,
+                    &Domain::and([
+                        super::bank::fitting(holder, company)?,
+                        Domain::condition("active", Operator::Eq, true)?,
+                        Domain::condition("id", Operator::In, wanted)?,
+                    ]),
+                )
+                .await?
+                .ids()
+                .into_iter()
+                .collect();
+            eligible.extend(
+                group
+                    .into_iter()
+                    .filter(|(_, bank)| banks.contains(bank))
+                    .map(|(id, _)| id),
+            );
+        }
+    }
+    let mut bank_instructions = BTreeMap::<i64, String>::new();
+    let mut snapshots = BTreeMap::new();
     let mut problems = Vec::new();
     for (i, id) in ids.iter().enumerate() {
         let Some(kind) = kinds.get(i).and_then(Option::as_ref) else {
@@ -131,12 +210,57 @@ pub async fn check_postable(tx: &mut Transaction, env: &Env, moves: &[i64]) -> R
                 "{what} {id}: enter the bill date before confirming."
             ));
         }
+        if let Some(bank) = id_cell(Some(nth(&banks, i, "partner_bank_id")?), "partner_bank_id")? {
+            if !eligible.contains(id) {
+                problems.push(format!("{what} {id}: the recipient bank account is archived or unavailable for this document; choose an active account before confirming."));
+            } else if kind.as_ref() == "out_invoice" {
+                let instructions = match bank_instructions.entry(bank) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(payment_instructions(tx, env, bank).await?)
+                    }
+                };
+                snapshots.insert(*id, instructions.clone());
+            }
+        }
     }
     if problems.is_empty() {
-        Ok(())
+        Ok(snapshots)
     } else {
         Err(Error::user(problems.join("\n")))
     }
+}
+
+/// Use the same field and record permissions as the draft invoice report.
+async fn payment_instructions(tx: &mut Transaction, env: &Env, bank: i64) -> Result<String> {
+    let bank = env.records("res.partner.bank")?.browse([bank])?;
+    let number = text(&bank.cell(tx, "account_number").await?, "account_number")?
+        .ok_or_else(|| Error::invariant("a recipient bank account has no number"))?;
+    let mut instructions = number.to_string();
+    if let Some(name) = text(&bank.cell(tx, "bank_name").await?, "bank_name")? {
+        instructions.push_str(&format!(" - {name}"));
+    }
+    if let Some(bic) = text(&bank.cell(tx, "bank_bic").await?, "bank_bic")? {
+        instructions.push_str(&format!(" (BIC {bic})"));
+    }
+    let holder = match text(&bank.cell(tx, "holder_name").await?, "holder_name")? {
+        Some(name) if !name.is_empty() => Some(name),
+        _ => {
+            let owner = id_cell(Some(&bank.cell(tx, "partner_id").await?), "partner_id")?
+                .ok_or_else(|| Error::invariant("a bank account has no holder"))?;
+            text(
+                &env.records("res.partner")?
+                    .browse([owner])?
+                    .cell(tx, "name")
+                    .await?,
+                "name",
+            )?
+        }
+    };
+    if let Some(name) = holder {
+        instructions.push_str(&format!(" · Account holder: {name}"));
+    }
+    Ok(instructions)
 }
 
 /// Gives the customer documents among `moves` that have no invoice date today's date in the

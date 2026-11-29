@@ -5,6 +5,15 @@ use erp_sdk::prelude::*;
 pub struct PosConfig {
     #[field(many2many, comodel = "res.users", string = "Middleware event readers")]
     pub event_reader_ids: Vec<RecId>,
+    #[field(text, compute = "_overview_card", string = "POS overview")]
+    pub overview_card: Option<Arc<str>>,
+    #[field(
+        many2one,
+        comodel = "pos.session",
+        compute = "_dashboard",
+        string = "Last closed shift"
+    )]
+    pub last_closed_session_id: Option<RecId>,
     #[field(char, compute = "_dashboard", string = "Shift status")]
     pub shift_status: Option<Arc<str>>,
     #[field(
@@ -221,6 +230,15 @@ pub struct PosSession {
     pub closing_note: Option<Arc<str>>,
     #[field(many2one, comodel = "account.move", ondelete = "restrict")]
     pub move_id: Option<RecId>,
+    #[field(
+        many2one,
+        comodel = "account.move",
+        string = "Closing Journal Entry",
+        compute = "_closing_journal",
+        compute_sudo = false,
+        readonly = true
+    )]
+    pub closing_journal_id: Option<RecId>,
     #[field(one2many, comodel = "pos.order", inverse_name = "session_id")]
     pub order_ids: Vec<RecId>,
     #[field(one2many, comodel = "pos.cash.event", inverse_name = "session_id")]

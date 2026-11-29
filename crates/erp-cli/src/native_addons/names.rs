@@ -16,6 +16,7 @@ pub const LINKED: &[&str] = &[
     "approvals",
     "crm",
     "sale_crm",
+    "web_gantt",
     "web_map",
     "acceptance_notes",
     "theme_office_blue",
@@ -51,6 +52,7 @@ pub const LINKED: &[&str] = &[
     "membership",
     "point_of_sale",
     "pos_restaurant",
+    "project",
 ];
 
 /// The reason for an addon that is only its manifest and its dependency declaration: offering it

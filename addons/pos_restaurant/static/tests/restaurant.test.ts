@@ -46,19 +46,25 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
     const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
     const ok = (data: unknown) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
 
+    const filters = body["domain"] as unknown[][] | undefined;
+    const takeaway = filters?.some(f => f[0] === "config_id" && f[2] === 8);
     if (path.endsWith("/pos.config/search_read")) {
-      return ok([{
+      expect(body["context"]).toMatchObject({allowed_company_ids: [10]});
+      expect(filters).toContainEqual(["active", "=", true]);
+      expect(filters).toContainEqual(["company_id", "=", 10]);
+      const dineIn = {
         id: 7, name: "Gerai Jakarta", code: "JKT-01",
         company_id: [10, "PT Nusantara Kopi"], currency_id: [12, currency],
         membership_program_id: null, cash_tolerance: "1000",
         shift_status: "Open", shift_cashier_id: [5, "Rina Wijaya"],
         shift_sales: "0", shift_refunds: "0", last_variance: "0",
-      }]);
+      };
+      return ok(currency === "IDR" ? [dineIn, { ...dineIn, id: 8, code: "TAKE", name: "Takeaway Sudirman" }] : [dineIn]);
     }
     if (path.endsWith("/pos.session/search_read")) {
       return ok([{
-        id: 31, name: "JKT-01 Shift Pagi", config_id: [7, "Gerai Jakarta"],
-        company_id: [10, "PT Nusantara Kopi"], cashier_id: [5, "Rina Wijaya"],
+        id: takeaway ? 32 : 31, name: takeaway ? "Takeaway morning" : "JKT-01 Shift Pagi", config_id: takeaway ? [8, "Takeaway Sudirman"] : [7, "Gerai Jakarta"],
+        company_id: [10, "PT Nusantara Kopi"], cashier_id: takeaway ? [6, "Dewi"] : [5, "Rina Wijaya"],
         currency_id: [12, currency], state: "open",
         starts_at: "2026-11-29 08:00:00", ends_at: "2026-11-29 17:00:00",
         opening_cash: "200000", counted_cash: "0", expected_cash: "0",
@@ -68,6 +74,7 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
     if (path.endsWith("/res.currency/read")) return ok([{ symbol: currency === "USD" ? "$" : "Rp", position: "before" }]);
     if (path.endsWith("/pos.session/catalog_v1")) return ok(JAKARTA_CATALOG_FIXTURE);
     if (path.endsWith("/pos.restaurant.floor/search_read")) {
+      if (takeaway) return ok([]);
       return ok([{ id: 1, name: "Ruang Makan", config_id: [7, "Gerai Jakarta"], sequence: 10 }]);
     }
     if (path.endsWith("/pos.restaurant.table/search_read")) {
@@ -77,9 +84,11 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
       ]);
     }
     if (path.endsWith("/pos.restaurant.station/search_read")) {
+      if (takeaway) return ok([]);
       return ok([{ id: 1, name: "Dapur Utama", config_id: [7, "Gerai Jakarta"] }]);
     }
     if (path.endsWith("/pos.restaurant.check/search_read")) {
+      if (filters?.some(f => f[0] === "session_id" && f[2] === 32)) return ok([]);
       return ok(lines.length > 0 || checkRev > 1 ? [checkRow()] : []);
     }
     if (path.endsWith("/pos.restaurant.check/read")) return ok([checkRow()]);
@@ -153,6 +162,8 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
 
   const rpc = new RpcClient(fetcher, () => {});
   const tasks: Promise<unknown>[] = [];
+  const openMenuAction = vi.fn(async () => {});
+  const open = vi.fn(async (_action: { params: Record<string, unknown> }) => {});
   const env = {
     host,
     panel: document.createElement("div"),
@@ -166,11 +177,14 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
     restored: null,
     run: (job: () => Promise<void>) => { tasks.push(job()); },
     notice: vi.fn(),
-    open: vi.fn(async () => {}),
+    openMenuAction,
+    open,
   } as unknown as ClientActionEnvironment;
 
   const bridge = new MockDeviceBridge();
-  const handle = await restaurantTerminal(env, { bridge, pollIntervalMs: 60_000 });
+  const mount = (params: Record<string, unknown>, restored: unknown = null) =>
+    restaurantTerminal({...env, action: {...env.action, params}, restored}, { bridge, pollIntervalMs: 60_000 });
+  let handle = await mount({});
 
   const flush = async () => {
     await Promise.all(tasks.splice(0, tasks.length));
@@ -183,6 +197,13 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
     return b!;
   };
 
+  if (currency === "IDR") {
+    expect(host.textContent).toContain("Choose a restaurant register");
+    findBtn("Gerai Jakarta").click(); await flush();
+    const destination = open.mock.lastCall![0];
+    expect(destination).toMatchObject({ tag: "pos_restaurant.terminal", params: { config_id: 7 } });
+    handle.dispose(); handle = await mount(destination.params);
+  }
   // 1. Click Meja 01 to open check
   findBtn("Meja 01").click();
   await flush();
@@ -192,7 +213,17 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
   expect(host.querySelector(".pos-product-price")?.textContent).toContain(symbol);
 
   // 2. Add item triggers simulated 409 revision conflict -> reloads rev 2 -> Confirm & Retry succeeds at rev 3!
+  const note = host.querySelector<HTMLInputElement>('input[placeholder="Kitchen note (optional)"]')!;
+  note.value = "Less ice"; note.dispatchEvent(new Event("input"));
+  findBtn("Switch register").click();
+  expect(host.textContent).toContain("Apply or clear the pending item change");
+  findBtn("Back to dashboard").click();
+  expect(openMenuAction).not.toHaveBeenCalled();
+  expect(host.querySelector<HTMLInputElement>('input[placeholder="Kitchen note (optional)"]')?.value).toBe("Less ice");
   findBtn("Add Item").click();
+  findBtn("Back to dashboard").click();
+  expect(host.textContent).toContain("Finish the current operation");
+  expect(openMenuAction).not.toHaveBeenCalled();
   await flush();
   expect(host.textContent).toContain("Check changed on another device");
   expect(host.textContent).toContain("latest rev #2");
@@ -201,6 +232,32 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
   expect(host.textContent).toContain("Kelas Seduh Kopi");
   expect(host.textContent).toContain("rev 3");
 
+  if (currency === "IDR") {
+    const saved = handle.captureState?.();
+    findBtn("Switch register").click();
+    expect(host.textContent).toContain("Choose a restaurant register");
+    findBtn("Takeaway Sudirman").click(); await flush();
+    let destination = open.mock.lastCall![0];
+    expect(destination.params).toMatchObject({ config_id: 8 });
+    handle.dispose(); handle = await mount(destination.params);
+    expect(host.textContent).toContain("Takeaway morning");
+    expect(host.textContent).not.toContain("Meja 01");
+    findBtn("Retail Terminal").click(); await flush();
+    expect(open.mock.lastCall![0]).toMatchObject({ tag: "point_of_sale.terminal", params: { config_id: 8 } });
+    expect(open.mock.lastCall![0].params).not.toHaveProperty("session_id");
+    findBtn("Switch register").click(); findBtn("Gerai Jakarta").click(); await flush();
+    destination = open.mock.lastCall![0];
+    handle.dispose(); handle = await mount(destination.params, saved);
+    expect(host.textContent).toContain("Meja 01 · rev 3");
+    findBtn("Back to dashboard").click(); await flush();
+    expect(openMenuAction).toHaveBeenCalledExactlyOnceWith("point_of_sale.config_board_window");
+    openMenuAction.mockClear();
+    handle.dispose(); handle = await mount({config_id: 7});
+    findBtn("Meja 01").click(); await flush();
+    expect(host.textContent).toContain("Meja 01 · rev 3");
+    expect(lines).toHaveLength(1);
+    expect(addAttempts).toBe(2);
+  }
   // 3. Send Course 1 dispatches kitchen print job
   findBtn("Send Course 1").click();
   await flush();
@@ -226,11 +283,18 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
   await flush();
   findBtn("Add Tender").click();
   await flush();
+  findBtn("Switch register").click();
+  expect(host.textContent).toContain("Finish or cancel the payment before leaving the register.");
+  findBtn("Back to dashboard").click();
+  expect(openMenuAction).not.toHaveBeenCalled();
   findBtn("Confirm Checkout").click();
   await flush();
   expect(host.textContent).toContain("POS/10/31/reg-jkt-6c425ac0");
 
   expect(host.querySelector(".pos-receipt-paper")?.textContent).toContain(symbol);
+  findBtn("Back to dashboard").click();
+  await flush();
+  expect(openMenuAction).toHaveBeenCalledExactlyOnceWith("point_of_sale.config_board_window");
   handle.dispose();
   expect(host.children.length).toBe(0);
 });

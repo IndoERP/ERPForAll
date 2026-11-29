@@ -43,7 +43,25 @@ fn shipped_business_apps_have_operational_homes_and_active_menus_have_icons() {
     let (graph, dropped) = ModuleGraph::build(&manifests, &states, LoadMode::Load).unwrap();
     assert!(dropped.is_empty(), "{dropped:?}");
 
-    let mut menus = BTreeMap::new();
+    // Start with the actions stored on these containers before the navigation upgrade.
+    // A menuitem without an action keeps its old value when the module is reloaded.
+    let legacy_homes = [
+        ("approvals.approvals_menu", "approvals.overview_window"),
+        ("ai_base.workspace_menu", "ai_base.workspace_action"),
+        ("membership.menu_membership", "membership.action_cards"),
+    ];
+    let mut menus: BTreeMap<_, _> = legacy_homes
+        .iter()
+        .map(|&(root, action)| {
+            (
+                root.to_owned(),
+                Menu {
+                    action: Some(action.to_owned()),
+                    ..Menu::default()
+                },
+            )
+        })
+        .collect();
     for node in graph.plain_load_order() {
         let module = node.name().as_str();
         for path in node
@@ -65,6 +83,18 @@ fn shipped_business_apps_have_operational_homes_and_active_menus_have_icons() {
                             match (field.name(), field.value()) {
                                 ("web_icon", FieldValue::Text(icon)) => {
                                     menu.icon = Some(icon.clone())
+                                }
+                                ("action", FieldValue::Eval { expr, .. }) => {
+                                    // The loader maps None to a null reference. Boolean False is
+                                    // a distinct value and cannot be assigned to ir.ui.menu.action.
+                                    let ast = erp_expr::parse(expr.as_str()).unwrap();
+                                    let value = erp_expr::eval_ast(
+                                        &ast,
+                                        &erp_expr::EvalContext::standard(),
+                                    )
+                                    .unwrap();
+                                    assert_eq!(value, erp_expr::ExprValue::None, "{key}.action");
+                                    menu.action = None;
                                 }
                                 ("active", FieldValue::Eval { expr, .. }) => {
                                     menu.active = match expr.as_str() {
@@ -100,6 +130,32 @@ fn shipped_business_apps_have_operational_homes_and_active_menus_have_icons() {
         "Missing first-party menu icons: {missing:?}"
     );
     assert!(!menus["crm.menu_submit_lead"].active);
+    for (root, _) in legacy_homes {
+        assert!(menus[root].action.is_none(), "Upgrade must clear {root}");
+    }
+    for (archived, canonical) in [
+        (
+            "purchase.menu_purchase_config_supplierinfo",
+            "purchase.menu_purchase_supplierinfo",
+        ),
+        (
+            "stock.menu_stock_orderpoint",
+            "stock.menu_stock_operations_replenishment",
+        ),
+    ] {
+        assert!(!menus[archived].active && menus[canonical].active);
+        assert!(menus[canonical].action.is_some());
+        assert_eq!(menus[archived].action, menus[canonical].action);
+    }
+    assert!(!menus["hr.hr_employee_menu"].active);
+    assert_eq!(
+        menus["crm.menu_attainment"].action.as_deref(),
+        Some("crm.quota_attainment_window")
+    );
+    assert_eq!(
+        menus["crm.menu_quotas"].action.as_deref(),
+        Some("crm.quota_window")
+    );
     for (root, action) in [
         ("crm.menu_crm", "crm.overview_action"),
         (
@@ -114,7 +170,12 @@ fn shipped_business_apps_have_operational_homes_and_active_menus_have_icons() {
             "product.menu_product_root",
             "product.catalog_overview_action",
         ),
-        ("hr.hr_menu_root", "hr.employee_overview_action"),
+        ("hr.hr_menu_root", "hr.workforce_overview_action"),
+        (
+            "point_of_sale.menu_pos",
+            "point_of_sale.config_board_window",
+        ),
+        ("membership.menu_membership", "membership.action_cards"),
         ("approvals.approvals_menu", "approvals.overview_window"),
         (
             "account.menu_finance",

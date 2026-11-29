@@ -342,7 +342,7 @@ pub async fn post_moves(tx: &mut Transaction, moves: &Records) -> Result<()> {
         crate::invoice::sync_lines(tx, moves.env(), &ids).await?;
         super::refresh_entry_totals(tx, &ids).await?;
         tx.flush().await?;
-        crate::invoice::post::check_postable(tx, moves.env(), &ids).await?;
+        crate::invoice::post::check_and_snapshot(tx, moves.env(), &ids).await?;
         crate::invoice::post::before_post(tx, moves.env(), &ids).await?;
         tx.flush().await?;
         let headers = read_headers(tx, &ids).await?;

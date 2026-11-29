@@ -269,6 +269,7 @@ The total with taxes and
     <field name="view_mode">list,kanban,calendar,form</field>
     <field name="view_id" ref="view_quotation_tree"/>
     <field name="search_view_id" ref="view_sales_order_filter"/>
+    <field name="context">{'search_default_draft': 1}</field>
   </record>
   <record id="action_quotations_list" model="ir.actions.act_window.view">
     <field name="act_window_id" ref="action_quotations"/>
@@ -289,6 +290,7 @@ The total with taxes and
     <field name="view_mode">list,kanban,calendar,form</field>
     <field name="view_id" ref="view_order_tree"/>
     <field name="search_view_id" ref="view_sales_order_filter"/>
+    <field name="context">{'search_default_sales': 1}</field>
   </record>
   <record id="action_orders_list" model="ir.actions.act_window.view">
     <field name="act_window_id" ref="action_orders"/>

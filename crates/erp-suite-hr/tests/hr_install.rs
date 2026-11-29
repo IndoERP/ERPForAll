@@ -38,11 +38,13 @@ fn system(db: &TestDb) -> ModuleSystem {
     ModuleSystem::builder(db.pool().clone(), index)
         .native_artifact_identities(identities)
         .view_types(erp_addon_web::view_type_contributions())
+        .view_types(erp_addon_web_gantt::view_type_contributions())
         .require_core_tables(erp_security::auth::core_tables())
         .require_core_tables(erp_addon_base::partner_hierarchy::core_tables())
         .code([
             &erp_addon_base::ADDON,
             &erp_addon_web::ADDON,
+            &erp_addon_web_gantt::ADDON,
             &erp_addon_mail::ADDON,
             &erp_addon_uom::ADDON,
             &erp_addon_hr::ADDON,
@@ -254,6 +256,11 @@ async fn install() {
     assert_eq!(
         names(&client, "ir.ui.view").await,
         [
+            "attendance_changes_list",
+            "attendance_correction_form",
+            "attendance_form",
+            "attendance_list",
+            "attendance_search",
             "employee_overview_list",
             "hr_department_view_form",
             "hr_department_view_hierarchy",
@@ -302,15 +309,24 @@ async fn install() {
             "hr_work_schedule_view_list",
             "report_employee_badge",
             "report_employee_badge_document",
+            "shift_calendar",
+            "shift_form",
+            "shift_gantt",
+            "shift_list",
+            "shift_search",
         ]
     );
     assert_eq!(
         names(&client, "ir.actions.act_window").await,
         [
+            "attendance_add_missing",
+            "attendance_changes",
+            "attendance_records",
             "employee_overview_action",
             "hr_department_action",
             "hr_departure_reason_action",
             "hr_employee_action",
+            "hr_employee_activity_action",
             "hr_employee_category_action",
             "hr_employee_directory_action",
             "hr_employee_reporting_action",
@@ -324,11 +340,17 @@ async fn install() {
             "hr_skills_reporting_action",
             "hr_work_location_action",
             "hr_work_schedule_action",
+            "shift_window",
         ]
     );
     assert_eq!(
         names(&client, "ir.ui.menu").await,
         [
+            "attendance_menu",
+            "attendance_menu_changes",
+            "attendance_menu_missing",
+            "attendance_menu_records",
+            "attendance_menu_self",
             "hr_config_employee_menu",
             "hr_config_recruitment_menu",
             "hr_config_skills_menu",
@@ -345,6 +367,7 @@ async fn install() {
             "hr_learning_menu",
             "hr_menu_root",
             "hr_overview_menu",
+            "hr_reporting_activities_menu",
             "hr_reporting_contracts_menu",
             "hr_reporting_headcount_menu",
             "hr_reporting_menu",
@@ -354,6 +377,16 @@ async fn install() {
             "hr_skill_type_menu",
             "hr_work_location_menu",
             "hr_work_schedule_menu",
+            "shift_roster_menu",
+        ]
+    );
+
+    assert_eq!(
+        names(&client, "ir.actions.client").await,
+        [
+            "attendance_self",
+            "shift_roster_action",
+            "workforce_overview_action"
         ]
     );
 
@@ -400,7 +433,12 @@ async fn install() {
         .get(0);
     assert_eq!(installed, hr_version());
 
-    for model in ["hr.job", "hr.employee", "hr.department"] {
+    for model in [
+        "hr.job",
+        "hr.employee",
+        "hr.department",
+        "hr.employee.shift",
+    ] {
         assert_eq!(
             access(&client, model).await,
             [
@@ -487,6 +525,10 @@ async fn install() {
         ("hr.employee.type", &["list", "form"][..]),
         ("hr.work.location", &["list", "form"][..]),
         ("hr.work.schedule", &["list", "form"][..]),
+        (
+            "hr.employee.shift",
+            &["calendar", "gantt", "list", "form", "search"][..],
+        ),
         ("hr.departure.reason", &["list", "form"][..]),
         ("hr.employee.category", &["list", "form"][..]),
         ("hr.employee.version", &["list", "form"][..]),
@@ -586,6 +628,16 @@ fn hr_demo_loads_cleanly() {
                         .unwrap()
                         .get(0);
                     assert_eq!(emp_count, 12, "expected 12 demo employees");
+                    let shift_count: i64 = client
+                        .query_one(
+                            "SELECT count(*) FROM hr_employee_shift s JOIN hr_employee e ON e.id = s.employee_id \
+                             WHERE s.company_id = e.company_id AND s.end_at > s.start_at",
+                            &[],
+                        )
+                        .await
+                        .unwrap()
+                        .get(0);
+                    assert_eq!(shift_count, 4, "expected four valid demo shifts");
                     assert_eq!(
                         dept_count, 8,
                         "expected 7 demo departments and the default one"

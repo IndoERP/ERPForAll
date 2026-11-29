@@ -11,6 +11,18 @@ use erp_sdk::prelude::*;
 struct ReceiptQuantity {
     #[field(selection, selection_add = [("stock_moves", "Stock Moves")], ondelete = [("stock_moves", "set default")])]
     qty_received_method: Option<Arc<str>>,
+    /// A linked receipt line still has ordered units outstanding, including after partial receipts.
+    #[field(
+        boolean,
+        compute = "_compute_awaiting_receipt",
+        store = true,
+        string = "Awaiting Receipt"
+    )]
+    awaiting_receipt: bool,
+}
+
+fn is_awaiting_receipt(method: Option<&str>, ordered: Decimal, received: Decimal) -> bool {
+    method == Some("stock_moves") && received < ordered
 }
 
 fn decode(error: impl std::error::Error + Send + Sync + 'static) -> Error {
@@ -89,6 +101,29 @@ pub(crate) async fn refresh(tx: &mut Transaction, lines: &Records) -> Result<()>
 
 #[methods(PurchaseOrderLine, addon = "purchase_stock")]
 impl ReceiptQuantity {
+    #[compute(depends = ["product_qty", "qty_received", "qty_received_method"])]
+    async fn _compute_awaiting_receipt(
+        this: &RecordSet<PurchaseOrderLine>,
+        tx: &mut Transaction,
+        out: &mut Assign<'_, PurchaseOrderLine>,
+    ) -> Result<()> {
+        let ordered = this.mapped(tx, PurchaseOrderLine::PRODUCT_QTY).await?;
+        let received = this.mapped(tx, PurchaseOrderLine::QTY_RECEIVED).await?;
+        let methods = this
+            .mapped(tx, PurchaseOrderLine::QTY_RECEIVED_METHOD)
+            .await?;
+        for (index, ((quantity, receipt), method)) in
+            ordered.into_iter().zip(received).zip(methods).enumerate()
+        {
+            out.set(
+                index,
+                ReceiptQuantity::AWAITING_RECEIPT,
+                is_awaiting_receipt(method.as_deref(), quantity, receipt),
+            )?;
+        }
+        Ok(())
+    }
+
     #[method(override)]
     async fn write(
         this: &RecordSet<PurchaseOrderLine>,
@@ -164,4 +199,26 @@ async fn backfill_received(tx: &mut Transaction, _from: &SemverVersion) -> Resul
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_outstanding_stock_quantities_need_a_receipt() {
+        let ordered = Decimal::from(10);
+        for (method, received, waiting) in [
+            ("stock_moves", 0, true),
+            ("stock_moves", 4, true),
+            ("stock_moves", 10, false),
+            ("stock_moves", 11, false),
+            ("manual", 0, false),
+        ] {
+            assert_eq!(
+                is_awaiting_receipt(Some(method), ordered, Decimal::from(received)),
+                waiting
+            );
+        }
+    }
 }

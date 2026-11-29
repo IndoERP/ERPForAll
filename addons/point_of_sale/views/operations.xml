@@ -14,6 +14,7 @@
     </field>
   </record>
   <record id="config_window" model="ir.actions.act_window">
+    <field name="group_ids" eval="[(4, ref('point_of_sale.group_manager'), 0)]"/>
     <field name="name">Registers</field>
     <field name="res_model">pos.config</field>
     <field name="view_mode">list,form</field>
@@ -152,7 +153,7 @@
                   <field name="counted_cash" readonly="1" />
                   <field name="cash_difference" readonly="1" />
                   <field name="closing_note" readonly="1" />
-                  <field name="move_id" readonly="1" />
+                  <field name="closing_journal_id" readonly="1" />
                 </group>
               </group>
             </page>
@@ -439,19 +440,75 @@
     <field name="name">pos.config.config_board</field>
     <field name="model">pos.config</field>
     <field name="arch" type="xml">
-      <kanban string="Register Overview" quick_create="0" records_draggable="0">
+      <kanban string="Point of Sale Dashboard" create="0" can_open="0" quick_create="0" records_draggable="0">
         <templates><t t-name="card">
-          <main><field name="name"/><field name="shift_status" widget="badge"/><field name="shift_cashier_id" widget="many2one_avatar"/></main>
-          <footer><field name="shift_sales" string="Sales"/><field name="shift_refunds" string="Refunds"/><field name="last_variance" string="Last closing variance"/><field name="currency_id" invisible="1"/></footer>
+          <main>
+            <field name="name"/>
+            <field name="company_id"/>
+            <field name="shift_status" widget="badge"/>
+            <field name="shift_cashier_id" widget="many2one_avatar"/>
+            <field name="overview_card" widget="dashboard_card"/>
+          </main>
         </t></templates>
       </kanban>
     </field>
   </record>
+  <!-- Explicit list/form bookmarks to the overview remain operational, with a
+       read-only register summary. Configuration keeps its original list/form. -->
+  <record id="config_overview_list" model="ir.ui.view">
+    <field name="name">pos.config.overview.list</field>
+    <field name="model">pos.config</field>
+    <field name="priority" eval="90"/>
+    <field name="arch" type="xml">
+      <list string="Register Activity" create="0" edit="0" delete="0">
+        <field name="name"/><field name="company_id"/><field name="shift_status"/>
+        <field name="shift_cashier_id"/><field name="shift_sales"/><field name="shift_refunds"/>
+        <field name="last_variance"/><field name="currency_id" invisible="1"/>
+      </list>
+    </field>
+  </record>
+  <record id="config_overview_form" model="ir.ui.view">
+    <field name="name">pos.config.overview.form</field>
+    <field name="model">pos.config</field>
+    <field name="priority" eval="90"/>
+    <field name="arch" type="xml">
+      <form string="Register Activity" create="0" edit="0" delete="0">
+        <header>
+          <button name="action_open_terminal" type="object" string="Open Terminal" class="oe_highlight"/>
+          <button name="action_sessions" type="object" string="Shifts"/>
+        </header>
+        <sheet>
+          <div class="oe_title"><h1><field name="name"/></h1></div>
+          <group>
+            <group string="Register"><field name="company_id"/><field name="code"/><field name="currency_id"/></group>
+            <group string="Shift"><field name="shift_status"/><field name="shift_cashier_id"/>
+              <field name="shift_sales"/><field name="shift_refunds"/><field name="last_variance"/>
+            </group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
   <record id="config_board_window" model="ir.actions.act_window">
-    <field name="name">Register Overview</field>
+    <field name="group_ids" eval="[(4, ref('point_of_sale.group_cashier'), 0)]"/>
+    <field name="name">Point of Sale Dashboard</field>
+    <field name="help">No active registers in this company. Select the company that operates the register, or ask a retail manager to configure one.</field>
     <field name="res_model">pos.config</field>
+    <field name="domain">[('active', '=', True), ('company_id', '=', context['allowed_company_ids'][0])]</field>
     <field name="view_mode">kanban,list,form</field>
     <field name="view_id" ref="config_board" />
+  </record>
+  <record id="config_board_window_kanban" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="config_board_window"/>
+    <field name="view_id" ref="config_board"/><field name="view_mode">kanban</field><field name="sequence" eval="10"/>
+  </record>
+  <record id="config_board_window_list" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="config_board_window"/>
+    <field name="view_id" ref="config_overview_list"/><field name="view_mode">list</field><field name="sequence" eval="20"/>
+  </record>
+  <record id="config_board_window_form" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="config_board_window"/>
+    <field name="view_id" ref="config_overview_form"/><field name="view_mode">form</field><field name="sequence" eval="30"/>
   </record>
   <record id="receipt_pivot" model="ir.ui.view">
     <field name="name">pos.order.receipt_pivot</field>

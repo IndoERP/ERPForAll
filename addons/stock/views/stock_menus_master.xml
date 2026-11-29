@@ -19,7 +19,7 @@
   <menuitem id="menu_stock_storage_category" name="Storage Categories" parent="menu_stock_config_settings" action="action_stock_storage_category" groups="stock.group_stock_multi_locations" sequence="70"/>
   <menuitem id="menu_stock_putaway_rule" name="Putaway Rules" parent="menu_stock_config_settings" action="action_stock_putaway_rule" groups="stock.group_stock_multi_locations" sequence="80"/>
   <menuitem id="menu_stock_package_type" name="Package Types" parent="menu_stock_config_settings" action="action_stock_package_type" groups="stock.group_tracking_lot" sequence="90"/>
-  <menuitem id="menu_stock_orderpoint" name="Replenishment" parent="menu_stock_config_settings" action="action_stock_orderpoint" sequence="95"/>
+  <menuitem id="menu_stock_orderpoint" active="False" name="Replenishment" parent="menu_stock_config_settings" action="action_stock_orderpoint" sequence="95"/>
 
   <record id="menu_stock_products" model="ir.ui.menu"><field name="web_icon">lucide:package</field></record>
   <record id="menu_stock_product_templates" model="ir.ui.menu"><field name="web_icon">lucide:package</field></record>

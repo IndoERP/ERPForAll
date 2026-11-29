@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- Demo bank accounts with invented numbers, bank names and BIC codes: one of the main company, which
+     customer invoices propose as the account to pay into, and one each for the vendors Mitra Kayu and
+     Kopi Gunung, which their vendor bills propose. -->
+<erp>
+  <record id="partner_bank_demo_main_company" model="res.partner.bank">
+    <field name="partner_id" ref="base.main_partner"/>
+    <field name="company_id" ref="base.main_company"/>
+    <field name="account_number">1234 5678 9012</field>
+    <field name="bank_name">Demo Bank</field>
+    <field name="bank_bic">DEMOIDJA</field>
+  </record>
+  <record id="partner_bank_demo_mitra_kayu" model="res.partner.bank">
+    <field name="partner_id" ref="partner_demo_mitra_kayu"/>
+    <field name="account_number">0987 6543 21</field>
+    <field name="bank_name">Example Regional Bank</field>
+    <field name="bank_bic">EXRBIDJB</field>
+  </record>
+  <record id="partner_bank_demo_kopi_gunung" model="res.partner.bank">
+    <field name="partner_id" ref="partner_demo_kopi_gunung"/>
+    <field name="account_number">5550 1234 77</field>
+    <field name="bank_name">Example Regional Bank</field>
+    <field name="bank_bic">EXRBIDJB</field>
+  </record>
+</erp>

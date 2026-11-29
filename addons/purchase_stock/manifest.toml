@@ -3,7 +3,7 @@ summary = "Purchase orders, receipts, and vendor bills for stock"
 category = "Inventory"
 author = "Arkana"
 license = "MIT OR Apache-2.0"
-version = "1.5.0"
+version = "1.5.1"
 depends = ["base", "stock", "stock_account", "purchase"]
 # An administrator enables this bridge for the configured direct-receipt workflow.
 auto_install = false

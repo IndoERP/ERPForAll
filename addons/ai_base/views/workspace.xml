@@ -5,6 +5,8 @@
     <field name="name">AI Assistant</field>
     <field name="tag">ai_base.workspace</field>
   </record>
-  <menuitem id="workspace_menu" name="AI Assistant" action="workspace_action" groups="base.group_user"
+  <menuitem id="workspace_menu" name="AI Assistant" groups="base.group_user"
             web_icon="lucide:message-square" sequence="20"/>
+  <!-- Clear the action also on databases upgrading from an actionable root. -->
+  <record id="workspace_menu" model="ir.ui.menu"><field name="action" eval="None"/></record>
 </erp>

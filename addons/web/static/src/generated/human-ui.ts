@@ -754,6 +754,7 @@ value: string,
  */
 tone: ProgressTone, };
 export type CalendarScale = "day" | "week" | "month" | "year";
+export type GanttScale = "day" | "week" | "month";
 export type GraphMode = "bar" | "line" | "pie";
 export type GraphRole = "group" | "measure";
 export type GraphOrder = "asc" | "desc";
@@ -1434,7 +1435,7 @@ draggable: boolean,
 /**
  * Optional plural noun for child count pills (e.g. `"people"`).
  */
-label?: string, } | { "kind": "map", latitude: FieldRef, longitude: FieldRef, } | { "kind": "activity",
+label?: string, } | { "kind": "gantt", date_start: FieldRef, date_stop: FieldRef, group_by?: FieldRef, label_field?: FieldRef, color?: FieldRef, label?: string, default_scale: GanttScale, expand_groups: boolean, create: boolean, } | { "kind": "map", latitude: FieldRef, longitude: FieldRef, } | { "kind": "activity",
 /**
  * Child arena indexes (record summary `field` nodes).
  */

@@ -12,6 +12,7 @@
 //! (product lines take the journal's default account), fiscal positions, cash
 //! rounding, payments (the amount due is the total, the payment state `not_paid`).
 
+pub mod bank;
 mod header;
 mod onchange;
 pub mod post;

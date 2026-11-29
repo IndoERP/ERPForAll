@@ -17,6 +17,7 @@ erp_sdk::addon!(
 mod checkout;
 mod dashboard;
 mod demo;
+mod desktop;
 mod events;
 mod finance;
 mod inventory;

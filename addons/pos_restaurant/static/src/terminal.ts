@@ -64,6 +64,17 @@ function ensureRestaurantTranslations(): void {
   if (restI18nRegistered) return;
   restI18nRegistered = true;
   registerTranslations("id", {
+    "Choose a restaurant register": "Pilih register restoran",
+    "No restaurant registers in {company}.": "Tidak ada register restoran di {company}.",
+    "Requested restaurant register is unavailable.": "Register restoran yang diminta tidak tersedia.",
+    "Finish the current operation before leaving the register.": "Tunggu proses selesai sebelum meninggalkan register.",
+    "Finish or cancel the payment before leaving the register.": "Selesaikan atau batalkan pembayaran sebelum meninggalkan register.",
+    "Apply or clear the pending item change before leaving the register.": "Terapkan atau hapus perubahan item sebelum meninggalkan register.",
+    "Resolve or dismiss the conflicting change before leaving the register.": "Selesaikan atau abaikan konflik perubahan sebelum meninggalkan register.",
+    "Reroute or dismiss the kitchen print job before leaving the register.": "Alihkan atau abaikan pencetakan tiket dapur sebelum meninggalkan register.",
+    "Clear item": "Hapus isian item",
+    "Cancel payment": "Batalkan pembayaran",
+    "Return to current register": "Kembali ke register aktif",
     "Restaurant & Kitchen": "Restoran & Dapur",
     "Floor Plan": "Denah Meja",
     "Kitchen Display": "Layar Dapur",
@@ -210,6 +221,10 @@ export async function restaurantTerminal(
   let soundEnabled = false;
   let paperWidth: PaperWidthMm = 80;
 
+  let availableRegisters: PosRegisterRecord[] = [];
+  let choosingRegister = false;
+  let operationPending = false;
+  let navigating = false;
   let register: PosRegisterRecord | null = null;
   let session: PosSessionRecord | null = null;
   let currency: { symbol: string; position: "before" | "after" };
@@ -282,18 +297,67 @@ export async function restaurantTerminal(
     render();
   }
 
+  function pendingChange(): string | null {
+    if (view === "checkout") return t("Finish or cancel the payment before leaving the register.");
+    if (conflictAction) return t("Resolve or dismiss the conflicting change before leaving the register.");
+    if (rerouteJob) return t("Reroute or dismiss the kitchen print job before leaving the register.");
+    if (itemNoteInput.trim() || itemQtyInput !== "1") {
+      return t("Apply or clear the pending item change before leaving the register.");
+    }
+    return null;
+  }
+
+  function canLeaveRegister(): boolean {
+    if (navigating) return false;
+    const issue = operationPending || checkoutSubmitting
+      ? t("Finish the current operation before leaving the register.") : pendingChange();
+    if (!issue) return true;
+    alertMsg = { kind: "warn", text: issue };
+    announce(issue);
+    render();
+    return false;
+  }
+
+  function runOperation(work: () => Promise<void>): void {
+    if (operationPending || navigating) return;
+    operationPending = true;
+    env.run(async () => {
+      try { await work(); } finally { operationPending = false; }
+    });
+  }
+
+  function navigateTo(work: () => Promise<void>): void {
+    if (!canLeaveRegister()) return;
+    navigating = true;
+    root.inert = true;
+    env.run(async () => {
+      try { await work(); } finally { navigating = false; root.inert = false; }
+    });
+  }
+
   async function bootstrap(): Promise<void> {
-    const paramConfig = readOptionalParamId(env.action.params, "config_id");
-    const paramSession = readOptionalParamId(env.action.params, "session_id");
-    const regs = await posApi.listRegisters(companyId);
-    register = (paramConfig ? regs.find(r => r.id === paramConfig) : regs[0]) ?? null;
+    const explicit = readOptionalParamId(env.action.params, "config_id");
+    const previous = env.restored && typeof env.restored === "object" ? env.restored as Record<string, unknown> : {};
+    const remembered = readOptionalParamId(previous, "configId");
+    const request = explicit ?? remembered;
+    // Takeaway registers can operate without any floor or kitchen station.
+    availableRegisters = await posApi.listRegisters(companyId);
+    register = (request ? availableRegisters.find(r => r.id === request)
+      : availableRegisters.length === 1 ? availableRegisters[0] : null) ?? null;
     if (!register) {
-      alertMsg = { kind: "warn", text: "No active POS register available." };
+      choosingRegister = true;
+      if (!availableRegisters.length) {
+        const company = env.companies.find(entry => entry.id === companyId)?.name ?? String(companyId);
+        alertMsg = { kind: "warn", text: t("No restaurant registers in {company}.", { company }) };
+      } else if (request) {
+        alertMsg = { kind: "warn", text: t("Requested restaurant register is unavailable.") };
+      }
       render();
       return;
     }
+    const paramSession = readOptionalParamId(env.action.params, "session_id");
     currency = await posApi.readCurrencySymbol(register.currency_id[0], register.company_id[0]);
-    const sessions = await posApi.listSessions(register.id, register.company_id[0]);
+    const sessions = await posApi.listTerminalSessions(register.id, register.company_id[0]);
     session = (paramSession ? sessions.find(s => s.id === paramSession) : sessions.find(s => s.state === "open")) ?? null;
     floors = await restApi.listFloors(register.id, register.company_id[0]);
     activeFloorId = floors[0]?.id ?? null;
@@ -308,10 +372,14 @@ export async function restaurantTerminal(
         catalog = applyCatalogDelta(null, cat);
         selectedProductId = catalog.products[0]?.product_id ?? null;
         checkoutMethodId = catalog.payment_methods[0]?.id ?? null;
-      } catch {
-        // Catalog may fail if shift belongs to another cashier while waiter shares dining checks
+      } catch (err) {
+        // Waiters can read shared checks even when the shift owner's cashier catalog is restricted.
+        if (!(err instanceof ClientError) || err.status !== 403) throw err;
       }
       await refreshBoardData();
+      const check = remembered === register.id && readOptionalParamId(previous, "sessionId") === session.id
+        ? activeChecks.find(c => c.id === readOptionalParamId(previous, "checkId")) : null;
+      if (check && previous["view"] === "check") { await reloadCurrentCheck(check.id); view = "check"; }
     }
     render();
     schedulePoll();
@@ -323,8 +391,9 @@ export async function restaurantTerminal(
     const ac = new AbortController();
     pollAbort = ac;
     try {
-      activeChecks = await restApi.listActiveChecks(session.id, register.company_id[0], ac.signal);
+      const checks = await restApi.listActiveChecks(session.id, register.company_id[0], ac.signal);
       if (ac.signal.aborted || disposed) return;
+      activeChecks = checks;
       const checkIds = activeChecks.map(c => c.id);
       if (checkIds.length > 0) {
         const latestTickets = await restApi.listTickets(register.company_id[0], { checkIds }, ac.signal);
@@ -341,7 +410,7 @@ export async function restaurantTerminal(
         tickets = [];
       }
       if (currentCheck && !ac.signal.aborted && !disposed) {
-        await reloadCurrentCheck(currentCheck.id);
+        await reloadCurrentCheck(currentCheck.id, ac.signal);
       }
     } catch (err) {
       if (isAbortError(err) || ac.signal.aborted || disposed) return;
@@ -349,18 +418,23 @@ export async function restaurantTerminal(
     }
   }
 
-  async function reloadCurrentCheck(checkId: number): Promise<void> {
+  async function reloadCurrentCheck(checkId: number, signal?: AbortSignal): Promise<void> {
     if (!register) return;
-    currentCheck = await restApi.readCheck(checkId, register.company_id[0]);
-    currentLines = await restApi.listCheckLines(checkId, register.company_id[0]);
-    currentTickets = await restApi.listTickets(register.company_id[0], { checkIds: [checkId] });
+    const company = register.company_id[0];
+    const [check, lines, checkTickets] = await Promise.all([
+      restApi.readCheck(checkId, company, signal), restApi.listCheckLines(checkId, company, signal),
+      restApi.listTickets(company, { checkIds: [checkId] }, signal),
+    ]);
+    if (disposed || signal?.aborted || (signal && currentCheck?.id !== checkId)) return;
+    currentCheck = check; currentLines = lines; currentTickets = checkTickets;
   }
 
   async function withConflictHandling(
     description: string,
     op: (rev: number) => Promise<void>,
   ): Promise<void> {
-    if (!currentCheck) return;
+    if (!currentCheck || operationPending || navigating) return;
+    operationPending = true;
     alertMsg = null;
     try {
       await op(currentCheck.revision);
@@ -384,7 +458,7 @@ export async function restaurantTerminal(
         return;
       }
       setError(err);
-    }
+    } finally { operationPending = false; }
   }
 
   async function dispatchKitchenPrintJobs(
@@ -487,16 +561,15 @@ export async function restaurantTerminal(
   function renderTopbar(): HTMLElement {
     const bar = el("header", undefined, "pos-topbar");
     const left = el("div", undefined, "pos-topbar-group");
-    if (env.openAction) {
-      const back = button(t("Back to ERP"), () => env.run(() => {
-        standalone.setStandalone(false);
-        return env.openAction!({
-          xmlId: "point_of_sale.config_board_window",
-          viewMode: "list",
-          domain: [],
-          context: {},
-        });
-      }), "pos-btn pos-btn-ghost");
+    if (register && !choosingRegister) {
+      left.append(button(t("Switch register"), () => {
+        if (canLeaveRegister()) { choosingRegister = true; alertMsg = null; render(); }
+      }, "pos-btn pos-btn-ghost"));
+    }
+    if (env.openMenuAction) {
+      const back = button(t("Back to dashboard"), () => navigateTo(() =>
+        env.openMenuAction!("point_of_sale.config_board_window")
+      ), "pos-btn pos-btn-ghost");
       back.prepend(icon("log-out"));
       left.append(back, el("span", undefined, "pos-topbar-divider"));
     }
@@ -509,11 +582,12 @@ export async function restaurantTerminal(
     }
     left.append(brand);
 
+    if (choosingRegister) { bar.append(left); return bar; }
     const right = el("div", undefined, "pos-topbar-group");
     const navRail = el("nav", undefined, "pos-segmented");
     navRail.setAttribute("aria-label", t("Restaurant & Kitchen"));
     const nav = (v: RestaurantView, label: string, ic: Parameters<typeof icon>[0]) => {
-      const b = button(label, () => { view = v; render(); }, view === v ? "pos-btn pos-btn-active" : "pos-btn");
+      const b = button(label, () => { if (view !== v && canLeaveRegister()) { view = v; render(); } }, view === v ? "pos-btn pos-btn-active" : "pos-btn");
       b.prepend(icon(ic));
       return b;
     };
@@ -524,12 +598,13 @@ export async function restaurantTerminal(
     right.append(navRail);
 
     if (register && session) {
-      const retailBtn = button(t("Retail Terminal"), () => env.run(() => env.open({
+      const retailBtn = button(t("Retail Terminal"), () => navigateTo(() => env.open({
         type: "ir.actions.client",
         name: "POS Terminal",
         tag: "point_of_sale.terminal",
         target: "current",
-        params: { config_id: register!.id, session_id: session!.id },
+        params: session!.cashier_id[0] === uid || env.action.params["can_manager"] === true
+          ? { config_id: register!.id, session_id: session!.id } : { config_id: register!.id },
       })), "pos-btn");
       retailBtn.prepend(icon("store"));
       right.append(retailBtn);
@@ -590,7 +665,7 @@ export async function restaurantTerminal(
     );
     leftGroup.append(floorRail, stats);
 
-    const takeawayBtn = button(t("New Takeaway"), () => env.run(async () => {
+    const takeawayBtn = button(t("New Takeaway"), () => runOperation(async () => {
       const num = activeChecks.filter(c => c.service_mode === "takeaway").length + 1;
       const opened = await restApi.openCheck(session!.id, register!.company_id[0], `Takeaway #${num}`, 1, null);
       await reloadCurrentCheck(opened.check_id);
@@ -615,7 +690,7 @@ export async function restaurantTerminal(
           : "pos-table-node pos-table-node-occupied"
         : "pos-table-node";
 
-      const node = button("", () => env.run(async () => {
+      const node = button("", () => runOperation(async () => {
         if (active) {
           await reloadCurrentCheck(active.id);
         } else {
@@ -679,7 +754,7 @@ export async function restaurantTerminal(
       tkSec.append(tkHead);
       const row = el("div", undefined, "pos-row");
       for (const tk of takeaways) {
-        const btn = button(`${tk.name} · rev ${tk.revision}`, () => env.run(async () => {
+        const btn = button(`${tk.name} · rev ${tk.revision}`, () => runOperation(async () => {
           await reloadCurrentCheck(tk.id);
           tableOpsOpen = false;
           view = "check";
@@ -710,7 +785,7 @@ export async function restaurantTerminal(
       );
       const actRow = el("div", undefined, "pos-row");
       actRow.append(
-        button(t("Confirm & Retry"), () => env.run(() => conflictAction!.retry(currentCheck!.revision)), "pos-btn pos-btn-primary"),
+        button(t("Confirm & Retry"), () => runOperation(() => conflictAction!.retry(currentCheck!.revision)), "pos-btn pos-btn-primary"),
         button(t("Dismiss"), () => { conflictAction = null; render(); }, "pos-btn"),
       );
       cBox.append(actRow);
@@ -721,7 +796,7 @@ export async function restaurantTerminal(
       const rBox = el("div", undefined, "pos-alert pos-alert-warn");
       rBox.append(el("span", `Ticket #${rerouteJob.ticketDoc.ticketId} failed on ${rerouteJob.originalPrinterId}. Reroute to:`));
       for (const p of bridgeCaps.printers.filter(pr => pr.id !== rerouteJob!.originalPrinterId && pr.connected)) {
-        rBox.append(button(p.name, () => env.run(async () => {
+        rBox.append(button(p.name, () => runOperation(async () => {
           const doc = rerouteJob!.ticketDoc;
           const job = await bridge.submitPrint({
             job_id: createPrintJobId({ printerId: p.id, kind: "kitchen_ticket", documentId: doc.ticketId, attemptKey: `reroute-${p.id}` }),
@@ -742,6 +817,7 @@ export async function restaurantTerminal(
           render();
         }), "pos-btn pos-btn-sm"));
       }
+      rBox.append(button(t("Dismiss"), () => { rerouteJob = null; render(); }, "pos-btn pos-btn-ghost"));
       shell.append(rBox);
     }
 
@@ -1014,7 +1090,7 @@ export async function restaurantTerminal(
       fireBtn.disabled = activeLines.length === 0;
       fireBtn.prepend(icon("coffee"));
 
-      const payBtn = button(t("Split & Pay"), () => env.run(async () => {
+      const payBtn = button(t("Split & Pay"), () => runOperation(async () => {
         splitMode = "none";
         checkoutTenders = [];
         billQuote = await restApi.quoteBills(currentCheck!.id, register!.company_id[0], currentCheck!.revision, { payments: [] }, null);
@@ -1101,6 +1177,9 @@ export async function restaurantTerminal(
         noteIn.value = itemNoteInput;
       }, "pos-note-chip"));
     }
+    noteRow.append(button(t("Clear item"), () => {
+      itemNoteInput = ""; itemQtyInput = "1"; alertMsg = null; render();
+    }, "pos-btn pos-btn-ghost"));
     menuCtrl.append(topRow, noteRow, chipsRow);
     menuPane.append(menuCtrl);
 
@@ -1188,7 +1267,10 @@ export async function restaurantTerminal(
     const left = el("div", undefined, "pos-card");
     const head = el("div", undefined, "pos-card-header");
     const headLeft = el("div", undefined, "pos-row");
-    const backCheck = button(t("Back to Check"), () => { view = "check"; render(); }, "pos-btn pos-btn-ghost");
+    const backCheck = button(t("Cancel payment"), () => {
+      checkoutTenders = []; checkoutAmountInput = ""; checkoutPromoCode = ""; splitAmountsInput = "";
+      splitMode = "none"; splitItemSharesCount = 2; billQuote = null; view = "check"; alertMsg = null; render();
+    }, "pos-btn pos-btn-ghost");
     backCheck.prepend(icon("chevron-left"));
     headLeft.append(backCheck, el("h2", t("Split & Pay"), "pos-title"));
     head.append(headLeft);
@@ -1236,7 +1318,7 @@ export async function restaurantTerminal(
     promoField.append(promoIn);
     left.append(promoField);
 
-    left.append(button(t("Preview Bills"), () => env.run(async () => {
+    left.append(button(t("Preview Bills"), () => runOperation(async () => {
       billQuote = await restApi.quoteBills(
         currentCheck!.id,
         register!.company_id[0],
@@ -1358,7 +1440,7 @@ export async function restaurantTerminal(
     }
 
     const confirmBtn = button(t("Confirm Checkout"), () => {
-      if (checkoutSubmitting || !billQuote) return;
+      if (operationPending || navigating || checkoutSubmitting || !billQuote) return;
       checkoutSubmitting = true;
       render();
       void withConflictHandling("Checkout restaurant check", async rev => {
@@ -1425,7 +1507,7 @@ export async function restaurantTerminal(
 
     const row = el("div", undefined, "pos-row");
     row.append(
-      button(t("Print"), () => env.run(async () => {
+      button(t("Print"), () => runOperation(async () => {
         if (!settledReceiptDoc || !register) return;
         const job = buildReceiptPrintJob({
           registerId: register.id,
@@ -1526,7 +1608,7 @@ export async function restaurantTerminal(
       if (tk.note) cardBody.append(el("div", `${t("Kitchen note")}: ${tk.note}`, "pos-kds-note"));
       card.append(cardBody);
 
-      const advance = (nextState: "ready" | "served") => env.run(async () => {
+      const advance = (nextState: "ready" | "served") => runOperation(async () => {
         if (!register) return;
         const lineRows = (await env.rpc.call("pos.restaurant.line", "read", {
           ids: [tk.line_id[0]],
@@ -1576,6 +1658,26 @@ export async function restaurantTerminal(
       bar.append(el("span", alertMsg.text), button("×", () => { alertMsg = null; render(); }, "pos-btn"));
       root.append(bar);
     }
+    if (choosingRegister) {
+      const chooser = el("section", undefined, "pos-registers-container");
+      chooser.append(el("h2", t("Choose a restaurant register"), "pos-title"));
+      const grid = el("div", undefined, "pos-register-grid");
+      for (const option of availableRegisters) {
+        const select = button(option.name, () => {
+          if (option.id === register?.id) { choosingRegister = false; render(); return; }
+          navigateTo(() => env.open({ type: "ir.actions.client", tag: "pos_restaurant.terminal",
+            name: t("Restaurant & Kitchen"), target: "current",
+            params: { config_id: option.id, view: initialView } }));
+        }, "pos-card pos-card-register");
+        select.append(el("small", option.code, "pos-subtitle")); grid.append(select);
+      }
+      chooser.append(grid);
+      if (register) chooser.append(button(t("Return to current register"), () => {
+        choosingRegister = false; render();
+      }, "pos-btn pos-btn-ghost"));
+      root.append(chooser);
+      return;
+    }
     switch (view) {
       case "floors": root.append(renderFloorsView()); break;
       case "check": root.append(renderCheckView()); break;
@@ -1588,6 +1690,16 @@ export async function restaurantTerminal(
   await bootstrap();
 
   return {
+    edits: {
+      busy: () => operationPending || checkoutSubmitting,
+      dirty: () => pendingChange() !== null,
+      async save() { throw new Error(pendingChange() ?? t("Finish the current operation before leaving the register.")); },
+      discard() {
+        itemQtyInput = "1"; itemNoteInput = ""; checkoutTenders = []; checkoutAmountInput = ""; checkoutPromoCode = "";
+        splitMode = "none"; splitAmountsInput = ""; splitItemSharesCount = 2; conflictAction = null; rerouteJob = null;
+        if (view === "checkout") view = "check";
+      },
+    },
     captureState() {
       return {
         view,

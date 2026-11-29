@@ -104,7 +104,8 @@ impl Voucher {
         tx: &mut Transaction,
         receipt: String,
     ) -> Result<String> {
-        let (v, program) = locked(tx, this.as_records()).await?;
+        // Issuance entries are immutable. Receipt reads can run in a READ ONLY transaction.
+        let (v, program) = scoped_record(tx, this.as_records()).await?;
         for kind in ["refund_voucher", "point_voucher"] {
             if let Some(entry) = previous(tx, &program, kind, &receipt).await?
                 && entry.cell(tx, "voucher_id").await? == Cell::Id(v.int()?)

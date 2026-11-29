@@ -14,7 +14,7 @@
     <menuitem id="menu_contacts" name="Contacts" action="contacts.action_contacts" sequence="45"/>
     <menuitem id="menu_reporting" name="Reporting" sequence="60">
       <menuitem id="menu_forecast" name="Sales Forecast" action="forecast_report_window" sequence="10"/>
-      <menuitem id="menu_attainment" name="Quota Attainment" action="quota_window" sequence="12"/>
+      <menuitem id="menu_attainment" name="Quota Attainment" action="quota_attainment_window" sequence="12"/>
       <menuitem id="menu_pipeline_analysis" name="Pipeline Analysis" action="pipeline_analysis_window" sequence="15"/>
       <menuitem id="menu_conversion" name="Sales Conversion" action="conversion_report_window" sequence="20"/>
       <menuitem id="menu_loss_reasons" name="Lost Opportunities" action="loss_window" sequence="30"/>

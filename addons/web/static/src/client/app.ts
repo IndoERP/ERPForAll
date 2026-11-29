@@ -30,6 +30,7 @@ import { applyContext, archState, decodePivotFields, paramsState, PIVOT_PARAMS, 
 import { saveFile } from "./file-save.js";
 import { mountPivot, type PivotCellTarget } from "./pivot-view.js";
 import { CALENDAR_PARAMS, CalendarModel, paramsFromState, readCalendarView, stateFromParams, type CalendarParams } from "./calendar.js";
+import { mountGantt } from "./gantt-view.js";
 import { mountCalendar } from "./calendar-view.js";
 import { GRAPH_MAX_GROUPINGS, GRAPH_PARAMS, GraphModel, graphGrouping, graphParams, graphParamsState, readGraphView, type GraphParams } from "./graph.js";
 import { mountGraph, type GraphTarget } from "./graph-view.js";
@@ -133,30 +134,37 @@ function retagCrumb(current: HTMLElement, tag: "h1" | "span"): void {
   current.replaceWith(replacement);
 }
 
-type SwitchableView = "list" | "form" | "pivot" | "calendar" | "graph" | "kanban" | "hierarchy" | "activity" | "map";
-const SWITCHABLE_VIEWS: readonly string[] = ["list", "form", "pivot", "calendar", "graph", "kanban", "hierarchy", "activity", "map"];
+type SwitchableView = "list" | "form" | "pivot" | "calendar" | "gantt" | "graph" | "kanban" | "hierarchy" | "activity" | "map";
+const SWITCHABLE_VIEWS: readonly string[] = ["list", "form", "pivot", "calendar", "gantt", "graph", "kanban", "hierarchy", "activity", "map"];
 const switchable = (view: string): view is SwitchableView => SWITCHABLE_VIEWS.includes(view);
 /** The route of a view switch. The pivot, the calendar and the graph keep their own state (`pivot_*`, `calendar_*`, `graph_*`), and their search models refuse a list's `search_groupby` (so do kanban, hierarchy and activity), so that one is not carried over. */
 function switchedRoute(route: Route, view: SwitchableView): Route {
   const next: Route = { ...route, id: view === "form" ? route.id : undefined, view_type: view };
-  if (view === "pivot" || view === "calendar" || view === "graph" || view === "hierarchy" || view === "activity" || view === "map") delete next.search_groupby;
+  if (view === "pivot" || view === "calendar" || view === "gantt" || view === "graph" || view === "hierarchy" || view === "activity" || view === "map") delete next.search_groupby;
   else if ((view === "kanban" || route.view_type === "kanban") && next.search_groupby !== undefined) {
     let parsed: unknown;
     try { parsed = JSON.parse(next.search_groupby); } catch { throw new ClientError("validation", "Invalid grouping state."); }
     const by = decodeListState(parsed).by;
     if (by.length) next.search_groupby = JSON.stringify(by); else delete next.search_groupby;
   }
+  if (view === "gantt" && route.calendar_date) {
+    next.gantt_date = route.calendar_date;
+    if (route.calendar_scale && route.calendar_scale !== "year") next.gantt_scale = route.calendar_scale;
+  } else if (view === "calendar" && route.gantt_date) {
+    next.calendar_date = route.gantt_date;
+  }
   if (view !== "kanban") delete next.kanban_fold;
   if (view !== "pivot") for (const key of PIVOT_PARAMS) delete next[key];
   if (view !== "calendar") for (const key of CALENDAR_PARAMS) delete next[key];
+  if (view !== "gantt") for (const key of ["gantt_scale", "gantt_date", "gantt_offset", "gantt_query"] as const) delete next[key];
   if (view !== "graph") for (const key of GRAPH_PARAMS) delete next[key];
   return next;
 }
 
 /** Labels remain available to assistive technology and tooltips. */
 function decorateViewButton(target: HTMLButtonElement, kind: SwitchableView): void {
-  const label = el("span", kind === "list" ? "List" : kind === "pivot" ? "Pivot" : kind === "calendar" ? "Calendar" : kind === "graph" ? "Graph" : kind === "kanban" ? "Kanban" : kind === "hierarchy" ? "Hierarchy" : kind === "activity" ? "Activity" : kind === "map" ? "Map" : "Form", "view-button-label");
-  target.replaceChildren(icon(kind === "list" ? "list" : kind === "pivot" ? "layout-grid" : kind === "calendar" ? "calendar-days" : kind === "graph" ? "chart-column" : kind === "kanban" ? "kanban" : kind === "hierarchy" ? "network" : kind === "activity" ? "clock" : kind === "map" ? "map" : "panels-top-left"), label);
+  const label = el("span", kind === "list" ? "List" : kind === "pivot" ? "Pivot" : kind === "calendar" ? "Calendar" : kind === "gantt" ? "Gantt" : kind === "graph" ? "Graph" : kind === "kanban" ? "Kanban" : kind === "hierarchy" ? "Hierarchy" : kind === "activity" ? "Activity" : kind === "map" ? "Map" : "Form", "view-button-label");
+  target.replaceChildren(icon(kind === "list" ? "list" : kind === "pivot" ? "layout-grid" : kind === "calendar" ? "calendar-days" : kind === "gantt" ? "chart-bar" : kind === "graph" ? "chart-column" : kind === "kanban" ? "kanban" : kind === "hierarchy" ? "network" : kind === "activity" ? "clock" : kind === "map" ? "map" : "panels-top-left"), label);
   target.title = `${label.textContent} view`;
 }
 
@@ -184,10 +192,12 @@ function actionViews(action: Record<string, unknown>): unknown[][] {
   });
 }
 
-/** The view an action opens with when the address names none: its first view, except that an action whose first view
- *  is not a hierarchy or activity view opens on its list when it has one (a record id opens the first view). */
-export function defaultViewType(views: readonly unknown[][], recordId: string | undefined): string {
+/** Open reports and operational dashboards on their declared presentation. Explicit view bookmarks take precedence. */
+export function defaultViewType(views: readonly unknown[][], recordId: string | undefined, boardFields?: readonly Pick<Field, "widget">[]): string {
   const first = String(views[0]?.[1]);
+  if (first === "graph" || first === "pivot" || first === "calendar" || first === "gantt" || (first === "kanban" && boardFields?.some(field => field.widget === "dashboard_card"))) {
+    return recordId && views.some(view => view[1] === "form") ? "form" : first;
+  }
   if (first === "hierarchy" || first === "activity" || first === "map") return first;
   return !recordId && views.some(view => view[1] === "list") ? "list" : first;
 }
@@ -1401,23 +1411,23 @@ export class HumanApp {
     }
   }
 
+  /** Find the visible menu for a bookmark without changing the action, record or search it opens. */
+  private menuForRoute(route: Route): Menu | undefined {
+    const menu = route.menu ? this.menus.get(Number(route.menu)) : undefined;
+    if (!route.action) return menu;
+    const action = Number(route.action);
+    if (menu) {
+      if (menu.action !== null || route.method_action) return menu;
+      // A former app shortcut may now be a container. Prefer its own child even if another app uses the same action.
+      const child = this.defaultActionForMenu(menu.id, action);
+      return child ? this.menus.get(child.menu) : menu;
+    }
+    return [...this.menus.values()].find(entry => entry.action === action);
+  }
+
   private resolveActiveRoot(route: Route): Menu | undefined {
-    let targetMenu: Menu | undefined;
-    if (route.menu) {
-      const id = Number(route.menu);
-      if (this.menus.has(id)) targetMenu = this.menus.get(id);
-    }
-    if (!targetMenu && route.action) {
-      const actionId = Number(route.action);
-      for (const menu of this.menus.values()) {
-        if (menu.action === actionId) {
-          targetMenu = menu;
-          break;
-        }
-      }
-    }
-    if (!targetMenu) return undefined;
-    let curr = targetMenu;
+    let curr = this.menuForRoute(route);
+    if (!curr) return undefined;
     const seen = new Set<number>();
     while (curr.parentId !== null && this.menus.has(curr.parentId) && !seen.has(curr.id)) {
       seen.add(curr.id);
@@ -1681,12 +1691,12 @@ export class HumanApp {
     this.disposeListeners.push(() => clearTimeout(timer));
   }
 
-  private defaultActionForMenu(menuId: number): { action: number; menu: number } | undefined {
+  private defaultActionForMenu(menuId: number, action?: number): { action: number; menu: number } | undefined {
     const menu = this.menus.get(menuId);
     if (!menu) return undefined;
-    if (menu.action !== null) return { action: menu.action, menu: menu.id };
+    if (menu.action !== null && (action === undefined || menu.action === action)) return { action: menu.action, menu: menu.id };
     for (const childId of menu.children) {
-      const found = this.defaultActionForMenu(childId);
+      const found = this.defaultActionForMenu(childId, action);
       if (found) return found;
     }
     return undefined;
@@ -1931,7 +1941,7 @@ export class HumanApp {
   /** The optional office layout uses the same authorized tree and route guards as every other menu. */
   private buildOfficeNavigation(route: Route): HTMLElement {
     const sidebar = el("div", undefined, "office-navigation");
-    const active = route.menu ? Number(route.menu) : [...this.menus.values()].find(menu => String(menu.action) === route.action)?.id;
+    const active = this.menuForRoute(route)?.id;
     const containsActive = (menu: Menu): boolean => menu.id === active || menu.children.some(id => {
       const child = this.menus.get(id);
       return child !== undefined && containsActive(child);
@@ -2281,7 +2291,7 @@ export class HumanApp {
       });
     }
 
-    const activeMenu = route.menu ?? [...this.menus.values()].find(menu => route.action === String(menu.action))?.id.toString();
+    const activeMenu = this.menuForRoute(route)?.id.toString();
     if (route.action) {
       for (const entry of this.navigation.querySelectorAll<HTMLElement>("[data-menu-id]")) {
         if (entry.dataset["menuId"] === activeMenu) {
@@ -2499,7 +2509,7 @@ export class HumanApp {
           if (selected < 1) throw new ClientError("server", "Invalid action search view id.");
           description.searchViewId = selected;
         }
-        const viewType = route.view_type ?? defaultViewType(views, route.id);
+        const viewType = route.view_type ?? defaultViewType(views, route.id, description.views.get("kanban")?.fields);
         const view = description.views.get(viewType);
         if (!view) throw new ClientError("unsupported", "The requested view is unavailable.");
 
@@ -2513,6 +2523,8 @@ export class HumanApp {
           if (view.type === "form" && route.id === undefined) context[`default_${scope.name}`] = selected.id;
         }
         const actionTitle = text(action["name"], "action name");
+        const help = action["help"];
+        const actionHelp = typeof help === "string" ? help : undefined;
         const mountedPanel = await mountControlPanel(staging, { title: actionTitle, model }, error => this.reportError(error));
         const panel = mountedPanel.panel, controls = mountedPanel.actions;
         panelDispose = mountedPanel.dispose;
@@ -2566,7 +2578,6 @@ export class HumanApp {
           nextDispose = () => service.dispose?.();
           stagedDisposers.push(nextDispose);
         } else if (view.type === "list") {
-          const actionHelp = typeof (action as Record<string, unknown>)["help"] === "string" ? (action as Record<string, unknown>)["help"] as string : undefined;
           // shortcut: an action without a form view gets no New and no row opening (the reference opens the model's
           // default form, and an editable list adds a row inline); revisit when this client has both.
           const hasForm = views.some(view => view[1] === "form");
@@ -2580,7 +2591,7 @@ export class HumanApp {
         } else if (view.type === "kanban") {
           const hasForm = views.some(view => view[1] === "form");
           const canCreate = hasForm && view.canCreate !== false && !isFalsy(context["create"]);
-          const kanban = await this.kanbanView(staging, panel, actionTitle, description, view, route, generation, views as [number | null, string][], {baseDomain: actionDomain, context, hasForm, searchDefaults});
+          const kanban = await this.kanbanView(staging, panel, actionTitle, description, view, route, generation, views as [number | null, string][], {baseDomain: actionDomain, context, hasForm, canCreate, actionHelp, searchDefaults});
           if (canCreate && kanban.canCreateInScope) controls.append(actionButton("New", () => this.run(() => this.navigate({ ...route, id: undefined, view_type: "form" })), "primary"));
           nextDispose = kanban.dispose;
           nextRestore = kanban.restore;
@@ -2604,12 +2615,12 @@ export class HumanApp {
           const hierarchy = await this.hierarchyView(staging, panel, actionTitle, description, view, route, generation, views as [number | null, string][], {baseDomain: actionDomain, context, hasForm, searchDefaults});
           nextDispose = hierarchy.dispose;
           stagedDisposers.push(nextDispose);
-        } else if (view.type === "activity" || view.type === "map") {
+        } else if (view.type === "activity" || view.type === "map" || view.type === "gantt") {
           const hasForm = views.some(view => view[1] === "form");
           const canCreate = hasForm && view.canCreate !== false && !isFalsy(context["create"]);
           if (canCreate) controls.append(actionButton("New", () => this.run(() => this.navigate({ ...route, id: undefined, view_type: "form" })), "primary"));
-          const activity = await this.activityOrMapView(staging, panel, actionTitle, description, view, route, generation, views as [number | null, string][], {baseDomain: actionDomain, context, hasForm, searchDefaults});
-          nextDispose = activity.dispose;
+          const overview = await this.recordOverviewView(staging, panel, actionTitle, description, view, route, generation, views as [number | null, string][], {baseDomain: actionDomain, context, hasForm, searchDefaults});
+          nextDispose = overview.dispose;
           stagedDisposers.push(nextDispose);
         } else {
           await attachSubviews(description, view, async (relation, refs) =>
@@ -3250,7 +3261,7 @@ export class HumanApp {
    *  search groups or the arch names a default grouping, the board of columns (M4.KANBAN-CLIENT-COLUMNS: one grouped read, fold and
    *  unfold, load more per column, the folded columns in the address). Both keep the way back to the card that was opened.
    *  Progress bar, quick create, the column menu and drag and drop are M4.KANBAN-CLIENT-COLUMNS.PROGRESS, .QUICK-CREATE, .MENU and M4.KANBAN-CLIENT-DRAG. */
-  private async kanbanView(staging: HTMLElement, panel: HTMLElement, actionTitle: string, description: Description, view: View, route: Route, generation: number, availableViews: [number | null, string][], scope: { baseDomain: unknown[]; context: Record<string, unknown>; hasForm: boolean; searchDefaults?: ReadonlyMap<string, unknown> }): Promise<{ dispose: () => void; restore: () => void; canCreateInScope: boolean }> {
+  private async kanbanView(staging: HTMLElement, panel: HTMLElement, actionTitle: string, description: Description, view: View, route: Route, generation: number, availableViews: [number | null, string][], scope: { baseDomain: unknown[]; context: Record<string, unknown>; hasForm: boolean; canCreate: boolean; actionHelp?: string; searchDefaults?: ReadonlyMap<string, unknown> }): Promise<{ dispose: () => void; restore: () => void; canCreateInScope: boolean }> {
     const { context, baseDomain, hasForm } = scope;
     if (route.id !== undefined) throw new ClientError("validation", "The kanban view shows many records; the address cannot name one record.");
     const cardNavigation = this.pageNavigation(generation, route, () => actionTitle);
@@ -3406,7 +3417,14 @@ export class HumanApp {
     };
     const noRecords = (): HTMLElement => {
       const empty = noContentHelp();
-      empty.replaceChildren(...(searchModel.getFacets().some(facet => facet.type !== "groupBy") ? [el("h2", "No matching records"), el("p", "Try another search or clear the filter.")] : [el("h2", "No records yet"), el("p", hasForm ? "Create a record to begin working here." : "Records appear here once they exist.")]));
+      if (searchModel.getFacets().some(facet => facet.type !== "groupBy")) {
+        empty.replaceChildren(el("h2", "No matching records"), el("p", "Try another search or clear the filter."));
+      } else {
+        const canCreate = scope.canCreate && (!scopeField || selected !== undefined);
+        const hint = scope.actionHelp ? htmlFieldText(scope.actionHelp)
+          : canCreate ? "Create a record to begin working here." : "Records appear here once they exist.";
+        empty.replaceChildren(el("h2", "No records yet"), el("p", hint));
+      }
       return empty;
     };
 
@@ -3921,9 +3939,9 @@ export class HumanApp {
     return { dispose: () => { request++; tree?.dispose(); sidebar?.dispose(); searchBar.dispose(); } };
   }
 
-  private async activityOrMapView(staging: HTMLElement, panel: HTMLElement, actionTitle: string, description: Description, view: View, route: Route, generation: number, availableViews: [number | null, string][], scope: { baseDomain: unknown[]; context: Record<string, unknown>; hasForm: boolean; searchDefaults?: ReadonlyMap<string, unknown> }): Promise<{ dispose: () => void }> {
+  private async recordOverviewView(staging: HTMLElement, panel: HTMLElement, actionTitle: string, description: Description, view: View, route: Route, generation: number, availableViews: [number | null, string][], scope: { baseDomain: unknown[]; context: Record<string, unknown>; hasForm: boolean; searchDefaults?: ReadonlyMap<string, unknown> }): Promise<{ dispose: () => void }> {
     const { context, baseDomain, hasForm } = scope;
-    if (route.id !== undefined) throw new ClientError("validation", "The activity view shows many records; the address cannot name one record.");
+    if (route.id !== undefined) throw new ClientError("validation", "This view shows multiple records; the address cannot name one record.");
     panel.classList.add("control-panel-list");
     const breadcrumbs = panel.querySelector<HTMLElement>("[data-control-breadcrumbs]") || panel.querySelector<HTMLElement>("h1");
     if (breadcrumbs) {
@@ -3946,24 +3964,50 @@ export class HumanApp {
     });
     await this.prepareSearch(searchModel, description, context, route, () => this.restoreDashboardFilters(searchModel, description, route, generation, baseDomain, context), scope.searchDefaults ?? new Map(), generation);
 
-    const container = el("div", undefined, `${view.type}-view`);
+    const container = el("div", undefined, view.type === "gantt" ? "gantt-container" : `${view.type}-view`);
     const body = el("div", undefined, `${view.type}-results`);
     container.append(body);
     let matrix: { node: HTMLElement; dispose: () => void } | undefined;
     let request = 0;
 
-    const open = hasForm ? (id: number): void => this.run(async () => {
-      await this.navigate({ ...route, id: String(id), view_type: "form" });
-    }) : undefined;
+    const openRecord = hasForm ? async (id: number): Promise<void> => {
+      await this.navigate({ ...switchedRoute(route, "form"), id: String(id) });
+    } : undefined;
+    const open = openRecord ? (id: number): void => this.run(() => openRecord(id)) : undefined;
 
     const sectionsPanel = await this.sectionsPanelFor(description, view, context, view.type);
     let sidebar: SearchPanelSidebar | undefined;
     const effectiveDomain = (): unknown[] => [...searchModel.getDomain(), ...(sidebar?.getDomain() ?? [])];
 
+    const gantt = view.type === "gantt" ? mountGantt({
+      view, model: description.model, rpc: this.rpc, context, domain: effectiveDomain, locale: this.editorLocale,
+      initial: {
+        ...(route.gantt_date && { date: route.gantt_date }),
+        ...(route.gantt_scale && { scale: route.gantt_scale }),
+        ...(route.gantt_offset && { offset: Number(route.gantt_offset) }),
+        ...(route.gantt_query && { query: route.gantt_query }),
+      },
+      ...(openRecord && { open: openRecord }),
+      run: job => this.run(job),
+      changed: state => {
+        if (generation !== this.generation || this.expired || !body.isConnected) return;
+        const changes = { gantt_date: state.date, gantt_scale: state.scale, gantt_offset: state.offset ? String(state.offset) : undefined, gantt_query: state.query || undefined };
+        const url = routeUrl({ ...route, ...changes });
+        Object.assign(route, changes);
+        if (url !== this.currentUrl) { history.replaceState({ erpIndex: this.historyIndex }, "", url); this.currentUrl = url; }
+      },
+    }) : undefined;
+    if (gantt) body.append(gantt.element);
+
     const load = async (): Promise<void> => {
       const mine = ++request, current = (): boolean => mine === request && generation === this.generation && !this.expired;
       body.setAttribute("aria-busy", "true");
       void sidebar?.refresh(searchModel.getDomain());
+      if (gantt) {
+        try { await gantt.reload(); }
+        finally { if (current()) body.removeAttribute("aria-busy"); }
+        return;
+      }
       let records: Record<string, unknown>[];
       let types: ActivityTypeRow[] = [];
       let activities: ActivityItemRow[] = [];
@@ -4052,7 +4096,8 @@ export class HumanApp {
         report: error => this.reportError(error),
       });
     }
-    await load();
+    try { await load(); }
+    catch (error) { gantt?.dispose(); sidebar?.dispose(); throw error; }
     const searchBar = createSearchBar(searchModel, () => this.run(async () => {
       const parameters = new URLSearchParams();
       searchModel.serializeToUrlParams(parameters);
@@ -4083,7 +4128,7 @@ export class HumanApp {
     else (panel.querySelector(".control-panel-heading") || panel).append(el("div", undefined, "control-panel-tools"), switcher);
 
     this.wrapWithSearchPanel(staging, container, sidebar);
-    return { dispose: () => { request++; matrix?.dispose(); sidebar?.dispose(); searchBar.dispose(); } };
+    return { dispose: () => { request++; gantt?.dispose(); matrix?.dispose(); sidebar?.dispose(); searchBar.dispose(); } };
   }
 
   private async searchViewNodes(description: Description, context: Record<string, unknown>): Promise<Node[]> {
@@ -4223,7 +4268,7 @@ export class HumanApp {
         // An origin that is a page of the menu's own action (a dashboard, a pivot, a chart) takes the place of the menu's last
         // link: both name that page ("Dashboard › Accounting Dashboard"), and only the origin crumb brings it back as it was left.
         // Drop the last menu link only when that menu opens the origin's action (a hand-typed route under another menu keeps it).
-        const leaf = related.origin.menu ? this.menus.get(Number(related.origin.menu)) : [...this.menus.values()].find(item => String(item.action) === related.origin.action);
+        const leaf = this.menuForRoute(related.origin);
         if (!related.origin.id && leaf && String(leaf.action) === related.origin.action) menus.pop();
         for (const item of menus) trail.append(item, el("span", "›", "form-breadcrumb-divider"));
         trail.append(this.originCrumb(related), el("span", "›", "form-breadcrumb-divider"));
@@ -4231,7 +4276,7 @@ export class HumanApp {
         trail.append(title);
         breadcrumbs.replaceChildren(trail);
       } else {
-        const menu = route.menu ? this.menus.get(Number(route.menu)) : [...this.menus.values()].find(item => String(item.action) === route.action);
+        const menu = this.menuForRoute(route);
         const labels: string[] = [];
         let ancestor = menu;
         while (ancestor) {
@@ -5303,7 +5348,7 @@ export class HumanApp {
 
   /** Links for the menu path of `route` (app, then menus); the last one opens the menu's action. */
   private menuTrail(route: Route): HTMLElement[] {
-    const menu = route.menu ? this.menus.get(Number(route.menu)) : [...this.menus.values()].find(item => String(item.action) === route.action);
+    const menu = this.menuForRoute(route);
     const items: NonNullable<typeof menu>[] = [];
     for (let ancestor = menu; ancestor; ancestor = ancestor.parentId === null ? undefined : this.menus.get(ancestor.parentId)) items.unshift(ancestor);
     return items.map(item => item.action !== null

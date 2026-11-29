@@ -418,3 +418,48 @@
 .hr-attendance table { width: 100%; border-collapse: collapse; }
 .hr-attendance th, .hr-attendance td { padding: .5rem; text-align: start; border-bottom: 1px solid var(--line); }
 .hr-attendance-pagination { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: flex-end; margin-top: .75rem; }
+
+.hr-overview {
+  box-sizing: border-box;
+  display: grid;
+  gap: 1.25rem;
+  align-content: start;
+  width: min(100%, 78rem);
+  margin-inline: auto;
+  padding: clamp(.75rem, 2vw, 1.75rem);
+  color: var(--text);
+}
+.hr-overview-scope { display: flex; gap: .45rem; align-items: center; margin: 0; color: var(--muted); font-weight: 600; }
+.hr-overview h2 { margin: 0 0 .85rem; font-size: 1.05rem; }
+.hr-overview-links h3 { margin: 1.15rem 0 .35rem; font-size: .9rem; font-weight: 600; color: var(--muted); }
+.hr-overview-summary h2 { font-size: 1.28rem; }
+.hr-overview-metrics, .hr-overview-pair { display: grid; gap: .85rem; }
+.hr-overview-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+.hr-overview-pair { grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); }
+.hr-overview-metric, .hr-overview-panel {
+  min-width: 0;
+  padding: 1rem 1.15rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+}
+.hr-overview-metric {
+  display: grid; align-content: start; gap: .4rem;
+  font: inherit; color: var(--muted); text-align: start; cursor: pointer;
+}
+.hr-overview-metric strong { font-size: 1.85rem; font-weight: 600; line-height: 1.12; color: var(--text); }
+.hr-overview-metric strong, .hr-overview-department strong { font-variant-numeric: tabular-nums; }
+.hr-overview-metric:hover { border-color: var(--accent); background: var(--surface-subtle); }
+.hr-overview-status { display: flex; gap: .55rem; align-items: center; margin-bottom: .8rem; }
+.hr-overview-muted { margin: .4rem 0 .85rem; color: var(--muted); }
+.hr-overview-link, .hr-overview-department {
+  display: grid; align-items: center; gap: .55rem; width: 100%; min-height: 2.6rem;
+  padding: .5rem .25rem; font: inherit; text-align: start; background: transparent; border: 0; color: var(--text); cursor: pointer;
+}
+.hr-overview-link { grid-template-columns: auto 1fr auto; }
+.hr-overview-department { grid-template-columns: 1fr auto; }
+.hr-overview-link + .hr-overview-link { border-top: 1px solid var(--line); }
+.hr-overview-link:hover, .hr-overview-department:hover { color: var(--accent); }
+.hr-overview-link span, .hr-overview-department span { overflow-wrap: anywhere; }
+.hr-overview-track { grid-column: 1 / -1; height: .3rem; overflow: hidden; border-radius: 1rem; background: var(--surface-subtle); }
+.hr-overview-track > span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }

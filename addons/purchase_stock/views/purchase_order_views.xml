@@ -46,4 +46,24 @@
       </xpath>
     </field>
   </record>
+  <!-- An order appears once even when several stock-tracked lines are still outstanding. -->
+  <record id="purchase_follow_up_search_receipt" model="ir.ui.view">
+    <field name="name">purchase.order.search.follow.up.receipt</field><field name="model">purchase.order</field>
+    <field name="inherit_id" ref="purchase.purchase_order_search"/>
+    <field name="arch" type="xml">
+      <xpath expr="//filter[@name='needs_follow_up']" position="replace">
+        <filter name="needs_follow_up" string="Needs follow-up" domain="['|', ('state', 'in', ['draft', 'sent', 'to approve']), '&amp;', ('state', '=', 'purchase'), '|', ('invoice_status', '=', 'to invoice'), ('order_line.awaiting_receipt', '=', True)]"/>
+        <filter name="awaiting_receipt" string="Awaiting Receipt" domain="[('state', '=', 'purchase'), ('order_line.awaiting_receipt', '=', True)]"/>
+      </xpath>
+    </field>
+  </record>
+  <record id="purchase_overview_receipt" model="ir.ui.view">
+    <field name="name">purchase.order.follow.up.receipt</field><field name="model">purchase.order</field>
+    <field name="inherit_id" ref="purchase.purchase_overview_list"/>
+    <field name="arch" type="xml">
+      <xpath expr="//count[@name='waiting_bills']" position="before">
+        <count name="awaiting_receipt" string="Awaiting Receipt" filter="awaiting_receipt" color="warning"/>
+      </xpath>
+    </field>
+  </record>
 </erp>

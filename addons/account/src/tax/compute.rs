@@ -428,6 +428,16 @@ mod tests {
         result.taxes.iter().map(|t| t.amount).collect()
     }
 
+    fn bases(result: &LineTaxes) -> Vec<Decimal> {
+        result.taxes.iter().map(|t| t.base).collect()
+    }
+
+    /// An included tax as the tax form saves it: ticking "included" also ticks
+    /// `include_base_amount`.
+    fn included_on_the_form(t: TaxDef) -> TaxDef {
+        affecting(included(t))
+    }
+
     #[test]
     fn percent_excluded() {
         let r = run("100", "1", "0", &[tax(1, 1, AmountType::Percent, "20")]);
@@ -665,5 +675,159 @@ mod tests {
         assert!(!err.to_string().contains("M6."), "{err}");
         assert!(err.to_string().contains("not available yet"), "{err}");
         assert_eq!(AmountType::parse("division").unwrap(), AmountType::Division);
+    }
+
+    #[test]
+    fn a_withholding_tax_lowers_the_total_but_not_the_base() {
+        let taxes = [
+            tax(1, 12, AmountType::Percent, "-2"),
+            tax(2, 23, AmountType::Percent, "11"),
+        ];
+        let r = run("1000", "1", "0", &taxes);
+        assert_eq!(amounts(&r), [d("-20"), d("110")]);
+        assert_eq!(bases(&r), [d("1000"), d("1000")]);
+        assert_eq!((r.total_excluded, r.total_included), (d("1000"), d("1090")));
+    }
+
+    #[test]
+    fn included_vat_and_withholding_share_one_divisor() {
+        // divisor 100 - 2 + 11 = 109: 1090 * -2 / 109 = -20, 1090 * 11 / 109 = 110
+        let taxes = [
+            included(tax(1, 12, AmountType::Percent, "-2")),
+            included(tax(2, 23, AmountType::Percent, "11")),
+        ];
+        let r = run("1090", "1", "0", &taxes);
+        assert_eq!(amounts(&r), [d("-20"), d("110")]);
+        assert_eq!(bases(&r), [d("1000"), d("1000")]);
+        assert_eq!((r.total_excluded, r.total_included), (d("1000"), d("1090")));
+    }
+
+    #[test]
+    fn included_taxes_set_up_on_the_form_stop_sharing_one_divisor() {
+        // The tax form turns include_base_amount on for included taxes, which splits the batch so
+        // each included tax is taken off the price in turn; withholding taxes should keep it off
+        // to share the divisor. VAT 1090 * 11 / 111 = 108.02, then the withholding
+        // (1090 - 108.02) * -2 / 98 = -20.04.
+        let taxes = [
+            included_on_the_form(tax(1, 12, AmountType::Percent, "-2")),
+            included_on_the_form(tax(2, 23, AmountType::Percent, "11")),
+        ];
+        let r = run("1090", "1", "0", &taxes);
+        assert_eq!(amounts(&r), [d("-20.04"), d("108.02")]);
+        assert_eq!(bases(&r), [d("1002.02"), d("981.98")]);
+        assert_eq!(
+            (r.total_excluded, r.total_included),
+            (d("1002.02"), d("1090"))
+        );
+    }
+
+    #[test]
+    fn an_included_withholding_alone_grosses_up_the_base() {
+        // 1000 * -2 / 98 = -20.408.. -> -20.41; base 1000 + 20.41
+        let r = run(
+            "1000",
+            "1",
+            "0",
+            &[included(tax(1, 1, AmountType::Percent, "-2"))],
+        );
+        assert_eq!(amounts(&r), [d("-20.41")]);
+        assert_eq!(bases(&r), [d("1020.41")]);
+        assert_eq!(
+            (r.total_excluded, r.total_included),
+            (d("1020.41"), d("1000"))
+        );
+    }
+
+    #[test]
+    fn an_included_vat_lowers_the_base_of_an_excluded_withholding() {
+        for shape in [included, included_on_the_form] {
+            // VAT 111 * 11 / 111 = 11, so the withholding is taken on 111 - 11 = 100
+            let taxes = [
+                tax(1, 26, AmountType::Percent, "-11"),
+                shape(tax(2, 27, AmountType::Percent, "11")),
+            ];
+            let r = run("111", "1", "0", &taxes);
+            assert_eq!(amounts(&r), [d("-11"), d("11")]);
+            assert_eq!(bases(&r), [d("100"), d("100")]);
+            assert_eq!((r.total_excluded, r.total_included), (d("100"), d("100")));
+
+            // VAT 1110 * 11 / 111 = 110, withholding 2 % of 1000
+            let taxes = [
+                tax(1, 12, AmountType::Percent, "-2"),
+                shape(tax(2, 23, AmountType::Percent, "11")),
+            ];
+            let r = run("1110", "1", "0", &taxes);
+            assert_eq!(amounts(&r), [d("-20"), d("110")]);
+            assert_eq!(bases(&r), [d("1000"), d("1000")]);
+            assert_eq!((r.total_excluded, r.total_included), (d("1000"), d("1090")));
+        }
+    }
+
+    #[test]
+    fn an_included_vat_that_affects_later_bases_puts_the_withholding_on_the_gross_price() {
+        // keep include_base_amount off on a VAT sequenced before a withholding (or sequence the
+        // withholding first): here 2 % is withheld on 1110, not on 1000
+        let taxes = [
+            included_on_the_form(tax(1, 23, AmountType::Percent, "11")),
+            tax(2, 24, AmountType::Percent, "-2"),
+        ];
+        let r = run("1110", "1", "0", &taxes);
+        assert_eq!(amounts(&r), [d("110"), d("-22.20")]);
+        assert_eq!(bases(&r), [d("1000"), d("1110")]);
+        assert_eq!(
+            (r.total_excluded, r.total_included),
+            (d("1000"), d("1087.80"))
+        );
+    }
+
+    #[test]
+    fn a_zero_vat_and_a_final_withholding() {
+        let taxes = [
+            tax(1, 1, AmountType::Percent, "0"),
+            tax(2, 1, AmountType::Percent, "-0.5"),
+        ];
+        let r = run("1000", "1", "0", &taxes);
+        assert_eq!(amounts(&r), [d("0"), d("-5")]);
+        assert_eq!((r.total_excluded, r.total_included), (d("1000"), d("995")));
+    }
+
+    #[test]
+    fn a_base_affecting_withholding_lowers_the_next_base() {
+        // the VAT is taken on 1000 - 20 = 980: 107.80
+        let taxes = [
+            affecting(tax(1, 1, AmountType::Percent, "-2")),
+            tax(2, 2, AmountType::Percent, "11"),
+        ];
+        let r = run("1000", "1", "0", &taxes);
+        assert_eq!(amounts(&r), [d("-20"), d("107.80")]);
+        assert_eq!(bases(&r), [d("1000"), d("980")]);
+        assert_eq!(
+            (r.total_excluded, r.total_included),
+            (d("1000"), d("1087.80"))
+        );
+
+        let mut vat = tax(2, 2, AmountType::Percent, "11");
+        vat.is_base_affected = false;
+        let taxes = [affecting(tax(1, 1, AmountType::Percent, "-2")), vat];
+        let r = run("1000", "1", "0", &taxes);
+        assert_eq!(amounts(&r), [d("-20"), d("110")]);
+        assert_eq!(r.total_included, d("1090"));
+    }
+
+    #[test]
+    fn withholding_amounts_round_per_line_half_away_from_zero() {
+        // 25.25 * -2 % = -0.505 -> -0.51
+        let r = run("25.25", "1", "0", &[tax(1, 1, AmountType::Percent, "-2")]);
+        assert_eq!(amounts(&r), [d("-0.51")]);
+        assert_eq!(r.total_included, d("24.74"));
+
+        // -6.6666 -> -6.67 and 36.6663 -> 36.67
+        let taxes = [
+            tax(1, 12, AmountType::Percent, "-2"),
+            tax(2, 23, AmountType::Percent, "11"),
+        ];
+        let r = run("333.33", "1", "0", &taxes);
+        assert_eq!(amounts(&r), [d("-6.67"), d("36.67")]);
+        assert_eq!(r.total_included, d("363.33"));
     }
 }

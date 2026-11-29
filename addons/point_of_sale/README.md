@@ -1,6 +1,8 @@
 # Point of Sale backend
 
-Install `point_of_sale` to enable register operations, Promotion Manager and Membership. Add `pos_restaurant` for table service. **Point of Sale → Overview** shows the active cashier and shift for each register, shift sales and refunds, and its last closing variance. When a register is idle the card shows the next scheduled shift or the last closed one. A cashier sees shifts available under their role.
+Install `point_of_sale` to enable register operations, Promotion Manager and Membership. Add `pos_restaurant` for table service. **Point of Sale → Dashboard** shows active registers in the selected company. Each card shows the shift and cashier visible to the current user, sales and refunds for the business day by currency, and the last closing variance. Select a figure to see its receipts or closing shift. An idle register shows its next scheduled shift or its last closed shift when available.
+
+Use **Terminal** to open or resume a shift and take payments. In both the retail and restaurant terminals, **Switch register** selects another register in the current company. **Back to dashboard** returns to the register cards. Managers maintain register settings under **Configuration → Registers**.
 
 ## Set up a register
 

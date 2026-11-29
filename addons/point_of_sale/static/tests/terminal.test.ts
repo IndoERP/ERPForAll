@@ -23,6 +23,13 @@ async function openTestShift(options: {
   cashMovement?: (key: string | null) => Response;
   storage?: MemoryPosStorage;
   alreadyOpen?: boolean;
+  manager?: boolean;
+  select?: boolean;
+  journalReadable?: boolean;
+  restoredSession?: number;
+  otherCashier?: "open" | "scheduled";
+  ownVisible?: boolean;
+  longHistory?: boolean;
 } = {}) {
   const host = document.createElement("main");
   const controls = document.createElement("div");
@@ -50,7 +57,7 @@ async function openTestShift(options: {
     sales: submitCalls > 0 ? "90000" : "0",
     refunds: "0",
     closing_note: "",
-    move_id: sessionState === "closed" ? [500, "GPOS/2026/0001"] : null,
+    closing_journal_id: sessionState === "closed" && options.journalReadable !== false ? [500, "GPOS/2026/0001"] : null,
   });
 
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -63,11 +70,19 @@ async function openTestShift(options: {
         id: 7, name: "Gerai Jakarta", code: "JKT-01",
         company_id: [10, "PT Nusantara Kopi"], currency_id: [12, "IDR"],
         membership_program_id: [2, "Sahabat Kopi"], cash_tolerance: "1000",
-        shift_status: "Scheduled", shift_cashier_id: [5, "Rina Wijaya"],
+        shift_status: options.otherCashier === "open" ? "Open" : "Scheduled",
+        shift_cashier_id: options.otherCashier === "open" ? [6, "Dewi"] : [5, "Rina Wijaya"],
         shift_sales: "0", shift_refunds: "0", last_variance: "0",
       }]);
     }
-    if (path.endsWith("/pos.session/search_read")) return ok([sessionRow()]);
+    if (path.endsWith("/pos.session/search_read")) {
+      if (options.longHistory && !JSON.stringify(body.domain).includes('"state"')) {
+        return ok(Array.from({ length: 50 }, (_, index) => ({ ...sessionRow(), id: index + 100, state: "closed" })));
+      }
+      const other = options.otherCashier ? [{ ...sessionRow(), id: 89, cashier_id: [6, "Dewi"], state: options.otherCashier }] : [];
+      // Include the foreign row even if the requested domain is narrow to exercise stale responses.
+      return ok([...other, ...(options.ownVisible === false ? [] : [sessionRow()])]);
+    }
     if (path.endsWith("/pos.session/read")) return ok([sessionRow()]);
     if (path.endsWith("/pos.session/action_open")) { sessionState = "open"; return ok(null); }
     if (path.endsWith("/res.currency/read")) return ok([{ id: 12, symbol: "Rp", position: "before" }]);
@@ -98,6 +113,7 @@ async function openTestShift(options: {
 
   const rpc = new RpcClient(fetcher, () => {});
   const tasks: Promise<unknown>[] = [];
+  const openMenuAction = vi.fn(async () => {});
   const env = {
     host,
     panel: document.createElement("div"),
@@ -111,13 +127,14 @@ async function openTestShift(options: {
       id: 1,
       name: "POS Terminal",
       tag: "point_of_sale.terminal",
-      params: { can_returns: true, can_manager: true, can_member_service: false, restaurant_installed: false },
+      params: { can_returns: true, can_manager: options.manager !== false, can_member_service: false, restaurant_installed: false },
     },
-    restored: null,
+    restored: options.restoredSession ? { configId: 7, sessionId: options.restoredSession } : null,
     run: (job: () => Promise<void>) => { tasks.push(job()); },
     notice: vi.fn(),
     open: vi.fn(async () => {}),
     openAction: vi.fn(async () => {}),
+    openMenuAction,
   } as unknown as ClientActionEnvironment;
 
   const storage = options.storage ?? new MemoryPosStorage(true);
@@ -137,11 +154,13 @@ async function openTestShift(options: {
 
   // 1. Open scheduled Jakarta shift
   expect(host.textContent).toContain("Gerai Jakarta");
-  findBtn(options.alreadyOpen ? "Resume Shift" : "Open Shift").click();
-  await flush();
-  expect(sessionState).toBe("open");
+  if (options.select !== false) {
+    findBtn(options.alreadyOpen ? "Resume Shift" : "Open Shift").click();
+    await flush();
+    expect(sessionState).toBe("open");
+  }
 
-  return { host, findBtn, flush, bridge, handle, storage,
+  return { host, findBtn, flush, bridge, handle, storage, openMenuAction, fetcher,
     get submitCalls() { return submitCalls; },
     get lastSubmitKey() { return lastSubmitKey; },
     get closeCalled() { return closeCalled; },
@@ -328,4 +347,122 @@ test("cash retries outside RPC retention require reconciliation without another 
   } finally {
     shift.handle.dispose();
   }
+});
+
+test("switching register restores the shift cart and leaving goes to the actual ERP overview", async () => {
+  const shift = await openTestShift({ alreadyOpen: true });
+  try {
+    shift.bridge.emitScan({ device_id: "usb-1", scan_event_id: "switch", value: "8990000000018" });
+    shift.findBtn("Switch register").click();
+    await shift.flush();
+    expect(shift.openMenuAction).not.toHaveBeenCalled();
+    expect((await shift.storage.getDrafts(partition))[0]?.lines[0]?.qty).toBe("1");
+    shift.findBtn("Resume Shift").click();
+    await shift.flush();
+    expect(shift.host.textContent).toContain("Cart (1)");
+    shift.findBtn("Back to dashboard").click();
+    await shift.flush();
+    expect(shift.openMenuAction).toHaveBeenCalledExactlyOnceWith("point_of_sale.config_board_window");
+  } finally {
+    shift.handle.dispose();
+  }
+});
+
+test("failed local persistence keeps the cashier and cart in the terminal", async () => {
+  const shift = await openTestShift({ alreadyOpen: true });
+  try {
+    vi.spyOn(shift.storage, "putDraft").mockRejectedValue(new Error("Device storage is full"));
+    shift.bridge.emitScan({ device_id: "usb-1", scan_event_id: "full", value: "8990000000018" });
+    shift.findBtn("Back to dashboard").click();
+    await shift.flush();
+    expect(shift.host.querySelector('[role="alert"]')?.textContent).toContain("Device storage is full");
+    expect(shift.openMenuAction).not.toHaveBeenCalled();
+    expect(shift.host.textContent).toContain("Cart (1)");
+  } finally {
+    shift.handle.dispose();
+  }
+});
+
+test.each([false, true])("register discovery scopes to the selected company; a failed read has its own state (failed=%s)", async failed => {
+  const host = document.createElement("main");
+  document.body.append(host);
+  const fetcher = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    expect(String(url)).toMatch(/\/pos.config\/search_read$/);
+    const body = JSON.parse(String(init?.body));
+    expect(body.domain).toEqual([["active", "=", true], ["company_id", "=", 11]]);
+    expect(body.context.allowed_company_ids).toEqual([11]);
+    return failed ? Response.json({ message: "Register read failed" }, { status: 422 }) : Response.json([]);
+  });
+  const handle = await terminal({
+    host, controls: document.createElement("div"), rpc: new RpcClient(fetcher, () => {}),
+    companies: [{ id: 10, name: "Retail" }, { id: 11, name: "Restaurant" }],
+    currentCompanyId: 11, userId: 5, editorLocale: { lang: "en_US", tz: "Asia/Jakarta" },
+    action: { id: 1, name: "POS Terminal", tag: "point_of_sale.terminal", params: {} },
+    restored: null,
+  } as unknown as ClientActionEnvironment, { storage: new MemoryPosStorage(true), bridge: new MockDeviceBridge() });
+  try {
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    if (failed) {
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain("Register read failed");
+      expect(host.querySelector(".pos-empty-state")).toBeNull();
+    } else {
+      expect(host.querySelector(".pos-empty-state")?.textContent).toContain("No active registers in Restaurant.");
+    }
+  } finally {
+    handle.dispose();
+  }
+});
+
+test("Returns can read another shift but cannot open or resume it, including restored navigation", async () => {
+  for (const otherCashier of ["open", "scheduled"] as const) {
+    const shift = await openTestShift({ manager: false, select: false, otherCashier, ownVisible: false, restoredSession: 89 });
+    expect(shift.host.textContent).not.toMatch(/Resume Shift|Open Shift/);
+    const search = shift.fetcher.mock.calls.find(([url]) => String(url).endsWith("/pos.session/search_read"))!;
+    expect(JSON.parse(String(search[1]?.body)).domain).toContainEqual(["cashier_id", "=", 5]);
+    expect(shift.fetcher.mock.calls.some(([url]) => String(url).endsWith("/pos.session/catalog_v1"))).toBe(false);
+    shift.handle.dispose();
+  }
+  const busy = await openTestShift({ manager: false, select: false, otherCashier: "open" });
+  expect(busy.host.textContent).toContain("Another cashier is operating this register.");
+  expect(busy.host.textContent).not.toContain("Open Shift");
+  busy.handle.dispose();
+  const own = await openTestShift({ manager: false, otherCashier: "scheduled" });
+  const opened = own.fetcher.mock.calls.find(([url]) => String(url).endsWith("/pos.session/action_open"))!;
+  expect(JSON.parse(String(opened[1]?.body)).ids).toEqual([31]);
+  own.handle.dispose();
+  const manager = await openTestShift({ select: false, otherCashier: "open", ownVisible: false });
+  expect(manager.host.textContent).toContain("Resume Shift");
+  manager.handle.dispose();
+});
+
+test("closing a shift without access to its accounting entry does not offer the journal", async () => {
+  const shift = await openTestShift({ alreadyOpen: true, journalReadable: false });
+  shift.findBtn("Cash & Close").click();
+  await shift.flush();
+  const counted = shift.host.querySelector<HTMLInputElement>('input[placeholder="Counted cash"]')!;
+  counted.value = "290000";
+  counted.dispatchEvent(new Event("input"));
+  shift.findBtn("Close Shift").click();
+  await shift.flush();
+  expect(shift.closeCalled).toBe(true);
+  expect(shift.host.textContent).not.toContain("View Closing Journal");
+  for (const [url, request] of shift.fetcher.mock.calls) {
+    if (String(url).endsWith("/pos.session/read") || String(url).endsWith("/pos.session/search_read")) {
+      const fields = JSON.parse(String(request?.body)).fields;
+      expect(fields).not.toContain("move_id");
+    }
+  }
+  shift.handle.dispose();
+});
+
+
+test("a full page of history still finds the cashier’s live shift", async () => {
+  const shift = await openTestShift({ manager: false, alreadyOpen: true, longHistory: true });
+  const requests = shift.fetcher.mock.calls
+    .filter(([url]) => String(url).endsWith("/pos.session/search_read"))
+    .map(([, options]) => JSON.parse(String(options?.body)));
+  expect(requests).toHaveLength(2);
+  expect(requests[1].domain).toEqual([["config_id", "=", 7], ["cashier_id", "=", 5], ["state", "in", ["open", "scheduled"]]]);
+  expect(requests[1].order).toBe("state asc, starts_at asc, id asc");
+  shift.handle.dispose();
 });

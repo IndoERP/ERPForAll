@@ -52,6 +52,7 @@ fn linked_registry() -> erp_sdk::Registry {
     erp_sdk::RegistryBuilder::new([
         &erp_addon_base::ADDON,
         &erp_addon_web::ADDON,
+        &erp_addon_web_gantt::ADDON,
         &erp_addon_mail::ADDON,
         &erp_addon_hr::ADDON,
     ])
@@ -60,11 +61,50 @@ fn linked_registry() -> erp_sdk::Registry {
 }
 
 #[test]
-fn installed_hr_declares_the_my_attendance_client_action() {
+fn installed_hr_declares_private_attendance_and_dashboard_actions() {
     let registry = erp_sdk::client_actions::registry_of(&linked_registry()).unwrap();
     let action = registry.get("hr.attendance_self").expect("My Attendance");
     assert_eq!(action.label(), "My Attendance");
     assert!(!action.is_portal());
+    let dashboard = registry
+        .get("hr.workforce_overview")
+        .expect("Employees Dashboard");
+    assert_eq!(dashboard.label(), "Employees Dashboard");
+    assert!(!dashboard.is_portal());
+}
+
+#[test]
+fn shift_roster_registers_intervals_and_inherits_employee_ownership() {
+    let registry = linked_registry();
+    let actions = erp_sdk::client_actions::registry_of(&registry).unwrap();
+    let action = actions.get("hr.shift_roster").expect("shift roster");
+    assert_eq!(action.label(), "Shift Schedule");
+    assert!(!action.is_portal());
+    let shifts = registry.model("hr.employee.shift").unwrap();
+    for field in ["employee_id", "name", "start_at", "end_at"] {
+        assert!(shifts.field(field).unwrap().required);
+    }
+    let company = shifts.field("company_id").unwrap();
+    assert_eq!(company.related, Some("employee_id.company_id"));
+    assert!(company.store && company.readonly);
+    assert!(
+        matches!(&shifts.company_access, erp_sdk::CompanyAccessState::Declared(c) if c.declaration().spelling() == r#"direct(field = "company_id", branch = "exact", empty = "deny", parent = "employee_id")"#)
+    );
+    let overlap = shifts
+        .table_objects
+        .iter()
+        .find(|o| o.name == "_employee_overlap")
+        .unwrap();
+    assert!(
+        matches!(overlap.kind, erp_sdk::__private::TableObjectKind::Exclusion(period)
+        if period.equal == ["employee_id"] && period.period == ("start_at", "end_at") && period.bounds.as_str() == "[)")
+    );
+    assert!(
+        shifts
+            .table_objects
+            .iter()
+            .any(|o| o.name == "_company_end_start")
+    );
 }
 
 /// `hr.job` links with required name, department, recruitment counters, and `active`.

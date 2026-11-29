@@ -13,6 +13,7 @@ erp-addon-base = { workspace = true }
 erp-addon-hr = { workspace = true }
 erp-addon-mail = { workspace = true }
 erp-addon-uom = { workspace = true }
+erp-addon-web-gantt.workspace = true
 erp-addon-web = { workspace = true, features = ["test-support"] }
 erp-data = { workspace = true }
 erp-fields = { workspace = true }

@@ -137,7 +137,7 @@ pub(crate) async fn catalog(s: &Records, tx: &mut Transaction, previous: Option<
     let env = s.env();
     let company = relation(s.cell(tx, "company_id").await?)?;
     let currency = relation(s.cell(tx, "currency_id").await?)?;
-    let date = env.context_today()?;
+    let date = crate::operations::business_date(s, tx).await?;
     let list = cfg.related(tx, "pricelist_id").await?;
     let at = tx.now().unwrap_or_else(DateTime::now);
     let breaks = tiers(&list, tx).await?;
@@ -374,6 +374,18 @@ fn frozen_unit(i: &J, q: Decimal) -> Result<Decimal> {
         "There is no catalog price for this product and quantity.",
     ))
 }
+// Offline and delayed receipts retain the business day recorded when their catalog was issued.
+fn catalog_business_date(snapshot: Option<&J>) -> Result<Option<Date>> {
+    snapshot
+        .map(|catalog| {
+            catalog["date"]
+                .as_str()
+                .and_then(Date::parse_odoo)
+                .ok_or_else(|| invalid("Missing or invalid catalog date."))
+        })
+        .transpose()
+}
+
 pub(crate) async fn quote(
     s: &Records,
     tx: &mut Transaction,
@@ -443,15 +455,11 @@ pub(crate) async fn quote(
     } else {
         None
     };
-    let date = snapshot.as_ref().map_or_else(
-        || env.context_today().map(|d| d.to_string()),
-        |v| {
-            v["date"]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| invalid("Missing catalog date."))
-        },
-    )?;
+    let date = match catalog_business_date(snapshot.as_ref())? {
+        Some(issued) => issued,
+        None => crate::operations::business_date(s, tx).await?,
+    }
+    .to_string();
     let rounding = if let Some(v) = &snapshot {
         decimal(&v["rounding"])?
     } else {
@@ -622,6 +630,19 @@ pub(crate) async fn quote(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_sales_keep_the_issued_catalog_date_and_reject_a_missing_snapshot_date() -> Result<()> {
+        assert_eq!(catalog_business_date(None)?, None);
+        assert_eq!(
+            catalog_business_date(Some(&json!({"date":"2026-11-28"})))?,
+            Date::from_ymd(2026, 11, 28)
+        );
+        for invalid in [json!({}), json!({"date":"2026-02-30"})] {
+            assert!(catalog_business_date(Some(&invalid)).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn only_the_promotion_may_select_a_gift_outside_the_assortment() -> Result<()> {

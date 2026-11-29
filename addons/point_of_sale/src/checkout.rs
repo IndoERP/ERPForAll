@@ -588,7 +588,8 @@ async fn refund(orig: &Records, tx: &mut Transaction, mut cart: J) -> Result<J> 
             cart["payments"] = json!([{"method_id":method_id,"amount":total.to_string()}]);
         }
     }
-    let q = json!({"business_date":env.context_today()?.to_string(),"partner_id":old["partner_id"],"lines":rows,"total":total.to_string(),"discount":disc.to_string(),"tax":tax.to_string(),"rounding":inc.as_decimal().to_string()});
+    let day = crate::operations::business_date(&s, tx).await?;
+    let q = json!({"business_date":day.to_string(),"partner_id":old["partner_id"],"lines":rows,"total":total.to_string(),"discount":disc.to_string(),"tax":tax.to_string(),"rounding":inc.as_decimal().to_string()});
     let (pay, change) = if issue {
         if !array(&cart["payments"], 16)?.is_empty() {
             return Err(invalid("Select voucher issuance or a refund tender."));

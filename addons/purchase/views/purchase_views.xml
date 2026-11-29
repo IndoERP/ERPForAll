@@ -76,12 +76,6 @@
     <field name="priority" eval="10"/>
     <field name="arch" type="xml">
       <list>
-        <dashboard>
-          <count name="rfq" string="RFQs" domain="[('state', 'in', ['draft', 'sent'])]" color="info"/>
-          <count name="to_approve" string="To Approve" filter="to_approve" color="warning"/>
-          <count name="purchase" string="Purchase Orders" filter="purchase" color="success"/>
-          <count name="waiting_bills" string="Waiting Bills" filter="waiting_bills" color="warning"/>
-        </dashboard>
         <field name="name" string="Reference"/>
         <field name="partner_id"/>
         <field name="date_order"/>
@@ -191,6 +185,9 @@
         <field name="partner_id"/>
         <field name="user_id"/>
         <field name="origin"/>
+        <filter name="open_rfq" string="Open RFQs" domain="[('state', 'in', ['draft', 'sent', 'to approve'])]"/>
+        <filter name="needs_follow_up" string="Needs follow-up" domain="['|', ('state', 'in', ['draft', 'sent', 'to approve']), '&amp;', ('state', '=', 'purchase'), ('invoice_status', '=', 'to invoice')]"/>
+        <separator/>
         <filter name="draft" string="RFQ" domain="[('state', '=', 'draft')]"/>
         <filter name="sent" string="RFQ Sent" domain="[('state', '=', 'sent')]"/>
         <filter name="to_approve" string="To Approve" domain="[('state', '=', 'to approve')]"/>
@@ -210,20 +207,42 @@
     </field>
   </record>
 
+  <record id="purchase_overview_list" model="ir.ui.view">
+    <field name="name">purchase.order.follow.up.list</field>
+    <field name="model">purchase.order</field>
+    <field name="priority" eval="90"/>
+    <field name="arch" type="xml">
+      <list string="Purchase Follow-up">
+        <dashboard>
+          <count name="prepare_rfq" string="RFQs to Send" filter="draft" color="info"/>
+          <count name="vendor_response" string="Awaiting Vendor Response" filter="sent"/>
+          <count name="to_approve" string="Awaiting Approval" filter="to_approve" color="warning"/>
+          <count name="waiting_bills" string="Awaiting Vendor Bill" filter="waiting_bills" color="warning"/>
+        </dashboard>
+        <field name="name" string="Reference"/><field name="partner_id"/><field name="user_id" widget="many2one_avatar"/>
+        <field name="date_order" string="Order Deadline"/><field name="date_planned"/>
+        <field name="state" widget="badge" options="{'tone_success': ['purchase'], 'tone_info': ['sent'], 'tone_warning': ['draft', 'to approve'], 'tone_danger': ['cancel']}"/>
+        <field name="invoice_status" widget="badge" options="{'tone_success': ['invoiced'], 'tone_info': ['to invoice'], 'tone_muted': ['no']}"/>
+      </list>
+    </field>
+  </record>
+
   <record id="purchase_overview_action" model="ir.actions.act_window">
     <field name="name">Purchase Overview</field>
     <field name="res_model">purchase.order</field>
     <field name="view_mode">list,form</field>
-    <field name="view_id" ref="purchase_order_list"/>
+    <field name="view_id" ref="purchase_overview_list"/>
+    <field name="context">{'search_default_needs_follow_up': 1}</field>
     <field name="search_view_id" ref="purchase_order_search"/>
   </record>
 
-  <!-- Requests for Quotation shows every order, as the reference does; Purchase Orders the confirmed ones. -->
+  <!-- RFQs initially show active quotations; clearing the filter opens all accessible orders. -->
   <record id="purchase_rfq" model="ir.actions.act_window">
     <field name="name">Requests for Quotation</field>
     <field name="res_model">purchase.order</field>
     <field name="view_mode">list,kanban,calendar,form</field>
     <field name="view_id" ref="purchase_order_list"/>
+    <field name="context">{'search_default_open_rfq': 1}</field>
     <field name="search_view_id" ref="purchase_order_search"/>
   </record>
   <record id="purchase_rfq_list" model="ir.actions.act_window.view">
@@ -290,7 +309,7 @@
     </menuitem>
     <menuitem id="menu_purchase_config" name="Configuration" sequence="100" groups="purchase.group_purchase_manager">
       <menuitem id="menu_purchase_general_settings" name="Settings" action="purchase_settings_action" sequence="10"/>
-      <menuitem id="menu_purchase_config_supplierinfo" name="Vendor Pricelists" action="action_product_supplierinfo" sequence="20"/>
+      <menuitem id="menu_purchase_config_supplierinfo" active="False" name="Vendor Pricelists" action="action_product_supplierinfo" sequence="20"/>
     </menuitem>
   </menuitem>
 

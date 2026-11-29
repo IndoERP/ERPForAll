@@ -112,7 +112,8 @@ fn children(node: &wire::ViewNode) -> Result<&[u32]> {
         | Notebook { children }
         | Page { children, .. }
         | SearchGroup { children, .. } => Ok(children),
-        Map { .. }
+        Gantt { .. }
+        | Map { .. }
         | Dashboard { .. }
         | Field { .. }
         | Button { .. }
@@ -161,7 +162,8 @@ fn children_mut(node: &mut wire::ViewNode) -> Result<Option<&mut Vec<u32>>> {
         | Notebook { children }
         | Page { children, .. }
         | SearchGroup { children, .. } => Ok(Some(children)),
-        Map { .. }
+        Gantt { .. }
+        | Map { .. }
         | Dashboard { .. }
         | Field { .. }
         | Button { .. }
@@ -423,6 +425,23 @@ fn validate_builtin_field_models(model: &str, node: &wire::ViewNode) -> Result<(
         .into_iter()
         .flatten()
         .try_for_each(|field| require_builtin_root_field(model, "hierarchy", field)),
+        wire::ViewNode::Gantt {
+            date_start,
+            date_stop,
+            group_by,
+            label_field,
+            color,
+            ..
+        } => [
+            Some(date_start),
+            Some(date_stop),
+            group_by.as_ref(),
+            label_field.as_ref(),
+            color.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .try_for_each(|f| require_builtin_root_field(model, "gantt", f)),
         wire::ViewNode::Map {
             latitude,
             longitude,
@@ -1142,6 +1161,23 @@ mod tests {
         let field = wire::FieldRef::new("res.company".to_owned(), "name".to_owned());
         let nodes = [
             (
+                "gantt",
+                wire::ViewNode::Gantt {
+                    date_start: wire::FieldRef::new(
+                        "acceptance_notes.note".into(),
+                        "start_at".into(),
+                    ),
+                    date_stop: wire::FieldRef::new("acceptance_notes.note".into(), "end_at".into()),
+                    group_by: Some(field.clone()),
+                    color: None,
+                    label_field: None,
+                    label: None,
+                    default_scale: wire::GanttScale::Week,
+                    expand_groups: true,
+                    create: true,
+                },
+            ),
+            (
                 "field",
                 wire::ViewNode::Field {
                     field: field.clone(),
@@ -1453,6 +1489,46 @@ mod tests {
             _ => panic!("pivot"),
         }
     }
+    #[test]
+    fn h18_authorize_keeps_a_readable_gantt_timeline_and_refuses_an_unreadable_root() {
+        let model = "hr.employee.shift";
+        let field = |name: &str| wire::FieldRef::new(model.to_owned(), name.to_owned());
+        let mut root = wire::ViewNode::Gantt {
+            date_start: field("start_at"),
+            date_stop: field("end_at"),
+            group_by: Some(field("employee_id")),
+            label_field: Some(field("name")),
+            color: None,
+            label: Some("Employee Timeline".to_owned()),
+            default_scale: wire::GanttScale::Week,
+            expand_groups: true,
+            create: false,
+        };
+        super::validate_builtin_field_models(model, &root).unwrap();
+        assert!(!super::relieve_root(&mut root));
+        assert_eq!(
+            super::decision(&root, false).unwrap_err().kind(),
+            erp_sdk::ErrorKind::Access
+        );
+        let decision = super::decision(&root, true).unwrap();
+        let mut view = wire::View::new(
+            wire::ViewIdentity::generated(),
+            wire::ViewType::Gantt,
+            "web.gantt".to_owned(),
+            0,
+            vec![root],
+        );
+        let pruned = super::prune(&mut view, &[decision], &DescriptionBudget::new()).unwrap();
+        assert_eq!(pruned.mapping, [0]);
+        assert_eq!(view.root, 0);
+        assert!(matches!(
+            &view.nodes[..],
+            [wire::ViewNode::Gantt {
+                date_start, date_stop, expand_groups: true, create: false, ..
+            }] if date_start.name == "start_at" && date_stop.name == "end_at"
+        ));
+    }
+
     #[test]
     fn h18_authorize_prunes_calendar_fields_and_refuses_an_unreadable_root() {
         let reference =

@@ -32,7 +32,7 @@
     </header><sheet>
       <div class="oe_title"><h1><field name="name" readonly="1"/></h1></div>
       <group><group><field name="date" readonly="state != 'draft'"/><field name="vendor_id" readonly="state not in ('draft','approved')"/></group>
-      <group><field name="company_id" readonly="id"/><field name="currency_id" readonly="1"/></group></group>
+      <group><field name="id" invisible="1"/><field name="company_id" readonly="id"/><field name="currency_id" readonly="1"/></group></group>
       <group string="Requested Items"><field name="line_ids" nolabel="1" readonly="state != 'draft'"/></group>
       <group><field name="purpose" readonly="state != 'draft'"/></group>
     </sheet></form></field>
@@ -43,11 +43,15 @@
   <record id="view_purchase_request_reservation_source" model="ir.ui.view">
     <field name="name">account.budget.reservation.form.purchase</field><field name="model">account.budget.reservation</field>
     <field name="inherit_id" ref="account.view_account_budget_reservation_form"/>
-    <field name="arch" type="xml"><xpath expr="//sheet" position="inside"><button name="action_open_purchase_source" type="object" string="Open Purchase Request"/></xpath></field>
+    <field name="arch" type="xml"><xpath expr="//sheet" position="before">
+      <header><button name="action_open_purchase_source" type="object" string="Open Purchase Request"/></header>
+    </xpath></field>
   </record>
   <record id="view_purchase_commitment_source" model="ir.ui.view">
     <field name="name">account.budget.commitment.form.purchase</field><field name="model">account.budget.commitment</field>
     <field name="inherit_id" ref="account.view_account_budget_commitment_form"/>
-    <field name="arch" type="xml"><xpath expr="//sheet" position="inside"><button name="action_open_purchase_source" type="object" string="Open Purchase Order" invisible="source_model != 'purchase.order.line'"/></xpath></field>
+    <field name="arch" type="xml"><xpath expr="//header/field[@name='state']" position="before">
+      <button name="action_open_purchase_source" type="object" string="Open Purchase Order" invisible="source_model != 'purchase.order.line'"/>
+    </xpath></field>
   </record>
 </erp>

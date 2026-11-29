@@ -1,7 +1,18 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
+import { workforceOverview } from "./overview.js";
 import { attendance } from "./attendance.js";
-import { localDateIso, registerClientAction, registerFieldWidget, type WidgetEnvironment, type WidgetHandle } from "@erpforall/client";
+import { ClientError, localDateIso, registerClientAction, registerClientActionRedirect, registerFieldWidget, type WidgetEnvironment, type WidgetHandle } from "@erpforall/client";
 
+registerClientAction("hr.workforce_overview", { create: workforceOverview });
+registerClientActionRedirect("hr.shift_roster", async ({ route, rpc, context, signal }) => {
+  const result = await rpc.call("ir.actions.act_window", "erp_load_web_action_ref", { xml_id: "hr.shift_window", context }, { signal });
+  const action = asObj(result);
+  const id = action["id"];
+  if (action["wire_major"] !== 1 || action["target"] !== "current" || typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) {
+    throw new ClientError("server", "Invalid shift schedule action.");
+  }
+  return { action: String(id), menu: route.menu, cids: route.cids, debug: route.debug, view_type: "gantt" };
+});
 registerClientAction("hr.attendance_self", { create: attendance });
 
 type Obj = Record<string, unknown>;

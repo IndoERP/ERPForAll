@@ -429,7 +429,7 @@ test("a form breadcrumb draws no menu path, in any theme", () => {
 
 
 /** Fixture names deliberately resemble built-in commands: labels never select icons or behavior. */
-function mockIconNavigation() {
+function mockIconNavigation(unknownIcon = "https://invalid.example/icon.svg") {
   const fallback = mockNoteFetch();
   const node = (id: number, parent_id: number | null, label: string, children: number[], action_id: number | null, icon: string | null) =>
     ({ id, parent_id, label, children, action_id, icon, module: null });
@@ -440,7 +440,7 @@ function mockIconNavigation() {
         node(11, 10, "Delete", [], 20, "lucide:book"),
         node(12, 10, "Actions", [14, 15], null, "lucide:settings"),
         node(13, 10, "Empty category", [], null, null),
-        node(14, 12, "Unknown glyph", [], 20, "https://invalid.example/icon.svg"),
+        node(14, 12, "Unknown glyph", [], 20, unknownIcon),
         node(15, 12, "Nested", [16], null, "lucide:layers"),
         node(16, 15, "Laporan panjang — 日本語", [], 20, null),
       ],
@@ -448,6 +448,65 @@ function mockIconNavigation() {
     return fallback(path, init);
   });
 }
+
+test.each([
+  ["archived shortcut", 99, 11],
+  ["former application shortcut", 10, 11],
+  ["former category shortcut sharing an action with another section", 12, 14],
+  ["explicit leaf sharing an action", 16, 16]
+])("a bookmark for a %s opens its original record and selects the visible destination", async (_, menu, active) => {
+  history.replaceState(null, "", `/erp/action-20?menu=${menu}&id=6&view_type=form`);
+  vi.stubGlobal("fetch", mockIconNavigation("lucide:book"));
+  const root = host();
+  app = new HumanApp(root, bootstrap);
+  await app.start();
+  expect(root.querySelector("[data-control-breadcrumbs]")?.textContent).toContain("Project Roadmap");
+  for (const nav of [".app-sections", ".office-navigation", ".mobile-drawer"]) {
+    expect(root.querySelector(`${nav} [aria-current="page"]`)?.getAttribute("data-menu-id")).toBe(String(active));
+  }
+  expect(new URL(location.href).searchParams.get("menu")).toBe(String(menu));
+  expect(location.pathname).toBe("/erp/action-20");
+});
+
+test.each([10, 99])("a legacy window bookmark under menu %i still opens when a new client dashboard replaces it", async menu => {
+  history.replaceState(null, "", `/erp/action-20?menu=${menu}&id=6&view_type=form`);
+  const fallback = mockNoteFetch();
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith("erp_load_web_menus")) return Response.json({
+      wire_major: 1, registry_version: "r1", roots: [10],
+      nodes: [{ id: 10, parent_id: null, label: "Dashboard", action_id: 30, action_kind: "client", module: null, children: [], icon: null }]
+    });
+    return fallback(path, init);
+  });
+  vi.stubGlobal("fetch", fetch);
+  const root = host();
+  app = new HumanApp(root, bootstrap);
+  await app.start();
+  const request = fetch.mock.calls.find(([path]) => path.endsWith("erp_load_web_action_views"));
+  expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ ids: [20], bookmark: true });
+  expect(root.querySelector("[data-control-breadcrumbs]")?.textContent).toContain("Project Roadmap");
+  expect(location.search).toBe(`?menu=${menu}&id=6&view_type=form`);
+});
+
+test("an archived shortcut cannot substitute a visible action when its original action is refused", async () => {
+  history.replaceState(null, "", "/erp/action-31?menu=99&id=6&view_type=form");
+  const fallback = mockNoteFetch();
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith("erp_load_web_action_views")) {
+      expect(JSON.parse(String(init?.body))).toMatchObject({ ids: [31], bookmark: true });
+      return new Response(JSON.stringify({ name: "erp.exceptions.AccessError", message: "Action unavailable" }),
+        { status: 403, headers: { "Content-Type": "application/json" } });
+    }
+    return fallback(path, init);
+  });
+  vi.stubGlobal("fetch", fetch);
+  const root = host();
+  app = new HumanApp(root, bootstrap);
+  await app.start();
+  expect(fetch.mock.calls.some(([path]) => path.endsWith("erp_load_web_action_views"))).toBe(true);
+  expect(fetch.mock.calls.some(([path]) => path.includes("test.note/"))).toBe(false);
+  expect(root.querySelector(".refused-action")).not.toBeNull();
+});
 
 /// (partial: declared/default menu icons and unchanged labels in mounted application navigation)
 /// (partial: mobile application and section icon labels)
@@ -551,4 +610,55 @@ test("an action opens on a first hierarchy or activity view, otherwise on its li
   expect(defaultViewType([[1, "activity"], [2, "list"]], undefined)).toBe("activity");
   expect(defaultViewType([[1, "form"], [2, "list"]], undefined)).toBe("list");
   expect(defaultViewType([[1, "form"], [2, "list"]], "7")).toBe("form");
+});
+
+test("an operational dashboard opens on its cards while a bookmark for one record opens its form", () => {
+  const views = [[1, "kanban"], [2, "list"], [3, "form"]];
+  expect(defaultViewType(views, undefined, [{ widget: "dashboard_card" }])).toBe("kanban");
+  expect(defaultViewType(views, "6", [{ widget: "dashboard_card" }])).toBe("form");
+  expect(defaultViewType(views, undefined, [{ widget: "char" }])).toBe("list");
+});
+
+test.each(["graph", "pivot", "calendar", "gantt"])("a %s action opens its declared view and preserves direct record bookmarks", view => {
+  const views = [[1, view], [2, "list"], [3, "form"]];
+  expect(defaultViewType(views, undefined)).toBe(view);
+  expect(defaultViewType(views, "5")).toBe("form");
+});
+
+test("a native Gantt opens from its window action, updates its bookmark, and hides New for readers", async () => {
+  const fallback = mockNoteFetch();
+  const response = (data: unknown) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+  const field = (name: string) => ({ model: "test.note", name });
+  const column = noteDescription.fields["test.note"].name;
+  const description = {
+    ...noteDescription,
+    fields: { "test.note": {
+      name: column, starts: { ...column, type: "date", label: "Starts" }, ends: { ...column, type: "date", label: "Ends" },
+    } },
+    views: [...noteDescription.views, {
+      identity: { kind: "stored", id: 3 }, type: "gantt", renderer: "web.gantt", schema_major: 1, root: 0,
+      nodes: [{ kind: "gantt", date_start: field("starts"), date_stop: field("ends"), label_field: field("name"),
+        default_scale: "week", expand_groups: false, create: false }],
+    }],
+  };
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+    if (path.endsWith("erp_load_web_action_views") || path.endsWith("erp_load_web_action")) {
+      const action = { wire_major: 1, id: 20, name: "Schedule", model: "test.note", target: "current",
+        views: [{ id: 3, type: "gantt" }, { id: 2, type: "list" }, { id: 1, type: "form" }], domain: null, context: null };
+      return response(actionMetadata(path, action, description));
+    }
+    if (path.endsWith("web_search_read")) return response({ length: 0, records: [] });
+    return fallback(path, init);
+  });
+  history.replaceState(null, "", "/erp/action-20?gantt_date=2026-11-23");
+  const root = host();
+  app = new HumanApp(root, bootstrap);
+  await app.start();
+  expect(root.querySelector('[aria-label="gantt view"]')?.getAttribute("aria-current")).toBe("page");
+  expect(root.querySelector("[data-control-actions]")?.textContent).not.toContain("New");
+  const date = root.querySelector<HTMLInputElement>('input[aria-label="Go to date"]')!;
+  expect(date.value).toBe("2026-11-23");
+  date.value = "2026-12-07";
+  date.dispatchEvent(new Event("change", { bubbles: true }));
+  await vi.waitFor(() => expect(new URL(location.href).searchParams.get("gantt_date")).toBe("2026-12-07"));
 });

@@ -94,7 +94,12 @@ export type Node = { kind: "field"; field: Field; label: string; widget: string 
   | SearchFieldNode | SearchFilterNode | SearchSeparatorNode | SearchGroupNode
   | PivotNode | PivotFieldNode | CalendarNode | CalendarFieldNode | GraphNode | GraphFieldNode | { kind: "dashboard"; config: DashboardConfig }
   | KanbanNode | KanbanCardNode | KanbanSectionNode | KanbanProgressbarNode
-  | HierarchyNode | ActivityNode | { kind: "map"; latitude: Field; longitude: Field };
+  | GanttNode | HierarchyNode | ActivityNode | { kind: "map"; latitude: Field; longitude: Field };
+export type GanttScale = "day" | "week" | "month";
+export interface GanttNode {
+  kind: "gantt"; dateStart: Field; dateStop: Field; groupBy: Field | null; labelField: Field | null;
+  color: Field | null; defaultScale: GanttScale; expandGroups: boolean; label: string | null;
+}
 /** Hierarchy (org chart / tree) root. */
 export interface HierarchyNode {
   kind: "hierarchy";
@@ -156,7 +161,7 @@ export type ListSearchPanel = { kind: "selection"; field: Field; label: string; 
 export interface View {
   id?: number;
   dashboard?: DashboardConfig;
-  type: "list" | "form" | "search" | "pivot" | "calendar" | "graph" | "kanban" | "hierarchy" | "activity" | "map";
+  type: "list" | "form" | "search" | "pivot" | "calendar" | "graph" | "kanban" | "hierarchy" | "activity" | "map" | "gantt";
   mode: "record" | "service";
   nodes: Node[];
   fields: Field[];
@@ -309,7 +314,7 @@ export function describeViews(raw: unknown, model: string, registryVersion: stri
     else unsupported("Unknown view identity kind.");
     const sectionRenderer=(type==="list"&&renderer==="web.list_sections_v1")||(type==="search"&&renderer==="web.search_sections_v1");
     if ((type==="list"||type==="search") && renderer.startsWith(`web.${type}_sections_`) && !sectionRenderer) throw new PanelCompatibilityError();
-    if ((type !== "list" && type !== "form" && type !== "search" && type !== "pivot" && type !== "calendar" && type !== "graph" && type !== "kanban" && type !== "hierarchy" && type !== "activity" && type !== "map") || (!sectionRenderer&&renderer !== `web.${type}`) || v["schema_major"] !== 1) unsupported(`Unsupported view renderer: ${renderer}.`);
+    if ((type !== "list" && type !== "form" && type !== "search" && type !== "pivot" && type !== "calendar" && type !== "graph" && type !== "kanban" && type !== "hierarchy" && type !== "activity" && type !== "map" && type !== "gantt") || (!sectionRenderer&&renderer !== `web.${type}`) || v["schema_major"] !== 1) unsupported(`Unsupported view renderer: ${renderer}.`);
     if (views.has(type)) throw new ClientError("server", "Duplicate view type.");
     const arena = array(v["nodes"], "view nodes"), root = integer(v["root"], "view root");
     if (!arena.length || arena.length > 4096) throw new ClientError("server", "View node limit exceeded.");
@@ -355,6 +360,7 @@ export function describeViews(raw: unknown, model: string, registryVersion: stri
       else if (kind === "separator") closed(node, ["kind", "label"], "view node");
       else if (kind === "pivot") closed(node, ["kind", "children", "disable_linking", "display_quantity", ...["variant", "default_order"].filter(key => Object.hasOwn(node, key))], "view node");
       else if (kind === "pivot_field") closed(node, ["kind", "field", "label", "role", ...(Object.hasOwn(node, "interval") ? ["interval"] : [])], "view node");
+      else if (kind === "gantt") closed(node, ["kind","date_start","date_stop","default_scale","expand_groups","create", ...["group_by","label_field","color","label"].filter(key => Object.hasOwn(node,key))], "gantt node");
       else if (kind === "calendar") closed(node, ["kind", "children", "date_start", ...["date_stop", "all_day", "color"].filter(key => Object.hasOwn(node, key)), "mode", "scales", "create", "edit", "delete", "quick_create", "hide_date", "hide_time", "month_overflow", "event_limit"], "view node");
       else if (kind === "calendar_field") closed(node, ["kind", "field", "label", "invisible", "filters"], "view node");
       else if (kind === "graph") closed(node, ["kind", "children", "mode", "stacked", "cumulated", "disable_linking", ...(Object.hasOwn(node, "order") ? ["order"] : [])], "view node");
@@ -374,6 +380,7 @@ export function describeViews(raw: unknown, model: string, registryVersion: stri
       else unsupported(`Unsupported view node: ${String(kind)}.`);
       const kanbanKind = kind === "kanban" || kind === "kanban_card" || kind === "kanban_section" || kind === "kanban_progressbar";
       if (depth > 1 && (kind === "form" || kind === "list" || kind === "search" || kind === "pivot" || kind === "calendar" || kind === "graph" || kind === "kanban" || kind === "hierarchy" || kind === "activity" || kind === "map")
+        || kind === "gantt" && (type !== "gantt" || depth > 1) || type === "gantt" && kind !== "gantt"
         || type === "hierarchy" && kind !== "hierarchy" && kind !== "field" || type !== "hierarchy" && kind === "hierarchy"
         || (type === "map") !== (kind === "map")
         || type === "activity" && kind !== "activity" && kind !== "field" || type !== "activity" && kind === "activity"
@@ -613,6 +620,20 @@ export function describeViews(raw: unknown, model: string, registryVersion: stri
       if (kind === "search_separator") {
         return { kind: "search_separator" };
       }
+      if (kind === "gantt") {
+        const optional = (key: string) => Object.hasOwn(node, key) ? rootField(node[key]) : null;
+        const dateStart=rootField(node["date_start"]), dateStop=rootField(node["date_stop"]);
+        const groupBy=optional("group_by"), labelField=optional("label_field"), color=optional("color");
+        const scale=node["default_scale"], expandGroups=boolean(node["expand_groups"], "gantt group expansion");
+        if ((dateStart.kind!=="date" && dateStart.kind!=="datetime") || dateStop.kind!==dateStart.kind || dateStart.name===dateStop.name)
+          unsupported("Gantt requires two distinct date or datetime fields of the same type.");
+        if (labelField && labelField.kind !== "char" && labelField.kind !== "text") unsupported("Gantt labels require a text field.");
+        if (scale!=="week" && scale!=="day" && scale!=="month") unsupported("Unsupported Gantt scale.");
+        if ([groupBy,color].some(f=>f && !["many2one","selection","char"].includes(f.kind)) || (expandGroups && groupBy?.kind!=="many2one"))
+          unsupported("Unsupported Gantt grouping or colour.");
+        for (const field of [dateStart,dateStop,groupBy,labelField,color]) if (field && !selected.some(f=>f.name===field.name)) selected.push(field);
+        return {kind,dateStart,dateStop,groupBy,labelField,color,defaultScale:scale,expandGroups,label:Object.hasOwn(node,"label")?text(node["label"],"gantt label"):null};
+      }
       if (kind === "map") {
         const latitude = rootField(node["latitude"]), longitude = rootField(node["longitude"]);
         if (latitude.kind !== "float" || longitude.kind !== "float" || latitude.name === longitude.name) throw new ClientError("server", "Invalid map coordinate fields.");
@@ -759,7 +780,7 @@ export function describeViews(raw: unknown, model: string, registryVersion: stri
     }
     const pageLimit = (type === "list" || type === "kanban") && rootNode["page_limit"] !== undefined ? integer(rootNode["page_limit"], `${type} page limit`) : undefined;
     if (pageLimit !== undefined && pageLimit < 1) throw new ClientError("server", `${type === "kanban" ? "Kanban" : "List"} page limit must be a positive browser-safe integer.`);
-    const canCreate = (type === "list" || type === "form" || type === "kanban") && Object.hasOwn(rootNode, "create") ? boolean(rootNode["create"], "view create") : undefined;
+    const canCreate = (type === "list" || type === "form" || type === "kanban" || type === "gantt") && Object.hasOwn(rootNode, "create") ? boolean(rootNode["create"], "view create") : undefined;
     const canEdit = (type === "list" || type === "form" || type === "kanban") && Object.hasOwn(rootNode, "edit") ? boolean(rootNode["edit"], "view edit") : undefined;
     const canDelete = (type === "list" || type === "form" || type === "kanban") && Object.hasOwn(rootNode, "delete") ? boolean(rootNode["delete"], "view delete") : undefined;
     const editMode = type === "form" && Object.hasOwn(rootNode, "edit_mode") ? rootNode["edit_mode"] : undefined;

@@ -192,6 +192,7 @@ impl Node {
                 .code(crate::native_addons::DESCRIPTORS.iter().copied())
                 .not_linked(crate::native_addons::NOT_LINKED.iter().copied())
                 .view_types(erp_addon_web::view_type_contributions())
+                .view_types(erp_addon_web_gantt::view_type_contributions())
                 .view_types(erp_addon_web_map::view_type_contributions())
                 .lifecycle_hook(Arc::new(crate::ui_assets::AssetLifecycle::new(
                     crate::ui_assets::host_options()?,

@@ -942,6 +942,24 @@ The action domain and the caller's usual record rules constrain the single bound
 Zero is a valid coordinate. The map's land outlines come from Natural Earth's public-domain
 1:110m land dataset, version 5.1.2. All map rendering happens locally.
 
+### Calendar and Gantt views for schedules
+
+Use a calendar to browse dated records. To compare intervals per resource, add `web_gantt` to the
+consuming addon's dependencies and declare a Gantt view on the same model. For example, a booking
+model with a room, title and two stored datetimes can declare this view in its XML architecture.
+
+```xml
+<gantt string="Room bookings" date_start="starts_at" date_stop="ends_at"
+       default_group_by="room_id" label_field="name" default_scale="week" expand_groups="1"/>
+```
+
+Set the window action's `view_mode` to `calendar,gantt,list,form` for a calendar landing page,
+or put `gantt` first to open the timeline. Both presentations open the same record form.
+The start and end fields must be distinct and use the same stored date or datetime type.
+`default_group_by` accepts a many-to-one, selection or char field. Set `expand_groups="1"` on
+a many-to-one to include accessible resources with no bookings. A record filter narrows the rows
+to matching bookings. Day, week and month navigation respect the user's time zone for datetimes.
+
 Native view descriptions resolve types against the installed registry generation. A missing
 declaration reports the unregistered type by name. A published custom type without a human UI
 wire adapter reports that the type is unsupported. A client without the requested renderer or

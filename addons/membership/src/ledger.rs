@@ -78,12 +78,19 @@ pub(crate) async fn check_currency(
     }
     Ok(())
 }
-pub(crate) async fn locked(tx: &mut Transaction, record: &Records) -> Result<(Records, Records)> {
+pub(crate) async fn scoped_record(
+    tx: &mut Transaction,
+    record: &Records,
+) -> Result<(Records, Records)> {
     record.ensure_one()?;
     record.check_access(tx, Operation::Read).await?;
     let rec = record.with_env(elevated(record.env()));
     let program = rec.related(tx, "program_id").await?;
     admit(tx, record.env(), &program).await?;
+    Ok((rec, program))
+}
+pub(crate) async fn locked(tx: &mut Transaction, record: &Records) -> Result<(Records, Records)> {
+    let (rec, program) = scoped_record(tx, record).await?;
     rec.lock_for_update(tx, true).await?;
     Ok((rec, program))
 }

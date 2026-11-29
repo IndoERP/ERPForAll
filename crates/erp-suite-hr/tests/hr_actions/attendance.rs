@@ -20,7 +20,7 @@ async fn punch(
     .await
 }
 
-async fn people(db: &TestDb, orm: &Orm) -> (i64, i64, i64, i64, i64) {
+pub(super) async fn people(db: &TestDb, orm: &Orm) -> (i64, i64, i64, i64, i64) {
     let company = xid(db, "base", "main_company").await;
     let groups = [
         xid(db, "base", "group_system").await,
@@ -256,6 +256,98 @@ fn distinct_simultaneous_requests_create_one_shift_and_other_staff_cannot_correc
                 .len(),
             1
         );
+        tx.rollback().await.unwrap();
+    });
+}
+
+async fn overview(orm: &Orm, uid: i64) -> serde_json::Value {
+    let mut tx = orm.begin(erp_sdk::UserId::new(uid).unwrap()).await.unwrap();
+    let Value::Json(value) = tx
+        .env()
+        .records("hr.employee")
+        .unwrap()
+        .call::<(), Value>(&mut tx, "workforce_overview", ())
+        .await
+        .unwrap()
+    else {
+        panic!("expected workforce dashboard");
+    };
+    tx.rollback().await.unwrap();
+    (*value).clone()
+}
+
+#[test]
+fn dashboard_separates_personal_status_and_current_company_officer_metrics() {
+    run(|| async {
+        let (db, orm) = cloned_installed().await;
+        let (company, worker, officer, _, person) = people(&db, &orm).await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let currency = cell(&mut tx, "res.company", company, "currency_id").await;
+        let abroad = create(
+            &mut tx,
+            "res.company",
+            named("Foreign company").set_cell("currency_id", currency),
+        )
+        .await;
+        create(
+            &mut tx,
+            "hr.employee",
+            employee("Foreign employee", abroad, None),
+        )
+        .await;
+        let dept = create(
+            &mut tx,
+            "hr.department",
+            named("Support").set_cell("company_id", Cell::Id(company)),
+        )
+        .await;
+        let end = erp_sdk::Date::from_days(erp_sdk::Date::today().days() + 5);
+        records(&tx, "hr.employee", person)
+            .write(
+                &mut tx,
+                RawVals::new()
+                    .set_cell("department_id", Cell::Id(dept))
+                    .set_cell("contract_date_end", Cell::Date(end)),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        punch(&orm, worker, "in", IN).await.unwrap();
+        let own = overview(&orm, worker).await;
+        assert_eq!(own["company_id"], company);
+        assert_eq!(own["employee"]["employee_id"], person);
+        assert!(own["employee"]["checked_in"].is_string());
+        assert!(own["workforce"].is_null());
+        let staff = overview(&orm, officer).await;
+        assert!(staff["employee"].is_null());
+        let stats = &staff["workforce"];
+        assert_eq!(stats["headcount"]["count"], 2);
+        assert_eq!(stats["checked_in"]["count"], 1);
+        assert_eq!(stats["unassigned"]["count"], 1);
+        assert_eq!(stats["contracts"]["count"], 1);
+        assert_eq!(stats["departments"][0]["name"], "Support");
+        assert_eq!(stats["departments"][0]["count"], 1);
+        let mut tx = orm
+            .begin(erp_sdk::UserId::new(officer).unwrap())
+            .await
+            .unwrap();
+        for (key, model) in [
+            ("headcount", "hr.employee"),
+            ("checked_in", "hr.attendance"),
+            ("unassigned", "hr.employee"),
+            ("contracts", "hr.employee"),
+        ] {
+            let domain = erp_sdk::Domain::from_json(&stats[key]["domain"]).unwrap();
+            let count = tx
+                .env()
+                .records(model)
+                .unwrap()
+                .search_count(&mut tx, &domain, None)
+                .await
+                .unwrap();
+            assert_eq!(stats[key]["count"], count);
+        }
         tx.rollback().await.unwrap();
     });
 }
