@@ -561,3 +561,45 @@ fn a_saved_stage_shows_its_project_read_only() {
         db.cleanup().await.unwrap();
     });
 }
+
+#[test]
+fn a_standalone_task_uses_the_saved_project_before_selecting_its_first_stage() {
+    run(|| async {
+        let (db, installed) = cloned_installed().await;
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let project = create(&mut tx, "project.project", named("Saved project")).await;
+        let rows = tx.execute(
+            "INSERT INTO ir_default (field_id, json_value) SELECT id, $1 FROM ir_model_fields WHERE model='project.task' AND name='project_id'",
+            &[&project.to_string()],
+        ).await.unwrap();
+        assert_eq!(rows, 1);
+        let task = create(&mut tx, "project.task", named("Defaulted")).await;
+        let loose = create(
+            &mut tx,
+            "project.task",
+            named("Loose").set_cell("project_id", Cell::Null),
+        )
+        .await;
+        assert_eq!(
+            cell(&mut tx, "project.task", task, "project_id").await,
+            Cell::Id(project)
+        );
+        let expected = tx.query("SELECT id FROM project_task_type WHERE project_id=$1 AND NOT fold ORDER BY sequence,id LIMIT 1", &[&project]).await.unwrap();
+        assert_eq!(
+            cell(&mut tx, "project.task", task, "stage_id").await,
+            Cell::Id(expected[0].get(0))
+        );
+        assert_eq!(
+            cell(&mut tx, "project.task", loose, "project_id").await,
+            Cell::Null
+        );
+        assert_eq!(
+            cell(&mut tx, "project.task", loose, "stage_id").await,
+            Cell::Null
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+        drop(installed);
+        db.cleanup().await.unwrap();
+    });
+}

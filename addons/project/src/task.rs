@@ -238,12 +238,37 @@ struct ProjectFacts {
 
 /// The projects already read during one task `create` call.
 #[derive(Default)]
-struct ProjectCache(BTreeMap<i64, ProjectFacts>);
+struct ProjectCache {
+    facts: BTreeMap<i64, ProjectFacts>,
+    saved_project: Option<Option<i64>>,
+}
 
 impl ProjectCache {
+    /// Resolve the same saved default that base create uses, once per batch.
+    async fn saved_project(&mut self, env: &Env, tx: &mut Transaction) -> Result<Option<i64>> {
+        if let Some(project) = self.saved_project {
+            return Ok(project);
+        }
+        let defaults = env
+            .records("project.task")?
+            .default_get(tx, &["project_id"])
+            .await?;
+        let project = match defaults.get("project_id") {
+            None | Some(Value::False | Value::Bool(false)) => None,
+            Some(Value::Int(id)) => Some(*id),
+            Some(_) => {
+                return Err(Error::validation(
+                    "The default project must be a record id.",
+                ));
+            }
+        };
+        self.saved_project = Some(project);
+        Ok(project)
+    }
+
     /// The facts of `project`, read on the first request.
     async fn get(&mut self, env: &Env, tx: &mut Transaction, project: i64) -> Result<ProjectFacts> {
-        if let Some(facts) = self.0.get(&project) {
+        if let Some(facts) = self.facts.get(&project) {
             return Ok(*facts);
         }
         let record = env.records("project.project")?.browse([project])?;
@@ -252,7 +277,7 @@ impl ProjectCache {
             customer: field_id(tx, &record, "partner_id").await?,
             company: field_id(tx, &record, "company_id").await?,
         };
-        self.0.insert(project, facts);
+        self.facts.insert(project, facts);
         Ok(facts)
     }
 }
@@ -272,6 +297,7 @@ async fn complete_new_task(
     vals: &mut RawVals,
     cache: &mut ProjectCache,
 ) -> Result<()> {
+    let project_given = vals.contains("project_id");
     for field in INHERITED {
         if let Some(cell) = vals.get(field)
             && optional_id(cell, field)?.is_none()
@@ -293,6 +319,7 @@ async fn complete_new_task(
         None if has_default(env, "project_id") => context_id(env, "project_id")?,
         None => match &parent {
             Some(parent) => field_id(tx, parent, "project_id").await?,
+            None if !project_given => cache.saved_project(env, tx).await?,
             None => None,
         },
     };
@@ -300,11 +327,8 @@ async fn complete_new_task(
         Some(id) => Some(cache.get(env, tx, id).await?),
         None => None,
     };
-    if !vals.contains("project_id")
-        && let Some(id) = project
-    {
-        vals.insert("project_id".into(), Cell::Id(id));
-    }
+    // Pin the decision, including a deliberately empty project, before base defaults run.
+    vals.insert("project_id".into(), project.map_or(Cell::Null, Cell::Id));
     if !vals.contains("partner_id") && !has_default(env, "partner_id") {
         let mut customer = match &parent {
             Some(parent) => field_id(tx, parent, "partner_id").await?,
@@ -398,7 +422,7 @@ impl ProjectTask {
         // a new task is nobody's ancestor yet: creating one never fences the hierarchy
         let operation = this.with_context([(HIERARCHY_FENCE, Value::Bool(false))]);
         let created: Records = sup.call(tx, operation.as_records(), (vals_list,)).await?;
-        let projects: Vec<i64> = cache.0.keys().copied().collect();
+        let projects: Vec<i64> = cache.facts.keys().copied().collect();
         fence(tx, &projects).await?;
         // the private key stays inside this call
         Ok(created.with_env(env.clone()))
