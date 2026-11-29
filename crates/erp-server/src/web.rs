@@ -1543,9 +1543,7 @@ impl WebApp {
                             .map_err(auth_error)?;
                         // One destination policy for every sign-in (`portal_shell::sign_in_destination`).
                         let destination =
-                            portal_shell::sign_in_destination(&mut begun.tx, &destination)
-                                .await
-                                .map_err(auth_error)?;
+                            portal_shell::sign_in_destination(&mut begun.tx, &destination).await?;
                         begun.tx.rollback().await.map_err(auth_error)?;
                         let mut result = redirect(&destination)?;
                         let value = format!(
@@ -1705,8 +1703,9 @@ impl WebApp {
                     // A portal user gets the portal shell when the addons give them a portal-capable client
                     // action and the address names nothing else; otherwise the internal-only refusal below.
                     // Boxed: the shell handler's future stays the size it was for internal users.
-                    let portal =
-                        Box::pin(portal_shell::portal_actions_or_none(&mut begun.tx)).await;
+                    let portal = Box::pin(portal_shell::portal_actions(&mut begun.tx))
+                        .await
+                        .map_err(portal_shell::unavailable)?;
                     if !portal.is_empty() && portal_shell::portal_route(&canonical, &portal) {
                         let document =
                             Box::pin(self.portal_bootstrap(&mut begun.tx, &signer, &prefs, portal))
@@ -2827,6 +2826,18 @@ fn finish_response(
                 "Something went wrong",
                 "The application could not complete this request. Try again or contact your administrator.",
             ),
+        };
+        let (title, message) = if result
+            .extensions()
+            .get::<portal_shell::PortalUnavailable>()
+            .is_some()
+        {
+            (
+                "Portal unavailable",
+                "The portal could not be opened. Try again later or contact your administrator.",
+            )
+        } else {
+            (title, message)
         };
         let (title, message) = match result.extensions().get::<CrossOriginForm>() {
             Some(CrossOriginForm(origin)) => (

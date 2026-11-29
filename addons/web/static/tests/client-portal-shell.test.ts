@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { isPortalBootstrap, PortalApp, portalLoginAddress, portalQuery, readPortalActions } from "../src/client/portal-shell.js";
 import { registerClientAction, type ClientActionEnvironment } from "../src/client/registry.js";
 import { registerTranslations, resetTranslations } from "../src/client/translate.js";
-import type { RpcClient } from "../src/client/transport.js";
+import { ClientError, type RpcClient } from "../src/client/transport.js";
 
 const TASKS = "test_portal.tasks", INVOICES = "test_portal.invoices", EDITOR = "test_portal.editor";
 const mounted: { tag: string; env: ClientActionEnvironment }[] = [];
@@ -19,6 +19,8 @@ for (const tag of [TASKS, INVOICES]) {
 }
 /** An editable screen: one input, dirty while it holds text; `busy` while a save is pending. */
 let editorBusy = false;
+let saveFailure: Error | undefined;
+let saveAttempts = 0;
 const saved: string[] = [];
 registerClientAction(EDITOR, {
   async create(env) {
@@ -30,7 +32,11 @@ registerClientAction(EDITOR, {
       edits: {
         dirty: () => input.value !== "",
         busy: () => editorBusy,
-        save: async () => { saved.push(input.value); input.value = ""; },
+        save: async () => {
+          saveAttempts++;
+          if (saveFailure) throw saveFailure;
+          saved.push(input.value); input.value = "";
+        },
         discard: () => { input.value = ""; },
       },
     };
@@ -72,6 +78,8 @@ afterEach(() => {
   disposed.length = 0;
   saved.length = 0;
   editorBusy = false;
+  saveFailure = undefined;
+  saveAttempts = 0;
   resetTranslations();
   vi.restoreAllMocks();
   document.body.replaceChildren();
@@ -309,5 +317,74 @@ test("the portal shell's own texts follow the user's language", async () => {
   const app = new PortalApp(root, bootstrap({ locale: { ...bootstrap()["locale"] as object, lang: "id_ID" } }), { rpc: fakeRpc([]) });
   await app.start();
   expect(root.querySelector(".portal-user-menu button")?.textContent).toBe("Keluar");
+  app.dispose();
+});
+
+/** The editor with a draft, whose save answers with an unknown outcome; the user chose Save. */
+async function ambiguousEditor(): Promise<{ root: HTMLElement; app: PortalApp; input: HTMLInputElement; asked: () => number }> {
+  let asked = 0;
+  const root = host();
+  const app = new PortalApp(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]), choose: async () => { asked++; return "Save"; } });
+  await app.start();
+  const input = root.querySelector<HTMLInputElement>("input[name=note]")!;
+  input.value = "draft text";
+  saveFailure = new ClientError("ambiguous", "The server returned an error after the request was sent.");
+  return { root, app, input, asked: () => asked };
+}
+function expectUncertainSaveFeedback(root: HTMLElement, input: HTMLInputElement): void {
+  expect(root.querySelector<HTMLInputElement>("input[name=note]")).toBe(input);
+  expect(input.value).toBe("draft text");
+  expect(root.querySelector(".client-notice")?.textContent).toContain("may or may not have been saved");
+  expect(root.querySelector<HTMLElement>(".client-network-status")?.dataset["state"]).not.toBe("online");
+  expect(mounted.map(entry => entry.tag)).toEqual([EDITOR]);
+  expect(disposed).toEqual([]);
+}
+
+test("an ambiguous save through a tab switch keeps the draft, warns persistently and is attempted once", async () => {
+  const { root, app, input, asked } = await ambiguousEditor();
+  tabs(root)[1]!.click();
+  await flush();
+  expectUncertainSaveFeedback(root, input);
+  expect(tabs(root).map(tab => tab.getAttribute("aria-selected"))).toEqual(["true", "false", "false"]);
+  // No retry: another switch neither asks nor saves again.
+  tabs(root)[2]!.click();
+  await flush();
+  expect(saveAttempts).toBe(1);
+  expect(asked()).toBe(1);
+  expectUncertainSaveFeedback(root, input);
+  app.dispose();
+});
+
+test("an ambiguous save through sign-out keeps the draft, warns persistently and signs nobody out", async () => {
+  const { root, app, input, asked } = await ambiguousEditor();
+  const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+  const form = root.querySelector<HTMLFormElement>(".portal-user-menu form")!;
+  form.dispatchEvent(new Event("submit", { cancelable: true }));
+  await flush();
+  expectUncertainSaveFeedback(root, input);
+  form.dispatchEvent(new Event("submit", { cancelable: true }));
+  await flush();
+  expect(submit).not.toHaveBeenCalled();
+  expect(saveAttempts).toBe(1);
+  expect(asked()).toBe(1);
+  app.dispose();
+});
+
+test("a declined keyboard switch leaves focus and selection on the open tab, and the draft in place", async () => {
+  const root = host();
+  const app = new PortalApp(root, bootstrap({ portal_actions: withEditor }), { rpc: fakeRpc([]), choose: async () => "Cancel" });
+  await app.start();
+  const input = root.querySelector<HTMLInputElement>("input[name=note]")!;
+  input.value = "draft text";
+  const [first, second] = tabs(root);
+  first!.focus();
+  first!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+  await flush();
+  expect(document.activeElement).toBe(first);
+  expect(tabs(root).map(tab => tab.getAttribute("aria-selected"))).toEqual(["true", "false", "false"]);
+  expect(tabs(root).map(tab => tab.tabIndex)).toEqual([0, -1, -1]);
+  expect(second!.getAttribute("aria-selected")).toBe("false");
+  expect(input.value).toBe("draft text");
+  expect(mounted.map(entry => entry.tag)).toEqual([EDITOR]);
   app.dispose();
 });

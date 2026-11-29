@@ -84,6 +84,8 @@ export class PortalApp {
   private current: { id: number; handle: ClientActionHandle } | undefined;
   private generation = 0;
   private switching = false;
+  /** A save of the open screen had an unknown outcome: it is never retried, and the screen is not left. */
+  private uncertainSave = false;
 
   constructor(host: HTMLElement, bootstrapValue: unknown, options: PortalOptions = {}) {
     const bootstrap = object(bootstrapValue, "bootstrap");
@@ -117,7 +119,7 @@ export class PortalApp {
       tab.setAttribute("aria-selected", "false");
       tab.setAttribute("aria-controls", PANEL_ID);
       tab.dataset["portalAction"] = String(action.id);
-      tab.addEventListener("click", () => { void this.open(action.id); });
+      tab.addEventListener("click", () => { void this.open(action.id).catch(error => this.report(error)); });
       tab.addEventListener("keydown", event => this.onTabKey(event, index));
       this.tabs.set(action.id, tab);
       nav.append(tab);
@@ -147,10 +149,7 @@ export class PortalApp {
   async open(id: number): Promise<void> {
     if (!this.tabs.has(id)) throw new ClientError("permission", t("This screen is not available in the portal."));
     if (this.current?.id === id || this.switching) return;
-    this.switching = true;
-    try {
-      if (!await this.canLeave()) { this.selectTab(this.current?.id, false); return; }
-    } finally { this.switching = false; }
+    if (!await this.leave()) { this.selectTab(this.current?.id, false); return; }
     const generation = ++this.generation;
     this.closeCurrent();
     this.selectTab(id, false);
@@ -188,8 +187,25 @@ export class PortalApp {
     this.closeCurrent();
   }
 
-  /** Whether the open screen may be left: not while it is busy; with unsaved changes, after Save or Discard. */
+  /** [`canLeave`], once at a time, with any failure reported instead of left unhandled: the screen then stays. */
+  private async leave(): Promise<boolean> {
+    if (this.switching) return false;
+    this.switching = true;
+    try {
+      return await this.canLeave();
+    } catch (error) {
+      this.report(error);
+      return false;
+    } finally { this.switching = false; }
+  }
+
+  /**
+   * Whether the open screen may be left: not while it is busy; with unsaved changes, after Save or Discard. A save
+   * whose outcome is unknown keeps the draft, says how to check it in a message that stays, and is never retried:
+   * the screen is not left until the page is reloaded.
+   */
   private async canLeave(): Promise<boolean> {
+    if (this.uncertainSave) { this.warnUncertainSave(); return false; }
     const edits = this.current?.handle.edits;
     if (!edits) return true;
     if (edits.busy()) {
@@ -205,8 +221,21 @@ export class PortalApp {
       await edits.save();
       return true;
     } catch (error) {
+      if (error instanceof ClientError && error.kind === "ambiguous") {
+        this.uncertainSave = true;
+        this.messages.network.set("offline");
+        this.warnUncertainSave();
+        return false;
+      }
       return this.messages.saveFailure(error, { discard: () => edits.discard() });
     }
+  }
+
+  private warnUncertainSave(): void {
+    this.messages.notifications.add(
+      t("Your changes may or may not have been saved. They are kept on this screen. Open this page again in another tab to check what was saved before you save again."),
+      { level: "danger", sticky: true, title: t("Save outcome unknown") },
+    );
   }
 
   /** Mark the tab of `id` selected (roving tab stop) and name it as the panel's label. */
@@ -229,8 +258,8 @@ export class PortalApp {
     if (target === undefined) return;
     event.preventDefault();
     const id = this.actions[target]!.id;
-    this.tabs.get(id)!.focus();
-    void this.open(id).then(() => { if (this.current?.id === id) this.selectTab(id, true); });
+    // Focus moves with a switch that happened; a declined one leaves it on the open screen's tab.
+    void this.open(id).then(() => this.selectTab(this.current?.id ?? id, true), error => this.report(error));
   }
 
   private closeCurrent(): void {
@@ -266,7 +295,7 @@ export class PortalApp {
     // Signing out leaves the open screen: the same unsaved-change checks as a tab change.
     form.addEventListener("submit", event => {
       event.preventDefault();
-      void this.canLeave().then(leave => {
+      void this.leave().then(leave => {
         if (!leave) return;
         clearProtectedTabState();
         form.submit();

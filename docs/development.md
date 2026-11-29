@@ -649,7 +649,7 @@ grants that with one `ir.access` row, and that row must:
   domain lets portal users read every client action record, including internal-only ones.
 
 The user also needs access to everything the screen reads. Two readable records with the same portal tag are refused
-by name. Then:
+by name, and the portal is then unavailable (below). Then:
 
 - `GET /erp` (and `/erp/action-<id>` of one of those actions) serves the portal shell. Its bootstrap has
   `identity.internal = false`, `portal_actions` (`[{id, name, tag}]`, the portal-capable actions the user may read,
@@ -657,8 +657,9 @@ by name. Then:
   `ir.actions.client.erp_portal_web_client_actions`, run with the user's own rights.
 - Any other address (another action, a menu, a model, a record or a view) gets the same refusal as before: the
   login-success page, or 403 for a request that does not ask for HTML. Signing in sends the portal user to `/erp`.
-  If the portal list fails (for example, duplicate tags), the server logs the cause. The user gets the
-  login-success page, as before; they are not locked out with an error.
+  A portal with no action the user may read keeps that refusal. A portal list that fails (duplicate tags, a malformed
+  answer, a database error) is not read as "no actions". The shell and the sign-in answer 503 with the generic
+  "Portal unavailable" page, and the cause goes to the server log only.
   Password and external sign-in follow the same rule (`sign_in_destination`). A link to one of the user's portal
   actions, with its `cids`, lands there.
 - `erp_load_web_client_action` and client action results refuse a non-internal caller every tag that is not

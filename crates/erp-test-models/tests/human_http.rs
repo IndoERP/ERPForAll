@@ -2206,11 +2206,13 @@ async fn internal_user_bootstrap_is_unchanged_by_portal_actions() {
     );
 }
 
-/// A broken portal configuration (here two readable records of one portal tag, which the portal list
-/// refuses) never locks a portal user out: the shell and the login fall back to the login-success
-/// page, and the cause goes to the server log only.
+/// A failing portal list (here two readable records of one portal tag, which the list refuses) is not
+/// read as "no portal action": the shell and the sign-in answer 503 with the generic "Portal
+/// unavailable" page, without the cause (logged server-side, `portal_shell` unit test). A legitimately
+/// empty portal keeps the old refusal (`portal_user_opening_the_shell_gets_the_login_success_page` and
+/// the user without portal actions in the portal shell test).
 #[tokio::test]
-async fn portal_list_failure_falls_back_to_the_login_success_page() {
+async fn portal_list_failure_answers_portal_unavailable() {
     let (world, shell, portal) = portal_world(false).await;
     {
         let mut tx = world.h.begin().await.unwrap();
@@ -2236,10 +2238,14 @@ async fn portal_list_failure_falls_back_to_the_login_success_page() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{html}");
-    assert!(html.contains("<h1>Login successful.</h1>"), "{html}");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{html}");
+    assert!(
+        html.contains("<h1 id=\"error-title\">Portal unavailable</h1>"),
+        "{html}"
+    );
     assert!(bootstrap_of(&html).is_none(), "{html}");
     assert!(!html.contains("several actions"), "{html}");
+    assert!(!html.contains("Login successful."), "{html}");
     let request = Request::builder()
         .method("POST")
         .uri("/erp/login")
@@ -2251,8 +2257,9 @@ async fn portal_list_failure_falls_back_to_the_login_success_page() {
         )))
         .unwrap();
     let (status, headers, body) = send(&router, request).await;
-    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
-    assert_eq!(headers["location"], "/erp/login_successful");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(!headers.contains_key("location"), "{body}");
+    assert!(!body.contains("several actions"), "{body}");
 }
 
 /// The external sign-in uses the password sign-in's destination policy: a provisioned portal user

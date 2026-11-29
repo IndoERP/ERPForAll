@@ -41,22 +41,27 @@ pub(super) async fn portal_actions(
     })
 }
 
-/// [`portal_actions`], with a failure logged and read as no portal action: a broken portal configuration keeps
-/// non-internal users on the refusal they had before the portal shell (the login-success page), never locks them out
-/// with an error page. The cause is in the server log only.
-pub(super) async fn portal_actions_or_none(tx: &mut erp_orm::Transaction) -> Vec<PortalAction> {
-    match portal_actions(tx).await {
-        Ok(actions) => actions,
-        Err(error) => {
-            tracing::warn!(
-                target: "erp::http",
-                kind = ?error.kind(),
-                error = %error.message(),
-                "portal client actions could not be listed; the user gets no portal shell"
-            );
-            Vec::new()
-        }
-    }
+/// Marks the response of a portal list that failed, so the navigation error page says "Portal unavailable" and
+/// nothing of the cause.
+#[derive(Clone, Copy)]
+pub(super) struct PortalUnavailable;
+
+/// The HTTP refusal of a failed portal list: logged with its kind and message (the server log keeps the detail),
+/// answered with 503 and the generic "Portal unavailable" page. A portal with no action is not a failure: it is the
+/// empty list of [`portal_actions`] and keeps the internal-only refusal.
+pub(super) fn unavailable(error: erp_fields::Error) -> axum::response::Response {
+    tracing::error!(
+        target: "erp::http",
+        kind = ?error.kind(),
+        error = %error.message(),
+        "portal client actions could not be listed"
+    );
+    let mut refused = super::response(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "The portal is unavailable",
+    );
+    refused.extensions_mut().insert(PortalUnavailable);
+    refused
 }
 
 /// Where a fresh sign-in (password or external identity) lands, from the validated `requested` address: an internal
@@ -64,16 +69,20 @@ pub(super) async fn portal_actions_or_none(tx: &mut erp_orm::Transaction) -> Vec
 /// actions, with its company choice) and to the shell otherwise; any other user goes to the login-success page.
 ///
 /// # Errors
-/// The group check's error. A failing portal list is logged and read as none ([`portal_actions_or_none`]).
+/// The group check's error; a failed portal list as [`unavailable`].
 pub(super) async fn sign_in_destination(
     tx: &mut erp_orm::Transaction,
     requested: &str,
-) -> erp_fields::Result<String> {
+) -> Result<String, axum::response::Response> {
     let env = tx.env();
-    if tx.has_group(&env, INTERNAL_GROUP).await? {
+    if tx
+        .has_group(&env, INTERNAL_GROUP)
+        .await
+        .map_err(super::auth_error)?
+    {
         return Ok(requested.to_owned());
     }
-    let portal = Box::pin(portal_actions_or_none(tx)).await;
+    let portal = Box::pin(portal_actions(tx)).await.map_err(unavailable)?;
     Ok(if portal.is_empty() {
         routes::LOGIN_SUCCESS
     } else if portal_route(requested, &portal) {
@@ -140,6 +149,43 @@ mod tests {
         ] {
             assert!(!portal_route(refused, &portal), "{refused}");
         }
+    }
+
+    #[derive(Clone, Default)]
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_portal_list_is_logged_and_answered_as_portal_unavailable() {
+        let sink = Sink::default();
+        let logger = crate::logging::LineLogger::new(
+            crate::logging::LogFilter::parse("warn").unwrap(),
+            sink.clone(),
+        );
+        let refused = tracing::subscriber::with_default(logger, || {
+            unavailable(erp_fields::Error::invariant(
+                "invalid portal client action list: secret detail",
+            ))
+        });
+        assert_eq!(
+            refused.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(refused.extensions().get::<PortalUnavailable>().is_some());
+        let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            log.contains("portal client actions could not be listed"),
+            "{log}"
+        );
+        assert!(log.contains("secret detail"), "{log}");
     }
 
     #[test]
