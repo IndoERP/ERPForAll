@@ -2,9 +2,36 @@
 //! Authenticated employee punches with immutable acknowledgements and employee-local serialization.
 use erp_sdk::prelude::*;
 use erp_sdk::{
-    Load, ValueMap,
-    serde_json::{Value as Json, json},
+    Load, PrincipalKind, ValueMap,
+    client_actions::ClientActionDecl,
+    serde_json::{Map, Value as Json, json},
 };
+
+fn client_actions() -> Result<Vec<ClientActionDecl>> {
+    Ok(vec![ClientActionDecl::new(
+        "hr.attendance_self",
+        "My Attendance",
+        |env, tx, params| {
+            Box::pin(async move {
+                if !params.is_empty() {
+                    return Err(Error::validation(
+                        "My Attendance takes no action parameters.",
+                    ));
+                }
+                let principal = env.principal();
+                if principal.kind() != PrincipalKind::User
+                    || principal.actor().is_some()
+                    || principal.scope().is_some()
+                    || !tx.has_group(env, "base.group_user").await?
+                {
+                    return Err(Error::access("My Attendance requires an internal user."));
+                }
+                Ok(Map::new())
+            })
+        },
+    )?])
+}
+erp_sdk::client_action_declarations!(client_actions);
 
 #[model(
     name = "hr.attendance",

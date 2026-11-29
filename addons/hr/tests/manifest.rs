@@ -59,6 +59,14 @@ fn linked_registry() -> erp_sdk::Registry {
     .expect("real linked registry")
 }
 
+#[test]
+fn installed_hr_declares_the_my_attendance_client_action() {
+    let registry = erp_sdk::client_actions::registry_of(&linked_registry()).unwrap();
+    let action = registry.get("hr.attendance_self").expect("My Attendance");
+    assert_eq!(action.label(), "My Attendance");
+    assert!(!action.is_portal());
+}
+
 /// `hr.job` links with required name, department, recruitment counters, and `active`.
 #[test]
 fn hr_job_declares_its_fields() {
