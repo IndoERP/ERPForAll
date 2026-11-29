@@ -14,6 +14,7 @@ pub mod employee;
 pub mod job;
 mod overview;
 pub mod reference;
+pub mod shift;
 pub mod skills;
 pub mod version;
 

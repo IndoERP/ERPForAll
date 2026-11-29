@@ -307,6 +307,9 @@ async fn install() {
             "hr_work_schedule_view_list",
             "report_employee_badge",
             "report_employee_badge_document",
+            "shift_form",
+            "shift_list",
+            "shift_search",
         ]
     );
     assert_eq!(
@@ -333,6 +336,7 @@ async fn install() {
             "hr_skills_reporting_action",
             "hr_work_location_action",
             "hr_work_schedule_action",
+            "shift_window",
         ]
     );
     assert_eq!(
@@ -369,12 +373,17 @@ async fn install() {
             "hr_skill_type_menu",
             "hr_work_location_menu",
             "hr_work_schedule_menu",
+            "shift_roster_menu",
         ]
     );
 
     assert_eq!(
         names(&client, "ir.actions.client").await,
-        ["attendance_self", "workforce_overview_action"]
+        [
+            "attendance_self",
+            "shift_roster_action",
+            "workforce_overview_action"
+        ]
     );
 
     // Default data: every configuration model that has defaults ships them; tags ship none.
@@ -420,7 +429,12 @@ async fn install() {
         .get(0);
     assert_eq!(installed, hr_version());
 
-    for model in ["hr.job", "hr.employee", "hr.department"] {
+    for model in [
+        "hr.job",
+        "hr.employee",
+        "hr.department",
+        "hr.employee.shift",
+    ] {
         assert_eq!(
             access(&client, model).await,
             [
@@ -507,6 +521,7 @@ async fn install() {
         ("hr.employee.type", &["list", "form"][..]),
         ("hr.work.location", &["list", "form"][..]),
         ("hr.work.schedule", &["list", "form"][..]),
+        ("hr.employee.shift", &["list", "form"][..]),
         ("hr.departure.reason", &["list", "form"][..]),
         ("hr.employee.category", &["list", "form"][..]),
         ("hr.employee.version", &["list", "form"][..]),
@@ -606,6 +621,16 @@ fn hr_demo_loads_cleanly() {
                         .unwrap()
                         .get(0);
                     assert_eq!(emp_count, 12, "expected 12 demo employees");
+                    let shift_count: i64 = client
+                        .query_one(
+                            "SELECT count(*) FROM hr_employee_shift s JOIN hr_employee e ON e.id = s.employee_id \
+                             WHERE s.company_id = e.company_id AND s.end_at > s.start_at",
+                            &[],
+                        )
+                        .await
+                        .unwrap()
+                        .get(0);
+                    assert_eq!(shift_count, 4, "expected four valid demo shifts");
                     assert_eq!(
                         dept_count, 8,
                         "expected 7 demo departments and the default one"

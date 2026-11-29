@@ -1,0 +1,41 @@
+/*! SPDX-License-Identifier: MIT OR Apache-2.0 */
+.hr-roster { box-sizing: border-box; margin-inline: auto; max-width: 96rem; padding: clamp(.85rem, 2.5vw, 2rem); display: grid; gap: 1rem; color: var(--text); }
+.hr-roster h2 { margin: 0; font-size: clamp(1.25rem, 2.6vw, 1.8rem); }
+.hr-roster-scope, .hr-roster-status { margin: .25rem 0 0; color: var(--muted); font-size: .875rem; }
+.hr-roster-tools, .hr-roster-period, .hr-roster-modes, .hr-roster-pager { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
+.hr-roster-tools { gap: .75rem; }
+.hr-roster-tools input { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--input-line); border-radius: var(--radius-control); min-width: 0; min-height: 2.25rem; padding: .3rem .65rem; }
+.hr-roster-tools [type="search"] { margin-inline-start: auto; max-inline-size: 100%; }
+.hr-roster-modes [aria-pressed="true"] { color: var(--accent); background: var(--selected); border-color: var(--accent); }
+.hr-roster-body { min-width: 0; }
+.hr-roster-scroll { overflow: auto; max-height: 66vh; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--surface); scrollbar-gutter: stable; }
+.hr-roster-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: .87rem; min-width: 58rem; }
+.hr-roster-table th, .hr-roster-table td { border-inline-end: 1px solid var(--line); border-bottom: 1px solid var(--line); vertical-align: middle; text-align: start; }
+.hr-roster-table th:first-child { position: sticky; inset-inline-start: 0; z-index: 1; width: 10.5rem; padding: .65rem .85rem; background: var(--surface); }
+.hr-roster-table thead th { position: sticky; top: 0; z-index: 2; height: 2.5rem; padding: 0; background: var(--surface-subtle); }
+.hr-roster-table thead th:first-child { z-index: 3; background: var(--surface-subtle); }
+.hr-roster-table th small { display: block; font-weight: 400; color: var(--muted); }
+.hr-roster-table th strong { overflow-wrap: anywhere; }
+.hr-roster-table td { padding: .22rem; height: 3.2rem; }
+.hr-roster-date { border: 0; padding: .45rem; width: 100%; color: inherit; background: transparent; font: inherit; font-weight: 600; cursor: pointer; }
+.hr-roster-date:hover { text-decoration: underline; }
+.hr-roster-table th.hr-roster-today { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
+.hr-roster-table td.hr-roster-today { background: color-mix(in srgb,var(--accent) 4%,var(--surface)); }
+.hr-roster-shift { display: block; width: 100%; padding: .35rem .4rem; text-align: start; cursor: pointer; font: inherit; color: var(--text); background: var(--selected); border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); border-radius: var(--radius-control); }
+.hr-roster-shift:hover { border-color: var(--accent); }
+.hr-roster-shift strong, .hr-roster-shift span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hr-roster-shift strong { font-variant-numeric: tabular-nums; font-size: .8rem; }
+.hr-roster-shift span { font-size: .78rem; }
+.hr-roster-shift + .hr-roster-shift { margin-top: .15rem; }
+.hr-roster-axis, .hr-roster-track { position: relative; }
+.hr-roster-axis { height: 2.5rem; }
+.hr-roster-axis span { position: absolute; top: .7rem; padding-inline-start: .25rem; font-weight: 500; }
+.hr-roster-track { background: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px var(--roster-four-hours)); }
+.hr-roster-day td { padding: 0; }
+.hr-roster-track .hr-roster-shift { position: absolute; box-sizing: border-box; margin: 0; }
+.hr-roster-pager { justify-content: flex-end; }
+.hr-roster-pager[hidden] { display: none; }
+@media (max-width: 44rem) {
+  .hr-roster-tools [type="search"] { margin-inline-start: 0; }
+  .hr-roster-table th:first-child { width: 7.75rem; padding-inline: .5rem; }
+}

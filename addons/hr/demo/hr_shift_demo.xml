@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp noupdate="1">
+  <!-- These UTC instants show morning, afternoon, and overnight coverage in Jakarta. -->
+  <record id="demo_shift_warehouse_morning" model="hr.employee.shift">
+    <field name="name">Gudang · Pagi</field>
+    <field name="employee_id" ref="hr_demo_emp_kartika"/>
+    <field name="start_at" eval="datetime.now() + relativedelta(hour=0, minute=0, second=0, microsecond=0)"/>
+    <field name="end_at" eval="datetime.now() + relativedelta(hour=8, minute=0, second=0, microsecond=0)"/>
+  </record>
+  <record id="demo_shift_customer_afternoon" model="hr.employee.shift">
+    <field name="name">Layanan pelanggan · Sore</field>
+    <field name="employee_id" ref="hr_demo_emp_joko"/>
+    <field name="start_at" eval="datetime.now() + relativedelta(hour=7, minute=0, second=0, microsecond=0)"/>
+    <field name="end_at" eval="datetime.now() + relativedelta(hour=15, minute=0, second=0, microsecond=0)"/>
+  </record>
+  <record id="demo_shift_technical_night" model="hr.employee.shift">
+    <field name="name">Dukungan teknis · Malam</field>
+    <field name="employee_id" ref="hr_demo_emp_hendra"/>
+    <field name="start_at" eval="datetime.now() + relativedelta(hour=15, minute=0, second=0, microsecond=0)"/>
+    <field name="end_at" eval="datetime.now() + relativedelta(hour=23, minute=0, second=0, microsecond=0)"/>
+  </record>
+  <record id="demo_shift_warehouse_next_week" model="hr.employee.shift">
+    <field name="name">Gudang · Pagi</field>
+    <field name="employee_id" ref="hr_demo_emp_kartika"/>
+    <field name="start_at" eval="datetime.now() + relativedelta(days=7, hour=0, minute=0, second=0, microsecond=0)"/>
+    <field name="end_at" eval="datetime.now() + relativedelta(days=7, hour=8, minute=0, second=0, microsecond=0)"/>
+  </record>
+</erp>

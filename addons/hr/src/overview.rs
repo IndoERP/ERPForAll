@@ -30,16 +30,14 @@ fn actions() -> Result<Vec<ClientActionDecl>> {
 }
 erp_sdk::client_action_declarations!(actions);
 
-async fn ensure_internal(env: &Env, tx: &mut Transaction) -> Result<()> {
+pub(super) async fn ensure_internal(env: &Env, tx: &mut Transaction) -> Result<()> {
     let principal = env.principal();
     if principal.kind() != PrincipalKind::User
         || principal.actor().is_some()
         || principal.scope().is_some()
         || !tx.has_group(env, "base.group_user").await?
     {
-        return Err(Error::access(
-            "Employees Dashboard requires an internal user.",
-        ));
+        return Err(Error::access("Employees requires an internal user."));
     }
     Ok(())
 }

@@ -9,6 +9,8 @@
   <record id="hr_overview_menu" model="ir.ui.menu"><field name="web_icon">lucide:panels-top-left</field></record>
   <menuitem id="hr_employee_menu" name="Management" active="False" parent="hr_menu_root" action="hr_employee_action" sequence="10" groups="hr.group_hr_user"/>
   <menuitem id="hr_directory_menu" name="Directory" parent="hr_menu_root" action="hr_employee_directory_action" sequence="20" groups="base.group_user"/>
+  <menuitem id="shift_roster_menu" name="Shift Schedule" parent="hr_menu_root" action="shift_roster_action" sequence="22" groups="base.group_user"/>
+  <record id="shift_roster_menu" model="ir.ui.menu"><field name="web_icon">lucide:calendar-days</field></record>
   <menuitem id="hr_department_menu" name="Departments" parent="hr_menu_root" action="hr_department_action" sequence="30" groups="base.group_user"/>
 
   <menuitem id="attendance_menu" name="Attendance" parent="hr_menu_root" sequence="25" groups="base.group_user"/>

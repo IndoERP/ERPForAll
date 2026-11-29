@@ -38,4 +38,7 @@ access_hr_departure_wizard_officer,hr.departure.wizard.officer,model_hr_departur
 hr_attendance_own,hr.attendance.own,model_hr_attendance,base.group_user,r,"[('employee_id.user_id', '=', user.id)]"
 hr_attendance_officer,hr.attendance.officer,model_hr_attendance,hr.group_hr_user,r,
 hr_attendance_change_officer,hr.attendance.change.officer,model_hr_attendance_change,hr.group_hr_user,r,
+hr_shift_user,hr.employee.shift.user,model_hr_employee_shift,base.group_user,r,
+hr_shift_officer,hr.employee.shift.officer,model_hr_employee_shift,hr.group_hr_user,cru,
+hr_shift_manager,hr.employee.shift.manager,model_hr_employee_shift,hr.group_hr_manager,crud,
 hr_attendance_correction_officer,hr.attendance.correction.officer,model_hr_attendance_correction,hr.group_hr_user,crud,"[('create_uid', '=', user.id)]"

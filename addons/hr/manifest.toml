@@ -1,9 +1,9 @@
 name = "Employees"
-summary = "Centralize employee directory, org chart, departments, attendance, contracts, resume and skills"
+summary = "Employee directory, org chart, departments, shift planning, attendance, contracts, resume and skills"
 category = "Human Resources/Employees"
 author = "Arkana"
 license = "MIT OR Apache-2.0"
-version = "1.4.0"
+version = "1.5.0"
 depends = ["base", "web", "mail"]
 icon = "lucide:users"
 data = [
@@ -15,9 +15,11 @@ data = [
     "views/hr_employee_views.xml",
     "views/hr_reports.xml",
     "views/hr_attendance_views.xml",
+    "views/hr_shift_views.xml",
     "views/hr_menus.xml",
     "security/ir.access.csv",
 ]
 demo = [
     "demo/hr_demo.xml",
+    "demo/hr_shift_demo.xml",
 ]

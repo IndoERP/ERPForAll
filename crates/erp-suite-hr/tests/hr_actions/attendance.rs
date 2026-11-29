@@ -20,7 +20,7 @@ async fn punch(
     .await
 }
 
-async fn people(db: &TestDb, orm: &Orm) -> (i64, i64, i64, i64, i64) {
+pub(super) async fn people(db: &TestDb, orm: &Orm) -> (i64, i64, i64, i64, i64) {
     let company = xid(db, "base", "main_company").await;
     let groups = [
         xid(db, "base", "group_system").await,

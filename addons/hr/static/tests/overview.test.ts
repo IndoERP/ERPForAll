@@ -30,6 +30,8 @@ test("employee can open personal attendance and the company directory without HR
   expect(a.button("Headcount analysis")).toBeUndefined();
   a.button("Open my attendance")!.click();
   expect(a.open).toHaveBeenCalledWith({ type: "ir.actions.client", tag: "hr.attendance_self", name: "My Attendance" });
+  a.button("Shift schedule")!.click();
+  expect(a.open).toHaveBeenCalledWith({ type: "ir.actions.client", tag: "hr.shift_roster", name: "Shift Schedule" });
   a.button("Employee directory")!.click();
   expect(a.openAction).toHaveBeenCalledWith({ xmlId: "hr.hr_employee_directory_action", viewMode: "list",
     domain: [["company_id", "=", 7], ["active", "=", true]], context: {} });
