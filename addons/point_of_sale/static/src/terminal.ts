@@ -1060,7 +1060,7 @@ export async function terminal(
     const connBadge = el("span", undefined, `pos-badge ${online ? "pos-badge-ok" : "pos-badge-warn"}`);
     connBadge.append(el("span", undefined, "pos-status-dot"), document.createTextNode(online ? t("Online") : t("Offline")));
     metaBar.append(
-      el("p", "Select a register to open or resume a standalone shift.", "pos-subtitle"),
+      el("p", t("Select a register to open or resume a standalone shift."), "pos-subtitle"),
       connBadge,
     );
     container.append(metaBar);
@@ -1069,7 +1069,7 @@ export async function terminal(
       const empty = el("div", undefined, "pos-empty-state");
       empty.append(
         icon("store"),
-        el("p", "No active registers available for your account.", "pos-empty-state-title"),
+        el("p", t("No active registers available for your account."), "pos-empty-state-title"),
       );
       container.append(empty);
       body.append(container);
@@ -1200,9 +1200,9 @@ export async function terminal(
     modeSeg.setAttribute("role", "group");
     modeSeg.setAttribute("aria-label", t("Scan mode"));
     for (const [val, lbl, tip] of [
-      ["item", "Product", "Scan product barcode"],
-      ["member", "Card", "Scan loyalty card"],
-      ["voucher", t("Voucher"), "Scan voucher code"],
+      ["item", t("Product"), t("Scan product barcode")],
+      ["member", t("Card"), t("Scan loyalty card")],
+      ["voucher", t("Voucher"), t("Scan voucher code")],
     ] as const) {
       const b = button(lbl, () => {
         scanMode = val;
@@ -1222,7 +1222,7 @@ export async function terminal(
       announce(`Catalog #${activeCatalog.catalog_id} synced.`);
       render();
     }), "pos-btn");
-    syncCatBtn.setAttribute("aria-label", "Refresh catalog");
+    syncCatBtn.setAttribute("aria-label", t("Refresh catalog"));
     syncCatBtn.append(icon("refresh-cw"));
     catHead.append(scanInput, modeSeg, syncCatBtn);
 
@@ -1266,14 +1266,14 @@ export async function terminal(
     if (ambiguousMatches) {
       const box = el("div", undefined, "pos-alert pos-alert-warn");
       const msg = el("div");
-      msg.append(el("strong", `Multiple products match "${ambiguousMatches.raw}": `));
+      msg.append(el("strong", `${t("Multiple products match \"{raw}\":", { raw: ambiguousMatches.raw })} `));
       for (const m of ambiguousMatches.matches) {
         msg.append(button(m.name, () => {
           ambiguousMatches = null;
           addProductToCart(m);
         }, "pos-btn"));
       }
-      box.append(msg, button("Cancel", () => { ambiguousMatches = null; render(); }, "pos-btn"));
+      box.append(msg, button(t("Cancel"), () => { ambiguousMatches = null; render(); }, "pos-btn"));
       catScroll.append(box);
     }
 
@@ -1307,12 +1307,12 @@ export async function terminal(
     holdBtn.disabled = itemCount === 0;
 
     if (confirmClearCart && itemCount > 0) {
-      const yesClear = button("Confirm Clear?", () => {
+      const yesClear = button(t("Confirm Clear?"), () => {
         confirmClearCart = false;
         if (!activeDraft) return;
         mutateDraft(d => ({ ...d, lines: [], promoCode: "", invoice: false }));
       }, "pos-btn pos-btn-sm pos-btn-danger");
-      const noClear = button("Cancel", () => {
+      const noClear = button(t("Cancel"), () => {
         confirmClearCart = false;
         render();
       }, "pos-btn pos-btn-sm pos-btn-ghost");
@@ -1495,9 +1495,9 @@ export async function terminal(
     memberInput.type = "text";
     memberInput.className = "pos-input";
     memberInput.placeholder = t("Find member card or customer…");
-    const findMemberBtn = button("Member", () => env.run(() => lookupMemberCard(memberInput.value)), "pos-btn pos-btn-sm");
+    const findMemberBtn = button(t("Member"), () => env.run(() => lookupMemberCard(memberInput.value)), "pos-btn pos-btn-sm");
     findMemberBtn.disabled = !online;
-    const findPartnerBtn = button("Customer", () => env.run(async () => {
+    const findPartnerBtn = button(t("Customer"), () => env.run(async () => {
       if (!activeRegister) return;
       partnerSearchResults = await api.searchPartners(memberInput.value, activeRegister.company_id[0]);
       render();
@@ -1536,15 +1536,15 @@ export async function terminal(
       ptsInput.type = "number";
       ptsInput.min = "1";
       ptsInput.className = "pos-input pos-input-grow";
-      ptsInput.placeholder = "Points -> Voucher";
-      ptsRow.append(ptsInput, button("Redeem Voucher", () => env.run(async () => {
+      ptsInput.placeholder = t("Points to Voucher");
+      ptsRow.append(ptsInput, button(t("Redeem Voucher"), () => env.run(async () => {
         const pts = Number(ptsInput.value);
         if (!Number.isSafeInteger(pts) || pts <= 0) throw new Error("Enter positive points.");
         const ref = `POS-RED-${newRequestId().slice(0, 8)}`;
         await api.redeemVoucherPoints(activeMemberCard!.id, activeRegister!.company_id[0], ref, pts);
         const bal = await api.refreshMemberBalance(activeMemberCard!.id, activeRegister!.company_id[0]);
         activeMemberCard = { ...activeMemberCard!, balance: bal };
-        env.notice("Voucher issued from member points.");
+        env.notice(t("Voucher issued from member points."));
         render();
       }), "pos-btn pos-btn-sm"));
       redeemDetails.append(ptsRow);
@@ -1552,7 +1552,7 @@ export async function terminal(
         const rr = el("div", undefined, "pos-row-between");
         rr.append(
           el("span", `${rew.name} (${rew.points_cost} pts)`),
-          button("Redeem", () => env.run(async () => {
+          button(t("Redeem"), () => env.run(async () => {
             const ref = `POS-RWD-${newRequestId().slice(0, 8)}`;
             await api.redeemReward(activeMemberCard!.id, activeRegister!.company_id[0], ref, rew.id, 1);
             const bal = await api.refreshMemberBalance(activeMemberCard!.id, activeRegister!.company_id[0]);
@@ -1654,7 +1654,7 @@ export async function terminal(
     const headLeft = el("div", undefined, "pos-row");
     const backBtn = button(t("Back to Cart"), () => { tab = "sell"; render(); }, "pos-btn pos-btn-ghost");
     backBtn.prepend(icon("chevron-left"));
-    headLeft.append(backBtn, el("h2", `1. ${t("Payment")}`, "pos-title"));
+    headLeft.append(backBtn, el("h2", t("1. Payment"), "pos-title"));
     head.append(headLeft);
     leftCard.append(head);
 
@@ -1662,7 +1662,7 @@ export async function terminal(
       const offNote = el("div", undefined, "pos-alert pos-alert-warn");
       offNote.append(el("span", offlineBlockers.length > 0 ? offlineBlockers.join(" ") : t("Offline mode: cash only")));
       if (offlineCodeNeedsOnline && activeDraft?.promoCode) {
-        offNote.append(button("Remove code & continue cash", () => {
+        offNote.append(button(t("Remove code & continue cash"), () => {
           mutateDraft(d => ({ ...d, promoCode: "" }));
         }, "pos-btn pos-btn-sm"));
       }
@@ -1740,7 +1740,7 @@ export async function terminal(
         leftCard.append(vForm);
       }
     } else if (activeMethod) {
-      const quickLabel = el("span", "Quick Amounts", "pos-section-label");
+      const quickLabel = el("span", t("Quick Amounts"), "pos-section-label");
       const quickRow = el("div", undefined, "pos-quick-grid");
       const exactBtn = button(`${t("Exact")} (${money(remaining.isPositive() ? remaining : totalDec)})`, () => {
         tenderAmountInput = (remaining.isPositive() ? remaining : totalDec).toString();
@@ -1814,7 +1814,7 @@ export async function terminal(
     // Right: Tender summary & Receive CTA
     const rightCard = el("div", undefined, "pos-card");
     const rightHead = el("div", undefined, "pos-card-header");
-    rightHead.append(el("h2", "2. Confirm & Receive", "pos-title"));
+    rightHead.append(el("h2", t("2. Confirm & Receive"), "pos-title"));
     rightCard.append(rightHead);
 
     const kpiBox = el("div", undefined, "pos-kpi-box");
@@ -1860,7 +1860,7 @@ export async function terminal(
       const hint = el("div", undefined, "pos-step-hint");
       hint.append(
         icon("credit-card"),
-        el("span", `Enter the customer payment on the left and tap "Add Tender" (${money(remaining)} remaining).`),
+        el("span", t("Enter the customer payment on the left and tap \"Add Tender\" ({remaining} remaining).", { remaining: money(remaining) })),
       );
       rightCard.append(hint);
     }
@@ -1896,7 +1896,7 @@ export async function terminal(
     if (activeReceiptDoc) {
       stage.append(renderReceiptElement(activeReceiptDoc, paperWidth));
     } else {
-      stage.append(el("p", "No receipt selected.", "pos-subtitle"));
+      stage.append(el("p", t("No receipt selected."), "pos-subtitle"));
     }
     previewCard.append(stage);
 
@@ -1906,7 +1906,7 @@ export async function terminal(
     ctrlCard.append(ctrlHead);
 
     const doneBanner = el("div", undefined, "pos-success-banner");
-    doneBanner.append(icon("badge-check"), el("span", "Payment recorded — ready for receipt print or next customer."));
+    doneBanner.append(icon("badge-check"), el("span", t("Payment recorded — ready for receipt print or next customer.")));
     ctrlCard.append(doneBanner);
 
     const widthRow = el("div", undefined, "pos-row-between");
@@ -1930,7 +1930,7 @@ export async function terminal(
     actions.append(nextBtn, printBtn, reprintBtn);
 
     if (activeReceiptOrderId !== null) {
-      const openRec = button("Open ERP Record", () => env.run(() => env.open({
+      const openRec = button(t("Open ERP Record"), () => env.run(() => env.open({
         type: "ir.actions.act_window",
         name: "Receipt",
         res_model: "pos.order",
@@ -1963,7 +1963,7 @@ export async function terminal(
     qIn.placeholder = "POS/…";
     qIn.value = returnLookupQuery;
     qIn.addEventListener("input", () => { returnLookupQuery = qIn.value; });
-    searchRow.append(qIn, button("Search", () => { void openReturnsTab(); }, "pos-btn"));
+    searchRow.append(qIn, button(t("Search"), () => { void openReturnsTab(); }, "pos-btn"));
     lookupCard.append(searchRow);
 
     const ordList = el("div", undefined, "pos-tender-list");
@@ -1990,7 +1990,7 @@ export async function terminal(
     retCard.append(retHead);
     if (!returnOrder) {
       const empty = el("div", undefined, "pos-empty-state");
-      empty.append(icon("undo-2"), el("p", "Select a paid receipt to return items.", "pos-subtitle"));
+      empty.append(icon("undo-2"), el("p", t("Select a paid receipt to return items."), "pos-subtitle"));
       retCard.append(empty);
     } else {
       retCard.append(el("div", `${t("Original receipt")}: ${returnOrder.name}`, "pos-badge pos-badge-accent"));
@@ -1998,7 +1998,7 @@ export async function terminal(
       const table = el("table", undefined, "pos-table");
       const thead = el("thead");
       const hr = el("tr");
-      hr.append(el("th", "Item"), el("th", "Remaining", "pos-num"), el("th", t("Return quantity"), "pos-num"));
+      hr.append(el("th", t("Item")), el("th", t("Remaining"), "pos-num"), el("th", t("Return quantity"), "pos-num"));
       thead.append(hr);
       table.append(thead);
       const tbody = el("tbody");
@@ -2161,7 +2161,7 @@ export async function terminal(
     // Right: Shift Close summary
     const closeCard = el("div", undefined, "pos-card");
     const closeHead = el("div", undefined, "pos-card-header");
-    closeHead.append(el("h2", "Shift Summary & Close", "pos-title"));
+    closeHead.append(el("h2", t("Shift Summary & Close"), "pos-title"));
     closeCard.append(closeHead);
     if (activeSession && activeRegister) {
       const cashMovesTotal = cashEvents.reduce((acc, ev) => acc.add(Decimal.parse(ev.amount)), Decimal.ZERO);
@@ -2172,8 +2172,8 @@ export async function terminal(
         stats.append(tile);
       };
       addTile(t("Opening cash"), money(activeSession.opening_cash));
-      addTile("Sales", money(activeSession.sales));
-      addTile("Refunds", money(activeSession.refunds));
+      addTile(t("Sales"), money(activeSession.sales));
+      addTile(t("Refunds"), money(activeSession.refunds));
       addTile(t("Cash In / Out"), money(cashMovesTotal));
       if (activeSession.state === "closed") {
         addTile(t("Expected cash"), money(activeSession.expected_cash));
@@ -2186,7 +2186,7 @@ export async function terminal(
         closeCard.append(el("div", t("Local queue pending: {count}", { count: queueDiag.pendingCount }), "pos-alert pos-alert-warn"));
       }
       if (openRestaurantChecks > 0) {
-        closeCard.append(el("div", `${openRestaurantChecks} open/unserved restaurant check(s) must be settled or served before closing.`, "pos-alert pos-alert-warn"));
+        closeCard.append(el("div", t("{count} open/unserved restaurant check(s) must be settled or served before closing.", { count: openRestaurantChecks }), "pos-alert pos-alert-warn"));
       }
 
       if (activeSession.state === "open") {
@@ -2217,7 +2217,7 @@ export async function terminal(
             parsed.normalize().toString(),
             noteIn.value.trim(),
           );
-          announce("Shift closed.");
+          announce(t("Shift closed."));
           render();
         }), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
         closeBtn.disabled = !online;
@@ -2267,7 +2267,7 @@ export async function terminal(
       const table = el("table", undefined, "pos-table");
       const thead = el("thead");
       const hr = el("tr");
-      hr.append(el("th", "Reference"), el("th", "Status"), el("th", t("Total"), "pos-num"), el("th", "Action"));
+      hr.append(el("th", t("Reference")), el("th", t("Status")), el("th", t("Total"), "pos-num"), el("th", t("Action")));
       thead.append(hr);
       table.append(thead);
       const tbody = el("tbody");
@@ -2396,7 +2396,7 @@ export async function terminal(
     }), "pos-btn");
     testPrintBtn.prepend(icon("printer"));
 
-    const testScanBtn = button(testScanMode ? "Exit Test Scan" : t("Test Scan"), () => {
+    const testScanBtn = button(testScanMode ? t("Exit Test Scan") : t("Test Scan"), () => {
       testScanMode = !testScanMode;
       render();
     }, testScanMode ? "pos-btn pos-btn-active" : "pos-btn");
@@ -2405,11 +2405,11 @@ export async function terminal(
     devCard.append(testRow);
 
     if (testScanMode || lastTestScan) {
-      devCard.append(el("div", `Last test scan: ${lastTestScan || "(scan a barcode now)"}`, "pos-badge pos-badge-accent"));
+      devCard.append(el("div", t("Last test scan: {value}", { value: lastTestScan || t("(scan a barcode now)") }), "pos-badge pos-badge-accent"));
     }
 
     if (printJobs.length > 0) {
-      devCard.append(el("span", "Recent Print Jobs", "pos-section-label"));
+      devCard.append(el("span", t("Recent Print Jobs"), "pos-section-label"));
       const jobList = el("div", undefined, "pos-tender-list");
       for (const job of printJobs.slice(0, 10)) {
         const row = el("div", undefined, "pos-tender-row");
@@ -2435,7 +2435,7 @@ export async function terminal(
     add(t("Queue depth"), `${queueDiag.pendingCount}${queueDiag.oldestPendingAgeMs !== null ? ` (${Math.round(queueDiag.oldestPendingAgeMs / 1000)}s)` : ""}`);
     add(t("Last ACK latency"), queueDiag.lastAckLatencyMs !== null ? `${queueDiag.lastAckLatencyMs} ms` : "—");
     add(t("Last Request ID"), queueDiag.lastRequestId ?? "—");
-    add("Persistent storage", storage.durable ? "IndexedDB" : "Memory (offline cash blocked)");
+    add(t("Persistent storage"), storage.durable ? "IndexedDB" : t("Memory (offline cash blocked)"));
     diagCard.append(dl);
 
     const drainBtn = button(
@@ -2482,7 +2482,7 @@ export async function terminal(
       installBtn.prepend(icon("download"));
       env.controls.append(installBtn);
     }
-    const refreshBtn = button("Refresh", () => env.run(() => loadRegistersScreen()), "erp-button");
+    const refreshBtn = button(t("Refresh"), () => env.run(() => loadRegistersScreen()), "erp-button");
     refreshBtn.prepend(icon("refresh-cw"));
     env.controls.append(refreshBtn);
   }

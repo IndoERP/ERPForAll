@@ -131,7 +131,7 @@ export function buildTestReceiptDocument(storeName: string, registerCode: string
     tax: "0",
     total: "90000",
     change: "10000",
-    payments: [{ label: "Tunai", amount: "100000" }],
+    payments: [{ label: t("Cash"), amount: "100000" }],
   };
 }
 
@@ -160,7 +160,7 @@ export function renderReceiptElement(doc: ReceiptDocument, widthMm: PaperWidthMm
   paper.setAttribute("aria-label", `${t("Receipt")} ${doc.receiptNumber}`);
 
   if (doc.state === "test") {
-    paper.append(el("div", "*** TEST PRINT ***", "pos-receipt-banner"));
+    paper.append(el("div", t("*** TEST PRINT ***"), "pos-receipt-banner"));
   } else if (doc.state === "offline_pending") {
     paper.append(el("div", t("Pending sync").toUpperCase(), "pos-receipt-banner"));
   } else if (doc.state === "review") {
@@ -255,13 +255,13 @@ export function renderKitchenTicketElement(doc: KitchenTicketDocument, widthMm: 
   paper.append(
     el("div", doc.stationName.toUpperCase(), "pos-receipt-banner"),
     el("div", `${doc.tableLabel} · ${doc.checkName}`, "pos-receipt-no"),
-    el("div", `Course ${doc.course} · #${doc.ticketId} · ${doc.timestamp}`, "pos-receipt-meta"),
+    el("div", `${t("Course {n}", { n: doc.course })} · #${doc.ticketId} · ${doc.timestamp}`, "pos-receipt-meta"),
   );
   const items = el("div", undefined, "pos-receipt-items");
   for (const item of doc.items) {
     const row = el("div", undefined, "pos-receipt-line");
     row.append(el("strong", `${item.qty} × ${item.name}`));
-    if (item.note) row.append(el("div", `Note: ${item.note}`, "pos-receipt-line-sub"));
+    if (item.note) row.append(el("div", `${t("Kitchen note")}: ${item.note}`, "pos-receipt-line-sub"));
     items.append(row);
   }
   paper.append(items);
