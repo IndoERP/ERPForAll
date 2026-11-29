@@ -10,7 +10,9 @@
 //! are first rebuilt from their product lines by the invoice line sync, which writes each changed
 //! line and each changed header on its own, and an undated customer invoice takes today's date
 //! through the entry write: that part grows with the invoices that need it. The validations are
-//! collected and refused together, as the reference does.
+//! collected and refused together, as the reference does. Posting invoice documents adds two
+//! statements for the batch that raise the customer and vendor ranks of their partners
+//! (`crate::partner_rank`).
 //!
 //! The company posting policy is `reversal_only` for every company until the opt-in policy column
 //! exists, so a posted entry never returns to draft or to cancelled: it is reversed.
@@ -429,6 +431,14 @@ pub async fn post_moves(tx: &mut Transaction, moves: &Records) -> Result<()> {
             crate::budget::refresh_budget_lines(tx, &avc_touched).await?;
         }
         crate::budget::refresh_matching_budget_lines_for_moves(tx, &ids).await?;
+        // customer and vendor ranks last, so the partner rows stay locked for the shortest time;
+        // invoice documents only, so plain entries run no statement
+        let documents: Vec<i64> = headers
+            .iter()
+            .filter(|h| crate::invoice::is_invoice(&h.move_type))
+            .map(|h| h.id)
+            .collect();
+        crate::partner_rank::increase_ranks(tx, &documents).await?;
         invalidate(tx, moves).await
     })
     .await
