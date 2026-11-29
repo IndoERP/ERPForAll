@@ -59,6 +59,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ProgressTone,
         ProgressColor,
         CalendarScale,
+        GanttScale,
         GraphMode,
         GraphRole,
         GraphOrder,

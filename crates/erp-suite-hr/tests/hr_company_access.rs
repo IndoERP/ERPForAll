@@ -62,11 +62,13 @@ fn system_for_pool(pool: erp_testkit::deadpool_postgres::Pool) -> ModuleSystem {
     ModuleSystem::builder(pool, index)
         .native_artifact_identities(identities)
         .view_types(erp_addon_web::view_type_contributions())
+        .view_types(erp_addon_web_gantt::view_type_contributions())
         .require_core_tables(erp_security::auth::core_tables())
         .require_core_tables(erp_addon_base::partner_hierarchy::core_tables())
         .code([
             &erp_addon_base::ADDON,
             &erp_addon_web::ADDON,
+            &erp_addon_web_gantt::ADDON,
             &erp_addon_mail::ADDON,
             &erp_addon_uom::ADDON,
             &erp_addon_hr::ADDON,
@@ -79,7 +81,7 @@ fn system_for_pool(pool: erp_testkit::deadpool_postgres::Pool) -> ModuleSystem {
 /// rows and memberships, as a serving node does (the module system's own Orm acts as the superuser
 /// only).
 async fn cloned_installed() -> (TestDb, Orm) {
-    let db = TemplateDb::clone_or_init("erp-suite-hr:hr:v2", |pool| async move {
+    let db = TemplateDb::clone_or_init("erp-suite-hr:company-access:v3", |pool| async move {
         let system = system_for_pool(pool);
         let init = Box::pin(system.initialize(InitOptions::new().with_skip_auto_install(true)))
             .await

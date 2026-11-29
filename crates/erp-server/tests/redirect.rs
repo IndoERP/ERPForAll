@@ -371,3 +371,28 @@ fn escaped_pivot_headers_require_the_client_encoding() {
         );
     }
 }
+
+#[test]
+fn gantt_links_roundtrip_bounded_roster_state() {
+    let policy = RedirectPolicy::new("https://erp.example.test", &["gantt"]).unwrap();
+    let canonical = "/erp/action-5?view_type=gantt&gantt_scale=week&gantt_date=2028-02-29&gantt_offset=10&gantt_query=Pagi";
+    assert_eq!(policy.shell(canonical).unwrap(), canonical);
+    for bad in [
+        "gantt_scale=year",
+        "gantt_date=2027-02-29",
+        "gantt_offset=01",
+        "gantt_offset=-1",
+        "gantt_offset=2147483648",
+    ] {
+        assert!(
+            policy
+                .shell(&format!("/erp/action-5?view_type=gantt&{bad}"))
+                .is_err()
+        );
+    }
+    assert!(
+        policy
+            .shell(&format!("/erp/action-5?gantt_query={}", "x".repeat(121)))
+            .is_err()
+    );
+}

@@ -312,6 +312,7 @@ choice!(CalendarScale {
     Month,
     Year
 });
+choice!(GanttScale { Day, Week, Month });
 choice!(GraphMode { Bar, Line, Pie });
 choice!(GraphRole { Group, Measure });
 choice!(GraphOrder { Asc, Desc });
@@ -1244,6 +1245,42 @@ pub enum ViewNode {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "schema-gen", ts(optional))]
         label: Option<String>,
+    },
+    /// A record interval positioned in a calendar lane by authorized root-model field handles.
+    Gantt {
+        date_start: FieldRef,
+        date_stop: FieldRef,
+        #[serde(
+            default,
+            deserialize_with = "present_optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(feature = "schema-gen", ts(optional))]
+        group_by: Option<FieldRef>,
+        #[serde(
+            default,
+            deserialize_with = "present_optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(feature = "schema-gen", ts(optional))]
+        label_field: Option<FieldRef>,
+        #[serde(
+            default,
+            deserialize_with = "present_optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(feature = "schema-gen", ts(optional))]
+        color: Option<FieldRef>,
+        #[serde(
+            default,
+            deserialize_with = "present_optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(feature = "schema-gen", ts(optional))]
+        label: Option<String>,
+        default_scale: GanttScale,
+        expand_groups: bool,
+        create: bool,
     },
     /// Stored-coordinate map root.
     Map {

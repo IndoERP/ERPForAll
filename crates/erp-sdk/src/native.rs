@@ -380,8 +380,8 @@ pub mod views {
         ReferenceVisitor, SchemaNode, SchemaProperty, SchemaReferences, SchemaVariant,
         ValidateView, ViewSchema, ViewTypeContribution, ViewTypeDecl, ViewTypeDeclBuilder,
         ViewTypeDeclFn, activity_schema, calendar_schema, find_view_type, form_schema,
-        graph_schema, hierarchy_schema, is_valid_view_type_key, kanban_schema, list_schema,
-        map_schema, pivot_schema, search_schema, validate_view_types,
+        gantt_schema, graph_schema, hierarchy_schema, is_valid_view_type_key, kanban_schema,
+        list_schema, map_schema, pivot_schema, search_schema, validate_view_types,
     };
 
     /// Every native addon-declared view type linked into the application (H18).

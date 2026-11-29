@@ -3,8 +3,8 @@ summary = "Employee directory, org chart, departments, shift planning, attendanc
 category = "Human Resources/Employees"
 author = "Arkana"
 license = "MIT OR Apache-2.0"
-version = "1.5.0"
-depends = ["base", "web", "mail"]
+version = "1.6.0"
+depends = ["base", "web", "mail", "web_gantt"]
 icon = "lucide:users"
 data = [
     "security/hr_security.xml",

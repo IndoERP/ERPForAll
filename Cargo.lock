@@ -1614,6 +1614,7 @@ dependencies = [
  "erp-addon-base",
  "erp-addon-mail",
  "erp-addon-web",
+ "erp-addon-web-gantt",
  "erp-sdk",
  "toml 0.8.23",
 ]
@@ -2133,6 +2134,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "erp-addon-web-gantt"
+version = "0.1.0"
+dependencies = [
+ "erp-sdk",
+]
+
+[[package]]
 name = "erp-addon-web-map"
 version = "0.1.0"
 dependencies = [
@@ -2221,6 +2229,7 @@ dependencies = [
  "erp-addon-uom",
  "erp-addon-valuation",
  "erp-addon-web",
+ "erp-addon-web-gantt",
  "erp-addon-web-map",
  "erp-data",
  "erp-expr",
@@ -2684,6 +2693,7 @@ dependencies = [
  "erp-addon-mail",
  "erp-addon-uom",
  "erp-addon-web",
+ "erp-addon-web-gantt",
  "erp-data",
  "erp-fields",
  "erp-modules",
@@ -2721,6 +2731,7 @@ dependencies = [
  "erp-addon-stock_account",
  "erp-addon-uom",
  "erp-addon-web",
+ "erp-addon-web-gantt",
  "erp-data",
  "erp-fields",
  "erp-modules",

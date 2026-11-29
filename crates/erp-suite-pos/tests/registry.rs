@@ -27,6 +27,7 @@ fn retail_backoffice_and_demo_compose() -> Result<(), Box<dyn std::error::Error>
             &erp_addon_barcodes::ADDON,
             &erp_addon_barcodes_gs1_nomenclature::ADDON,
             &erp_addon_stock::ADDON,
+            &erp_addon_web_gantt::ADDON,
             &erp_addon_hr::ADDON,
             &erp_addon_membership::ADDON,
             &erp_addon_promotion::ADDON,

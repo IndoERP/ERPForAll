@@ -2,6 +2,20 @@
   "schema": 1,
   "cases": [
     {
+      "name": "bookmark a Gantt resource page",
+      "input": "/erp/action-42?gantt_query=Assembly&gantt_offset=25&gantt_date=2026-11-30&gantt_scale=week&view_type=gantt",
+      "canonical": "/erp/action-42?view_type=gantt&gantt_scale=week&gantt_date=2026-11-30&gantt_offset=25&gantt_query=Assembly",
+      "error_key": null,
+      "browser": true
+    },
+    {
+      "name": "invalid Gantt resource offset",
+      "input": "/erp/action-42?gantt_offset=-1",
+      "canonical": null,
+      "error_key": "gantt_offset",
+      "browser": true
+    },
+    {
       "name": "home",
       "input": "/erp",
       "canonical": "/erp",

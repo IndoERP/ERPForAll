@@ -111,6 +111,7 @@ async fn run(
         .code(crate::native_addons::DESCRIPTORS.iter().copied())
         .not_linked(crate::native_addons::NOT_LINKED.iter().copied())
         .view_types(erp_addon_web::view_type_contributions())
+        .view_types(erp_addon_web_gantt::view_type_contributions())
         .view_types(erp_addon_web_map::view_type_contributions())
         // Native lifecycle operations must retain and validate authentication's framework DDL
         // at this composition site, just as the serving node does.

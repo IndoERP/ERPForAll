@@ -19,6 +19,7 @@ fn system(pool: Pool) -> ModuleSystem {
         &erp_addon_web::ADDON,
         &erp_addon_mail::ADDON,
         &erp_addon_uom::ADDON,
+        &erp_addon_web_gantt::ADDON,
         &erp_addon_hr::ADDON,
         &erp_addon_product::ADDON,
         &erp_addon_analytic::ADDON,
@@ -57,6 +58,7 @@ fn system(pool: Pool) -> ModuleSystem {
     ModuleSystem::builder(pool, index)
         .native_artifact_identities(identities)
         .view_types(erp_addon_web::view_type_contributions())
+        .view_types(erp_addon_web_gantt::view_type_contributions())
         .require_core_tables(erp_security::auth::core_tables())
         .require_core_tables(erp_addon_base::partner_hierarchy::core_tables())
         .require_sql_objects([

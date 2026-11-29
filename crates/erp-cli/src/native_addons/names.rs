@@ -16,6 +16,7 @@ pub const LINKED: &[&str] = &[
     "approvals",
     "crm",
     "sale_crm",
+    "web_gantt",
     "web_map",
     "acceptance_notes",
     "theme_office_blue",

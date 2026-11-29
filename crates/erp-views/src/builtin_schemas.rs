@@ -654,6 +654,37 @@ static HIERARCHY_ROOT: SchemaNode = SchemaNode::Object(&[
     SchemaProperty::required("nodes", &HIERARCHY_NODES),
 ]);
 
+static GANTT_NODE: SchemaNode = SchemaNode::Object(&[
+    SchemaProperty::required("date_start", &FIELD_REF),
+    SchemaProperty::required("date_stop", &FIELD_REF),
+    SchemaProperty::optional("group_by", &FIELD_REF),
+    SchemaProperty::optional("label_field", &FIELD_REF),
+    SchemaProperty::optional("color", &FIELD_REF),
+    SchemaProperty::optional("label", &SHORT),
+    SchemaProperty::required("default_scale", &SHORT),
+    SchemaProperty::required("expand_groups", &BOOL),
+    SchemaProperty::required("create", &BOOL),
+]);
+static GANTT_UNION: SchemaNode = SchemaNode::TaggedUnion {
+    discriminator: "kind",
+    variants: &[SchemaVariant::new("gantt", &GANTT_NODE)],
+};
+static GANTT_ROOT: SchemaNode = SchemaNode::Object(&[
+    SchemaProperty::required("root", &INT),
+    SchemaProperty::required(
+        "nodes",
+        &SchemaNode::Array {
+            item: &GANTT_UNION,
+            max_items: 1,
+        },
+    ),
+]);
+
+/// Description contract for the optional temporal interval view.
+pub fn gantt_schema() -> ViewResult<ViewSchema> {
+    ViewSchema::new(REVISION, &GANTT_ROOT)
+}
+
 static MAP_NODE: SchemaNode = SchemaNode::Object(&[
     SchemaProperty::required("latitude", &FIELD_REF),
     SchemaProperty::required("longitude", &FIELD_REF),
@@ -739,18 +770,18 @@ pub fn calendar_schema() -> ViewResult<ViewSchema> {
 }
 
 /// Borrow a builtin's static root without constructing or validating a schema allocation.
-pub(crate) fn builtin_root(kind: crate::wire::ViewType) -> Option<&'static SchemaNode> {
+pub(crate) fn builtin_root(kind: crate::wire::ViewType) -> &'static SchemaNode {
     match kind {
-        crate::wire::ViewType::List => Some(&LIST_ROOT),
-        crate::wire::ViewType::Form => Some(&FORM_ROOT),
-        crate::wire::ViewType::Search => Some(&SEARCH_ROOT),
-        crate::wire::ViewType::Pivot => Some(&PIVOT_ROOT),
-        crate::wire::ViewType::Kanban => Some(&KANBAN_ROOT),
-        crate::wire::ViewType::Calendar => Some(&CALENDAR_ROOT),
-        crate::wire::ViewType::Graph => Some(&GRAPH_ROOT),
-        crate::wire::ViewType::Hierarchy => Some(&HIERARCHY_ROOT),
-        crate::wire::ViewType::Map => Some(&MAP_ROOT),
-        crate::wire::ViewType::Activity => Some(&ACTIVITY_ROOT),
-        crate::wire::ViewType::Gantt => None,
+        crate::wire::ViewType::List => &LIST_ROOT,
+        crate::wire::ViewType::Form => &FORM_ROOT,
+        crate::wire::ViewType::Search => &SEARCH_ROOT,
+        crate::wire::ViewType::Pivot => &PIVOT_ROOT,
+        crate::wire::ViewType::Kanban => &KANBAN_ROOT,
+        crate::wire::ViewType::Calendar => &CALENDAR_ROOT,
+        crate::wire::ViewType::Graph => &GRAPH_ROOT,
+        crate::wire::ViewType::Hierarchy => &HIERARCHY_ROOT,
+        crate::wire::ViewType::Map => &MAP_ROOT,
+        crate::wire::ViewType::Activity => &ACTIVITY_ROOT,
+        crate::wire::ViewType::Gantt => &GANTT_ROOT,
     }
 }

@@ -1,0 +1,45 @@
+/*! SPDX-License-Identifier: MIT OR Apache-2.0 */
+.gantt-view {
+  display:flex; flex-direction:column; gap:.65rem; min-width:0; min-height:0;
+  padding:clamp(.75rem,1.65vw,1.5rem); color:var(--text);
+}
+.gantt-header, .gantt-toolbar, .gantt-buttons, .gantt-pager {display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;}
+.gantt-header {gap:.5rem 1rem;align-items:baseline;}
+.gantt-header h2 {font-size:clamp(1.2rem,2.4vw,1.6rem);margin:0;}
+.gantt-zone, .gantt-status {color:var(--muted);font-size:.875rem;margin:0;}
+.gantt-toolbar {gap:.5rem .9rem;}
+.gantt-toolbar input {font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--input-line);border-radius:var(--radius-control);box-sizing:border-box;min-height:2rem;min-width:0;max-width:100%;padding:.28rem .55rem;}
+.gantt-toolbar input[type=search] {margin-inline-start:auto;}
+.gantt-buttons [aria-pressed=true] {background:var(--selected);color:var(--accent);border-color:var(--accent);}
+.gantt-body {min-height:0;min-width:0;}
+.gantt-scroll {overflow:auto;max-height:65vh;overscroll-behavior:contain;scrollbar-gutter:stable;border:1px solid var(--line);border-radius:var(--radius-panel);background:var(--surface);}
+.gantt-table {width:100%;min-width:52rem;border-spacing:0;table-layout:fixed;border-collapse:separate;font-size:.875rem;}
+.gantt-month {min-width:72rem;}
+.gantt-table th,.gantt-table td {padding:0;text-align:start;border-bottom:1px solid var(--line);}
+.gantt-table tr:last-child td,.gantt-table tbody tr:last-child th {border-bottom:0;}
+.gantt-table th:first-child {box-sizing:border-box;position:sticky;inset-inline-start:0;z-index:1;width:11rem;background:var(--surface);border-inline-end:1px solid var(--line);padding:.55rem .75rem;overflow-wrap:anywhere;}
+.gantt-table thead th {position:sticky;z-index:2;top:0;background:var(--surface-subtle);}
+.gantt-table thead th:first-child {z-index:3;background:var(--surface-subtle);}
+.gantt-axis,.gantt-track {position:relative;}
+.gantt-axis {height:2.5rem;}
+.gantt-tick {box-sizing:border-box;position:absolute;top:0;height:100%;display:grid;place-items:center;background:transparent;color:inherit;border:0;border-inline-start:1px solid var(--line);font:inherit;white-space:nowrap;overflow:hidden;}
+.gantt-date {cursor:pointer;}
+.gantt-date:hover,.gantt-date:focus-visible {background:var(--selected);color:var(--accent);}
+.gantt-date[aria-current=date] {color:var(--accent);box-shadow:inset 0 -2px var(--accent);}
+.gantt-line {position:absolute;height:100%;border-inline-start:1px solid var(--line);pointer-events:none;}
+.gantt-bar {--gantt-color:var(--accent);box-sizing:border-box;position:absolute;min-width:1px;padding:.15rem .3rem;height:2.35rem;display:flex;flex-direction:column;justify-content:center;align-items:start;overflow:hidden;background:var(--selected);color:var(--text);border:1px solid var(--line);border-inline-start:3px solid var(--gantt-color);border-radius:var(--radius-control);font:inherit;line-height:1.15;text-align:start;}
+button.gantt-bar {cursor:pointer;}
+button.gantt-bar:hover,button.gantt-bar:focus-visible {border-color:var(--gantt-color);z-index:1;}
+.gantt-bar strong,.gantt-bar small {display:block;max-width:100%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;}
+.gantt-bar small {font-size:.7rem;font-variant-numeric:tabular-nums;}
+.gantt-records {margin-block-start:.25rem;font-size:.8rem;font-weight:400;}
+.gantt-records summary {color:var(--accent);cursor:pointer;line-height:1.5;}
+.gantt-record-time {display:grid;gap:.1rem;margin-block-start:.45rem;}
+.gantt-record-time small {color:var(--muted);font-variant-numeric:tabular-nums;}
+.gantt-record-link {justify-self:start;text-align:start;padding:0;border:0;color:var(--accent);background:transparent;text-decoration:underline;cursor:pointer;font:inherit;}
+.gantt-pager {justify-content:flex-end;}
+.gantt-pager[hidden], .gantt-toolbar [hidden] {display:none;}
+@media (max-width:44rem) {
+  .gantt-table th:first-child {width:8rem;padding-inline:.45rem;}
+  .gantt-toolbar input[type=search] {margin-inline-start:0;}
+}

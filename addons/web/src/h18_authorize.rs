@@ -423,6 +423,23 @@ fn validate_builtin_field_models(model: &str, node: &wire::ViewNode) -> Result<(
         .into_iter()
         .flatten()
         .try_for_each(|field| require_builtin_root_field(model, "hierarchy", field)),
+        wire::ViewNode::Gantt {
+            date_start,
+            date_stop,
+            group_by,
+            label_field,
+            color,
+            ..
+        } => [
+            Some(date_start),
+            Some(date_stop),
+            group_by.as_ref(),
+            label_field.as_ref(),
+            color.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .try_for_each(|f| require_builtin_root_field(model, "gantt", f)),
         wire::ViewNode::Map {
             latitude,
             longitude,
@@ -1141,6 +1158,23 @@ mod tests {
     fn h18_builtin_foreign_field_and_panel_handles_refuse_precisely() {
         let field = wire::FieldRef::new("res.company".to_owned(), "name".to_owned());
         let nodes = [
+            (
+                "gantt",
+                wire::ViewNode::Gantt {
+                    date_start: wire::FieldRef::new(
+                        "acceptance_notes.note".into(),
+                        "start_at".into(),
+                    ),
+                    date_stop: wire::FieldRef::new("acceptance_notes.note".into(), "end_at".into()),
+                    group_by: Some(field.clone()),
+                    color: None,
+                    label_field: None,
+                    label: None,
+                    default_scale: wire::GanttScale::Week,
+                    expand_groups: true,
+                    create: true,
+                },
+            ),
             (
                 "field",
                 wire::ViewNode::Field {

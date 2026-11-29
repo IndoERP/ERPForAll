@@ -27,6 +27,7 @@ erp-addon-mail = { workspace = true }
 erp-addon-product = { workspace = true }
 erp-addon-product-mail = { workspace = true }
 erp-addon-web.workspace = true
+erp-addon-web-gantt.workspace = true
 erp-addon-web-map.workspace = true
 erp-addon-acceptance-notes.workspace = true
 erp-addon-theme-office-blue.workspace = true

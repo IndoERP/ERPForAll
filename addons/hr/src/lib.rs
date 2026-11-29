@@ -3,7 +3,7 @@
 //! organizational hierarchy, contracts/employment history, resume, skills & certifications,
 //! work locations, working schedules, and end-of-collaboration workflow.
 
-erp_sdk::addon!(name = "hr", depends = ["base", "web", "mail"]);
+erp_sdk::addon!(name = "hr", depends = ["base", "web", "mail", "web_gantt"]);
 
 pub mod attendance;
 pub mod attendance_correction;
