@@ -6,6 +6,8 @@
 use erp_sdk::prelude::*;
 
 use super::{db, refresh_budget_lines};
+mod procurement;
+pub use procurement::{ReservationRequest, sync_pre_po_reservations, sync_procurement_exposure};
 
 /// Group allowed to bypass Hard-Stop AVC budget refusals for authorized overrides.
 pub const BUDGET_OVERRIDE_GROUP: &str = "account.group_budget_override";
@@ -137,6 +139,14 @@ pub struct AccountBudgetCommitment {
         string = "Budget Line"
     )]
     pub budget_line_id: Option<RecId>,
+    /// Original matching line retained after an approved year-end carryforward.
+    #[field(
+        many2one,
+        comodel = "account.budget.line",
+        ondelete = "restrict",
+        string = "Original Budget Line"
+    )]
+    pub matched_budget_line_id: Option<RecId>,
     /// Source document model (e.g. "purchase.order.line").
     #[field(char, required = true, string = "Source Model")]
     pub source_model: Option<Arc<str>>,
@@ -195,6 +205,7 @@ pub struct AccountBudgetCommitment {
             ("partially_billed", "Partially Liquidated"),
             ("closed", "Fully Liquidated"),
             ("cancelled", "Released / Cancelled"),
+            ("superseded", "Superseded"),
         ],
         required = true,
         default = "open",
@@ -238,16 +249,47 @@ impl AccountBudgetCommitment {
 
 struct MatchedBudgetLine {
     id: i64,
-    label: String,
-    released: Decimal,
-    committed: Decimal,
-    practical: Decimal,
-    avc_mode: String,
-    warning_pct: Decimal,
-    blocking_pct: Decimal,
-    tolerance: Decimal,
     check_commitments: bool,
-    scale: u32,
+}
+
+async fn verdict_on_change(
+    tx: &mut Transaction,
+    line: i64,
+    actual_delta: Decimal,
+    procurement_delta: Decimal,
+) -> Result<AvcVerdict> {
+    let rows = tx.query(
+        "SELECT (b.name || ' / ' || l.name)::text, COALESCE(l.released_amount,0),
+                COALESCE(l.committed_amount,0)+COALESCE(l.reserved_amount,0), COALESCE(l.practical_amount,0),
+                COALESCE(p.avc_mode,'none')::text, COALESCE(p.warning_threshold_pct,80),
+                COALESCE(p.blocking_threshold_pct,100), COALESCE(p.tolerance_amount,0),
+                c.decimal_places::int4, COALESCE(p.check_commitments,true)
+         FROM account_budget_line l JOIN account_budget b ON b.id=l.budget_id
+         JOIN res_currency c ON c.id=l.currency_id LEFT JOIN account_budget_profile p ON p.id=b.profile_id
+         WHERE l.id=$1", &[&line]).await?;
+    let r = rows
+        .first()
+        .ok_or_else(|| Error::missing("Budget line disappeared during availability control."))?;
+    let label: String = r.try_get(0).map_err(db)?;
+    let mode: String = r.try_get(4).map_err(db)?;
+    let scale = u32::try_from(r.try_get::<_, i32>(8).map_err(db)?).map_err(db)?;
+    let (exposure, delta) = if r.try_get(9).map_err(db)? {
+        (r.try_get(2).map_err(db)?, actual_delta + procurement_delta)
+    } else {
+        (Decimal::ZERO, actual_delta)
+    };
+    Ok(evaluate_avc_with_scale(
+        &label,
+        r.try_get(1).map_err(db)?,
+        exposure,
+        r.try_get(3).map_err(db)?,
+        delta,
+        &mode,
+        r.try_get(5).map_err(db)?,
+        r.try_get(6).map_err(db)?,
+        r.try_get(7).map_err(db)?,
+        scale,
+    ))
 }
 
 async fn find_and_lock_matching_budget_lines(
@@ -258,28 +300,39 @@ async fn find_and_lock_matching_budget_lines(
     analytic_account_id: Option<i64>,
     asset_id: Option<i64>,
 ) -> Result<Vec<MatchedBudgetLine>> {
+    matching_budget_lines(
+        tx,
+        company_id,
+        date,
+        account_id,
+        analytic_account_id,
+        asset_id,
+        &[],
+    )
+    .await
+}
+
+async fn matching_budget_lines(
+    tx: &mut Transaction,
+    company_id: i64,
+    date: Date,
+    account_id: Option<i64>,
+    analytic_account_id: Option<i64>,
+    asset_id: Option<i64>,
+    carried_from: &[i64],
+) -> Result<Vec<MatchedBudgetLine>> {
     // Match active validated OPEX/CAPEX budget lines covering `date` and matching
     // asset_id, Cost Center (exact or parent group via parent_path), and/or GL account.
     let rows = tx
         .query(
-            "SELECT l.id::int8, (b.name || ' / ' || l.name)::text, \
-                    COALESCE(l.released_amount, 0), \
-                    COALESCE(l.committed_amount, 0), \
-                    COALESCE(l.practical_amount, 0), \
-                    COALESCE(p.avc_mode, 'none')::text, \
-                    COALESCE(p.warning_threshold_pct, 80), \
-                    COALESCE(p.blocking_threshold_pct, 100), \
-                    COALESCE(p.tolerance_amount, 0), \
-                    COALESCE(p.check_commitments, true), \
-                    COALESCE(cur.decimal_places, 2)::int4 \
+            "SELECT l.id::int8, COALESCE(p.check_commitments,true) \
              FROM account_budget_line l \
              JOIN account_budget b ON b.id = l.budget_id \
-             JOIN res_currency cur ON cur.id = l.currency_id \
              LEFT JOIN account_budget_profile p ON p.id = b.profile_id \
              LEFT JOIN account_analytic_account req_cc ON req_cc.id = $4 \
              LEFT JOIN account_analytic_account bl_cc ON bl_cc.id = l.analytic_account_id \
              WHERE b.company_id = $1 \
-               AND b.state = 'validate' \
+               AND (b.state = 'validate' OR l.id=ANY($6::int8[])) \
                AND COALESCE(b.budget_type, 'opex') IN ('opex', 'capex') \
                AND l.date_from <= $2 AND l.date_to >= $2 \
                AND (l.account_id IS NOT NULL OR l.analytic_account_id IS NOT NULL OR l.asset_id IS NOT NULL) \
@@ -291,30 +344,18 @@ async fn find_and_lock_matching_budget_lines(
                             AND starts_with(req_cc.parent_path, bl_cc.parent_path))))) \
              ORDER BY l.id \
              FOR UPDATE OF l",
-            &[&company_id, &date, &account_id, &analytic_account_id, &asset_id],
+            &[&company_id, &date, &account_id, &analytic_account_id, &asset_id, &carried_from],
         )
         .await?;
 
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let scale_i32: i32 = row.try_get(10).map_err(db)?;
-        let scale = u32::try_from(scale_i32)
-            .map_err(|_| Error::validation(format!("Invalid currency scale {scale_i32}.")))?;
-        out.push(MatchedBudgetLine {
-            id: row.try_get(0).map_err(db)?,
-            label: row.try_get(1).map_err(db)?,
-            released: row.try_get(2).map_err(db)?,
-            committed: row.try_get(3).map_err(db)?,
-            practical: row.try_get(4).map_err(db)?,
-            avc_mode: row.try_get(5).map_err(db)?,
-            warning_pct: row.try_get(6).map_err(db)?,
-            blocking_pct: row.try_get(7).map_err(db)?,
-            tolerance: row.try_get(8).map_err(db)?,
-            check_commitments: row.try_get(9).map_err(db)?,
-            scale,
-        });
-    }
-    Ok(out)
+    rows.iter()
+        .map(|r| {
+            Ok(MatchedBudgetLine {
+                id: r.try_get(0).map_err(db)?,
+                check_commitments: r.try_get(1).map_err(db)?,
+            })
+        })
+        .collect()
 }
 
 async fn has_override_right(tx: &mut Transaction, env: &Env) -> Result<bool> {
@@ -332,167 +373,7 @@ pub async fn check_and_record_commitments(
     env: &Env,
     requests: &[CommitmentRequest],
 ) -> Result<()> {
-    if requests.is_empty() {
-        return Ok(());
-    }
-    let can_override = has_override_right(tx, env).await?;
-    let mut touched_budget_lines = Vec::new();
-    let mut running_delta_by_line = std::collections::BTreeMap::<i64, Decimal>::new();
-    let mut new_commitments = Vec::new();
-    let mut blocks = Vec::new();
-
-    // Release prior open commitments for the exact same source lines first so budget line locks
-    // and refreshed totals reflect the clean baseline before evaluating the whole batch.
-    for req in requests {
-        if req.amount <= Decimal::ZERO {
-            continue;
-        }
-        let old_lines = tx
-            .query(
-                "UPDATE account_budget_commitment \
-                 SET state = 'cancelled', open_amount = 0, write_date = now() AT TIME ZONE 'UTC' \
-                 WHERE source_model = $1 AND source_id = $2::int8 AND state IN ('open', 'partially_billed') \
-                 RETURNING budget_line_id::int8",
-                &[&req.source_model, &req.source_id],
-            )
-            .await?;
-        for ol in old_lines {
-            let bl_id: i64 = ol.try_get(0).map_err(db)?;
-            if !touched_budget_lines.contains(&bl_id) {
-                touched_budget_lines.push(bl_id);
-            }
-        }
-    }
-    if !touched_budget_lines.is_empty() {
-        touched_budget_lines.sort_unstable();
-        touched_budget_lines.dedup();
-        refresh_budget_lines(tx, &touched_budget_lines).await?;
-    }
-
-    // Pre-lock all candidate budget lines for the companies/dates in sorted canonical ID order to
-    // prevent cross-request deadlocks on multi-line POs.
-    let mut candidate_company_ids: Vec<i64> = requests.iter().map(|r| r.company_id).collect();
-    candidate_company_ids.sort_unstable();
-    candidate_company_ids.dedup();
-    tx.query(
-        "SELECT l.id::int8 FROM account_budget_line l \
-         JOIN account_budget b ON b.id = l.budget_id \
-         WHERE b.company_id = ANY($1::int8[]) AND b.state = 'validate' \
-           AND COALESCE(b.budget_type, 'opex') IN ('opex', 'capex') \
-         ORDER BY l.id FOR UPDATE OF l",
-        &[&candidate_company_ids],
-    )
-    .await?;
-
-    for req in requests {
-        if req.amount <= Decimal::ZERO {
-            continue;
-        }
-        let matched = find_and_lock_matching_budget_lines(
-            tx,
-            req.company_id,
-            req.date,
-            req.account_id,
-            req.analytic_account_id,
-            req.asset_id,
-        )
-        .await?;
-
-        for bl in matched {
-            if !bl.check_commitments {
-                continue;
-            }
-            let prior_delta = running_delta_by_line
-                .get(&bl.id)
-                .copied()
-                .unwrap_or(Decimal::ZERO);
-            let verdict = evaluate_avc_with_scale(
-                &bl.label,
-                bl.released,
-                bl.committed + prior_delta,
-                bl.practical,
-                req.amount,
-                &bl.avc_mode,
-                bl.warning_pct,
-                bl.blocking_pct,
-                bl.tolerance,
-                bl.scale,
-            );
-            let mut audit_suffix = "";
-            match verdict {
-                AvcVerdict::Blocked(msg) => {
-                    if can_override {
-                        audit_suffix = " [AVC Override]";
-                    } else {
-                        blocks.push(msg);
-                        continue;
-                    }
-                }
-                AvcVerdict::Warning(_) => {
-                    audit_suffix = " [AVC Warning]";
-                }
-                AvcVerdict::Ok => {}
-            }
-            *running_delta_by_line.entry(bl.id).or_insert(Decimal::ZERO) += req.amount;
-            if !touched_budget_lines.contains(&bl.id) {
-                touched_budget_lines.push(bl.id);
-            }
-            let mut v = RawVals::new();
-            let commit_name = if audit_suffix.is_empty() {
-                req.source_ref.clone()
-            } else {
-                format!("{}{audit_suffix}", req.source_ref)
-            };
-            v.insert("name".into(), Cell::Str(commit_name.as_str().into()));
-            v.insert("company_id".into(), Cell::Id(req.company_id));
-            v.insert("budget_line_id".into(), Cell::Id(bl.id));
-            v.insert(
-                "source_model".into(),
-                Cell::Str(req.source_model.as_str().into()),
-            );
-            v.insert(
-                "source_id".into(),
-                Cell::BigInt(erp_sdk::BigInt::from_i64(req.source_id)),
-            );
-            v.insert(
-                "source_ref".into(),
-                Cell::Str(req.source_ref.as_str().into()),
-            );
-            if let Some(acc) = req.account_id {
-                v.insert("account_id".into(), Cell::Id(acc));
-            }
-            if let Some(cc) = req.analytic_account_id {
-                v.insert("analytic_account_id".into(), Cell::Id(cc));
-            }
-            if let Some(aid) = req.asset_id {
-                v.insert("asset_id".into(), Cell::Id(aid));
-            }
-            v.insert("date".into(), Cell::Date(req.date));
-            v.insert("ordered_amount".into(), Cell::Decimal(req.amount));
-            v.insert("liquidated_amount".into(), Cell::Decimal(Decimal::ZERO));
-            v.insert("open_amount".into(), Cell::Decimal(req.amount));
-            v.insert("state".into(), Cell::Str("open".into()));
-            new_commitments.push(v);
-        }
-    }
-
-    if !blocks.is_empty() {
-        return Err(Error::user(blocks.join("\n")));
-    }
-
-    if !new_commitments.is_empty() {
-        let clean_env = crate::moves::post::strip_default_context(env).sudo(true);
-        clean_env
-            .records("account.budget.commitment")?
-            .create(tx, new_commitments)
-            .await?;
-    }
-    if !touched_budget_lines.is_empty() {
-        touched_budget_lines.sort_unstable();
-        touched_budget_lines.dedup();
-        refresh_budget_lines(tx, &touched_budget_lines).await?;
-    }
-    Ok(())
+    sync_procurement_exposure(tx, env, &[], requests).await
 }
 
 /// Releases open commitments when their source purchase order lines are cancelled.
@@ -509,7 +390,7 @@ pub async fn release_commitments_for_source(
             "UPDATE account_budget_commitment \
              SET state = 'cancelled', open_amount = 0, write_date = now() AT TIME ZONE 'UTC' \
              WHERE source_model = $1 AND source_id = ANY($2::int8[]) \
-               AND state IN ('open', 'partially_billed') \
+               AND state IN ('open','partially_billed','closed') \
              RETURNING budget_line_id::int8",
             &[&source_model, &source_ids],
         )
@@ -522,6 +403,8 @@ pub async fn release_commitments_for_source(
         }
     }
     if !touched.is_empty() {
+        tx.invalidate_model("account.budget.commitment", Some(&["open_amount", "state"]))
+            .await?;
         touched.sort_unstable();
         touched.dedup();
         refresh_budget_lines(tx, &touched).await?;
@@ -529,86 +412,65 @@ pub async fn release_commitments_for_source(
     Ok(())
 }
 
-/// Liquidates open purchase commitments linked to a vendor bill line when the bill is posted,
-/// returning `(budget_line_id -> liquidated_amount)` so AVC only evaluates net new spending.
-async fn liquidate_po_commitments_for_move_line(
+/// Compute the absolute liquidation from all linked bills minus credits. Each overlapping
+/// budget sees the complete purchase line. The signed return value is the released commitment
+/// for each budget, so posting tests only the increase in total assigned exposure.
+async fn reconcile_linked_bills(
     tx: &mut Transaction,
-    move_line_id: i64,
-    billed_amount: Decimal,
-    touched_budget_lines: &mut Vec<i64>,
+    changed_moves: &[i64],
+    posting_moves: &[i64],
 ) -> Result<std::collections::BTreeMap<i64, Decimal>> {
-    let mut liquidated_by_line = std::collections::BTreeMap::new();
-    if billed_amount <= Decimal::ZERO {
-        return Ok(liquidated_by_line);
+    let mut released = std::collections::BTreeMap::new();
+    if changed_moves.is_empty() || tx.registry().model("purchase.direct.bill.line").is_none() {
+        return Ok(released);
     }
-    if tx.registry().model("purchase.direct.bill.line").is_none() {
-        return Ok(liquidated_by_line);
-    }
-    let po_lines = tx
-        .query(
-            "SELECT purchase_line_id::int8 FROM purchase_direct_bill_line WHERE bill_line_id = $1",
-            &[&move_line_id],
-        )
-        .await?;
-    if po_lines.is_empty() {
-        return Ok(liquidated_by_line);
-    }
-    let po_line_ids: Vec<i64> = po_lines
-        .iter()
-        .map(|r| r.try_get(0).map_err(db))
-        .collect::<Result<_>>()?;
-
-    let commits = tx
-        .query(
-            "SELECT id::int8, budget_line_id::int8, liquidated_amount, open_amount \
-             FROM account_budget_commitment \
-             WHERE source_model = 'purchase.order.line' \
-               AND source_id = ANY($1::int8[]) \
-               AND state IN ('open', 'partially_billed') \
-             ORDER BY id FOR UPDATE",
-            &[&po_line_ids],
-        )
-        .await?;
-
-    let mut remaining = billed_amount;
-    for crow in commits {
-        if remaining <= Decimal::ZERO {
-            break;
+    let rows=tx.query(
+        "SELECT c.id::int8,c.source_id::int8,c.budget_line_id::int8,c.ordered_amount,c.open_amount
+         FROM account_budget_commitment c WHERE c.source_model='purchase.order.line'
+         AND c.state IN ('open','partially_billed','closed') AND c.source_id IN (
+           SELECT purchase_line_id FROM purchase_direct_bill_line WHERE bill_id=ANY($1::int8[]))
+         ORDER BY c.source_id,c.id FOR UPDATE OF c", &[&changed_moves]).await?;
+    let mut previous = None;
+    let mut net = Decimal::ZERO;
+    for row in rows {
+        let id: i64 = row.try_get(0).map_err(db)?;
+        let po: i64 = row.try_get(1).map_err(db)?;
+        let budget: i64 = row.try_get(2).map_err(db)?;
+        let ordered: Decimal = row.try_get(3).map_err(db)?;
+        if ordered < Decimal::ZERO {
+            return Err(Error::validation(format!(
+                "Commitment {id} has a negative ordered amount."
+            )));
         }
-        let cid: i64 = crow.try_get(0).map_err(db)?;
-        let bl_id: i64 = crow.try_get(1).map_err(db)?;
-        let cur_liq: Decimal = crow.try_get(2).map_err(db)?;
-        let cur_open: Decimal = crow.try_get(3).map_err(db)?;
-        let take = cur_open.min(remaining);
-        if take <= Decimal::ZERO {
-            continue;
+        let prior: Decimal = row.try_get(4).map_err(db)?;
+        if previous != Some(po) {
+            net = procurement::posted_purchase_amount(tx, po, posting_moves).await?;
+            previous = Some(po);
         }
-        let next_liq = cur_liq + take;
-        let next_open = cur_open - take;
-        let next_state = if next_open <= Decimal::ZERO {
-            "closed"
-        } else {
-            "partially_billed"
-        };
-        tx.execute(
-            "UPDATE account_budget_commitment \
-             SET liquidated_amount = $2, open_amount = $3, state = $4, \
-                 write_date = now() AT TIME ZONE 'UTC' \
-             WHERE id = $1",
-            &[&cid, &next_liq, &next_open, &next_state],
-        )
-        .await?;
-        remaining -= take;
-        *liquidated_by_line.entry(bl_id).or_insert(Decimal::ZERO) += take;
-        if !touched_budget_lines.contains(&bl_id) {
-            touched_budget_lines.push(bl_id);
+        let (billed, open, state) = procurement::commitment_balance(ordered, net);
+        if prior != open {
+            tx.execute(
+                "UPDATE account_budget_commitment SET liquidated_amount=$2,open_amount=$3,state=$4,
+                         write_date=now() AT TIME ZONE 'UTC' WHERE id=$1",
+                &[&id, &billed, &open, &state],
+            )
+            .await?;
+            *released.entry(budget).or_default() += prior - open;
         }
     }
-    Ok(liquidated_by_line)
+    if !released.is_empty() {
+        tx.invalidate_model(
+            "account.budget.commitment",
+            Some(&["liquidated_amount", "open_amount", "state"]),
+        )
+        .await?;
+    }
+    Ok(released)
 }
 
-/// Restores any open commitments liquidated by `move_ids` when those moves are reset to draft,
-/// and refreshes all budget lines matching the reset moves so actuals stay accurate.
+/// Reset is called after the move state is changed to draft. Recalculate the PO from the
+/// other posted bills/credits, including any overbilling still outstanding. The caller also
+/// refreshes budget lines matching the reset journal dimensions.
 pub async fn restore_commitments_and_refresh_for_reset_moves(
     tx: &mut Transaction,
     move_ids: &[i64],
@@ -616,120 +478,27 @@ pub async fn restore_commitments_and_refresh_for_reset_moves(
     if move_ids.is_empty() {
         return Ok(());
     }
-    let mut touched_budget_lines: Vec<i64> = Vec::new();
-    let active_budgets: i64 = tx
-        .query(
-            "SELECT count(*)::int8 FROM account_budget \
-             WHERE state = 'validate' AND COALESCE(budget_type, 'opex') IN ('opex', 'capex')",
-            &[],
-        )
-        .await?[0]
-        .try_get(0)
-        .map_err(db)?;
-    if active_budgets == 0 {
+    if !lock_budget_lines_for_moves(tx, move_ids).await? {
         return Ok(());
     }
+    let changes = reconcile_linked_bills(tx, move_ids, &[]).await?;
+    refresh_budget_lines(tx, &changes.into_keys().collect::<Vec<_>>()).await
+}
 
-    let lines = tx
+async fn lock_budget_lines_for_moves(tx: &mut Transaction, move_ids: &[i64]) -> Result<bool> {
+    let rows = tx
         .query(
-            "SELECT l.id::int8, l.company_id::int8, l.date, l.account_id::int8, \
-                    l.analytic_account_id::int8, l.asset_id::int8, COALESCE(l.balance, 0) \
-             FROM account_move_line l \
-             WHERE l.move_id = ANY($1::int8[]) AND l.account_id IS NOT NULL \
-             ORDER BY l.id",
+            "SELECT l.id FROM account_budget_line l JOIN account_budget b ON b.id=l.budget_id
+              WHERE b.company_id IN (SELECT company_id FROM account_move WHERE id=ANY($1::int8[]))
+              AND COALESCE(b.budget_type,'opex') IN ('opex','capex')
+              AND (b.state='validate' OR EXISTS (
+                SELECT 1 FROM account_budget_commitment c WHERE c.budget_line_id=l.id
+                AND c.state IN ('open','partially_billed','closed')))
+              ORDER BY l.id FOR UPDATE OF l",
             &[&move_ids],
         )
         .await?;
-
-    let has_direct_bill = tx.registry().model("purchase.direct.bill.line").is_some();
-    for row in lines {
-        let ml_id: i64 = row.try_get(0).map_err(db)?;
-        let company_id: i64 = row.try_get(1).map_err(db)?;
-        let date: Date = row.try_get(2).map_err(db)?;
-        let account_id: i64 = row.try_get(3).map_err(db)?;
-        let analytic_id: Option<i64> = row.try_get(4).map_err(db)?;
-        let asset_id: Option<i64> = row.try_get(5).map_err(db)?;
-        let spend: Decimal = row.try_get(6).map_err(db)?;
-
-        if has_direct_bill && spend > Decimal::ZERO {
-            let po_lines = tx
-                .query(
-                    "SELECT purchase_line_id::int8 FROM purchase_direct_bill_line WHERE bill_line_id = $1",
-                    &[&ml_id],
-                )
-                .await?;
-            let po_line_ids: Vec<i64> = po_lines
-                .iter()
-                .map(|r| r.try_get(0).map_err(db))
-                .collect::<Result<_>>()?;
-            if !po_line_ids.is_empty() {
-                let commits = tx
-                    .query(
-                        "SELECT id::int8, budget_line_id::int8, ordered_amount, liquidated_amount \
-                         FROM account_budget_commitment \
-                         WHERE source_model = 'purchase.order.line' \
-                           AND source_id = ANY($1::int8[]) \
-                           AND state IN ('partially_billed', 'closed') \
-                         ORDER BY id FOR UPDATE",
-                        &[&po_line_ids],
-                    )
-                    .await?;
-                let mut remaining = spend;
-                for crow in commits {
-                    if remaining <= Decimal::ZERO {
-                        break;
-                    }
-                    let cid: i64 = crow.try_get(0).map_err(db)?;
-                    let bl_id: i64 = crow.try_get(1).map_err(db)?;
-                    let ordered: Decimal = crow.try_get(2).map_err(db)?;
-                    let cur_liq: Decimal = crow.try_get(3).map_err(db)?;
-                    let restore = cur_liq.min(remaining);
-                    if restore <= Decimal::ZERO {
-                        continue;
-                    }
-                    let next_liq = cur_liq - restore;
-                    let next_open = (ordered - next_liq).max(Decimal::ZERO);
-                    let next_state = if next_liq <= Decimal::ZERO {
-                        "open"
-                    } else {
-                        "partially_billed"
-                    };
-                    tx.execute(
-                        "UPDATE account_budget_commitment \
-                         SET liquidated_amount = $2, open_amount = $3, state = $4, \
-                             write_date = now() AT TIME ZONE 'UTC' \
-                         WHERE id = $1",
-                        &[&cid, &next_liq, &next_open, &next_state],
-                    )
-                    .await?;
-                    remaining -= restore;
-                    if !touched_budget_lines.contains(&bl_id) {
-                        touched_budget_lines.push(bl_id);
-                    }
-                }
-            }
-        }
-
-        let matched = find_and_lock_matching_budget_lines(
-            tx,
-            company_id,
-            date,
-            Some(account_id),
-            analytic_id,
-            asset_id,
-        )
-        .await?;
-        for bl in matched {
-            if !touched_budget_lines.contains(&bl.id) {
-                touched_budget_lines.push(bl.id);
-            }
-        }
-    }
-
-    if !touched_budget_lines.is_empty() {
-        refresh_budget_lines(tx, &touched_budget_lines).await?;
-    }
-    Ok(())
+    Ok(!rows.is_empty())
 }
 
 /// Evaluates real-time AVC on journal entries / vendor bills being posted (`post_moves`),
@@ -744,21 +513,10 @@ pub async fn check_and_apply_move_avc(
     if move_dates.is_empty() {
         return Ok(Vec::new());
     }
-    // Fast skip when no validated OPEX/CAPEX budget exists.
-    let active_budgets: i64 = tx
-        .query(
-            "SELECT count(*)::int8 FROM account_budget \
-             WHERE state = 'validate' AND COALESCE(budget_type, 'opex') IN ('opex', 'capex')",
-            &[],
-        )
-        .await?[0]
-        .try_get(0)
-        .map_err(db)?;
-    if active_budgets == 0 {
+    let (move_ids, dates): (Vec<i64>, Vec<Date>) = move_dates.iter().copied().unzip();
+    if !lock_budget_lines_for_moves(tx, &move_ids).await? {
         return Ok(Vec::new());
     }
-
-    let (move_ids, dates): (Vec<i64>, Vec<Date>) = move_dates.iter().copied().unzip();
     let lines = tx
         .query(
             "WITH md AS (SELECT * FROM unnest($1::int8[], $2::date[]) AS t(move_id, eff_date)) \
@@ -775,37 +533,21 @@ pub async fn check_and_apply_move_avc(
             &[&move_ids, &dates],
         )
         .await?;
-    if lines.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Pre-lock all active OPEX/CAPEX budget lines for the companies in this batch in canonical ID
-    // order so concurrent multi-line postings cannot deadlock.
-    let mut batch_companies: Vec<i64> = lines
-        .iter()
-        .map(|r| r.try_get(1).map_err(db))
-        .collect::<Result<_>>()?;
-    batch_companies.sort_unstable();
-    batch_companies.dedup();
-    tx.query(
-        "SELECT l.id::int8 FROM account_budget_line l \
-         JOIN account_budget b ON b.id = l.budget_id \
-         WHERE b.company_id = ANY($1::int8[]) AND b.state = 'validate' \
-           AND COALESCE(b.budget_type, 'opex') IN ('opex', 'capex') \
-         ORDER BY l.id FOR UPDATE OF l",
-        &[&batch_companies],
-    )
-    .await?;
-
+    let released = reconcile_linked_bills(tx, &move_ids, &move_ids).await?;
+    let mut touched_budget_lines: Vec<_> = released.keys().copied().collect();
     let can_override = has_override_right(tx, env).await?;
-    let mut touched_budget_lines = Vec::new();
-    let mut running_actual_by_line = std::collections::BTreeMap::<i64, Decimal>::new();
-    let mut running_liq_by_line = std::collections::BTreeMap::<i64, Decimal>::new();
-    let mut blocks = Vec::new();
+    let mut postings =
+        std::collections::BTreeMap::<i64, (Decimal, std::collections::BTreeSet<i64>)>::new();
+    // A linked credit can reopen a commitment in another fiscal period from the
+    // posted actual. Include that line even if no journal item matches its period.
+    for (&id, delta) in &released {
+        if *delta < Decimal::ZERO {
+            postings.insert(id, (Decimal::ZERO, move_ids.iter().copied().collect()));
+        }
+    }
     let mut warnings_by_move = std::collections::BTreeMap::<i64, Vec<String>>::new();
-
+    let mut blocks = Vec::new();
     for row in lines {
-        let ml_id: i64 = row.try_get(0).map_err(db)?;
         let company_id: i64 = row.try_get(1).map_err(db)?;
         let date: Date = row.try_get(2).map_err(db)?;
         let account_id: i64 = row.try_get(3).map_err(db)?;
@@ -813,12 +555,7 @@ pub async fn check_and_apply_move_avc(
         let asset_id: Option<i64> = row.try_get(5).map_err(db)?;
         let spend: Decimal = row.try_get(6).map_err(db)?;
         let move_id: i64 = row.try_get(8).map_err(db)?;
-
-        let liquidated_map =
-            liquidate_po_commitments_for_move_line(tx, ml_id, spend, &mut touched_budget_lines)
-                .await?;
-
-        let matched = find_and_lock_matching_budget_lines(
+        for bl in find_and_lock_matching_budget_lines(
             tx,
             company_id,
             date,
@@ -826,63 +563,38 @@ pub async fn check_and_apply_move_avc(
             analytic_id,
             asset_id,
         )
-        .await?;
-
-        for bl in matched {
-            if !touched_budget_lines.contains(&bl.id) {
-                touched_budget_lines.push(bl.id);
-            }
-            let liq = liquidated_map.get(&bl.id).copied().unwrap_or(Decimal::ZERO);
-            let prior_liq = running_liq_by_line
-                .get(&bl.id)
-                .copied()
-                .unwrap_or(Decimal::ZERO);
-            let prior_actual = running_actual_by_line
-                .get(&bl.id)
-                .copied()
-                .unwrap_or(Decimal::ZERO);
-
-            if spend > Decimal::ZERO {
-                // Subtract liquidated commitment from `committed` ONCE and pass full `spend`
-                // (never subtract `liq` from both `committed` and `spend`!).
-                let effective_committed = if bl.check_commitments {
-                    (bl.committed - prior_liq - liq).max(Decimal::ZERO)
-                } else {
-                    Decimal::ZERO
-                };
-                let verdict = evaluate_avc_with_scale(
-                    &bl.label,
-                    bl.released,
-                    effective_committed,
-                    bl.practical + prior_actual,
-                    spend,
-                    &bl.avc_mode,
-                    bl.warning_pct,
-                    bl.blocking_pct,
-                    bl.tolerance,
-                    bl.scale,
-                );
-                match verdict {
-                    AvcVerdict::Blocked(msg) if !can_override => {
-                        blocks.push(msg);
-                    }
-                    AvcVerdict::Blocked(msg) => {
-                        warnings_by_move
-                            .entry(move_id)
-                            .or_default()
-                            .push(format!("[AVC Override] {msg}"));
-                    }
-                    AvcVerdict::Warning(msg) => {
-                        warnings_by_move.entry(move_id).or_default().push(msg);
-                    }
-                    AvcVerdict::Ok => {}
-                }
-            }
-            *running_liq_by_line.entry(bl.id).or_insert(Decimal::ZERO) += liq;
-            *running_actual_by_line.entry(bl.id).or_insert(Decimal::ZERO) += spend;
+        .await?
+        {
+            let (sum, docs) = postings.entry(bl.id).or_default();
+            *sum += spend;
+            docs.insert(move_id);
         }
     }
-
+    for (id, (spend, docs)) in postings {
+        touched_budget_lines.push(id);
+        let verdict = verdict_on_change(
+            tx,
+            id,
+            spend,
+            -released.get(&id).copied().unwrap_or_default(),
+        )
+        .await?;
+        let warning = match verdict {
+            AvcVerdict::Blocked(msg) if !can_override => {
+                blocks.push(msg);
+                continue;
+            }
+            AvcVerdict::Blocked(msg) => format!("[AVC Override] {msg}"),
+            AvcVerdict::Warning(msg) => msg,
+            AvcVerdict::Ok => continue,
+        };
+        for mid in docs {
+            warnings_by_move
+                .entry(mid)
+                .or_default()
+                .push(warning.clone());
+        }
+    }
     if !blocks.is_empty() {
         return Err(Error::user(blocks.join("\n")));
     }

@@ -1990,6 +1990,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "reads only `currency_id` of the companies of sales teams the caller can read, so each dashboard card formats amounts in the team company's currency without returning company records",
     ),
     (
+        "purchase/request.rs::create",
+        1,
+        "draws the purchase request number after caller create and company access checks; only the formatted number leaves the managed sequence",
+    ),
+    (
         "purchase/requisition.rs::create",
         1,
         "draws the next `purchase.requisition` sequence number after checking caller create access on `purchase.requisition`; sequences are administrator-managed configuration and only the formatted reference string leaves",
@@ -2015,9 +2020,9 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "during posting, creates mail.message notifications on moves with budget warnings using escaped, server-generated text and cleared default context",
     ),
     (
-        "account/budget/avc.rs::check_and_record_commitments",
+        "account/budget/avc/procurement.rs::sync_procurement_exposure",
         1,
-        "records budget commitment rows (`account.budget.commitment`) when authorized purchase orders are confirmed, after verifying order access and company match; ordinary purchase users cannot forge or edit commitment rows directly",
+        "records computed request reservations and order commitments on the private ledgers after authorization of the procurement transition, matching its company and checking the net increase against each locked budget line",
     ),
     (
         "account/consolidation/engine.rs::action_execute_run",

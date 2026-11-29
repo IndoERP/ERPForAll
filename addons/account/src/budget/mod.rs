@@ -142,8 +142,12 @@ pub struct AccountBudgetProfile {
         string = "Tolerance Amount"
     )]
     pub tolerance_amount: Decimal,
-    /// Whether open Purchase Order commitments reduce available budget in real time.
-    #[field(boolean, default = true, string = "Include PO Commitments")]
+    /// Whether approved request reservations and open order commitments consume available budget.
+    #[field(
+        boolean,
+        default = true,
+        string = "Track Procurement Reservations and Commitments"
+    )]
     pub check_commitments: bool,
     /// Active flag.
     #[field(boolean, default = true, string = "Active")]
@@ -316,6 +320,14 @@ pub struct AccountBudget {
         string = "Total Released"
     )]
     pub total_released: Decimal,
+    /// Approved request estimates still awaiting a confirmed purchase order.
+    #[field(
+        monetary,
+        currency_field = "currency_id",
+        compute = "_compute_totals",
+        string = "Total Reserved"
+    )]
+    pub total_reserved: Decimal,
     /// Total open PO commitments.
     #[field(
         monetary,
@@ -332,7 +344,7 @@ pub struct AccountBudget {
         string = "Total Actual"
     )]
     pub total_practical: Decimal,
-    /// Total remaining available budget (`released - committed - practical`).
+    /// Total remaining available budget (`released - reserved - committed - practical`).
     #[field(
         monetary,
         currency_field = "currency_id",
@@ -420,6 +432,7 @@ impl AccountBudget {
         "line_ids.revision_amount",
         "line_ids.planned_amount",
         "line_ids.released_amount",
+        "line_ids.reserved_amount",
         "line_ids.committed_amount",
         "line_ids.practical_amount",
     ])]
@@ -436,7 +449,15 @@ impl AccountBudget {
             .collect();
         let mut by_budget = std::collections::HashMap::<
             i64,
-            (Decimal, Decimal, Decimal, Decimal, Decimal, Decimal),
+            (
+                Decimal,
+                Decimal,
+                Decimal,
+                Decimal,
+                Decimal,
+                Decimal,
+                Decimal,
+            ),
         >::new();
         if !real_ids.is_empty() {
             tx.flush().await?;
@@ -448,7 +469,7 @@ impl AccountBudget {
                             COALESCE(SUM(planned_amount), 0), \
                             COALESCE(SUM(released_amount), 0), \
                             COALESCE(SUM(committed_amount), 0), \
-                            COALESCE(SUM(practical_amount), 0) \
+                            COALESCE(SUM(practical_amount), 0), COALESCE(SUM(reserved_amount), 0) \
                      FROM account_budget_line \
                      WHERE budget_id = ANY($1::int8[]) \
                      GROUP BY budget_id",
@@ -466,12 +487,13 @@ impl AccountBudget {
                         row.try_get(4).map_err(db)?,
                         row.try_get(5).map_err(db)?,
                         row.try_get(6).map_err(db)?,
+                        row.try_get(7).map_err(db)?,
                     ),
                 );
             }
         }
         for (i, rid) in rec_ids.iter().enumerate() {
-            let (orig, rev, planned, released, committed, practical) = rid
+            let (orig, rev, planned, released, committed, practical, reserved) = rid
                 .as_real()
                 .and_then(|r| by_budget.get(&r.get()).copied())
                 .unwrap_or((
@@ -481,7 +503,9 @@ impl AccountBudget {
                     Decimal::ZERO,
                     Decimal::ZERO,
                     Decimal::ZERO,
+                    Decimal::ZERO,
                 ));
+            out.set(i, AccountBudget::TOTAL_RESERVED, reserved)?;
             out.set(i, AccountBudget::TOTAL_ORIGINAL, orig)?;
             out.set(i, AccountBudget::TOTAL_REVISION, rev)?;
             out.set(i, AccountBudget::TOTAL_PLANNED, planned)?;
@@ -491,7 +515,7 @@ impl AccountBudget {
             out.set(
                 i,
                 AccountBudget::TOTAL_AVAILABLE,
-                released - committed - practical,
+                released - reserved - committed - practical,
             )?;
         }
         Ok(())
@@ -646,6 +670,7 @@ impl AccountBudget {
                 "total_revision",
                 "total_planned",
                 "total_released",
+                "total_reserved",
                 "total_committed",
                 "total_practical",
                 "total_available",
@@ -655,6 +680,7 @@ impl AccountBudget {
         tx.invalidate_model(
             "account.budget.line",
             Some(&[
+                "reserved_amount",
                 "committed_amount",
                 "practical_amount",
                 "assigned_amount",
@@ -799,16 +825,16 @@ pub async fn refresh_budget_lines(tx: &mut Transaction, line_ids: &[i64]) -> Res
 
         let c_rows = tx
             .query(
-                "SELECT COALESCE(SUM(open_amount), 0) FROM account_budget_commitment \
+                "SELECT (SELECT COALESCE(SUM(open_amount),0) FROM account_budget_reservation WHERE budget_line_id=$1), COALESCE(SUM(open_amount), 0) FROM account_budget_commitment \
                  WHERE budget_line_id = $1 AND state IN ('open', 'partially_billed')",
                 &[&lid],
             )
             .await?;
-        let committed: Decimal = c_rows
+        let aggregate = c_rows
             .first()
-            .ok_or_else(|| Error::invariant("Commitment aggregate returned no row."))?
-            .try_get(0)
-            .map_err(db)?;
+            .ok_or_else(|| Error::invariant("Procurement aggregate returned no row."))?;
+        let reserved: Decimal = aggregate.try_get(0).map_err(db)?;
+        let committed: Decimal = aggregate.try_get(1).map_err(db)?;
 
         let is_revenue = budget_type == "revenue";
         let practical: Decimal = if let Some(aid) = asset_id {
@@ -904,7 +930,7 @@ pub async fn refresh_budget_lines(tx: &mut Transaction, line_ids: &[i64]) -> Res
 
         let (theoretical, ytd_pct) =
             compute_budget_line_metrics_with_scale(planned, practical, d_from, d_to, today, scale);
-        let assigned = committed + practical;
+        let assigned = reserved + committed + practical;
         let (pct, avc_status) = if is_revenue {
             (ytd_pct, "ok")
         } else {
@@ -928,7 +954,7 @@ pub async fn refresh_budget_lines(tx: &mut Transaction, line_ids: &[i64]) -> Res
 
         tx.execute(
             "UPDATE account_budget_line \
-             SET committed_amount = $2, practical_amount = $3, theoretical_amount = $4, \
+             SET reserved_amount = $7, committed_amount = $2, practical_amount = $3, theoretical_amount = $4, \
                  percentage = $5, avc_status = $6, write_date = now() AT TIME ZONE 'UTC' \
              WHERE id = $1",
             &[
@@ -938,13 +964,27 @@ pub async fn refresh_budget_lines(tx: &mut Transaction, line_ids: &[i64]) -> Res
                 &theoretical,
                 &pct,
                 &avc_status,
+                &reserved,
             ],
         )
         .await?;
     }
     tx.invalidate_model(
+        "account.budget",
+        Some(&[
+            "total_reserved",
+            "total_committed",
+            "total_practical",
+            "total_available",
+        ]),
+    )
+    .await?;
+    tx.invalidate_model(
         "account.budget.line",
         Some(&[
+            "assigned_amount",
+            "available_amount",
+            "reserved_amount",
             "committed_amount",
             "practical_amount",
             "theoretical_amount",
@@ -996,11 +1036,10 @@ async fn set_budget_state(
     if matches!(target, "draft" | "cancel") {
         let open_commitments: i64 = tx
             .query(
-                "SELECT count(*)::int8 \
+                "SELECT (SELECT count(*) FROM account_budget_reservation r JOIN account_budget_line l ON l.id=r.budget_line_id WHERE l.budget_id=ANY($1::int8[]) AND r.open_amount>0) + count(*)::int8 \
                  FROM account_budget_commitment c \
                  JOIN account_budget_line l ON l.id = c.budget_line_id \
-                 WHERE l.budget_id = ANY($1::int8[]) \
-                   AND c.state IN ('open', 'partially_billed')",
+                 WHERE l.budget_id = ANY($1::int8[]) AND c.state IN ('open', 'partially_billed')",
                 &[&ids],
             )
             .await?[0]
@@ -1008,7 +1047,7 @@ async fn set_budget_state(
             .map_err(db)?;
         if open_commitments > 0 {
             return Err(Error::user(
-                "Cannot reset or cancel a budget with open Purchase Order commitments. Release or carry forward commitments first.",
+                "Cannot reset or cancel a budget with open procurement reservations or Purchase Order commitments. Release or carry them forward first.",
             ));
         }
     }
@@ -1130,6 +1169,15 @@ pub struct AccountBudgetLine {
         string = "Released Budget"
     )]
     pub released_amount: Decimal,
+    /// Estimated demand on approved purchase requests still awaiting a confirmed order.
+    #[field(
+        monetary,
+        currency_field = "currency_id",
+        readonly = true,
+        default = 0,
+        string = "Reserved (Request)"
+    )]
+    pub reserved_amount: Decimal,
     /// Open unbilled Purchase Order commitments consuming this budget line.
     #[field(
         monetary,
@@ -1148,7 +1196,7 @@ pub struct AccountBudgetLine {
         string = "Actual (Posted)"
     )]
     pub practical_amount: Decimal,
-    /// Total consumed budget (`committed_amount + practical_amount`).
+    /// Total consumed budget (`reserved_amount + committed_amount + practical_amount`).
     #[field(
         monetary,
         currency_field = "currency_id",
@@ -1310,13 +1358,14 @@ impl AccountBudgetLine {
         sup.call(tx, this.as_records(), ()).await
     }
 
-    #[compute(depends = ["released_amount", "committed_amount", "practical_amount"])]
+    #[compute(depends = ["released_amount", "reserved_amount", "committed_amount", "practical_amount"])]
     fn _compute_availability(batch: &mut Batch<'_, AccountBudgetLine>) -> Result<()> {
         for i in batch.indices() {
             let released = batch.get(i, AccountBudgetLine::RELEASED_AMOUNT)?;
+            let reserved = batch.get(i, AccountBudgetLine::RESERVED_AMOUNT)?;
             let committed = batch.get(i, AccountBudgetLine::COMMITTED_AMOUNT)?;
             let practical = batch.get(i, AccountBudgetLine::PRACTICAL_AMOUNT)?;
-            let assigned = committed + practical;
+            let assigned = reserved + committed + practical;
             batch.set(i, AccountBudgetLine::ASSIGNED_AMOUNT, assigned)?;
             batch.set(i, AccountBudgetLine::AVAILABLE_AMOUNT, released - assigned)?;
         }

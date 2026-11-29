@@ -381,7 +381,7 @@ impl AccountBudgetAmendment {
                     "SELECT original_amount, revision_amount, planned_amount, \
                             released_amount, committed_amount, practical_amount, \
                             name::text, account_id::int8, analytic_account_id::int8, \
-                            asset_id::int8, budget_id::int8 \
+                            asset_id::int8, budget_id::int8, COALESCE(reserved_amount,0) \
                      FROM account_budget_line WHERE id = $1",
                     &[&bl_id],
                 )
@@ -407,7 +407,8 @@ impl AccountBudgetAmendment {
                     "Budget line '{bl_name}' does not belong to the amended budget."
                 )));
             }
-            let available = released - committed - practical;
+            let reserved: Decimal = bl.try_get(11).map_err(db)?;
+            let available = released - reserved - committed - practical;
 
             let calc_release_pct = |next_released: Decimal, next_planned: Decimal| -> Decimal {
                 if next_planned.is_zero() {
@@ -524,11 +525,11 @@ impl AccountBudgetAmendment {
                         raw_amt
                     } else if available > Decimal::ZERO {
                         available
-                    } else if committed > Decimal::ZERO {
+                    } else if reserved + committed > Decimal::ZERO {
                         Decimal::ZERO
                     } else {
                         return Err(Error::user(format!(
-                            "Budget line '{bl_name}' has no available budget or open commitments to carry forward."
+                            "Budget line '{bl_name}' has no available budget, open reservation or commitment to carry forward."
                         )));
                     };
                     let tgt_rows = tx
@@ -552,7 +553,7 @@ impl AccountBudgetAmendment {
 
                     // Deduct BOTH carried residual AND re-pointed open commitments from old-year
                     // line so total budget across FY(N) + FY(N+1) is strictly conserved (no doubling!).
-                    let total_moved = carry + committed;
+                    let total_moved = carry + reserved + committed;
                     if total_moved > Decimal::ZERO {
                         let next_rev = rev - total_moved;
                         let next_planned = orig + next_rev;
@@ -598,14 +599,18 @@ impl AccountBudgetAmendment {
                         .await?;
                     let new_bl_id = created_bl.ids()[0];
 
-                    // Re-point open PO commitments from prior-year line to carryforward line.
+                    // Preserve the matching year while moving open PR and PO exposure to the new line.
                     tx.execute(
                         "UPDATE account_budget_commitment \
-                         SET budget_line_id = $2, write_uid = $3, write_date = now() AT TIME ZONE 'UTC' \
+                         SET matched_budget_line_id = COALESCE(matched_budget_line_id,budget_line_id), budget_line_id = $2, write_uid = $3, write_date = now() AT TIME ZONE 'UTC' \
                          WHERE budget_line_id = $1 AND state IN ('open', 'partially_billed')",
                         &[&bl_id, &new_bl_id, &uid],
                     )
                     .await?;
+                    tx.execute(
+                        "UPDATE account_budget_reservation SET matched_budget_line_id=COALESCE(matched_budget_line_id,budget_line_id), budget_line_id=$2, write_uid=$3, write_date=now() AT TIME ZONE 'UTC' WHERE budget_line_id=$1 AND open_amount>0",
+                        &[&bl_id, &new_bl_id, &uid],
+                    ).await?;
                     touched.push(new_bl_id);
                 }
                 other => {
@@ -644,6 +649,7 @@ impl AccountBudgetAmendment {
                 "planned_amount",
                 "released_amount",
                 "release_pct",
+                "reserved_amount",
                 "committed_amount",
                 "available_amount",
                 "avc_status",
@@ -656,6 +662,7 @@ impl AccountBudgetAmendment {
                 "total_revision",
                 "total_planned",
                 "total_released",
+                "total_reserved",
                 "total_committed",
                 "total_available",
             ]),

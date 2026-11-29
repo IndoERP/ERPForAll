@@ -19,6 +19,11 @@ use erp_orm::{Command, Context, Orm, RawVals, SUPERUSER_ID};
 use erp_sdk::expr::ExprValue;
 use erp_testkit::{TemplateDb, TestDb};
 
+#[path = "final_state_forms/purchase_budget_billing.rs"]
+mod purchase_budget_billing;
+#[path = "final_state_forms/purchase_request.rs"]
+mod purchase_request;
+
 fn system_for_pool(pool: erp_testkit::deadpool_postgres::Pool) -> ModuleSystem {
     let mut index = AddonIndex::new(true);
     index.add_dev_path(
@@ -105,7 +110,7 @@ fn run(body: impl std::future::Future<Output = ()> + Send + 'static) {
 /// with the compiled policy, and an administrator of the four apps who reads the forms (the
 /// compiled forms resolve their groups for a user, never for the system principal).
 async fn installed() -> (TestDb, Orm, erp_sdk::UserId) {
-    let db = TemplateDb::clone_or_init("erp-suite-sale:final-state:v1", |pool| async move {
+    let db = TemplateDb::clone_or_init("erp-suite-sale:final-state:v2", |pool| async move {
         let system = system_for_pool(pool);
         let initialized = Box::pin(system.initialize(InitOptions::new()))
             .await

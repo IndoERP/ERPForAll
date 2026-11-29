@@ -32,6 +32,13 @@
       <field name="label">released</field>
       <field name="kind">monetary</field>
     </record>
+    <record id="bavc_col_reserved" model="reporting.report.column">
+      <field name="report_id" ref="report_budget_avc"/>
+      <field name="sequence">35</field>
+      <field name="name">Reserved (PR)</field>
+      <field name="label">reserved</field>
+      <field name="kind">monetary</field>
+    </record>
     <record id="bavc_col_committed" model="reporting.report.column">
       <field name="report_id" ref="report_budget_avc"/>
       <field name="sequence">40</field>

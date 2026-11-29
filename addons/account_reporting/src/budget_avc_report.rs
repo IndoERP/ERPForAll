@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Budget Availability Control (AVC) dynamic report provider (`account_reporting.budget_avc`):
-//! caller-scoped ORM reads showing Original, Revisions, Released, PO Commitments, Actuals,
+//! caller-scoped ORM reads showing Original, Revisions, Released, Purchase Request Reservations, PO Commitments, Actuals,
 //! Available, and Utilization % with danger-tone highlighting on exceeded lines.
 
 use erp_addon_reporting::{
@@ -15,6 +15,7 @@ use erp_addon_reporting::{
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{Value as Json, json};
 use erp_sdk::{BoxFuture, Load};
+use std::collections::BTreeMap;
 
 pub(crate) struct BudgetAvcReport;
 const SPEC: ProviderSpec = ProviderSpec::new("account_reporting.budget_avc", 1);
@@ -47,6 +48,15 @@ fn int_field(row: &Value, field: &str) -> Result<i64> {
     }
 }
 
+fn group_amount(value: &GroupValue) -> Result<Decimal> {
+    match value {
+        GroupValue::Decimal(n) => Ok(*n),
+        GroupValue::Int(n) => Ok(Decimal::from(*n)),
+        GroupValue::Null | GroupValue::False => Ok(Decimal::ZERO),
+        _ => Err(Error::internal("Non-monetary value in a Budget AVC sum.")),
+    }
+}
+
 fn dec_field(row: &Value, field: &str) -> Result<Decimal> {
     match get(row, field)? {
         Value::Decimal(d) => Ok(d),
@@ -66,6 +76,81 @@ fn text_field(row: &Value, field: &str) -> Result<String> {
             "Budget AVC {field} is not text: {other:?}"
         ))),
     }
+}
+
+fn relation(row: &Value, field: &str) -> Result<Option<i64>> {
+    match get(row, field)? {
+        Value::False => Ok(None),
+        Value::Int(id) if id > 0 => Ok(Some(id)),
+        _ => Err(Error::internal(format!(
+            "Budget AVC {field} is not an optional record ID."
+        ))),
+    }
+}
+
+fn date_field(row: &Value, field: &str) -> Result<Date> {
+    match get(row, field)? {
+        Value::Date(value) => Ok(value),
+        _ => Err(Error::internal(format!(
+            "Budget AVC {field} is not a date."
+        ))),
+    }
+}
+
+/// Match the rows used by account::budget::refresh_budget_lines. The window action
+/// applies the viewer's record rules to these predicates also when reopened from history.
+fn actual_source(
+    kind: &str,
+    asset: Option<i64>,
+    center: Option<i64>,
+    account: Option<i64>,
+) -> Result<(&'static str, Domain)> {
+    let posted = Domain::field("parent_state")?.eq("posted");
+    if let Some(asset) = asset {
+        return Ok((
+            "account.move.line",
+            posted & Domain::field("asset_id")?.eq(asset),
+        ));
+    }
+    if let Some(account) = account {
+        let mut domain = posted & Domain::field("account_id")?.eq(account);
+        if let Some(center) = center {
+            domain = domain & Domain::field("analytic_account_id")?.child_of(vec![center]);
+        }
+        return Ok(("account.move.line", domain));
+    }
+    let Some(center) = center else {
+        return Ok(("account.move.line", Domain::FALSE));
+    };
+    let groups = match kind {
+        "revenue" => vec!["income"],
+        "capex" => vec!["asset", "expense"],
+        "opex" => vec!["expense"],
+        _ => return Err(invalid("Unknown budget type.")),
+    };
+    // The GL account on a linked journal item takes precedence over the
+    // analytic entry's general account, including for secondary costs.
+    let group_filter = cond(json!([[
+        "move_line_id.account_id.internal_group",
+        "in",
+        groups
+    ]]))?
+        | ((Domain::field("move_line_id")?.eq(false)
+            | Domain::field("move_line_id.account_id")?.eq(false))
+            & cond(json!([["general_account_id.internal_group", "in", groups]]))?);
+    let included = match kind {
+        "capex" => group_filter | Domain::field("move_line_id.asset_id")?.ne(false),
+        "opex" => {
+            group_filter
+                | (Domain::field("move_line_id")?.eq(false)
+                    & Domain::field("cost_kind")?.eq("secondary"))
+        }
+        _ => group_filter,
+    };
+    Ok((
+        "account.analytic.line",
+        Domain::field("account_id")?.child_of(vec![center]) & included,
+    ))
 }
 
 async fn company_currency(cx: &mut ReportCx<'_>, company: i64) -> Result<(i64, u32)> {
@@ -101,6 +186,7 @@ struct BudgetMetrics {
     original: Decimal,
     revision: Decimal,
     released: Decimal,
+    reserved: Decimal,
     committed: Decimal,
     actual: Decimal,
     exceeded: bool,
@@ -109,19 +195,21 @@ struct BudgetMetrics {
 
 impl BudgetMetrics {
     fn available(&self) -> Decimal {
-        self.released - self.committed - self.actual
+        self.released - self.reserved - self.committed - self.actual
     }
     fn util_pct(&self) -> Decimal {
         if self.released.is_zero() {
             Decimal::ZERO
         } else {
-            ((self.committed + self.actual) / self.released * Decimal::from(100)).round_dp(2)
+            ((self.reserved + self.committed + self.actual) / self.released * Decimal::from(100))
+                .round_dp(2)
         }
     }
     fn is_zero(&self) -> bool {
         self.original.is_zero()
             && self.revision.is_zero()
             && self.released.is_zero()
+            && self.reserved.is_zero()
             && self.committed.is_zero()
             && self.actual.is_zero()
     }
@@ -137,14 +225,21 @@ fn build_cells(
     let mut cells = Vec::with_capacity(report.columns.len());
     for col in &report.columns {
         let mut cell = match col.label.as_str() {
-            "original" => ReportCell::monetary(Some(m.original), scale, Some(currency)),
-            "revision" => ReportCell::monetary(Some(m.revision), scale, Some(currency)),
-            "released" => ReportCell::monetary(Some(m.released), scale, Some(currency)),
+            "original" => ReportCell::monetary(Some(m.original), scale, Some(currency))
+                .with_drillable(drillable),
+            "revision" => ReportCell::monetary(Some(m.revision), scale, Some(currency))
+                .with_drillable(drillable),
+            "released" => ReportCell::monetary(Some(m.released), scale, Some(currency))
+                .with_drillable(drillable),
+            "reserved" => ReportCell::monetary(Some(m.reserved), scale, Some(currency))
+                .with_drillable(drillable),
             "committed" => ReportCell::monetary(Some(m.committed), scale, Some(currency))
                 .with_drillable(drillable),
-            "actual" => ReportCell::monetary(Some(m.actual), scale, Some(currency)),
+            "actual" => ReportCell::monetary(Some(m.actual), scale, Some(currency))
+                .with_drillable(drillable),
             "available" => {
-                let c = ReportCell::monetary(Some(m.available()), scale, Some(currency));
+                let c = ReportCell::monetary(Some(m.available()), scale, Some(currency))
+                    .with_drillable(drillable);
                 if !m.is_revenue && (m.exceeded || m.available() < Decimal::ZERO) {
                     c.with_danger(true)
                 } else {
@@ -152,7 +247,8 @@ fn build_cells(
                 }
             }
             "util_pct" => {
-                let c = ReportCell::number(CellKind::Percent, Some(m.util_pct()), 2);
+                let c = ReportCell::number(CellKind::Percent, Some(m.util_pct()), 2)
+                    .with_drillable(drillable);
                 if !m.is_revenue && (m.exceeded || m.util_pct() > Decimal::from(100)) {
                     c.with_danger(true)
                 } else {
@@ -171,38 +267,37 @@ fn build_cells(
 
 enum BudgetTarget {
     Budget(i64),
-    Line(i64),
+    Line { budget: i64, line: i64 },
 }
 
-fn locate(report: &ReportDef, id: &LineId) -> Result<BudgetTarget> {
-    if id.report() != report.id {
+fn group_id(segment: &Segment, field: &str, model: &str) -> Result<i64> {
+    if !matches!(segment.kind(), SegmentKind::Group(name) if name == field)
+        || segment.model() != model
+    {
+        return Err(invalid("Unexpected Budget AVC Report group."));
+    }
+    segment
+        .value()
+        .parse::<i64>()
+        .ok()
+        .filter(|v| *v > 0)
+        .ok_or_else(|| invalid("Invalid Budget AVC Report record ID."))
+}
+
+fn locate(report_id: i64, id: &LineId) -> Result<BudgetTarget> {
+    if id.report() != report_id {
         return Err(invalid("Line id does not belong to Budget AVC Report."));
     }
     match id.segments() {
-        [_, seg]
-            if seg.kind() == &SegmentKind::Group("budget_id".to_owned())
-                && seg.model() == "account.budget" =>
-        {
-            let bid = seg
-                .value()
-                .parse::<i64>()
-                .ok()
-                .filter(|v| *v > 0)
-                .ok_or_else(|| invalid("Invalid budget id."))?;
-            Ok(BudgetTarget::Budget(bid))
-        }
-        [_, _, seg]
-            if seg.kind() == &SegmentKind::Group("line_id".to_owned())
-                && seg.model() == "account.budget.line" =>
-        {
-            let lid = seg
-                .value()
-                .parse::<i64>()
-                .ok()
-                .filter(|v| *v > 0)
-                .ok_or_else(|| invalid("Invalid budget line id."))?;
-            Ok(BudgetTarget::Line(lid))
-        }
+        [_, bud] => Ok(BudgetTarget::Budget(group_id(
+            bud,
+            "budget_id",
+            "account.budget",
+        )?)),
+        [_, bud, line] => Ok(BudgetTarget::Line {
+            budget: group_id(bud, "budget_id", "account.budget")?,
+            line: group_id(line, "line_id", "account.budget.line")?,
+        }),
         _ => Err(invalid("Unsupported Budget AVC Report line id.")),
     }
 }
@@ -241,9 +336,8 @@ impl ReportProvider for BudgetAvcReport {
             for col in &report.columns {
                 let ok = match col.label.as_str() {
                     "util_pct" => col.kind == CellKind::Percent,
-                    "original" | "revision" | "released" | "committed" | "actual" | "available" => {
-                        col.kind == CellKind::Monetary
-                    }
+                    "original" | "revision" | "released" | "reserved" | "committed" | "actual"
+                    | "available" => col.kind == CellKind::Monetary,
                     _ => false,
                 };
                 if !ok {
@@ -293,20 +387,64 @@ impl ReportProvider for BudgetAvcReport {
                     "Budget AVC Report exceeds reporting.max_screen_lines ({limit})."
                 )));
             }
+            // Compute the summary from the same visible, overlapping lines used by
+            // expand(). A stored whole-year header can include lines outside the selected window.
+            let scoped = cx
+                .env()
+                .records("account.budget.line")?
+                ._read_group(
+                    cx.tx(),
+                    ReadGroup::new(cond(json!([
+                        ["budget_id", "in", found.ids()],
+                        ["company_id", "=", company],
+                        ["date_from", "<=", day(to)],
+                        ["date_to", ">=", day(from)]
+                    ]))?)
+                    .groupby(["budget_id"])
+                    .aggregates([
+                        "original_amount:sum",
+                        "revision_amount:sum",
+                        "released_amount:sum",
+                        "reserved_amount:sum",
+                        "committed_amount:sum",
+                        "practical_amount:sum",
+                    ]),
+                )
+                .await?;
+            let mut by_budget = BTreeMap::new();
+            for group in scoped.rows() {
+                let [
+                    budget,
+                    original,
+                    revision,
+                    released,
+                    reserved,
+                    committed,
+                    actual,
+                ] = group.as_slice()
+                else {
+                    return Err(Error::internal("Unexpected Budget AVC aggregate columns."));
+                };
+                let budget = budget
+                    .record_id()
+                    .ok_or_else(|| Error::internal("Missing aggregate budget ID."))?;
+                by_budget.insert(
+                    budget.get(),
+                    BudgetMetrics {
+                        original: group_amount(original)?,
+                        revision: group_amount(revision)?,
+                        released: group_amount(released)?,
+                        reserved: group_amount(reserved)?,
+                        committed: group_amount(committed)?,
+                        actual: group_amount(actual)?,
+                        ..Default::default()
+                    },
+                );
+            }
             let rows = found
                 .read_rows(
                     cx.tx(),
-                    &[
-                        "id",
-                        "name",
-                        "version_code",
-                        "budget_type",
-                        "total_original",
-                        "total_revision",
-                        "total_released",
-                        "total_committed",
-                        "total_practical",
-                    ],
+                    &["id", "name", "version_code", "budget_type"],
                     Load::Raw,
                 )
                 .await?;
@@ -325,21 +463,16 @@ impl ReportProvider for BudgetAvcReport {
                 } else {
                     format!("{name} ({ver})")
                 };
-                let m = BudgetMetrics {
-                    original: dec_field(&row, "total_original")?,
-                    revision: dec_field(&row, "total_revision")?,
-                    released: dec_field(&row, "total_released")?,
-                    committed: dec_field(&row, "total_committed")?,
-                    actual: dec_field(&row, "total_practical")?,
-                    exceeded: false,
-                    is_revenue: btype == "revenue",
-                };
+                // A visible budget can legitimately have zero lines in this window.
+                let mut m = by_budget.remove(&bid).unwrap_or_default();
+                m.is_revenue = btype == "revenue";
                 if options.hide_zero && m.is_zero() {
                     continue;
                 }
                 grand.original += m.original;
                 grand.revision += m.revision;
                 grand.released += m.released;
+                grand.reserved += m.reserved;
                 grand.committed += m.committed;
                 grand.actual += m.actual;
 
@@ -378,7 +511,7 @@ impl ReportProvider for BudgetAvcReport {
         page: ExpandPage,
     ) -> BoxFuture<'a, Result<Expansion>> {
         Box::pin(async move {
-            let BudgetTarget::Budget(bid) = locate(report, line)? else {
+            let BudgetTarget::Budget(bid) = locate(report.id, line)? else {
                 return Err(invalid("Only Budget rows can be unfolded."));
             };
             let max_page = cx.bounds().max_screen_lines as u64;
@@ -447,6 +580,7 @@ impl ReportProvider for BudgetAvcReport {
                         "original_amount",
                         "revision_amount",
                         "released_amount",
+                        "reserved_amount",
                         "committed_amount",
                         "practical_amount",
                         "avc_status",
@@ -464,6 +598,7 @@ impl ReportProvider for BudgetAvcReport {
                     original: dec_field(&row, "original_amount")?,
                     revision: dec_field(&row, "revision_amount")?,
                     released: dec_field(&row, "released_amount")?,
+                    reserved: dec_field(&row, "reserved_amount")?,
                     committed: dec_field(&row, "committed_amount")?,
                     actual: dec_field(&row, "practical_amount")?,
                     exceeded: status == "exceeded",
@@ -509,7 +644,7 @@ impl ReportProvider for BudgetAvcReport {
     ) -> BoxFuture<'a, Result<Json>> {
         Box::pin(async move {
             let company = options.companies[0];
-            match (locate(report, line)?, target) {
+            match (locate(report.id, line)?, target) {
                 (BudgetTarget::Budget(bid), DrillTarget::Item(item)) if item == "open" => {
                     let visible = cx
                         .env()
@@ -532,13 +667,19 @@ impl ReportProvider for BudgetAvcReport {
                         "views": [[false, "form"]]
                     }))
                 }
-                (BudgetTarget::Line(lid), DrillTarget::Item(item)) if item == "open" => {
+                (BudgetTarget::Line { budget, line: lid }, DrillTarget::Item(item))
+                    if item == "open" =>
+                {
                     let visible = cx
                         .env()
                         .records("account.budget.line")?
                         .search_count(
                             cx.tx(),
-                            &cond(json!([["id", "=", lid], ["company_id", "=", company]]))?,
+                            &cond(json!([
+                                ["id", "=", lid],
+                                ["budget_id", "=", budget],
+                                ["company_id", "=", company]
+                            ]))?,
                             None,
                         )
                         .await?;
@@ -554,41 +695,106 @@ impl ReportProvider for BudgetAvcReport {
                         "views": [[false, "form"]]
                     }))
                 }
-                (BudgetTarget::Line(lid), DrillTarget::Cell(col_idx)) => {
+                (BudgetTarget::Line { budget, line: lid }, DrillTarget::Cell(col_idx)) => {
                     let col = report
                         .columns
                         .get(*col_idx)
                         .ok_or_else(|| invalid("Budget AVC Report column index out of range."))?;
-                    if col.label != "committed" {
-                        return Err(invalid(
-                            "Only Committed (PO) cells drill into Purchase Commitments.",
-                        ));
-                    }
+                    let from = options
+                        .period
+                        .from
+                        .ok_or_else(|| invalid("A date range is required."))?;
                     let visible = cx
                         .env()
                         .records("account.budget.line")?
-                        .search_count(
+                        .search_with(
                             cx.tx(),
-                            &cond(json!([["id", "=", lid], ["company_id", "=", company]]))?,
-                            None,
+                            &cond(json!([
+                                ["id", "=", lid],
+                                ["budget_id", "=", budget],
+                                ["company_id", "=", company],
+                                ["budget_id.state", "in", ["confirm", "validate", "done"]],
+                                ["date_from", "<=", day(options.period.to)],
+                                ["date_to", ">=", day(from)]
+                            ]))?,
+                            &SearchOptions::new().limit(1),
                         )
                         .await?;
-                    if visible == 0 {
-                        return Err(invalid("Budget Line is not accessible in this company."));
-                    }
-                    let dom = cond(json!([
-                        ["budget_line_id", "=", lid],
+                    let rows = visible
+                        .read_rows(
+                            cx.tx(),
+                            &[
+                                "budget_id",
+                                "account_id",
+                                "analytic_account_id",
+                                "asset_id",
+                                "date_from",
+                                "date_to",
+                            ],
+                            Load::Raw,
+                        )
+                        .await?;
+                    let Some(row) = rows.iter().next().map(Value::Row) else {
+                        return Err(invalid(
+                            "Budget line is not accessible in this company and period.",
+                        ));
+                    };
+                    let ledger_scope = cond(json!([
                         ["company_id", "=", company],
-                        ["state", "in", ["open", "partially_billed"]]
+                        ["budget_line_id", "=", lid]
                     ]))?;
+                    let (name, model, domain) = match col.label.as_str() {
+                        "original" | "released" | "available" | "util_pct" => {
+                            return Ok(json!({
+                                "type": "ir.actions.act_window", "name": "Budget Line", "res_model": "account.budget.line",
+                                "res_id": lid, "views": [[false, "form"]], "target": "current"
+                            }));
+                        }
+                        "revision" => (
+                            "Approved Budget Amendments",
+                            "account.budget.amendment.line",
+                            ledger_scope & Domain::field("amendment_id.state")?.eq("approved"),
+                        ),
+                        "reserved" => (
+                            "Open Purchase Request Reservations",
+                            "account.budget.reservation",
+                            ledger_scope & Domain::field("open_amount")?.gt(0),
+                        ),
+                        "committed" => (
+                            "Open Purchase Commitments",
+                            "account.budget.commitment",
+                            ledger_scope
+                                & cond(json!([["state", "in", ["open", "partially_billed"]]]))?,
+                        ),
+                        "actual" => {
+                            let budgets = cx
+                                .env()
+                                .records("account.budget")?
+                                .browse([int_field(&row, "budget_id")?])?
+                                .read_rows(cx.tx(), &["budget_type"], Load::Raw)
+                                .await?;
+                            let budget = budgets
+                                .iter()
+                                .next()
+                                .map(Value::Row)
+                                .ok_or_else(|| invalid("Budget is not accessible."))?;
+                            let (model, dim) = actual_source(
+                                &text_field(&budget, "budget_type")?,
+                                relation(&row, "asset_id")?,
+                                relation(&row, "analytic_account_id")?,
+                                relation(&row, "account_id")?,
+                            )?;
+                            let domain = dim
+                                & Domain::field("company_id")?.eq(company)
+                                & Domain::field("date")?.ge(day(date_field(&row, "date_from")?))
+                                & Domain::field("date")?.le(day(date_field(&row, "date_to")?));
+                            ("Budget Actuals", model, domain)
+                        }
+                        _ => return Err(invalid("This column has no transaction drill-down.")),
+                    };
                     Ok(json!({
-                        "type": "ir.actions.act_window",
-                        "name": "Open Purchase Commitments",
-                        "res_model": "account.budget.commitment",
-                        "target": "current",
-                        "views": [[false, "list"], [false, "form"]],
-                        "domain": dom.to_json()?,
-                        "context": {}
+                        "type": "ir.actions.act_window", "name": name, "res_model": model, "target": "current",
+                        "views": [[false, "list"], [false, "form"]], "domain": domain.to_json()?, "context": {}
                     }))
                 }
                 _ => Err(invalid("Unsupported drill target on Budget AVC Report.")),
@@ -598,3 +804,106 @@ impl ReportProvider for BudgetAvcReport {
 }
 
 erp_addon_reporting::provider_declarations!(BudgetAvcReport);
+
+#[cfg(test)]
+mod budget_avc_tests {
+    use super::*;
+
+    #[test]
+    fn drill_ids_require_their_budget_parent_and_selected_report() -> Result<()> {
+        let root = LineId::root(3);
+        let detail = Segment::group("line_id", "account.budget.line", "5");
+        let valid = root
+            .child(Segment::group("budget_id", "account.budget", "4"))
+            .child(detail.clone());
+        assert!(matches!(
+            locate(3, &valid)?,
+            BudgetTarget::Line { budget: 4, line: 5 }
+        ));
+        assert!(locate(2, &valid).is_err());
+        assert!(
+            locate(
+                3,
+                &root
+                    .child(Segment::group("x", "account.budget", "4"))
+                    .child(detail)
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn partial_conversion_and_partial_billing_count_each_portion_once() {
+        for (reserved, committed, actual, available) in [
+            (100_000, 0, 0, 20_000),
+            (60_000, 48_000, 0, 12_000),
+            (60_000, 24_000, 24_000, 12_000),
+        ] {
+            let metrics = BudgetMetrics {
+                released: Decimal::from(120_000),
+                reserved: Decimal::from(reserved),
+                committed: Decimal::from(committed),
+                actual: Decimal::from(actual),
+                ..Default::default()
+            };
+            assert_eq!(metrics.available(), Decimal::from(available));
+            assert_eq!(
+                metrics.util_pct(),
+                if available == 12_000 {
+                    Decimal::from(90)
+                } else {
+                    Decimal::new(8333, 2)
+                }
+            );
+        }
+        assert!(
+            !BudgetMetrics {
+                reserved: Decimal::ONE,
+                ..Default::default()
+            }
+            .is_zero()
+        );
+    }
+
+    #[test]
+    fn actuals_drill_prefers_asset_then_gl_and_limits_cost_centers_to_subtree() -> Result<()> {
+        let (model, domain) = actual_source("capex", Some(3), Some(5), Some(7))?;
+        assert_eq!(model, "account.move.line");
+        assert_eq!(
+            domain,
+            cond(json!([
+                ["parent_state", "=", "posted"],
+                ["asset_id", "=", 3]
+            ]))?
+        );
+        let (model, domain) = actual_source("revenue", None, Some(5), Some(7))?;
+        assert_eq!(model, "account.move.line");
+        assert_eq!(
+            domain,
+            Domain::field("parent_state")?.eq("posted")
+                & Domain::field("account_id")?.eq(7)
+                & Domain::field("analytic_account_id")?.child_of(vec![5i64])
+        );
+        assert_eq!(actual_source("opex", None, None, None)?.1, Domain::FALSE);
+        Ok(())
+    }
+
+    #[test]
+    fn analytic_actuals_select_gl_groups_and_include_unlinked_secondary_costs_for_expenses()
+    -> Result<()> {
+        let (model, domain) = actual_source("opex", None, Some(4), None)?;
+        assert_eq!(model, "account.analytic.line");
+        let gl = Domain::field("move_line_id.account_id.internal_group")?.in_(vec!["expense"]);
+        let fallback = (Domain::field("move_line_id")?.eq(false)
+            | Domain::field("move_line_id.account_id")?.eq(false))
+            & Domain::field("general_account_id.internal_group")?.in_(vec!["expense"]);
+        let secondary =
+            Domain::field("move_line_id")?.eq(false) & Domain::field("cost_kind")?.eq("secondary");
+        let center = Domain::field("account_id")?.child_of(vec![4i64]);
+        assert_eq!(domain, center & (gl | fallback | secondary));
+        assert_ne!(domain, actual_source("revenue", None, Some(4), None)?.1);
+        assert_ne!(domain, actual_source("capex", None, Some(4), None)?.1);
+        Ok(())
+    }
+}

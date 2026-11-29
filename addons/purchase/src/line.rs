@@ -134,6 +134,18 @@ pub struct PurchaseOrderLine {
         string = "Taxes"
     )]
     pub tax_ids: Vec<RecId>,
+    /// Approved internal demand which supplied this item on the draft RFQ.
+    #[field(
+        many2one,
+        comodel = "purchase.request.line",
+        ondelete = "restrict",
+        check_company = true,
+        index = "btree_not_null",
+        readonly = true,
+        copy = false,
+        string = "Request Line"
+    )]
+    pub request_line_id: Option<RecId>,
     /// Cost Center / Analytic Account charged by this purchase line (checked against Budget AVC).
     #[field(
         many2one,
@@ -340,6 +352,7 @@ impl PurchaseOrderLine {
         sup: Super,
     ) -> Result<Records> {
         let env = this.env().clone();
+        refuse_context_defaults(&env, &["request_line_id"], "purchase order line")?;
         refuse_context_defaults(&env, &COMPUTED, "purchase order line")?;
         refuse_context_defaults(&env, &RECEIVED, "purchase order line")?;
         refuse_context_defaults(&env, &ORDER_OPERATION, "purchase order line")?;
@@ -643,6 +656,7 @@ async fn write_lines(
     let order_ids: BTreeSet<i64> = orders.values().copied().collect();
     let heads = order_heads(tx, &env, &order_ids).await?;
     refuse_closed(&heads, &order_ids, "change lines of", false)?;
+    crate::request_exposure::guard_closed_quantity(tx, lines, &vals).await?;
     let written: BTreeSet<String> = vals
         .iter()
         .map(|(name, _)| name)
@@ -679,6 +693,7 @@ async fn write_lines(
         "discount",
         "analytic_account_id",
         "asset_id",
+        "tax_ids",
     ]
     .iter()
     .any(|field| written.contains(*field))
@@ -872,6 +887,11 @@ fn value_id(value: Option<&Value>, field: &str) -> Result<i64> {
 
 /// Refuses the fields only this module or a later slice writes, by name.
 fn refuse_line_fields(vals: &RawVals, on_write: bool) -> Result<()> {
+    if vals.contains("request_line_id") {
+        return Err(Error::validation(
+            "Only the purchase request conversion action can assign the source request line.",
+        ));
+    }
     if let Some(field) = ORDER_COPIES.iter().find(|f| vals.contains(f)) {
         return Err(Error::validation(format!(
             "The field {field} of a purchase order line is a copy of the one of its order and \
@@ -917,8 +937,11 @@ async fn order_heads(
     ids: &BTreeSet<i64>,
 ) -> Result<BTreeMap<i64, OrderHead>> {
     let orders = env.records("purchase.order")?.browse(ids.iter().copied())?;
-    let mut columns = BTreeMap::new();
-    for field in [
+    // Serialize line edits with Confirm and Cancel. A draft edit racing confirmation must
+    // either finish first or recalculate the now-confirmed order's budget exposure.
+    orders.check_access(tx, erp_sdk::Operation::Read).await?;
+    orders.lock_for_update(tx, true).await?;
+    let fields = [
         "name",
         "state",
         "locked",
@@ -926,7 +949,10 @@ async fn order_heads(
         "currency_id",
         "partner_id",
         "date_order",
-    ] {
+    ];
+    tx.invalidate_records(&orders, Some(&fields)).await?;
+    let mut columns = BTreeMap::new();
+    for field in fields {
         columns.insert(field, orders.cells(tx, field).await?);
     }
     let mut heads = BTreeMap::new();

@@ -13,7 +13,8 @@
 )]
 
 use erp_addon_account::budget::avc::{
-    CommitmentRequest, check_and_record_commitments, release_commitments_for_source,
+    CommitmentRequest, ReservationRequest, check_and_record_commitments,
+    release_commitments_for_source, sync_procurement_exposure,
 };
 use erp_sdk::{Command, Context, Decimal, ErrorKind, prelude::*};
 use erp_testkit::Harness;
@@ -1263,6 +1264,104 @@ async fn multicompany_budget_avc_hard_stop_workbench_and_live_post_refresh() {
         "Unexpected AVC error: {}",
         block_err.message()
     );
+
+    // One approval encumbers the entire estimate. Converting part of it to a PO in
+    // a single call uses only the price difference, even if the budget is already full.
+    let mut request = ReservationRequest {
+        source_id: 9010,
+        source_ref: "PR-10".into(),
+        company_id: co_a,
+        account_id: Some(exp_a),
+        analytic_account_id: Some(cc_a1),
+        asset_id: None,
+        date: d(2026, 6, 1),
+        amount: dec("10000"),
+    };
+    sync_procurement_exposure(&mut tx, &env_a, std::slice::from_ref(&request), &[])
+        .await
+        .unwrap();
+    let mut order = CommitmentRequest {
+        source_model: "purchase.order.line".into(),
+        source_id: 9011,
+        source_ref: "PO-11".into(),
+        company_id: co_a,
+        account_id: Some(exp_a),
+        analytic_account_id: Some(cc_a1),
+        asset_id: None,
+        date: d(2026, 6, 2),
+        amount: dec("4000"),
+    };
+    request.amount = dec("6000");
+    sync_procurement_exposure(
+        &mut tx,
+        &env_a,
+        std::slice::from_ref(&request),
+        std::slice::from_ref(&order),
+    )
+    .await
+    .unwrap();
+    sync_procurement_exposure(
+        &mut tx,
+        &env_a,
+        std::slice::from_ref(&request),
+        std::slice::from_ref(&order),
+    )
+    .await
+    .unwrap();
+    let balances = tx
+        .query(
+            "SELECT reserved_amount, committed_amount FROM account_budget_line WHERE id=$1",
+            &[&bl_a1_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(balances[0].get::<_, Decimal>(0), dec("6000"));
+    assert_eq!(balances[0].get::<_, Decimal>(1), dec("4000"));
+    let over = CommitmentRequest {
+        amount: dec("4100"),
+        ..order.clone()
+    };
+    let blocked = tx
+        .savepoint(async |tx| {
+            sync_procurement_exposure(tx, &env_a, std::slice::from_ref(&request), &[over]).await
+        })
+        .await
+        .unwrap_err();
+    assert!(blocked.message().contains("Hard Limit"));
+    request.amount = dec("10000");
+    order.amount = Decimal::ZERO;
+    sync_procurement_exposure(&mut tx, &env_a, std::slice::from_ref(&request), &[order])
+        .await
+        .unwrap();
+    let balances = tx
+        .query(
+            "SELECT reserved_amount, committed_amount FROM account_budget_line WHERE id=$1",
+            &[&bl_a1_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(balances[0].get::<_, Decimal>(0), dec("10000"));
+    assert_eq!(balances[0].get::<_, Decimal>(1), Decimal::ZERO);
+    request.amount = Decimal::ZERO;
+    sync_procurement_exposure(&mut tx, &env_a, &[request], &[])
+        .await
+        .unwrap();
+
+    // A legacy PO edit could leave a fully billed row behind a newer allocation.
+    // Preserve its financial history, but exclude it from future credit liquidation.
+    tx.execute("UPDATE account_budget_commitment SET state='closed', liquidated_amount=ordered_amount, open_amount=0
+                WHERE company_id=$1 AND source_id=9011", &[&co_a]).await.unwrap();
+    tx.execute("INSERT INTO account_budget_commitment
+                (company_id,budget_line_id,currency_id,source_model,source_id,source_ref,name,date,ordered_amount,liquidated_amount,open_amount,state)
+                SELECT company_id,budget_line_id,currency_id,source_model,source_id,source_ref,name,date,ordered_amount,0,0,'cancelled'
+                FROM account_budget_commitment WHERE company_id=$1 AND source_id=9011", &[&co_a]).await.unwrap();
+    let migration = include_str!("../migrations/1.17/post-procurement-ledger.sql");
+    assert_eq!(tx.execute(migration, &[]).await.unwrap(), 1);
+    assert_eq!(tx.execute(migration, &[]).await.unwrap(), 0);
+    let history=tx.query("SELECT state,liquidated_amount FROM account_budget_commitment WHERE company_id=$1 AND source_id=9011 ORDER BY id",&[&co_a]).await.unwrap();
+    assert_eq!(history[0].get::<_, String>(0), "superseded");
+    assert_eq!(history[0].get::<_, Decimal>(1), dec("4000"));
+    assert_eq!(history[1].get::<_, String>(0), "cancelled");
 
     // 2. Zero-sum Transfer (Virement): unbalanced transfer refused; balanced +2000/-2000 approved!
     let bad_virement = tx

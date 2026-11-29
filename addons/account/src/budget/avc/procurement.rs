@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Keep the remaining estimate of an approved requisition and the contractual value
+//! of its purchase orders in separate ledgers, checked together against each budget.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::*;
+use erp_sdk::{Notice, NoticeKind};
+
+/// Absolute open estimate of one approved purchase request line in company currency.
+#[derive(Debug, Clone)]
+pub struct ReservationRequest {
+    pub source_id: i64,
+    pub source_ref: String,
+    pub company_id: i64,
+    pub account_id: Option<i64>,
+    pub analytic_account_id: Option<i64>,
+    pub asset_id: Option<i64>,
+    pub date: Date,
+    pub amount: Decimal,
+}
+
+/// The outstanding portion of one approved request assigned to one matching budget line.
+#[model(
+    name = "account.budget.reservation",
+    description = "Purchase Request Reservation",
+    order = "date desc, id desc",
+    check_company_auto = true,
+    company_access = direct(field = "company_id", branch = "exact", empty = "deny"),
+    constraints = [("_source_budget", "UNIQUE (source_id, budget_line_id)", "A request line has one reservation per budget line.")],
+    indexes = [("_budget", "(budget_line_id)")]
+)]
+pub struct AccountBudgetReservation {
+    #[field(char, required = true, string = "Reference")]
+    pub name: Option<Arc<str>>,
+    #[field(many2one, comodel = "res.company", required = true, string = "Company")]
+    pub company_id: Option<RecId>,
+    #[field(
+        many2one,
+        comodel = "res.currency",
+        related = "company_id.currency_id",
+        store = true,
+        string = "Currency"
+    )]
+    pub currency_id: Option<RecId>,
+    #[field(
+        many2one,
+        comodel = "account.budget.line",
+        required = true,
+        ondelete = "cascade",
+        string = "Budget Line"
+    )]
+    pub budget_line_id: Option<RecId>,
+    /// The line matched by the source dimensions, retained when year-end moves the funds.
+    #[field(
+        many2one,
+        comodel = "account.budget.line",
+        ondelete = "restrict",
+        string = "Original Budget Line"
+    )]
+    pub matched_budget_line_id: Option<RecId>,
+    #[field(bigint, required = true, string = "Purchase Request Line ID")]
+    pub source_id: BigInt,
+    #[field(char, required = true, string = "Purchase Request")]
+    pub source_ref: Option<Arc<str>>,
+    #[field(date, required = true, string = "Request Date")]
+    pub date: Option<Date>,
+    #[field(
+        monetary,
+        currency_field = "currency_id",
+        default = 0,
+        string = "Open Reservation"
+    )]
+    pub open_amount: Decimal,
+}
+
+#[methods(AccountBudgetReservation, addon = "account")]
+impl AccountBudgetReservation {
+    #[method(override)]
+    async fn create(
+        this: &RecordSet<AccountBudgetReservation>,
+        tx: &mut Transaction,
+        vals_list: Vec<RawVals>,
+        sup: Super,
+    ) -> Result<Records> {
+        if !this.env().su() {
+            return Err(Error::access(
+                "Reservations are managed by the approved purchase request.",
+            ));
+        }
+        sup.call(tx, this.as_records(), (vals_list,)).await
+    }
+    #[method(override)]
+    async fn write(
+        this: &RecordSet<AccountBudgetReservation>,
+        tx: &mut Transaction,
+        vals: RawVals,
+        sup: Super,
+    ) -> Result<()> {
+        if !this.env().su() {
+            return Err(Error::access(
+                "To change a reservation, change its purchase request or linked order.",
+            ));
+        }
+        sup.call(tx, this.as_records(), (vals,)).await
+    }
+    #[method(override)]
+    async fn unlink(
+        this: &RecordSet<AccountBudgetReservation>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        if !this.env().su() {
+            return Err(Error::access(
+                "Release a reservation through its purchase request.",
+            ));
+        }
+        sup.call(tx, this.as_records(), ()).await
+    }
+}
+
+/// Net source balance after all linked posted bills, credits, and reset-to-draft documents.
+/// The amount ordered is the maximum that can be liquidated, including overbilling.
+pub(super) fn commitment_balance(
+    ordered: Decimal,
+    net_billed: Decimal,
+) -> (Decimal, Decimal, &'static str) {
+    let billed = net_billed.clamp(Decimal::ZERO, ordered);
+    let open = ordered - billed;
+    let state = if open.is_zero() {
+        "closed"
+    } else if billed.is_zero() {
+        "open"
+    } else {
+        "partially_billed"
+    };
+    (billed, open, state)
+}
+
+pub(super) async fn posted_purchase_amount(
+    tx: &mut Transaction,
+    po_line: i64,
+    posting_moves: &[i64],
+) -> Result<Decimal> {
+    if tx.registry().model("purchase.direct.bill.line").is_none() {
+        return Ok(Decimal::ZERO);
+    }
+    tx.query(
+        "SELECT COALESCE(SUM(l.balance), 0) FROM purchase_direct_bill_line s
+         JOIN account_move_line l ON l.id=s.bill_line_id AND l.move_id=s.bill_id AND l.company_id=s.company_id
+         JOIN account_move m ON m.id=l.move_id AND m.company_id=s.company_id
+         WHERE s.purchase_line_id=$1 AND (m.state='posted' OR m.id=ANY($2::int8[]))",
+        &[&po_line, &posting_moves],
+    )
+    .await?[0]
+        .try_get(0)
+        .map_err(db)
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Request,
+    Order,
+}
+impl Stage {
+    fn model(self) -> &'static str {
+        match self {
+            Self::Request => "account.budget.reservation",
+            Self::Order => "account.budget.commitment",
+        }
+    }
+}
+
+struct Change {
+    stage: Stage,
+    existing_id: Option<i64>,
+    matched_id: i64,
+    budget_id: i64,
+    source: CommitmentRequest,
+    // Retiring a commitment is distinct from fully billing it. A credit must only reopen the latter.
+    retire: bool,
+    billed: Decimal,
+    open: Decimal,
+}
+impl Change {
+    fn values(&self, suffix: &str) -> RawVals {
+        let src = &self.source;
+        let mut v = RawVals::new()
+            .set_cell(
+                "name",
+                Cell::Str(format!("{}{suffix}", src.source_ref).into()),
+            )
+            .set_cell("company_id", Cell::Id(src.company_id))
+            .set_cell("source_ref", Cell::Str(src.source_ref.as_str().into()))
+            .set_cell("source_id", Cell::BigInt(BigInt::from_i64(src.source_id)))
+            .set_cell("budget_line_id", Cell::Id(self.budget_id))
+            .set_cell("matched_budget_line_id", Cell::Id(self.matched_id))
+            .set_cell("date", Cell::Date(src.date))
+            .set_cell("open_amount", Cell::Decimal(self.open));
+        if matches!(self.stage, Stage::Order) {
+            if self.retire {
+                return RawVals::new()
+                    .set_cell("state", Cell::Str("cancelled".into()))
+                    .set_cell("open_amount", Cell::Decimal(Decimal::ZERO));
+            }
+            let (billed, _, state) = commitment_balance(src.amount, self.billed);
+            v = v
+                .set_cell("source_model", Cell::Str(src.source_model.as_str().into()))
+                .set_cell("ordered_amount", Cell::Decimal(src.amount))
+                .set_cell("state", Cell::Str(state.into()))
+                .set_cell("liquidated_amount", Cell::Decimal(billed));
+            for (key, id) in [
+                ("account_id", src.account_id),
+                ("analytic_account_id", src.analytic_account_id),
+                ("asset_id", src.asset_id),
+            ] {
+                v = v.set_cell(key, id.map_or(Cell::Null, Cell::Id));
+            }
+        }
+        v
+    }
+}
+
+struct Existing {
+    row: i64,
+    budget_id: i64,
+    open: Decimal,
+}
+
+async fn active_rows(
+    tx: &mut Transaction,
+    stage: Stage,
+    src: &CommitmentRequest,
+) -> Result<BTreeMap<i64, Existing>> {
+    let rows=match stage {
+        Stage::Order => tx.query(
+            "SELECT id::int8,budget_line_id::int8,COALESCE(matched_budget_line_id,budget_line_id)::int8,open_amount
+             FROM account_budget_commitment WHERE company_id=$1 AND source_model=$2 AND source_id=$3 AND state IN ('open','partially_billed','closed')
+             ORDER BY id FOR UPDATE", &[&src.company_id,&src.source_model,&src.source_id]).await?,
+        Stage::Request => tx.query(
+            "SELECT id::int8,budget_line_id::int8,COALESCE(matched_budget_line_id,budget_line_id)::int8,open_amount
+             FROM account_budget_reservation WHERE company_id=$1 AND source_id=$2 ORDER BY id FOR UPDATE",
+             &[&src.company_id,&src.source_id]).await?,
+    };
+    let mut existing = BTreeMap::new();
+    for r in rows {
+        let key = r.try_get(2).map_err(db)?;
+        if existing
+            .insert(
+                key,
+                Existing {
+                    row: r.try_get(0).map_err(db)?,
+                    budget_id: r.try_get(1).map_err(db)?,
+                    open: r.try_get(3).map_err(db)?,
+                },
+            )
+            .is_some()
+        {
+            return Err(Error::validation(format!(
+                "Duplicate active budget allocation for {} on line {key}.",
+                src.source_ref
+            )));
+        }
+    }
+    Ok(existing)
+}
+
+/// Synchronize approved request estimates without changing any purchase orders.
+pub async fn sync_pre_po_reservations(
+    tx: &mut Transaction,
+    env: &Env,
+    reservations: &[ReservationRequest],
+) -> Result<()> {
+    sync_procurement_exposure(tx, env, reservations, &[]).await
+}
+
+/// Apply all absolute source amounts in the caller's transaction. Evaluate the net
+/// increase per locked budget line before either ledger is written. A zero releases
+/// prior exposure, including allocations on dimensions removed from the source.
+pub async fn sync_procurement_exposure(
+    tx: &mut Transaction,
+    env: &Env,
+    reservations: &[ReservationRequest],
+    commitments: &[CommitmentRequest],
+) -> Result<()> {
+    if reservations.is_empty() && commitments.is_empty() {
+        return Ok(());
+    }
+    let mut sources = Vec::with_capacity(reservations.len() + commitments.len());
+    for src in reservations {
+        sources.push((
+            Stage::Request,
+            CommitmentRequest {
+                source_model: "purchase.request.line".into(),
+                source_id: src.source_id,
+                source_ref: src.source_ref.clone(),
+                company_id: src.company_id,
+                account_id: src.account_id,
+                analytic_account_id: src.analytic_account_id,
+                asset_id: src.asset_id,
+                date: src.date,
+                amount: src.amount,
+            },
+        ));
+    }
+    sources.extend(commitments.iter().cloned().map(|src| (Stage::Order, src)));
+    let mut keys = BTreeSet::new();
+    let mut companies = BTreeSet::new();
+    for (stage, src) in &sources {
+        if src.amount < Decimal::ZERO
+            || src.source_id <= 0
+            || src.company_id <= 0
+            || src.source_ref.trim().is_empty()
+            || src.source_model.trim().is_empty()
+            || !keys.insert((stage.model(), src.source_model.as_str(), src.source_id))
+        {
+            return Err(Error::validation(
+                "Each procurement allocation requires a unique source, company and nonnegative amount.",
+            ));
+        }
+        companies.insert(src.company_id);
+    }
+    let companies: Vec<_> = companies.into_iter().collect();
+    let allowed = tx.companies(env).await?;
+    if companies
+        .iter()
+        .any(|id| !allowed.iter().any(|c| c.get() == *id))
+    {
+        return Err(Error::access(
+            "The procurement document must belong to a selected company.",
+        ));
+    }
+    tx.flush().await?;
+    let locked = tx.query("SELECT l.id::int8 FROM account_budget_line l JOIN account_budget b ON b.id=l.budget_id
+              WHERE b.company_id=ANY($1::int8[]) AND COALESCE(b.budget_type,'opex') IN ('opex','capex')
+              AND (b.state='validate'
+                   OR EXISTS (SELECT 1 FROM account_budget_commitment c WHERE c.budget_line_id=l.id AND c.state IN ('open','partially_billed','closed'))
+                   OR EXISTS (SELECT 1 FROM account_budget_reservation r WHERE r.budget_line_id=l.id AND r.open_amount>0))
+              ORDER BY l.id FOR UPDATE OF l",&[&companies]).await?;
+    if locked.is_empty() {
+        return Ok(());
+    }
+    let mut changes = Vec::new();
+    let mut deltas = BTreeMap::<i64, Decimal>::new();
+    for (stage, src) in sources {
+        let mut old = active_rows(tx, stage, &src).await?;
+        if src.amount > Decimal::ZERO {
+            let carried: Vec<_> = old
+                .iter()
+                .filter_map(|(&orig, prev)| (prev.budget_id != orig).then_some(orig))
+                .collect();
+            let matches = matching_budget_lines(
+                tx,
+                src.company_id,
+                src.date,
+                src.account_id,
+                src.analytic_account_id,
+                src.asset_id,
+                &carried,
+            )
+            .await?;
+            let billed = if matches!(stage, Stage::Order)
+                && src.source_model == "purchase.order.line"
+                && !matches.is_empty()
+            {
+                posted_purchase_amount(tx, src.source_id, &[]).await?
+            } else {
+                Decimal::ZERO
+            };
+            let (_, open, _) = commitment_balance(src.amount, billed);
+            for m in matches.into_iter().filter(|m| m.check_commitments) {
+                let prior = old.remove(&m.id);
+                let budget_id = prior.as_ref().map_or(m.id, |p| p.budget_id);
+                *deltas.entry(budget_id).or_default() +=
+                    open - prior.as_ref().map_or(Decimal::ZERO, |p| p.open);
+                changes.push(Change {
+                    stage,
+                    existing_id: prior.map(|p| p.row),
+                    matched_id: m.id,
+                    budget_id,
+                    source: src.clone(),
+                    retire: false,
+                    billed,
+                    open,
+                });
+            }
+        }
+        for (matched_id, prior) in old {
+            if matches!(stage, Stage::Request) && prior.open.is_zero() {
+                continue;
+            }
+            *deltas.entry(prior.budget_id).or_default() -= prior.open;
+            changes.push(Change {
+                stage,
+                existing_id: Some(prior.row),
+                matched_id,
+                budget_id: prior.budget_id,
+                source: src.clone(),
+                retire: true,
+                billed: Decimal::ZERO,
+                open: Decimal::ZERO,
+            });
+        }
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let can_override = has_override_right(tx, env).await?;
+    let mut suffixes = BTreeMap::new();
+    for (&line, &delta) in deltas.iter().filter(|(_, delta)| **delta > Decimal::ZERO) {
+        let verdict = verdict_on_change(tx, line, Decimal::ZERO, delta).await?;
+        let (suffix, warning) = match verdict {
+            AvcVerdict::Blocked(reason) if !can_override => return Err(Error::user(reason)),
+            AvcVerdict::Blocked(reason) => (" [AVC Override]", reason),
+            AvcVerdict::Warning(reason) => (" [AVC Warning]", reason),
+            AvcVerdict::Ok => continue,
+        };
+        suffixes.insert(line, suffix);
+        tx.post_notice(Notice::new(NoticeKind::Other, "account.budget", warning));
+    }
+    // Both ledger models are read-only to business users. The authorised source transition
+    // and above checks determine all record IDs, dimensions and amounts.
+    let ledger_env = crate::moves::post::strip_default_context(env).sudo(true);
+    for change in changes {
+        let model = ledger_env.records(change.stage.model())?;
+        let suffix = suffixes.get(&change.budget_id).copied().unwrap_or("");
+        let mut vals = change.values(suffix);
+        if let Some(id) = change.existing_id {
+            if suffix.is_empty() {
+                vals.remove("name");
+            }
+            model.browse([id])?.write(tx, vals).await?;
+        } else {
+            model.create(tx, vec![vals]).await?;
+        }
+    }
+    refresh_budget_lines(tx, &deltas.into_keys().collect::<Vec<_>>()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn invoices_and_credits_consume_only_the_remaining_order_amount() {
+        let order = Decimal::from(48000);
+        for (posted, billed, open, state) in [
+            (0, 0, 48000, "open"),
+            (24000, 24000, 24000, "partially_billed"),
+            (60000, 48000, 0, "closed"),
+            (55000, 48000, 0, "closed"),
+            (36000, 36000, 12000, "partially_billed"),
+            (-1, 0, 48000, "open"),
+        ] {
+            assert_eq!(
+                commitment_balance(order, Decimal::from(posted)),
+                (Decimal::from(billed), Decimal::from(open), state)
+            );
+        }
+    }
+}

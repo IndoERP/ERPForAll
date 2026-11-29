@@ -9,3 +9,7 @@ access_purchase_requisition_user,purchase.requisition.user,model_purchase_requis
 access_purchase_requisition_line_user,purchase.requisition.line.user,model_purchase_requisition_line,purchase.group_purchase_user,crud,
 access_purchase_rfq_send_user,purchase.rfq.send.user,model_purchase_rfq_send,purchase.group_purchase_user,crud,"[('create_uid', '=', user.id)]"
 access_purchase_alternative_wizard_user,purchase.alternative.wizard.user,model_purchase_alternative_wizard,purchase.group_purchase_user,crud,"[('create_uid', '=', user.id)]"
+access_purchase_request_user,purchase.request.user,model_purchase_request,purchase.group_purchase_user,crud,
+access_purchase_request_account_readonly,purchase.request.account_readonly,model_purchase_request,account.group_account_readonly,r,
+access_purchase_request_line_user,purchase.request_line.user,model_purchase_request_line,purchase.group_purchase_user,crud,
+access_purchase_request_line_account_readonly,purchase.request_line.account_readonly,model_purchase_request_line,account.group_account_readonly,r,

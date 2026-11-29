@@ -68,6 +68,7 @@
         <field name="revision_amount"/>
         <field name="planned_amount"/>
         <field name="released_amount"/>
+        <field name="reserved_amount"/>
         <field name="committed_amount"/>
         <field name="practical_amount"/>
         <field name="available_amount"/>
@@ -98,6 +99,7 @@
               <field name="planned_amount"/>
               <field name="release_pct"/>
               <field name="released_amount"/>
+              <field name="reserved_amount" readonly="1"/>
               <field name="committed_amount" readonly="1"/>
               <field name="practical_amount" readonly="1"/>
               <field name="assigned_amount" readonly="1"/>
@@ -124,6 +126,7 @@
         <field name="date_from"/>
         <field name="date_to"/>
         <field name="total_released"/>
+        <field name="total_reserved"/>
         <field name="total_committed"/>
         <field name="total_practical"/>
         <field name="total_available"/>
@@ -162,6 +165,7 @@
               <field name="total_revision" readonly="1"/>
               <field name="total_planned" readonly="1"/>
               <field name="total_released" readonly="1"/>
+              <field name="total_reserved" readonly="1"/>
               <field name="total_committed" readonly="1"/>
               <field name="total_practical" readonly="1"/>
               <field name="total_available" readonly="1"/>
@@ -273,6 +277,37 @@
     <field name="view_id" ref="view_account_budget_amendment_list"/>
   </record>
 
+  <record id="view_account_budget_reservation_list" model="ir.ui.view">
+    <field name="name">account.budget.reservation.list</field>
+    <field name="model">account.budget.reservation</field>
+    <field name="arch" type="xml">
+      <list create="0" edit="0">
+        <field name="date"/><field name="source_ref"/><field name="budget_line_id"/>
+        <field name="open_amount"/><field name="currency_id"/><field name="company_id"/>
+      </list>
+    </field>
+  </record>
+  <record id="view_account_budget_reservation_form" model="ir.ui.view">
+    <field name="name">account.budget.reservation.form</field>
+    <field name="model">account.budget.reservation</field>
+    <field name="arch" type="xml">
+      <form string="Purchase Request Reservation" create="0" edit="0">
+        <sheet>
+          <div class="oe_title"><h1><field name="name" readonly="1"/></h1></div>
+          <group>
+            <group string="Source Document"><field name="source_ref"/><field name="date"/><field name="company_id"/></group>
+            <group string="Budget"><field name="budget_line_id"/><field name="open_amount"/><field name="currency_id"/></group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="action_account_budget_reservation" model="ir.actions.act_window">
+    <field name="name">Purchase Request Reservations</field>
+    <field name="res_model">account.budget.reservation</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="view_account_budget_reservation_list"/>
+  </record>
   <!-- Open Purchase Commitments -->
   <record id="view_account_budget_commitment_list" model="ir.ui.view">
     <field name="name">account.budget.commitment.list</field>

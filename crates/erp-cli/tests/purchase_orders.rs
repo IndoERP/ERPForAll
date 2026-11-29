@@ -307,6 +307,7 @@ fn purchase_installs_with_groups_access_sequence_and_settings() {
             [
                 "ir.actions.act_window:action_product_supplierinfo",
                 "ir.actions.act_window:action_purchase_order_analysis",
+                "ir.actions.act_window:action_purchase_request",
                 "ir.actions.act_window:action_purchase_requisition",
                 "ir.actions.act_window:action_purchase_vendors",
                 "ir.actions.act_window:purchase_form_action",
@@ -326,6 +327,7 @@ fn purchase_installs_with_groups_access_sequence_and_settings() {
                 "ir.ui.menu:menu_purchase_product_variant",
                 "ir.ui.menu:menu_purchase_products",
                 "ir.ui.menu:menu_purchase_report",
+                "ir.ui.menu:menu_purchase_requests",
                 "ir.ui.menu:menu_purchase_requisition",
                 "ir.ui.menu:menu_purchase_rfq",
                 "ir.ui.menu:menu_purchase_root",

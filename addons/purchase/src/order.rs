@@ -717,7 +717,7 @@ impl PurchaseOrder {
         // record Purchase Commitments before approving orders.
         let order_ids = sorted_ids(orders);
         if !order_ids.is_empty() {
-            sync_order_commitments(tx, orders.env(), &order_ids).await?;
+            reconcile_procurement(tx, orders.env(), &order_ids, &order_ids, &[]).await?;
         }
         orders
             .write_base(
@@ -779,21 +779,8 @@ impl PurchaseOrder {
             .map(|row| row.try_get(0).map_err(db))
             .collect::<Result<_>>()?;
         erp_addon_account::moves::cancel_document_drafts(tx, records.env(), &drafts).await?;
-        let po_line_ids: Vec<i64> = tx
-            .query(
-                "SELECT id::int8 FROM purchase_order_line WHERE order_id = ANY($1::int8[])",
-                &[&records.ids()],
-            )
-            .await?
-            .iter()
-            .map(|r| r.try_get(0).map_err(db))
-            .collect::<Result<_>>()?;
-        erp_addon_account::budget::avc::release_commitments_for_source(
-            tx,
-            "purchase.order.line",
-            &po_line_ids,
-        )
-        .await?;
+        let ids = records.ids();
+        reconcile_procurement(tx, records.env(), &ids, &[], &ids).await?;
         records
             .write_base(
                 tx,
@@ -1304,6 +1291,16 @@ pub(crate) async fn sync_order_commitments(
     env: &Env,
     order_ids: &[i64],
 ) -> Result<()> {
+    reconcile_procurement(tx, env, order_ids, &[], &[]).await
+}
+
+async fn reconcile_procurement(
+    tx: &mut Transaction,
+    env: &Env,
+    order_ids: &[i64],
+    confirming: &[i64],
+    cancelling: &[i64],
+) -> Result<()> {
     if order_ids.is_empty() {
         return Ok(());
     }
@@ -1313,7 +1310,7 @@ pub(crate) async fn sync_order_commitments(
             "SELECT l.id::int8, o.name::text, o.company_id::int8, o.currency_id::int8, \
                     o.date_order, l.analytic_account_id::int8, l.asset_id::int8, \
                     COALESCE(l.price_subtotal, 0), a.account_asset_id::int8, \
-                    a.company_id::int8 \
+                    a.company_id::int8, l.request_line_id::int8, o.id::int8 \
              FROM purchase_order_line l \
              JOIN purchase_order o ON o.id = l.order_id \
              LEFT JOIN account_asset a ON a.id = l.asset_id \
@@ -1323,8 +1320,12 @@ pub(crate) async fn sync_order_commitments(
         )
         .await?;
     let mut requests = Vec::new();
+    let mut request_lines = BTreeSet::<i64>::new();
     let mut referenced_assets = Vec::new();
     for r in &line_rows {
+        if let Some(request_line) = r.try_get(10).map_err(db)? {
+            request_lines.insert(request_line);
+        }
         if let Some(aid) = r.try_get::<_, Option<i64>>(6).map_err(db)? {
             referenced_assets.push(aid);
         }
@@ -1358,40 +1359,53 @@ pub(crate) async fn sync_order_commitments(
             Some(dt) => dt.date(),
             None => erp_addon_base::company_calendar::business_date(tx, cid).await?,
         };
-        if let Some(cc) = cc_id {
+        let releasing = cancelling.contains(&r.try_get::<_, i64>(11).map_err(db)?);
+        if !releasing && let Some(cc) = cc_id {
             erp_addon_account::controlling::validate_center_for_commitment(tx, cc, odate).await?;
         }
-        if cc_id.is_none() && asset_id.is_none() {
-            continue;
-        }
-        if subtotal <= Decimal::ZERO {
-            continue;
-        }
-        let cur_rec = RecId::from_real(cur_id)
-            .ok_or_else(|| Error::invariant(format!("Invalid order currency {cur_id}.")))?;
-        let co_rec = RecId::from_real(cid)
-            .ok_or_else(|| Error::invariant(format!("Invalid order company {cid}.")))?;
-        let co_env = env.with_company(cid)?;
         let cc_amount =
-            in_company_currency(tx, &co_env, subtotal, cur_rec, co_rec, date_order).await?;
-        if cc_amount > Decimal::ZERO {
-            requests.push(erp_addon_account::budget::avc::CommitmentRequest {
-                source_model: "purchase.order.line".to_owned(),
-                source_id: lid,
-                source_ref: oname,
-                company_id: cid,
-                account_id: asset_acc,
-                analytic_account_id: cc_id,
-                asset_id,
-                date: odate,
-                amount: cc_amount,
-            });
-        }
+            if releasing || (cc_id.is_none() && asset_id.is_none()) || subtotal <= Decimal::ZERO {
+                Decimal::ZERO
+            } else {
+                let cur_rec = RecId::from_real(cur_id)
+                    .ok_or_else(|| Error::invariant(format!("Invalid order currency {cur_id}.")))?;
+                let co_rec = RecId::from_real(cid)
+                    .ok_or_else(|| Error::invariant(format!("Invalid order company {cid}.")))?;
+                in_company_currency(
+                    tx,
+                    &env.with_company(cid)?,
+                    subtotal,
+                    cur_rec,
+                    co_rec,
+                    date_order,
+                )
+                .await?
+            };
+        requests.push(erp_addon_account::budget::avc::CommitmentRequest {
+            source_model: "purchase.order.line".to_owned(),
+            source_id: lid,
+            source_ref: oname,
+            company_id: cid,
+            account_id: asset_acc,
+            analytic_account_id: cc_id,
+            asset_id,
+            date: odate,
+            amount: cc_amount,
+        });
     }
-    if !requests.is_empty() {
-        erp_addon_account::budget::avc::check_and_record_commitments(tx, env, &requests).await?;
-    }
-    Ok(())
+    let reservations = crate::request_exposure::load_demand(
+        tx,
+        env,
+        &request_lines.into_iter().collect::<Vec<_>>(),
+        confirming,
+        cancelling,
+    )
+    .await?
+    .into_iter()
+    .map(|s| s.reservation)
+    .collect::<Vec<_>>();
+    erp_addon_account::budget::avc::sync_procurement_exposure(tx, env, &reservations, &requests)
+        .await
 }
 
 fn db(error: impl std::fmt::Display) -> Error {
