@@ -80,10 +80,12 @@ pub fn ids(records: &erp_sdk::Records) -> Vec<i64> {
 
 /// Rows of a raw query as text cells (`NULL` → `None`).
 pub async fn rows(tx: &mut Transaction, sql: &str) -> Vec<Vec<Option<String>>> {
+    // A database error can repeat the fixture's SQL and bound values.
     let rows = tx
         .query(sql, &[])
         .await
-        .unwrap_or_else(|_| panic!("fixture query failed"));
+        .map_err(|_| "database error redacted")
+        .expect("fixture query failed");
     rows.iter()
         .map(|r| {
             (0..r.len())
