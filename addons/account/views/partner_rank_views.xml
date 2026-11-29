@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- Customers and vendors by their posted documents (partner ranks): the contact filters, and
+     Accounting > Customers > Customers and Accounting > Vendors > Vendors. -->
+<erp>
+  <!-- Labelled apart from purchase's order-based "Vendors" filter on the same search. -->
+  <record id="partner_search_ranks" model="ir.ui.view">
+    <field name="name">res.partner.search.account.ranks</field>
+    <field name="model">res.partner</field>
+    <field name="inherit_id" ref="base.partner_search"/>
+    <field name="arch" type="xml">
+      <xpath expr="//filter[@name='companies']" position="before">
+        <filter name="customer" string="Invoiced Customers" domain="[('customer_rank', '>', 0)]"/>
+        <filter name="supplier" string="Billed Vendors" domain="[('supplier_rank', '>', 0)]"/>
+        <separator/>
+      </xpath>
+    </field>
+  </record>
+
+  <record id="res_partner_action_customer" model="ir.actions.act_window">
+    <field name="name">Customers</field>
+    <field name="res_model">res.partner</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="base.partner_list"/>
+    <field name="search_view_id" ref="base.partner_search"/>
+    <field name="context">{'search_default_customer': 1}</field>
+  </record>
+  <record id="res_partner_action_customer_list" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="res_partner_action_customer"/>
+    <field name="view_id" ref="base.partner_list"/>
+    <field name="view_mode">list</field>
+    <field name="sequence" eval="10"/>
+  </record>
+  <record id="res_partner_action_customer_form" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="res_partner_action_customer"/>
+    <field name="view_id" ref="base.partner_form"/>
+    <field name="view_mode">form</field>
+    <field name="sequence" eval="20"/>
+  </record>
+
+  <record id="res_partner_action_supplier" model="ir.actions.act_window">
+    <field name="name">Vendors</field>
+    <field name="res_model">res.partner</field>
+    <field name="view_mode">list,form</field>
+    <field name="view_id" ref="base.partner_list"/>
+    <field name="search_view_id" ref="base.partner_search"/>
+    <field name="context">{'search_default_supplier': 1}</field>
+  </record>
+  <record id="res_partner_action_supplier_list" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="res_partner_action_supplier"/>
+    <field name="view_id" ref="base.partner_list"/>
+    <field name="view_mode">list</field>
+    <field name="sequence" eval="10"/>
+  </record>
+  <record id="res_partner_action_supplier_form" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="res_partner_action_supplier"/>
+    <field name="view_id" ref="base.partner_form"/>
+    <field name="view_mode">form</field>
+    <field name="sequence" eval="20"/>
+  </record>
+
+  <menuitem id="menu_account_customer" name="Customers" parent="menu_finance_receivables"
+            action="res_partner_action_customer" sequence="30"/>
+  <menuitem id="menu_account_supplier" name="Vendors" parent="menu_finance_payables"
+            action="res_partner_action_supplier" sequence="30"/>
+
+  <record id="menu_account_customer" model="ir.ui.menu"><field name="web_icon">lucide:users</field></record>
+  <record id="menu_account_supplier" model="ir.ui.menu"><field name="web_icon">lucide:building</field></record>
+</erp>
