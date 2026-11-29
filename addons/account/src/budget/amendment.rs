@@ -8,6 +8,21 @@ use erp_sdk::prelude::*;
 
 use super::{db, refresh_budget_lines};
 
+/// Funds with an open procurement source retain that source in the next year's budget.
+fn carryforward_amount(
+    available_funds: Decimal,
+    reserved: Decimal,
+    committed: Decimal,
+    tracks_procurement: bool,
+) -> Result<Decimal> {
+    if !tracks_procurement && (reserved > Decimal::ZERO || committed > Decimal::ZERO) {
+        return Err(Error::user(
+            "The target budget must track procurement to carry forward open reservations or purchase commitments.",
+        ));
+    }
+    Ok(available_funds + reserved + committed)
+}
+
 /// Validates a set of transfer (virement) deltas: must have at least one negative sender and
 /// one positive receiver, and exact sum equal to `0` at currency `scale`.
 pub fn validate_virement_lines(deltas: &[Decimal]) -> Result<()> {
@@ -534,8 +549,9 @@ impl AccountBudgetAmendment {
                     };
                     let tgt_rows = tx
                         .query(
-                            "SELECT date_from, date_to, company_id::int8 \
-                             FROM account_budget WHERE id = $1 FOR UPDATE",
+                            "SELECT b.date_from, b.date_to, b.company_id::int8, COALESCE(p.check_commitments,true) \
+                             FROM account_budget b LEFT JOIN account_budget_profile p ON p.id=b.profile_id \
+                             WHERE b.id=$1 FOR UPDATE OF b",
                             &[&tgt_bid],
                         )
                         .await?;
@@ -553,7 +569,12 @@ impl AccountBudgetAmendment {
 
                     // Deduct BOTH carried residual AND re-pointed open commitments from old-year
                     // line so total budget across FY(N) + FY(N+1) is strictly conserved (no doubling!).
-                    let total_moved = carry + reserved + committed;
+                    let total_moved = carryforward_amount(
+                        carry,
+                        reserved,
+                        committed,
+                        td.try_get(3).map_err(db)?,
+                    )?;
                     if total_moved > Decimal::ZERO {
                         let next_rev = rev - total_moved;
                         let next_planned = orig + next_rev;
@@ -858,9 +879,31 @@ impl AccountBudgetAmendmentLine {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_virement_lines;
+    use super::{carryforward_amount, validate_virement_lines};
     use erp_sdk::Decimal;
     use std::str::FromStr;
+
+    #[test]
+    fn carryforward_respects_target_procurement_tracking() {
+        let cash = Decimal::from(50);
+        let ten = Decimal::from(10);
+        assert_eq!(
+            carryforward_amount(cash, Decimal::ZERO, Decimal::ZERO, false).unwrap(),
+            cash
+        );
+        for (reserved, committed) in [(ten, Decimal::ZERO), (Decimal::ZERO, ten), (ten, ten)] {
+            assert!(
+                carryforward_amount(cash, reserved, committed, false)
+                    .unwrap_err()
+                    .message()
+                    .contains("target budget must track procurement")
+            );
+            assert_eq!(
+                carryforward_amount(cash, reserved, committed, true).unwrap(),
+                cash + reserved + committed
+            );
+        }
+    }
 
     #[test]
     fn virement_requires_exact_zero_sum_between_sender_and_receiver() {
