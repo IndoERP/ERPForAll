@@ -1541,27 +1541,13 @@ impl WebApp {
                             .begin_session(login.session().secret(), CredentialOptions::new())
                             .await
                             .map_err(auth_error)?;
-                        let env = begun.tx.env();
-                        let internal_user = begun
-                            .tx
-                            .has_group(&env, "base.group_user")
-                            .await
-                            .map_err(auth_error)?;
-                        // A portal user with a portal-capable client action lands on the portal shell.
-                        let opens_portal = !internal_user
-                            && !Box::pin(portal_shell::portal_actions(&mut begun.tx))
+                        // One destination policy for every sign-in (`portal_shell::sign_in_destination`).
+                        let destination =
+                            portal_shell::sign_in_destination(&mut begun.tx, &destination)
                                 .await
-                                .map_err(auth_error)?
-                                .is_empty();
+                                .map_err(auth_error)?;
                         begun.tx.rollback().await.map_err(auth_error)?;
-                        let destination = if internal_user {
-                            destination.as_str()
-                        } else if opens_portal {
-                            routes::ERP
-                        } else {
-                            "/erp/login_successful"
-                        };
-                        let mut result = redirect(destination)?;
+                        let mut result = redirect(&destination)?;
                         let value = format!(
                             "{}.{}",
                             self.config.database(),
@@ -1719,9 +1705,8 @@ impl WebApp {
                     // A portal user gets the portal shell when the addons give them a portal-capable client
                     // action and the address names nothing else; otherwise the internal-only refusal below.
                     // Boxed: the shell handler's future stays the size it was for internal users.
-                    let portal = Box::pin(portal_shell::portal_actions(&mut begun.tx))
-                        .await
-                        .map_err(auth_error)?;
+                    let portal =
+                        Box::pin(portal_shell::portal_actions_or_none(&mut begun.tx)).await;
                     if !portal.is_empty() && portal_shell::portal_route(&canonical, &portal) {
                         let document =
                             Box::pin(self.portal_bootstrap(&mut begun.tx, &signer, &prefs, portal))
@@ -2282,25 +2267,7 @@ impl WebApp {
         } else {
             self.stored_companies(tx, env).await?
         };
-        let ids: Vec<i64> = env
-            .principal()
-            .resolution()
-            .all_companies()
-            .iter()
-            .map(|id| id.get())
-            .collect();
-        if ids.is_empty() {
-            return Err(response(
-                StatusCode::FORBIDDEN,
-                "The user has no allowed company",
-            ));
-        }
-        let active: Vec<i64> = env
-            .companies()
-            .map_err(auth_error)?
-            .iter()
-            .map(|id| id.get())
-            .collect();
+        let (ids, active) = company_scope(&env)?;
         // The read check covers the active companies only. Company rules (for `res.company`
         // itself, `[('id', 'in', company_ids)]`) bind `company_ids` to the active companies, so
         // an allowed company the user did not tick is not readable through the ORM, and checking
@@ -2362,25 +2329,7 @@ impl WebApp {
         portal_actions: Vec<erp_views::wire::PortalAction>,
     ) -> HttpResult<erp_views::wire::Bootstrap> {
         let env = tx.env();
-        let ids: Vec<i64> = env
-            .principal()
-            .resolution()
-            .all_companies()
-            .iter()
-            .map(|id| id.get())
-            .collect();
-        let active: Vec<i64> = env
-            .companies()
-            .map_err(auth_error)?
-            .iter()
-            .map(|id| id.get())
-            .collect();
-        if ids.is_empty() || active.is_empty() {
-            return Err(response(
-                StatusCode::FORBIDDEN,
-                "The user has no allowed company",
-            ));
-        }
+        let (ids, active) = company_scope(&env)?;
         let current = env.company_id().map_err(auth_error)?.ok_or_else(internal)?;
         let (name, locale) = self.user_locale(tx, &env).await?;
         let document = serde_json::json!({"wire_major":1,"registry_version":env.registry().generation().to_string(),
@@ -3032,6 +2981,36 @@ fn compiled_brand_response(
 
 /// Whether the request asks for HTML (an `Accept` item starting with `text/html`), as a browser
 /// navigation does. A header value that is not visible ASCII counts as not asking for HTML.
+/// The companies of a shell bootstrap: the user's allowed companies (the subject's resolved set, never the address)
+/// and the active ones of `env`. A user with no allowed or no active company gets no shell (403).
+fn company_scope(env: &erp_orm::Env) -> HttpResult<(Vec<i64>, Vec<i64>)> {
+    let ids: Vec<i64> = env
+        .principal()
+        .resolution()
+        .all_companies()
+        .iter()
+        .map(|id| id.get())
+        .collect();
+    if ids.is_empty() {
+        return Err(response(
+            StatusCode::FORBIDDEN,
+            "The user has no allowed company",
+        ));
+    }
+    let active: Vec<i64> = env
+        .companies()
+        .map_err(auth_error)?
+        .iter()
+        .map(|id| id.get())
+        .collect();
+    if active.is_empty() {
+        return Err(response(
+            StatusCode::FORBIDDEN,
+            "The user has no allowed company",
+        ));
+    }
+    Ok((ids, active))
+}
 fn accepts_html(headers: &HeaderMap) -> bool {
     headers.get_all(header::ACCEPT).iter().any(|value| {
         value.to_str().is_ok_and(|value| {

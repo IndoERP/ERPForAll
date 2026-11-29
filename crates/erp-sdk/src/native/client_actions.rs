@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 
 /// Longest tag, in bytes.
 pub const MAX_TAG_BYTES: usize = 64;
+/// The most portal-capable tags the installed addons may declare together: the portal shell's tab bound.
+pub const MAX_PORTAL_TAGS: usize = 32;
 
 /// Validates and normalizes the `params` of one client action, with the caller's own rights.
 pub type ParamsValidator = for<'a> fn(
@@ -232,7 +234,20 @@ pub fn registry_of(registry: &Registry) -> Result<ClientActionRegistry> {
             }
         }
     }
-    Ok(ClientActionRegistry { tags })
+    let registry = ClientActionRegistry { tags };
+    check_portal_tags(&registry)?;
+    Ok(registry)
+}
+
+/// Refuse more than [`MAX_PORTAL_TAGS`] portal-capable tags, when the registry is built.
+fn check_portal_tags(registry: &ClientActionRegistry) -> Result<()> {
+    let count = registry.portal_tags().count();
+    if count > MAX_PORTAL_TAGS {
+        return Err(Error::programming(format!(
+            "The installed addons declare {count} portal client action tags; at most {MAX_PORTAL_TAGS} are allowed."
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -282,5 +297,34 @@ mod tests {
             tags: BTreeMap::new(),
         };
         assert_eq!(empty.portal_tags().count(), 0);
+    }
+
+    #[test]
+    fn more_portal_tags_than_the_shell_bound_are_refused_by_name() {
+        let names: Vec<&'static str> = (0..=MAX_PORTAL_TAGS)
+            .map(|n| &*Box::leak(format!("demo.tab_{n}").into_boxed_str()))
+            .collect();
+        let registry_of = |count: usize| ClientActionRegistry {
+            tags: names[..count]
+                .iter()
+                .map(|tag| {
+                    (
+                        *tag,
+                        ClientActionDecl::new(tag, "Tab", accept).unwrap().portal(),
+                    )
+                })
+                .collect(),
+        };
+        assert!(check_portal_tags(&registry_of(MAX_PORTAL_TAGS)).is_ok());
+        let error = check_portal_tags(&registry_of(MAX_PORTAL_TAGS + 1)).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "The installed addons declare 33 portal client action tags; at most 32 are allowed."
+        );
+        // Internal-only tags do not count.
+        let mut mixed = registry_of(MAX_PORTAL_TAGS);
+        let internal = ClientActionDecl::new("demo.board", "Board", accept).unwrap();
+        mixed.tags.insert(internal.tag, internal);
+        assert!(check_portal_tags(&mixed).is_ok());
     }
 }

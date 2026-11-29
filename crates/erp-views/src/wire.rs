@@ -133,6 +133,9 @@ object!(/// Authenticated, authorized no-store shell bootstrap.
 object!(/// A client action a portal user may open (`Bootstrap.portal_actions`, present only in a portal user's shell,
     /// which then has no menus and opens nothing else), in the shell's tab order.
     PortalAction { id: WireId, name: String, tag: String });
+/// The `ir.actions.client` model method that lists the caller's portal-capable client actions as [`PortalAction`]s
+/// (implemented by the `web` addon, called by the server to build a portal user's shell).
+pub const PORTAL_ACTIONS_METHOD: &str = "erp_portal_web_client_actions";
 object!(/// Effective upload policy; absent runtime is represented by a null bootstrap member.
     AttachmentUploadLimits { max_file_bytes: u32, inline_max_bytes: u32 });
 impl AttachmentUploadLimits {

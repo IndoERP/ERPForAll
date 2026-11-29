@@ -639,9 +639,17 @@ erp_sdk::client_action_declarations!(tags);
 ```
 
 `.portal()` grants nothing. The portal user still needs read access to the `ir.actions.client` record. The addon
-grants that with an `ir.access` row for `base.group_portal` on `base.model_ir_actions_client`, best limited by a
-domain to its own actions (`[('tag', '=like', 'my_portal.%')]`). The user also needs access to everything the
-screen reads. Then:
+grants that with one `ir.access` row, and that row must:
+
+- be for `base.group_portal` only, never a wider group;
+- have operation `r` only;
+- have a record domain that names the addon's own portal tags exactly: `[('tag', '=', 'my_portal.tasks')]`, or an
+  explicit list, `[('tag', 'in', ['my_portal.tasks', 'my_portal.invoices'])]`. Do not use a
+  pattern such as `=like 'my_portal.%'`: `_` is a wildcard there, so it can match other addons' tags. A row with no
+  domain lets portal users read every client action record, including internal-only ones.
+
+The user also needs access to everything the screen reads. Two readable records with the same portal tag are refused
+by name. Then:
 
 - `GET /erp` (and `/erp/action-<id>` of one of those actions) serves the portal shell. Its bootstrap has
   `identity.internal = false`, `portal_actions` (`[{id, name, tag}]`, the portal-capable actions the user may read,
@@ -649,6 +657,10 @@ screen reads. Then:
   `ir.actions.client.erp_portal_web_client_actions`, run with the user's own rights.
 - Any other address (another action, a menu, a model, a record or a view) gets the same refusal as before: the
   login-success page, or 403 for a request that does not ask for HTML. Signing in sends the portal user to `/erp`.
+  If the portal list fails (for example, duplicate tags), the server logs the cause. The user gets the
+  login-success page, as before; they are not locked out with an error.
+  Password and external sign-in follow the same rule (`sign_in_destination`). A link to one of the user's portal
+  actions, with its `cids`, lands there.
 - `erp_load_web_client_action` and client action results refuse a non-internal caller every tag that is not
   portal-capable ("Client action tag '...' is for internal users only."). That holds even when the user can read the
   record.
@@ -657,6 +669,11 @@ screen reads. Then:
   that the address names, or the first one. The screen registered with `registerClientAction` gets the usual
   environment with `companies: []`, and `open` is refused. The shell's texts go through `t()` like the rest of
   the client.
+  The tabs are one tab stop: Left and Right move between them, Home and End go to the first and last.
+  Choosing the open tab does nothing. Leaving a screen, by tab or by Sign out, runs its `edits` checks: a busy screen
+  stays, and unsaved changes ask Save, Discard or Cancel. `cids` and `debug` stay in the address across tabs,
+  reloads and the sign-in after the session expires. A failing job of a screen is shown as a notice, and only while
+  that screen is open.
 
 A portal user with no portal-capable action they may read is refused exactly as before.
 

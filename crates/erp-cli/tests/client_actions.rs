@@ -202,7 +202,7 @@ async fn run() {
     internal_user(&mut tx, "board-admin", &["group_system"]).await;
     let user = internal_user(&mut tx, "board-user", &[]).await;
     let portal = portal_user(&mut tx, "board-portal").await;
-    // What an addon shipping portal screens grants: portal users read client actions.
+    // What an addon shipping portal screens grants: portal users read its portal client actions, by tag.
     let client_model: i64 = tx
         .query(
             "SELECT id FROM ir_model WHERE model = 'ir.actions.client'",
@@ -219,7 +219,11 @@ async fn run() {
             .set_cell("name", Cell::Str("Portal reads client actions".into()))
             .set_cell("model_id", Cell::Id(client_model))
             .set_cell("group_id", Cell::Id(portal_group))
-            .set_cell("operation", Cell::Str("r".into())),
+            .set_cell("operation", Cell::Str("r".into()))
+            .set_cell(
+                "domain",
+                Cell::Str("[('tag', 'in', ['base.test_portal_board'])]".into()),
+            ),
     )
     .await;
     let portal_board = action(
@@ -426,12 +430,22 @@ async fn run() {
     );
     let opened = serde_json::to_value(support(&env, &mut tx, portal_board).await.unwrap()).unwrap();
     assert_eq!(opened["result"]["tag"], "base.test_portal_board");
-    let internal_only = "Client action tag 'base.test_board' is for internal users only.";
+    // The grant's domain keeps every other client action record out of the portal user's reach.
+    let readable = env
+        .records("ir.actions.client")
+        .unwrap()
+        .search(&mut tx, &erp_sdk::Domain::from_json(&json!([])).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(readable.ids(), [portal_board]);
     let error = support(&env, &mut tx, board).await.unwrap_err();
     assert_eq!(
-        (error.kind(), error.message()),
-        (erp_sdk::ErrorKind::Access, internal_only)
+        error.kind(),
+        erp_sdk::ErrorKind::Access,
+        "{}",
+        error.message()
     );
+    let internal_only = "Client action tag 'base.test_board' is for internal users only.";
     let error = normalize(
         &env,
         &mut tx,
@@ -449,6 +463,18 @@ async fn run() {
     )
     .await
     .unwrap();
+    // An undeclared tag gets the registry's refusal, for a portal user too.
+    let error = normalize(
+        &env,
+        &mut tx,
+        json_value(json!({"type": "ir.actions.client", "tag": "base.unknown_tag"})),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.message(),
+        "Client action tag 'base.unknown_tag' is not declared by an installed addon."
+    );
     tx.rollback().await.unwrap();
     drop(tx);
 

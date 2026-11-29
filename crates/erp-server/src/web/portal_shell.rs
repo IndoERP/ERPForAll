@@ -6,11 +6,11 @@
 //! The shell adds no permission: each action and each read behind it is authorized again when the client asks.
 
 use crate::routes;
-use erp_views::wire::PortalAction;
+use erp_views::wire::{PORTAL_ACTIONS_METHOD, PortalAction};
 
-/// The `ir.actions.client` method that lists the caller's portal-capable client actions (`erp_addon_web::portal`).
-pub(super) const PORTAL_ACTIONS_METHOD: &str = "erp_portal_web_client_actions";
 const CLIENT_ACTION_MODEL: &str = "ir.actions.client";
+/// The group whose members are internal users: the whole web client is theirs.
+const INTERNAL_GROUP: &str = "base.group_user";
 /// The query members a portal shell address may carry: the company choice and the debug switch.
 const PORTAL_QUERY_KEYS: [&str; 2] = ["cids", "debug"];
 
@@ -39,6 +39,49 @@ pub(super) async fn portal_actions(
     serde_json::from_value(document.as_ref().clone()).map_err(|error| {
         erp_fields::Error::invariant(format!("invalid portal client action list: {error}"))
     })
+}
+
+/// [`portal_actions`], with a failure logged and read as no portal action: a broken portal configuration keeps
+/// non-internal users on the refusal they had before the portal shell (the login-success page), never locks them out
+/// with an error page. The cause is in the server log only.
+pub(super) async fn portal_actions_or_none(tx: &mut erp_orm::Transaction) -> Vec<PortalAction> {
+    match portal_actions(tx).await {
+        Ok(actions) => actions,
+        Err(error) => {
+            tracing::warn!(
+                target: "erp::http",
+                kind = ?error.kind(),
+                error = %error.message(),
+                "portal client actions could not be listed; the user gets no portal shell"
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// Where a fresh sign-in (password or external identity) lands, from the validated `requested` address: an internal
+/// user goes there; a portal user with portal actions goes there when the portal shell may open it (one of their
+/// actions, with its company choice) and to the shell otherwise; any other user goes to the login-success page.
+///
+/// # Errors
+/// The group check's error. A failing portal list is logged and read as none ([`portal_actions_or_none`]).
+pub(super) async fn sign_in_destination(
+    tx: &mut erp_orm::Transaction,
+    requested: &str,
+) -> erp_fields::Result<String> {
+    let env = tx.env();
+    if tx.has_group(&env, INTERNAL_GROUP).await? {
+        return Ok(requested.to_owned());
+    }
+    let portal = Box::pin(portal_actions_or_none(tx)).await;
+    Ok(if portal.is_empty() {
+        routes::LOGIN_SUCCESS
+    } else if portal_route(requested, &portal) {
+        requested
+    } else {
+        routes::ERP
+    }
+    .to_owned())
 }
 
 /// Whether canonical shell address `canonical` is one a portal shell may open: `/erp` or `/erp/action-<id>` of one
