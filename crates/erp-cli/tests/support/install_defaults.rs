@@ -50,6 +50,7 @@ pub const ACCOUNT: &[(&str, &[&str])] = &[
             "menu_action_move_out_invoice_type",
             "menu_action_move_out_refund_type",
             "menu_action_payment_term",
+            "menu_action_res_partner_bank_form",
             "menu_analytic_accounts",
             "menu_analytic_distribution_models",
             "menu_analytic_items",

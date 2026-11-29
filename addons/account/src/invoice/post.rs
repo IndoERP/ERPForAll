@@ -2,7 +2,7 @@
 //! The posting service (`action_post`) calls [`check_postable`] and
 //! [`before_post`]; both do nothing for entries that are not invoices.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use erp_sdk::prelude::*;
 
@@ -81,6 +81,7 @@ pub async fn check_postable(tx: &mut Transaction, env: &Env, moves: &[i64]) -> R
     if invoices.is_empty() {
         return Ok(());
     }
+    let banks = records.cells(tx, "partner_bank_id").await?;
     let with_lines: BTreeSet<i64> = {
         let lines = env
             .records("account.move.line")?
@@ -100,6 +101,7 @@ pub async fn check_postable(tx: &mut Transaction, env: &Env, moves: &[i64]) -> R
         }
         owners
     };
+    let archived = archived_banks(tx, &ids, &kinds, &banks).await?;
     let mut problems = Vec::new();
     for (i, id) in ids.iter().enumerate() {
         let Some(kind) = kinds.get(i).and_then(Option::as_ref) else {
@@ -131,12 +133,63 @@ pub async fn check_postable(tx: &mut Transaction, env: &Env, moves: &[i64]) -> R
                 "{what} {id}: enter the bill date before confirming."
             ));
         }
+        if let Some(bank) = id_cell(Some(nth(&banks, i, "partner_bank_id")?), "partner_bank_id")?
+            && let Some(number) = archived.get(&bank)
+        {
+            problems.push(format!(
+                "{what} {id}: the recipient bank account {number} is archived; choose an active \
+                 bank account before confirming."
+            ));
+        }
     }
     if problems.is_empty() {
         Ok(())
     } else {
         Err(Error::user(problems.join("\n")))
     }
+}
+
+/// The account numbers of the archived recipient bank accounts of the invoices among `ids`, by
+/// bank account. One statement whatever the number of invoices, none when no invoice has a bank
+/// account; read on the stored rows, whatever the caller may read.
+async fn archived_banks(
+    tx: &mut Transaction,
+    ids: &[i64],
+    kinds: &[Option<Arc<str>>],
+    banks: &[Cell],
+) -> Result<BTreeMap<i64, String>> {
+    let mut wanted = BTreeSet::new();
+    for i in 0..ids.len() {
+        if kinds.get(i).is_some_and(Option::is_some)
+            && let Some(bank) = id_cell(Some(nth(banks, i, "partner_bank_id")?), "partner_bank_id")?
+        {
+            wanted.insert(bank);
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    // an archive written in this transaction must reach the table first
+    tx.flush().await?;
+    let wanted: Vec<i64> = wanted.into_iter().collect();
+    let rows = tx
+        .query(
+            "SELECT id, active, account_number FROM res_partner_bank WHERE id = ANY($1::int8[])",
+            &[&wanted],
+        )
+        .await?;
+    let decode =
+        |error| Error::db("A recipient bank account could not be read.").with_source(error);
+    let mut archived = BTreeMap::new();
+    for row in &rows {
+        let id: i64 = row.try_get(0).map_err(decode)?;
+        let active: Option<bool> = row.try_get(1).map_err(decode)?;
+        let number: String = row.try_get(2).map_err(decode)?;
+        if active != Some(true) {
+            archived.insert(id, number);
+        }
+    }
+    Ok(archived)
 }
 
 /// Gives the customer documents among `moves` that have no invoice date today's date in the

@@ -12,6 +12,7 @@
 //! (product lines take the journal's default account), fiscal positions, cash
 //! rounding, payments (the amount due is the total, the payment state `not_paid`).
 
+pub mod bank;
 mod onchange;
 pub mod post;
 mod settings;
@@ -217,6 +218,8 @@ pub(crate) async fn prepare_write(
             .any(|c| text_of(Some(c)).is_some_and(|k| is_invoice(&k))),
     };
     if !invoices {
+        // an entry that stops being an invoice loses its recipient bank account
+        bank::prepare_write_bank(tx, records, vals).await?;
         return Ok(false);
     }
     date_from_invoice_date(vals);
@@ -264,6 +267,8 @@ pub(crate) async fn prepare_write(
             vals.insert("invoice_payment_term_id".into(), Cell::Id(term));
         }
     }
+    // a new partner, company or type brings its recipient bank account
+    bank::prepare_write_bank(tx, records, vals).await?;
     Ok(true)
 }
 

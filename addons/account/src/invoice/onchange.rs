@@ -25,7 +25,7 @@ fn amount(cell: &Cell, field: &str) -> Result<Decimal> {
     }
 }
 
-fn id_of(cell: &Cell, field: &str) -> Result<Option<i64>> {
+pub(super) fn id_of(cell: &Cell, field: &str) -> Result<Option<i64>> {
     match cell {
         Cell::Null | Cell::Bool(false) => Ok(None),
         Cell::Id(id) => Ok(RecId::from_raw(*id)

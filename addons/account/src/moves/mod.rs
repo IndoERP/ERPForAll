@@ -124,6 +124,29 @@ pub struct AccountMove {
         string = "Partner"
     )]
     pub partner_id: Option<RecId>,
+    /// The bank account the amount is paid to: one of the company's own accounts on a customer
+    /// invoice or vendor credit note, one of the partner's on a vendor bill or customer credit
+    /// note (`crate::invoice::bank`).
+    #[field(
+        many2one,
+        comodel = "res.partner.bank",
+        check_company = true,
+        copy = false,
+        ondelete = "restrict",
+        index = "btree_not_null",
+        string = "Recipient Bank"
+    )]
+    pub partner_bank_id: Option<RecId>,
+    /// Whose bank accounts `partner_bank_id` may hold: the company's partner on a customer
+    /// invoice or vendor credit note, the commercial partner otherwise.
+    #[field(
+        many2one,
+        comodel = "res.partner",
+        compute = "_compute_bank_partner_id",
+        check_company = false,
+        string = "Bank Account Holder"
+    )]
+    pub bank_partner_id: Option<RecId>,
     /// The payment whose entry this is; written by the payment service only.
     #[field(
         many2one,
@@ -339,6 +362,21 @@ impl AccountMove {
                 values.insert("currency_id".to_owned(), Value::Int(currency));
             }
         }
+        // a new customer invoice or vendor credit note proposes the company's bank account; only
+        // for the move type defaulted here, never for a type the caller gives with the record
+        let defaulted_type = match values.get("move_type") {
+            Some(Value::Str(kind)) if names.iter().any(|n| n == "move_type") => Some(kind.clone()),
+            _ => None,
+        };
+        if names.iter().any(|n| n == "partner_bank_id")
+            && !values.contains_key("partner_bank_id")
+            && let Some(company) = company
+            && let Some(kind) = defaulted_type
+            && let Some(bank) =
+                crate::invoice::bank::company_default_bank(tx, env, company, &kind).await?
+        {
+            values.insert("partner_bank_id".to_owned(), Value::Int(bank));
+        }
         Ok(values)
     }
     /// Fills the defaults of a draft and checks the balance of the new
@@ -354,6 +392,7 @@ impl AccountMove {
         let skip = skip_balance_check(&env)?;
         refuse_context_defaults(&env, &["state", PAYMENT_LINK])?;
         refuse_sync_owned_defaults(&env)?;
+        let mut bank_defaults = crate::invoice::bank::DefaultBanks::new();
         for vals in &mut vals_list {
             refuse_state(vals, "state")?;
             refuse_sync_owned(vals)?;
@@ -365,6 +404,7 @@ impl AccountMove {
             crate::invoice::prepare_create(tx, &env, vals).await?;
             fill_defaults(tx, &env, vals).await?;
             crate::invoice::fill_create_taxes(tx, &env, vals).await?;
+            crate::invoice::bank::fill_create_bank(tx, &env, vals, &mut bank_defaults).await?;
         }
         let records = unchecked(this.as_records());
         let created = sup.call(tx, &records, (vals_list,)).await?;

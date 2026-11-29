@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- Bank accounts in Accounting: an "Invoicing" page on the contact form listing the contact's bank
+     accounts, and Configuration > Bank Accounts on the window action base ships. -->
+<erp>
+  <record id="res_partner_form_bank_accounts" model="ir.ui.view">
+    <field name="name">res.partner.form.bank.accounts</field>
+    <field name="model">res.partner</field>
+    <field name="inherit_id" ref="base.partner_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//page[@name='details']" position="after">
+        <page name="accounting" string="Invoicing" groups="account.group_account_readonly">
+          <field name="bank_ids"/>
+        </page>
+      </xpath>
+    </field>
+  </record>
+
+  <menuitem id="menu_action_res_partner_bank_form" name="Bank Accounts" parent="menu_finance_configuration" action="base.action_res_partner_bank_account_form" groups="account.group_account_readonly" sequence="72"/>
+  <record id="menu_action_res_partner_bank_form" model="ir.ui.menu"><field name="web_icon">lucide:landmark</field></record>
+</erp>

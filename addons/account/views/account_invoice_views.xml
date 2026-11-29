@@ -118,6 +118,8 @@
               <field name="partner_id" string="Customer" readonly="state != 'draft'" invisible="move_type not in ('out_invoice', 'out_refund')"/>
               <field name="partner_id" string="Vendor" readonly="state != 'draft'" invisible="move_type not in ('in_invoice', 'in_refund')"/>
               <field name="ref"/>
+              <field name="bank_partner_id" invisible="1"/>
+              <field name="partner_bank_id" readonly="state != 'draft'" domain="[('partner_id.commercial_partner_id', '=', bank_partner_id)]"/>
             </group>
             <group>
               <field name="invoice_date" string="Invoice Date" readonly="state != 'draft'" invisible="move_type not in ('out_invoice', 'out_refund')"/>
