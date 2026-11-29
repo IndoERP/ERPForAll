@@ -58,7 +58,7 @@ export interface PosSessionRecord {
   readonly sales: string;
   readonly refunds: string;
   readonly closing_note: string;
-  readonly move_id: [number, string] | null;
+  readonly closing_journal_id: [number, string] | null;
 }
 
 export interface PosCashEventRecord {
@@ -147,6 +147,8 @@ function strOrEmpty(raw: unknown): string {
   return typeof raw === "string" ? raw : "";
 }
 
+const SESSION_PAGE_SIZE = 50;
+
 export class PosApi {
   constructor(
     private readonly rpc: RpcClient,
@@ -198,18 +200,34 @@ export class PosApi {
   }
 
   async listSessions(configId: number, companyId: number, signal?: AbortSignal): Promise<PosSessionRecord[]> {
+    return this.searchSessions(configId, companyId, signal);
+  }
+
+  async listTerminalSessions(configId: number, companyId: number, cashierId?: number): Promise<PosSessionRecord[]> {
+    const recent = await this.searchSessions(configId, companyId, undefined, cashierId);
+    if (recent.length < SESSION_PAGE_SIZE) return recent;
+    // A long history or future schedule may push the live shift off the page of recent shifts.
+    // Keep recent closed shifts as well, since they can still have local replay entries.
+    const current = await this.searchSessions(configId, companyId, undefined, cashierId, true);
+    return [...new Map([...current, ...recent].map(shift => [shift.id, shift])).values()];
+  }
+
+  private async searchSessions(configId: number, companyId: number, signal?: AbortSignal, cashierId?: number, activeOnly = false): Promise<PosSessionRecord[]> {
+    const domain: unknown[][] = [["config_id", "=", configId]];
+    if (cashierId !== undefined) domain.push(["cashier_id", "=", cashierId]);
+    if (activeOnly) domain.push(["state", "in", ["open", "scheduled"]]);
     const raw = await this.rpc.call(
       "pos.session",
       "search_read",
       {
-        domain: [["config_id", "=", configId]],
+        domain,
         fields: [
           "id", "name", "config_id", "company_id", "cashier_id", "currency_id", "state",
           "starts_at", "ends_at", "opening_cash", "counted_cash", "expected_cash",
-          "cash_difference", "sales", "refunds", "closing_note", "move_id",
+          "cash_difference", "sales", "refunds", "closing_note", "closing_journal_id",
         ],
-        order: "starts_at desc, id desc",
-        limit: 50,
+        order: activeOnly ? "state asc, starts_at asc, id asc" : "starts_at desc, id desc",
+        limit: SESSION_PAGE_SIZE,
         context: this.ctx(companyId),
       },
       { ...(signal ? { signal } : {}) },
@@ -237,7 +255,7 @@ export class PosApi {
         sales: numStr(r["sales"]),
         refunds: numStr(r["refunds"]),
         closing_note: strOrEmpty(r["closing_note"]),
-        move_id: m2o(r["move_id"]),
+        closing_journal_id: m2o(r["closing_journal_id"]),
       };
     });
   }
@@ -251,7 +269,7 @@ export class PosApi {
         fields: [
           "id", "name", "config_id", "company_id", "cashier_id", "currency_id", "state",
           "starts_at", "ends_at", "opening_cash", "counted_cash", "expected_cash",
-          "cash_difference", "sales", "refunds", "closing_note", "move_id",
+          "cash_difference", "sales", "refunds", "closing_note", "closing_journal_id",
         ],
         context: this.ctx(companyId),
       },
@@ -279,7 +297,7 @@ export class PosApi {
       sales: numStr(r["sales"]),
       refunds: numStr(r["refunds"]),
       closing_note: strOrEmpty(r["closing_note"]),
-      move_id: m2o(r["move_id"]),
+      closing_journal_id: m2o(r["closing_journal_id"]),
     };
   }
 

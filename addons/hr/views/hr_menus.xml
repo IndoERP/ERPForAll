@@ -5,9 +5,9 @@
   <menuitem id="hr_menu_root" name="Employees" sequence="70" web_icon="lucide:users"/>
 
   <!-- Top-level App Navigation -->
-  <menuitem id="hr_overview_menu" name="Overview" parent="hr_menu_root" action="employee_overview_action" sequence="1" groups="base.group_user"/>
+  <menuitem id="hr_overview_menu" name="Dashboard" parent="hr_menu_root" action="workforce_overview_action" sequence="1" groups="base.group_user"/>
   <record id="hr_overview_menu" model="ir.ui.menu"><field name="web_icon">lucide:panels-top-left</field></record>
-  <menuitem id="hr_employee_menu" name="Management" parent="hr_menu_root" action="hr_employee_action" sequence="10" groups="hr.group_hr_user"/>
+  <menuitem id="hr_employee_menu" name="Management" active="False" parent="hr_menu_root" action="hr_employee_action" sequence="10" groups="hr.group_hr_user"/>
   <menuitem id="hr_directory_menu" name="Directory" parent="hr_menu_root" action="hr_employee_directory_action" sequence="20" groups="base.group_user"/>
   <menuitem id="hr_department_menu" name="Departments" parent="hr_menu_root" action="hr_department_action" sequence="30" groups="base.group_user"/>
 
@@ -30,6 +30,8 @@
   <!-- Reporting -->
   <menuitem id="hr_reporting_menu" name="Reporting" parent="hr_menu_root" sequence="50" groups="hr.group_hr_user"/>
   <menuitem id="hr_reporting_headcount_menu" name="Headcount Analysis" parent="hr_reporting_menu" action="hr_employee_reporting_action" sequence="10"/>
+  <menuitem id="hr_reporting_activities_menu" name="Employee Activities" parent="hr_reporting_menu" action="hr_employee_activity_action" sequence="15" groups="hr.group_hr_user"/>
+  <record id="hr_reporting_activities_menu" model="ir.ui.menu"><field name="web_icon">lucide:clipboard-list</field></record>
   <menuitem id="hr_reporting_contracts_menu" name="Contract History" parent="hr_reporting_menu" action="hr_employee_version_action" sequence="20"/>
   <menuitem id="hr_reporting_skills_menu" name="Skills Inventory" parent="hr_reporting_menu" action="hr_skills_reporting_action" sequence="30"/>
 

@@ -54,3 +54,54 @@ fn purchase_request_and_budget_source_views_render_with_the_native_contract()
         20,
     )
 }
+
+#[test]
+fn purchasing_and_inventory_expose_one_menu_per_shared_action() -> Result<(), erp_data::ParseError>
+{
+    use erp_data::{DataOperation, MenuItemOp, parse_xml_str};
+
+    fn matching(menu: &MenuItemOp, action: &str, result: &mut Vec<(String, bool)>) {
+        if menu.action().is_some_and(|id| id.name() == action) {
+            result.push((menu.id().name().to_owned(), menu.active().unwrap_or(true)));
+        }
+        for child in menu.children() {
+            matching(child, action, result);
+        }
+    }
+
+    for (addon, files, action, canonical, legacy) in [
+        (
+            "purchase",
+            &[include_str!(
+                "../../../addons/purchase/views/purchase_views.xml"
+            )][..],
+            "action_product_supplierinfo",
+            "menu_purchase_supplierinfo",
+            "menu_purchase_config_supplierinfo",
+        ),
+        (
+            "stock",
+            &[
+                include_str!("../../../addons/stock/views/stock_menus_master.xml"),
+                include_str!("../../../addons/stock/views/stock_orderpoint_views.xml"),
+            ][..],
+            "action_stock_orderpoint",
+            "menu_stock_operations_replenishment",
+            "menu_stock_orderpoint",
+        ),
+    ] {
+        let mut menus = Vec::new();
+        for xml in files {
+            for op in parse_xml_str(xml, "menu.xml", addon, false)? {
+                if let DataOperation::MenuItem(menu) = op {
+                    matching(&menu, action, &mut menus);
+                }
+            }
+        }
+        menus.sort();
+        let mut expected = [(canonical.to_owned(), true), (legacy.to_owned(), false)];
+        expected.sort();
+        assert_eq!(menus, expected, "{addon}.{action}");
+    }
+    Ok(())
+}

@@ -67,7 +67,7 @@ fn admit<'a>(
         }
         if let Some(session_id) = optional_positive_id(params, "session_id")? {
             let session = env.records("pos.session")?.browse([session_id])?;
-            session.check_access(tx, Operation::Read).await?;
+            session_env(&session, tx, false).await?;
             if session.exists(tx).await?.is_empty() {
                 return Err(Error::validation("The selected shift does not exist."));
             }
@@ -111,6 +111,29 @@ impl PosConfig {
 
 #[methods(PosSession, addon = "point_of_sale")]
 impl PosSession {
+    #[compute(depends = ["move_id"], depends_context = ["uid", "allowed_company_ids"])]
+    async fn _closing_journal(
+        this: &RecordSet<PosSession>,
+        tx: &mut Transaction,
+        out: &mut Assign<'_, PosSession>,
+    ) -> Result<()> {
+        let shifts = this.as_records();
+        let readable = shifts
+            .related(tx, "move_id")
+            .await?
+            .filtered_access(tx, Operation::Read)
+            .await?;
+        let ids: std::collections::BTreeSet<_> = readable.ids().into_iter().collect();
+        for (index, move_id) in shifts.cells(tx, "move_id").await?.into_iter().enumerate() {
+            let journal = match move_id {
+                Cell::Id(id) if ids.contains(&id) => RecId::from_real(id),
+                _ => None,
+            };
+            out.set(index, PosSession::CLOSING_JOURNAL_ID, journal)?;
+        }
+        Ok(())
+    }
+
     #[method]
     #[rpc(effect=read)]
     async fn action_open_terminal(

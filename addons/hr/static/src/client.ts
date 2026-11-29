@@ -1,7 +1,9 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
+import { workforceOverview } from "./overview.js";
 import { attendance } from "./attendance.js";
 import { localDateIso, registerClientAction, registerFieldWidget, type WidgetEnvironment, type WidgetHandle } from "@erpforall/client";
 
+registerClientAction("hr.workforce_overview", { create: workforceOverview });
 registerClientAction("hr.attendance_self", { create: attendance });
 
 type Obj = Record<string, unknown>;

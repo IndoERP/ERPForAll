@@ -81,7 +81,7 @@ const CONFIGURATION: &[(&str, &str, &str, &str, &str)] = &[
         "stock.reordering_rules",
         "Reordering rules (minimum and maximum)",
         "Planning",
-        "stock.menu_stock_orderpoint",
+        "stock.menu_stock_operations_replenishment",
         "stock.group_stock_manager",
     ),
     (

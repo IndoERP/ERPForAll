@@ -60,11 +60,16 @@ fn linked_registry() -> erp_sdk::Registry {
 }
 
 #[test]
-fn installed_hr_declares_the_my_attendance_client_action() {
+fn installed_hr_declares_private_attendance_and_dashboard_actions() {
     let registry = erp_sdk::client_actions::registry_of(&linked_registry()).unwrap();
     let action = registry.get("hr.attendance_self").expect("My Attendance");
     assert_eq!(action.label(), "My Attendance");
     assert!(!action.is_portal());
+    let dashboard = registry
+        .get("hr.workforce_overview")
+        .expect("Employees Dashboard");
+    assert_eq!(dashboard.label(), "Employees Dashboard");
+    assert!(!dashboard.is_portal());
 }
 
 /// `hr.job` links with required name, department, recruitment counters, and `active`.

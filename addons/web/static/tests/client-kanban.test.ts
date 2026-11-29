@@ -151,7 +151,7 @@ const listView = (dashboard: boolean) => ({ identity: { kind: "stored", id: 2 },
 const searchView = { identity: { kind: "stored", id: 4 }, type: "search", schema_major: 1, renderer: "web.search", root: 0, nodes: [{ kind: "search", children: [] }] };
 const formView = { identity: { kind: "stored", id: 3 }, type: "form", schema_major: 1, renderer: "web.form", root: 0, nodes: [{ kind: "form", record_mode: "record", children: [1] }, field("name", "char", "Name")] };
 const all = Array.from({ length: 45 }, (_, index) => ({ id: index + 1, name: index === 0 ? "Ada Lovelace" : `Note ${index + 1}`, email: `n${index + 1}@example.test`, state: index % 3 ? "draft" : "done", size: index, secret: "x" }));
-let options: { root?: Root; dashboard?: boolean; fail?: boolean; none?: boolean } = {};
+let options: { root?: Root; dashboard?: boolean; fail?: boolean; none?: boolean; help?: string } = {};
 beforeEach(() => {
   options = {};
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value(this: HTMLDialogElement) { this.open = true; } });
@@ -178,7 +178,7 @@ async function startApp(path: string) {
     const description = { ...kanbanDescription(options.root), views: [listView(options.dashboard === true), kanbanDescription(options.root).views[0]!, formView, searchView] };
     if (method === "erp_load_web_menus") return reply({ wire_major: 1, registry_version: "r1", roots: [10], nodes: [{ module: null, id: 10, parent_id: null, label: "Notes", action_id: 20, children: [], icon: null }] });
     if (method === "erp_load_web_action" || method === "erp_load_web_action_views") {
-      const action = { wire_major: 1, id: 20, name: "Notes", model: "t.note", target: "current", views: [{ id: 2, type: "list" }, { id: 7, type: "kanban" }, { id: 3, type: "form" }], domain: null, context: null };
+      const action = { wire_major: 1, id: 20, name: "Notes", help: options.help, model: "t.note", target: "current", views: [{ id: 2, type: "list" }, { id: 7, type: "kanban" }, { id: 3, type: "form" }], domain: null, context: null };
       return reply(method === "erp_load_web_action_views" ? { action, views: description } : action);
     }
     if (method === "get_views") return reply(description);
@@ -338,4 +338,14 @@ test("the served restricted plan renders the card for each permitted record and 
   grid.dispose(); grid.node.remove();
   restricted.source_sha256 = "c".repeat(64);
   expect(() => kanbanLayout(describe())).toThrow(/identity or compiler policy/);
+});
+
+test.each([
+  [undefined, "Records appear here once they exist."],
+  ["<p>Ask a manager to configure a register.</p>", "Ask a manager to configure a register."]
+])("a read-only empty board explains how records appear", async (help, expected) => {
+  options = { root: { create: false }, none: true, help };
+  const { root } = await startApp("/erp/action-20?view_type=kanban");
+  await vi.waitFor(() => expect(root.textContent).toContain(expected));
+  expect(root.textContent).not.toContain("Create a record to begin");
 });

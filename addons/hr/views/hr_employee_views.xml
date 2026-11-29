@@ -326,10 +326,23 @@
     <field name="context">{'search_default_group_department': 1}</field>
   </record>
 
+  <!-- Keep the original overview window and management action for saved URLs. -->
+  <record id="workforce_overview_action" model="ir.actions.client">
+    <field name="name">Employees Dashboard</field>
+    <field name="tag">hr.workforce_overview</field>
+  </record>
+  <record id="hr_employee_activity_action" model="ir.actions.act_window">
+    <field name="name">Employee Activities</field>
+    <field name="res_model">hr.employee</field>
+    <field name="view_mode">activity,list,form</field>
+    <field name="group_ids" eval="[(4, ref('hr.group_hr_user'), 0)]"/>
+  </record>
+
   <record id="hr_employee_action" model="ir.actions.act_window">
     <field name="name">Employees</field>
     <field name="res_model">hr.employee</field>
     <field name="view_mode">kanban,list,hierarchy,activity,graph,pivot,form</field>
+    <field name="group_ids" eval="[(4, ref('hr.group_hr_user'), 0)]"/>
   </record>
 
   <record id="hr_employee_directory_action" model="ir.actions.act_window">
@@ -342,5 +355,6 @@
     <field name="name">Headcount Analysis</field>
     <field name="res_model">hr.employee</field>
     <field name="view_mode">graph,pivot,list,form</field>
+    <field name="group_ids" eval="[(4, ref('hr.group_hr_user'), 0)]"/>
   </record>
 </erp>

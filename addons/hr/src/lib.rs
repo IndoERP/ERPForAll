@@ -12,6 +12,7 @@ pub mod department;
 pub mod departure_wizard;
 pub mod employee;
 pub mod job;
+mod overview;
 pub mod reference;
 pub mod skills;
 pub mod version;

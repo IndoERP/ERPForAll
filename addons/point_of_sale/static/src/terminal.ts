@@ -160,6 +160,7 @@ export async function terminal(
     throw new Error("POS Terminal requires an active user and company.");
   }
   const currentCompanyId: number = rawCompanyId;
+  const currentCompanyName = env.companies.find(company => company.id === currentCompanyId)?.name ?? String(currentCompanyId);
 
   const locale = env.editorLocale.lang.replaceAll("_", "-");
   const canReturns = env.action.params["can_returns"] === true;
@@ -198,6 +199,7 @@ export async function terminal(
   let liveAnnouncement = "";
 
   let registers: PosRegisterRecord[] = [];
+  let registersLoaded = false;
   const sessionsByRegister = new Map<number, PosSessionRecord[]>();
   const pendingCountsByRegister = new Map<number, number>();
   let activeRegister: PosRegisterRecord | null = null;
@@ -234,6 +236,7 @@ export async function terminal(
   let voucherCodeInput = "";
   let voucherAmountInput = "";
   let submittingPayment = false;
+  let leavingRegister = false;
 
   // Receipt & Returns state
   let activeReceiptDoc: ReceiptDocument | null = null;
@@ -451,7 +454,7 @@ export async function terminal(
   }
 
   function mutateDraft(updater: (draft: StoredDraft) => StoredDraft, requote = true): void {
-    if (!activeDraft || submittingPayment) return;
+    if (!activeDraft || submittingPayment || leavingRegister) return;
     activeDraft = updater({
       ...activeDraft,
       revision: activeDraft.revision + 1,
@@ -506,6 +509,7 @@ export async function terminal(
   }
 
   async function handleScannedValue(rawValue: string, symbology?: string): Promise<void> {
+    if (leavingRegister) return;
     if (disposed || submittingPayment) return;
     if (testScanMode) {
       lastTestScan = `${rawValue}${symbology ? ` (${symbology})` : ""}`;
@@ -607,15 +611,17 @@ export async function terminal(
 
   async function loadRegistersScreen(): Promise<void> {
     clearAlert();
+    registersLoaded = false;
     try {
       registers = await api.listRegisters(currentCompanyId);
       sessionsByRegister.clear();
       pendingCountsByRegister.clear();
       for (const reg of registers) {
-        const list = await api.listSessions(reg.id, reg.company_id[0]);
-        sessionsByRegister.set(reg.id, list);
+        const list = await api.listTerminalSessions(reg.id, reg.company_id[0], canManager ? undefined : uid);
+        const operable = canManager ? list : list.filter(shift => shift.cashier_id[0] === uid);
+        sessionsByRegister.set(reg.id, operable);
         let pending = 0;
-        for (const s of list) {
+        for (const s of operable) {
           const pk = partitionKey({
             origin: typeof location !== "undefined" ? location.origin : "http://localhost",
             userId: uid!,
@@ -628,6 +634,7 @@ export async function terminal(
         }
         pendingCountsByRegister.set(reg.id, pending);
       }
+      registersLoaded = true;
     } catch (err) {
       setError(err);
     }
@@ -1052,7 +1059,7 @@ export async function terminal(
     if (canManager && activeRegister) {
       try {
         lateReviewOrders = await api.listOrders(activeRegister.company_id[0], { state: "review", limit: 25 });
-        const sessions = await api.listSessions(activeRegister.id, activeRegister.company_id[0]);
+        const sessions = await api.listTerminalSessions(activeRegister.id, activeRegister.company_id[0]);
         sessionsByRegister.set(activeRegister.id, sessions);
         const openOne = sessions.find(s => s.state === "open");
         lateReviewTargetSessionId = openOne?.id ?? null;
@@ -1092,22 +1099,59 @@ export async function terminal(
   // Render helpers
   // -------------------------------------------------------------------------
 
+  async function leaveRegister(destination: "registers" | "overview"): Promise<void> {
+    if (leavingRegister) return;
+    if (submittingPayment || recordingMovement || tenders.length > 0) {
+      setError(new Error(t("Finish the payment or cash movement, or remove its tenders before leaving.")));
+      return;
+    }
+    leavingRegister = true;
+    root.inert = true;
+    try {
+      if (activeDraft && (activeDraft.lines.length || activeDraft.partnerId !== null ||
+          activeDraft.memberId !== null || activeDraft.promoCode || activeDraft.invoice)) {
+        if (!storage.durable) throw new Error(t("Device storage is unavailable. Complete or discard the cart before leaving POS."));
+        await storage.putDraft(activeDraft);
+      }
+      if (!storage.durable && heldDrafts.length) throw new Error(t("Device storage is unavailable. Complete or discard held carts before leaving POS."));
+      if (destination === "overview") {
+        await env.openMenuAction!("point_of_sale.config_board_window");
+        return;
+      }
+      quoteSequence++;
+      quoteAbort?.abort();
+      if (quoteTimer !== null) clearTimeout(quoteTimer);
+      queueCoordinator?.dispose();
+      queueCoordinator = null;
+      activeSession = null;
+      activeRegister = null;
+      activeCatalog = null;
+      activeDraft = null;
+      activeQuote = null;
+      tab = "registers";
+      render();
+      await loadRegistersScreen();
+    } catch (error) {
+      setError(error);
+    } finally {
+      root.inert = false;
+      leavingRegister = false;
+    }
+  }
+
   function renderTopbar(): HTMLElement {
     const bar = el("header", undefined, "pos-topbar");
     const left = el("div", undefined, "pos-topbar-group");
     if (tab !== "registers") {
-      const back = button(t("Back to ERP"), () => {
-        standalone.setStandalone(false);
-        queueCoordinator?.dispose();
-        queueCoordinator = null;
-        activeSession = null;
-        activeRegister = null;
-        activeCatalog = null;
-        tab = "registers";
-        void loadRegistersScreen();
-      }, "pos-btn pos-btn-ghost");
-      back.prepend(icon("log-out"));
-      left.append(back, el("span", undefined, "pos-topbar-divider"));
+      const switchRegister = button(t("Switch register"), () => env.run(() => leaveRegister("registers")), "pos-btn pos-btn-ghost");
+      switchRegister.prepend(icon("store"));
+      left.append(switchRegister);
+      if (env.openMenuAction) {
+        const dashboard = button(t("Back to dashboard"), () => env.run(() => leaveRegister("overview")), "pos-btn pos-btn-ghost");
+        dashboard.prepend(icon("log-out"));
+        left.append(dashboard);
+      }
+      left.append(el("span", undefined, "pos-topbar-divider"));
     }
     const titleBox = el("div", undefined, "pos-topbar-brand");
     titleBox.append(el("h1", activeRegister ? `${activeRegister.name} (${activeRegister.code})` : t("POS Terminal"), "pos-title"));
@@ -1182,11 +1226,15 @@ export async function terminal(
     );
     container.append(metaBar);
 
+    if (!registersLoaded) {
+      body.append(container);
+      return body;
+    }
     if (registers.length === 0) {
       const empty = el("div", undefined, "pos-empty-state");
       empty.append(
         icon("store"),
-        el("p", t("No active registers available for your account."), "pos-empty-state-title"),
+        el("p", t("No active registers in {company}.", { company: currentCompanyName }), "pos-empty-state-title"),
       );
       container.append(empty);
       body.append(container);
@@ -1197,7 +1245,8 @@ export async function terminal(
     for (const reg of registers) {
       const sessions = sessionsByRegister.get(reg.id) ?? [];
       const openShift = sessions.find(s => s.state === "open");
-      const scheduledShift = sessions.find(s => s.state === "scheduled");
+      const occupied = !canManager && reg.shift_status === "Open" && reg.shift_cashier_id && reg.shift_cashier_id[0] !== uid;
+      const scheduledShift = occupied ? undefined : sessions.find(s => s.state === "scheduled");
       const pendingLocal = pendingCountsByRegister.get(reg.id) ?? 0;
 
       const cardCls = openShift
@@ -1243,7 +1292,7 @@ export async function terminal(
         openBtn.prepend(icon("store"));
         actions.append(openBtn);
       } else {
-        card.append(el("p", t("No shifts assigned to your account for this register."), "pos-subtitle"));
+        card.append(el("p", occupied ? t("Another cashier is operating this register.") : t("No shifts assigned to your account for this register."), "pos-subtitle"));
         if (canManager && env.openAction) {
           const sched = button(t("Schedule Shift"), () => env.run(() => env.openAction!({
             xmlId: "point_of_sale.session_window",
@@ -2360,12 +2409,12 @@ export async function terminal(
         }), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
         closeBtn.disabled = !online || recordingMovement || pendingMovement !== null;
         closeCard.append(cntField, noteField, closeBtn);
-      } else if (activeSession.move_id) {
+      } else if (activeSession.closing_journal_id) {
         const journalBtn = button(t("View Closing Journal"), () => env.run(() => env.open({
           type: "ir.actions.act_window",
           name: "Closing Journal Entry",
           res_model: "account.move",
-          res_id: activeSession!.move_id![0],
+          res_id: activeSession!.closing_journal_id![0],
           views: [[false, "form"]],
           target: "current",
         })), "pos-btn pos-btn-primary pos-btn-lg");

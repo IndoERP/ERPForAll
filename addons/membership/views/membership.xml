@@ -451,7 +451,7 @@
     <field name="view_id" ref="redeem_form" />
     <field name="target">new</field>
   </record>
-  <menuitem id="menu_membership" name="Membership" web_icon="lucide:badge-check" sequence="72" groups="membership.group_member_operator" action="action_cards">
+  <menuitem id="menu_membership" name="Membership" web_icon="lucide:badge-check" sequence="72" groups="membership.group_member_operator">
     <menuitem id="menu_cards" name="Member Cards" action="action_cards" sequence="5" />
     <menuitem id="menu_redeem" name="Redeem Points" groups="membership.group_member_service" action="action_redeem" sequence="15" />
     <menuitem id="menu_vouchers" name="Vouchers" action="action_vouchers" sequence="25" />
@@ -465,6 +465,8 @@
       <menuitem id="menu_finance" name="Program Accounting" action="action_finance" />
     </menuitem>
   </menuitem>
+  <!-- Clear the action also on databases upgrading from an actionable root. -->
+  <record id="menu_membership" model="ir.ui.menu"><field name="action" eval="False"/></record>
   <record id="menu_cards" model="ir.ui.menu"><field name="web_icon">lucide:contact</field></record>
   <record id="menu_redeem" model="ir.ui.menu"><field name="web_icon">lucide:gift</field></record>
   <record id="menu_vouchers" model="ir.ui.menu"><field name="web_icon">lucide:ticket</field></record>

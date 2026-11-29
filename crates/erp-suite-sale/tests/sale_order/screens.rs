@@ -90,7 +90,7 @@ fn quotations_and_orders_open_without_a_fixed_state_domain() {
     run(async {
         let (_db, orm) = cloned_sale().await;
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
-        for name in ["action_quotations", "action_orders"] {
+        for (name, filter) in [("action_quotations", "draft"), ("action_orders", "sales")] {
             let action = xmlid(&mut tx, "sale", name).await;
             let actions = tx
                 .env()
@@ -98,17 +98,16 @@ fn quotations_and_orders_open_without_a_fixed_state_domain() {
                 .unwrap()
                 .browse([action])
                 .unwrap();
-            for field in ["domain", "context"] {
-                let value = actions.cell(&mut tx, field).await.unwrap();
-                assert!(
-                    match &value {
-                        Cell::Null | Cell::Bool(false) => true,
-                        Cell::Str(text) => matches!(text.trim(), "" | "{}" | "[]"),
-                        _ => false,
-                    },
-                    "{name}.{field} is {value:?}"
-                );
-            }
+            let domain = actions.cell(&mut tx, "domain").await.unwrap();
+            assert!(
+                matches!(&domain, Cell::Null | Cell::Bool(false))
+                    || matches!(&domain, Cell::Str(text) if matches!(text.trim(), "" | "[]")),
+                "{name}.domain is {domain:?}"
+            );
+            assert_eq!(
+                text(&mut tx, &actions, "context").await,
+                format!("{{'search_default_{filter}': 1}}")
+            );
         }
         // a new record of the actions is a quotation
         let world = world(&mut tx).await;

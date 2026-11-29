@@ -354,6 +354,8 @@ const journals = {
   views: [{ identity: { kind: "stored", id: 7 }, type: "kanban", schema_major: 1, renderer: "web.kanban", root: 0, nodes: [
     { kind: "kanban", children: [1], quick_create: true, records_draggable: true, groups_draggable: true, archivable: true, can_open: true },
     { kind: "kanban_card", children: [2, 3] }, field("t.journal", "name", "char", "Name"), field("t.journal", "dashboard", "dashboard_card", "Dashboard")
+  ] }, { identity: { kind: "stored", id: 8 }, type: "list", schema_major: 1, renderer: "web.list", root: 0, nodes: [
+    { kind: "list", children: [1] }, field("t.journal", "name", "char", "Name")
   ] }, search(4)]
 };
 const moves = {
@@ -391,7 +393,7 @@ test("through the application a figure loads its action by XML id and opens its 
     calls.push({ model, method, body });
     if (method === "erp_load_web_menus") return reply({ wire_major: 1, registry_version: "r1", roots: [10], nodes: [{ module: null, id: 10, parent_id: null, label: "Journals", action_id: 20, children: [], icon: null }] });
     if (method === "erp_load_web_action" || method === "erp_load_web_action_views") {
-      const action = { wire_major: 1, id: 20, name: "Journals", model: "t.journal", target: "current", views: [{ id: 7, type: "kanban" }], domain: null, context: null };
+      const action = { wire_major: 1, id: 20, name: "Journals", model: "t.journal", target: "current", views: [{ id: 7, type: "kanban" }, { id: 8, type: "list" }], domain: null, context: null };
       return reply(method === "erp_load_web_action_views" ? { action, views: journals } : action);
     }
     if (method === "erp_load_web_action_ref") {

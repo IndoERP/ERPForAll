@@ -127,6 +127,46 @@ fn shipped_forecast_and_conversion_aggregates_use_stored_company_scoped_data()
     Ok(())
 }
 
+/// The action bindings must pin both modes: otherwise a manager drilling into a report row
+/// falls back to the ordinary, editable quota form for the same model.
+#[test]
+fn quota_report_binds_both_readonly_views() -> Result<(), Box<dyn std::error::Error>> {
+    use erp_data::{DataOperation, FieldValue, parse_xml_str};
+    use std::collections::BTreeMap;
+    let source = include_str!("../../../addons/crm/views/configuration.xml");
+    let mut report_views = BTreeMap::new();
+    for op in parse_xml_str(source, "views/configuration.xml", "crm", false)? {
+        let DataOperation::Record(record) = op else {
+            continue;
+        };
+        if record.model() != "ir.actions.act_window.view" {
+            continue;
+        }
+        let field = |key| record.field(key).map(|field| field.value());
+        if matches!(field("act_window_id"), Some(FieldValue::Ref(action)) if action.name() == "quota_attainment_window")
+        {
+            let (Some(FieldValue::Text(mode)), Some(FieldValue::Ref(view))) =
+                (field("view_mode"), field("view_id"))
+            else {
+                return Err("Incomplete Quota Attainment view binding".into());
+            };
+            assert!(
+                report_views
+                    .insert(mode.clone(), view.name().to_owned())
+                    .is_none()
+            );
+        }
+    }
+    assert_eq!(
+        report_views,
+        BTreeMap::from([
+            ("list".into(), "quota_attainment_list".into()),
+            ("form".into(), "quota_attainment_form".into()),
+        ])
+    );
+    Ok(())
+}
+
 /// Import the addon's actual data files with the installer XML reader. Combine every inherited
 /// form with its real parent before passing the layouts through the native metadata builder.
 #[test]
@@ -206,6 +246,8 @@ fn crm_combined_layouts_render_with_the_native_view_contract()
         "crm.lead_list",
         "crm.lead_form",
         "crm.qualify_lead_form",
+        "crm.quota_attainment_list",
+        "crm.quota_attainment_form",
         "crm.partner_opportunity_button",
         "crm.partner_business_account",
         "crm.team_crm_pipelines",
@@ -227,6 +269,18 @@ fn crm_combined_layouts_render_with_the_native_view_contract()
         applied.extend(combined.applied_view_ids());
         let arch = combined.arch();
         let kind = arch.root().tag();
+        if matches!(
+            name.as_str(),
+            "crm.quota_attainment_list" | "crm.quota_attainment_form"
+        ) {
+            for permission in ["create", "edit", "delete"] {
+                assert_eq!(
+                    arch.root().attr(permission),
+                    Some("0"),
+                    "{name}.{permission}"
+                );
+            }
+        }
         let decl = renderers
             .declarations()
             .find(|(_, decl)| decl.key() == kind)

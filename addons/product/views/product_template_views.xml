@@ -75,10 +75,9 @@
     <field name="arch" type="xml">
       <xpath expr="//field[@name='image_128']" position="before">
         <dashboard>
-          <count name="available" string="Available to sell or buy" domain="[('active', '=', True)]" color="info"/>
-          <count name="goods" string="Goods" domain="[('type', '=', 'consu')]"/>
-          <count name="services" string="Services" domain="[('type', '=', 'service')]"/>
-          <count name="combos" string="Combos" domain="[('type', '=', 'combo')]"/>
+          <count name="available" string="Active Products" domain="[('active', '=', True)]" color="info"/>
+          <count name="uncategorized" string="Uncategorized Products" domain="[('active', '=', True), ('categ_id', '=', False)]" color="warning"/>
+          <count name="zero_price" string="Goods at Zero Sales Price" domain="[('active', '=', True), ('type', '=', 'consu'), ('list_price', '=', 0)]" color="warning"/>
         </dashboard>
       </xpath>
     </field>

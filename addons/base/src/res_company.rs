@@ -184,6 +184,21 @@ async fn link_to_creators(tx: &mut Transaction, created: &Records) -> Result<()>
 
 #[methods(ResCompany, addon = "base")]
 impl ResCompany {
+    /// Native addons share the same company calendar and transaction timestamp as the ledger.
+    #[method(sealed)]
+    async fn _business_dates(
+        this: &RecordSet<ResCompany>,
+        tx: &mut Transaction,
+    ) -> Result<std::collections::BTreeMap<i64, Date>> {
+        Ok(
+            crate::company_calendar::business_days(tx, this.env(), &this.as_records().ids())
+                .await?
+                .into_iter()
+                .map(|(company, day)| (company, day.date))
+                .collect(),
+        )
+    }
+
     /// Resolve roots in a batch without retaining hierarchy state across calls or rollback.
     #[compute(depends = ["parent_id", "parent_path"])]
     async fn _compute_root_id(

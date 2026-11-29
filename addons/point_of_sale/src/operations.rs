@@ -3,6 +3,16 @@ use crate::{checkout, finance, models::*, pricing, wire::*};
 use erp_sdk::prelude::*;
 use erp_sdk::{Context, Operation, serde_json::Value as J};
 
+pub(crate) async fn business_date(row: &Records, tx: &mut Transaction) -> Result<Date> {
+    let company = row.related(tx, "company_id").await?;
+    let dates: std::collections::BTreeMap<i64, Date> =
+        company.call(tx, "_business_dates", ()).await?;
+    dates
+        .get(&company.int()?)
+        .copied()
+        .ok_or_else(|| Error::invariant("Missing register company calendar."))
+}
+
 pub(crate) async fn scope(row: &Records, tx: &mut Transaction, manager: bool) -> Result<Env> {
     row.ensure_one()?;
     row.check_access(tx, Operation::Read).await?;

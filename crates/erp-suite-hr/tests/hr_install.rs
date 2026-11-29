@@ -254,6 +254,11 @@ async fn install() {
     assert_eq!(
         names(&client, "ir.ui.view").await,
         [
+            "attendance_changes_list",
+            "attendance_correction_form",
+            "attendance_form",
+            "attendance_list",
+            "attendance_search",
             "employee_overview_list",
             "hr_department_view_form",
             "hr_department_view_hierarchy",
@@ -307,10 +312,14 @@ async fn install() {
     assert_eq!(
         names(&client, "ir.actions.act_window").await,
         [
+            "attendance_add_missing",
+            "attendance_changes",
+            "attendance_records",
             "employee_overview_action",
             "hr_department_action",
             "hr_departure_reason_action",
             "hr_employee_action",
+            "hr_employee_activity_action",
             "hr_employee_category_action",
             "hr_employee_directory_action",
             "hr_employee_reporting_action",
@@ -329,6 +338,11 @@ async fn install() {
     assert_eq!(
         names(&client, "ir.ui.menu").await,
         [
+            "attendance_menu",
+            "attendance_menu_changes",
+            "attendance_menu_missing",
+            "attendance_menu_records",
+            "attendance_menu_self",
             "hr_config_employee_menu",
             "hr_config_recruitment_menu",
             "hr_config_skills_menu",
@@ -345,6 +359,7 @@ async fn install() {
             "hr_learning_menu",
             "hr_menu_root",
             "hr_overview_menu",
+            "hr_reporting_activities_menu",
             "hr_reporting_contracts_menu",
             "hr_reporting_headcount_menu",
             "hr_reporting_menu",
@@ -355,6 +370,11 @@ async fn install() {
             "hr_work_location_menu",
             "hr_work_schedule_menu",
         ]
+    );
+
+    assert_eq!(
+        names(&client, "ir.actions.client").await,
+        ["attendance_self", "workforce_overview_action"]
     );
 
     // Default data: every configuration model that has defaults ships them; tags ship none.

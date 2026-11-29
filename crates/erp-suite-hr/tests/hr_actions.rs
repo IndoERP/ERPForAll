@@ -54,7 +54,7 @@ fn system_for_pool(pool: erp_testkit::deadpool_postgres::Pool) -> ModuleSystem {
 
 /// A clone of the installed `hr` template and an Orm that enforces access rows and memberships.
 async fn cloned_installed() -> (TestDb, Orm) {
-    let db = TemplateDb::clone_or_init("erp-suite-hr:hr:v3", |pool| async move {
+    let db = TemplateDb::clone_or_init("erp-suite-hr:hr:v4", |pool| async move {
         let system = system_for_pool(pool);
         let init = Box::pin(system.initialize(InitOptions::new().with_skip_auto_install(true)))
             .await

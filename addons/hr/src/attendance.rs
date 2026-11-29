@@ -164,21 +164,29 @@ async fn employee(env: &Env, tx: &mut Transaction) -> Result<(Records, i64)> {
         return Err(Error::access("Attendance requires an internal user."));
     }
     let company = company(env, tx).await?;
-    let domain = Domain::from_json(&json!([
-        ["company_id", "=", company],
-        ["user_id", "=", env.uid()],
-        ["active", "=", true]
-    ]))?;
-    let rec = env
-        .records("hr.employee")?
-        .search_with(tx, &domain, &SearchOptions::new().limit(1))
-        .await?;
+    let rec = linked_employee(env, tx, company).await?;
     if rec.is_empty() {
         return Err(Error::validation(
             "Ask HR to link an active employee to your user in this company.",
         ));
     }
     Ok((rec, company))
+}
+
+// An unlinked account may still use the directory and, for HR, the workforce overview.
+pub(super) async fn linked_employee(
+    env: &Env,
+    tx: &mut Transaction,
+    company: i64,
+) -> Result<Records> {
+    let domain = Domain::from_json(&json!([
+        ["company_id", "=", company],
+        ["user_id", "=", env.uid()],
+        ["active", "=", true]
+    ]))?;
+    env.records("hr.employee")?
+        .search_with(tx, &domain, &SearchOptions::new().limit(1))
+        .await
 }
 
 pub(super) async fn serialize(tx: &mut Transaction, employee: i64, uid: i64) -> Result<DateTime> {
@@ -255,6 +263,21 @@ fn validate_receipt(person: i64, wanted: Punch, employee: i64, direction: &str) 
     Ok(())
 }
 
+pub(super) async fn checked_in_at(
+    env: &Env,
+    tx: &mut Transaction,
+    person: i64,
+) -> Result<Option<String>> {
+    let shift = open(&env.records("hr.attendance")?, tx, person).await?;
+    if shift.is_empty() {
+        return Ok(None);
+    }
+    match shift.cell(tx, "check_in").await? {
+        Cell::DateTime(at) => Ok(Some(at.to_string())),
+        _ => Err(Error::invariant("Incomplete open attendance.")),
+    }
+}
+
 #[methods(HrAttendance, addon = "hr")]
 impl HrAttendance {
     #[method]
@@ -262,14 +285,7 @@ impl HrAttendance {
     async fn my_status(this: &RecordSet<HrAttendance>, tx: &mut Transaction) -> Result<Value> {
         let env = this.env();
         let (person, _) = employee(env, tx).await?;
-        let shift = open(this.as_records(), tx, person.int()?).await?;
-        let checked_in = if shift.is_empty() {
-            None
-        } else if let Cell::DateTime(at) = shift.cell(tx, "check_in").await? {
-            Some(at.to_string())
-        } else {
-            return Err(Error::invariant("Incomplete open attendance."));
-        };
+        let checked_in = checked_in_at(env, tx, person.int()?).await?;
         Ok(result(
             json!({"employee_id":person.int()?,"checked_in":checked_in}),
         ))

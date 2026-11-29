@@ -865,7 +865,11 @@ fn inventory_settings_isolate_companies_and_describe_deferred_features() {
                 "stock",
                 "menu_stock_picking_type_config",
             ),
-            ("stock.reordering_rules", "stock", "menu_stock_orderpoint"),
+            (
+                "stock.reordering_rules",
+                "stock",
+                "menu_stock_operations_replenishment",
+            ),
             ("stock.lot_serial_register", "stock", "menu_stock_lot"),
             ("stock.lot_user_access", "base", "settings_users_menu"),
         ] {

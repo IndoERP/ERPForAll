@@ -204,6 +204,7 @@ pub(crate) async fn close(
     s.call::<(), ()>(tx, "_pos_before_close_v1", ()).await?;
     let cfg = s.related(tx, "config_id").await?;
     let cur = relation(s.cell(tx, "currency_id").await?)?;
+    let closing_date = crate::operations::business_date(&s, tx).await?;
     let cash_acc = relation(cfg.cell(tx, "cash_account_id").await?)?;
     let currency = s.related(tx, "currency_id").await?;
     let increment = Increment::new(amount(currency.cell(tx, "rounding").await?)?)?;
@@ -358,7 +359,7 @@ pub(crate) async fn close(
                 .set_cell(
                     "date_maturity",
                     if inv.is_some() {
-                        Cell::Date(env.context_today()?)
+                        Cell::Date(closing_date)
                     } else {
                         Cell::Null
                     },
@@ -381,7 +382,7 @@ pub(crate) async fn close(
             .set_cell("ref", s.cell(tx, "name").await?)
             .set_cell("company_id", s.cell(tx, "company_id").await?)
             .set_cell("currency_id", Cell::Id(cur))
-            .set_cell("date", Cell::Date(env.context_today()?))
+            .set_cell("date", Cell::Date(closing_date))
             .set_cell("move_type", Cell::Str("entry".into()))
             .set_commands("line_ids", commands);
         let move_ = svc.records("account.move")?.create(tx, vec![entry]).await?;
