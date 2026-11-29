@@ -250,6 +250,20 @@ test("style: a value holding markup only ever becomes declarations (security §8
   expect(p.outerHTML).not.toContain("<img");
 });
 
+test("style reads the important suffix independently of the declaration value", () => {
+  const element = document.createElement("p");
+  $.style(element, {
+    width: "2px \t! \tImPoRtAnT\n",
+    "--note": '"An !important example"',
+    "--spaces": "before   after",
+  });
+  expect(element.style.getPropertyValue("width")).toBe("2px");
+  expect(element.style.getPropertyPriority("width")).toBe("important");
+  expect(element.style.getPropertyValue("--note")).toBe('"An !important example"');
+  expect(element.style.getPropertyPriority("--note")).toBe("");
+  expect(element.style.getPropertyValue("--spaces")).toBe("before   after");
+});
+
 test("prop sets isProp's IDL properties and refuses any other name", async () => {
   const v = signal<unknown>("x");
   const c = signal<unknown>(1);

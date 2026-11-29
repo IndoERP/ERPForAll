@@ -53,3 +53,10 @@ test("unicode and CRLF source strings are preserved through fallback formatting"
   const {_t}=createTranslator({language:"en_US"});
   expect(_t("Halo 🌏\r\n%s", "Zoë")).toBe("Halo 🌏\r\nZoë");
 });
+
+test("named candidates keep their key text and malformed candidates preserve later placeholders", () => {
+  const {_t} = createTranslator({language:"en_US"});
+  expect(_t("%(a%(b)s %(a%s)s", {"a%(b":"first", "a%s":"second"})).toBe("first second");
+  expect(_t("%()s %(bad)%s %%s trailing%", "Ada")).toBe("%()s %(bad)Ada %s trailing%");
+  expect(_t("%(unfinished %% %s", "Ada")).toBe("%(unfinished % Ada");
+});

@@ -9,6 +9,7 @@ import { once } from "node:events";
 import { hostname, tmpdir, platform } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { browserEvaluator, clientButton, fillInput, inputReady } from "./browser-cdp-evaluate.mjs";
 
 const args = process.argv.slice(2);
 const option = name => { const index = args.indexOf(name); return index < 0 ? undefined : args[index + 1]; };
@@ -47,7 +48,6 @@ const pending = new Map(), steps = [], screenshots = [], requests = [], httpFail
 const waterfall = [], inflight = new Map(); let failure;
 let exceptionCount = 0, consoleErrorCount = 0, serverVersions, failedCheck;
 const check = (value, label) => { if (!value) { failedCheck = label; throw new Error(label); } };
-const button = (label, scope = "document") => `[...${scope}.querySelectorAll('button')].find(node=>node.textContent.trim()===${JSON.stringify(label)}&&!node.disabled)`;
 let call, evaluate, wait, shot;
 try {
   const endpoint = await new Promise((resolve, reject) => {
@@ -74,7 +74,7 @@ try {
       pending.delete(message.id); clearTimeout(request.timer);
       if (message.error) {
         const error = new Error("CDP command failed");
-        error.navigation = /context.*(destroyed|not found)|Cannot find context|Inspected target navigated/.test(message.error.message);
+        error.navigation = /context.*(destroyed|not found)|Cannot find context|Inspected target navigated|Could not find object with given id/.test(message.error.message);
         request.reject(error);
       } else request.resolve(message.result);
     } else if (message.method === "Runtime.exceptionThrown") exceptionCount++;
@@ -96,15 +96,11 @@ try {
   const target = await call("Target.createTarget", { url: "about:blank" }, false);
   session = (await call("Target.attachToTarget", { targetId: target.targetId, flatten: true }, false)).sessionId;
   await call("Page.enable"); await call("Runtime.enable"); await call("Network.enable");
-  evaluate = async expression => {
-    const result = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-    if (result.exceptionDetails) throw new Error(`Browser evaluation failed in ${phase}`);
-    return result.result.value;
-  };
-  wait = async expression => {
+  evaluate = browserEvaluator(call, () => new Error(`Browser evaluation failed in ${phase}`));
+  wait = async (expression, ...args) => {
     const end = Date.now() + 30000;
     while (Date.now() < end) {
-      try { if (await evaluate(expression)) return; }
+      try { if (await evaluate(expression, ...args)) return; }
       catch (error) { if (!error.navigation) throw error; }
       await new Promise(resolve => setTimeout(resolve, 80));
     }
@@ -115,21 +111,17 @@ try {
     await call(url ? "Page.navigate" : "Page.reload", url ? { url } : {});
     await wait("window.__erpAcceptanceNavigation!==true&&document.readyState!=='loading'");
   };
-  const click = async (label, scope) => { const expression = button(label, scope); await wait(`Boolean(${expression})`); await evaluate(`${expression}.click()`); };
+  const click = async (label, scope = null) => {
+    await wait(clientButton, label, scope);
+    check(await evaluate(clientButton, label, scope, true), `Button disappeared before click: ${label}`);
+  };
   const nav = async label => {
     await wait("document.querySelector('[data-client-notice]')?.textContent!=='Loading…'");
-    await click(label, "document.querySelector('[data-client-navigation]')");
+    await click(label, "[data-client-navigation]");
   };
-  const saveNotice = async expected => {
-    // A prior successful toast must not satisfy a later save before its request commits.
-    await evaluate(`(()=>{window.__acceptanceSaved=false;const node=document.querySelector('[data-client-notice]');const observer=new MutationObserver(()=>{if(node.textContent===${JSON.stringify(expected)}){window.__acceptanceSaved=true;observer.disconnect();}});observer.observe(node,{childList:true,characterData:true,subtree:true});})()`);
-    await click("Save", "document.querySelector('[data-client-content]')");
-    await wait("window.__acceptanceSaved===true");
-  };
-  const field = ".acceptance-note-title input";
   const fill = async (selector, value) => {
-    await wait(`Boolean(document.querySelector(${JSON.stringify(selector)})&&!document.querySelector(${JSON.stringify(selector)}).disabled)`);
-    await evaluate(`(()=>{const input=document.querySelector(${JSON.stringify(selector)});input.focus();input.value=${JSON.stringify(value)};input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await wait(inputReady, selector);
+    await evaluate(fillInput, selector, value);
   };
   const done = label => steps.push({ check: label, status: "PASS" });
   shot = async (name, width = 1440, height = 900) => {
@@ -164,7 +156,7 @@ try {
     if(round===1) await responsive('baseline-settings');
     await stage('notes-list-'+round,async()=>{await nav('Notes');await wait("Boolean(document.querySelector('table[aria-label=Records]'))&&document.querySelector('[data-client-notice]')?.textContent===''");});
     if(round===1) await responsive('baseline-list');
-    await stage('notes-new-form-'+round,async()=>{await click('New',"document.querySelector('[data-client-content]')");await wait("Boolean(document.querySelector('.acceptance-note-title input'))&&document.querySelector('[data-client-notice]')?.textContent===''");});
+    await stage('notes-new-form-'+round,async()=>{await click('New',"[data-client-content]");await wait("Boolean(document.querySelector('.acceptance-note-title input'))&&document.querySelector('[data-client-notice]')?.textContent===''");});
     if(round===1) await responsive('baseline-form');
   }
   // No field editing, Save, install, Delete or database reset is performed.

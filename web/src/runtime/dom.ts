@@ -389,7 +389,6 @@ interface StyleState {
   applied: Map<string, string>;
 }
 
-const IMPORTANT = /\s*!\s*important\s*$/i;
 const kebabCache = new Map<string, string>();
 
 function kebab(prop: string): string {
@@ -462,8 +461,16 @@ function styleEntries(value: unknown): Map<string, string> {
 }
 
 function setStyleProp(style: CSSStyleDeclaration, prop: string, value: string): void {
-  if (IMPORTANT.test(value)) style.setProperty(prop, value.replace(IMPORTANT, ""), "important");
-  else style.setProperty(prop, value);
+  const trimmed = value.trimEnd();
+  const important = "important";
+  if (trimmed.slice(-important.length).toLowerCase() === important) {
+    const before = trimmed.slice(0, -important.length).trimEnd();
+    if (before.endsWith("!")) {
+      style.setProperty(prop, before.slice(0, -1).trimEnd(), important);
+      return;
+    }
+  }
+  style.setProperty(prop, value);
 }
 
 function applyStyle(el: Element, state: StyleState, value: unknown): void {

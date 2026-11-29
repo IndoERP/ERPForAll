@@ -2,6 +2,7 @@
 // Isolated compiled-asset browser rendering test of compiled assets against explicit HTTP protocol fixtures.
 // This is NOT backend, authentication, persistence, deployment or whole-case HUMAN acceptance evidence.
 import assert from "node:assert/strict";
+import { browserEvaluator } from "./browser-cdp-evaluate.mjs";
 import { waitForReadiness } from "./browser-readiness.mjs";
 import { officeMeasurementExpression } from "./browser-office-measurements.mjs";
 import { access, readFile, writeFile, mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -694,7 +695,7 @@ try {
   session = (await call("Target.attachToTarget", { targetId: target.targetId, flatten: true }, false)).sessionId;
   await call("Page.enable"); await call("Runtime.enable");
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme === "auto-light" || theme === "dark" ? "light" : "dark" }, { name: "prefers-reduced-motion", value: "reduce" }] });
-  const evaluate = async expression => { const result = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }); if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text); return result.result.value; };
+  const evaluate = browserEvaluator(call, details => new Error(details.exception?.description ?? details.text));
   const wait = expression => waitForReadiness(evaluate, expression, async () =>
     `state=${JSON.stringify(await evaluate('({buttons:[...document.querySelectorAll(".form-header-btn,.form-stat-button")].map(b=>({text:b.textContent,disabled:b.disabled})),errors:[...document.querySelectorAll("[role=alert],dialog,.client-notifications")].map(e=>e.textContent),body:document.body.innerText.slice(-1600)})'))} popup=${JSON.stringify(await evaluate('(()=>{const p=document.querySelector(".erp-search-menu-panel");if(!p)return null;const r=p.getBoundingClientRect();return {left:r.left,right:r.right,viewport:innerWidth,transform:p.style.transform,parent:p.parentElement.getBoundingClientRect().toJSON()};})()'))}`,
     error => error instanceof CdpProtocolError && error.method === "Runtime.evaluate"
@@ -721,16 +722,22 @@ try {
     }
     return result;
   };
-  const dialogGeometry = selector => evaluate(`(() => {
-    const d=document.querySelector(${JSON.stringify(selector)}),r=d.getBoundingClientRect(),s=getComputedStyle(d);
+  const dialogGeometry = selector => evaluate(selector => {
+    const d=document.querySelector(selector),r=d.getBoundingClientRect(),s=getComputedStyle(d);
     let modal; try { modal={matches:d.matches(':modal')}; } catch(error) { modal={error:String(error)}; }
     return {open:d.open,rect:{x:r.x,y:r.y,width:r.width,height:r.height},computed:{position:s.position,top:s.top,right:s.right,bottom:s.bottom,left:s.left,margin:s.margin,transform:s.transform,zIndex:s.zIndex,display:s.display,visibility:s.visibility},modal,viewport:{innerWidth,innerHeight,clientWidth:document.documentElement.clientWidth,clientHeight:document.documentElement.clientHeight},scroll:{x:scrollX,y:scrollY,height:document.scrollingElement.scrollHeight},focus:document.activeElement?.outerHTML.slice(0,300)};
-  })()`);
+  }, selector);
   const assertDialogVisible = layout => {
     const r=layout.rect,v=layout.viewport;
     assert.ok(r.width>0 && r.height>0 && r.x>=0 && r.y>=0 && r.x+r.width<=v.innerWidth+1 && r.y+r.height<=v.innerHeight+1, `dialog lies inside actual viewport: ${JSON.stringify(layout)}`);
   };
-  const centerProbeDialog = selector => evaluate(`(() => {const d=document.querySelector(${JSON.stringify(selector)});Object.assign(d.style,{position:'fixed',top:'50%',left:'50%',right:'auto',bottom:'auto',margin:'0',transform:'translate(-50%, -50%)'});})()`);
+  const centerProbeDialog = selector => evaluate(selector => {
+    const dialog = document.querySelector(selector);
+    Object.assign(dialog.style, {
+      position: "fixed", top: "50%", left: "50%", right: "auto", bottom: "auto",
+      margin: "0", transform: "translate(-50%, -50%)",
+    });
+  }, selector);
   const appearanceChecks = [];
   // The same assertions run in the default theme and in
   // Office Blue: the control row and the table's surface share their left and right edges, the control row has one control
@@ -1150,7 +1157,10 @@ try {
     await wait('document.querySelector(".list-table tbody tr[data-id]") !== null');
   };
   const pointerClick = async selector => {
-    const at = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    const at = await evaluate(selector => {
+      const rect = document.querySelector(selector).getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    }, selector);
     await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
     await call("Input.dispatchMouseEvent", { type: "mousePressed", x: at.x, y: at.y, button: "left", clickCount: 1 });
     await call("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: at.y, button: "left", clickCount: 1 });
@@ -2402,7 +2412,7 @@ try {
   await evaluate('[...document.querySelectorAll("[data-client-navigation] button")].find(button=>button.textContent==="Restricted").click()');
   await wait('document.querySelector(".refused-action-home") !== null');
   assert.equal(await evaluate('document.querySelector("[data-client-content]")?.textContent.includes("This screen is not open to your account.")'), true);
-  assert.equal(await evaluate('document.querySelector("[data-client-content]")?.textContent.includes(JSON.parse(' + JSON.stringify(JSON.stringify(permissionMessage)) + '))'), false);
+  assert.equal(await evaluate(message => document.querySelector("[data-client-content]")?.textContent.includes(message), permissionMessage), false);
   assert.equal(await evaluate('document.querySelector(".client-error-dialog") === null'), true);
   assert.ok(deniedActions.length >= 1, "the denied action was requested instead of using a cached descriptor");
   assert.ok(deniedActions.every(call => call.ids.length === 1 && call.ids[0] === 23), "only the intended Restricted action is denied");

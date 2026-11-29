@@ -67,14 +67,30 @@ export function createTranslator(options: TranslationOptions): { readonly langua
     const named = values.length === 1 && typeof values[0] === "object" && values[0] !== null && !isMarkup(values[0]) ? values[0] as Record<string,unknown> : undefined;
     const substitutions = named ? Object.values(named) : values;
     const safe = substitutions.some(isMarkup); let position = 0;
-    // Tokenize first so escaped percent signs and escaped text are not reinterpreted.
-    let output = "", end = 0;
-    for (const match of text.matchAll(/%%|%s|%\(([^)]+)\)s/g)) {
-      const literal = text.slice(end,match.index);
+    // Remember the first closing parenthesis so overlapping named candidates share one scan.
+    let output = "", end = 0, nextClose = -1;
+    for (let scan = 0; scan < text.length;) {
+      const start = text.indexOf("%",scan);
+      if (start === -1) break;
+      scan = start + 1;
+      const kind = text[scan];
+      let tokenEnd = scan + 1;
+      let key: string | undefined;
+      if (kind === "(") {
+        if (nextClose < tokenEnd) {
+          nextClose = text.indexOf(")",tokenEnd);
+          if (nextClose === -1) nextClose = text.length;
+        }
+        if (nextClose === tokenEnd || text[nextClose+1] !== "s") continue;
+        key = text.slice(tokenEnd,nextClose);
+        tokenEnd = nextClose + 2;
+      } else if (kind !== "%" && kind !== "s") continue;
+
+      const literal = text.slice(end,start);
       output += safe ? markupHtml(htmlEscape(literal))! : literal;
-      if (match[0] === "%%") output += "%";
+      if (kind === "%") output += "%";
       else {
-        const key = match[1]; let value: unknown;
+        let value: unknown;
         if (key !== undefined) {
           if (!named || !Object.hasOwn(named,key)) throw new UIError(`Missing translation substitution ${key}`,"value");
           value = named[key];
@@ -84,7 +100,7 @@ export function createTranslator(options: TranslationOptions): { readonly langua
         }
         output += safe ? markupHtml(htmlEscape(value))! : String(value);
       }
-      end = match.index + match[0].length;
+      scan = end = tokenEnd;
       if (output.length > 1_048_576) throw new UIError("Translation output exceeds 1048576 characters", "value");
     }
     const tail = text.slice(end); output += safe ? markupHtml(htmlEscape(tail))! : tail;

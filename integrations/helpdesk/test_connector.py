@@ -95,6 +95,7 @@ class Connector(unittest.TestCase):
             folder = Path(tmp)
             cert, key = certs(folder)
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             ctx.load_cert_chain(cert, key)
             with socketserver.ThreadingTCPServer(("localhost", 0), IMAP) as imap, \
                  ThreadingHTTPServer(("localhost", 0), API) as api:
@@ -111,6 +112,7 @@ class Connector(unittest.TestCase):
                                   origin=f"http://localhost:{api.server_port}", cursor_file=cursor,
                                   import_existing=True)
                     with worker.session(config) as box:
+                        self.assertIn(box.sock.version(), ("TLSv1.2", "TLSv1.3"))
                         with self.assertRaises(worker.MailError):
                             worker.snapshot(config, box)
                         self.assertFalse(cursor.exists())

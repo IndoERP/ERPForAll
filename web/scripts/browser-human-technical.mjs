@@ -14,6 +14,7 @@ import { once } from "node:events";
 import { hostname, platform, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { browserEvaluator } from "./browser-cdp-evaluate.mjs";
 
 const args = process.argv.slice(2);
 const known = new Set(["--origin", "--login", "--password-file", "--output", "--technical-xml", "--mail-technical-xml"]);
@@ -90,7 +91,7 @@ try {
       pending.delete(message.id); clearTimeout(request.timer);
       if (message.error) {
         const error = new Error(`CDP command failed: ${message.error.message}`);
-        error.navigation = /context.*(destroyed|not found)|Cannot find context|Inspected target navigated/.test(message.error.message);
+        error.navigation = /context.*(destroyed|not found)|Cannot find context|Inspected target navigated|Could not find object with given id/.test(message.error.message);
         request.reject(error);
       } else request.resolve(message.result);
     } else if (message.method === "Runtime.exceptionThrown") exceptions.push({ phase, text: message.params.exceptionDetails?.exception?.description ?? message.params.exceptionDetails?.text });
@@ -119,15 +120,11 @@ try {
   session = (await call("Target.attachToTarget", { targetId: target.targetId, flatten: true }, false)).sessionId;
   await call("Page.enable"); await call("Runtime.enable"); await call("Network.enable");
   await call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  evaluate = async expression => {
-    const result = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-    if (result.exceptionDetails) throw new Error(`Browser evaluation failed in ${phase}: ${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
-    return result.result.value;
-  };
-  const wait = async (expression, label) => {
+  evaluate = browserEvaluator(call, details => new Error(`Browser evaluation failed in ${phase}: ${details.exception?.description ?? details.text}`));
+  const wait = async (expression, label, ...args) => {
     const end = Date.now() + 30000;
     while (Date.now() < end) {
-      try { if (await evaluate(expression)) return; }
+      try { if (await evaluate(expression, ...args)) return; }
       catch (error) { if (!error.navigation) throw error; }
       await new Promise(resolve => setTimeout(resolve, 80));
     }
@@ -137,16 +134,43 @@ try {
   // never appears, has no size, or another element (or a clipping ancestor) takes the hit there,
   // so an entry a user cannot see or reach fails the run.
   const click = async (selector, label) => {
-    const expression = `document.querySelector(${JSON.stringify(selector)})`;
-    await wait(`Boolean(${expression})`, label);
+    await wait(selector => Boolean(document.querySelector(selector)), label, selector);
     // Only the dropdown menu itself is meant to scroll; no generic scrollIntoView, which would also
     // scroll a clipping ancestor and make a hidden entry look reachable.
-    const point = await evaluate(`(()=>{const n=${expression},menu=n.closest('.nav-dropdown-menu');if(menu){const r=n.getBoundingClientRect(),m=menu.getBoundingClientRect();if(r.top<m.top)menu.scrollTop-=m.top-r.top;else if(r.bottom>m.bottom)menu.scrollTop+=r.bottom-m.bottom;}const r=n.getBoundingClientRect();if(r.width===0||r.height===0)return {error:'it has no size'};const x=r.left+r.width/2,y=r.top+r.height/2;if(x<0||y<0||x>=innerWidth||y>=innerHeight)return {error:'its centre is outside the viewport'};const top=document.elementFromPoint(x,y);if(!top||!(top===n||n.contains(top)))return {error:'the hit lands on '+(top?top.tagName.toLowerCase()+'.'+top.className:'nothing')};return {x,y};})()`);
+    const point = await evaluate(selector => {
+      const node = document.querySelector(selector);
+      const menu = node.closest(".nav-dropdown-menu");
+      if (menu) {
+        const rect = node.getBoundingClientRect(), bounds = menu.getBoundingClientRect();
+        if (rect.top < bounds.top) menu.scrollTop -= bounds.top - rect.top;
+        else if (rect.bottom > bounds.bottom) menu.scrollTop += rect.bottom - bounds.bottom;
+      }
+      const rect = node.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return { error: "it has no size" };
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return { error: "its centre is outside the viewport" };
+      const top = document.elementFromPoint(x, y);
+      if (!top || !node.contains(top)) {
+        return { error: "the hit lands on " + (top ? top.tagName.toLowerCase() + "." + top.className : "nothing") };
+      }
+      return { x, y };
+    }, selector);
     check(!point.error, `${label} is not clickable where it is drawn: ${point.error}`);
     for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await call("Input.dispatchMouseEvent", { type, x: point.x, y: point.y, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
   };
   // Same-origin JSON-2 call from the logged-in page, exactly as the client's transport sends it.
-  const post = async (route, body) => evaluate(`fetch(${JSON.stringify(route)},{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','Accept':'application/json'},body:${JSON.stringify(JSON.stringify(body))}}).then(async r=>({status:r.status,body:r.headers.get('content-type')?.includes('application/json')?await r.json():await r.text()}))`);
+  const post = (route, body) => evaluate(async (route, body) => {
+    const reply = await fetch(route, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body),
+    });
+    return {
+      status: reply.status,
+      body: reply.headers.get("content-type")?.includes("application/json") ? await reply.json() : await reply.text(),
+    };
+  }, route, body);
   const rpc = (model, method, body) => post(`/erp/json/2/${model}/${method}`, body);
   const rpcOk = async (model, method, body) => {
     const reply = await rpc(model, method, body);
@@ -155,7 +179,8 @@ try {
   };
   // The client is idle at the expected URL: no load in progress and no error notice.
   const settled = async (url, label) => {
-    await wait(`location.pathname+location.search===${JSON.stringify(url)}&&document.querySelector('.client-loading')?.textContent!=='Loading…'`, label);
+    await wait(url => location.pathname + location.search === url
+      && document.querySelector(".client-loading")?.textContent !== "Loading…", label, url);
     const notice = await evaluate("(document.querySelector('[data-client-notice]')?.innerText || '').trim()");
     check(notice === "", `${label}: client notice "${notice}"`);
   };
@@ -179,7 +204,11 @@ try {
   phase = "login";
   await call("Page.navigate", { url: origin + "/erp/login" });
   await wait("Boolean(document.querySelector('form[action=\"/erp/login\"] input[name=password]'))", "login form");
-  await evaluate(`(()=>{const f=document.querySelector('form[action="/erp/login"]');f.querySelector('input[name=login]').value=${JSON.stringify(login)};f.querySelector('input[name=password]').value=${JSON.stringify(password)};})()`);
+  await evaluate((login, password) => {
+    const form = document.querySelector('form[action="/erp/login"]');
+    form.querySelector("input[name=login]").value = login;
+    form.querySelector("input[name=password]").value = password;
+  }, login, password);
   password = "";
   await click("form[action=\"/erp/login\"] button[type=submit]", "Sign in button");
   await wait("location.pathname==='/erp'&&Boolean(document.querySelector('#erp-bootstrap'))&&Boolean(document.querySelector('[data-client-navigation] button'))", "shell after login");
@@ -254,26 +283,30 @@ try {
   await wait("location.pathname.startsWith('/erp/action-')&&document.querySelector('.client-loading')?.textContent!=='Loading…'", "Settings app loaded");
   const settingsNotice = await evaluate("(document.querySelector('[data-client-notice]')?.innerText || '').trim()");
   check(settingsNotice === "", `Settings app: client notice "${settingsNotice}"`);
-  await wait(`Boolean(document.querySelector('.nav-dropdown [data-menu-id="${visible[0].menuId}"]'))`, "Technical dropdown");
-  const dropdown = `[...document.querySelectorAll('.nav-dropdown')].find(d=>d.querySelector('[data-menu-id="${visible[0].menuId}"]'))`;
-  const domItems = await evaluate(`[...${dropdown}.querySelectorAll('.dropdown-item')].map(n=>Number(n.dataset.menuId))`);
+  const dropdown = `.nav-dropdown:has([data-menu-id="${visible[0].menuId}"])`;
+  await wait(selector => Boolean(document.querySelector(selector)), "Technical dropdown", dropdown);
+  const dropdownIds = (dropdown, selector) => [...document.querySelector(dropdown).querySelectorAll(selector)]
+    .map(node => Number(node.dataset.menuId));
+  const domItems = await evaluate(dropdownIds, dropdown, ".dropdown-item");
   check(visible.every(entry => domItems.includes(entry.menuId)), `Technical dropdown is missing visible entries: ${JSON.stringify(domItems)}`);
-  const toggleLabel = await evaluate(`${dropdown}.querySelector('.nav-dropdown-toggle').textContent`);
+  const toggleSelector = `${dropdown} > .nav-dropdown-toggle`;
+  const toggleLabel = await evaluate(selector => document.querySelector(selector).textContent, toggleSelector);
   check(toggleLabel.trim().replace(/\s*▾$/, "") === nodes.get(technicalId).label, `Technical toggle label is "${toggleLabel}"`);
-  const headers = await evaluate(`[...${dropdown}.querySelectorAll('.dropdown-header')].map(n=>Number(n.dataset.menuId))`);
+  const headers = await evaluate(dropdownIds, dropdown, ".dropdown-header");
   const expectedHeaders = [...new Set(visible.map(v => menuIdOf.get(v.parent)))];
   check(JSON.stringify([...headers].sort((a, b) => a - b)) === JSON.stringify(expectedHeaders.sort((a, b) => a - b)), `category headers ${JSON.stringify(headers)} differ from the categories of visible entries`);
-  const toggleSelector = `.nav-dropdown:has([data-menu-id="${visible[0].menuId}"]) > .nav-dropdown-toggle`;
+  const menuSelector = `${dropdown} .nav-dropdown-menu`;
+  const menuOpen = (selector, open = true) => document.querySelector(selector)?.classList.contains("open") === open;
   await click(toggleSelector, "Technical dropdown toggle");
-  await wait(`${dropdown}.querySelector('.nav-dropdown-menu').classList.contains('open')`, "Technical dropdown open");
+  await wait(menuOpen, "Technical dropdown open", menuSelector);
   await shot("00-technical-dropdown");
   done(`Technical dropdown includes the ${visible.length} checked entries under ${headers.length} category headers`);
 
   // Phone Technical navigation capture under the new theme.
   phase = "phone navigation";
-  if (await evaluate(`${dropdown}.querySelector('.nav-dropdown-menu').classList.contains('open')`)) {
+  if (await evaluate(menuOpen, menuSelector)) {
     await click(toggleSelector, "Technical dropdown toggle (close)");
-    await wait(`!${dropdown}.querySelector('.nav-dropdown-menu').classList.contains('open')`, "Technical dropdown closed");
+    await wait(menuOpen, "Technical dropdown closed", menuSelector, false);
   }
   await call("Emulation.setDeviceMetricsOverride", { width: 375, height: 812, deviceScaleFactor: 2, mobile: true });
   await wait("Boolean(document.querySelector('.burger-btn'))", "burger button");
@@ -288,7 +321,7 @@ try {
   done("phone Technical navigation captured in mobile drawer");
 
   const openTechnicalMenu = async (menuId, label) => {
-    if (!await evaluate(`${dropdown}.querySelector('.nav-dropdown-menu').classList.contains('open')`)) {
+    if (!await evaluate(menuOpen, menuSelector)) {
       await click(toggleSelector, "Technical dropdown toggle");
     }
     await click(`.nav-dropdown .dropdown-item[data-menu-id="${menuId}"]`, label);
@@ -334,7 +367,8 @@ try {
     }
     check(count > 0, `${entry.id}: list shows rows but search_count is ${count}`);
     await click("[data-client-content] table[aria-label=Records] tbody tr button.link", `${entry.id} first record link`);
-    await wait(`new URLSearchParams(location.search).get('view_type')==='form'&&location.pathname===${JSON.stringify(`/erp/action-${entry.actionId}`)}`, `${entry.id} form route`);
+    await wait(path => new URLSearchParams(location.search).get("view_type") === "form"
+      && location.pathname === path, `${entry.id} form route`, `/erp/action-${entry.actionId}`);
     const id = await evaluate("new URLSearchParams(location.search).get('id')");
     check(/^[1-9][0-9]*$/.test(id ?? ""), `${entry.id}: form route has no record id`);
     await settled(`/erp/action-${entry.actionId}?menu=${entry.menuId}&id=${id}&view_type=form`, `${entry.id} form`);

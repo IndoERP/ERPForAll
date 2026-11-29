@@ -13,7 +13,7 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, {
 async function fixture() {
   const root = await mkdtemp(path.join(tmpdir(), "browser-harness-contract-")); roots.push(root);
   for (const dir of ["web/scripts", "web/dist/human-ui", "crates/erp-server/brand"]) await mkdir(path.join(root, dir), { recursive: true });
-  for (const name of ["browser-human-ui.mjs", "browser-readiness.mjs", "browser-office-measurements.mjs"]) {
+  for (const name of ["browser-human-ui.mjs", "browser-cdp-evaluate.mjs", "browser-readiness.mjs", "browser-office-measurements.mjs"]) {
     await copyFile(new URL(`../scripts/${name}`, import.meta.url), path.join(root, "web/scripts", name));
   }
   const assets = [];

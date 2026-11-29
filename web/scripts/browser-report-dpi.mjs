@@ -2,12 +2,12 @@
 // Real Settings component and native RPC/storage. Only the containing page is a fixture.
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
 import { hostname } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import { createReportDpiServer } from "./browser-report-dpi-server.mjs";
 
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
@@ -31,24 +31,7 @@ window.fixtureReady = true;
 `;
 const bundle = await build({ stdin: { contents: entry, resolveDir: path.join(root, "web"), sourcefile: "report-dpi-fixture.ts", loader: "ts" }, bundle: true, write: false, format: "esm", platform: "browser", target: "es2023" });
 const css = await readFile(path.join(root, "addons/web/static/src/client/client.css"));
-const server = createServer(async (request, response) => {
-  try {
-    if (request.url.startsWith("/erp/json/2/")) {
-      let body = "";
-      for await (const chunk of request) body += chunk;
-      const reply = await fetch(origin + request.url, { method: "POST", headers: {
-        cookie: cookies, "content-type": "application/json", "sec-fetch-site": "same-origin"
-      }, body });
-      response.writeHead(reply.status, { "content-type": "application/json" });
-      response.end(await reply.text());
-      return;
-    }
-    if (request.url === "/fixture.js") { response.setHeader("Content-Type", "text/javascript"); response.end(bundle.outputFiles[0].contents); return; }
-    if (request.url === "/client.css") { response.setHeader("Content-Type", "text/css"); response.end(css); return; }
-    response.setHeader("Content-Type", "text/html; charset=utf-8");
-    response.end('<!doctype html><html lang="en" data-theme="light"><head><title>Report settings smoke</title><link rel="stylesheet" href="/client.css"></head><body><main><div id="notice" role="status"></div><div id="error" role="alert"></div><div id="host"></div></main><script type="module" src="/fixture.js"></script></body></html>');
-  } catch (error) { response.writeHead(500); response.end(String(error)); }
-});
+const server = createReportDpiServer({ origin, cookies, js: bundle.outputFiles[0].contents, css });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const executablePath = process.env.CHROME_BIN ?? (process.platform === "darwin"
   ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome");

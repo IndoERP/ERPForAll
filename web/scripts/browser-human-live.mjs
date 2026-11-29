@@ -9,6 +9,7 @@ import { once } from "node:events";
 import { hostname, tmpdir, platform } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { browserEvaluator, clientButton, fillInput, inputReady } from "./browser-cdp-evaluate.mjs";
 
 const args = process.argv.slice(2);
 const option = name => { const index = args.indexOf(name); return index < 0 ? undefined : args[index + 1]; };
@@ -44,7 +45,6 @@ let socket, session, sequence = 0, phase = "startup", browser, recordId, setting
 const pending = new Map(), steps = [], screenshots = [], requests = [], httpFailures = [];
 let exceptionCount = 0, consoleErrorCount = 0, serverVersions, failedCheck;
 const check = (value, label) => { if (!value) { failedCheck = label; throw new Error(label); } };
-const button = (label, scope = "document") => `[...${scope}.querySelectorAll('button')].find(node=>node.textContent.trim()===${JSON.stringify(label)}&&!node.disabled)`;
 let call, evaluate, wait, shot;
 try {
   const endpoint = await new Promise((resolve, reject) => {
@@ -62,7 +62,7 @@ try {
       pending.delete(message.id); clearTimeout(request.timer);
       if (message.error) {
         const error = new Error("CDP command failed");
-        error.navigation = /context.*(destroyed|not found)|Cannot find context|Inspected target navigated/.test(message.error.message);
+        error.navigation = /context.*(destroyed|not found)|Cannot find context|Inspected target navigated|Could not find object with given id/.test(message.error.message);
         request.reject(error);
       } else request.resolve(message.result);
     } else if (message.method === "Runtime.exceptionThrown") exceptionCount++;
@@ -84,15 +84,11 @@ try {
   const target = await call("Target.createTarget", { url: "about:blank" }, false);
   session = (await call("Target.attachToTarget", { targetId: target.targetId, flatten: true }, false)).sessionId;
   await call("Page.enable"); await call("Runtime.enable"); await call("Network.enable");
-  evaluate = async expression => {
-    const result = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-    if (result.exceptionDetails) throw new Error(`Browser evaluation failed in ${phase}`);
-    return result.result.value;
-  };
-  wait = async expression => {
+  evaluate = browserEvaluator(call, () => new Error(`Browser evaluation failed in ${phase}`));
+  wait = async (expression, ...args) => {
     const end = Date.now() + 30000;
     while (Date.now() < end) {
-      try { if (await evaluate(expression)) return; }
+      try { if (await evaluate(expression, ...args)) return; }
       catch (error) { if (!error.navigation) throw error; }
       await new Promise(resolve => setTimeout(resolve, 80));
     }
@@ -103,23 +99,39 @@ try {
     await call(url ? "Page.navigate" : "Page.reload", url ? { url } : {});
     await wait("window.__erpAcceptanceNavigation!==true&&document.readyState!=='loading'");
   };
-  const click = async (label, scope) => { const expression = button(label, scope); await wait(`Boolean(${expression})`); await evaluate(`${expression}.click()`); };
+  const click = async (label, scope = null) => {
+    await wait(clientButton, label, scope);
+    check(await evaluate(clientButton, label, scope, true), `Button disappeared before click: ${label}`);
+  };
   const nav = async label => {
     await wait("document.querySelector('[data-client-notice]')?.textContent!=='Loading…'");
-    await click(label, "document.querySelector('[data-client-navigation]')");
+    await click(label, "[data-client-navigation]");
   };
   const saveNotice = async expected => {
     // A prior successful toast must not satisfy a later save before its request commits.
     // Notices render as toasts inside the notice region (message text plus a close control), so match the
     // toast message itself; a re-added toast with the same text is a new node, which the observer still sees.
-    await evaluate(`(()=>{window.__acceptanceSaved=false;const node=document.querySelector('[data-client-notice]');const fresh=added=>added.nodeType===1&&[...(added.matches('.client-notification')?[added]:added.querySelectorAll('.client-notification'))].some(toast=>toast.querySelector('.client-notification-message')?.textContent===${JSON.stringify(expected)});const observer=new MutationObserver(records=>{if(records.some(record=>[...record.addedNodes].some(fresh))){window.__acceptanceSaved=true;observer.disconnect();}});observer.observe(node,{childList:true,subtree:true});})()`);
-    await click("Save", "document.querySelector('[data-client-content]')");
+    await evaluate(expected => {
+      window.__acceptanceSaved = false;
+      const node = document.querySelector("[data-client-notice]");
+      const fresh = added => added.nodeType === 1
+        && [...(added.matches(".client-notification") ? [added] : added.querySelectorAll(".client-notification"))]
+          .some(toast => toast.querySelector(".client-notification-message")?.textContent === expected);
+      const observer = new MutationObserver(records => {
+        if (records.some(record => [...record.addedNodes].some(fresh))) {
+          window.__acceptanceSaved = true;
+          observer.disconnect();
+        }
+      });
+      observer.observe(node, { childList: true, subtree: true });
+    }, expected);
+    await click("Save", "[data-client-content]");
     await wait("window.__acceptanceSaved===true");
   };
   const field = ".acceptance-note-title input";
   const fill = async (selector, value) => {
-    await wait(`Boolean(document.querySelector(${JSON.stringify(selector)})&&!document.querySelector(${JSON.stringify(selector)}).disabled)`);
-    await evaluate(`(()=>{const input=document.querySelector(${JSON.stringify(selector)});input.focus();input.value=${JSON.stringify(value)};input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await wait(inputReady, selector);
+    await evaluate(fillInput, selector, value);
   };
   const done = label => steps.push({ check: label, status: "PASS" });
   shot = async (name, width = 1440, height = 900) => {
@@ -156,8 +168,8 @@ try {
   await nav("Settings"); await wait("Boolean(document.querySelector('select option[value=global]'))");
   await wait("document.querySelector('[data-client-content]').textContent.includes('No settings are available for this scope.')");
   const cleanWrites = requests.filter(item => item.path.endsWith("/erp_write_values")).length;
-  await click("Save", "document.querySelector('[data-client-content]')");
-  await wait(`Boolean(${button("Save", "document.querySelector('[data-client-content]')")})`);
+  await click("Save", "[data-client-content]");
+  await wait(clientButton, "Save", "[data-client-content]");
   check(requests.filter(item => item.path.endsWith("/erp_write_values")).length === cleanWrites, "Clean Settings issued a write");
   await responsive("settings-empty"); done("initial empty declarations and clean-save no write");
   phase = "native-install";
@@ -166,7 +178,7 @@ try {
   await wait(`Boolean(${card}?.querySelector('button'))`);
   await evaluate(`${card}.querySelector('button').click()`);
   await wait("Boolean(document.querySelector('dialog[open]'))");
-  await click("Install", "document.querySelector('dialog[open]')");
+  await click("Install", "dialog[open]");
   await wait("[...document.querySelectorAll('[data-client-navigation] button')].some(node=>node.textContent==='Notes')");
   await wait(`Boolean(${card}?.textContent.includes('installed'))`);
   check(requests.some(item => item.path === "/erp/module/install"), "UI did not send native installation");
@@ -174,34 +186,35 @@ try {
   }
   phase = "settings-save";
   await nav("Settings"); const setting = 'input[name="acceptance_notes.enabled"]';
-  await wait(`Boolean(document.querySelector(${JSON.stringify(setting)}))`);
-  settingsBaseline = await evaluate(`document.querySelector(${JSON.stringify(setting)}).checked`);
-  await evaluate(`document.querySelector(${JSON.stringify(setting)}).click()`);
+  await wait(inputReady, setting);
+  settingsBaseline = await evaluate(selector => document.querySelector(selector).checked, setting);
+  await evaluate(selector => document.querySelector(selector).click(), setting);
   await saveNotice("Settings saved.");
   await navigate();
-  await wait(`Boolean(document.querySelector(${JSON.stringify(setting)}))`);
-  check(await evaluate(`document.querySelector(${JSON.stringify(setting)}).checked`) === !settingsBaseline, "Settings did not persist after reload");
+  await wait(inputReady, setting);
+  check(await evaluate(selector => document.querySelector(selector).checked, setting) === !settingsBaseline, "Settings did not persist after reload");
   await responsive("settings-stored");
-  await evaluate(`document.querySelector(${JSON.stringify(setting)}).click()`);
+  await evaluate(selector => document.querySelector(selector).click(), setting);
   await saveNotice("Settings saved.");
   done("Settings save/reload persistence and original value restored");
   phase = "notes-create";
   await nav("Notes"); await wait("Boolean(document.querySelector('table[aria-label=Records]'))");
-  await click("New", "document.querySelector('[data-client-content]')");
-  await wait(`Boolean(document.querySelector(${JSON.stringify(field)}))`);
+  await click("New", "[data-client-content]");
+  await wait(inputReady, field);
   const title = "Browser acceptance " + new Date().toISOString(), updated = title + " updated";
-  await fill(field, title); await wait(`document.querySelector(${JSON.stringify(field)})?.disabled===false`);
+  await fill(field, title); await wait(inputReady, field);
   await saveNotice("Record saved.");
   recordId = await evaluate("new URL(location.href).searchParams.get('id')"); check(recordId && /^\d+$/.test(recordId), "Created note has no persisted ID");
   done("generic note create");
   phase = "notes-update";
-  await fill(field, updated); await wait(`document.querySelector(${JSON.stringify(field)})?.disabled===false`);
+  await fill(field, updated); await wait(inputReady, field);
   await saveNotice("Record saved.");
-  await navigate(); await wait(`document.querySelector(${JSON.stringify(field)})?.value===${JSON.stringify(updated)}`);
+  await navigate();
+  await wait((selector, value) => document.querySelector(selector)?.value === value, field, updated);
   await responsive("note-persisted"); done("generic update/read after reload and addon widget");
   phase = "notes-delete";
-  await click("Delete", "document.querySelector('[data-client-content]')");
-  await wait("Boolean(document.querySelector('dialog[open]'))"); await click("Delete", "document.querySelector('dialog[open]')");
+  await click("Delete", "[data-client-content]");
+  await wait("Boolean(document.querySelector('dialog[open]'))"); await click("Delete", "dialog[open]");
   await wait("Boolean(document.querySelector('input[aria-label=\"Search records\"]'))");
   await fill('input[aria-label="Search records"]', updated); await evaluate("document.querySelector('input[aria-label=\"Search records\"]').form.requestSubmit()");
   await wait("document.querySelector('[data-client-content]').textContent.includes('No matching records')"); done("generic delete and absent search result");
