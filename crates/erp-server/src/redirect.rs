@@ -14,6 +14,7 @@ pub const SHELL_VIEW_TYPES: &[&str] = &[
     "form",
     "pivot",
     "calendar",
+    "gantt",
     "graph",
     "kanban",
     "hierarchy",
@@ -164,7 +165,19 @@ impl RedirectPolicy {
                 "pivot_open" => pivot_open(value),
                 "pivot_sort" => pivot_sort(value),
                 "calendar_scale" => matches!(value.as_str(), "day" | "week" | "month" | "year"),
-                "calendar_date" => calendar_date(value),
+                "calendar_date" | "gantt_date" => calendar_date(value),
+                "gantt_scale" => matches!(value.as_str(), "day" | "week" | "month"),
+                "gantt_offset" => {
+                    value == "0"
+                        || (!value.starts_with('0')
+                            && value.bytes().all(|b| b.is_ascii_digit())
+                            && value.parse::<i32>().is_ok())
+                }
+                "gantt_query" => {
+                    value.chars().count() <= 120
+                        && !value.chars().any(char::is_control)
+                        && !value.contains("//")
+                }
                 // The graph's state (route.ts): chart type, measure, at most two groupings, order, two switches.
                 "graph_mode" => matches!(value.as_str(), "bar" | "line" | "pie"),
                 "graph_measure" => pivot_field(value),
@@ -210,6 +223,10 @@ impl RedirectPolicy {
             "pivot_sort",
             "calendar_scale",
             "calendar_date",
+            "gantt_scale",
+            "gantt_date",
+            "gantt_offset",
+            "gantt_query",
             "graph_mode",
             "graph_measure",
             "graph_groupby",

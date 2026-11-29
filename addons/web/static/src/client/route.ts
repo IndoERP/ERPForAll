@@ -9,7 +9,7 @@ export interface Route {
   menu?: string;
   model?: string;
   id?: string;
-  view_type?: "list" | "form" | "pivot" | "calendar" | "graph" | "kanban" | "hierarchy" | "activity" | "map";
+  view_type?: "list" | "form" | "pivot" | "calendar" | "gantt" | "graph" | "kanban" | "hierarchy" | "activity" | "map";
   active_id?: string;
   cids?: string[];
   search?: string;
@@ -30,6 +30,10 @@ export interface Route {
   /** Calendar state: the scale and the day it shows (`YYYY-MM-DD`). */
   calendar_scale?: "day" | "week" | "month" | "year";
   calendar_date?: string;
+  gantt_scale?: "day" | "week" | "month";
+  gantt_date?: string;
+  gantt_offset?: string;
+  gantt_query?: string;
   /** Graph state: what differs from the arch (chart type, measure, groupings, order, stacking, cumulation). */
   graph_mode?: string;
   graph_measure?: string;
@@ -65,7 +69,7 @@ export function rpcId(value: string): number {
   if (!Number.isSafeInteger(id)) throw new ClientError("unsupported", "This record identifier exceeds the browser's safe integer range.");
   return id;
 }
-const queryKeys = ["debug", "menu", "model", "id", "view_type", "active_id", "search", "search_facets", "search_filters", "search_groupby", "method_action", "list_tab", "search_panel", "pivot_rows", "pivot_cols", "pivot_measures", "pivot_open", "pivot_sort", "calendar_scale", "calendar_date", "graph_mode", "graph_measure", "graph_groupby", "graph_order", "graph_stacked", "graph_cumulated", "kanban_fold", "kanban_scope"] as const;
+const queryKeys = ["debug", "menu", "model", "id", "view_type", "active_id", "search", "search_facets", "search_filters", "search_groupby", "method_action", "list_tab", "search_panel", "pivot_rows", "pivot_cols", "pivot_measures", "pivot_open", "pivot_sort", "calendar_scale", "calendar_date", "gantt_scale", "gantt_date", "gantt_offset", "gantt_query", "graph_mode", "graph_measure", "graph_groupby", "graph_order", "graph_stacked", "graph_cumulated", "kanban_fold", "kanban_scope"] as const;
 const routeKeys = new Set<string>(["action", ...queryKeys, "cids"]);
 const diagnosticKeys = new Set<string>([...routeKeys, "url", "path", "hash"]);
 const byteLength = (value: string): number => new TextEncoder().encode(value).length;
@@ -149,9 +153,12 @@ function validate(route: Route): void {
       case "model":
         if (value.length > 128 || !/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/.test(value)) return fail(key);
         break;
-      case "view_type": if (value !== "list" && value !== "form" && value !== "pivot" && value !== "calendar" && value !== "graph" && value !== "kanban" && value !== "hierarchy" && value !== "activity" && value !== "map") return fail(key); break;
+      case "view_type": if (value !== "list" && value !== "form" && value !== "pivot" && value !== "calendar" && value !== "gantt" && value !== "graph" && value !== "kanban" && value !== "hierarchy" && value !== "activity" && value !== "map") return fail(key); break;
       case "calendar_scale": if (value !== "day" && value !== "week" && value !== "month" && value !== "year") return fail(key); break;
-      case "calendar_date": if (!calendarDate(value)) return fail(key); break;
+      case "gantt_scale": if (value !== "day" && value !== "week" && value !== "month") return fail(key); break;
+      case "gantt_offset": if (!/^(0|[1-9][0-9]{0,9})$/.test(value) || Number(value) > 2147483647) return fail(key); break;
+      case "gantt_query": if (Array.from(value).length > 120) return fail(key); break;
+      case "gantt_date": case "calendar_date": if (!calendarDate(value)) return fail(key); break;
       case "graph_mode": if (value !== "bar" && value !== "line" && value !== "pie") return fail(key); break;
       case "graph_measure": if (!pivotField(value)) return fail(key); break;
       case "graph_groupby": if (!pivotSpecs(value, false) || value.split(",").length > 2) return fail(key); break;

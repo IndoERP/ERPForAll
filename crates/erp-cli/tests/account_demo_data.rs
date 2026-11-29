@@ -262,6 +262,7 @@ fn force_demo_reloads_cleanly_on_demo_database_and_ships_complete_demo_defaults(
             .require_sql_objects([&erp_addon_account::reconcile::history_guard::MANIFEST])
             .require_sql_uninstall_guards([&erp_addon_account::reconcile::history_guard::UNINSTALL])
             .view_types(erp_addon_web::view_type_contributions())
+            .view_types(erp_addon_web_gantt::view_type_contributions())
             .native_artifact_identities(identities)
             .code([
                 &erp_addon_base::ADDON,
@@ -274,6 +275,7 @@ fn force_demo_reloads_cleanly_on_demo_database_and_ships_complete_demo_defaults(
                 &erp_addon_account::ADDON,
                 &erp_addon_account_mail::ADDON,
                 &erp_addon_reporting::ADDON,
+                &erp_addon_web_gantt::ADDON,
                 &erp_addon_hr::ADDON,
                 &erp_addon_purchase::ADDON,
                 &erp_addon_purchase_mail::ADDON,

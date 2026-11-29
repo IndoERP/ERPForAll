@@ -50,9 +50,7 @@ impl DescriptionPayload {
                     "Builtin view belongs to a different construction budget",
                 ));
             }
-            let root_schema = crate::builtin_schemas::builtin_root(kind).ok_or_else(|| {
-                refuse(budget, "The gantt view type has no builtin wire adapter.")
-            })?;
+            let root_schema = crate::builtin_schemas::builtin_root(kind);
             if !std::ptr::eq(self.schema.root_node(), root_schema) {
                 return Err(refuse(
                     budget,
@@ -70,12 +68,7 @@ impl DescriptionPayload {
                 wire::ViewType::Hierarchy => "web.hierarchy",
                 wire::ViewType::Activity => "web.activity",
                 wire::ViewType::Map => "web.map",
-                _ => {
-                    return Err(refuse(
-                        budget,
-                        "The gantt view type has no builtin wire adapter.",
-                    ));
-                }
+                wire::ViewType::Gantt => "web.gantt",
             };
             let legacy_renderer = matches!(
                 (kind, renderer),
@@ -109,12 +102,7 @@ impl DescriptionPayload {
                 wire::ViewType::Hierarchy => "hierarchy",
                 wire::ViewType::Activity => "activity",
                 wire::ViewType::Map => "map",
-                _ => {
-                    return Err(refuse(
-                        budget,
-                        "The gantt view type has no builtin wire adapter.",
-                    ));
-                }
+                wire::ViewType::Gantt => "gantt",
             };
             let root_source = source
                 .get(root as usize)
@@ -1183,6 +1171,29 @@ impl Output {
                     label: self.optional_text(object, "label")?,
                 }
             }
+            "gantt" => {
+                let field = |output: &mut Self, key| {
+                    optional(object, key)
+                        .map(|value| output.field(value))
+                        .transpose()
+                };
+                wire::ViewNode::Gantt {
+                    date_start: self.field(required(object, "date_start")?)?,
+                    date_stop: self.field(required(object, "date_stop")?)?,
+                    group_by: field(self, "group_by")?,
+                    label_field: field(self, "label_field")?,
+                    color: field(self, "color")?,
+                    label: self.optional_text(object, "label")?,
+                    default_scale: match text_value(object, "default_scale")? {
+                        "day" => wire::GanttScale::Day,
+                        "week" => wire::GanttScale::Week,
+                        "month" => wire::GanttScale::Month,
+                        _ => return Err(invalid("Unsupported Gantt scale")),
+                    },
+                    expand_groups: boolean(required(object, "expand_groups")?)?,
+                    create: boolean(required(object, "create")?)?,
+                }
+            }
             "map" => wire::ViewNode::Map {
                 latitude: self.field(required(object, "latitude")?)?,
                 longitude: self.field(required(object, "longitude")?)?,
@@ -1469,7 +1480,8 @@ fn children(node: &wire::ViewNode) -> &[u32] {
         | wire::ViewNode::Hierarchy { children, .. }
         | wire::ViewNode::Activity { children, .. }
         | wire::ViewNode::SearchGroup { children, .. } => children,
-        wire::ViewNode::Map { .. }
+        wire::ViewNode::Gantt { .. }
+        | wire::ViewNode::Map { .. }
         | wire::ViewNode::Dashboard { .. }
         | wire::ViewNode::Field { .. }
         | wire::ViewNode::Chatter { .. }
@@ -1561,6 +1573,7 @@ fn validate_layout(
     use wire::ViewNode as N;
     let valid = match node {
         N::Form { .. }
+        | N::Gantt { .. }
         | N::Map { .. }
         | N::List { .. }
         | N::Search { .. }

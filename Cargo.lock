@@ -1614,6 +1614,7 @@ dependencies = [
  "erp-addon-base",
  "erp-addon-mail",
  "erp-addon-web",
+ "erp-addon-web-gantt",
  "erp-sdk",
  "toml 0.8.23",
 ]
@@ -1683,6 +1684,19 @@ dependencies = [
  "erp-addon-product",
  "erp-addon-stock",
  "erp-sdk",
+]
+
+[[package]]
+name = "erp-addon-project"
+version = "0.1.0"
+dependencies = [
+ "erp-addon-base",
+ "erp-addon-mail",
+ "erp-addon-web",
+ "erp-sdk",
+ "erp-testkit",
+ "tokio",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -2133,6 +2147,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "erp-addon-web-gantt"
+version = "0.1.0"
+dependencies = [
+ "erp-sdk",
+]
+
+[[package]]
 name = "erp-addon-web-map"
 version = "0.1.0"
 dependencies = [
@@ -2196,6 +2217,7 @@ dependencies = [
  "erp-addon-product",
  "erp-addon-product-mail",
  "erp-addon-product_expiry",
+ "erp-addon-project",
  "erp-addon-promotion",
  "erp-addon-purchase",
  "erp-addon-purchase-mail",
@@ -2221,6 +2243,7 @@ dependencies = [
  "erp-addon-uom",
  "erp-addon-valuation",
  "erp-addon-web",
+ "erp-addon-web-gantt",
  "erp-addon-web-map",
  "erp-data",
  "erp-expr",
@@ -2684,6 +2707,7 @@ dependencies = [
  "erp-addon-mail",
  "erp-addon-uom",
  "erp-addon-web",
+ "erp-addon-web-gantt",
  "erp-data",
  "erp-fields",
  "erp-modules",
@@ -2721,12 +2745,57 @@ dependencies = [
  "erp-addon-stock_account",
  "erp-addon-uom",
  "erp-addon-web",
+ "erp-addon-web-gantt",
  "erp-data",
  "erp-fields",
  "erp-modules",
  "erp-orm",
  "erp-registry",
  "erp-rpc",
+ "erp-sdk",
+ "erp-security",
+ "erp-testkit",
+ "erp-views",
+ "serde_json",
+ "tokio",
+ "tokio-postgres",
+]
+
+[[package]]
+name = "erp-suite-project"
+version = "0.1.0"
+dependencies = [
+ "erp-addon-account",
+ "erp-addon-account-mail",
+ "erp-addon-account-reporting",
+ "erp-addon-analytic",
+ "erp-addon-approvals",
+ "erp-addon-barcodes",
+ "erp-addon-barcodes_gs1_nomenclature",
+ "erp-addon-base",
+ "erp-addon-hr",
+ "erp-addon-mail",
+ "erp-addon-product",
+ "erp-addon-product-mail",
+ "erp-addon-project",
+ "erp-addon-purchase",
+ "erp-addon-purchase-mail",
+ "erp-addon-purchase_stock",
+ "erp-addon-reporting",
+ "erp-addon-sale",
+ "erp-addon-sale_stock",
+ "erp-addon-sales_team",
+ "erp-addon-stock",
+ "erp-addon-stock-mail",
+ "erp-addon-stock_account",
+ "erp-addon-uom",
+ "erp-addon-valuation",
+ "erp-addon-web",
+ "erp-addon-web-gantt",
+ "erp-data",
+ "erp-fields",
+ "erp-modules",
+ "erp-orm",
  "erp-sdk",
  "erp-security",
  "erp-testkit",

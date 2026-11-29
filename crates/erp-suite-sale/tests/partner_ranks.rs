@@ -529,7 +529,7 @@ fn a_sales_only_user_finds_customers_and_vendors_by_rank() {
 /// requires as `migrations/1.20/post-backfill_partner_ranks.sql` (a native step provides an entry
 /// of its version, stage and name).
 #[test]
-fn the_rank_backfill_is_the_required_post_step_of_account_1_18() {
+fn the_rank_backfill_is_the_required_post_step_of_account_1_20() {
     let version = erp_modules::migrations::parse_migration_folder_version("1.20").unwrap();
     let steps: Vec<(&str, &str)> = erp_data::migration::MIGRATIONS
         .iter()

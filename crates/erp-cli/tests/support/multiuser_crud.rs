@@ -780,6 +780,7 @@ pub const MANIFEST: &[ModelCase] = &[
     manager_only("res.groups.privilege", "Privilege"),
     reference("res.lang", "Language"),
     base_company("res.partner", "Contact", PARTNER_BASIS),
+    deferred("res.partner.bank", "base", false, TASK_SERVICE),
     reference("res.partner.category", "Partner Tag"),
     reference("res.partner.industry", "Industry"),
     fixture_owned(

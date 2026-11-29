@@ -38,11 +38,13 @@ fn system(db: &TestDb) -> ModuleSystem {
     ModuleSystem::builder(db.pool().clone(), index)
         .native_artifact_identities(identities)
         .view_types(erp_addon_web::view_type_contributions())
+        .view_types(erp_addon_web_gantt::view_type_contributions())
         .require_core_tables(erp_security::auth::core_tables())
         .require_core_tables(erp_addon_base::partner_hierarchy::core_tables())
         .code([
             &erp_addon_base::ADDON,
             &erp_addon_web::ADDON,
+            &erp_addon_web_gantt::ADDON,
             &erp_addon_mail::ADDON,
             &erp_addon_uom::ADDON,
             &erp_addon_hr::ADDON,
@@ -307,7 +309,9 @@ async fn install() {
             "hr_work_schedule_view_list",
             "report_employee_badge",
             "report_employee_badge_document",
+            "shift_calendar",
             "shift_form",
+            "shift_gantt",
             "shift_list",
             "shift_search",
         ]
@@ -521,7 +525,10 @@ async fn install() {
         ("hr.employee.type", &["list", "form"][..]),
         ("hr.work.location", &["list", "form"][..]),
         ("hr.work.schedule", &["list", "form"][..]),
-        ("hr.employee.shift", &["list", "form"][..]),
+        (
+            "hr.employee.shift",
+            &["calendar", "gantt", "list", "form", "search"][..],
+        ),
         ("hr.departure.reason", &["list", "form"][..]),
         ("hr.employee.category", &["list", "form"][..]),
         ("hr.employee.version", &["list", "form"][..]),

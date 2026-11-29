@@ -97,6 +97,7 @@ pub(crate) fn restrict_root(view: &mut wire::View, rights: ModelRights) -> Resul
             *records_draggable &= rights.write;
             *archivable &= rights.write;
         }
+        wire::ViewNode::Gantt { create, .. } => *create &= rights.create,
         wire::ViewNode::Calendar {
             create,
             edit,
@@ -148,6 +149,24 @@ mod tests {
         serde_json::to_value(&view.nodes[0]).expect("serializable root")
     }
 
+    #[test]
+    fn gantt_creation_respects_both_xml_and_model_access() {
+        for (xml, acl) in [(true, false), (true, true), (false, true)] {
+            let mut gantt = view(
+                serde_json::json!({"kind":"gantt", "date_start":{"model":"example.task","name":"start"},
+                "date_stop":{"model":"example.task","name":"stop"},"default_scale":"day","expand_groups":false,"create":xml}),
+            );
+            restrict_root(
+                &mut gantt,
+                ModelRights {
+                    create: acl,
+                    ..NONE
+                },
+            )
+            .unwrap();
+            assert_eq!(root(&gantt)["create"], xml && acl);
+        }
+    }
     #[test]
     fn denied_rights_turn_the_record_form_commands_off_and_drop_read_mode() {
         let mut form = view(serde_json::json!({

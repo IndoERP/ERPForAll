@@ -619,8 +619,46 @@ test("an operational dashboard opens on its cards while a bookmark for one recor
   expect(defaultViewType(views, undefined, [{ widget: "char" }])).toBe("list");
 });
 
-test.each(["graph", "pivot"])("a %s report opens its analysis and preserves direct record bookmarks", view => {
+test.each(["graph", "pivot", "calendar", "gantt"])("a %s action opens its declared view and preserves direct record bookmarks", view => {
   const views = [[1, view], [2, "list"], [3, "form"]];
   expect(defaultViewType(views, undefined)).toBe(view);
   expect(defaultViewType(views, "5")).toBe("form");
+});
+
+test("a native Gantt opens from its window action, updates its bookmark, and hides New for readers", async () => {
+  const fallback = mockNoteFetch();
+  const response = (data: unknown) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+  const field = (name: string) => ({ model: "test.note", name });
+  const column = noteDescription.fields["test.note"].name;
+  const description = {
+    ...noteDescription,
+    fields: { "test.note": {
+      name: column, starts: { ...column, type: "date", label: "Starts" }, ends: { ...column, type: "date", label: "Ends" },
+    } },
+    views: [...noteDescription.views, {
+      identity: { kind: "stored", id: 3 }, type: "gantt", renderer: "web.gantt", schema_major: 1, root: 0,
+      nodes: [{ kind: "gantt", date_start: field("starts"), date_stop: field("ends"), label_field: field("name"),
+        default_scale: "week", expand_groups: false, create: false }],
+    }],
+  };
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+    if (path.endsWith("erp_load_web_action_views") || path.endsWith("erp_load_web_action")) {
+      const action = { wire_major: 1, id: 20, name: "Schedule", model: "test.note", target: "current",
+        views: [{ id: 3, type: "gantt" }, { id: 2, type: "list" }, { id: 1, type: "form" }], domain: null, context: null };
+      return response(actionMetadata(path, action, description));
+    }
+    if (path.endsWith("web_search_read")) return response({ length: 0, records: [] });
+    return fallback(path, init);
+  });
+  history.replaceState(null, "", "/erp/action-20?gantt_date=2026-11-23");
+  const root = host();
+  app = new HumanApp(root, bootstrap);
+  await app.start();
+  expect(root.querySelector('[aria-label="gantt view"]')?.getAttribute("aria-current")).toBe("page");
+  expect(root.querySelector("[data-control-actions]")?.textContent).not.toContain("New");
+  const date = root.querySelector<HTMLInputElement>('input[aria-label="Go to date"]')!;
+  expect(date.value).toBe("2026-11-23");
+  date.value = "2026-12-07";
+  date.dispatchEvent(new Event("change", { bubbles: true }));
+  await vi.waitFor(() => expect(new URL(location.href).searchParams.get("gantt_date")).toBe("2026-12-07"));
 });

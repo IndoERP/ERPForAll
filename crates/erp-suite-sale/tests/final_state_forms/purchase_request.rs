@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Purchase actions on a fully installed procurement stack, including competing draft RFQs.
 use super::{installed, run};
-use erp_fields::{Cell, Decimal};
+use erp_fields::{Cell, Decimal, ErrorKind};
 use erp_orm::{Command, Env, RawVals, Records, SUPERUSER_ID, Transaction};
 use erp_sdk::Value;
 
@@ -121,16 +121,29 @@ fn conversion_respects_approved_demand_and_restores_only_an_open_request() {
             .call::<_, Value>(&mut tx, "action_approve", ())
             .await
             .unwrap_err();
-        assert_eq!(denied.kind(), erp_fields::ErrorKind::Access);
+        assert_eq!(denied.kind(), ErrorKind::Access);
         let _: Value = request.call(&mut tx, "action_approve", ()).await.unwrap();
-        assert!(
-            source
-                .write(
-                    &mut tx,
-                    RawVals::new().set_cell("price_unit", Cell::Decimal(Decimal::ONE))
-                )
-                .await
-                .is_err()
+        // A rejected ORM write poisons its transaction until rollback. Isolate the
+        // attempted edit so the RFQs below run on the original approved demand.
+        let denied = tx
+            .savepoint(async |tx| {
+                source
+                    .write(
+                        tx,
+                        RawVals::new().set_cell("price_unit", Cell::Decimal(Decimal::ONE)),
+                    )
+                    .await
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(denied.kind(), ErrorKind::Validation);
+        assert_eq!(
+            denied.message(),
+            "The request must have status draft for this operation."
+        );
+        assert_eq!(
+            source.cell(&mut tx, "price_unit").await.unwrap(),
+            Cell::Decimal(Decimal::from(100))
         );
         let (first, line) = quote(&mut tx, &env, &request).await;
         let (competing, _) = quote(&mut tx, &env, &request).await;
@@ -149,6 +162,7 @@ fn conversion_respects_approved_demand_and_restores_only_an_open_request() {
             .call::<_, ()>(&mut tx, "button_confirm", ())
             .await
             .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Validation);
         assert!(
             err.to_string()
                 .contains("exceed the approved purchase request"),
@@ -170,6 +184,7 @@ fn conversion_respects_approved_demand_and_restores_only_an_open_request() {
             .call::<_, ()>(&mut tx, "button_confirm", ())
             .await
             .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Validation);
         assert!(
             err.to_string().contains("approved, open purchase request"),
             "{err}"

@@ -17,6 +17,7 @@ fn attendance_views_render_with_the_native_contract() -> Result<(), Box<dyn std:
     let registry = erp_sdk::RegistryBuilder::new([
         &erp_addon_base::ADDON,
         &erp_addon_web::ADDON,
+        &erp_addon_web_gantt::ADDON,
         &erp_addon_mail::ADDON,
         &erp_addon_hr::ADDON,
     ])

@@ -25,7 +25,8 @@ fn amount(cell: &Cell, field: &str) -> Result<Decimal> {
     }
 }
 
-fn id_of(cell: &Cell, field: &str) -> Result<Option<i64>> {
+/// A record id of a cell, the origin of a new record included (an onchange works on one).
+pub(super) fn id_of(cell: &Cell, field: &str) -> Result<Option<i64>> {
     match cell {
         Cell::Null | Cell::Bool(false) => Ok(None),
         Cell::Id(id) => Ok(RecId::from_raw(*id)

@@ -13,6 +13,7 @@ members = [
     "addons/approvals",
     "addons/crm",
     "addons/sale_crm",
+    "addons/web_gantt",
     "addons/web_map",
     "addons/theme_office_blue",
     "addons/acceptance_notes",
@@ -48,6 +49,7 @@ members = [
     "addons/membership",
     "addons/point_of_sale",
     "addons/pos_restaurant",
+    "addons/project",
     # sample WebAssembly addons: Rust code packed as .erpaddon components
     "examples/wasm/sample_library_wasm",
     "examples/wasm/sample_library_wasm_policy",
@@ -127,6 +129,7 @@ erp-addon-membership = { path = "addons/membership" }
 erp-addon-point_of_sale = { path = "addons/point_of_sale" }
 erp-addon-pos_restaurant = { path = "addons/pos_restaurant" }
 erp-addon-sale_crm = { path = "addons/sale_crm" }
+erp-addon-web-gantt = { path = "addons/web_gantt" }
 erp-addon-web-map = { path = "addons/web_map" }
 erp-addon-theme-office-blue = { path = "addons/theme_office_blue" }
 erp-addon-acceptance-notes = { package = "addon-acceptance_notes", path = "addons/acceptance_notes" }
@@ -158,6 +161,7 @@ erp-addon-sale = { path = "addons/sale" }
 erp-addon-reporting = { path = "addons/reporting" }
 erp-addon-account-reporting = { path = "addons/account_reporting" }
 erp-addon-hr = { path = "addons/hr" }
+erp-addon-project = { path = "addons/project" }
 # Fixture addon crates (tests only)
 erp-addon-test_ext_a = { path = "crates/erp-test-models/addons/test_ext_a" }
 erp-addon-test_ext_b = { path = "crates/erp-test-models/addons/test_ext_b" }

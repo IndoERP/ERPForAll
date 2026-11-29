@@ -85,9 +85,7 @@ export async function workforceOverview(env: ClientActionEnvironment): Promise<C
     layout.append(scope);
     const links = section("Workspace", "hr-overview-panel hr-overview-links");
     links.append(shortcut("Employee directory", "contact", drill(directory, activeEmployees)));
-    links.append(shortcut("Shift schedule", "calendar-days", () => env.run(() => env.open({
-      type: "ir.actions.client", tag: "hr.shift_roster", name: "Shift Schedule",
-    }))));
+    links.append(shortcut("Shift schedule", "calendar-days", () => env.run(() => openMenu!("hr.shift_window"))));
     links.append(shortcut("Departments", "network", drill("hr.hr_department_action", [
       "|", ["company_id", "=", false], ["company_id", "=", company],
     ])));

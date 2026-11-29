@@ -378,7 +378,7 @@ impl ViewCatalogue {
     /// [`ViewError::InactiveViewOnPath`] for the path; [`ViewError::InView`] wrapping the parse or
     /// apply error of the view that failed.
     pub fn combine(&self, id: i64) -> ViewResult<CombinedView> {
-        self.combine_with(id, &mut ArchSource::Fresh, Budget::new(&self.limits))
+        self.combine_with(id, &mut ArchSource::Fresh, Budget::new(&self.limits), None)
     }
 
     /// Combines several views; equal to combining each one alone, but each arch is parsed once
@@ -395,6 +395,28 @@ impl ViewCatalogue {
     /// retention. An active combined arch and the next spec being parsed add their respective
     /// per-arch working allowances; they are checked before joining the retained set.
     pub fn combine_many(&self, ids: &[i64]) -> ViewResult<Vec<CombinedView>> {
+        self.combine_batch(ids, None)
+    }
+
+    /// Combine written views during a module load, deferring extension subtrees whose owners
+    /// have not loaded their data yet. Explicit targets and their required ancestors still apply.
+    /// The complete catalogue remains available for path, cycle and budget checks.
+    ///
+    /// # Errors
+    /// The same errors as [`Self::combine_many`] for the participating views.
+    pub fn combine_many_deferring(
+        &self,
+        ids: &[i64],
+        deferred: &HashSet<i64>,
+    ) -> ViewResult<Vec<CombinedView>> {
+        self.combine_batch(ids, Some(deferred))
+    }
+
+    fn combine_batch(
+        &self,
+        ids: &[i64],
+        deferred: Option<&HashSet<i64>>,
+    ) -> ViewResult<Vec<CombinedView>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -418,7 +440,7 @@ impl ViewCatalogue {
         let mut combined = Vec::with_capacity(ids.len());
         for &id in ids {
             let budget = Budget::within_batch(&self.limits, spent);
-            let view = self.combine_with(id, &mut cache, budget)?;
+            let view = self.combine_with(id, &mut cache, budget, deferred)?;
             spent = spent
                 .checked_add(view.evaluation_steps)
                 .ok_or_else(|| self.limits.exceeded(LimitKind::BatchSteps, None))?;
@@ -485,6 +507,7 @@ impl ViewCatalogue {
         &'a self,
         parent: usize,
         on_path: &'a HashSet<i64>,
+        deferred: Option<&'a HashSet<i64>>,
     ) -> impl DoubleEndedIterator<Item = usize> + 'a {
         let parent_view = &self.views[parent];
         self.children
@@ -498,7 +521,8 @@ impl ViewCatalogue {
                 on_path.contains(&v.id)
                     || (v.active
                         && matches!(v.inheritance, Inheritance::Extension { .. })
-                        && v.model == parent_view.model)
+                        && v.model == parent_view.model
+                        && deferred.is_none_or(|ids| !ids.contains(&v.id)))
             })
     }
 
@@ -507,6 +531,7 @@ impl ViewCatalogue {
         target: i64,
         source: &mut ArchSource,
         mut budget: Budget,
+        deferred: Option<&HashSet<i64>>,
     ) -> ViewResult<CombinedView> {
         let path = self.path(target)?;
         let on_path: HashSet<i64> = path.iter().map(|&i| self.views[i].id).collect();
@@ -526,7 +551,7 @@ impl ViewCatalogue {
         // Depth-first from the root, extensions before primary views (`_combine`): children are
         // pushed to the front in order, primary ones to the back.
         let (extensions, primaries): (Vec<usize>, Vec<usize>) = self
-            .applied_children(root, &on_path)
+            .applied_children(root, &on_path, deferred)
             .partition(|&i| matches!(self.views[i].inheritance, Inheritance::Extension { .. }));
         let mut queue: VecDeque<usize> = extensions.into_iter().chain(primaries).collect();
         while let Some(i) = queue.pop_front() {
@@ -544,7 +569,7 @@ impl ViewCatalogue {
             }
             .map_err(|e| in_view(view, e))?;
             applied.push(view.id);
-            for child in self.applied_children(i, &on_path).rev() {
+            for child in self.applied_children(i, &on_path, deferred).rev() {
                 match self.views[child].inheritance {
                     Inheritance::Primary { .. } => queue.push_back(child),
                     Inheritance::Extension { .. } | Inheritance::Root => queue.push_front(child),

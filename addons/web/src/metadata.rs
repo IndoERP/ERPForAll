@@ -1483,16 +1483,31 @@ async fn load_action(
     )?;
     admission.phase("action:text:reserve");
     let fields: &[&str] = if include_help {
-        &["name", "target", "views", "domain", "context", "help"]
+        &[
+            "name",
+            "target",
+            "views",
+            "domain",
+            "context",
+            "search_view_id",
+            "help",
+        ]
     } else {
-        &["name", "target", "views", "domain", "context"]
+        &[
+            "name",
+            "target",
+            "views",
+            "domain",
+            "context",
+            "search_view_id",
+        ]
     };
-    // Each source field apart from the computed JSON views is nullable text.
+    // The view list is JSON and the search view is a numeric relation.
     admission.source_rows(
         1,
         fields,
         stat_size(action_stats[6])?,
-        fields.len() - 1,
+        fields.len() - 2,
         0,
         0,
     )?;
@@ -1580,7 +1595,7 @@ async fn load_action(
         &model,
         &RegistryLookup(&env),
     )?;
-    Ok(wire::WindowAction::new(
+    let mut action = wire::WindowAction::new(
         wire_id(id)?,
         admission.format(format_args!("{}", text_value(row, "name")?))?,
         model,
@@ -1595,7 +1610,11 @@ async fn load_action(
             .transpose()?
     } else {
         None
-    }))
+    });
+    action.search_view_id = optional_id(row, "search_view_id")?
+        .map(wire_id)
+        .transpose()?;
+    Ok(action)
 }
 
 type ActionSources = (Option<wire::WireDocument>, Option<wire::WireDocument>);

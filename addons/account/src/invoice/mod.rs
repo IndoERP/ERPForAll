@@ -12,11 +12,14 @@
 //! (product lines take the journal's default account), fiscal positions, cash
 //! rounding, payments (the amount due is the total, the payment state `not_paid`).
 
+pub mod bank;
+mod header;
 mod onchange;
 pub mod post;
 mod settings;
 mod sync;
 
+pub(crate) use header::{clear_salesperson_on_type_change, fill_create_salesperson};
 pub(crate) use sync::fallback_account as partner_account;
 pub use sync::{sync_lines, sync_lines_redated};
 
