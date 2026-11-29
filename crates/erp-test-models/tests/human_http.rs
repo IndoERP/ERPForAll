@@ -734,6 +734,13 @@ impl erp_orm::PolicyProvider for ProductionPolicy {
 /// The support world on the production access policy and principal resolver, as `erp serve`
 /// composes them (`crates/erp-cli/src/human.rs`, `PolicySource::build`, `Resolver::for_registry`).
 async fn production_policy_world() -> support::World {
+    production_policy_world_on(support::builder).await
+}
+
+/// [`production_policy_world`] on the harness `builder` makes (its addons).
+async fn production_policy_world_on(
+    builder: fn() -> erp_testkit::HarnessBuilder,
+) -> support::World {
     use erp_orm::IntoPolicyProvider as _;
     let policy = Arc::new(ProductionPolicy {
         setup: erp_orm::StaticPolicy::AllowAll
@@ -741,8 +748,8 @@ async fn production_policy_world() -> support::World {
             .unwrap(),
         source: std::sync::OnceLock::new(),
     });
-    let registry = support::builder().registry_only().unwrap();
-    let h = support::builder()
+    let registry = builder().registry_only().unwrap();
+    let h = builder()
         .policy(Arc::clone(&policy) as Arc<dyn erp_orm::PolicyProvider>)
         .resolver(erp_security::resolver::Resolver::for_registry(&registry).unwrap())
         .build()
@@ -983,8 +990,9 @@ fn published_app(fixture: &Fixture, auth: &Arc<erp_security::auth::Auth>) -> axu
 
 /// shell access guard: a signed-in user outside `base.group_user` opening the shell as
 /// an HTML request gets the login-success page in place (200, `login` class, no bootstrap, no
-/// redirect, no cookie); a request that does not ask for HTML keeps the 403. No spec case covers
-/// the guard, so this test carries no spec tag.
+/// redirect, no cookie); a request that does not ask for HTML keeps the 403. This world has no
+/// `web` addon, so no portal-capable client action: the refusal is the one from before the portal
+/// shell. No spec case covers the guard, so this test carries no spec tag.
 #[tokio::test]
 async fn portal_user_opening_the_shell_gets_the_login_success_page() {
     let world = production_policy_world().await;
@@ -1778,4 +1786,227 @@ async fn external_web_login_provisions_only_the_configured_portal_company() {
     tx.rollback().await.unwrap();
     task.abort();
     world.h.cleanup().await.unwrap();
+}
+
+// Client actions this test binary declares in `base`'s namespace (`base` is the declaring addon, as in
+// `crates/erp-cli/tests/client_actions.rs`): one portal-capable, one internal-only.
+use erp_addon_base::ADDON;
+const PORTAL_TAG: &str = "base.test_portal_tasks";
+const INTERNAL_TAG: &str = "base.test_internal_board";
+fn accept_params<'a>(
+    _env: &'a erp_sdk::Env,
+    _tx: &'a mut erp_sdk::Transaction,
+    params: &'a erp_sdk::serde_json::Map<String, erp_sdk::serde_json::Value>,
+) -> erp_sdk::BoxFuture<
+    'a,
+    erp_sdk::Result<erp_sdk::serde_json::Map<String, erp_sdk::serde_json::Value>>,
+> {
+    Box::pin(async move { Ok(params.clone()) })
+}
+fn portal_test_tags() -> erp_sdk::Result<Vec<erp_sdk::client_actions::ClientActionDecl>> {
+    use erp_sdk::client_actions::ClientActionDecl;
+    Ok(vec![
+        ClientActionDecl::new(PORTAL_TAG, "Portal tasks", accept_params)?.portal(),
+        ClientActionDecl::new(INTERNAL_TAG, "Internal board", accept_params)?,
+    ])
+}
+erp_sdk::client_action_declarations!(portal_test_tags);
+
+/// The login world with `web` installed: its `ir.actions.client` method lists the portal actions.
+fn web_builder() -> erp_testkit::HarnessBuilder {
+    erp_testkit::Harness::builder([
+        &erp_addon_base::ADDON,
+        &erp_data::model_data::ADDON,
+        &erp_addon_web::ADDON,
+    ])
+    .with_decls([erp_data::ir_model_data_decl()])
+    .require_core_tables(erp_security::auth::core_tables())
+    .identify_transactions()
+}
+
+/// The portal shell fixture: a portal action, an internal action, read access to client actions for
+/// `base.group_portal` (what an addon shipping portal screens grants), and an active `en_US`.
+struct PortalShell {
+    portal_action: i64,
+    internal_action: i64,
+}
+
+async fn client_action(tx: &mut erp_sdk::Transaction, name: &str, tag: &str) -> i64 {
+    support::create(
+        tx,
+        "ir.actions.client",
+        &[("name", support::s(name)), ("tag", support::s(tag))],
+    )
+    .await
+}
+
+async fn portal_shell_fixture(h: &erp_testkit::Harness, portal_group: i64) -> PortalShell {
+    let mut tx = h.begin().await.unwrap();
+    let portal_action = client_action(&mut tx, "Portal tasks", PORTAL_TAG).await;
+    let internal_action = client_action(&mut tx, "Internal board", INTERNAL_TAG).await;
+    let rows = tx
+        .query(
+            "SELECT id FROM ir_model WHERE model = 'ir.actions.client'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let model: i64 = rows[0].get(0);
+    support::create(
+        &mut tx,
+        "ir.access",
+        &[
+            ("name", support::s("Portal reads client actions")),
+            ("model_id", support::int(model)),
+            ("group_id", support::int(portal_group)),
+            ("operation", support::s("r")),
+        ],
+    )
+    .await;
+    let languages = tx
+        .query(
+            "SELECT 1 FROM res_lang WHERE code = 'en_US' AND active",
+            &[],
+        )
+        .await
+        .unwrap();
+    if languages.is_empty() {
+        support::create(
+            &mut tx,
+            "res.lang",
+            &[
+                ("name", support::s("English (US)")),
+                ("code", support::s("en_US")),
+                ("url_code", support::s("en")),
+                ("active", erp_sdk::Value::Bool(true)),
+                ("direction", support::s("ltr")),
+                ("date_format", support::s("%m/%d/%Y")),
+                ("time_format", support::s("%H:%M:%S")),
+                ("week_start", support::s("7")),
+                ("grouping", support::s("[3,0]")),
+                ("decimal_point", support::s(".")),
+                ("thousands_sep", support::s(",")),
+            ],
+        )
+        .await;
+    }
+    tx.commit().await.unwrap();
+    PortalShell {
+        portal_action,
+        internal_action,
+    }
+}
+
+/// The JSON of the page's `erp-bootstrap` document, when the page has one.
+fn bootstrap_of(html: &str) -> Option<serde_json::Value> {
+    let json = html
+        .split("id=\"erp-bootstrap\">")
+        .nth(1)?
+        .split("</script>")
+        .next()?;
+    Some(serde_json::from_str(json).unwrap())
+}
+
+/// The portal shell: a portal user with a portal-capable client action they may read gets a shell
+/// that lists exactly those actions (no internal-only tag, no company names, `internal: false`), on
+/// `/erp` and on the address of one of them; any other action address, an address naming a menu or a
+/// view, and a user who may read no portal action keep the internal-only refusal. The login sends the
+/// portal user to the shell instead of the login-success page.
+#[tokio::test]
+async fn portal_user_with_a_portal_action_gets_the_portal_shell_and_nothing_else() {
+    let world = production_policy_world_on(web_builder).await;
+    let portal = base_group(&world.h, "group_portal").await;
+    let public = base_group(&world.h, "group_public").await;
+    let shell = portal_shell_fixture(&world.h, portal).await;
+    user_in_groups(&world.h, "pat", "pat-pw", &[portal]).await;
+    user_in_groups(&world.h, "pub", "pub-pw", &[public]).await;
+    let fixture = fixture();
+    let auth = Arc::new(world.auth);
+    let router = published_app(&fixture, &auth);
+    let (prefs, token) = login_page_prefs(&router).await;
+    let html_accept = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8";
+    let cookies_of = |login: &erp_security::auth::Login| {
+        format!(
+            "{prefs}; session_id=test.{}",
+            login.session().secret().to_cookie().as_str()
+        )
+    };
+    let pat = cookies_of(&support::login(&auth, "pat", "pat-pw").await.unwrap());
+
+    // The shell and the portal action's own address serve the portal bootstrap.
+    let portal_address = format!("/erp/action-{}", shell.portal_action);
+    for address in ["/erp", portal_address.as_str()] {
+        let (status, _, html) =
+            send(&router, get_accepting(address, html_accept, Some(&pat))).await;
+        assert_eq!(status, StatusCode::OK, "{address}: {html}");
+        let bootstrap = bootstrap_of(&html);
+        assert!(bootstrap.is_some(), "{address}: {html}");
+        let bootstrap = bootstrap.unwrap();
+        assert_eq!(bootstrap["identity"]["internal"], false, "{bootstrap}");
+        assert_eq!(bootstrap["identity"]["name"], "pat", "{bootstrap}");
+        assert_eq!(
+            bootstrap["portal_actions"],
+            serde_json::json!([{"id": shell.portal_action, "name": "Portal tasks", "tag": PORTAL_TAG}]),
+            "{bootstrap}"
+        );
+        assert_eq!(bootstrap["companies"], serde_json::json!([]), "{bootstrap}");
+        assert!(!html.contains(INTERNAL_TAG), "{html}");
+        assert!(!html.contains("Login successful."), "{html}");
+    }
+
+    // Any other address keeps the internal-only refusal: an internal action, a view, a menu.
+    let refused = [
+        format!("/erp/action-{}", shell.internal_action),
+        format!("/erp/action-{}?view_type=list", shell.portal_action),
+        format!("/erp/action-{}?menu=1", shell.portal_action),
+        format!("/erp/action-{}?model=res.partner&id=1", shell.portal_action),
+    ];
+    for address in &refused {
+        let (status, _, html) =
+            send(&router, get_accepting(address, html_accept, Some(&pat))).await;
+        assert_eq!(status, StatusCode::OK, "{address}: {html}");
+        assert!(
+            html.contains("<h1>Login successful.</h1>"),
+            "{address}: {html}"
+        );
+        assert!(bootstrap_of(&html).is_none(), "{address}: {html}");
+        let (status, _, _) = send(
+            &router,
+            get_accepting(address, "application/json", Some(&pat)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{address}");
+    }
+
+    // A non-internal user who may read no portal action: refused exactly as before.
+    let public_user = cookies_of(&support::login(&auth, "pub", "pub-pw").await.unwrap());
+    let (status, _, html) = send(
+        &router,
+        get_accepting("/erp", html_accept, Some(&public_user)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("<h1>Login successful.</h1>"), "{html}");
+    assert!(bootstrap_of(&html).is_none(), "{html}");
+
+    // The login lands the portal user on the shell, the other one on the login-success page.
+    for (login, password, expected) in [
+        ("pat", "pat-pw", "/erp"),
+        ("pub", "pub-pw", "/erp/login_successful"),
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/erp/login")
+            .header("x-erp-proxy-token", PROXY_TOKEN)
+            .header("cookie", prefs.as_str())
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!(
+                "db=test&login={login}&password={password}&redirect=%2Ferp%2Faction-{}&csrf_token={token}",
+                shell.internal_action
+            )))
+            .unwrap();
+        let (status, headers, body) = send(&router, request).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{login}: {body}");
+        assert_eq!(headers["location"], expected, "{login}");
+    }
 }

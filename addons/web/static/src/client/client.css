@@ -5852,3 +5852,15 @@ select.styled-select::picker-icon { display: none; }
 .password-dialog .password-reset-target { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 .password-dialog .password-reset-target legend { font-weight: 600; padding: 0; margin-bottom: .65rem; overflow-wrap: anywhere; }
 .password-dialog > .content-sheet { padding-bottom: 1.25rem; }
+/* The portal shell (portal-shell.ts): a minimal header over one portal action's screen. */
+.portal-header { display: flex; align-items: center; gap: 16px; min-height: 48px; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.portal-brand { flex-shrink: 0; font-size: 16px; }
+.portal-tabs { display: flex; flex: 1; gap: 4px; min-width: 0; overflow-x: auto; }
+.portal-tab { border: 0; border-bottom: 2px solid transparent; background: none; padding: 12px 10px; cursor: pointer; white-space: nowrap; }
+.portal-tab[aria-selected="true"] { border-bottom-color: var(--accent); font-weight: 600; }
+.portal-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.portal-user-menu { position: relative; flex-shrink: 0; }
+.portal-user-menu summary { cursor: pointer; padding: 8px; }
+.portal-user-menu form { position: absolute; right: 0; z-index: 10; padding: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; }
+.portal-content { padding: 16px; }
+.portal-error { color: var(--danger); }

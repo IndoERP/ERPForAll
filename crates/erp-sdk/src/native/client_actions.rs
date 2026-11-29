@@ -4,7 +4,11 @@
 //! An addon that ships a whole-screen client action declares its tag here, with a validator for the
 //! parameters of `ir.actions.client.params`. The server serves an `ir.actions.client` (menu, direct open,
 //! action result) only for a tag an installed addon declared; the browser binds the same tag to code with
-//! `registerClientAction`..
+//! `registerClientAction`.
+//!
+//! A tag is for internal users unless its declaration says [`ClientActionDecl::portal`]: only such a tag may be
+//! opened by a portal user, in the web client's portal shell (no menus, no apps). The flag grants no data access; the
+//! action record and everything its screen reads still go through the caller's access rules.
 use crate::serde_json::{Map, Value as Json};
 use crate::{AddonDescriptor, BoxFuture, Env, Error, Registry, Result, Transaction};
 use std::collections::BTreeMap;
@@ -26,11 +30,13 @@ pub struct ClientActionDecl {
     tag: &'static str,
     label: &'static str,
     validate: ParamsValidator,
+    portal: bool,
 }
 impl std::fmt::Debug for ClientActionDecl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClientActionDecl")
             .field("tag", &self.tag)
+            .field("portal", &self.portal)
             .finish_non_exhaustive()
     }
 }
@@ -65,7 +71,20 @@ impl ClientActionDecl {
             tag,
             label,
             validate,
+            portal: false,
         })
+    }
+    /// Let portal users (outside `base.group_user`) open this action in the web client's portal shell.
+    /// Opt-in: a declaration without it stays internal-only. It adds no permission: the portal user still
+    /// needs read access to the `ir.actions.client` record and to whatever the screen reads.
+    #[must_use]
+    pub const fn portal(mut self) -> Self {
+        self.portal = true;
+        self
+    }
+    /// Whether portal users may open this action ([`Self::portal`]).
+    pub const fn is_portal(&self) -> bool {
+        self.portal
     }
     /// The tag.
     pub const fn tag(&self) -> &'static str {
@@ -137,6 +156,13 @@ impl ClientActionRegistry {
     pub fn get(&self, tag: &str) -> Option<&ClientActionDecl> {
         self.tags.get(tag)
     }
+    /// The declared tags portal users may open ([`ClientActionDecl::portal`]), in tag order.
+    pub fn portal_tags(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.tags
+            .values()
+            .filter(|decl| decl.portal)
+            .map(|decl| decl.tag)
+    }
     /// Run the tag's validator on `params`: the normalized parameters.
     /// # Errors
     /// `Validation` naming the tag when no installed addon declares it; the validator's own error.
@@ -207,4 +233,54 @@ pub fn registry_of(registry: &Registry) -> Result<ClientActionRegistry> {
         }
     }
     Ok(ClientActionRegistry { tags })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn accept<'a>(
+        _env: &'a Env,
+        _tx: &'a mut Transaction,
+        params: &'a Map<String, Json>,
+    ) -> BoxFuture<'a, Result<Map<String, Json>>> {
+        Box::pin(async move { Ok(params.clone()) })
+    }
+
+    #[test]
+    fn a_declaration_is_internal_only_unless_marked_portal() {
+        let internal = ClientActionDecl::new("demo.board", "Board", accept).unwrap();
+        let portal = ClientActionDecl::new("demo.my_tasks", "My tasks", accept)
+            .unwrap()
+            .portal();
+        assert!(!internal.is_portal());
+        assert!(portal.is_portal());
+        assert_eq!(portal.tag(), "demo.my_tasks");
+        assert_eq!(portal.label(), "My tasks");
+        assert!(format!("{portal:?}").contains("portal: true"));
+    }
+
+    #[test]
+    fn the_registry_lists_only_portal_tags_in_tag_order() {
+        let decls = [
+            ClientActionDecl::new("demo.zeta", "Zeta", accept)
+                .unwrap()
+                .portal(),
+            ClientActionDecl::new("demo.board", "Board", accept).unwrap(),
+            ClientActionDecl::new("demo.alpha", "Alpha", accept)
+                .unwrap()
+                .portal(),
+        ];
+        let registry = ClientActionRegistry {
+            tags: decls.iter().map(|decl| (decl.tag, *decl)).collect(),
+        };
+        assert_eq!(
+            registry.portal_tags().collect::<Vec<_>>(),
+            ["demo.alpha", "demo.zeta"]
+        );
+        let empty = ClientActionRegistry {
+            tags: BTreeMap::new(),
+        };
+        assert_eq!(empty.portal_tags().count(), 0);
+    }
 }

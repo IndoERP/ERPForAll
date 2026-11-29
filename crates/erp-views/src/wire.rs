@@ -128,7 +128,11 @@ object!(/// Authenticated, authorized no-store shell bootstrap.
         csrf: Csrf, renderers: Vec<Renderer>,
         #[serde(default)] attachment_limits: Option<AttachmentUploadLimits>,
         #[serde(default)] rpc_body_bytes: Option<u32>,
-        #[serde(default)] thread_reconnect_ms: Option<[u32; 2]> });
+        #[serde(default)] thread_reconnect_ms: Option<[u32; 2]>,
+        #[serde(default, deserialize_with="present_optional", skip_serializing_if = "Option::is_none")] #[cfg_attr(feature="schema-gen", ts(optional))] portal_actions: Option<Vec<PortalAction>> });
+object!(/// A client action a portal user may open (`Bootstrap.portal_actions`, present only in a portal user's shell,
+    /// which then has no menus and opens nothing else), in the shell's tab order.
+    PortalAction { id: WireId, name: String, tag: String });
 object!(/// Effective upload policy; absent runtime is represented by a null bootstrap member.
     AttachmentUploadLimits { max_file_bytes: u32, inline_max_bytes: u32 });
 impl AttachmentUploadLimits {

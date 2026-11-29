@@ -285,6 +285,7 @@ mod mcp;
 mod page_brand;
 mod password_change;
 mod pivot_export;
+mod portal_shell;
 mod report;
 mod reporting_export;
 mod session_api_key;
@@ -1546,9 +1547,17 @@ impl WebApp {
                             .has_group(&env, "base.group_user")
                             .await
                             .map_err(auth_error)?;
+                        // A portal user with a portal-capable client action lands on the portal shell.
+                        let opens_portal = !internal_user
+                            && !portal_shell::portal_actions(&mut begun.tx)
+                                .await
+                                .map_err(auth_error)?
+                                .is_empty();
                         begun.tx.rollback().await.map_err(auth_error)?;
                         let destination = if internal_user {
                             destination.as_str()
+                        } else if opens_portal {
+                            routes::ERP
                         } else {
                             "/erp/login_successful"
                         };
@@ -1707,6 +1716,23 @@ impl WebApp {
                     .await
                     .map_err(auth_error)?;
                 if !internal_user {
+                    // A portal user gets the portal shell when the addons give them a portal-capable client
+                    // action and the address names nothing else; otherwise the internal-only refusal below.
+                    let portal = portal_shell::portal_actions(&mut begun.tx)
+                        .await
+                        .map_err(auth_error)?;
+                    if !portal.is_empty() && portal_shell::portal_route(&canonical, &portal) {
+                        let document = self
+                            .portal_bootstrap(&mut begun.tx, &signer, &prefs, portal)
+                            .await?;
+                        begun.tx.rollback().await.map_err(auth_error)?;
+                        drop(begun.tx);
+                        let mut result = self.document("erp-bootstrap", &document).await?;
+                        self.set_cookie(&mut result, "prefs", prefs_cookie, PREFS_LIFETIME_SECS)?;
+                        return self
+                            .rotate_document_cookie(result, &auth, &begun.session, &secret)
+                            .await;
+                    }
                     begun.tx.rollback().await.map_err(auth_error)?;
                     if !accepts_html(headers) {
                         return Err(response(
@@ -2305,6 +2331,71 @@ impl WebApp {
             let parent_id = parent_id.filter(|parent| ids.contains(parent));
             companies.push(serde_json::json!({"id":id,"name":name,"parent_id":parent_id}));
         }
+        let (name, locale) = self.user_locale(tx, &env).await?;
+        let current = env.company_id().map_err(auth_error)?.ok_or_else(internal)?;
+        let attachment_limits = match &self.attachment_policy {
+            Some(provider) => Some(provider.load(tx).await.map_err(auth_error)?),
+            None => None, // No provider composed: bootstrap explicitly carries no policy snapshot.
+        };
+        let limits = self.config.startup_limits();
+        let thread_reconnect = (self.thread_feed.is_some()
+            && env.registry().model("mail.thread").is_some())
+        .then(|| [limits.ws_retry_initial_ms(), limits.ws_retry_max_ms()]);
+        let document = serde_json::json!({"thread_reconnect_ms":thread_reconnect,"wire_major":1,"registry_version":env.registry().generation().to_string(),
+            "attachment_limits":attachment_limits,"rpc_body_bytes":self.config.startup_limits().rpc_body_bytes(),
+            "asset_version":self.assets.version(),"identity":{"uid":env.uid(),"name":name,"internal":true},
+            "companies":companies,"current_company_id":current,"allowed_company_ids":ids,"active_company_ids":active,
+            "locale":locale,
+            "csrf":{"logout":signer.csrf(prefs,now()?).map_err(|_| internal())?},
+            "renderers":[{"key":"web.list","schema_major":1},{"key":"web.form","schema_major":1}]});
+        serde_json::from_value(document).map_err(|_| internal())
+    }
+    /// The bootstrap of a portal user's shell ([`portal_shell`]): identity, locale, company ids and the portal
+    /// actions, nothing else. No company names (the user may have no company read), no menus, no stored company
+    /// choice, no attachment or thread policy: the portal screens ask the server for what they show.
+    async fn portal_bootstrap(
+        &self,
+        tx: &mut erp_orm::Transaction,
+        signer: &PrefsSigner,
+        prefs: &SignedPrefs,
+        portal_actions: Vec<erp_views::wire::PortalAction>,
+    ) -> HttpResult<erp_views::wire::Bootstrap> {
+        let env = tx.env();
+        let ids: Vec<i64> = env
+            .principal()
+            .resolution()
+            .all_companies()
+            .iter()
+            .map(|id| id.get())
+            .collect();
+        let active: Vec<i64> = env
+            .companies()
+            .map_err(auth_error)?
+            .iter()
+            .map(|id| id.get())
+            .collect();
+        if ids.is_empty() || active.is_empty() {
+            return Err(response(
+                StatusCode::FORBIDDEN,
+                "The user has no allowed company",
+            ));
+        }
+        let current = env.company_id().map_err(auth_error)?.ok_or_else(internal)?;
+        let (name, locale) = self.user_locale(tx, &env).await?;
+        let document = serde_json::json!({"wire_major":1,"registry_version":env.registry().generation().to_string(),
+            "asset_version":self.assets.version(),"identity":{"uid":env.uid(),"name":name,"internal":false},
+            "companies":[],"current_company_id":current,"allowed_company_ids":ids,"active_company_ids":active,
+            "locale":locale,"csrf":{"logout":signer.csrf(prefs,now()?).map_err(|_| internal())?},
+            "renderers":[],"attachment_limits":null,"rpc_body_bytes":self.config.startup_limits().rpc_body_bytes(),
+            "thread_reconnect_ms":null,"portal_actions":portal_actions});
+        serde_json::from_value(document).map_err(|_| internal())
+    }
+    /// The signed-in user's name and locale (`Bootstrap.locale`), read from their own user row and language.
+    async fn user_locale(
+        &self,
+        tx: &mut erp_orm::Transaction,
+        env: &erp_orm::Env,
+    ) -> HttpResult<(String, serde_json::Value)> {
         let context = erp_security::auth::user_context(tx, env.user_id())
             .await
             .map_err(auth_error)?
@@ -2327,28 +2418,13 @@ impl WebApp {
         })?;
         let grouping: String = language.try_get(2).map_err(|_| internal())?;
         let grouping: Vec<u8> = serde_json::from_str(&grouping).map_err(|_| internal())?;
-        let current = env.company_id().map_err(auth_error)?.ok_or_else(internal)?;
-        let attachment_limits = match &self.attachment_policy {
-            Some(provider) => Some(provider.load(tx).await.map_err(auth_error)?),
-            None => None, // No provider composed: bootstrap explicitly carries no policy snapshot.
-        };
-        let limits = self.config.startup_limits();
-        let thread_reconnect = (self.thread_feed.is_some()
-            && env.registry().model("mail.thread").is_some())
-        .then(|| [limits.ws_retry_initial_ms(), limits.ws_retry_max_ms()]);
-        let document = serde_json::json!({"thread_reconnect_ms":thread_reconnect,"wire_major":1,"registry_version":env.registry().generation().to_string(),
-            "attachment_limits":attachment_limits,"rpc_body_bytes":self.config.startup_limits().rpc_body_bytes(),
-            "asset_version":self.assets.version(),"identity":{"uid":env.uid(),"name":name,"internal":true},
-            "companies":companies,"current_company_id":current,"allowed_company_ids":ids,"active_company_ids":active,
-            "locale":{"lang":context.lang(),"tz":context.tz().unwrap_or("UTC"),
-                "direction":language.try_get::<_,String>(5).map_err(|_| internal())?,
-                "decimal_point":language.try_get::<_,String>(0).map_err(|_| internal())?,
-                "thousands_sep":language.try_get::<_,String>(1).map_err(|_| internal())?,"grouping":grouping,
-                "date_format":language.try_get::<_,String>(3).map_err(|_| internal())?,
-                "time_format":language.try_get::<_,String>(4).map_err(|_| internal())?},
-            "csrf":{"logout":signer.csrf(prefs,now()?).map_err(|_| internal())?},
-            "renderers":[{"key":"web.list","schema_major":1},{"key":"web.form","schema_major":1}]});
-        serde_json::from_value(document).map_err(|_| internal())
+        let locale = serde_json::json!({"lang":context.lang(),"tz":context.tz().unwrap_or("UTC"),
+            "direction":language.try_get::<_,String>(5).map_err(|_| internal())?,
+            "decimal_point":language.try_get::<_,String>(0).map_err(|_| internal())?,
+            "thousands_sep":language.try_get::<_,String>(1).map_err(|_| internal())?,"grouping":grouping,
+            "date_format":language.try_get::<_,String>(3).map_err(|_| internal())?,
+            "time_format":language.try_get::<_,String>(4).map_err(|_| internal())?});
+        Ok((name, locale))
     }
     /// `env` with the active companies stored in the caller's `res.users.settings`, when there are
     /// any. `get_res_users_settings` keeps only the companies the caller is still allowed, and the

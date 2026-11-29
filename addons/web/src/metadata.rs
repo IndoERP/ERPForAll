@@ -1316,6 +1316,7 @@ async fn load_client_action(
             )));
         }
     };
+    crate::portal::require_portal_capable(&env, tx, tag).await?;
     let params = erp_sdk::client_actions::registry(&env)?
         .validate(&env, tx, tag, &params)
         .await?;
@@ -3875,6 +3876,15 @@ impl WebIrActionsClient {
         let envelope = load_client_action(this.as_records(), tx, wire_major).await?;
         ResponseAdmission::new().wire(&envelope)
     }
+
+    /// The portal-capable client actions the caller may read (`crate::portal`): what the server's portal shell lists.
+    #[method]
+    async fn erp_portal_web_client_actions(
+        this: &RecordSet<IrActionsClient>,
+        tx: &mut Transaction,
+    ) -> Result<Value> {
+        crate::portal::portal_actions(this.env(), tx).await
+    }
 }
 
 /// The one refusal of [`load_action_ref`] for a missing, foreign or unreadable action.
@@ -3961,6 +3971,7 @@ async fn normalize_action_result(
     if let wire::ActionResult::Client { tag, params, .. } = &mut normalized {
         let given: erp_sdk::serde_json::Map<String, erp_sdk::serde_json::Value> =
             std::mem::take(params).into_iter().collect();
+        crate::portal::require_portal_capable(env, tx, tag).await?;
         let checked = erp_sdk::client_actions::registry(env)?
             .validate(env, tx, tag, &given)
             .await?;

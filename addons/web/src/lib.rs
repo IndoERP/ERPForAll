@@ -78,6 +78,7 @@ mod h18_transport_unit;
 mod kanban_settings;
 mod metadata;
 pub mod pivot_export;
+pub mod portal;
 pub mod restricted_card;
 pub mod table_xlsx;
 mod view_rights;
@@ -376,6 +377,7 @@ pub mod metadata_test_support {
         test_load_action_views, test_load_client_action, test_load_menus, test_load_menus_probed,
         test_normalize_action_result,
     };
+    pub use crate::portal::test_portal_actions;
 }
 
 #[cfg(test)]
