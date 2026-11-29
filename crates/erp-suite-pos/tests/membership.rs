@@ -438,6 +438,26 @@ async fn scenario() {
         assert_eq!(amounts, [Decimal::from(-350), Decimal::from(350)]);
     }
     assert_ne!(moves[0], moves[1]);
+    let refused = tx
+        .savepoint(async |tx| {
+            clear
+                .write(
+                    tx,
+                    erp_sdk::RawVals::new().set_cell("operator_move_id", Cell::Id(moves[0])),
+                )
+                .await
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("must belong to the membership program operator")
+    );
+    assert_eq!(
+        clear.cell(&mut tx, "operator_move_id").await.unwrap(),
+        Cell::Id(moves[1])
+    );
     // Simulate the earning year's close. A refund of this sale in the new year must not
     // deduct the unused points for which the operator has already recorded breakage.
     record(&op, "membership.entry", earned)

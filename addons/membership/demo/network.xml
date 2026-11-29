@@ -16,7 +16,7 @@
   <record id="demo_program" model="membership.program">
     <field name="name">Sahabat Nusantara</field>
     <field name="manager_id" ref="demo_operator"/>
-    <field name="company_ids" eval="[Command.link(ref('membership.demo_participant'))]"/>
+    <field name="company_ids" eval="[Command.set([ref('membership.demo_operator'), ref('membership.demo_participant')])]"/>
     <field name="currency_id" ref="base.IDR"/>
     <field name="earn_step">10000</field>
     <field name="point_value">100</field>

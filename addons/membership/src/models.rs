@@ -563,6 +563,7 @@ pub struct Settlement {
     #[field(
         many2one,
         string = "Operator Journal Entry",
+        check_company = false,
         comodel = "account.move",
         ondelete = "restrict"
     )]

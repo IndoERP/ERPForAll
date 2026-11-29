@@ -127,6 +127,29 @@ async fn post(
 }
 #[methods(Settlement, addon = "membership")]
 impl Settlement {
+    // A network settlement belongs to the store, while its operator leg belongs to the
+    // company running the program. The participant leg retains the standard company check.
+    #[constrains("operator_move_id", "program_id")]
+    async fn _check_operator_move_company(
+        this: &RecordSet<Settlement>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        for settlement in this.as_records().iter() {
+            let operator_move = settlement.related(tx, "operator_move_id").await?;
+            if operator_move.is_empty() {
+                continue;
+            }
+            let program = settlement.related(tx, "program_id").await?;
+            if id(tx, &operator_move, "company_id").await? != id(tx, &program, "manager_id").await?
+            {
+                return Err(Error::validation(
+                    "The operator journal entry must belong to the membership program operator.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     #[method]
     #[rpc(effect=write)]
     async fn action_post(this: &RecordSet<Settlement>, tx: &mut Transaction) -> Result<()> {
