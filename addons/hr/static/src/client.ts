@@ -2,7 +2,7 @@
 import { attendance } from "./attendance.js";
 import { localDateIso, registerClientAction, registerFieldWidget, type WidgetEnvironment, type WidgetHandle } from "@erpforall/client";
 
-registerClientAction("hr.attendance.self", { create: attendance });
+registerClientAction("hr.attendance_self", { create: attendance });
 
 type Obj = Record<string, unknown>;
 

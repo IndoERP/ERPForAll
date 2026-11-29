@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
 <erp>
   <record id="attendance_self" model="ir.actions.client">
-    <field name="name">My Attendance</field><field name="tag">hr.attendance.self</field>
+    <field name="name">My Attendance</field><field name="tag">hr.attendance_self</field>
   </record>
   <record id="attendance_list" model="ir.ui.view">
     <field name="name">hr.attendance.list</field><field name="model">hr.attendance</field>
