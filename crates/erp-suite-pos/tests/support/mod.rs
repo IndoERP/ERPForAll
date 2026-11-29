@@ -27,6 +27,9 @@ fn system(pool: Pool) -> ModuleSystem {
         &erp_addon_barcodes::ADDON,
         &erp_addon_barcodes_gs1_nomenclature::ADDON,
         &erp_addon_stock::ADDON,
+        &erp_addon_stock_account::ADDON,
+        &erp_addon_purchase::ADDON,
+        &erp_addon_purchase_stock::ADDON,
         &erp_addon_membership::ADDON,
         &erp_addon_promotion::ADDON,
         &erp_addon_point_of_sale::ADDON,
@@ -59,15 +62,19 @@ fn system(pool: Pool) -> ModuleSystem {
         .require_sql_objects([
             &erp_addon_account::reconcile::history_guard::MANIFEST,
             &erp_addon_stock::schema_guards::MANIFEST,
+            &erp_addon_stock_account::history_guards::MANIFEST,
         ])
-        .require_sql_uninstall_guards([&erp_addon_account::reconcile::history_guard::UNINSTALL])
+        .require_sql_uninstall_guards([
+            &erp_addon_account::reconcile::history_guard::UNINSTALL,
+            &erp_addon_stock_account::uninstall_guard::MANIFEST,
+        ])
         .code(native)
         .build()
         .unwrap()
 }
 
 pub async fn demo() -> (TestDb, Orm) {
-    let db = TemplateDb::clone_or_init("erp-suite-pos:retail-demo:v1", |pool| async move {
+    let db = TemplateDb::clone_or_init("erp-suite-pos:retail-demo:v2", |pool| async move {
         let system = system(pool);
         let init = Box::pin(
             system.initialize(
@@ -80,6 +87,16 @@ pub async fn demo() -> (TestDb, Orm) {
         .map_err(|e| e.to_string())?;
         if !init.post_commit.is_clean() {
             return Err(format!("initialize POS demo: {:?}", init.post_commit));
+        }
+        // Existing retail installations can already provision purchasing routes for new warehouses.
+        let purchasing = Box::pin(system.button_immediate_install(
+            &system.system_env(Context::new()),
+            &[ModuleName::new("purchase_stock").unwrap()],
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
+        if !purchasing.post_commit.is_clean() {
+            return Err(format!("install purchasing: {:?}", purchasing.post_commit));
         }
         let installed = Box::pin(system.button_immediate_install(
             &system.system_env(Context::new()),

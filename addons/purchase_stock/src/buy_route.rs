@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Provision the direct Buy receiving rule using stock's generated-identity contract.
 use erp_addon_stock::{StockWarehouse, set_generated_identity};
-use erp_sdk::Context;
 use erp_sdk::prelude::*;
 
 #[extend(StockWarehouse, addon = "purchase_stock")]
@@ -19,7 +18,7 @@ impl PurchasingWarehouse {
         tx.savepoint(async move |tx| {
             // Stock owns authorization, locations and receiving operations. Only use its returned warehouses.
             let created = sup.call(tx, this.as_records(), (values,)).await?;
-            provision(tx, Some(created.ids()), false).await?;
+            provision(tx, this.env(), Some(created.ids()), false).await?;
             Ok(created)
         })
         .await
@@ -29,10 +28,10 @@ impl PurchasingWarehouse {
     #[method]
     #[data_callable(model)]
     async fn _purchase_stock_setup_buy_routes(
-        _this: &RecordSet<StockWarehouse>,
+        this: &RecordSet<StockWarehouse>,
         tx: &mut Transaction,
     ) -> Result<()> {
-        provision(tx, None, true).await
+        provision(tx, this.env(), None, true).await
     }
 }
 
@@ -42,6 +41,7 @@ fn decode(err: impl std::error::Error + Send + Sync + 'static) -> Error {
 
 async fn provision(
     tx: &mut Transaction,
+    env: &Env,
     warehouses: Option<Vec<i64>>,
     required: bool,
 ) -> Result<()> {
@@ -82,11 +82,9 @@ async fn provision(
         let src: i64 = row.try_get(5).map_err(decode)?;
         // Mirrors stock's topology write after its authorized warehouse creation; parameters are
         // exclusively the warehouse's own receiving graph. The public buying action never elevates writes.
-        let system = tx
-            .env()
-            .with_context_replaced(Context::new())
-            .sudo(true)
-            .with_company(co)?;
+        // The warehouse may belong to a newly created company that the caller could not
+        // select at login. Ownership comes from the verified receiving graph above.
+        let system = env.without_default_overrides().sudo(true);
         let rule = system
             .records("stock.rule")?
             .create(

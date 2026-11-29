@@ -34,6 +34,17 @@ fn settle_return_and_reconcile_offline_receipts() {
 }
 async fn scenario() {
     let (db, orm) = support::demo().await;
+    let receipt_routes: i64 = db.client().await.unwrap().query_one(
+        "SELECT count(DISTINCT c.id) FROM ir_model_data d JOIN res_company c ON c.id=d.res_id
+         JOIN stock_warehouse w ON w.company_id=c.id JOIN stock_rule r ON r.generated_warehouse_id=w.id
+         WHERE d.module='membership' AND d.name IN ('demo_operator','demo_participant') AND d.model='res.company'
+         AND r.company_id=c.id AND r.generated_addon='purchase_stock' AND r.generated_role='buy_receipt'
+         AND r.picking_type_id=w.in_type_id", &[],
+    ).await.unwrap().get(0);
+    assert_eq!(
+        receipt_routes, 2,
+        "each new retail company owns its Buy receipt rule"
+    );
     let config = support::xid(&db, "point_of_sale", "demo_register").await;
     let product = support::xid(&db, "point_of_sale", "demo_service").await;
     let cash = support::xid(&db, "point_of_sale", "demo_cash").await;
