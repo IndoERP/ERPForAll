@@ -2,8 +2,10 @@
 //! Installing `project` without demo data: the four template stages exist and belong to no
 //! project, no project exists, the access rows are the declared ones, the root menu sits at
 //! sequence 55 with Overview as its first entry, and a new project gets its own copies of the
-//! template stages in board order. A project created or imported with its first task starts that
-//! task in its first stage, and the stage form shows a saved stage's project read-only.
+//! template stages in board order. A project created or imported with its first task, given or
+//! from a `default_task_ids` action context, starts that task in its first stage; an explicitly
+//! empty task list wins over that default. The stage form shows a saved stage's project
+//! read-only.
 
 use erp_fields::{Cell, Value};
 use erp_modules::InitOptions;
@@ -12,8 +14,9 @@ use erp_sdk::ValueMap;
 use erp_testkit::TestDb;
 
 use crate::support::{
-    TEMPLATE_STAGES, cell, cloned_installed, create, get_view, ids, named, project_module, rpc,
-    run, stages_of, system_for_pool, template_stages, xid,
+    TEMPLATE_STAGES, cell, cloned_installed, create, get_view, ids, kickoff_context, load_args,
+    loaded_id, named, project_module, rpc, rpc_on, run, stages_of, system_for_pool,
+    tasks_with_stage, template_stages, xid,
 };
 
 /// The restriction row of the stages: a stage is reachable when it is a template or its project is.
@@ -272,26 +275,6 @@ fn project_installs_template_stages_access_and_menus() {
     });
 }
 
-/// The tasks of `project` as `(name, stage name, stage project, stage time set)`, by name.
-async fn tasks_with_stage(
-    client: &tokio_postgres::Client,
-    project: i64,
-) -> Vec<(String, Option<String>, Option<i64>, bool)> {
-    client
-        .query(
-            "SELECT t.name::text, s.name::text, s.project_id::int8, \
-             t.date_last_stage_update IS NOT NULL \
-             FROM project_task t LEFT JOIN project_task_type s ON s.id = t.stage_id \
-             WHERE t.project_id = $1::int8 ORDER BY t.name",
-            &[&project],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
-        .collect()
-}
-
 /// A project created or imported together with its first task: the task starts in the first
 /// stage of the project's own copy of the template stages, as a task created afterwards does.
 #[test]
@@ -387,6 +370,143 @@ fn a_project_imported_with_its_first_task_starts_it_in_the_first_stage() {
             later_task.map(|(_, stage, project, _)| (stage, project)),
             "the first task and a later task start in the same stage: {later:?}"
         );
+
+        drop(installed);
+        drop(client);
+        db.cleanup().await.unwrap();
+    });
+}
+
+/// The maintainer's case: an action context `default_task_ids = [[0, 0, {"name": "Kickoff"}]]`
+/// and a project given by name only, created through the ORM and imported. The default first task
+/// waits for the project's stages, as an explicit one does, and starts in the project's own "New".
+#[test]
+fn a_default_first_task_starts_in_the_first_stage_on_create_and_import() {
+    run(|| async {
+        let (db, installed) = cloned_installed().await;
+        let client = db.client().await.unwrap();
+        let (_, first, _, folded) = TEMPLATE_STAGES[0];
+        assert!(!folded);
+
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let created = tx
+            .env()
+            .records("project.project")
+            .unwrap()
+            .with_context([kickoff_context()])
+            .create(&mut tx, vec![named("Default Created")])
+            .await
+            .unwrap_or_else(|e| panic!("create under default_task_ids: {e}"))
+            .ids()[0];
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let set = tx
+            .env()
+            .records("project.project")
+            .unwrap()
+            .with_context([kickoff_context()]);
+        let answer = rpc_on(
+            &mut tx,
+            set,
+            "load",
+            load_args(&["name"], &[&["Default Imported"]]),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("load under default_task_ids: {e}"));
+        let imported = loaded_id(&answer);
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        for project in [created, imported] {
+            assert_eq!(
+                stages_of(&client, project).await,
+                template_stages(),
+                "project {project} has its own copy of the template stages"
+            );
+            assert_eq!(
+                tasks_with_stage(&client, project).await,
+                [(
+                    "Kickoff".to_owned(),
+                    Some(first.to_owned()),
+                    Some(project),
+                    true
+                )],
+                "project {project}: one Kickoff in its own first stage, with its stage time"
+            );
+        }
+
+        drop(installed);
+        drop(client);
+        db.cleanup().await.unwrap();
+    });
+}
+
+/// Under the same context, an explicitly empty task list is the user's choice: an empty command
+/// list, a `CLEAR`, and an import whose task column is empty give a project without a task, and
+/// the project still gets its stages.
+#[test]
+fn an_explicit_empty_task_list_wins_over_the_default_first_task() {
+    run(|| async {
+        let (db, installed) = cloned_installed().await;
+        let client = db.client().await.unwrap();
+        let mut projects = Vec::new();
+
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let created = tx
+            .env()
+            .records("project.project")
+            .unwrap()
+            .with_context([kickoff_context()])
+            .create(
+                &mut tx,
+                vec![
+                    named("Empty Commands").set_commands("task_ids", []),
+                    named("Cleared").set_commands("task_ids", [Command::Clear]),
+                ],
+            )
+            .await
+            .unwrap_or_else(|e| panic!("create with an empty task list: {e}"))
+            .ids();
+        projects.extend(created);
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let set = tx
+            .env()
+            .records("project.project")
+            .unwrap()
+            .with_context([kickoff_context()]);
+        let answer = rpc_on(
+            &mut tx,
+            set,
+            "load",
+            load_args(
+                &["name", "task_ids/name"],
+                &[&["Imported Without Task", ""]],
+            ),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("load with an empty task cell: {e}"));
+        projects.push(loaded_id(&answer));
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        assert_eq!(projects.len(), 3);
+        for project in projects {
+            assert_eq!(
+                tasks_with_stage(&client, project).await,
+                [],
+                "project {project} has no task"
+            );
+            assert_eq!(
+                stages_of(&client, project).await,
+                template_stages(),
+                "project {project} has its own copy of the template stages"
+            );
+        }
 
         drop(installed);
         drop(client);

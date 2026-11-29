@@ -3,7 +3,7 @@
 //! project's own stages.
 
 use erp_sdk::prelude::*;
-use erp_sdk::{SearchOptions, ValueMap};
+use erp_sdk::{Operation, SearchOptions, ValueMap};
 
 use crate::counts::{as_field, count_by};
 use crate::{CLOSED_STATES, MailActivityMixin, MailThread};
@@ -96,8 +96,13 @@ const STAGE_COPY_FIELDS: [&str; 4] = ["name", "sequence", "fold", "description"]
 
 /// Whether project values give stages of their own. No commands, an empty command list (what a
 /// form sends for a project whose stage page was left alone) and commands that only clear the
-/// list give none: the project then gets copies of the template stages.
+/// list give none: the project then gets copies of the template stages. A plain list of stage
+/// ids (typed values set the field to a `Vec<RecId>`) is a `SET`, as the base create reads it:
+/// stages of its own when not empty; NULL is a `CLEAR`.
 fn gives_stages(vals: &RawVals) -> bool {
+    if let Some(Cell::Ids(ids)) = vals.get("type_ids") {
+        return !ids.is_empty();
+    }
     vals.commands("type_ids").is_some_and(|commands| {
         commands.iter().any(|command| match command {
             Command::Clear => false,
@@ -145,6 +150,288 @@ async fn copy_template_stages(env: &Env, tx: &mut Transaction, projects: &[i64])
         }
     }
     stages.create(tx, copies).await?;
+    Ok(())
+}
+
+/// Whether `vals` give `field`: a cell, or a command list even when it is empty. A given field
+/// gets no default, as in the base create.
+fn is_given(vals: &RawVals, field: &str) -> bool {
+    vals.contains(field) || vals.commands(field).is_some()
+}
+
+/// The commands of an x2many default `value` of the projects' `field`, as the base create turns
+/// a default into commands: an empty `SET` adds nothing.
+fn default_commands(
+    projects: &Records,
+    comodel: &str,
+    field: &str,
+    value: &Value,
+) -> Result<Vec<Command>> {
+    let comodel = projects.env().records(comodel)?;
+    let mut commands = projects.commands_from_value(&comodel, field, value)?;
+    commands.retain(|command| !matches!(command, Command::Set(ids) if ids.is_empty()));
+    Ok(commands)
+}
+
+/// The defaults of the fields among `fields` that some value set does not give, in one
+/// `default_get` per call; empty when every value set gives them all.
+async fn defaults_of(
+    projects: &Records,
+    tx: &mut Transaction,
+    vals_list: &[RawVals],
+    fields: &[&str],
+) -> Result<ValueMap> {
+    let missing: Vec<&str> = fields
+        .iter()
+        .copied()
+        .filter(|field| vals_list.iter().any(|vals| !is_given(vals, field)))
+        .collect();
+    if missing.is_empty() {
+        return Ok(ValueMap::new());
+    }
+    projects.default_get(tx, &missing).await
+}
+
+/// Put the default stages (a `default_type_ids` action context, a saved default) of `defaults`
+/// into the value sets that give no `type_ids`, so they count as the project's own stages and
+/// replace the template copies. The base create applies them as it applies given stages.
+fn apply_stage_defaults(
+    projects: &Records,
+    defaults: &ValueMap,
+    vals_list: &mut [RawVals],
+) -> Result<()> {
+    let Some(value) = defaults.get("type_ids") else {
+        return Ok(());
+    };
+    let commands = default_commands(projects, "project.task.type", "type_ids", value)?;
+    if commands.is_empty() {
+        return Ok(());
+    }
+    for vals in vals_list
+        .iter_mut()
+        .filter(|vals| !is_given(vals, "type_ids"))
+    {
+        vals.insert_commands("type_ids".into(), commands.clone());
+    }
+    Ok(())
+}
+
+/// Take the first tasks out of every value set, one command list per value set (empty: no
+/// task), and leave an empty command list under `task_ids` in their place, so the base create
+/// neither adds them before the project has its stages nor looks a default up for them:
+///
+/// - a command list, even an empty one, is kept as given;
+/// - a plain list of ids (typed values set the field to a `Vec<RecId>`) is a `SET`, NULL a
+///   `CLEAR`, as the base create reads them;
+/// - any other cell stays for the base create, which refuses it;
+/// - without `task_ids`, the default in `defaults` (a `default_task_ids` action context, a saved
+///   default) becomes the value set's commands; without a default the value set is left alone.
+fn defer_first_tasks(
+    projects: &Records,
+    defaults: &ValueMap,
+    vals_list: &mut [RawVals],
+) -> Result<Vec<Vec<Command>>> {
+    let default = match defaults.get("task_ids") {
+        Some(value) => default_commands(projects, "project.task", "task_ids", value)?,
+        None => Vec::new(),
+    };
+    let mut deferred = Vec::with_capacity(vals_list.len());
+    for vals in vals_list.iter_mut() {
+        let commands = if let Some(commands) = vals.remove_commands("task_ids") {
+            commands
+        } else {
+            match vals.remove("task_ids") {
+                Some(Cell::Ids(ids)) => vec![Command::Set(ids.to_vec())],
+                Some(Cell::Null) => vec![Command::Clear],
+                Some(other) => {
+                    vals.insert("task_ids".into(), other);
+                    deferred.push(Vec::new());
+                    continue;
+                }
+                None if default.is_empty() => {
+                    deferred.push(Vec::new());
+                    continue;
+                }
+                None => default.clone(),
+            }
+        };
+        vals.insert_commands("task_ids".into(), Vec::new());
+        deferred.push(commands);
+    }
+    Ok(deferred)
+}
+
+/// `env` without its `default_<field>` context keys: the project's defaults are not its tasks'.
+fn without_defaults(env: &Env) -> Env {
+    let mut context = env.context().clone();
+    let keys: Vec<String> = context
+        .extra()
+        .keys()
+        .filter(|key| key.starts_with("default_"))
+        .cloned()
+        .collect();
+    for key in keys {
+        context.remove(&key);
+    }
+    env.with_context_replaced(context)
+}
+
+/// A saved task named by a `task_ids` command; an unsaved one is refused, whatever the command.
+fn saved_task(id: RecId) -> Result<RecId> {
+    if id.is_new() {
+        return Err(Error::validation(format!(
+            "The tasks of a new project (task_ids) can only name saved tasks, not the unsaved \
+             task {id:?}: create it with the project instead."
+        ))
+        .with_fields(["task_ids"]));
+    }
+    Ok(id)
+}
+
+/// Apply the deferred `task_ids` commands of new projects, one command list per project, as the
+/// base create applies the one2many commands of a new record, in the caller's environment
+/// without its `default_*` keys and with the caller's rights on the tasks. Nothing here writes
+/// the projects.
+///
+/// The create-mode rules: `CREATE` collects a new task of the project; `LINK` and `SET` collect
+/// links (`SET` replaces nothing on a new record) and `CLEAR` does nothing; `UPDATE`, `DELETE`
+/// and `UNLINK` need a line of the project, which only a `LINK` earlier in the same list makes,
+/// and `UNLINK` empties the task's project (`project_id` is `restrict`, not `cascade`). Then one
+/// flush in the base's order: updates, detached tasks, deletions, one create for every new
+/// task, and the links, read first and written once per project. A deletion or an unlink thus
+/// runs before the link of the same task, as in the base: `[LINK(t), DELETE(t)]` fails on the
+/// deleted task and `[LINK(t), UNLINK(t)]` leaves `t` linked. A command naming an unsaved task,
+/// or a link to a task that does not exist, is refused first with a message naming `task_ids`.
+///
+/// Not reproduced from the base, because `task_ids` has no use for them: constraints of the
+/// project on `task_ids`, run after the commands there (the project declares none), and the
+/// field's `domain=` and `context=` (it declares neither).
+async fn add_first_tasks(
+    env: &Env,
+    tx: &mut Transaction,
+    groups: Vec<(i64, Vec<Command>)>,
+) -> Result<()> {
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let tasks = without_defaults(env).records("project.task")?;
+    let mut to_update: Vec<(RawVals, Vec<RecId>)> = Vec::new();
+    let mut to_create: Vec<RawVals> = Vec::new();
+    let mut to_delete: Vec<RecId> = Vec::new();
+    let mut to_detach: Vec<RecId> = Vec::new();
+    let mut to_link: Vec<(i64, Vec<RecId>)> = Vec::new();
+    // the project each linked task is a line of, kept up to date by the commands
+    let mut lines: std::collections::HashMap<RecId, Option<i64>> = std::collections::HashMap::new();
+    for (project, commands) in groups {
+        let mut links: Vec<RecId> = Vec::new();
+        let member = |lines: &std::collections::HashMap<RecId, Option<i64>>, id: RecId| {
+            if lines.get(&id).copied().flatten() == Some(project) {
+                Ok(())
+            } else {
+                Err(Error::validation(format!(
+                    "Record project.task,{} is not a line of project.project.task_ids of the new \
+                     project {project}: link it first",
+                    id.get()
+                ))
+                .with_fields(["task_ids"]))
+            }
+        };
+        for command in commands {
+            match command {
+                Command::Create(mut vals) => {
+                    vals.insert("project_id".into(), Cell::Id(project));
+                    to_create.push(vals);
+                }
+                Command::Link(id) => {
+                    let id = saved_task(id)?;
+                    if !links.contains(&id) {
+                        links.push(id);
+                    }
+                    lines.insert(id, Some(project));
+                }
+                Command::Set(ids) => {
+                    for id in ids {
+                        let id = saved_task(id)?;
+                        if !links.contains(&id) {
+                            links.push(id);
+                        }
+                    }
+                }
+                Command::Clear => {}
+                Command::Update(id, vals) => {
+                    member(&lines, saved_task(id)?)?;
+                    match to_update.last_mut() {
+                        Some((last, ids)) if *last == vals => {
+                            if !ids.contains(&id) {
+                                ids.push(id);
+                            }
+                        }
+                        _ => to_update.push((vals, vec![id])),
+                    }
+                }
+                Command::Delete(id) => {
+                    member(&lines, saved_task(id)?)?;
+                    to_delete.push(id);
+                    lines.insert(id, None);
+                }
+                Command::Unlink(id) => {
+                    member(&lines, saved_task(id)?)?;
+                    to_detach.push(id);
+                    lines.insert(id, None);
+                }
+            }
+        }
+        if !links.is_empty() {
+            to_link.push((project, links));
+        }
+    }
+    // a linked task that does not exist is refused before anything is written, naming the field
+    // (the base fails on it later, when it reads the links)
+    let mut named: Vec<RecId> = to_link
+        .iter()
+        .flat_map(|(_, links)| links.iter().copied())
+        .collect();
+    named.sort_unstable_by_key(|id| id.get());
+    named.dedup();
+    if !named.is_empty() {
+        let found = tasks.browse_ids(named.iter().copied()).exists(tx).await?;
+        let found = found.rec_ids();
+        let missing: Vec<i64> = named
+            .iter()
+            .filter(|id| !found.contains(id))
+            .map(|id| id.get())
+            .collect();
+        if !missing.is_empty() {
+            return Err(Error::missing(format!(
+                "The tasks of a new project (task_ids) name tasks that do not exist or were \
+                 deleted: project.task {missing:?}."
+            ))
+            .with_fields(["task_ids"]));
+        }
+    }
+    for (vals, ids) in to_update {
+        tasks.browse_ids(ids).write(tx, vals).await?;
+    }
+    if !to_detach.is_empty() {
+        tasks
+            .browse_ids(to_detach)
+            .write(tx, RawVals::new().set_cell("project_id", Cell::Null))
+            .await?;
+    }
+    if !to_delete.is_empty() {
+        tasks.browse_ids(to_delete).unlink(tx).await?;
+    }
+    if !to_create.is_empty() {
+        tasks.create(tx, to_create).await?;
+    }
+    for (project, links) in to_link {
+        let linked = tasks.browse_ids(links);
+        // linking a missing task fails, and the caller must be able to read it
+        linked.cells(tx, "project_id").await?;
+        linked
+            .write(tx, RawVals::new().set_cell("project_id", Cell::Id(project)))
+            .await?;
+    }
     Ok(())
 }
 
@@ -200,9 +487,17 @@ pub(crate) async fn publish_row_versions(
 impl ProjectProject {
     /// Create the projects, then give every project whose values carry no stages its own copies
     /// of the template stages, in board order (without template stages the project starts with
-    /// none), and only then add the tasks given with the project. The tasks are written once the
-    /// project has its stages, so each starts in the project's first unfolded stage as a task
-    /// created afterwards does.
+    /// none), and only then add the tasks given with the project, so each starts in the
+    /// project's first unfolded stage as a task created afterwards does.
+    ///
+    /// The tasks wait whether the values give them or the defaults do (a `default_task_ids`
+    /// action context, a saved default): a value set without `task_ids` takes the default here,
+    /// and a value set with one, even an empty list or a `CLEAR`, keeps it and gets no default.
+    /// Stages from the defaults (`default_type_ids`) are the project's own and replace the
+    /// template copies. The tasks are then added as the base create adds one2many lines, with
+    /// the caller's rights on the tasks and without the project's `default_*` context keys
+    /// (see [`add_first_tasks`]); nothing writes the new project, so creating a project with its
+    /// first task needs no update right on projects.
     #[method(override)]
     async fn create(
         this: &RecordSet<ProjectProject>,
@@ -210,31 +505,19 @@ impl ProjectProject {
         mut vals_list: Vec<RawVals>,
         sup: Super,
     ) -> Result<Records> {
+        let projects = this.as_records();
+        // nothing below runs for a caller who may not create projects (the model right only: an
+        // empty set has no record to check)
+        projects
+            .browse_ids(Vec::<RecId>::new())
+            .check_access(tx, Operation::Create)
+            .await?;
+        let defaults = defaults_of(projects, tx, &vals_list, &["type_ids", "task_ids"]).await?;
+        apply_stage_defaults(projects, &defaults, &mut vals_list)?;
         let wants_templates: Vec<bool> = vals_list.iter().map(|vals| !gives_stages(vals)).collect();
         // the tasks wait until the project has its stages
-        let task_values: Vec<RawVals> = vals_list
-            .iter_mut()
-            .map(|vals| {
-                let mut kept = RawVals::new();
-                // an empty command list (a form whose task page was left alone) adds nothing
-                if let Some(commands) = vals.remove_commands("task_ids")
-                    && !commands.is_empty()
-                {
-                    kept.insert_commands("task_ids".into(), commands);
-                }
-                // a plain list of ids (typed values set the field to a `Vec<RecId>`) means SET;
-                // an empty list or NULL clears what a new project does not have; any other cell
-                // goes on to the write, which refuses it
-                match vals.remove("task_ids") {
-                    Some(Cell::Ids(ids)) if ids.is_empty() => {}
-                    Some(Cell::Null) | None => {}
-                    Some(cell) => kept.insert("task_ids".into(), cell),
-                }
-                kept
-            })
-            .collect();
+        let first_tasks = defer_first_tasks(projects, &defaults, &mut vals_list)?;
         let env = this.env();
-        let projects = this.as_records();
         tx.savepoint(async move |tx| {
             let created: Records = sup.call(tx, projects, (vals_list,)).await?;
             let ids = created.ids();
@@ -252,11 +535,12 @@ impl ProjectProject {
                 .map(|(id, _)| *id)
                 .collect();
             copy_template_stages(env, tx, &targets).await?;
-            for (id, kept) in ids.iter().zip(task_values) {
-                if !kept.is_empty() {
-                    projects.browse([*id])?.write(tx, kept).await?;
-                }
-            }
+            let groups: Vec<(i64, Vec<Command>)> = ids
+                .into_iter()
+                .zip(first_tasks)
+                .filter(|(_, commands)| !commands.is_empty())
+                .collect();
+            add_first_tasks(env, tx, groups).await?;
             Ok(created)
         })
         .await

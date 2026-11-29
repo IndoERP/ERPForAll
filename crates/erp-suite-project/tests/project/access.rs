@@ -3,15 +3,17 @@
 //! creates tags, but neither creates projects or stages nor deletes tasks; a project manager does
 //! all three; a project of one company, its tasks and its stages are hidden from a project user of
 //! another company, while the shared project and the template stages stay visible. A manager who
-//! moves a project to another company moves every task of it, also those hidden from them.
+//! moves a project to another company moves every task of it, also those hidden from them. A role
+//! that creates projects and tasks but edits neither adds a project's first task inline.
 
 use erp_fields::{Cell, ErrorKind, Value};
 use erp_orm::{Command, Orm, RawVals, SUPERUSER_ID, Transaction, UserId};
 use erp_sdk::{BeginOptions, Domain, OperationIdentity, Operator};
 
 use crate::support::{
-    cell, cloned_installed, create, ids, named, other_company, policy_orm, real, records, run,
-    user, xid,
+    cell, cloned_installed, create, ids, kickoff_context, load_args, loaded_id, named,
+    other_company, policy_orm, projects_named, real, records, rpc_on, run, tasks_with_stage, user,
+    xid,
 };
 
 /// The seeded rows and users.
@@ -738,6 +740,237 @@ fn a_project_move_takes_the_tasks_its_manager_cannot_see() {
             .unwrap()
             .get(0);
         assert_eq!(project_company, Some(foreign_company));
+
+        drop(orm);
+        drop(installed);
+        drop(client);
+        db.cleanup().await.unwrap();
+    });
+}
+
+/// A role with read and create rights on projects, stages and tasks, and no update right: it
+/// creates a project and then a task in it, and the same first task given inline, imported or
+/// from a `default_task_ids` context needs no update right on the new project. Linking an
+/// existing task needs the update right on that task, and only that: a role that may update
+/// tasks but not projects links one inline.
+#[test]
+fn a_role_that_creates_projects_but_cannot_edit_them_adds_the_first_task_inline() {
+    run(|| async {
+        let (db, installed) = cloned_installed().await;
+        let client = db.client().await.unwrap();
+        let seed = seed(&client, &installed).await;
+        let company = xid(&client, "base", "main_company").await;
+        let group_user = xid(&client, "base", "group_user").await;
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let creators = create(&mut tx, "res.groups", named("Project Creators")).await;
+        // a second role that also updates tasks, never projects
+        let linkers = create(&mut tx, "res.groups", named("Project Linkers")).await;
+        let mut rows = Vec::new();
+        for (group, label, model, operation) in [
+            (creators, "creators", "model_project_project", "cr"),
+            (creators, "creators", "model_project_task_type", "cr"),
+            (creators, "creators", "model_project_task", "cr"),
+            (linkers, "linkers", "model_project_project", "cr"),
+            (linkers, "linkers", "model_project_task_type", "cr"),
+            (linkers, "linkers", "model_project_task", "cru"),
+        ] {
+            rows.push(
+                RawVals::new()
+                    .set_cell("name", Cell::Str(format!("Project {label} {model}").into()))
+                    .set_cell("model_id", Cell::Id(xid(&client, "project", model).await))
+                    .set_cell("group_id", Cell::Id(group))
+                    .set_cell("operation", Cell::Str(operation.into())),
+            );
+        }
+        tx.env()
+            .records("ir.access")
+            .unwrap()
+            .create(&mut tx, rows)
+            .await
+            .unwrap();
+        let creator = create(
+            &mut tx,
+            "res.users",
+            user("project-creator", company, &[group_user, creators]),
+        )
+        .await;
+        let linker = create(
+            &mut tx,
+            "res.users",
+            user("project-linker", company, &[group_user, linkers]),
+        )
+        .await;
+        let linkable = create(
+            &mut tx,
+            "project.task",
+            named("Linkable").set_cell("project_id", Cell::Id(seed.shared_project)),
+        )
+        .await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        let orm = policy_orm(&db, &installed).await;
+        let in_new = |name: &str, project: i64| {
+            vec![(name.to_owned(), Some("New".to_owned()), Some(project), true)]
+        };
+
+        // control: the role creates a project, then a task in it
+        let mut tx = begin(&orm, creator).await;
+        let separate = create(&mut tx, "project.project", named("Separate")).await;
+        create(
+            &mut tx,
+            "project.task",
+            named("Separate Task").set_cell("project_id", Cell::Id(separate)),
+        )
+        .await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(
+            tasks_with_stage(&client, separate).await,
+            in_new("Separate Task", separate)
+        );
+
+        // control: ... and may not edit the project afterwards
+        let mut tx = begin(&orm, creator).await;
+        let outcome = records(&tx, "project.project", separate)
+            .write(&mut tx, named("Separate (renamed)"))
+            .await;
+        refused(outcome, "a project creator renaming a project");
+        tx.rollback().await.unwrap();
+        drop(tx);
+        assert_eq!(projects_named(&client, "Separate").await, [separate]);
+
+        // the first task given with the project
+        let mut tx = begin(&orm, creator).await;
+        let inline = tx
+            .env()
+            .records("project.project")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    named("Inline")
+                        .set_commands("task_ids", [Command::create(named("Inline First"))]),
+                ],
+            )
+            .await
+            .unwrap_or_else(|e| panic!("a project creator adding the first task inline: {e}"))
+            .ids()[0];
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(
+            tasks_with_stage(&client, inline).await,
+            in_new("Inline First", inline)
+        );
+
+        // the same, imported
+        let mut tx = begin(&orm, creator).await;
+        let set = tx.env().records("project.project").unwrap();
+        let answer = rpc_on(
+            &mut tx,
+            set,
+            "load",
+            load_args(
+                &["name", "task_ids/name"],
+                &[&["Imported", "Imported First"]],
+            ),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("a project creator importing a project and its task: {e}"));
+        let imported = loaded_id(&answer);
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(
+            tasks_with_stage(&client, imported).await,
+            in_new("Imported First", imported)
+        );
+
+        // the same, from a default_task_ids context
+        let mut tx = begin(&orm, creator).await;
+        let defaulted = tx
+            .env()
+            .records("project.project")
+            .unwrap()
+            .with_context([kickoff_context()])
+            .create(&mut tx, vec![named("Defaulted")])
+            .await
+            .unwrap_or_else(|e| panic!("a project creator with a default first task: {e}"))
+            .ids()[0];
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(
+            tasks_with_stage(&client, defaulted).await,
+            in_new("Kickoff", defaulted)
+        );
+
+        // linking an existing task writes that task: refused without the update right on tasks,
+        // and the project is not created
+        let mut tx = begin(&orm, creator).await;
+        let outcome = tx
+            .env()
+            .records("project.project")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    named("Linking")
+                        .set_commands("task_ids", [Command::link(real(seed.shared_task))]),
+                ],
+            )
+            .await;
+        // the refusal is the task's update right, not the project's
+        let error = outcome.expect_err("a project creator linking an existing task was allowed");
+        assert_eq!(error.kind(), ErrorKind::Access, "{error}");
+        assert!(
+            error.message().contains("(project.task)") && error.message().contains("modify"),
+            "the refusal names the update of project.task: {error}"
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+        assert_eq!(projects_named(&client, "Linking").await, Vec::<i64>::new());
+        let owner: Option<i64> = client
+            .query_one(
+                "SELECT project_id::int8 FROM project_task WHERE id = $1::int8",
+                &[&seed.shared_task],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            owner,
+            Some(seed.shared_project),
+            "the task keeps its project"
+        );
+
+        // a role that updates tasks but not projects links an existing task inline
+        let mut tx = begin(&orm, linker).await;
+        let outcome = records(&tx, "project.project", seed.shared_project)
+            .write(&mut tx, named("Shared Project (renamed)"))
+            .await;
+        refused(outcome, "a project linker renaming a project");
+        tx.rollback().await.unwrap();
+        drop(tx);
+        let mut tx = begin(&orm, linker).await;
+        let linked = tx
+            .env()
+            .records("project.project")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![named("Linked").set_commands("task_ids", [Command::link(real(linkable))])],
+            )
+            .await
+            .unwrap_or_else(|e| panic!("a project linker linking an existing task inline: {e}"))
+            .ids()[0];
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(
+            tasks_with_stage(&client, linked).await,
+            in_new("Linkable", linked)
+        );
+        assert_eq!(
+            projects_named(&client, "Shared Project").await,
+            [seed.shared_project]
+        );
 
         drop(orm);
         drop(installed);

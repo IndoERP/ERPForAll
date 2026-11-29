@@ -174,6 +174,17 @@ pub async fn rpc(
     args: erp_sdk::ValueMap,
 ) -> erp_fields::Result<serde_json::Value> {
     let records = tx.env().records(model)?;
+    rpc_on(tx, records, method, args).await
+}
+
+/// [`rpc`] on `records`, with their environment and context (an action context, for one).
+pub async fn rpc_on(
+    tx: &mut Transaction,
+    records: Records,
+    method: &str,
+    args: erp_sdk::ValueMap,
+) -> erp_fields::Result<serde_json::Value> {
+    let model = records.model_name().to_owned();
     let Some(Exposure::Exposed(exposed)) = tx.exposure().get(records.model_id(), method).cloned()
     else {
         panic!("{model}.{method} is not exposed")
@@ -185,6 +196,85 @@ pub async fn rpc(
         Err(error) => panic!("{model}.{method}: {error}"),
     };
     erp_fields::convert::value_to_json(&answer)
+}
+
+/// The arguments of `load`: the column names and one row of cells per record.
+pub fn load_args(fields: &[&str], rows: &[&[&str]]) -> erp_sdk::ValueMap {
+    erp_sdk::ValueMap::from_iter([
+        (
+            "fields".into(),
+            Value::list(fields.iter().map(|field| Value::str(*field))),
+        ),
+        (
+            "data".into(),
+            Value::list(
+                rows.iter()
+                    .map(|row| Value::list(row.iter().map(|cell| Value::str(*cell)))),
+            ),
+        ),
+    ])
+}
+
+/// The one record id of a `load` answer without messages.
+pub fn loaded_id(answer: &serde_json::Value) -> i64 {
+    assert_eq!(answer["messages"], serde_json::json!([]), "{answer}");
+    answer["ids"]
+        .as_array()
+        .and_then(|ids| match ids.as_slice() {
+            [id] => id.as_i64(),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("one loaded record: {answer}"))
+}
+
+/// The action context of the maintainer's case: a new project gets a first task named Kickoff,
+/// `default_task_ids = [[0, 0, {"name": "Kickoff"}]]`.
+pub fn kickoff_context() -> (&'static str, Value) {
+    (
+        "default_task_ids",
+        Value::list([Value::list([
+            Value::Int(0),
+            Value::Int(0),
+            Value::Map(Arc::new(erp_sdk::ValueMap::from_iter([(
+                "name".into(),
+                Value::str("Kickoff"),
+            )]))),
+        ])]),
+    )
+}
+
+/// The tasks of `project` as `(name, stage name, stage project, stage time set)`, by name.
+pub async fn tasks_with_stage(
+    client: &tokio_postgres::Client,
+    project: i64,
+) -> Vec<(String, Option<String>, Option<i64>, bool)> {
+    client
+        .query(
+            "SELECT t.name::text, s.name::text, s.project_id::int8, \
+             t.date_last_stage_update IS NOT NULL \
+             FROM project_task t LEFT JOIN project_task_type s ON s.id = t.stage_id \
+             WHERE t.project_id = $1::int8 ORDER BY t.name",
+            &[&project],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+        .collect()
+}
+
+/// The ids of the projects named `name`.
+pub async fn projects_named(client: &tokio_postgres::Client, name: &str) -> Vec<i64> {
+    client
+        .query(
+            "SELECT id::int8 FROM project_project WHERE name = $1::text ORDER BY id",
+            &[&name],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
 }
 
 /// The answer of `get_views` for one view of `model`, as the web client asks for it.
