@@ -431,3 +431,27 @@
     gap: 0.2rem;
   }
 }
+
+.sign-list-upload {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+}
+
+.sign-list-upload[hidden] {
+  display: none;
+}
+
+.sign-list-upload-button {
+  min-block-size: 2.25rem;
+}
+
+.sign-list-upload-status {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.sign-list-upload-status[data-tone="error"] {
+  color: var(--danger);
+}

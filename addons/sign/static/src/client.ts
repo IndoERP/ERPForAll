@@ -18,6 +18,7 @@ import {
 } from "@erpforall/client";
 
 import { batchFromRows } from "./batch.js";
+import "./upload-request.js";
 
 interface Field extends PageFieldBox {
   page: number;

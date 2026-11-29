@@ -170,8 +170,18 @@ export function registerClientActionRedirect(tag: string, redirect: (environment
   clientActionRedirects.add(tag, redirect);
 }
 export interface ControlPanelExtension { model: string; component: ComponentClass }
-/** What a list header may use: the list's own data access, read as the signed-in user. */
-export interface ListHeaderEnvironment { model: string; title: string; rpc: RpcClient; context: Record<string, unknown> }
+/** A list header uses the list's data access and may start creation where the list allows New. */
+export interface ListHeaderEnvironment {
+  model: string;
+  title: string;
+  rpc: RpcClient;
+  context: Record<string, unknown>;
+  readonly recordCreation?: {
+    readonly companyId: number;
+    upload(file: File, signal: AbortSignal): Promise<{ upload_id: string }>;
+    open(result: unknown): Promise<void>;
+  };
+}
 /** A header above an action's list view (not kanban, pivot or other views). `refresh` runs on every load with its own
  * copy of the domain the rows were read with; `signal` aborts when a newer load starts or the list closes, and a
  * failure after that is not reported. */

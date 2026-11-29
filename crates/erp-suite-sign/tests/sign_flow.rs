@@ -183,6 +183,7 @@ fn run_scenario(bridge: bool) {
                 assert!(Box::pin(execute(&mut tx,session,PublicAction::Detail)).await.is_err());
                 tx.rollback().await.unwrap();
                 drop(tx);
+                Box::pin(quick_upload(&orm, company, sender, home)).await;
             }
             Box::pin(delivery_and_completion(&orm,company,sender,&mailbox,bridge)).await;
             drop(orm);
@@ -306,6 +307,121 @@ fn image() -> String {
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
     )
+}
+
+async fn quick_upload(orm: &Orm, company: i64, sender: i64, home: i64) {
+    let invalid = stage_pdf(orm, company, sender, b"not a PDF").await;
+    let valid = stage_pdf(orm, company, sender, ORIGINAL_PDF).await;
+    let mut tx = orm.begin_opts(caller(sender, company)).await.unwrap();
+    let requests = tx.env().records("sign.request").unwrap();
+    let before = upload_counts(&mut tx).await;
+    assert!(
+        requests
+            .call::<(String, String), erp_sdk::Value>(
+                &mut tx,
+                "erp_create_from_upload",
+                ("Draft.pdf".into(), invalid),
+            )
+            .await
+            .is_err()
+    );
+    // A caller that handles the RPC error can still use this transaction. Neither business rows
+    // nor attachment metadata may survive this failed attempt.
+    assert_eq!(upload_counts(&mut tx).await, before);
+
+    let action: erp_sdk::Value = requests
+        .call(
+            &mut tx,
+            "erp_create_from_upload",
+            ("Board resolution.PDF".to_owned(), valid.clone()),
+        )
+        .await
+        .unwrap();
+    let erp_sdk::Value::Json(action) = action else {
+        panic!("expected editor action")
+    };
+    assert_eq!(action["tag"], "sign.editor");
+    let id = action["params"]["request"].as_i64().unwrap();
+    let row = tx
+        .query(
+            "SELECT r.name,r.sender_id,r.company_id,r.state,d.name,d.source_attachment_id
+         FROM sign_request r JOIN sign_document d ON d.request_id=r.id WHERE r.id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.len(), 1);
+    assert_eq!(row[0].get::<_, String>(0), "Board resolution");
+    assert_eq!(row[0].get::<_, i64>(1), sender);
+    assert_eq!(row[0].get::<_, i64>(2), company);
+    assert_eq!(row[0].get::<_, String>(3), "draft");
+    assert_eq!(row[0].get::<_, String>(4), "Board resolution.PDF");
+    let attachment: i64 = row[0].get(5);
+    assert_eq!(
+        attachments::read(&mut tx, attachment, 1024).await.unwrap(),
+        ORIGINAL_PDF
+    );
+    assert_eq!(upload_counts(&mut tx).await, before.map(|count| count + 1));
+    tx.commit().await.unwrap();
+    drop(tx);
+    Uploader::flush_outcomes().await;
+
+    let mut tx = orm.begin_opts(caller(sender, company)).await.unwrap();
+    let user_model = tx.env().records("res.users").unwrap();
+    let normalized: erp_sdk::Value = user_model
+        .call(
+            &mut tx,
+            "erp_normalize_action_result",
+            (1_u64, erp_sdk::Value::Json(Arc::clone(&action))),
+        )
+        .await
+        .unwrap();
+    let erp_sdk::Value::Json(normalized) = normalized else {
+        panic!("expected normalized editor action")
+    };
+    assert_eq!(normalized["result"]["tag"], "sign.editor");
+    assert_eq!(normalized["result"]["params"]["request"], id);
+
+    let requests = tx.env().records("sign.request").unwrap();
+    assert!(
+        requests
+            .call::<(String, String), erp_sdk::Value>(
+                &mut tx,
+                "erp_create_from_upload",
+                ("Board resolution.PDF".into(), valid),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(upload_counts(&mut tx).await, before.map(|count| count + 1));
+    tx.rollback().await.unwrap();
+    drop(tx);
+
+    let mut outside_company = orm.begin_opts(caller(sender, home)).await.unwrap();
+    let user_model = outside_company.env().records("res.users").unwrap();
+    assert!(
+        user_model
+            .call::<(u64, erp_sdk::Value), erp_sdk::Value>(
+                &mut outside_company,
+                "erp_normalize_action_result",
+                (1, erp_sdk::Value::Json(action)),
+            )
+            .await
+            .is_err()
+    );
+    outside_company.rollback().await.unwrap();
+}
+
+async fn upload_counts(tx: &mut Transaction) -> [i64; 3] {
+    let rows = tx
+        .query(
+            "SELECT (SELECT count(*) FROM sign_request), (SELECT count(*) FROM sign_document),
+                (SELECT count(*) FROM ir_attachment)",
+            &[],
+        )
+        .await
+        .unwrap();
+    [rows[0].get(0), rows[0].get(1), rows[0].get(2)]
 }
 
 async fn delivery_and_completion(

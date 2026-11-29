@@ -423,6 +423,16 @@ fn form(id: i64) -> Value {
     })))
 }
 
+fn request_editor(id: i64) -> Value {
+    Value::Json(Arc::new(json!({
+        "type": "ir.actions.client",
+        "name": "Edit Signing Request",
+        "tag": "sign.editor",
+        "params": { "request": id },
+        "target": "current"
+    })))
+}
+
 async fn new_request(
     this: &Records,
     tx: &mut Transaction,
@@ -657,6 +667,25 @@ impl SignRequest {
     }
 
     #[method]
+    #[rpc(effect = write, model)]
+    pub async fn erp_create_from_upload(
+        this: &RecordSet<SignRequest>,
+        tx: &mut Transaction,
+        name: String,
+        upload_id: String,
+    ) -> Result<Value> {
+        let name = pdf_name(&name)?;
+        let title = name[..name.len() - ".pdf".len()].trim();
+        tx.savepoint(async |tx| {
+            let request = new_request(this.as_records(), tx, title, None).await?;
+            let draft = lock_draft(tx, request).await?;
+            from_upload(tx, draft.id, false, draft.company, name, &upload_id).await?;
+            Ok(request_editor(request))
+        })
+        .await
+    }
+
+    #[method]
     #[rpc(effect = read)]
     pub async fn action_edit(this: &RecordSet<SignRequest>, tx: &mut Transaction) -> Result<Value> {
         let id = this
@@ -666,9 +695,7 @@ impl SignRequest {
             .ok_or_else(inconsistent)?
             .get();
         this.as_records().check_access(tx, Operation::Read).await?;
-        Ok(Value::Json(Arc::new(
-            json!({"type":"ir.actions.client","name":"Edit Signing Request","tag":"sign.editor","params":{"request":id},"target":"current"}),
-        )))
+        Ok(request_editor(id))
     }
 
     #[method]

@@ -5149,7 +5149,16 @@ export class HumanApp {
     try {
       for (const [, extension] of listHeaderExtensions.entries()) {
         if (extension.model !== description.model) continue;
-        const header = extension.create({ model: description.model, title: actionTitle, rpc: this.rpc, context });
+        const header = extension.create({
+          model: description.model, title: actionTitle, rpc: this.rpc, context,
+          ...(canCreate ? {
+            recordCreation: {
+              companyId: this.activeCompanyIds[0]!,
+              upload: (file, signal) => this.rpc.postAttachmentUpload(file, text(object(this.headerBootstrap["csrf"])["logout"], "session token"), signal),
+              open: result => this.openFromClientAction(result, generation, actionTitle),
+            },
+          } : {}),
+        });
         listHeaders.push(header);
         headerSlot.append(header.element);
       }
