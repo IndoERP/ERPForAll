@@ -26,7 +26,7 @@ import {
   type PrintJobRecord,
 } from "../../../point_of_sale/static/src/devices.js";
 import { ensurePosTranslations } from "../../../point_of_sale/static/src/i18n.js";
-import { applyCatalogDelta, type StoredCatalog } from "../../../point_of_sale/static/src/offline-pricing.js";
+import { applyCatalogDelta, frozenUnitPrice, type StoredCatalog } from "../../../point_of_sale/static/src/offline-pricing.js";
 import { createPosStandaloneController } from "../../../point_of_sale/static/src/pwa.js";
 import {
   buildReceiptDocument,
@@ -95,6 +95,12 @@ function ensureRestaurantTranslations(): void {
     "Confirm & Retry": "Konfirmasi & Ulangi",
     "Retail Terminal": "Terminal Retail",
   });
+}
+
+function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: string; message?: string };
+  return e.name === "AbortError" || (typeof e.message === "string" && e.message.toLowerCase().includes("abort"));
 }
 
 function isRevisionConflict(err: unknown): boolean {
@@ -178,6 +184,8 @@ export async function restaurantTerminal(
   let selectedCourse = 1;
   let itemQtyInput = "1";
   let itemNoteInput = "";
+  let menuSearchQuery = "";
+  let tableOpsOpen = false;
   let conflictAction: PendingConflictAction | null = null;
   let kitchenStationFilter: number | null = null;
   let kitchenStateFilter: "all" | "sent" | "ready" | "served" = "all";
@@ -217,6 +225,7 @@ export async function restaurantTerminal(
   }
 
   function setError(err: unknown): void {
+    if (isAbortError(err)) return;
     const text = err instanceof Error ? err.message : errorMessage(err);
     alertMsg = { kind: "error", text };
     announce(text);
@@ -262,23 +271,30 @@ export async function restaurantTerminal(
     pollAbort?.abort();
     const ac = new AbortController();
     pollAbort = ac;
-    activeChecks = await restApi.listActiveChecks(session.id, register.company_id[0], ac.signal);
-    const checkIds = activeChecks.map(c => c.id);
-    if (checkIds.length > 0) {
-      const latestTickets = await restApi.listTickets(register.company_id[0], { checkIds }, ac.signal);
-      // Announce & optional chime on newly arrived sent tickets in KDS
-      const newlySent = latestTickets.filter(tk => tk.state === "sent" && !knownSentTicketIds.has(tk.id));
-      if (knownSentTicketIds.size > 0 && newlySent.length > 0) {
-        announce(`${newlySent.length} new kitchen ticket(s) arrived.`);
-        if (soundEnabled) playKitchenChime();
+    try {
+      activeChecks = await restApi.listActiveChecks(session.id, register.company_id[0], ac.signal);
+      if (ac.signal.aborted || disposed) return;
+      const checkIds = activeChecks.map(c => c.id);
+      if (checkIds.length > 0) {
+        const latestTickets = await restApi.listTickets(register.company_id[0], { checkIds }, ac.signal);
+        if (ac.signal.aborted || disposed) return;
+        // Announce & optional chime on newly arrived sent tickets in KDS
+        const newlySent = latestTickets.filter(tk => tk.state === "sent" && !knownSentTicketIds.has(tk.id));
+        if (knownSentTicketIds.size > 0 && newlySent.length > 0) {
+          announce(`${newlySent.length} new kitchen ticket(s) arrived.`);
+          if (soundEnabled) playKitchenChime();
+        }
+        knownSentTicketIds = new Set(latestTickets.filter(tk => tk.state === "sent").map(tk => tk.id));
+        tickets = latestTickets;
+      } else {
+        tickets = [];
       }
-      knownSentTicketIds = new Set(latestTickets.filter(tk => tk.state === "sent").map(tk => tk.id));
-      tickets = latestTickets;
-    } else {
-      tickets = [];
-    }
-    if (currentCheck) {
-      await reloadCurrentCheck(currentCheck.id);
+      if (currentCheck && !ac.signal.aborted && !disposed) {
+        await reloadCurrentCheck(currentCheck.id);
+      }
+    } catch (err) {
+      if (isAbortError(err) || ac.signal.aborted || disposed) return;
+      throw err;
     }
   }
 
@@ -476,10 +492,21 @@ export async function restaurantTerminal(
     return bar;
   }
 
+  function formatElapsed(iso?: string): string {
+    if (!iso) return "";
+    const parsed = Date.parse(iso.includes("T") ? iso : `${iso.replace(" ", "T")}Z`);
+    if (!Number.isFinite(parsed)) return "";
+    const mins = Math.max(0, Math.floor((Date.now() - parsed) / 60_000));
+    if (mins < 60) return `${mins}m`;
+    const hrs = Math.floor(mins / 60);
+    return `${hrs}h ${mins % 60}m`;
+  }
+
   function renderFloorsView(): HTMLElement {
-    const body = el("div", undefined, "pos-body");
-    const container = el("div", undefined, "pos-container");
+    const shell = el("div", undefined, "pos-floor-shell");
     if (!session || session.state !== "open") {
+      const body = el("div", undefined, "pos-body");
+      const container = el("div", undefined, "pos-container");
       const empty = el("div", undefined, "pos-empty-state");
       empty.append(
         icon("utensils"),
@@ -487,39 +514,57 @@ export async function restaurantTerminal(
       );
       container.append(empty);
       body.append(container);
-      return body;
+      shell.append(body);
+      return shell;
     }
-
-    const toolbar = el("div", undefined, "pos-toolbar-bar");
-    const floorRail = el("div", undefined, "pos-segmented");
-    for (const fl of floors) {
-      floorRail.append(button(fl.name, () => { activeFloorId = fl.id; render(); }, activeFloorId === fl.id ? "pos-btn pos-btn-active" : "pos-btn"));
-    }
-    const takeawayBtn = button(t("New Takeaway"), () => env.run(async () => {
-      const num = activeChecks.filter(c => c.service_mode === "takeaway").length + 1;
-      const opened = await restApi.openCheck(session!.id, register!.company_id[0], `Takeaway #${num}`, 1, null);
-      await reloadCurrentCheck(opened.check_id);
-      await refreshBoardData();
-      view = "check";
-      render();
-    }), "pos-btn pos-btn-primary");
-    takeawayBtn.prepend(icon("shopping-bag"));
-    toolbar.append(floorRail, takeawayBtn);
-    container.append(toolbar);
 
     const checkByTable = new Map<number, RestaurantCheck>();
     for (const c of activeChecks) {
       if (c.table_id) checkByTable.set(c.table_id[0], c);
     }
-
     const visibleTables = tables.filter(tb => activeFloorId === null || tb.floor_id[0] === activeFloorId);
+    const occupiedCount = visibleTables.filter(tb => checkByTable.has(tb.id)).length;
+    const freeCount = visibleTables.length - occupiedCount;
+
+    const toolbar = el("div", undefined, "pos-floor-toolbar");
+    const leftGroup = el("div", undefined, "pos-toolbar-group");
+    const floorRail = el("div", undefined, "pos-segmented");
+    for (const fl of floors) {
+      floorRail.append(button(fl.name, () => { activeFloorId = fl.id; render(); }, activeFloorId === fl.id ? "pos-btn pos-btn-active" : "pos-btn"));
+    }
+    const stats = el("div", undefined, "pos-floor-stats");
+    stats.append(
+      el("span", `${freeCount} ${t("Available")}`, "pos-badge pos-badge-ok"),
+      el("span", `${occupiedCount} ${t("Occupied")}`, occupiedCount > 0 ? "pos-badge pos-badge-accent" : "pos-badge"),
+    );
+    leftGroup.append(floorRail, stats);
+
+    const takeawayBtn = button(t("New Takeaway"), () => env.run(async () => {
+      const num = activeChecks.filter(c => c.service_mode === "takeaway").length + 1;
+      const opened = await restApi.openCheck(session!.id, register!.company_id[0], `Takeaway #${num}`, 1, null);
+      await reloadCurrentCheck(opened.check_id);
+      await refreshBoardData();
+      tableOpsOpen = false;
+      view = "check";
+      render();
+    }), "pos-btn pos-btn-primary");
+    takeawayBtn.prepend(icon("shopping-bag"));
+    toolbar.append(leftGroup, takeawayBtn);
+    shell.append(toolbar);
+
+    const canvas = el("div", undefined, "pos-floor-canvas");
+    const inner = el("div", undefined, "pos-floor-canvas-inner");
+
     const grid = el("div", undefined, "pos-rest-grid");
     for (const tbl of visibleTables) {
       const active = checkByTable.get(tbl.id);
-      const cls = active
-        ? active.state === "paid" ? "pos-table-card pos-table-paid" : "pos-table-card pos-table-occupied"
-        : "pos-table-card";
-      const card = button("", () => env.run(async () => {
+      const nodeCls = active
+        ? active.state === "paid"
+          ? "pos-table-node pos-table-node-paid"
+          : "pos-table-node pos-table-node-occupied"
+        : "pos-table-node";
+
+      const node = button("", () => env.run(async () => {
         if (active) {
           await reloadCurrentCheck(active.id);
         } else {
@@ -527,13 +572,29 @@ export async function restaurantTerminal(
           await reloadCurrentCheck(opened.check_id);
           await refreshBoardData();
         }
+        tableOpsOpen = false;
         view = "check";
         render();
-      }), cls);
-      const top = el("div", undefined, "pos-table-card-top");
-      top.append(
+      }), nodeCls);
+
+      const visualChairs = Math.min(8, Math.max(2, tbl.seats));
+      const topChairCount = Math.ceil(visualChairs / 2);
+      const bottomChairCount = Math.floor(visualChairs / 2);
+      const makeChairRow = (count: number) => {
+        const row = el("div", undefined, "pos-table-chairs");
+        row.setAttribute("aria-hidden", "true");
+        for (let i = 0; i < count; i++) row.append(el("span", undefined, "pos-table-chair"));
+        return row;
+      };
+
+      const surfaceCls = tbl.seats <= 4 ? "pos-table-surface pos-table-surface-round" : "pos-table-surface";
+      const surface = el("div", undefined, surfaceCls);
+      if (active) {
+        surface.append(el("span", `rev ${active.revision}`, "pos-table-corner-badge"));
+      }
+      surface.append(
         el("span", tbl.name, "pos-table-name"),
-        el("span", active ? t("Guests: {count}", { count: active.guests }) : t("Seats: {count}", { count: tbl.seats }), "pos-subtitle"),
+        el("span", active ? t("Guests: {count}", { count: active.guests }) : t("Seats: {count}", { count: tbl.seats }), "pos-table-capacity"),
       );
       const statusBadge = el(
         "span",
@@ -542,44 +603,58 @@ export async function restaurantTerminal(
       );
       statusBadge.append(
         el("span", undefined, "pos-status-dot"),
-        document.createTextNode(active ? (active.state === "paid" ? t("Paid – in service") : `${t("Occupied")} · rev ${active.revision}`) : t("Available")),
+        document.createTextNode(active ? (active.state === "paid" ? t("Paid – in service") : t("Occupied")) : t("Available")),
       );
-      card.append(top, statusBadge);
-      grid.append(card);
+      surface.append(statusBadge);
+      if (active) {
+        const elapsed = formatElapsed(active.create_date);
+        if (elapsed) surface.append(el("span", elapsed, "pos-table-timer"));
+      }
+
+      node.append(makeChairRow(topChairCount), surface, makeChairRow(bottomChairCount));
+      grid.append(node);
     }
-    container.append(grid);
+    inner.append(grid);
 
     const takeaways = activeChecks.filter(c => c.service_mode === "takeaway");
     if (takeaways.length > 0) {
-      const tkSec = el("div", undefined, "pos-card");
-      const tkHead = el("div", undefined, "pos-card-header");
-      tkHead.append(el("h2", "Active Takeaway Orders", "pos-title"));
+      const tkSec = el("div", undefined, "pos-takeaway-dock");
+      const tkHead = el("div", undefined, "pos-row-between");
+      tkHead.append(
+        el("span", "Active Takeaway Orders", "pos-section-label"),
+        el("span", `${takeaways.length} active`, "pos-badge pos-badge-accent"),
+      );
       tkSec.append(tkHead);
       const row = el("div", undefined, "pos-row");
       for (const tk of takeaways) {
-        row.append(button(`${tk.name} (rev ${tk.revision})`, () => env.run(async () => {
+        const btn = button(`${tk.name} · rev ${tk.revision}`, () => env.run(async () => {
           await reloadCurrentCheck(tk.id);
+          tableOpsOpen = false;
           view = "check";
           render();
-        }), "pos-btn"));
+        }), "pos-btn");
+        btn.prepend(icon("shopping-bag"));
+        row.append(btn);
       }
       tkSec.append(row);
-      container.append(tkSec);
+      inner.append(tkSec);
     }
-    body.append(container);
-    return body;
+
+    canvas.append(inner);
+    shell.append(canvas);
+    return shell;
   }
 
   function renderCheckView(): HTMLElement {
-    const body = el("div", undefined, "pos-body");
-    if (!currentCheck || !register || !session) return body;
+    const shell = el("div", undefined, "pos-floor-shell");
+    if (!currentCheck || !register || !session) return shell;
 
     if (conflictAction) {
       const cBox = el("div", undefined, "pos-conflict-box");
       cBox.setAttribute("role", "alert");
       cBox.append(
         el("strong", `${t("Check changed on another device")} (latest rev #${currentCheck.revision})`),
-        el("p", `Latest check items have been reloaded. Confirm to retry: "${conflictAction.description}"`),
+        el("p", `Latest check items have been reloaded. Confirm to retry: "${conflictAction.description}"`, "pos-subtitle"),
       );
       const actRow = el("div", undefined, "pos-row");
       actRow.append(
@@ -587,7 +662,7 @@ export async function restaurantTerminal(
         button("Dismiss", () => { conflictAction = null; render(); }, "pos-btn"),
       );
       cBox.append(actRow);
-      body.append(cBox);
+      shell.append(cBox);
     }
 
     if (rerouteJob && bridgeCaps) {
@@ -613,26 +688,75 @@ export async function restaurantTerminal(
           rerouteJob = null;
           alertMsg = null;
           render();
-        }), "pos-btn"));
+        }), "pos-btn pos-btn-sm"));
       }
-      body.append(rBox);
+      shell.append(rBox);
     }
 
-    const split = el("div", undefined, "pos-split-screen");
+    const addDish = (productId: number, qtyStr = itemQtyInput) => {
+      if (!selectedStationId || currentCheck?.state !== "open") return;
+      const parsed = parseUserDecimal(qtyStr, locale);
+      if (!parsed || !parsed.isPositive()) {
+        setError(new Error("Enter a positive quantity."));
+        return;
+      }
+      const itemPayload = {
+        product_id: productId,
+        station_id: selectedStationId,
+        course: selectedCourse,
+        qty: parsed.normalize().toString(),
+        note: itemNoteInput.trim() || null,
+      };
+      void withConflictHandling(`Add product #${productId} × ${itemPayload.qty}`, async rev => {
+        await restApi.addItem(currentCheck!.id, register!.company_id[0], rev, itemPayload);
+        itemNoteInput = "";
+        itemQtyInput = "1";
+      });
+    };
 
-    // Left: Check items & courses
-    const itemsCard = el("div", undefined, "pos-card");
-    const head = el("div", undefined, "pos-row");
-    head.append(
-      button(t("Floor Plan"), () => { view = "floors"; render(); }, "pos-btn"),
+    const productById = new Map((catalog?.products ?? []).map(p => [p.product_id, p]));
+    const activeLines = currentLines.filter(l => Decimal.parse(l.qty).isPositive());
+    const qtyByProduct = new Map<number, Decimal>();
+    let estSubtotal = Decimal.ZERO;
+    for (const l of activeLines) {
+      const q = Decimal.parse(l.qty);
+      qtyByProduct.set(l.product_id[0], (qtyByProduct.get(l.product_id[0]) ?? Decimal.ZERO).add(q));
+      const prod = productById.get(l.product_id[0]);
+      if (prod) {
+        estSubtotal = estSubtotal.add(q.mul(frozenUnitPrice(prod, Decimal.ONE)));
+      }
+    }
+
+    const layout = el("div", undefined, "pos-rest-order-layout");
+
+    // -----------------------------------------------------------------------
+    // LEFT PANE: Live Table Check + Collapsible Table Actions + Dual Actionpad
+    // -----------------------------------------------------------------------
+    const checkPane = el("section", undefined, "pos-pane");
+    const checkHead = el("div", undefined, "pos-pane-head pos-rest-table-bar");
+    const headLeft = el("div", undefined, "pos-row");
+    const floorBack = button(t("Floor Plan"), () => { view = "floors"; render(); }, "pos-btn pos-btn-ghost pos-btn-sm");
+    floorBack.prepend(icon("chevron-left"));
+    const titleWrap = el("div", undefined, "pos-topbar-brand");
+    titleWrap.append(
       el("h2", `${currentCheck.name} · rev ${currentCheck.revision}`, "pos-title"),
-      el("span", currentCheck.table_id ? currentCheck.table_id[1] : "Takeaway", "pos-badge"),
+      el("span", `${currentCheck.service_mode === "takeaway" ? "Takeaway" : "Dine In"} · ${t("Guests: {count}", { count: currentCheck.guests })}`, "pos-subtitle"),
     );
-    itemsCard.append(head);
+    headLeft.append(floorBack, titleWrap);
+    checkHead.append(headLeft);
 
-    // Table move, merge, cancel, checkout actions
     if (currentCheck.state === "open") {
-      const opsRow = el("div", undefined, "pos-row");
+      const opsToggle = button(tableOpsOpen ? "Close Tools" : "Table Tools", () => {
+        tableOpsOpen = !tableOpsOpen;
+        render();
+      }, tableOpsOpen ? "pos-btn pos-btn-sm pos-btn-active" : "pos-btn pos-btn-sm");
+      checkHead.append(opsToggle);
+    }
+    checkPane.append(checkHead);
+
+    // Collapsible Table Ops drawer (Move Table, Merge Check, Cancel Check)
+    if (currentCheck.state === "open" && tableOpsOpen) {
+      const opsDrawer = el("div", undefined, "pos-rest-ops-drawer");
       const freeTables = tables.filter(tb => !activeChecks.some(c => c.table_id?.[0] === tb.id));
       if (freeTables.length > 0) {
         const moveSel = document.createElement("select");
@@ -643,14 +767,15 @@ export async function restaurantTerminal(
           opt.textContent = ft.name;
           moveSel.append(opt);
         }
-        opsRow.append(
+        opsDrawer.append(
           moveSel,
           button(t("Move Table"), () => {
             const targetId = Number(moveSel.value);
             void withConflictHandling(`Move to table #${targetId}`, async rev => {
               await restApi.moveTable(currentCheck!.id, register!.company_id[0], rev, targetId);
+              tableOpsOpen = false;
             });
-          }, "pos-btn"),
+          }, "pos-btn pos-btn-sm"),
         );
       }
 
@@ -664,72 +789,110 @@ export async function restaurantTerminal(
           opt.textContent = `${mc.name} (rev ${mc.revision})`;
           mergeSel.append(opt);
         }
-        opsRow.append(
+        opsDrawer.append(
           mergeSel,
           button(t("Merge Check"), () => {
             const [srcId, srcRev] = mergeSel.value.split(":").map(Number);
             if (!srcId || !srcRev) return;
             void withConflictHandling(`Merge check #${srcId}`, async rev => {
               await restApi.mergeCheck(currentCheck!.id, register!.company_id[0], rev, srcId, srcRev);
+              tableOpsOpen = false;
             });
-          }, "pos-btn"),
+          }, "pos-btn pos-btn-sm"),
         );
       }
 
-      opsRow.append(
+      opsDrawer.append(
         button(t("Cancel Check"), () => {
           void withConflictHandling("Cancel check", async rev => {
             await restApi.cancelCheck(currentCheck!.id, register!.company_id[0], rev);
             currentCheck = null;
+            tableOpsOpen = false;
             view = "floors";
           });
-        }, "pos-btn pos-btn-danger"),
-        button(t("Split & Pay"), () => env.run(async () => {
-          splitMode = "none";
-          checkoutTenders = [];
-          billQuote = await restApi.quoteBills(currentCheck!.id, register!.company_id[0], currentCheck!.revision, { payments: [] }, null);
-          checkoutAmountInput = billQuote.quote.total;
-          view = "checkout";
-          render();
-        }), "pos-btn pos-btn-primary"),
+        }, "pos-btn pos-btn-sm pos-btn-danger"),
       );
-      itemsCard.append(opsRow);
+      checkPane.append(opsDrawer);
     }
 
-    // Group lines by course
-    const courses = [...new Set(currentLines.filter(l => Decimal.parse(l.qty).isPositive()).map(l => l.course))].sort((a, b) => a - b);
+    // Course-grouped check items scroll area
+    const checkScroll = el("div", undefined, "pos-pane-scroll");
+    const courses = [...new Set(activeLines.map(l => l.course))].sort((a, b) => a - b);
+    let primaryUnsentCourse: number | null = null;
+    let totalUnsentQty = Decimal.ZERO;
+
     if (courses.length === 0) {
       const empty = el("div", undefined, "pos-empty-state");
-      empty.append(icon("utensils"), el("p", "No items on this check yet.", "pos-empty-state-title"));
-      itemsCard.append(empty);
+      empty.append(
+        icon("utensils"),
+        el("p", "No items on this check yet.", "pos-empty-state-title"),
+        el("p", "Tap any menu item on the right to add it to this table.", "pos-subtitle"),
+      );
+      checkScroll.append(empty);
     }
+
     for (const course of courses) {
-      const cLines = currentLines.filter(l => l.course === course && Decimal.parse(l.qty).isPositive());
+      const cLines = activeLines.filter(l => l.course === course);
+      let courseUnsent = Decimal.ZERO;
+      const lineSentMap = new Map<number, Decimal>();
+      for (const line of cLines) {
+        const lineTickets = currentTickets.filter(tk => tk.line_id[0] === line.id && tk.state !== "cancelled");
+        const sentQty = lineTickets.reduce((acc, tk) => acc.add(Decimal.parse(tk.qty).sub(Decimal.parse(tk.cancelled_qty))), Decimal.ZERO);
+        lineSentMap.set(line.id, sentQty);
+        const unsent = Decimal.parse(line.qty).sub(sentQty).max(Decimal.ZERO);
+        courseUnsent = courseUnsent.add(unsent);
+      }
+      totalUnsentQty = totalUnsentQty.add(courseUnsent);
+      if (courseUnsent.isPositive() && primaryUnsentCourse === null) {
+        primaryUnsentCourse = course;
+      }
+
       const cGroup = el("div", undefined, "pos-course-group");
       const cHead = el("div", undefined, "pos-course-head");
-      cHead.append(el("strong", t("Course {n}", { n: course })));
+      const cTitle = el("div", undefined, "pos-row");
+      cTitle.append(
+        el("strong", t("Course {n}", { n: course })),
+        courseUnsent.isPositive()
+          ? el("span", `${courseUnsent.normalize().toString()} unsent`, "pos-badge pos-badge-warn")
+          : el("span", "Sent", "pos-badge pos-badge-ok"),
+      );
+      cHead.append(cTitle);
       if (currentCheck.state === "open") {
         cHead.append(button(t("Send Course {n}", { n: course }), () => {
           void withConflictHandling(`Send course ${course} to kitchen`, async rev => {
             const res = await restApi.sendCourse(currentCheck!.id, register!.company_id[0], rev, course);
             await dispatchKitchenPrintJobs(res.ticket_ids, course);
           });
-        }, "pos-btn pos-btn-sm pos-btn-primary"));
+        }, courseUnsent.isPositive() ? "pos-btn pos-btn-sm pos-btn-primary" : "pos-btn pos-btn-sm"));
       }
       cGroup.append(cHead);
 
       for (const line of cLines) {
-        const lineTickets = currentTickets.filter(tk => tk.line_id[0] === line.id && tk.state !== "cancelled");
-        const sentQty = lineTickets.reduce((acc, tk) => acc.add(Decimal.parse(tk.qty).sub(Decimal.parse(tk.cancelled_qty))), Decimal.ZERO);
+        const sentQty = lineSentMap.get(line.id) ?? Decimal.ZERO;
+        const prod = productById.get(line.product_id[0]);
+        const lineSub = prod ? Decimal.parse(line.qty).mul(frozenUnitPrice(prod, Decimal.ONE)) : null;
+
         const row = el("div", undefined, "pos-cart-row");
         const top = el("div", undefined, "pos-cart-row-top");
         top.append(
-          el("span", `${line.product_id[1]} · ${line.station_id[1]}`, "pos-cart-row-name"),
-          el("span", `qty ${line.qty} (sent ${sentQty.toString()})`, "pos-badge"),
+          el("span", line.product_id[1], "pos-cart-row-name"),
+          lineSub ? el("span", money(lineSub), "pos-cart-row-total pos-num") : el("span", `× ${line.qty}`, "pos-cart-row-total pos-num"),
         );
         row.append(top);
-        if (line.note) row.append(el("div", `${t("Kitchen note")}: ${line.note}`, "pos-subtitle"));
+
+        const metaRow = el("div", undefined, "pos-row");
+        metaRow.append(
+          el("span", line.station_id[1], "pos-badge"),
+          el("span", `sent ${sentQty.normalize().toString()}/${Decimal.parse(line.qty).normalize().toString()}`, sentQty.gte(Decimal.parse(line.qty)) ? "pos-badge pos-badge-ok" : "pos-badge pos-badge-warn"),
+        );
+        row.append(metaRow);
+
+        if (line.note) {
+          row.append(el("div", `${t("Kitchen note")}: ${line.note}`, "pos-kds-note"));
+        }
+
         if (currentCheck.state === "open") {
+          const ctrls = el("div", undefined, "pos-cart-row-controls");
           const qRow = el("div", undefined, "pos-qty-group");
           qRow.append(
             button("−", () => {
@@ -738,6 +901,7 @@ export async function restaurantTerminal(
                 await restApi.changeQuantity(currentCheck!.id, register!.company_id[0], rev, line.id, next.toString());
               });
             }, "pos-btn"),
+            el("span", Decimal.parse(line.qty).normalize().toString(), "pos-qty-input"),
             button("+", () => {
               const next = Decimal.parse(line.qty).add(Decimal.ONE);
               void withConflictHandling(`Set ${line.product_id[1]} qty to ${next.toString()}`, async rev => {
@@ -745,102 +909,160 @@ export async function restaurantTerminal(
               });
             }, "pos-btn"),
           );
-          row.append(qRow);
+          ctrls.append(qRow);
+          row.append(ctrls);
         }
         cGroup.append(row);
       }
-      itemsCard.append(cGroup);
+      checkScroll.append(cGroup);
     }
+    checkPane.append(checkScroll);
 
-    // Right: Add item form with explicit field labels
-    const addCard = el("div", undefined, "pos-card");
-    const addHead = el("div", undefined, "pos-card-header");
-    addHead.append(el("h2", t("Add Item"), "pos-title"));
-    addCard.append(addHead);
+    // Sticky Odoo-style Dual Actionpad Footer
+    const checkFoot = el("div", undefined, "pos-pane-foot");
+    const sumGrid = el("div", undefined, "pos-summary-grid");
+    sumGrid.append(
+      el("span", `Items (${activeLines.length})`), el("span", `${totalUnsentQty.isPositive() ? `${totalUnsentQty.normalize().toString()} unsent` : "All synced"}`, "pos-num"),
+      el("span", t("Total"), "pos-summary-grand"), el("span", money(estSubtotal), "pos-summary-grand pos-num"),
+    );
+    checkFoot.append(sumGrid);
 
-    const form = el("div", undefined, "pos-form-grid");
-    const field = (lbl: string, ctrl: HTMLElement) => {
-      const f = el("div", undefined, "pos-field");
-      f.append(el("label", lbl), ctrl);
-      return f;
-    };
+    if (currentCheck.state === "open") {
+      const padGrid = el("div", undefined, "pos-actionpad-grid");
+      const fireCourse = primaryUnsentCourse ?? courses[0] ?? selectedCourse;
+      const fireBtn = button(
+        totalUnsentQty.isPositive() ? `Send Kitchen (${totalUnsentQty.normalize().toString()})` : "Send Kitchen",
+        () => {
+          void withConflictHandling(`Send course ${fireCourse} to kitchen`, async rev => {
+            const res = await restApi.sendCourse(currentCheck!.id, register!.company_id[0], rev, fireCourse);
+            await dispatchKitchenPrintJobs(res.ticket_ids, fireCourse);
+          });
+        },
+        totalUnsentQty.isPositive() ? "pos-btn pos-btn-primary pos-btn-lg" : "pos-btn pos-btn-lg",
+      );
+      fireBtn.disabled = activeLines.length === 0;
+      fireBtn.prepend(icon("coffee"));
 
-    const prodSel = document.createElement("select");
-    prodSel.className = "pos-select";
-    for (const p of catalog?.products ?? []) {
-      const opt = document.createElement("option");
-      opt.value = String(p.product_id);
-      opt.textContent = p.name;
-      opt.selected = selectedProductId === p.product_id;
-      prodSel.append(opt);
+      const payBtn = button(t("Split & Pay"), () => env.run(async () => {
+        splitMode = "none";
+        checkoutTenders = [];
+        billQuote = await restApi.quoteBills(currentCheck!.id, register!.company_id[0], currentCheck!.revision, { payments: [] }, null);
+        checkoutAmountInput = billQuote.quote.total;
+        view = "checkout";
+        render();
+      }), totalUnsentQty.isPositive() ? "pos-btn pos-btn-lg" : "pos-btn pos-btn-primary pos-btn-lg");
+      payBtn.disabled = activeLines.length === 0;
+      payBtn.prepend(icon("credit-card"));
+
+      padGrid.append(fireBtn, payBtn);
+      checkFoot.append(padGrid);
     }
-    prodSel.addEventListener("change", () => { selectedProductId = Number(prodSel.value); });
+    checkPane.append(checkFoot);
 
-    const stSel = document.createElement("select");
-    stSel.className = "pos-select";
+    // -----------------------------------------------------------------------
+    // RIGHT PANE: Touch Menu Catalog + Station / Course / Kitchen Note Bar
+    // -----------------------------------------------------------------------
+    const menuPane = el("section", undefined, "pos-pane");
+    const menuCtrl = el("div", undefined, "pos-rest-menu-controls");
+
+    // Row 1: Menu Search + Station segmented pills + Course segmented pills
+    const topRow = el("div", undefined, "pos-row");
+    const searchIn = document.createElement("input");
+    searchIn.type = "search";
+    searchIn.className = "pos-input pos-input-grow";
+    searchIn.placeholder = "Search menu…";
+    searchIn.value = menuSearchQuery;
+    searchIn.addEventListener("input", () => {
+      menuSearchQuery = searchIn.value;
+      renderMenuGrid();
+    });
+
+    const stationRail = el("div", undefined, "pos-segmented");
     for (const st of stations) {
-      const opt = document.createElement("option");
-      opt.value = String(st.id);
-      opt.textContent = st.name;
-      opt.selected = selectedStationId === st.id;
-      stSel.append(opt);
+      stationRail.append(button(st.name, () => { selectedStationId = st.id; render(); }, selectedStationId === st.id ? "pos-btn pos-btn-active" : "pos-btn"));
     }
-    stSel.addEventListener("change", () => { selectedStationId = Number(stSel.value); });
 
-    const courseIn = document.createElement("input");
-    courseIn.type = "number";
-    courseIn.min = "1";
-    courseIn.max = "99";
-    courseIn.className = "pos-input";
-    courseIn.value = String(selectedCourse);
-    courseIn.setAttribute("aria-label", "Course");
-    courseIn.addEventListener("input", () => { selectedCourse = Math.max(1, Math.min(99, Number(courseIn.value) || 1)); });
+    const courseRail = el("div", undefined, "pos-segmented");
+    for (const c of [1, 2, 3]) {
+      courseRail.append(button(`C${c}`, () => { selectedCourse = c; render(); }, selectedCourse === c ? "pos-btn pos-btn-active" : "pos-btn"));
+    }
+    topRow.append(searchIn, stationRail, courseRail);
 
-    const qtyIn = document.createElement("input");
-    qtyIn.className = "pos-input";
-    qtyIn.value = itemQtyInput;
-    qtyIn.setAttribute("aria-label", "Quantity");
-    qtyIn.addEventListener("input", () => { itemQtyInput = qtyIn.value; });
-
+    // Row 2: Kitchen Note + quick hospitality chips + Qty + Quick Add Item button
+    const noteRow = el("div", undefined, "pos-row");
     const noteIn = document.createElement("input");
-    noteIn.className = "pos-input";
+    noteIn.className = "pos-input pos-input-grow";
     noteIn.placeholder = t("Kitchen note");
     noteIn.value = itemNoteInput;
     noteIn.addEventListener("input", () => { itemNoteInput = noteIn.value; });
 
-    const addBtn = button(t("Add Item"), () => {
-      if (!selectedProductId || !selectedStationId) return;
-      const parsed = parseUserDecimal(itemQtyInput, locale);
-      if (!parsed || !parsed.isPositive()) {
-        setError(new Error("Enter a positive quantity."));
+    const qtyIn = document.createElement("input");
+    qtyIn.className = "pos-input";
+    qtyIn.style.inlineSize = "4.25rem";
+    qtyIn.style.textAlign = "center";
+    qtyIn.value = itemQtyInput;
+    qtyIn.setAttribute("aria-label", "Quantity");
+    qtyIn.addEventListener("input", () => { itemQtyInput = qtyIn.value; });
+
+    const quickAddBtn = button(t("Add Item"), () => {
+      const targetId = selectedProductId ?? catalog?.products[0]?.product_id ?? null;
+      if (targetId) addDish(targetId, itemQtyInput);
+    }, "pos-btn pos-btn-primary");
+    quickAddBtn.disabled = currentCheck.state !== "open" || !catalog?.products.length;
+    quickAddBtn.prepend(icon("plus"));
+    noteRow.append(noteIn, qtyIn, quickAddBtn);
+
+    const chipsRow = el("div", undefined, "pos-rest-quick-notes");
+    for (const chip of ["Less ice", "No sugar", "Spicy", "Separate sauce"]) {
+      chipsRow.append(button(chip, () => {
+        itemNoteInput = itemNoteInput ? `${itemNoteInput}, ${chip}` : chip;
+        noteIn.value = itemNoteInput;
+      }, "pos-note-chip"));
+    }
+    menuCtrl.append(topRow, noteRow, chipsRow);
+    menuPane.append(menuCtrl);
+
+    const menuScroll = el("div", undefined, "pos-pane-scroll");
+    const menuGrid = el("div", undefined, "pos-catalog-grid");
+
+    const renderMenuGrid = () => {
+      menuGrid.replaceChildren();
+      const q = menuSearchQuery.trim().toLowerCase();
+      const all = catalog?.products ?? [];
+      const filtered = q
+        ? all.filter(p => p.name.toLowerCase().includes(q) || (p.barcode ?? "").toLowerCase().includes(q))
+        : all;
+      if (filtered.length === 0) {
+        menuGrid.append(el("p", "No matching menu items.", "pos-subtitle"));
         return;
       }
-      const itemPayload = {
-        product_id: selectedProductId,
-        station_id: selectedStationId,
-        course: selectedCourse,
-        qty: parsed.normalize().toString(),
-        note: itemNoteInput.trim() || null,
-      };
-      void withConflictHandling(`Add product #${selectedProductId} × ${itemPayload.qty}`, async rev => {
-        await restApi.addItem(currentCheck!.id, register!.company_id[0], rev, itemPayload);
-        itemNoteInput = "";
-      });
-    }, "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
-    addBtn.disabled = currentCheck.state !== "open";
-    form.append(
-      field("Product", prodSel),
-      field("Kitchen Station", stSel),
-      field("Course", courseIn),
-      field("Quantity", qtyIn),
-      field(t("Kitchen note"), noteIn),
-      addBtn,
-    );
-    addCard.append(form);
+      for (const prod of filtered) {
+        const basePrice = frozenUnitPrice(prod, Decimal.ONE);
+        const onCheck = qtyByProduct.get(prod.product_id);
+        const tile = button("", () => {
+          selectedProductId = prod.product_id;
+          addDish(prod.product_id, itemQtyInput);
+        }, onCheck?.isPositive() ? "pos-product-tile pos-product-tile-in-cart" : "pos-product-tile");
+        tile.disabled = currentCheck?.state !== "open";
+        if (onCheck?.isPositive()) {
+          tile.append(el("span", onCheck.normalize().toString(), "pos-tile-qty-badge"));
+        }
+        const info = el("div", undefined, "pos-product-info");
+        info.append(
+          el("span", prod.name, "pos-product-name"),
+          el("span", prod.barcode ?? `#${prod.product_id}`, "pos-product-code"),
+        );
+        tile.append(info, el("span", money(basePrice), "pos-product-price"));
+        menuGrid.append(tile);
+      }
+    };
+    renderMenuGrid();
+    menuScroll.append(menuGrid);
+    menuPane.append(menuScroll);
 
-    split.append(itemsCard, addCard);
-    body.append(split);
-    return body;
+    layout.append(checkPane, menuPane);
+    shell.append(layout);
+    return shell;
   }
 
   function buildCurrentSplitPlan(): RestaurantSplitPlan | null {
@@ -958,14 +1180,44 @@ export async function restaurantTerminal(
     // Right: Shared retail tender payment & single checkout
     const right = el("div", undefined, "pos-card");
     const totalVal = billQuote?.quote.total ?? "0";
+    const totalDec = Decimal.parse(totalVal);
+    let paidDec = Decimal.ZERO;
+    for (const tnd of checkoutTenders) paidDec = paidDec.add(Decimal.parse(tnd.amount));
+    const remDec = totalDec.sub(paidDec).max(Decimal.ZERO);
+    const chgDec = paidDec.sub(totalDec).max(Decimal.ZERO);
+
     const rightHead = el("div", undefined, "pos-card-header");
-    rightHead.append(el("h2", `${t("Total")}: ${money(totalVal)}`, "pos-title"));
+    rightHead.append(el("h2", "Payment", "pos-title"));
     right.append(rightHead);
+
+    const kpiBox = el("div", undefined, "pos-kpi-box");
+    const sum = el("div", undefined, "pos-summary-grid");
+    sum.append(
+      el("span", t("Total")), el("strong", money(totalDec), "pos-num"),
+      el("span", t("Total paid")), el("span", money(paidDec), "pos-num"),
+      el("span", t("Amount due"), "pos-summary-grand"), el("strong", money(remDec), "pos-summary-grand pos-num"),
+      el("span", t("Change")), el("strong", money(chgDec), "pos-num"),
+    );
+    kpiBox.append(sum);
+    right.append(kpiBox);
 
     const mRow = el("div", undefined, "pos-row");
     for (const m of (catalog?.payment_methods ?? []).filter(m => m.kind !== "voucher")) {
       mRow.append(button(m.name, () => { checkoutMethodId = m.id; render(); }, checkoutMethodId === m.id ? "pos-btn pos-btn-active" : "pos-btn"));
     }
+
+    const quickRow = el("div", undefined, "pos-quick-grid");
+    quickRow.append(button(`${t("Exact")} (${money(remDec.isPositive() ? remDec : totalDec)})`, () => {
+      checkoutAmountInput = (remDec.isPositive() ? remDec : totalDec).toString();
+      render();
+    }, "pos-btn"));
+    for (const d of ["10000", "20000", "50000", "100000"]) {
+      quickRow.append(button(money(d), () => {
+        checkoutAmountInput = d;
+        render();
+      }, "pos-btn"));
+    }
+
     const amtRow = el("div", undefined, "pos-row");
     const amtIn = document.createElement("input");
     amtIn.className = "pos-input pos-input-grow pos-input-amount pos-num";
@@ -980,7 +1232,7 @@ export async function restaurantTerminal(
       render();
     }, "pos-btn pos-btn-lg");
     amtRow.append(amtIn, addTnd);
-    right.append(mRow, amtRow);
+    right.append(mRow, quickRow, amtRow);
 
     if (checkoutTenders.length > 0) {
       const tList = el("div", undefined, "pos-tender-list");
@@ -1095,9 +1347,11 @@ export async function restaurantTerminal(
     const filterLeft = el("div", undefined, "pos-toolbar-group");
 
     const stationRail = el("div", undefined, "pos-segmented");
-    stationRail.append(button(t("All Stations"), () => { kitchenStationFilter = null; render(); }, kitchenStationFilter === null ? "pos-btn pos-btn-active" : "pos-btn"));
+    const totalActiveCount = tickets.filter(tk => tk.state === "sent" || tk.state === "ready").length;
+    stationRail.append(button(`${t("All Stations")}${totalActiveCount > 0 ? ` (${totalActiveCount})` : ""}`, () => { kitchenStationFilter = null; render(); }, kitchenStationFilter === null ? "pos-btn pos-btn-active" : "pos-btn"));
     for (const st of stations) {
-      stationRail.append(button(st.name, () => { kitchenStationFilter = st.id; render(); }, kitchenStationFilter === st.id ? "pos-btn pos-btn-active" : "pos-btn"));
+      const stCount = tickets.filter(tk => tk.station_id[0] === st.id && (tk.state === "sent" || tk.state === "ready")).length;
+      stationRail.append(button(`${st.name}${stCount > 0 ? ` (${stCount})` : ""}`, () => { kitchenStationFilter = st.id; render(); }, kitchenStationFilter === st.id ? "pos-btn pos-btn-active" : "pos-btn"));
     }
 
     const stateRail = el("div", undefined, "pos-segmented");
@@ -1141,17 +1395,27 @@ export async function restaurantTerminal(
       const card = el("article", undefined, cls);
       const ownerCheck = activeChecks.find(c => c.id === currentCheck?.id) ?? activeChecks[0];
       const tableText = ownerCheck?.table_id ? ownerCheck.table_id[1] : (ownerCheck?.name ?? "Order");
-      const kHead = el("div", undefined, "pos-kds-card-head");
-      kHead.append(
-        el("span", `${tk.station_id[1]} · ${t("Course {n}", { n: tk.course })} · #${tk.id}`, "pos-subtitle"),
-        el("span", `${tableText} · ${tk.state.toUpperCase()}`, tk.state === "ready" ? "pos-badge pos-badge-ok" : "pos-badge pos-badge-accent"),
+      const elapsed = formatElapsed(tk.create_date);
+
+      const banner = el("div", undefined, "pos-kds-card-banner");
+      banner.append(
+        el("span", tableText, "pos-kds-banner-title"),
+        el("span", `#${tk.id} · ${t("Course {n}", { n: tk.course })}${elapsed ? ` · ${elapsed}` : ""}`, "pos-kds-banner-meta"),
       );
-      card.append(kHead, el("div", `${tk.qty} × ${tk.line_id[1]}`, "pos-kds-item"));
-      if (tk.note) card.append(el("div", `${t("Kitchen note")}: ${tk.note}`, "pos-kds-note"));
+      card.append(banner);
+
+      const cardBody = el("div", undefined, "pos-kds-card-body");
+      const metaRow = el("div", undefined, "pos-row-between");
+      metaRow.append(
+        el("span", tk.station_id[1], "pos-badge"),
+        el("span", tk.state.toUpperCase(), tk.state === "ready" ? "pos-badge pos-badge-ok" : "pos-badge pos-badge-accent"),
+      );
+      cardBody.append(metaRow, el("div", `${Decimal.parse(tk.qty).normalize().toString()} × ${tk.line_id[1]}`, "pos-kds-item"));
+      if (tk.note) cardBody.append(el("div", `${t("Kitchen note")}: ${tk.note}`, "pos-kds-note"));
+      card.append(cardBody);
 
       const advance = (nextState: "ready" | "served") => env.run(async () => {
         if (!register) return;
-        // Find owning check via line_id read if needed
         const lineRows = (await env.rpc.call("pos.restaurant.line", "read", {
           ids: [tk.line_id[0]],
           fields: ["check_id"],
@@ -1174,10 +1438,14 @@ export async function restaurantTerminal(
         render();
       });
 
-      if (tk.state === "sent") {
-        card.append(button(t("Mark Ready"), () => advance("ready"), "pos-btn pos-btn-primary pos-btn-block"));
-      } else if (tk.state === "ready") {
-        card.append(button(t("Mark Served"), () => advance("served"), "pos-btn pos-btn-primary pos-btn-block"));
+      if (tk.state === "sent" || tk.state === "ready") {
+        const foot = el("div", undefined, "pos-kds-card-foot");
+        if (tk.state === "sent") {
+          foot.append(button(t("Mark Ready"), () => advance("ready"), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block"));
+        } else {
+          foot.append(button(t("Mark Served"), () => advance("served"), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block"));
+        }
+        card.append(foot);
       }
       grid.append(card);
     }

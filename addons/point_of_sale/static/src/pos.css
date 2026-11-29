@@ -445,6 +445,22 @@ html[data-pos-standalone="true"] [data-client-content] {
   gap: 1.25rem;
 }
 
+.pos-registers-container {
+  inline-size: 100%;
+  max-inline-size: 84rem;
+  margin-inline: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.pos-erp-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .pos-page-header {
   display: flex;
   flex-wrap: wrap;
@@ -734,6 +750,7 @@ html[data-pos-standalone="true"] [data-client-content] {
 }
 
 .pos-product-tile {
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -741,9 +758,10 @@ html[data-pos-standalone="true"] [data-client-content] {
   gap: 0.55rem;
   inline-size: 100%;
   min-inline-size: 0;
-  min-block-size: 7.25rem;
+  min-block-size: 7.5rem;
   padding: 0.9rem 1rem;
   border: 1px solid var(--line);
+  border-block-start: 3px solid var(--selected-line, var(--accent));
   border-radius: var(--pos-radius-md);
   background: var(--surface);
   color: var(--text);
@@ -757,6 +775,35 @@ html[data-pos-standalone="true"] [data-client-content] {
     background-color var(--motion-fast, 120ms) ease,
     box-shadow var(--motion-fast, 120ms) ease,
     transform var(--motion-fast, 120ms) ease;
+}
+
+.pos-product-tile-in-cart {
+  border-color: var(--accent);
+  border-block-start-color: var(--accent);
+  background: var(--selected, var(--surface-subtle));
+}
+
+.pos-product-tile-in-cart .pos-product-name {
+  padding-inline-end: 1.85rem;
+}
+
+.pos-tile-qty-badge {
+  position: absolute;
+  inset-block-start: 0.45rem;
+  inset-inline-end: 0.45rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 1.55rem;
+  block-size: 1.55rem;
+  padding-inline: 0.38rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent, #ffffff);
+  font-size: 0.76rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--shadow-sm);
 }
 
 .pos-product-tile:hover {

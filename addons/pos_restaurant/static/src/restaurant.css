@@ -1,80 +1,303 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
-/* POS Restaurant floor plan, check editor, split bills, and kitchen display styles */
+/* POS Restaurant — architectural floor plan canvas, 2-pane touch order screen, split bills & high-contrast KDS */
+
+/* ---------------------------------------------------------------------------
+ * Floor Plan Canvas & Architectural Dining Tables
+ * ------------------------------------------------------------------------- */
+.pos-floor-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.pos-floor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-block: 0.65rem;
+  padding-inline: 1.25rem;
+  background: var(--surface);
+  border-block-end: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.pos-floor-stats {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.pos-floor-canvas {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  padding: 1.75rem 2rem;
+  background-color: var(--canvas, var(--surface-subtle));
+  background-image: radial-gradient(var(--line) 1.25px, transparent 1.25px); /* ui-lint: allow gradient (architectural floor plan dot grid) */
+  background-size: 22px 22px;
+}
+
+.pos-floor-canvas-inner {
+  max-inline-size: 78rem;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
+}
 
 .pos-rest-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14.5rem), 1fr));
-  gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15.5rem), 1fr));
+  gap: 1.75rem 1.5rem;
+  align-items: center;
 }
 
-.pos-table-card {
+/* Interactive Table Node with visual chairs */
+.pos-table-node {
+  position: relative;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  justify-content: space-between;
-  gap: 0.75rem;
-  min-block-size: 8.5rem;
-  padding: 1.1rem 1.2rem;
-  border: 1px solid var(--line);
-  border-block-start: 4px solid var(--success);
-  border-radius: var(--pos-radius-lg, 12px);
-  background: var(--surface);
+  align-items: center;
+  justify-content: center;
+  padding-block: 0.85rem;
+  padding-inline: 0.65rem;
+  border: 0;
+  background: transparent;
   color: var(--text);
   font: inherit;
-  text-align: start;
-  white-space: normal;
-  box-shadow: var(--shadow-sm);
   cursor: pointer;
-  transition:
-    border-color var(--motion-fast, 120ms) ease,
-    background-color var(--motion-fast, 120ms) ease,
-    box-shadow var(--motion-fast, 120ms) ease,
-    transform var(--motion-fast, 120ms) ease;
+  inline-size: 100%;
+  min-inline-size: 0;
+  white-space: normal;
 }
 
-.pos-table-card:hover {
-  border-color: var(--accent);
-  background: var(--selected, var(--surface-subtle));
+.pos-table-node:hover .pos-table-surface {
+  transform: translateY(-3px);
   box-shadow: var(--shadow-menu);
-  transform: translateY(-2px);
+  border-color: var(--accent);
 }
 
-.pos-table-card:active {
-  transform: scale(0.985);
+.pos-table-node:active .pos-table-surface {
+  transform: scale(0.98);
 }
 
-.pos-table-card-top {
+.pos-table-chairs {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  block-size: 0.5rem;
+  inline-size: 76%;
+}
+
+.pos-table-chair {
+  flex: 0 1 2.25rem;
+  block-size: 0.42rem;
+  border-radius: 999px;
+  background: var(--line);
+  border: 1px solid var(--input-line, var(--line));
+  transition: background-color var(--motion-fast, 120ms) ease, border-color var(--motion-fast, 120ms) ease;
+}
+
+.pos-table-node-occupied .pos-table-chair {
+  background: var(--selected-line, var(--accent));
+  border-color: var(--accent);
+}
+
+.pos-table-node-paid .pos-table-chair {
+  background: var(--warning-line, var(--warning));
+  border-color: var(--warning);
+}
+
+.pos-table-surface {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  inline-size: 100%;
+  min-block-size: 8.75rem;
+  padding: 1.1rem 1rem;
+  border: 2px solid var(--success-line, var(--line));
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  text-align: center;
+  transition:
+    transform var(--motion-fast, 120ms) ease,
+    box-shadow var(--motion-fast, 120ms) ease,
+    border-color var(--motion-fast, 120ms) ease,
+    background-color var(--motion-fast, 120ms) ease;
+}
+
+.pos-table-surface-round {
+  border-radius: 26px;
+}
+
+.pos-table-node-occupied .pos-table-surface {
+  border-color: var(--accent);
+  background: var(--selected, var(--surface));
+}
+
+.pos-table-node-paid .pos-table-surface {
+  border-color: var(--warning);
+  background: var(--warning-bg, var(--surface));
+}
+
+.pos-table-name {
+  font-size: 1.15rem;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+  color: var(--text);
+}
+
+.pos-table-capacity {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.pos-table-corner-badge {
+  position: absolute;
+  inset-block-start: -0.55rem;
+  inset-inline-end: 0.75rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 1.6rem;
+  block-size: 1.6rem;
+  padding-inline: 0.45rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent, #ffffff);
+  font-size: 0.75rem;
+  font-weight: 700;
+  box-shadow: var(--shadow-sm);
+}
+
+.pos-table-timer {
+  font-size: 0.74rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+/* Takeaway Dock on Floor Plan */
+.pos-takeaway-dock {
+  padding: 1rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--pos-radius-lg, 12px);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+/* ---------------------------------------------------------------------------
+ * 2-Pane Restaurant Order Screen (Check Left + Touch Menu Right)
+ * ------------------------------------------------------------------------- */
+.pos-rest-order-layout {
+  display: grid;
+  grid-template-columns: minmax(22rem, 28rem) minmax(0, 1.45fr);
+  gap: 1rem;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  padding: 1rem;
+  overflow: hidden;
+}
+
+.pos-rest-table-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
 }
 
-.pos-table-name {
-  font-size: 1.06rem;
-  font-weight: 700;
-  line-height: 1.25;
-  color: var(--text);
+.pos-rest-ops-drawer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  background: var(--surface-subtle);
+  border-block-end: 1px solid var(--line);
+  flex-shrink: 0;
 }
 
-.pos-table-occupied {
-  border-block-start-color: var(--accent);
+.pos-rest-menu-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.75rem 1rem;
   background: var(--surface);
+  border-block-end: 1px solid var(--line);
+  flex-shrink: 0;
 }
 
-.pos-table-paid {
-  border-block-start-color: var(--warning);
+.pos-rest-quick-notes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
 }
 
-/* Course grouping inside Check Editor */
+.pos-note-chip {
+  min-block-size: 28px;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--motion-fast, 120ms) ease, border-color var(--motion-fast, 120ms) ease, color var(--motion-fast, 120ms) ease;
+}
+
+.pos-note-chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--selected, var(--hover));
+}
+
+.pos-actionpad-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+}
+
+/* Course grouping inside Check Pane */
 .pos-course-group {
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
-  padding: 0.85rem;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  margin-block-end: 0.75rem;
   background: var(--surface-subtle);
   border: 1px solid var(--line);
   border-radius: var(--pos-radius-md, 10px);
+}
+
+.pos-course-group:last-child {
+  margin-block-end: 0;
 }
 
 .pos-course-head {
@@ -83,7 +306,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding-block-end: 0.5rem;
+  padding-block-end: 0.45rem;
   border-block-end: 1px solid var(--line);
 }
 
@@ -91,37 +314,73 @@
   background: var(--surface);
 }
 
-/* Kitchen Display System (KDS) */
+/* ---------------------------------------------------------------------------
+ * Kitchen Display System (KDS — Odoo Preparation Display inspired)
+ * ------------------------------------------------------------------------- */
 .pos-kds-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
-  gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  gap: 1.1rem;
   align-items: start;
 }
 
 .pos-kds-card {
   display: flex;
   flex-direction: column;
-  gap: 0.7rem;
-  padding: 1.1rem 1.2rem;
   border: 1px solid var(--line);
-  border-inline-start: 4px solid var(--accent);
   border-radius: var(--pos-radius-lg, 12px);
   background: var(--surface);
   box-shadow: var(--shadow-sm);
+  overflow: hidden;
 }
 
-.pos-kds-card-head {
+.pos-kds-card-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding-block-end: 0.55rem;
+  padding: 0.7rem 1rem;
+  background: var(--accent);
+  color: var(--on-accent, #ffffff);
+}
+
+.pos-kds-ready .pos-kds-card-banner {
+  background: var(--success);
+  color: #ffffff; /* ui-lint: allow raw-colour (high-contrast KDS ready banner) */
+}
+
+.pos-kds-served {
+  opacity: 0.72;
+}
+
+.pos-kds-served .pos-kds-card-banner {
+  background: var(--surface-subtle);
+  color: var(--muted);
   border-block-end: 1px solid var(--line);
 }
 
+.pos-kds-banner-title {
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.pos-kds-banner-meta {
+  font-size: 0.78rem;
+  font-weight: 600;
+  opacity: 0.92;
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-kds-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding: 1rem;
+}
+
 .pos-kds-item {
-  font-size: 1.05rem;
+  font-size: 1.08rem;
   font-weight: 700;
   line-height: 1.35;
   color: var(--text);
@@ -138,13 +397,8 @@
   font-weight: 600;
 }
 
-.pos-kds-ready {
-  border-inline-start-color: var(--success);
-}
-
-.pos-kds-served {
-  border-inline-start-color: var(--line);
-  opacity: 0.72;
+.pos-kds-card-foot {
+  padding: 0 1rem 1rem;
 }
 
 .pos-conflict-box {
@@ -153,19 +407,43 @@
   background: var(--warning-bg, var(--surface));
   color: var(--text);
   border-radius: var(--pos-radius-lg, 12px);
-  padding: 1rem 1.15rem;
+  padding: 0.9rem 1.1rem;
+  margin: 0.75rem 1rem 0;
   box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
+  gap: 0.55rem;
+}
+
+@media (max-width: 1080px) {
+  .pos-rest-order-layout {
+    grid-template-columns: minmax(19rem, 23rem) minmax(0, 1fr);
+    gap: 0.75rem;
+    padding: 0.75rem;
+  }
+}
+
+@media (max-width: 767px) {
+  .pos-floor-canvas {
+    padding: 1rem;
+  }
+  .pos-rest-order-layout {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+  }
+  .pos-actionpad-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pos-table-card {
+  .pos-table-surface,
+  .pos-table-chair,
+  .pos-note-chip {
     transition: none;
   }
-  .pos-table-card:hover,
-  .pos-table-card:active {
+  .pos-table-node:hover .pos-table-surface,
+  .pos-table-node:active .pos-table-surface {
     transform: none;
   }
 }

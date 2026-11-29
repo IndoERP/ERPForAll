@@ -1050,16 +1050,16 @@ export async function terminal(
 
   function renderRegistersView(): HTMLElement {
     const body = el("div", undefined, "pos-body");
-    const container = el("div", undefined, "pos-container");
+    const container = el("div", undefined, "pos-registers-container");
 
-    const pageHeader = el("div", undefined, "pos-page-header");
-    const headerText = el("div");
-    headerText.append(
-      el("h2", t("POS Terminal"), "pos-page-title"),
-      el("p", "Select a register to launch standalone cashier mode or manage shifts.", "pos-subtitle"),
+    const metaBar = el("div", undefined, "pos-row-between");
+    const connBadge = el("span", undefined, `pos-badge ${online ? "pos-badge-ok" : "pos-badge-warn"}`);
+    connBadge.append(el("span", undefined, "pos-status-dot"), document.createTextNode(online ? t("Online") : t("Offline")));
+    metaBar.append(
+      el("p", "Select a register to open or resume a standalone shift.", "pos-subtitle"),
+      connBadge,
     );
-    pageHeader.append(headerText);
-    container.append(pageHeader);
+    container.append(metaBar);
 
     if (registers.length === 0) {
       const empty = el("div", undefined, "pos-empty-state");
@@ -1234,9 +1234,18 @@ export async function terminal(
         grid.append(el("p", t("No matching products."), "pos-subtitle"));
         return;
       }
+      const qtyByProduct = new Map<number, Decimal>();
+      for (const l of activeDraft?.lines ?? []) {
+        const prev = qtyByProduct.get(l.productId) ?? Decimal.ZERO;
+        qtyByProduct.set(l.productId, prev.add(Decimal.parse(l.qty)));
+      }
       for (const product of filtered) {
         const basePrice = frozenUnitPrice(product, Decimal.ONE);
-        const tile = button("", () => addProductToCart(product), "pos-product-tile");
+        const inCart = qtyByProduct.get(product.product_id);
+        const tile = button("", () => addProductToCart(product), inCart?.isPositive() ? "pos-product-tile pos-product-tile-in-cart" : "pos-product-tile");
+        if (inCart?.isPositive()) {
+          tile.append(el("span", inCart.normalize().toString(), "pos-tile-qty-badge"));
+        }
         const info = el("div", undefined, "pos-product-info");
         info.append(
           el("span", product.name, "pos-product-name"),
@@ -1641,7 +1650,6 @@ export async function terminal(
     }
 
     const methods = activeCatalog?.payment_methods ?? [];
-    const methodLabel = el("span", "Payment Method", "pos-section-label");
     const methodRow = el("div", undefined, "pos-row");
     for (const m of methods) {
       const disabledOffline = !online && m.kind !== "cash";
@@ -1653,7 +1661,7 @@ export async function terminal(
       btn.disabled = disabledOffline || submittingPayment;
       methodRow.append(btn);
     }
-    leftCard.append(methodLabel, methodRow);
+    leftCard.append(methodRow);
 
     const activeMethod = methods.find(m => m.id === selectedMethodId) ?? methods[0] ?? null;
 
@@ -2104,7 +2112,7 @@ export async function terminal(
     // Right: Shift Close summary
     const closeCard = el("div", undefined, "pos-card");
     const closeHead = el("div", undefined, "pos-card-header");
-    closeHead.append(el("h2", t("Close Shift"), "pos-title"));
+    closeHead.append(el("h2", "Shift Summary & Close", "pos-title"));
     closeCard.append(closeHead);
     if (activeSession && activeRegister) {
       const dl = el("dl", undefined, "pos-card-meta");
@@ -2413,12 +2421,30 @@ export async function terminal(
     return body;
   }
 
+  function syncErpControls(isStandalone: boolean): void {
+    env.controls.replaceChildren();
+    if (isStandalone) return;
+    if (standalone.canInstall()) {
+      const installBtn = button(t("Install POS App"), () => { void standalone.promptInstall(); }, "erp-button erp-button-primary");
+      installBtn.prepend(icon("download"));
+      env.controls.append(installBtn);
+    }
+    const refreshBtn = button("Refresh", () => env.run(() => loadRegistersScreen()), "erp-button");
+    refreshBtn.prepend(icon("refresh-cw"));
+    env.controls.append(refreshBtn);
+  }
+
   function render(): void {
     if (disposed) return;
     const isStandalone = tab !== "registers" && activeSession !== null;
     standalone.setStandalone(isStandalone);
     root.classList.toggle("pos-standalone", isStandalone);
-    root.replaceChildren(liveRegion, renderTopbar());
+    syncErpControls(isStandalone);
+    if (isStandalone) {
+      root.replaceChildren(liveRegion, renderTopbar());
+    } else {
+      root.replaceChildren(liveRegion);
+    }
     if (alertMessage) {
       const bar = el("div", undefined, `pos-alert ${alertMessage.kind === "error" ? "pos-alert-error" : "pos-alert-warn"}`);
       bar.setAttribute("role", "alert");
