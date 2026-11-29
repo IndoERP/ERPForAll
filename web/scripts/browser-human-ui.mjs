@@ -245,7 +245,7 @@ const assertFormActionGeometry = (fa, label = "default theme") => {
   assert.ok(fa.stepGaps.every(gap => gap <= 0), `${label}: status steps touch with no gap (chevron joints overlap): ${JSON.stringify(fa)}`);
   assert.deepEqual(fa.states, ["is-passed", "is-passed", "is-current", "upcoming", "upcoming"], `${label}: the current step sits in the middle, earlier steps are passed and the folded state is not on the track: ${JSON.stringify(fa)}`);
   assert.equal(fa.currentBg, fa.accentBg, `${label}: the current step is filled with the accent token: ${JSON.stringify(fa)}`);
-  assert.ok(Math.abs(fa.trackRight - fa.headerRight) <= 1 || Math.abs(fa.trackRight - fa.right.chatter) <= 1, `${label}: the track ends on the header's right edge: ${JSON.stringify(fa)}`);
+  assert.ok(Math.abs(fa.trackRight - fa.right.sheet) <= 1, `${label}: the state track ends on the document edge: ${JSON.stringify(fa)}`);
   assert.ok(Math.abs(fa.left.new - fa.left.sheet) <= 1 && Math.abs(fa.left.lend - fa.left.sheet) <= 1, `${label}: left edges of both rows sit on the sheet edge: ${JSON.stringify(fa)}`);
   assert.ok(Math.abs(fa.right.switcher - fa.right.chatter) <= 1 && Math.abs(fa.right.statusbar - fa.headerRight) <= 1, `${label}: the pager ends on the right column edge and the statusbar on the header's right edge: ${JSON.stringify(fa)}`);
   assert.equal(fa.archiveInHeader, false, `${label}: Archive is not a header button`);
@@ -267,14 +267,14 @@ const assertPhoneBarRow = async (evaluate, label, width) => {
 const formBalanceChecks = g => ({
   completeGeometry: [g.newLeft, g.actionLeft, g.sheetLeft, g.barRight, g.sheetRight, g.sheetTop, g.actionTop, g.chatterButtonTop, g.gapControlToAction, g.gapActionToSheet].every(Number.isFinite) && g.rowHeights.control.length === 3 && g.rowHeights.action.length >= 3 && [...g.rowHeights.control, ...g.rowHeights.action].every(h => Number.isFinite(h) && h > 0),
   leftEdgesShared: Math.abs(g.newLeft - g.actionLeft) <= 1 && Math.abs(g.actionLeft - g.sheetLeft) <= 1,
-  statusbarEndsOnWorkspaceEdge: Math.abs(g.barRight - g.workspace.r) <= 1,
+  statusbarEndsOnDocumentEdge: Math.abs(g.barRight - g.sheetRight) <= 1,
   controlRowOneHeight: Math.max(...g.rowHeights.control) - Math.min(...g.rowHeights.control) <= 0.5,
   actionRowOneHeight: Math.max(...g.rowHeights.action) - Math.min(...g.rowHeights.action) <= 0.5,
   chatterArrangement: g.workspace.r - g.workspace.l >= 1056 ? Math.abs(g.sheetTop - g.chatterButtonTop) <= 1 : g.chatterButtonTop >= g.sheetBottom - 1,
   unclippedStrip: !g.stripClipped,
   noOverflow: !g.overflow,
   rowGapsAlike: Math.abs(g.gapControlToAction - g.gapActionToSheet) <= 4,
-  smartStripAboveSheet: !!g.strip && g.sheetTop !== undefined && g.strip.b <= g.sheetTop,
+  smartStripAboveSheet: !!g.strip && g.strip.b <= g.sheetTop && g.strip.l >= g.sheetLeft - 1 && g.strip.r <= g.sheetRight + 1,
 });
 const copyCalls = [];
 const catalogueField = (name, widget, options = {}) => ({...formField(name), widget, options});
@@ -1395,8 +1395,9 @@ try {
     // The page, not the list, scrolls in Office Blue too (review S6): the same pinned-header assertions as the default theme.
     await assertListHeaderPinned("Office Blue list", 'document.querySelector(".list-table tbody tr") !== null && document.querySelector(".list-state-tabs")?.getAttribute("aria-busy") === "false"');
     await call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    const previousDocument = await evaluate("performance.timeOrigin");
     await call("Page.reload");
-    await wait('document.documentElement.dataset.officeTheme === "office-blue" && document.querySelector(".list-table") !== null && document.querySelector(".list-state-tabs")?.getAttribute("aria-busy") === "false"');
+    await wait(`performance.timeOrigin !== ${previousDocument} && document.documentElement.dataset.officeTheme === "office-blue" && document.querySelector(".list-table") !== null && document.querySelector(".list-state-tabs")?.getAttribute("aria-busy") === "false"`);
     for (const [width, height] of [[1440, 900], [1280, 900], [1024, 900], [800, 1024], [390, 844]]) {
       await shot(`office-blue-list-${width}`, width, height);
       // The panel's height reaches the sticky header's offset on the next resize notification, one frame after the layout settles.
@@ -1923,6 +1924,15 @@ try {
       }
       // Smart buttons are one joined strip in the control row (never tiles in the sheet): one height, shared borders, an icon and two short lines each.
       assert.ok(g.buttonBox.b<=g.sheet.t,`the smart-button strip sits above the sheet at ${width}: ${JSON.stringify(g.buttonBox)}`);
+      near(g.buttonBox.r - 1, (g.moreStats ?? tiles.at(-1)).r, "the strip ends at its last visible control");
+      assert.ok(g.buttonBox.r <= g.sheet.r + 1, `related records stay over the document at ${width}`);
+      const groups = await evaluate(`['.control-panel-form [data-control-actions]', '.control-panel-form .form-record-menus', '.control-panel-form [data-control-tools]', '.form-record-smart .form-button-box', '.form-header-actions', '.form-statusbar'].map(s => document.querySelector(s).getBoundingClientRect().toJSON())`);
+      for (const [i, a] of groups.entries()) {
+        for (const b of groups.slice(i + 1)) {
+          if (a.left < b.right && b.left < a.right)
+            assert.ok(a.bottom + 4 <= b.top || b.bottom + 4 <= a.top, `separate header rows leave space at ${width}: ${JSON.stringify([a,b])}`);
+        }
+      }
       for (const tile of tiles) { near(tile.h,tiles[0].h,"smart buttons share one height"); near(tile.t,tiles[0].t,"smart buttons share one top"); assert.ok((width<=640?tile.h>=44&&tile.h<=56:tile.h>=30&&tile.h<=34),`smart button height at ${width}: ${tile.h}`); assert.equal(tile.icon,true,"each smart button carries an icon"); assert.ok(tile.value.t>=tile.label.b-1,"the label sits above the count on two distinct lines"); }
       for (const [index,tile] of tiles.slice(1).entries()) assert.ok(tile.l-tiles[index].r<=1&&tile.l-tiles[index].r>=-1,`smart buttons are joined at ${width}`);
       assert.ok(g.title.t>=g.sheet.t,`the title opens the sheet at ${width}`);
@@ -2031,7 +2041,7 @@ try {
     const g = balances[width] = await evaluate(formBalanceGeometry), note = `${width}: ${JSON.stringify(g)}`;
     assert.equal(g.overflow, false, `the header band does not overflow at ${note}`);
     assert.ok(Math.abs(g.newLeft - g.actionLeft) <= 1 && Math.abs(g.actionLeft - g.sheetLeft) <= 1, `New, the first action button and the sheet share one left edge at ${note}`);
-    assert.ok(Math.abs(g.barRight - g.workspace.r) <= 1, `the statusbar ends on the action row's right edge at ${note}`);
+    assert.ok(Math.abs(g.barRight - g.sheetRight) <= 1, `the statusbar stays in the document column at ${note}`);
     for (const group of ["control", "action"]) assert.ok(Math.max(...g.rowHeights[group]) - Math.min(...g.rowHeights[group]) <= 0.5, `every control of the ${group} row has one height at ${note}`);
     assert.equal(g.stripClipped, false, `no smart button is truncated (the rest are in More) at ${note}`);
     assert.ok(Math.abs(g.gapControlToAction - g.gapActionToSheet) <= 4, `the gaps between the three rows are alike at ${note}`);

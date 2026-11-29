@@ -1335,9 +1335,9 @@ mark.highlight { color: var(--highlight-text); }
 .record-form-workspace > .record-form-viewport > .record-form-aside { grid-area: details; min-width: 0; margin-block-start: 16px; }
 @container record-workspace (min-width: 1056px) {
   .record-form-workspace > .record-form-viewport:has(> .record-form-chatter:not(:empty)) {
-    grid-template-columns: minmax(720px, 1fr) clamp(320px, 30%, 440px);
+    grid-template-columns: minmax(720px, 1fr) var(--record-side-width);
     grid-template-rows: auto auto 1fr;
-    grid-template-areas: "actions actions" "document chatter" "document details";
+    grid-template-areas: "actions ." "document chatter" "document details";
   }
   .record-form-workspace > .record-form-viewport > .record-form-chatter { margin-block-start: 0; }
 }
@@ -2113,6 +2113,17 @@ button:has(> .button-hotkey-hint) { position: relative; }
   .app-bar:has(> .app-navigation) { padding-inline: 8px 12px; }
   .app-bar > button.brand { min-width: 0; }
   .app-bar > .brand img { min-width: 0; max-width: 100%; object-fit: contain; }
+}
+@media (max-width: 440px) {
+  .app-bar:has(> .app-navigation) { gap: 4px; padding-inline: 4px; }
+  .app-bar > .systray { flex: none; gap: 2px; }
+  .app-bar > .brand { flex: 1 1 0; justify-content: start; }
+  .app-bar > button.brand { margin: 0; padding-inline: 0; }
+  .app-bar > .systray .company-menu-button { flex: none; }
+}
+@media (max-width: 360px) {
+  .app-bar .systray-custom-items { gap: 2px; }
+  .app-bar > .app-navigation { gap: 0; }
 }
 /* First draw of a list: columns take their content width before columns.ts freezes them (finding 6). */
 .list-table.list-auto-layout { table-layout: auto; }
@@ -3028,14 +3039,22 @@ dialog, .client-block-feedback { box-shadow: var(--shadow-dialog); }
 .record-form .form-title-heading .field-label > .field-error, .record-form .form-title-field .field-label > .field-error { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip-path: none; white-space: normal; font-size: .82rem; font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--danger); }
 
 /* The control row holds New, the breadcrumb, related records and the pager. The next row belongs to the document actions and status. */
-.control-panel-form:has(> .form-record-smart) { --form-width: 1596px; padding-inline: max(24px, calc((100% - var(--form-width)) / 2)); grid-template-columns: auto minmax(120px, auto) minmax(0, 1fr) auto; }
-:root { --form-control-height: 32px; }
-.control-panel-form:has(> .form-record-smart) [data-control-tools] { grid-column: 4; }
-.form-record-smart { grid-column: 3; grid-row: 1; justify-self: center; min-width: 0; max-width: 100%; }
+.control-panel-form:has(> .form-record-smart) {
+  container: record-controls / inline-size;
+  padding-inline: max(24px, calc((100% - 1596px) / 2));
+  grid-template-columns: auto fit-content(38%) minmax(0, 1fr) auto;
+  gap: 10px 16px;
+}
+:root { --form-control-height: 32px; --record-side-width: clamp(320px, 30cqi, 440px); }
+.control-panel-form:has(> .form-record-smart) [data-control-actions] { grid-area: 1 / 1; }
+.control-panel-form:has(> .form-record-smart) .breadcrumbs { grid-area: 1 / 2; }
+.control-panel-form:has(> .form-record-smart) [data-control-tools] { grid-area: 1 / 4; justify-self: end; }
+/* The host measures the available track. Only the visible buttons paint a border. */
+.form-record-smart { grid-area: 1 / 3; min-width: 0; }
 .form-record-smart:not(:has(> .form-button-box)) { display: none; }
-.form-record-smart .form-button-box { display: flex; flex-wrap: nowrap; gap: 0; max-width: 100%; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--surface); box-shadow: var(--shadow-sm); overflow: hidden; }
+.form-record-smart .form-button-box { display: flex; flex-wrap: nowrap; gap: 0; width: fit-content; max-width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--surface); box-shadow: var(--shadow-sm); }
 .form-record-smart .form-button-box > :is(.form-stat-button, .form-overflow-toggle) { flex: 0 0 auto; box-sizing: border-box; min-width: 0; height: calc(var(--form-control-height) - 2px); min-height: calc(var(--form-control-height) - 2px); margin: 0; padding: 0 14px; border: 0; border-radius: 0; background: transparent; box-shadow: none; transition: background-color 0.12s ease; }
-.form-record-smart .form-button-box > .form-stat-button { min-width: 104px; }
+.form-record-smart .form-button-box > .form-stat-button { min-width: 104px; max-width: 100%; }
 .form-record-smart .form-button-box > .form-overflow-toggle { padding: 0 12px; gap: 4px; font-size: 12px; font-weight: 600; color: var(--text); }
 .form-record-smart .form-button-box > .form-overflow-toggle > svg.erp-icon { width: 14px; height: 14px; flex: none; color: var(--muted); }
 .form-record-smart .form-button-box > :is(.form-stat-button, .form-overflow-toggle) + :is(.form-stat-button, .form-overflow-toggle) { border-inline-start: 1px solid var(--line); }
@@ -3054,13 +3073,14 @@ dialog, .client-block-feedback { box-shadow: var(--shadow-dialog); }
 .form-sheet-layout > .message-ribbon { grid-column: 1 / -1; justify-self: end; align-self: start; padding: 3px 12px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; line-height: 1.4; }
 .form-sheet-layout > .message-ribbon[hidden] { display: none; }
 /* The control row sits on the page background like the rows below it, so the three rows are three bands 12px apart. */
-.control-panel-form:has(> .form-record-smart) { background: var(--canvas); border-bottom: 0; padding-block: 12px; row-gap: 0; }
+.control-panel-form:has(> .form-record-smart) { background: var(--canvas); border-bottom: 0; padding-block: 12px; }
 .form-viewport:has(> .record-form-viewport > .form-record-header), .record-form-viewport.record-form-viewport:has(> .form-record-header):has(> .content-sheet) { padding-top: 0; }
 .record-form-viewport > .form-record-header { min-width: 0; }
 .record-form-viewport > .form-record-header:empty { display: none; }
-.record-form-viewport > .form-record-header .form-header { flex-wrap: wrap; row-gap: 6px; column-gap: 8px; margin: 0; padding: 0; border: 0; min-height: var(--form-control-height); }
-.record-form-viewport > .form-record-header .form-header-actions { flex: 1 1 auto; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.record-form-viewport > .form-record-header .form-header { flex-wrap: wrap; justify-content: space-between; gap: 10px 16px; margin: 0; padding: 0; border: 0; min-height: var(--form-control-height); }
+.record-form-viewport > .form-record-header .form-header-actions { flex: 0 1 auto; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .record-form-viewport > .form-record-header .form-statusbar { flex: 0 1 auto; margin-inline-start: auto; max-width: 100%; overflow-x: auto; padding-block: 2px; margin-block: -2px; }
+.record-form-viewport > .form-record-header .form-header-actions ~ .form-statusbar { margin-inline-start: 0; }
 /* Without a chatter column the header and the sheet are one centred column that lines up with the control row. */
 /* Without a side column the sheet takes the whole block, so every form has the same left and right edge, in every theme. */
 .record-form-viewport:not(:has(> .record-form-chatter)):not(:has(> .record-form-aside:not(:empty))) { padding: 0 max(24px, calc((100% - 1596px) / 2)) 32px; }
@@ -3078,16 +3098,24 @@ dialog, .client-block-feedback { box-shadow: var(--shadow-dialog); }
 @media (max-width: 1120px) {
   .control-panel-form:has(> .form-record-smart) { padding-inline: 12px; }
 }
-@media (max-width: 900px) {
-  /* Narrow control row: the breadcrumb, then New and the tools, then the smart-button strip on its own line. */
-  .control-panel-form:has(> .form-record-smart) { grid-template-columns: auto minmax(0, 1fr); }
-  .form-record-smart { grid-column: 1 / -1; grid-row: 3; justify-self: stretch; }
-  .form-record-smart .form-button-box { width: 100%; }
-  .control-panel-form:has(> .form-record-smart) [data-control-tools] { grid-column: 2; }
+@container record-controls (min-width: 1056px) {
+  /* Reserve the same trailing column as the visible chatter. Navigation stays at the page edge. */
+  #erp-content:has(.record-form-chatter:not(:empty)) .control-panel-form.has-chatter [data-control-tools] { min-inline-size: var(--record-side-width); }
+}
+@container record-controls (max-width: 860px) {
+  .control-panel-form:has(> .form-record-smart) .breadcrumbs { grid-column: 2 / 4; }
+  .form-record-smart { grid-area: 2 / 1 / auto / -1; }
+}
+@container record-controls (max-width: 680px) {
+  .control-panel-form:has(> .form-record-smart) .breadcrumbs { grid-area: 1 / 1 / auto / -1; }
+  .control-panel-form:has(> .form-record-smart) [data-control-actions] { grid-area: 2 / 1 / auto / 3; }
+  .control-panel-form:has(> .form-record-smart) [data-control-tools] { grid-area: 2 / 3 / auto / -1; }
+  .form-record-smart { grid-row: 3; }
 }
 @media (max-width: 640px) {
   /* A phone tap target is at least 44px. */
   .form-record-smart .form-button-box > :is(.form-stat-button, .form-overflow-toggle) { min-height: 44px; }
+  .control-panel-form .view-switcher { height: auto; }
   /* The record name and Save/Discard share this row: it is as tall as their 44px targets, or they reach into the row below
      (Save overlapped the pager by 4px at 390). */
   .control-panel-form:has(> .form-record-smart) .breadcrumbs { min-height: 44px; align-content: center; }
@@ -3170,7 +3198,7 @@ dialog, .client-block-feedback { box-shadow: var(--shadow-dialog); }
 
 /* Round 2 of the form header band (UI-INTEGRATION). Breadcrumb in two lines with the record menu beside the record name. */
 .form-breadcrumb-trail { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
-.control-panel-form:has(> .form-record-smart) .breadcrumbs { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; column-gap: 4px; row-gap: 0; min-width: 0; }
+.control-panel-form:has(> .form-record-smart) .breadcrumbs { display: grid; grid-template-columns: minmax(0, max-content) auto max-content; align-items: center; column-gap: 4px; row-gap: 0; min-width: 0; }
 .control-panel-form:has(> .form-record-smart) .form-breadcrumb-path { display: contents; }
 .control-panel-form:has(> .form-record-smart) .form-breadcrumb-divider { display: none; }
 .control-panel-form:has(> .form-record-smart) .form-breadcrumb-trail { grid-column: 1 / 3; grid-row: 1; justify-self: start; max-width: 100%; height: 16px; font-size: 12px; line-height: 16px; }
@@ -3314,12 +3342,11 @@ button.statusbar-step.is-passed:hover, button.statusbar-step:not(.is-current):ho
 @media (max-width: 640px) {
   .control-panel-form:has(> .form-record-smart) .breadcrumbs { grid-template-rows: auto auto; }
   .control-panel-form:has(> .form-record-smart) .form-breadcrumb-trail { height: auto; }
-  .control-panel-form:has(> .form-record-smart) .form-status-indicator {
-    grid-column: 1 / -1;
-    grid-row: 3;
-    justify-self: start;
-    margin-inline-start: 0;
-  }
+}
+/* Keep Save and Discard together when the navigation sidebar narrows the record toolbar. */
+@container record-controls (max-width: 1120px) {
+  .control-panel-form:has(> .form-record-smart) .form-status-indicator { grid-area: 3 / 1 / auto / -1; justify-self: start; margin-inline-start: 0; flex-wrap: wrap; }
+  .control-panel-form:has(> .form-record-smart) .form-status-indicator > :not([hidden]) { margin-block-start: 8px; }
 }
 /* The page a related record came from, before the back link on the same line: "Accounting Dashboard / Bills and Refunds". */
 .breadcrumb-previous:has(> .breadcrumb-origin) { gap: 4px; min-width: 0; }
@@ -5741,9 +5768,6 @@ main:has(> .discuss-workspace) { display: flex; flex: 1 1 0; flex-direction: col
 /* QA Layout & Controls Polish (QA-UI-01..08, QA-PUR-02, QA-WEB-01) */
 select.styled-select { appearance: none; -webkit-appearance: none; -moz-appearance: none; }
 select.styled-select::picker-icon { display: none; }
-@media (min-width: 901px) {
-  .control-panel-form:has(> .form-record-smart) { grid-template-columns: auto minmax(120px, 1fr) minmax(0, auto) auto; }
-}
 .record-form .many2one-readonly { min-width: 0; max-width: 100%; }
 .record-form .many2one-readonly > .related-record-link { max-width: 100%; overflow-wrap: anywhere; }
 :not(.wizard-dialog) > .content-sheet > .record-form .field-label .many2many-tags .tag-list { flex-wrap: wrap; min-width: 0; max-width: 100%; }

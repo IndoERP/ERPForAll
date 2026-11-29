@@ -43,27 +43,26 @@ function responsiveActions(host: HTMLElement, kind: "header" | "box"): () => voi
     arrange(measured ? controls.length : undefined);
     if (!measured) return;
     // Layout only exists in a real browser; where nothing overflows (or nothing is laid out) the strip stays whole.
-    for (let count = controls.length; count > 1 && host.scrollWidth > host.clientWidth + 1; count--) arrange(count - 1);
+    for (let count = controls.length; count > 0 && host.scrollWidth > host.clientWidth + 1; count--) arrange(count - 1);
   };
   fit();
   const view = host.ownerDocument.defaultView!;
-  const onResize = (): void => { if (measured) arrange(controls.length); fit(); };
   let disposed = false;
   let rafId: number | undefined;
   const scheduleResize = (): void => {
     if (disposed) return;
     if (typeof view.requestAnimationFrame === "function") {
       if (rafId !== undefined) return;
-      rafId = view.requestAnimationFrame(() => { rafId = undefined; if (!disposed) onResize(); });
+      rafId = view.requestAnimationFrame(() => { rafId = undefined; if (!disposed) fit(); });
     } else {
-      onResize();
+      fit();
     }
   };
-  view.addEventListener("resize", onResize);
+  view.addEventListener("resize", fit);
   // The strip's column changes size with the control row's other content, not only with the window.
   const observer = measured && typeof ResizeObserver === "function" ? new ResizeObserver(scheduleResize) : undefined;
   if (observer) observer.observe(host.parentElement!);
-  return () => { disposed = true; if (rafId !== undefined) { view.cancelAnimationFrame?.(rafId); rafId = undefined; } view.removeEventListener("resize", onResize); observer?.disconnect(); controller.dispose(); };
+  return () => { disposed = true; if (rafId !== undefined) { view.cancelAnimationFrame?.(rafId); rafId = undefined; } view.removeEventListener("resize", fit); observer?.disconnect(); controller.dispose(); };
 }
 
 

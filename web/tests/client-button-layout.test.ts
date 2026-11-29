@@ -117,3 +117,37 @@ test("a statistic action moving into overflow still returns focus to the More op
   expect(focused.closest('[role="menu"]')).not.toBeNull();
   expect(document.activeElement).toBe(host.querySelector('[aria-haspopup="menu"]'));
 });
+
+test("a constrained record header can fit just More and restore both original smart buttons when it widens", () => {
+  const form = document.createElement("form");
+  const smartHost = document.createElement("div");
+  smartHost.className = "form-record-smart";
+  document.body.append(form, smartHost);
+  let available = 150;
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => available);
+  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return this.querySelectorAll(":scope > .form-stat-button").length * 110 +
+      (this.querySelector(":scope > .form-overflow-toggle") ? 65 : 0);
+  });
+  const openRecord = vi.fn();
+  const layout = renderFormLayout(form, [{ kind: "button_box", children: ["Bills", "Receipt"].map(name => ({
+    ...action(name), kind: "stat_button", children: [],
+  })) }], () => undefined, new Map(), (node, parent) => {
+    const control = document.createElement("button");
+    control.onclick = () => openRecord(node.name);
+    parent.append(control);
+    return control;
+  }, undefined, { smartHost });
+  disposals.push(() => layout.dispose());
+  const box = smartHost.querySelector<HTMLElement>(".form-button-box")!;
+  const more = box.querySelector<HTMLButtonElement>(".form-overflow-toggle")!;
+  expect(box.querySelectorAll(":scope > button")).toHaveLength(1);
+  more.click();
+  const receipt = box.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[1]!;
+  receipt.click();
+  expect(openRecord).toHaveBeenCalledExactlyOnceWith("Receipt");
+  available = 300;
+  window.dispatchEvent(new Event("resize"));
+  expect(box.querySelector(":scope > .form-overflow-toggle")).toBeNull();
+  expect(box.querySelectorAll(":scope > .form-stat-button")[1]).toBe(receipt);
+});
