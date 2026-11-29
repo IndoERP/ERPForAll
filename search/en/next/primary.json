@@ -1,7 +1,7 @@
 {
   "lang": "en",
   "version": "next",
-  "doc_count": 135,
+  "doc_count": 141,
   "docs": [
     {
       "id": "index",
@@ -6866,6 +6866,44 @@
       "shard_id": "shard_functional_web_1"
     },
     {
+      "id": "user/hr-attendance-and-shift-scheduling",
+      "title": "Employee Attendance, Punch Corrections, and Shift Scheduling (Calendar & Gantt)",
+      "description": "Check in and out with My Attendance, review and correct missing punches with full audit history, and plan employee shifts using the Calendar and redesigned Gantt timeline views.",
+      "audience": "functional",
+      "module": "hr",
+      "models": [],
+      "rpc": [],
+      "spec_ids": [],
+      "headings": [
+        {
+          "id": "before-starting",
+          "depth": 2,
+          "text": "Prerequisites and Roles"
+        },
+        {
+          "id": "my-attendance-self-service",
+          "depth": 2,
+          "text": "Checking In and Out with My Attendance"
+        },
+        {
+          "id": "attendance-records-and-corrections",
+          "depth": 2,
+          "text": "Reviewing Attendance Records and Audited Corrections"
+        },
+        {
+          "id": "shift-schedule-calendar-and-gantt",
+          "depth": 2,
+          "text": "Planning Employee Shifts with Calendar and Gantt Views"
+        },
+        {
+          "id": "troubleshooting",
+          "depth": 2,
+          "text": "Troubleshooting Attendance and Shift Scheduling"
+        }
+      ],
+      "shard_id": "shard_functional_hr_1"
+    },
+    {
       "id": "user/hr-contracts-skills-and-analytics",
       "title": "Employment Contracts, Skills, Resumes, and HR Analytics",
       "description": "Track versioned employment contracts, record employee resumes, skills, and certifications, and analyze workforce metrics using Headcount Analysis, Contract History, and Skills Inventory.",
@@ -7164,7 +7202,7 @@
     {
       "id": "user/operations-guide",
       "title": "ERPForAll User Manual: Daily Operations Guide",
-      "description": "Start here to navigate ERPForAll end to end across Accounting, Purchasing, Inventory, Sales, Human Resources, and Workspace administration.",
+      "description": "Start here to navigate ERPForAll end to end across Accounting, Purchasing, Inventory, Sales, Point of Sale, Project Management, Human Resources, and Workspace administration.",
       "audience": "functional",
       "module": "base",
       "models": [],
@@ -7188,6 +7226,221 @@
         }
       ],
       "shard_id": "shard_functional_base_1"
+    },
+    {
+      "id": "user/pos-promotions-and-membership",
+      "title": "Promotions, Member Cards, Rewards, and Vouchers",
+      "description": "Design versioned promotion campaigns and offers, test pricing with Simulate a Basket, manage member cards, point ledgers, reward catalogs, vouchers, and reconcile network settlements.",
+      "audience": "functional",
+      "module": "promotion",
+      "models": [],
+      "rpc": [],
+      "spec_ids": [],
+      "headings": [
+        {
+          "id": "before-starting",
+          "depth": 2,
+          "text": "Prerequisites and Roles"
+        },
+        {
+          "id": "promotion-campaigns-and-offers",
+          "depth": 2,
+          "text": "Configuring Promotion Campaigns, Offers, and Product Tags"
+        },
+        {
+          "id": "basket-simulation-and-usage",
+          "depth": 2,
+          "text": "Simulating Baskets and Auditing Promotion Redemptions"
+        },
+        {
+          "id": "member-cards-points-and-vouchers",
+          "depth": 2,
+          "text": "Managing Member Cards, Points, and Vouchers"
+        },
+        {
+          "id": "programs-rewards-and-settlements",
+          "depth": 2,
+          "text": "Membership Programs, Accounting, and Network Settlements"
+        },
+        {
+          "id": "troubleshooting",
+          "depth": 2,
+          "text": "Troubleshooting Promotions and Membership"
+        }
+      ],
+      "shard_id": "shard_functional_promotion_1"
+    },
+    {
+      "id": "user/pos-registers-and-terminals",
+      "title": "Point of Sale: Registers, Shifts, Cashier Terminal, and Cash Reconciliation",
+      "description": "Manage retail registers from Point of Sale Dashboard, run cashier shifts on the web terminal, process payments, returns, and cash movements, reconcile closing variances, and review late offline receipts.",
+      "audience": "functional",
+      "module": "point_of_sale",
+      "models": [],
+      "rpc": [],
+      "spec_ids": [],
+      "headings": [
+        {
+          "id": "before-starting",
+          "depth": 2,
+          "text": "Prerequisites and Point of Sale Roles"
+        },
+        {
+          "id": "dashboard-and-registers",
+          "depth": 2,
+          "text": "Starting from the Point of Sale Dashboard and Registers"
+        },
+        {
+          "id": "terminal-sales-and-payments",
+          "depth": 2,
+          "text": "Selling on the Cashier Web Terminal"
+        },
+        {
+          "id": "shifts-cash-and-returns",
+          "depth": 2,
+          "text": "Managing Shifts, Cash Movements, Returns, and Closing"
+        },
+        {
+          "id": "offline-replay-and-branch-integration",
+          "depth": 2,
+          "text": "Late Receipts, Offline Cash Replay, and Branch Middleware"
+        },
+        {
+          "id": "reporting-and-configuration",
+          "depth": 2,
+          "text": "Point of Sale Reporting"
+        },
+        {
+          "id": "troubleshooting",
+          "depth": 2,
+          "text": "Troubleshooting Point of Sale"
+        }
+      ],
+      "shard_id": "shard_functional_point_of_sale_1"
+    },
+    {
+      "id": "user/pos-restaurant-tables-and-kitchen",
+      "title": "POS Restaurant: Floor Plans, Table Service, Kitchen Orders, and Split Bills",
+      "description": "Configure dining floors, tables, and kitchen preparation stations, manage dine-in and takeaway checks on the live floor plan, route kitchen tickets, and settle split bills.",
+      "audience": "functional",
+      "module": "pos_restaurant",
+      "models": [],
+      "rpc": [],
+      "spec_ids": [],
+      "headings": [
+        {
+          "id": "before-starting",
+          "depth": 2,
+          "text": "Prerequisites and Roles"
+        },
+        {
+          "id": "floors-tables-and-stations",
+          "depth": 2,
+          "text": "Configuring Dining Floors, Tables, and Preparation Stations"
+        },
+        {
+          "id": "floor-plan-and-table-service",
+          "depth": 2,
+          "text": "Operating the Live Floor Plan and Table Checks"
+        },
+        {
+          "id": "kitchen-display-and-tickets",
+          "depth": 2,
+          "text": "Kitchen Display and Preparation Tickets"
+        },
+        {
+          "id": "split-bills-and-settlement",
+          "depth": 2,
+          "text": "Splitting Bills and Settling at the Register"
+        },
+        {
+          "id": "troubleshooting",
+          "depth": 2,
+          "text": "Troubleshooting POS Restaurant"
+        }
+      ],
+      "shard_id": "shard_functional_pos_restaurant_1"
+    },
+    {
+      "id": "user/project-management-and-tasks",
+      "title": "Project Management: Overview, Projects, Task Boards, Stages, and Subtasks",
+      "description": "Monitor open and overdue work from Project Overview, organize projects with per-project workflow stages, manage tasks across Kanban, List, Form, and Calendar views, and track subtasks, tags, and chatter.",
+      "audience": "functional",
+      "module": "project",
+      "models": [],
+      "rpc": [],
+      "spec_ids": [],
+      "headings": [
+        {
+          "id": "before-starting",
+          "depth": 2,
+          "text": "Prerequisites and Project Roles"
+        },
+        {
+          "id": "project-overview",
+          "depth": 2,
+          "text": "Monitoring Work from Project Overview"
+        },
+        {
+          "id": "projects-and-stages",
+          "depth": 2,
+          "text": "Creating Projects and Configuring Per-Project Stages"
+        },
+        {
+          "id": "task-board-and-subtasks",
+          "depth": 2,
+          "text": "Managing Tasks, Stages, Statuses, and Subtasks"
+        },
+        {
+          "id": "views-chatter-and-multi-company",
+          "depth": 2,
+          "text": "Deadline Calendar, Chatter, and Multi-Company Rules"
+        },
+        {
+          "id": "troubleshooting",
+          "depth": 2,
+          "text": "Troubleshooting Project Workflows"
+        }
+      ],
+      "shard_id": "shard_functional_project_1"
+    },
+    {
+      "id": "user/purchase-requests-and-budget-reservations",
+      "title": "Purchase Requests and Budget Reservations",
+      "description": "Capture departmental procurement needs in Purchase Requests, reserve budget funds on approval, convert requests into Purchase Orders and Vendor Bills, and reconcile Reserved, Committed, and Actual balances.",
+      "audience": "functional",
+      "module": "purchase",
+      "models": [],
+      "rpc": [],
+      "spec_ids": [],
+      "headings": [
+        {
+          "id": "before-starting",
+          "depth": 2,
+          "text": "Prerequisites and Budget Setup"
+        },
+        {
+          "id": "creating-and-approving-requests",
+          "depth": 2,
+          "text": "Creating and Approving Purchase Requests"
+        },
+        {
+          "id": "converting-to-orders-and-bills",
+          "depth": 2,
+          "text": "Converting Requests to Purchase Orders and Vendor Bills"
+        },
+        {
+          "id": "budget-availability-and-drilldown",
+          "depth": 2,
+          "text": "Reconciling Budget Availability and Source Drilldowns"
+        },
+        {
+          "id": "troubleshooting",
+          "depth": 2,
+          "text": "Troubleshooting Purchase Requests"
+        }
+      ],
+      "shard_id": "shard_functional_purchase_1"
     },
     {
       "id": "user/purchasing-agreements-and-controls",

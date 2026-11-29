@@ -1,7 +1,7 @@
 {
   "lang": "id",
   "version": "next",
-  "doc_count": 29,
+  "doc_count": 35,
   "docs": [
     {
       "id": "user/accounting-bank-reconciliation",
@@ -545,6 +545,44 @@
       "shard_id": "shard_functional_web_1"
     },
     {
+      "id": "user/hr-attendance-and-shift-scheduling",
+      "title": "Absensi Karyawan, Koreksi Kehadiran, dan Penjadwalan Shift (Kalender & Gantt)",
+      "description": "Mencatat jam masuk dan pulang lewat My Attendance, meninjau serta mengoreksi absensi terlewat dengan jejak audit lengkap, dan menyusun jadwal shift karyawan pada tampilan Calendar dan Gantt.",
+      "audience": "functional",
+      "module": "hr",
+      "models": [],
+      "rpc": [],
+      "spec_ids": [],
+      "headings": [
+        {
+          "id": "before-starting",
+          "depth": 2,
+          "text": "Prasyarat dan Peran"
+        },
+        {
+          "id": "my-attendance-self-service",
+          "depth": 2,
+          "text": "Mencatat Masuk dan Pulang di My Attendance"
+        },
+        {
+          "id": "attendance-records-and-corrections",
+          "depth": 2,
+          "text": "Meninjau Catatan Kehadiran dan Koreksi Beraudit"
+        },
+        {
+          "id": "shift-schedule-calendar-and-gantt",
+          "depth": 2,
+          "text": "Merencanakan Shift Karyawan dengan Tampilan Calendar dan Gantt"
+        },
+        {
+          "id": "troubleshooting",
+          "depth": 2,
+          "text": "Mengatasi Kendala Absensi dan Penjadwalan Shift"
+        }
+      ],
+      "shard_id": "shard_functional_hr_1"
+    },
+    {
       "id": "user/hr-contracts-skills-and-analytics",
       "title": "Kontrak Kerja, Keahlian, Riwayat Kerja, dan Analitik SDM",
       "description": "Melacak riwayat kontrak kerja berversi, mencatat riwayat kerja, keahlian, dan sertifikasi karyawan, serta menganalisis tenaga kerja lewat Headcount Analysis, Contract History, dan Skills Inventory.",
@@ -843,7 +881,7 @@
     {
       "id": "user/operations-guide",
       "title": "Panduan Pengguna ERPForAll: Operasi Harian",
-      "description": "Mulai dari sini untuk menavigasi ERPForAll secara menyeluruh dari Akuntansi, Pembelian, Inventaris, Penjualan, SDM, hingga administrasi ruang kerja.",
+      "description": "Mulai dari sini untuk menavigasi ERPForAll secara menyeluruh dari Akuntansi, Pembelian, Inventaris, Penjualan, Point of Sale, Manajemen Proyek, SDM, hingga administrasi ruang kerja.",
       "audience": "functional",
       "module": "base",
       "models": [],
@@ -867,6 +905,221 @@
         }
       ],
       "shard_id": "shard_functional_base_1"
+    },
+    {
+      "id": "user/pos-promotions-and-membership",
+      "title": "Promosi, Kartu Anggota, Hadiah, dan Kupon",
+      "description": "Menyusun kampanye dan penawaran promosi berversi, menguji perhitungan keranjang lewat Simulate a Basket, mengelola kartu anggota, buku besar poin, katalog hadiah, kupon, serta rekonsiliasi penyelesaian jaringan.",
+      "audience": "functional",
+      "module": "promotion",
+      "models": [],
+      "rpc": [],
+      "spec_ids": [],
+      "headings": [
+        {
+          "id": "before-starting",
+          "depth": 2,
+          "text": "Prasyarat dan Peran"
+        },
+        {
+          "id": "promotion-campaigns-and-offers",
+          "depth": 2,
+          "text": "Mengatur Kampanye Promosi, Penawaran, dan Tag Produk"
+        },
+        {
+          "id": "basket-simulation-and-usage",
+          "depth": 2,
+          "text": "Simulasi Keranjang dan Audit Penggunaan Promosi"
+        },
+        {
+          "id": "member-cards-points-and-vouchers",
+          "depth": 2,
+          "text": "Mengelola Kartu Anggota, Poin, dan Kupon"
+        },
+        {
+          "id": "programs-rewards-and-settlements",
+          "depth": 2,
+          "text": "Program Keanggotaan, Akuntansi Program, dan Penyelesaian Jaringan"
+        },
+        {
+          "id": "troubleshooting",
+          "depth": 2,
+          "text": "Mengatasi Kendala Promosi dan Keanggotaan"
+        }
+      ],
+      "shard_id": "shard_functional_promotion_1"
+    },
+    {
+      "id": "user/pos-registers-and-terminals",
+      "title": "Point of Sale: Kasir, Shift, Terminal Penjualan, dan Rekonsiliasi Kas",
+      "description": "Mengelola mesin kasir dari Point of Sale Dashboard, menjalankan shift kasir di terminal web, memproses pembayaran, retur, dan mutasi kas, merekonsiliasi selisih tutup shift, serta meninjau struk luring terlambat.",
+      "audience": "functional",
+      "module": "point_of_sale",
+      "models": [],
+      "rpc": [],
+      "spec_ids": [],
+      "headings": [
+        {
+          "id": "before-starting",
+          "depth": 2,
+          "text": "Prasyarat dan Peran Point of Sale"
+        },
+        {
+          "id": "dashboard-and-registers",
+          "depth": 2,
+          "text": "Memulai dari Point of Sale Dashboard dan Pengaturan Kasir"
+        },
+        {
+          "id": "terminal-sales-and-payments",
+          "depth": 2,
+          "text": "Melayani Transaksi di Terminal Web Kasir"
+        },
+        {
+          "id": "shifts-cash-and-returns",
+          "depth": 2,
+          "text": "Mengelola Shift, Mutasi Kas, Retur, dan Penutupan Shift"
+        },
+        {
+          "id": "offline-replay-and-branch-integration",
+          "depth": 2,
+          "text": "Struk Luring Terlambat, Pengiriman Ulang Tunai, dan Integrasi Cabang"
+        },
+        {
+          "id": "reporting-and-configuration",
+          "depth": 2,
+          "text": "Pelaporan Point of Sale"
+        },
+        {
+          "id": "troubleshooting",
+          "depth": 2,
+          "text": "Mengatasi Kendala Point of Sale"
+        }
+      ],
+      "shard_id": "shard_functional_point_of_sale_1"
+    },
+    {
+      "id": "user/pos-restaurant-tables-and-kitchen",
+      "title": "POS Restoran: Denah Meja, Layanan Meja, Pesanan Dapur, dan Pisah Tagihan",
+      "description": "Mengatur lantai makan, meja, dan stasiun dapur, mengelola pesanan makan di tempat maupun bawa pulang pada denah meja langsung, meneruskan tiket dapur, serta menyelesaikan tagihan terpisah.",
+      "audience": "functional",
+      "module": "pos_restaurant",
+      "models": [],
+      "rpc": [],
+      "spec_ids": [],
+      "headings": [
+        {
+          "id": "before-starting",
+          "depth": 2,
+          "text": "Prasyarat dan Peran"
+        },
+        {
+          "id": "floors-tables-and-stations",
+          "depth": 2,
+          "text": "Mengatur Lantai Makan, Meja, dan Stasiun Persiapan"
+        },
+        {
+          "id": "floor-plan-and-table-service",
+          "depth": 2,
+          "text": "Mengoperasikan Denah Meja Langsung dan Pesanan Meja"
+        },
+        {
+          "id": "kitchen-display-and-tickets",
+          "depth": 2,
+          "text": "Layar Dapur dan Tiket Persiapan"
+        },
+        {
+          "id": "split-bills-and-settlement",
+          "depth": 2,
+          "text": "Memisahkan Tagihan dan Menyelesaikan Pembayaran"
+        },
+        {
+          "id": "troubleshooting",
+          "depth": 2,
+          "text": "Mengatasi Kendala POS Restoran"
+        }
+      ],
+      "shard_id": "shard_functional_pos_restaurant_1"
+    },
+    {
+      "id": "user/project-management-and-tasks",
+      "title": "Manajemen Proyek: Ringkasan, Proyek, Papan Tugas, Tahap, dan Subtugas",
+      "description": "Memantau pekerjaan terbuka dan terlambat dari Project Overview, menata proyek dengan tahap alur kerja masing-masing, mengelola tugas pada tampilan Kanban, List, Form, dan Calendar, serta melacak subtugas, tag, dan riwayat percakapan.",
+      "audience": "functional",
+      "module": "project",
+      "models": [],
+      "rpc": [],
+      "spec_ids": [],
+      "headings": [
+        {
+          "id": "before-starting",
+          "depth": 2,
+          "text": "Prasyarat dan Peran Proyek"
+        },
+        {
+          "id": "project-overview",
+          "depth": 2,
+          "text": "Memantau Pekerjaan dari Project Overview"
+        },
+        {
+          "id": "projects-and-stages",
+          "depth": 2,
+          "text": "Membuat Proyek dan Mengatur Tahap Per Proyek"
+        },
+        {
+          "id": "task-board-and-subtasks",
+          "depth": 2,
+          "text": "Mengelola Tugas, Tahap, Status, dan Subtugas"
+        },
+        {
+          "id": "views-chatter-and-multi-company",
+          "depth": 2,
+          "text": "Kalender Tenggat, Percakapan, dan Aturan Multi-Perusahaan"
+        },
+        {
+          "id": "troubleshooting",
+          "depth": 2,
+          "text": "Mengatasi Kendala Alur Kerja Proyek"
+        }
+      ],
+      "shard_id": "shard_functional_project_1"
+    },
+    {
+      "id": "user/purchase-requests-and-budget-reservations",
+      "title": "Permintaan Pembelian (Purchase Requests) dan Reservasi Anggaran",
+      "description": "Mencatat kebutuhan pengadaan departemen melalui Purchase Requests, mencadangkan dana anggaran saat disetujui, mengonversi permintaan menjadi Pesanan Pembelian dan Tagihan Pemasok, serta merekonsiliasi saldo Reserved, Committed, dan Actual.",
+      "audience": "functional",
+      "module": "purchase",
+      "models": [],
+      "rpc": [],
+      "spec_ids": [],
+      "headings": [
+        {
+          "id": "before-starting",
+          "depth": 2,
+          "text": "Prasyarat dan Pengaturan Anggaran"
+        },
+        {
+          "id": "creating-and-approving-requests",
+          "depth": 2,
+          "text": "Membuat dan Menyetujui Permintaan Pembelian"
+        },
+        {
+          "id": "converting-to-orders-and-bills",
+          "depth": 2,
+          "text": "Mengonversi Permintaan ke Pesanan Pembelian dan Tagihan Pemasok"
+        },
+        {
+          "id": "budget-availability-and-drilldown",
+          "depth": 2,
+          "text": "Merekonsiliasi Ketersediaan Anggaran dan Penelusuran Dokumen Sumber"
+        },
+        {
+          "id": "troubleshooting",
+          "depth": 2,
+          "text": "Mengatasi Kendala Permintaan Pembelian"
+        }
+      ],
+      "shard_id": "shard_functional_purchase_1"
     },
     {
       "id": "user/purchasing-agreements-and-controls",

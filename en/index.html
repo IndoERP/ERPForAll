@@ -30,7 +30,7 @@
 
 <div class="sl-heading-wrapper level-h2"><h2 id="start-here">Start here</h2><a class="sl-anchor-link" href="#start-here"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Start here”</span></a></div>
 <ol class="landing-steps">
-<li><a href="/ERPForAll/en/next/user/operations-guide/"><span class="landing-step-title">User Manual: Daily operations</span><span class="landing-step-summary">Navigate Accounting, Purchasing, Inventory, Sales, HR, and Workspace workflows end to end.</span></a></li>
+<li><a href="/ERPForAll/en/next/user/operations-guide/"><span class="landing-step-title">User Manual: Daily operations</span><span class="landing-step-summary">Navigate Accounting, Purchasing, Inventory, Sales, Point of Sale, Project, HR, and Workspace workflows end to end.</span></a></li>
 <li><a href="/ERPForAll/en/next/user/accounting-setup-and-ledger/"><span class="landing-step-title">Accounting &#x26; Finance</span><span class="landing-step-summary">Set up Chart of Accounts, journals, invoicing, bank reconciliation, reports, controlling, and consolidation.</span></a></li>
 <li><a href="/ERPForAll/en/next/developer/installation/postgresql-providers/"><span class="landing-step-title">Set up PostgreSQL</span><span class="landing-step-summary">Install PostgreSQL 18 locally or pick a managed provider.</span></a></li>
 <li><a href="/ERPForAll/en/next/developer/addon-guide/models/"><span class="landing-step-title">Declare your first model</span><span class="landing-step-summary">Models, fields, defaults, computed values and method overrides.</span></a></li>
@@ -71,8 +71,9 @@
 <section class="landing-group" aria-labelledby="user-purchasing">
 
 <div class="sl-heading-wrapper level-h3"><h3 id="user-purchasing">User Manual: Purchasing</h3><a class="sl-anchor-link" href="#user-purchasing"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “User Manual: Purchasing”</span></a></div>
-<p>Procure-to-Pay workflows from RFQs, blanket agreements, and alternative quotes to partial receipts, 3-way matched vendor bills, returns, spend analytics, and a full-cycle worked example.</p>
+<p>Procure-to-Pay workflows from Purchase Requests with budget reservations, RFQs, and agreements to partial receipts, 3-way matched bills, returns, and analytics.</p>
 <ul>
+<li><a href="/ERPForAll/en/next/user/purchase-requests-and-budget-reservations/">Purchase Requests and Budget Reservations</a></li>
 <li><a href="/ERPForAll/en/next/user/buy-and-receive/">Purchasing, Receiving Goods, and Vendor Billing</a></li>
 <li><a href="/ERPForAll/en/next/user/purchasing-agreements-and-controls/">Purchase Agreements, Alternative RFQs, Pricelists, and Analytics</a></li>
 <li><a href="/ERPForAll/en/next/user/purchasing-full-cycle-example/">Purchasing Full-Cycle Example: Procure-to-Pay End-to-End</a></li>
@@ -102,13 +103,32 @@
 <li><a href="/ERPForAll/en/next/user/sales-full-cycle-example/">Sales Full-Cycle Example: Order-to-Cash End-to-End</a></li>
 </ul>
 </section>
+<section class="landing-group" aria-labelledby="user-pos">
+
+<div class="sl-heading-wrapper level-h3"><h3 id="user-pos">User Manual: Point of Sale &#x26; Retail</h3><a class="sl-anchor-link" href="#user-pos"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “User Manual: Point of Sale &#x26; Retail”</span></a></div>
+<p>Retail registers, cashier shifts, web terminal checkout, cash reconciliation, restaurant floor plans, kitchen tickets, split bills, versioned promotions, member cards, and vouchers.</p>
+<ul>
+<li><a href="/ERPForAll/en/next/user/pos-registers-and-terminals/">Point of Sale: Registers, Shifts, Cashier Terminal, and Cash Reconciliation</a></li>
+<li><a href="/ERPForAll/en/next/user/pos-restaurant-tables-and-kitchen/">POS Restaurant: Floor Plans, Table Service, Kitchen Orders, and Split Bills</a></li>
+<li><a href="/ERPForAll/en/next/user/pos-promotions-and-membership/">Promotions, Member Cards, Rewards, and Vouchers</a></li>
+</ul>
+</section>
+<section class="landing-group" aria-labelledby="user-project">
+
+<div class="sl-heading-wrapper level-h3"><h3 id="user-project">User Manual: Project Management</h3><a class="sl-anchor-link" href="#user-project"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “User Manual: Project Management”</span></a></div>
+<p>Project Overview KPIs, projects with independent workflow stages, Kanban task boards, subtasks, tags, deadline calendars, chatter, and multi-company visibility.</p>
+<ul>
+<li><a href="/ERPForAll/en/next/user/project-management-and-tasks/">Project Management: Overview, Projects, Task Boards, Stages, and Subtasks</a></li>
+</ul>
+</section>
 <section class="landing-group" aria-labelledby="user-hr">
 
 <div class="sl-heading-wrapper level-h3"><h3 id="user-hr">User Manual: Human Resources</h3><a class="sl-anchor-link" href="#user-hr"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “User Manual: Human Resources”</span></a></div>
-<p>Employee directory, interactive organization chart, departments, versioned contracts, skills and resumes, and workforce headcount analytics.</p>
+<p>Employee directory, org chart, departments, contracts, skills and resumes, self-service attendance, shift scheduling (Calendar &#x26; Gantt), and workforce analytics.</p>
 <ul>
 <li><a href="/ERPForAll/en/next/user/hr-employees-and-org-chart/">Employee Directory, Profiles, Departments, and Org Chart</a></li>
 <li><a href="/ERPForAll/en/next/user/hr-contracts-skills-and-analytics/">Employment Contracts, Skills, Resumes, and HR Analytics</a></li>
+<li><a href="/ERPForAll/en/next/user/hr-attendance-and-shift-scheduling/">Employee Attendance, Punch Corrections, and Shift Scheduling (Calendar &#x26; Gantt)</a></li>
 </ul>
 </section>
 <section class="landing-group" aria-labelledby="get-started">
