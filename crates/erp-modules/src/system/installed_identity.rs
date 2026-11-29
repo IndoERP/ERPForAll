@@ -520,15 +520,17 @@ pub(super) async fn record_forward_installations(
     Ok(())
 }
 
+const MAX_IDENTITY_ADDONS: usize = 512;
+
 /// Resolve the complete installed preimage while the caller owns the lifecycle lock.
 pub(super) async fn enrolled_receipts(
     tx: &mut Transaction,
     names: &[ModuleName],
 ) -> Result<BTreeMap<ModuleName, String>> {
-    if names.is_empty() || names.len() > 64 {
-        return Err(erp_fields::Error::validation(
-            "Legacy identity requires between 1 and 64 installed addons",
-        )
+    if names.is_empty() || names.len() > MAX_IDENTITY_ADDONS {
+        return Err(erp_fields::Error::validation(format!(
+            "Legacy identity requires between 1 and {MAX_IDENTITY_ADDONS} installed addons"
+        ))
         .into());
     }
     let present = tx
@@ -572,12 +574,12 @@ enum IdentityWrite<'a> {
 
 fn operator_input(names: &[ModuleName], operator: &str, note: &str) -> Result<()> {
     if names.is_empty()
-        || names.len() > 64
+        || names.len() > MAX_IDENTITY_ADDONS
         || names.iter().collect::<BTreeSet<_>>().len() != names.len()
     {
-        return Err(erp_fields::Error::validation(
-            "Identity operation requires between 1 and 64 unique addon names",
-        )
+        return Err(erp_fields::Error::validation(format!(
+            "Identity operation requires between 1 and {MAX_IDENTITY_ADDONS} unique addon names"
+        ))
         .into());
     }
     if operator.trim().is_empty() || operator.len() > 256 || operator.chars().any(char::is_control)

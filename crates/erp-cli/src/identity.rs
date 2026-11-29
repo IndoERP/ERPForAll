@@ -15,6 +15,8 @@ mod linked {
     include!(concat!(env!("OUT_DIR"), "/linked_addon_identities.rs"));
 }
 
+const MAX_ADDON_RECEIPTS: usize = 512;
+
 fn refused(message: impl Into<String>) -> CliError {
     CliError::Execution(message.into())
 }
@@ -255,10 +257,10 @@ pub fn release_identities(root: &Path) -> Result<BTreeMap<ModuleName, String>> {
             ));
         }
     };
-    if addons.len() > 64 || addons.is_empty() {
-        return Err(refused(
-            "Release identity supports between 1 and 64 addon receipts",
-        ));
+    if addons.len() > MAX_ADDON_RECEIPTS || addons.is_empty() {
+        return Err(refused(format!(
+            "Release identity supports between 1 and {MAX_ADDON_RECEIPTS} addon receipts"
+        )));
     }
     let mut result = BTreeMap::new();
     let mut total_bytes = 0usize;
@@ -380,10 +382,10 @@ fn legacy_release_hashes(root: &Path) -> Result<BTreeMap<ModuleName, String>> {
                 .ok_or_else(|| refused("Release file count overflow"))?;
         }
     }
-    if declared.is_empty() || declared.len() > 64 {
-        return Err(refused(
-            "Release identity supports between 1 and 64 addon receipts",
-        ));
+    if declared.is_empty() || declared.len() > MAX_ADDON_RECEIPTS {
+        return Err(refused(format!(
+            "Release identity supports between 1 and {MAX_ADDON_RECEIPTS} addon receipts"
+        )));
     }
     let mut result = BTreeMap::new();
     let mut total_bytes = 0usize;
@@ -607,7 +609,9 @@ mod tests {
         match previous_release_identities(&root).unwrap_err() {
             CliError::Execution(message) => assert_eq!(
                 message,
-                "Release identity supports between 1 and 64 addon receipts"
+                format!(
+                    "Release identity supports between 1 and {MAX_ADDON_RECEIPTS} addon receipts"
+                )
             ),
             error => panic!("unexpected error: {error:?}"),
         }
