@@ -2,16 +2,18 @@
 //! Installing `project` without demo data: the four template stages exist and belong to no
 //! project, no project exists, the access rows are the declared ones, the root menu sits at
 //! sequence 55 with Overview as its first entry, and a new project gets its own copies of the
-//! template stages in board order.
+//! template stages in board order. A project created or imported with its first task starts that
+//! task in its first stage, and the stage form shows a saved stage's project read-only.
 
-use erp_fields::Cell;
+use erp_fields::{Cell, Value};
 use erp_modules::InitOptions;
-use erp_orm::{Context, SUPERUSER_ID};
+use erp_orm::{Command, Context, SUPERUSER_ID};
+use erp_sdk::ValueMap;
 use erp_testkit::TestDb;
 
 use crate::support::{
-    TEMPLATE_STAGES, cell, ids, named, project_module, run, stages_of, system_for_pool,
-    template_stages, xid,
+    TEMPLATE_STAGES, cell, cloned_installed, create, get_view, ids, named, project_module, rpc,
+    run, stages_of, system_for_pool, template_stages, xid,
 };
 
 /// The restriction row of the stages: a stage is reachable when it is a template or its project is.
@@ -265,6 +267,175 @@ fn project_installs_template_stages_access_and_menus() {
         drop(outcome);
         drop(init);
         drop(system);
+        drop(client);
+        db.cleanup().await.unwrap();
+    });
+}
+
+/// The tasks of `project` as `(name, stage name, stage project, stage time set)`, by name.
+async fn tasks_with_stage(
+    client: &tokio_postgres::Client,
+    project: i64,
+) -> Vec<(String, Option<String>, Option<i64>, bool)> {
+    client
+        .query(
+            "SELECT t.name::text, s.name::text, s.project_id::int8, \
+             t.date_last_stage_update IS NOT NULL \
+             FROM project_task t LEFT JOIN project_task_type s ON s.id = t.stage_id \
+             WHERE t.project_id = $1::int8 ORDER BY t.name",
+            &[&project],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+        .collect()
+}
+
+/// A project created or imported together with its first task: the task starts in the first
+/// stage of the project's own copy of the template stages, as a task created afterwards does.
+#[test]
+fn a_project_imported_with_its_first_task_starts_it_in_the_first_stage() {
+    run(|| async {
+        let (db, installed) = cloned_installed().await;
+        let client = db.client().await.unwrap();
+        // the first template stage in board order, unfolded
+        let (_, first, _, folded) = TEMPLATE_STAGES[0];
+        assert!(!folded);
+
+        // one ORM create with a task create command
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let created = create(
+            &mut tx,
+            "project.project",
+            named("Created With A Task")
+                .set_commands("task_ids", [Command::create(named("Created First Task"))]),
+        )
+        .await;
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // one import of a project and its first task, as the Import screen sends it
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let answer = rpc(
+            &mut tx,
+            "project.project",
+            "load",
+            ValueMap::from_iter([
+                (
+                    "fields".into(),
+                    Value::list([Value::str("name"), Value::str("task_ids/name")]),
+                ),
+                (
+                    "data".into(),
+                    Value::list([Value::list([
+                        Value::str("Imported With A Task"),
+                        Value::str("Imported First Task"),
+                    ])]),
+                ),
+            ]),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("load: {e}"));
+        assert_eq!(answer["messages"], serde_json::json!([]), "{answer}");
+        let imported = answer["ids"]
+            .as_array()
+            .and_then(|ids| match ids.as_slice() {
+                [id] => id.as_i64(),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("one imported project: {answer}"));
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // a task created afterwards, for comparison
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        create(
+            &mut tx,
+            "project.task",
+            named("Later Task").set_cell("project_id", Cell::Id(created)),
+        )
+        .await;
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        for (project, task) in [
+            (created, "Created First Task"),
+            (imported, "Imported First Task"),
+        ] {
+            assert_eq!(
+                stages_of(&client, project).await,
+                template_stages(),
+                "project {project} has its own copy of the template stages"
+            );
+            let tasks = tasks_with_stage(&client, project).await;
+            let row = tasks
+                .iter()
+                .find(|(name, ..)| name == task)
+                .unwrap_or_else(|| panic!("{task} in project {project}: {tasks:?}"));
+            assert_eq!(
+                row,
+                &(task.to_owned(), Some(first.to_owned()), Some(project), true),
+                "{task} starts in the project's first stage, with its stage time"
+            );
+        }
+        let later = tasks_with_stage(&client, created).await;
+        let created_first = later.iter().find(|(name, ..)| name == "Created First Task");
+        let later_task = later.iter().find(|(name, ..)| name == "Later Task");
+        assert_eq!(
+            created_first.map(|(_, stage, project, _)| (stage, project)),
+            later_task.map(|(_, stage, project, _)| (stage, project)),
+            "the first task and a later task start in the same stage: {later:?}"
+        );
+
+        drop(installed);
+        drop(client);
+        db.cleanup().await.unwrap();
+    });
+}
+
+/// A saved stage keeps its project: the stage form served by `get_views` makes `project_id`
+/// read-only once the record has an id, and leaves the name editable.
+#[test]
+fn a_saved_stage_shows_its_project_read_only() {
+    run(|| async {
+        let (db, installed) = cloned_installed().await;
+        let client = db.client().await.unwrap();
+        let form = xid(&client, "project", "project_task_type_view_form").await;
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let served = get_view(&mut tx, "project.task.type", form, "form")
+            .await
+            .unwrap_or_else(|e| panic!("get_views of the stage form: {e}"));
+        tx.rollback().await.unwrap();
+        drop(tx);
+        let view = &served["views"][0];
+        let node = |name: &str| {
+            view["nodes"]
+                .as_array()
+                .unwrap_or_else(|| panic!("no nodes: {view}"))
+                .iter()
+                .find(|node| node["field"]["name"] == name)
+                .unwrap_or_else(|| panic!("the stage form shows {name}: {view}"))
+                .clone()
+        };
+        let project = node("project_id");
+        let readonly = &project["modifiers"]["readonly"];
+        assert_eq!(readonly["schema"], 1, "project_id readonly: {project}");
+        assert_eq!(
+            readonly["nodes"][0]["name"], "id",
+            "project_id is read-only on the record's id: {project}"
+        );
+        assert_eq!(
+            node("name")["modifiers"]["readonly"],
+            serde_json::Value::Null,
+            "the stage name stays editable"
+        );
+        assert!(
+            node("id")["modifiers"]["invisible"] != serde_json::Value::Null,
+            "the id the modifier reads is hidden"
+        );
+
+        drop(installed);
         drop(client);
         db.cleanup().await.unwrap();
     });

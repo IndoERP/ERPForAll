@@ -12,8 +12,8 @@ mod support;
 
 use std::sync::Arc;
 
-use erp_sdk::ValueMap;
 use erp_sdk::prelude::*;
+use erp_sdk::{Command, ValueMap};
 use support::*;
 
 /// A project with the template stages: (project, its stage ids in board order).
@@ -549,6 +549,321 @@ async fn a_task_cannot_be_its_own_ancestor() {
     h.cleanup().await.unwrap();
 }
 
+/// Linking an ancestor as a subtask goes through the subtask's `write` of `parent_id`, so the
+/// cycle is refused as when the parent is set directly.
+#[tokio::test]
+async fn linking_an_ancestor_through_the_subtask_list_is_refused() {
+    let h = harness().await;
+    let mut tx = begin(&h).await;
+    let top = task(&mut tx, task_vals("Top")).await;
+    let middle = task(
+        &mut tx,
+        task_vals("Middle").set_cell("parent_id", Cell::Id(top)),
+    )
+    .await;
+    let bottom = task(
+        &mut tx,
+        task_vals("Bottom").set_cell("parent_id", Cell::Id(middle)),
+    )
+    .await;
+    for (owner, linked) in [(bottom, top), (middle, top), (top, top)] {
+        assert_refused(
+            try_write(
+                &mut tx,
+                "project.task",
+                &[owner],
+                RawVals::new().set_commands(
+                    "child_ids",
+                    [Command::link(RecId::from_real(linked).unwrap())],
+                ),
+            )
+            .await,
+            "subtask",
+        );
+    }
+    assert_eq!(task_cell(&mut tx, top, "parent_id").await, Cell::Null);
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
+
+/// A task of a project always has one of its project's stages, so it is always on the project's
+/// board: clearing the stage is refused, and a project without stages takes no task until it has
+/// one.
+#[tokio::test]
+async fn a_task_of_a_project_always_has_one_of_its_stages() {
+    let h = harness().await;
+    let mut tx = begin(&h).await;
+    templates(&mut tx).await;
+    let (website, stages) = board(&mut tx, "Website").await;
+    let bare = project(&mut tx, "Bare").await;
+    tx.flush().await.unwrap();
+    tx.execute(
+        "DELETE FROM project_task_type WHERE project_id = $1",
+        &[&bare],
+    )
+    .await
+    .unwrap();
+    tx.invalidate_model("project.task.type", None)
+        .await
+        .unwrap();
+    let id = task(
+        &mut tx,
+        task_vals("On the board").set_cell("project_id", Cell::Id(website)),
+    )
+    .await;
+
+    // clearing the stage is refused, and the stage stays
+    let error = assert_refused(
+        try_write(
+            &mut tx,
+            "project.task",
+            &[id],
+            RawVals::new().set_cell("stage_id", Cell::Null),
+        )
+        .await,
+        "stage",
+    );
+    assert_eq!(error.fields(), ["stage_id"], "{error:?}");
+    assert_eq!(
+        task_cell(&mut tx, id, "stage_id").await,
+        Cell::Id(stages[0])
+    );
+    // an explicitly empty context stage does not leave a new task off the board
+    assert_refused(
+        tx.savepoint(async |tx| {
+            tasks(tx)
+                .with_context([("default_stage_id", Value::False)])
+                .create(
+                    tx,
+                    vec![task_vals("No column").set_cell("project_id", Cell::Id(website))],
+                )
+                .await?;
+            tx.flush().await
+        })
+        .await,
+        "stage_id",
+    );
+
+    // a project without stages takes no task, created there or moved there
+    assert_refused(
+        try_task(
+            &mut tx,
+            task_vals("Nowhere").set_cell("project_id", Cell::Id(bare)),
+        )
+        .await,
+        "add a stage to the project",
+    );
+    assert_refused(
+        try_write(
+            &mut tx,
+            "project.task",
+            &[id],
+            RawVals::new().set_cell("project_id", Cell::Id(bare)),
+        )
+        .await,
+        "stage_id",
+    );
+    assert_eq!(
+        task_cell(&mut tx, id, "project_id").await,
+        Cell::Id(website)
+    );
+
+    // once the project has a stage, the same creation succeeds and starts in it
+    let first = stage(&mut tx, "Backlog", 1, false, Some(bare)).await;
+    let created = task(
+        &mut tx,
+        task_vals("Nowhere").set_cell("project_id", Cell::Id(bare)),
+    )
+    .await;
+    assert_eq!(
+        task_cell(&mut tx, created, "stage_id").await,
+        Cell::Id(first)
+    );
+    // a task without a project still has no stage
+    let loose = task(&mut tx, task_vals("Loose")).await;
+    assert_eq!(task_cell(&mut tx, loose, "stage_id").await, Cell::Null);
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
+
+/// An explicitly empty `default_project_id` (a subtask list of a task outside any project, or a
+/// caller that wants a loose subtask) keeps a new subtask out of its parent's project; without
+/// the key the subtask takes the parent's project.
+#[tokio::test]
+async fn an_explicitly_empty_default_project_keeps_a_subtask_out_of_its_parents_project() {
+    let h = harness().await;
+    let mut tx = begin(&h).await;
+    templates(&mut tx).await;
+    let acme = partner(&mut tx, "Acme").await;
+    let globex = partner(&mut tx, "Globex").await;
+    let website = project_for(&mut tx, "Website", acme).await;
+    let stages = stage_ids_of(&mut tx, website).await;
+    let (mobile, mobile_stages) = board(&mut tx, "Mobile").await;
+    let parent = task(
+        &mut tx,
+        task_vals("Parent")
+            .set_cell("project_id", Cell::Id(website))
+            .set_cell("partner_id", Cell::Id(globex)),
+    )
+    .await;
+    let child = |name: &'static str| task_vals(name).set_cell("parent_id", Cell::Id(parent));
+
+    // key absent: the parent's project and its first stage
+    let id = task(&mut tx, child("Inherits")).await;
+    assert_eq!(
+        task_cell(&mut tx, id, "project_id").await,
+        Cell::Id(website)
+    );
+    assert_eq!(
+        task_cell(&mut tx, id, "stage_id").await,
+        Cell::Id(stages[0])
+    );
+
+    // key false (both empty forms): no project, no stage, the user's company, the parent's
+    // customer
+    let expected_company = tx.env().company_id().unwrap().map_or(Cell::Null, Cell::Id);
+    for empty in [Value::False, Value::Bool(false)] {
+        let id = tasks(&tx)
+            .with_context([("default_project_id", empty)])
+            .create(&mut tx, vec![child("Loose")])
+            .await
+            .unwrap()
+            .ids()[0];
+        assert_eq!(task_cell(&mut tx, id, "project_id").await, Cell::Null);
+        assert_eq!(task_cell(&mut tx, id, "stage_id").await, Cell::Null);
+        assert_eq!(task_cell(&mut tx, id, "company_id").await, expected_company);
+        assert_eq!(task_cell(&mut tx, id, "partner_id").await, Cell::Id(globex));
+    }
+
+    // an explicit project still wins over the empty key
+    let id = tasks(&tx)
+        .with_context([("default_project_id", Value::False)])
+        .create(
+            &mut tx,
+            vec![child("Explicit").set_cell("project_id", Cell::Id(mobile))],
+        )
+        .await
+        .unwrap()
+        .ids()[0];
+    assert_eq!(task_cell(&mut tx, id, "project_id").await, Cell::Id(mobile));
+    assert_eq!(
+        task_cell(&mut tx, id, "stage_id").await,
+        Cell::Id(mobile_stages[0])
+    );
+
+    // the form proposes no project for the parent either, but still its customer
+    let values = suggest_in(
+        &mut tx,
+        &[("default_project_id", Value::False)],
+        vec![
+            ("name", Value::str("Child")),
+            ("parent_id", Value::Int(parent)),
+        ],
+        "parent_id",
+    )
+    .await;
+    assert!(!values.contains_key("project_id"), "{values:?}");
+    assert!(!values.contains_key("stage_id"), "{values:?}");
+    assert_eq!(suggested_id(&values, "partner_id"), Some(globex));
+    // a context project that is not empty does not keep the parent's project out of a form
+    // whose project is empty (the form already holds a context project otherwise)
+    for context in [vec![], vec![("default_project_id", Value::Int(mobile))]] {
+        let values = suggest_in(
+            &mut tx,
+            &context,
+            vec![
+                ("name", Value::str("Child")),
+                ("project_id", Value::False),
+                ("parent_id", Value::Int(parent)),
+            ],
+            "parent_id",
+        )
+        .await;
+        assert_eq!(
+            suggested_id(&values, "project_id"),
+            Some(website),
+            "{context:?}"
+        );
+        assert_eq!(
+            suggested_id(&values, "stage_id"),
+            Some(stages[0]),
+            "{context:?}"
+        );
+    }
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
+
+/// A move to another project with an empty stage takes that project's first unfolded stage, as a
+/// create with an empty stage does; clearing the stage without a move stays refused.
+#[tokio::test]
+async fn a_project_move_with_an_empty_stage_takes_the_first_stage() {
+    let h = harness().await;
+    let mut tx = begin(&h).await;
+    templates(&mut tx).await;
+    let (website, website_stages) = board(&mut tx, "Website").await;
+    let (mobile, mobile_stages) = board(&mut tx, "Mobile").await;
+    let id = task(
+        &mut tx,
+        task_vals("Mover")
+            .set_cell("project_id", Cell::Id(website))
+            .set_cell("stage_id", Cell::Id(website_stages[1])),
+    )
+    .await;
+    try_write(
+        &mut tx,
+        "project.task",
+        &[id],
+        RawVals::new()
+            .set_cell("project_id", Cell::Id(mobile))
+            .set_cell("stage_id", Cell::Null),
+    )
+    .await
+    .unwrap();
+    assert_eq!(task_cell(&mut tx, id, "project_id").await, Cell::Id(mobile));
+    assert_eq!(
+        task_cell(&mut tx, id, "stage_id").await,
+        Cell::Id(mobile_stages[0])
+    );
+    // the same values from a form (JSON `false`)
+    tasks(&tx)
+        .browse([id])
+        .unwrap()
+        .web_call(
+            &mut tx,
+            "web_save",
+            &web_save_vals(vec![
+                ("project_id", Value::Int(website)),
+                ("stage_id", Value::False),
+            ]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        task_cell(&mut tx, id, "stage_id").await,
+        Cell::Id(website_stages[0])
+    );
+    // the same project again with an empty stage is no move: refused, the stage stays
+    assert_refused(
+        try_write(
+            &mut tx,
+            "project.task",
+            &[id],
+            RawVals::new()
+                .set_cell("project_id", Cell::Id(website))
+                .set_cell("stage_id", Cell::Null),
+        )
+        .await,
+        "stage_id",
+    );
+    assert_eq!(
+        task_cell(&mut tx, id, "stage_id").await,
+        Cell::Id(website_stages[0])
+    );
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
+
 fn obj(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     let mut map = ValueMap::new();
     for (key, value) in entries {
@@ -563,10 +878,21 @@ async fn suggest(
     values: Vec<(&'static str, Value)>,
     changed: &str,
 ) -> ValueMap {
+    suggest_in(tx, &[], values, changed).await
+}
+
+/// [`suggest`] with the given context keys.
+async fn suggest_in(
+    tx: &mut Transaction,
+    context: &[(&'static str, Value)],
+    values: Vec<(&'static str, Value)>,
+    changed: &str,
+) -> ValueMap {
     let spec = obj(
         ["name", "project_id", "stage_id", "partner_id", "parent_id"].map(|field| (field, obj([]))),
     );
     let result = tasks(tx)
+        .with_context(context.iter().cloned())
         .web_call(
             tx,
             "onchange",
@@ -732,8 +1058,16 @@ async fn one_create_call_fills_each_task_on_its_own() {
             ],
         )
         .await
-        .unwrap()
-        .ids();
+        .unwrap();
+    // the records come back in the caller's environment, without the private hierarchy key
+    assert!(
+        created
+            .env()
+            .context()
+            .get("__project_task_hierarchy_fence")
+            .is_none()
+    );
+    let created = created.ids();
     let expected = [
         (Cell::Id(mobile), Cell::Id(mobile_stages[0]), Cell::Null),
         (
@@ -872,24 +1206,31 @@ async fn a_project_move_alone_resets_the_state_and_stamps_the_time() {
     };
     assert!(stamped > old, "{stamped:?}");
 
-    // a project without stages: the task has no stage there
-    try_write(
-        &mut tx,
-        "project.task",
-        &[id],
-        RawVals::new().set_cell("project_id", Cell::Id(bare)),
-    )
-    .await
-    .unwrap();
-    assert_eq!(task_cell(&mut tx, id, "project_id").await, Cell::Id(bare));
-    assert_eq!(task_cell(&mut tx, id, "stage_id").await, Cell::Null);
-    // and a new task there starts without one
-    let new = task(
-        &mut tx,
-        task_vals("Bare task").set_cell("project_id", Cell::Id(bare)),
-    )
-    .await;
-    assert_eq!(task_cell(&mut tx, new, "stage_id").await, Cell::Null);
+    // a project without stages takes no task: the move is refused and the task stays where it
+    // was, and a new task there is refused too
+    assert_refused(
+        try_write(
+            &mut tx,
+            "project.task",
+            &[id],
+            RawVals::new().set_cell("project_id", Cell::Id(bare)),
+        )
+        .await,
+        "stage_id",
+    );
+    assert_eq!(task_cell(&mut tx, id, "project_id").await, Cell::Id(mobile));
+    assert_eq!(
+        task_cell(&mut tx, id, "stage_id").await,
+        Cell::Id(mobile_stages[0])
+    );
+    assert_refused(
+        try_task(
+            &mut tx,
+            task_vals("Bare task").set_cell("project_id", Cell::Id(bare)),
+        )
+        .await,
+        "stage_id",
+    );
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }

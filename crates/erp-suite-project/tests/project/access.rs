@@ -2,14 +2,16 @@
 //! Access as real users on an installed `project`: a project user creates and edits tasks and
 //! creates tags, but neither creates projects or stages nor deletes tasks; a project manager does
 //! all three; a project of one company, its tasks and its stages are hidden from a project user of
-//! another company, while the shared project and the template stages stay visible.
+//! another company, while the shared project and the template stages stay visible. A manager who
+//! moves a project to another company moves every task of it, also those hidden from them.
 
-use erp_fields::{Cell, ErrorKind};
+use erp_fields::{Cell, ErrorKind, Value};
 use erp_orm::{Command, Orm, RawVals, SUPERUSER_ID, Transaction, UserId};
 use erp_sdk::{BeginOptions, Domain, OperationIdentity, Operator};
 
 use crate::support::{
-    cell, cloned_installed, create, ids, named, other_company, policy_orm, records, run, user, xid,
+    cell, cloned_installed, create, ids, named, other_company, policy_orm, real, records, run,
+    user, xid,
 };
 
 /// The seeded rows and users.
@@ -584,6 +586,158 @@ fn the_tasks_of_an_archived_project_keep_their_stage() {
         .unwrap();
         tx.rollback().await.unwrap();
         drop(tx);
+
+        drop(orm);
+        drop(installed);
+        drop(client);
+        db.cleanup().await.unwrap();
+    });
+}
+
+/// A manager moves a project to another company: every task of the project follows it, also the
+/// tasks a record rule hides from that manager and the archived ones.
+#[test]
+fn a_project_move_takes_the_tasks_its_manager_cannot_see() {
+    run(|| async {
+        let (db, installed) = cloned_installed().await;
+        let client = db.client().await.unwrap();
+        let seed = seed(&client, &installed).await;
+        let company = xid(&client, "base", "main_company").await;
+        let foreign_company: i64 = client
+            .query_one(
+                "SELECT id::int8 FROM res_company WHERE name = 'Other Company'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let task_model = xid(&client, "project", "model_project_task").await;
+
+        // As the superuser: the manager works in both companies; the project of the main
+        // company gets a plain, a hidden, an archived and a hidden archived task; a restriction
+        // row hides the two hidden ones from everyone but the superuser.
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        records(&tx, "res.users", seed.manager)
+            .write(
+                &mut tx,
+                RawVals::new().set_commands(
+                    "company_ids",
+                    [Command::Set(vec![real(company), real(foreign_company)])],
+                ),
+            )
+            .await
+            .unwrap();
+        let task = |name: &str| named(name).set_cell("project_id", Cell::Id(seed.own_project));
+        let plain = create(&mut tx, "project.task", task("Plain Task")).await;
+        let hidden = create(&mut tx, "project.task", task("Hidden Task")).await;
+        let archived = create(&mut tx, "project.task", task("Archived Task")).await;
+        let hidden_archived = create(&mut tx, "project.task", task("Hidden Archived Task")).await;
+        tx.env()
+            .records("project.task")
+            .unwrap()
+            .browse([archived, hidden_archived])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("active", Cell::Bool(false)),
+            )
+            .await
+            .unwrap();
+        tx.env()
+            .records("ir.access")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("name", Cell::Str("Hide two project tasks".into()))
+                        .set_cell("model_id", Cell::Id(task_model))
+                        .set_cell("operation", Cell::Str("r".into()))
+                        .set_cell(
+                            "domain",
+                            Cell::Str(
+                                format!("[('id', 'not in', [{hidden}, {hidden_archived}])]").into(),
+                            ),
+                        ),
+                ],
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let orm = policy_orm(&db, &installed).await;
+        let tasks = [seed.own_task, plain, hidden, archived, hidden_archived];
+        let both = Value::list([Value::Int(company), Value::Int(foreign_company)]);
+
+        // The manager sees the plain and archived tasks, not the hidden ones.
+        let mut tx = begin(&orm, seed.manager).await;
+        let mut found = tx
+            .env()
+            .with_context([
+                ("allowed_company_ids", both.clone()),
+                ("active_test", Value::Bool(false)),
+            ])
+            .records("project.task")
+            .unwrap()
+            .search(
+                &mut tx,
+                &Domain::condition("id", Operator::In, tasks.to_vec()).unwrap(),
+            )
+            .await
+            .unwrap()
+            .ids();
+        found.sort_unstable();
+        let mut visible = vec![seed.own_task, plain, archived];
+        visible.sort_unstable();
+        assert_eq!(found, visible, "the manager misses the hidden tasks");
+        tx.rollback().await.unwrap();
+        drop(tx);
+
+        // The manager moves the project to the other company.
+        let mut tx = begin(&orm, seed.manager).await;
+        tx.env()
+            .with_context([("allowed_company_ids", both)])
+            .records("project.project")
+            .unwrap()
+            .browse([seed.own_project])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("company_id", Cell::Id(foreign_company)),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("the manager moving the project: {e}"));
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // Every task of the project, hidden or archived, is in the new company.
+        let companies: Vec<(String, Option<i64>)> = client
+            .query(
+                "SELECT name::text, company_id::int8 FROM project_task \
+                 WHERE id = ANY($1::int8[]) ORDER BY id",
+                &[&tasks.to_vec()],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        assert_eq!(companies.len(), tasks.len());
+        assert!(
+            companies
+                .iter()
+                .all(|(_, task_company)| *task_company == Some(foreign_company)),
+            "every task follows its project to the other company: {companies:?}"
+        );
+        let project_company: Option<i64> = client
+            .query_one(
+                "SELECT company_id::int8 FROM project_project WHERE id = $1::int8",
+                &[&seed.own_project],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(project_company, Some(foreign_company));
 
         drop(orm);
         drop(installed);

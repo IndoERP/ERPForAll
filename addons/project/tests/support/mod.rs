@@ -142,6 +142,55 @@ pub async fn project_for(tx: &mut Transaction, name: &str, customer: i64) -> i64
     .ids()[0]
 }
 
+/// A company (the harness loads no data file: the first call creates a currency too).
+pub async fn company(tx: &mut Transaction, name: &str) -> i64 {
+    tx.flush().await.unwrap();
+    let existing: Option<i64> = tx
+        .query("SELECT id::int8 FROM res_currency ORDER BY id LIMIT 1", &[])
+        .await
+        .unwrap()
+        .first()
+        .map(|row| row.get(0));
+    let currency = match existing {
+        Some(id) => id,
+        None => create(
+            tx,
+            "res.currency",
+            RawVals::new()
+                .set_cell("name", text("USD"))
+                .set_cell("symbol", text("$"))
+                .set_cell("rounding", Cell::Decimal(Decimal::new(1, 2))),
+        )
+        .await
+        .unwrap()
+        .ids()[0],
+    };
+    create(
+        tx,
+        "res.company",
+        RawVals::new()
+            .set_cell("name", text(name))
+            .set_cell("currency_id", Cell::Id(currency)),
+    )
+    .await
+    .unwrap()
+    .ids()[0]
+}
+
+/// A project of `company` (empty: shared by every company).
+pub async fn project_of(tx: &mut Transaction, name: &str, company: Option<i64>) -> i64 {
+    create(
+        tx,
+        "project.project",
+        RawVals::new()
+            .set_cell("name", text(name))
+            .set_cell("company_id", company.map_or(Cell::Null, Cell::Id)),
+    )
+    .await
+    .unwrap()
+    .ids()[0]
+}
+
 /// Try a task creation inside a savepoint (a refusal leaves the transaction usable).
 pub async fn try_task(tx: &mut Transaction, vals: RawVals) -> Result<i64> {
     tx.savepoint(async move |tx| {

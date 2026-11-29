@@ -6,19 +6,24 @@ The Project app: organise work in projects and their tasks.
 - Projects (project.project) have a customer, a project manager, tags, a start and an end date, an \
 optional company and their own stages. A new project gets its own copies of the template stages (the \
 stages without a project), in board order; a project created with stages of its own keeps those, and a \
-copied project gets copies of the original's stages.
+copied project gets copies of the original's stages. Tasks given with a new project are added once \
+it has its stages, so they start in its first unfolded stage.
 - Tasks (project.task) belong to a project and have a stage of that project, assignees, a customer, \
 tags, a priority (normal or important), a status (in progress, changes requested, approved, done, \
 cancelled), a deadline, a description and subtasks.
 - A new task takes its project from its parent when none is given, its customer from its parent or \
 else its project, and starts in its project's first unfolded stage; an empty value counts as not \
-given. Explicit values and context defaults always win. A task without a project has no stage, \
-because every stage belongs to one project: a stage given without a project is refused.
+given. Explicit values and context defaults always win; an explicitly empty default project keeps \
+a subtask out of its parent's project. A task without a project has no stage, because every stage \
+belongs to one project: a stage given without a project is refused. A task of a project always has \
+one of the project's stages, so it is always on the project's board: clearing its stage is \
+refused, and a project without stages takes no tasks until a stage is added.
 - Moving a task to another stage records when it entered the stage and puts an open task back to In \
 Progress; done and cancelled tasks keep their status. Moving a task to another project without a \
-stage puts it in that project's first unfolded stage. A stage never moves to another project, a task only uses \
+stage, or with an empty one, puts it in that project's first unfolded stage. A stage never moves to another project, a task only uses \
 its own project's stages, and a task cannot be its own subtask.
-- Projects show their number of tasks and of open tasks, and a button opens their tasks.
+- Projects show their number of active tasks and of active open tasks, and a button opens their \
+tasks.
 - Tag names are unique. Projects and tasks have a chatter: messages, followers, activities, and the \
 history of the project, stage, assignees, customer, priority, status and deadline of a task.
 - Views: an overview, the task board grouped by the selected project's stages, a task list, form, \
@@ -31,8 +36,13 @@ administrators are managers. Stages are readable with their project.
 
 A project or task without a company is visible in every company; a project or task with a company is \
 visible only in that company. A task of a project always has the project's company, also after the \
-task moves or the project changes company; a task without a project gets the user's current company \
-unless another company, or none, is given.
+task moves or the project changes company (the project's tasks the user cannot see included); a \
+task without a project gets the user's current company unless another company, or none, is given. \
+A task created in or moved into a project while the project changes company makes one of the two \
+transactions fail with a serialization failure or a deadlock, both retried, so the task never keeps \
+the old company; two concurrent subtask changes never close a cycle the same way. The checks lock \
+their rows only after the user was authorized, so two such transactions in flight together may \
+deadlock rather than fail at once; the retry is the same.
 
 Not in this version: the board does not draw folded stages folded, and the task button of a project \
 opens a list and a form, not the board.

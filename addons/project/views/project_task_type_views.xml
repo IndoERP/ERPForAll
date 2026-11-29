@@ -16,6 +16,8 @@
     </field>
   </record>
 
+  <!-- A saved stage keeps its project: the board and the tasks of that project rely on it, so the project is chosen
+       when the stage is created and shown read-only afterwards. The hidden id is what the modifier reads. -->
   <record id="project_task_type_view_form" model="ir.ui.view">
     <field name="name">project.task.type.form</field>
     <field name="model">project.task.type</field>
@@ -25,9 +27,10 @@
           <div class="oe_title">
             <h1><field name="name" placeholder="Stage name"/></h1>
           </div>
+          <field name="id" invisible="1"/>
           <group>
             <group>
-              <field name="project_id" placeholder="Default stage for new projects"/>
+              <field name="project_id" placeholder="Default stage for new projects" readonly="id"/>
             </group>
             <group>
               <field name="sequence" options="{'enable_formatting': False}"/>

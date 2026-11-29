@@ -319,3 +319,31 @@ fn the_task_board_is_scoped_by_project() {
         "the task kanban must declare group_scope=\"project_id\""
     );
 }
+
+/// A saved stage keeps its project: the stage form shows the project read-only once the stage
+/// has an id, and shows the (hidden) id the modifier reads.
+#[test]
+fn the_stage_form_shows_a_saved_stage_project_read_only() {
+    let views = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("views/project_task_type_views.xml"),
+    )
+    .expect("stage views");
+    let form = views
+        .split("<record id=\"project_task_type_view_form\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</record>").next())
+        .expect("the stage form record");
+    assert!(
+        form.contains("<field name=\"id\" invisible=\"1\"/>"),
+        "the stage form must show the hidden id its modifier reads"
+    );
+    let project = form
+        .split("<field name=\"project_id\"")
+        .nth(1)
+        .and_then(|rest| rest.split("/>").next())
+        .expect("the stage form shows project_id");
+    assert!(
+        project.contains("readonly=\"id\""),
+        "the stage form's project_id must be readonly=\"id\": {project}"
+    );
+}

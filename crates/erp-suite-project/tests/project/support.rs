@@ -6,8 +6,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use erp_fields::{Cell, RecId};
+use erp_fields::{Cell, RecId, Value};
 use erp_modules::{AddonIndex, InitOptions, ModuleName, ModuleSystem};
+use erp_orm::rpc::{BindError, Exposure, RpcArgs};
 use erp_orm::{Command, Context, Orm, RawVals, Records, SUPERUSER_ID, Transaction};
 use erp_testkit::{TemplateDb, TestDb};
 
@@ -16,7 +17,10 @@ const STACK_SIZE: usize = 16 * 1024 * 1024;
 
 /// The cached template: `project` installed without demo data. Change the key when the
 /// template's content changes shape.
-const TEMPLATE_KEY: &str = "erp-suite-project:project:v2";
+const TEMPLATE_KEY: &str = "erp-suite-project:project:v3";
+
+/// The cached template with demo data: `project` installed on a demo database.
+const DEMO_TEMPLATE_KEY: &str = "erp-suite-project:project-demo:v1";
 
 /// The four template stages of the installed data, in board order:
 /// (external id, name, sequence, folded).
@@ -121,6 +125,95 @@ pub async fn cloned_installed() -> (TestDb, Orm) {
     let loaded = Box::pin(system.load()).await.unwrap();
     let orm = loaded.orm.clone();
     (db, orm)
+}
+
+/// A clone of `project` installed with demo data (no data notice, checked when the template is
+/// made) and the loaded superuser ORM of its module system.
+pub async fn cloned_demo() -> (TestDb, Orm) {
+    let db = TemplateDb::clone_or_init(DEMO_TEMPLATE_KEY, |pool| async move {
+        let system = system_for_pool(pool);
+        let init = Box::pin(
+            system.initialize(
+                InitOptions::new()
+                    .with_skip_auto_install(true)
+                    .with_demo(true),
+            ),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        if !init.data_notices.is_empty() {
+            return Err(format!("initialize notices: {:?}", init.data_notices));
+        }
+        let env = init.orm.env(SUPERUSER_ID, Context::new());
+        let outcome = Box::pin(system.button_immediate_install(&env, &[project_module()]))
+            .await
+            .map_err(|e| e.to_string())?;
+        if !outcome.post_commit.is_clean() {
+            return Err(format!("post_commit not clean: {:?}", outcome.post_commit));
+        }
+        // A failed demo file is rolled back and reported here, not raised.
+        if !outcome.data_notices.is_empty() {
+            return Err(format!("demo notices: {:?}", outcome.data_notices));
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .unwrap();
+    let system = system_for_pool(db.pool().clone());
+    let loaded = Box::pin(system.load()).await.unwrap();
+    let orm = loaded.orm.clone();
+    (db, orm)
+}
+
+/// Call the exposed method `method` of `model` as the transaction's user, the way a served call
+/// reaches it, and return its answer as JSON.
+pub async fn rpc(
+    tx: &mut Transaction,
+    model: &str,
+    method: &str,
+    args: erp_sdk::ValueMap,
+) -> erp_fields::Result<serde_json::Value> {
+    let records = tx.env().records(model)?;
+    let Some(Exposure::Exposed(exposed)) = tx.exposure().get(records.model_id(), method).cloned()
+    else {
+        panic!("{model}.{method} is not exposed")
+    };
+    let answer = match exposed.call(tx, records, RpcArgs::new(args)).await {
+        Ok(answer) => answer,
+        Err(BindError::Call(error)) => return Err(error),
+        // a malformed argument is a mistake of the test, not an answer of the method
+        Err(error) => panic!("{model}.{method}: {error}"),
+    };
+    erp_fields::convert::value_to_json(&answer)
+}
+
+/// The answer of `get_views` for one view of `model`, as the web client asks for it.
+pub async fn get_view(
+    tx: &mut Transaction,
+    model: &str,
+    view: i64,
+    kind: &str,
+) -> erp_fields::Result<serde_json::Value> {
+    rpc(
+        tx,
+        model,
+        "get_views",
+        erp_sdk::ValueMap::from_iter([
+            (
+                "views".into(),
+                Value::list([Value::list([Value::Int(view), Value::str(kind)])]),
+            ),
+            ("wire_major".into(), Value::Int(1)),
+            (
+                "options".into(),
+                Value::Map(Arc::new(erp_sdk::ValueMap::from_iter([(
+                    "mobile".into(),
+                    Value::Bool(false),
+                )]))),
+            ),
+        ]),
+    )
+    .await
 }
 
 /// An ORM on the same database that asks the installed access policy and writes the chatter

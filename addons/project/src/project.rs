@@ -107,74 +107,165 @@ fn gives_stages(vals: &RawVals) -> bool {
     })
 }
 
+/// Give each of `projects` its own copies of the template stages, in board order. Without
+/// template stages the projects get none.
+async fn copy_template_stages(env: &Env, tx: &mut Transaction, projects: &[i64]) -> Result<()> {
+    if projects.is_empty() {
+        return Ok(());
+    }
+    let stages = env.records("project.task.type")?;
+    let templates = stages
+        .search_with(
+            tx,
+            &Domain::field("project_id")?.eq(false),
+            &SearchOptions::new()
+                .order("sequence, id")
+                .fetch_fields(STAGE_COPY_FIELDS),
+        )
+        .await?;
+    if templates.is_empty() {
+        return Ok(());
+    }
+    let mut rows: Vec<Vec<Cell>> = Vec::with_capacity(templates.len());
+    for template in templates.iter() {
+        let mut row = Vec::with_capacity(STAGE_COPY_FIELDS.len());
+        for field in STAGE_COPY_FIELDS {
+            row.push(template.cell(tx, field).await?);
+        }
+        rows.push(row);
+    }
+    let mut copies = Vec::with_capacity(projects.len() * rows.len());
+    for project in projects {
+        for row in &rows {
+            let mut vals = RawVals::new().set_cell("project_id", Cell::Id(*project));
+            for (field, value) in STAGE_COPY_FIELDS.iter().zip(row) {
+                vals.insert((*field).into(), value.clone());
+            }
+            copies.push(vals);
+        }
+    }
+    stages.create(tx, copies).await?;
+    Ok(())
+}
+
+/// Publish a new row version of each project in `projects` (a no-op update of `write_date`,
+/// rows locked in id order).
+///
+/// A task created in a project, or moved into one, reads the project's company from its snapshot;
+/// a company change of the project updates the tasks its own snapshot shows. Both call this, so
+/// both write the project row: under repeatable read the later of two concurrent transactions
+/// fails with a serialization error (40001) and its unit of work retries against the other's
+/// result, instead of committing a task with another company than its project's. Concurrent task
+/// creations in one project serialize the same way.
+///
+/// Lock order: the callers fence after `sup.call`, so a caller that is not authorized never locks
+/// a row. A company change of several projects therefore updates the project rows in the ORM's
+/// order before this sorted fence, while a batch task creation only fences, in id order; two such
+/// transactions in flight together may deadlock, which is retried like a serialization failure.
+pub(crate) async fn fence(tx: &mut Transaction, projects: &[i64]) -> Result<()> {
+    publish_row_versions(tx, PROJECT_FENCE, projects, "project").await
+}
+
+/// [`fence`] for `project_project`.
+const PROJECT_FENCE: &str = "WITH locked AS (SELECT id FROM project_project \
+     WHERE id = ANY($1::int8[]) ORDER BY id FOR NO KEY UPDATE) \
+     UPDATE project_project p SET write_date = p.write_date FROM locked l WHERE p.id = l.id";
+
+/// Run `sql`, an ordered lock-and-update statement like [`PROJECT_FENCE`] taking the ids as `$1`,
+/// for the sorted and deduplicated `ids`; a row that does not exist (`what` names the model in
+/// the error) is an invariant error.
+pub(crate) async fn publish_row_versions(
+    tx: &mut Transaction,
+    sql: &'static str,
+    ids: &[i64],
+    what: &str,
+) -> Result<()> {
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let changed = tx.execute(sql, &[&ids]).await?;
+    if usize::try_from(changed).ok() != Some(ids.len()) {
+        return Err(Error::invariant(format!(
+            "fencing {} {what} rows updated {changed}",
+            ids.len()
+        )));
+    }
+    Ok(())
+}
+
 #[methods(ProjectProject, addon = "project")]
 impl ProjectProject {
     /// Create the projects, then give every project whose values carry no stages its own copies
-    /// of the template stages, in board order. Without template stages the project starts with
-    /// none.
+    /// of the template stages, in board order (without template stages the project starts with
+    /// none), and only then add the tasks given with the project. The tasks are written once the
+    /// project has its stages, so each starts in the project's first unfolded stage as a task
+    /// created afterwards does.
     #[method(override)]
     async fn create(
         this: &RecordSet<ProjectProject>,
         tx: &mut Transaction,
-        vals_list: Vec<RawVals>,
+        mut vals_list: Vec<RawVals>,
         sup: Super,
     ) -> Result<Records> {
         let wants_templates: Vec<bool> = vals_list.iter().map(|vals| !gives_stages(vals)).collect();
-        let created: Records = sup.call(tx, this.as_records(), (vals_list,)).await?;
-        let ids = created.ids();
-        if ids.len() != wants_templates.len() {
-            return Err(Error::invariant(format!(
-                "project create returned {} records for {} value sets",
-                ids.len(),
-                wants_templates.len()
-            )));
-        }
-        let targets: Vec<i64> = ids
-            .iter()
-            .zip(&wants_templates)
-            .filter(|(_, wants)| **wants)
-            .map(|(id, _)| *id)
-            .collect();
-        if targets.is_empty() {
-            return Ok(created);
-        }
-        let stages = this.env().records("project.task.type")?;
-        let templates = stages
-            .search_with(
-                tx,
-                &Domain::field("project_id")?.eq(false),
-                &SearchOptions::new()
-                    .order("sequence, id")
-                    .fetch_fields(STAGE_COPY_FIELDS),
-            )
-            .await?;
-        if templates.is_empty() {
-            return Ok(created);
-        }
-        let mut rows: Vec<Vec<Cell>> = Vec::with_capacity(templates.len());
-        for template in templates.iter() {
-            let mut row = Vec::with_capacity(STAGE_COPY_FIELDS.len());
-            for field in STAGE_COPY_FIELDS {
-                row.push(template.cell(tx, field).await?);
-            }
-            rows.push(row);
-        }
-        let mut copies = Vec::with_capacity(targets.len() * rows.len());
-        for project in targets {
-            for row in &rows {
-                let mut vals = RawVals::new().set_cell("project_id", Cell::Id(project));
-                for (field, value) in STAGE_COPY_FIELDS.iter().zip(row) {
-                    vals.insert((*field).into(), value.clone());
+        // the tasks wait until the project has its stages
+        let task_values: Vec<RawVals> = vals_list
+            .iter_mut()
+            .map(|vals| {
+                let mut kept = RawVals::new();
+                // an empty command list (a form whose task page was left alone) adds nothing
+                if let Some(commands) = vals.remove_commands("task_ids")
+                    && !commands.is_empty()
+                {
+                    kept.insert_commands("task_ids".into(), commands);
                 }
-                copies.push(vals);
+                // a plain list of ids (typed values set the field to a `Vec<RecId>`) means SET;
+                // an empty list or NULL clears what a new project does not have; any other cell
+                // goes on to the write, which refuses it
+                match vals.remove("task_ids") {
+                    Some(Cell::Ids(ids)) if ids.is_empty() => {}
+                    Some(Cell::Null) | None => {}
+                    Some(cell) => kept.insert("task_ids".into(), cell),
+                }
+                kept
+            })
+            .collect();
+        let env = this.env();
+        let projects = this.as_records();
+        tx.savepoint(async move |tx| {
+            let created: Records = sup.call(tx, projects, (vals_list,)).await?;
+            let ids = created.ids();
+            if ids.len() != wants_templates.len() {
+                return Err(Error::invariant(format!(
+                    "project create returned {} records for {} value sets",
+                    ids.len(),
+                    wants_templates.len()
+                )));
             }
-        }
-        stages.create(tx, copies).await?;
-        Ok(created)
+            let targets: Vec<i64> = ids
+                .iter()
+                .zip(&wants_templates)
+                .filter(|(_, wants)| **wants)
+                .map(|(id, _)| *id)
+                .collect();
+            copy_template_stages(env, tx, &targets).await?;
+            for (id, kept) in ids.iter().zip(task_values) {
+                if !kept.is_empty() {
+                    projects.browse([*id])?.write(tx, kept).await?;
+                }
+            }
+            Ok(created)
+        })
+        .await
     }
 
     /// Write the projects; a new company is passed on to every task of the projects, archived
-    /// ones included, so the tasks stay visible exactly where their project is.
+    /// ones and the ones the caller may not see included, so the tasks stay visible exactly where
+    /// their project is. The project rows are fenced first (see [`fence`]), so a task created in
+    /// or moved into one of the projects concurrently either is seen here or retries.
     #[method(override)]
     async fn write(
         this: &RecordSet<ProjectProject>,
@@ -194,26 +285,34 @@ impl ProjectProject {
             }
             None => None,
         };
-        sup.call(tx, projects, (vals,)).await?;
         let Some(company) = company else {
-            return Ok(());
+            return sup.call(tx, projects, (vals,)).await;
         };
-        let ids: Vec<i64> = projects.rec_ids().iter().map(|id| id.get()).collect();
-        if ids.is_empty() {
-            return Ok(());
-        }
-        let tasks = this
-            .env()
-            .records("project.task")?
-            .with_context([("active_test", Value::Bool(false))])
-            .search(tx, &Domain::field("project_id")?.in_(ids))
-            .await?;
-        if !tasks.is_empty() {
-            tasks
-                .write(tx, RawVals::new().set_cell("company_id", company))
+        let env = this.env();
+        tx.savepoint(async move |tx| {
+            // authorizes the caller on the projects before anything below runs
+            sup.call(tx, projects, (vals,)).await?;
+            let ids: Vec<i64> = projects.rec_ids().iter().map(|id| id.get()).collect();
+            if ids.is_empty() {
+                return Ok(());
+            }
+            fence(tx, &ids).await?;
+            // Integrity, not access: a task of a project has the project's company, also a task
+            // a record rule hides from the caller, who was authorized on the project above.
+            let tasks = env
+                .sudo(true)
+                .records("project.task")?
+                .with_context([("active_test", Value::Bool(false))])
+                .search(tx, &Domain::field("project_id")?.in_(ids))
                 .await?;
-        }
-        Ok(())
+            if !tasks.is_empty() {
+                tasks
+                    .write(tx, RawVals::new().set_cell("company_id", company))
+                    .await?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     #[compute(

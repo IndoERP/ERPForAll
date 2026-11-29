@@ -42,8 +42,11 @@
   </record>
 
   <!-- The board: one column per stage of the selected project, empty stages included; dragging a card to another
-       column moves the task to that stage. The card shows the title, project, customer and deadline, then
-       priority, tags, assignees and status along the bottom; the hidden color field tints the card's edge. -->
+       column moves the task to that stage. A scoped board has no column for tasks without a stage, so the server
+       keeps every task of a project in one of that project's stages (clearing the stage is refused, and a project
+       without stages takes no tasks): every task of the project is on its board. The card shows the title,
+       project, customer and deadline, then priority, tags, assignees and status along the bottom; the hidden color
+       field tints the card's edge. -->
   <record id="project_task_view_kanban" model="ir.ui.view">
     <field name="name">project.task.kanban</field>
     <field name="model">project.task</field>
@@ -89,9 +92,10 @@
     </field>
   </record>
 
-  <!-- The stage list offers the stages of the task's project only; a task without a project has no stage. The
-       server keeps the same rule, so a stage of another project is refused however it is written. The company is
-       the project's (choosing a project proposes it); only a task without a project chooses its own. -->
+  <!-- The stage list offers the stages of the task's project only; a task without a project has no stage, and a
+       task of a project always has one (an empty stage on a new task gets the project's first unfolded stage).
+       The server keeps the same rule, so a stage of another project is refused however it is written. The company
+       is the project's (choosing a project proposes it); only a task without a project chooses its own. -->
   <record id="project_task_view_form" model="ir.ui.view">
     <field name="name">project.task.form</field>
     <field name="model">project.task</field>

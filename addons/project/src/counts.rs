@@ -6,8 +6,12 @@ use std::collections::BTreeMap;
 
 use erp_sdk::prelude::*;
 
-/// Rows of `model` matching `extra` per value of its many2one `field`, for the rows whose `field`
-/// is one of `ids`. An id without rows is absent from the map (its count is zero).
+/// Active rows of `model` matching `extra` per value of its many2one `field`, for the rows whose
+/// `field` is one of `ids`. An id without rows is absent from the map (its count is zero).
+///
+/// The domain names `active` itself: the implicit active filter is skipped under
+/// `active_test=false`, and that context key is not part of the counts' cache key, so a count
+/// read under it would otherwise include archived rows and be served to every later read.
 pub(crate) async fn count_by(
     tx: &mut Transaction,
     env: &Env,
@@ -20,7 +24,7 @@ pub(crate) async fn count_by(
     if ids.is_empty() {
         return Ok(out);
     }
-    let mut domain = Domain::field(field)?.in_(ids.to_vec());
+    let mut domain = Domain::field(field)?.in_(ids.to_vec()) & Domain::field("active")?.eq(true);
     if let Some(extra) = extra {
         domain = domain & extra;
     }

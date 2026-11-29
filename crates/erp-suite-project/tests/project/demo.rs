@@ -2,7 +2,8 @@
 //! Installing `project` with demo data: no data notice, each demo project has its own copy of the
 //! template stages, the demo tasks sit in stages of their own project and are spread over several
 //! of them, and a project user opens every window action of the addon, reads the task counts of
-//! the demo projects and gets the task list of a project from its stat button.
+//! the demo projects and gets the task list of a project from its stat button. Every demo task of
+//! a project is on that project's board.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -11,12 +12,12 @@ use erp_fields::{Cell, Value};
 use erp_modules::InitOptions;
 use erp_orm::rpc::{Exposure, RpcArgs};
 use erp_orm::{Command, Context, RawVals, SUPERUSER_ID, UserId};
-use erp_sdk::ValueMap;
+use erp_sdk::{Domain, ValueMap};
 use erp_testkit::TestDb;
 
 use crate::support::{
-    STATES, cell, policy_orm, project_module, real, records, run, stages_of, system_for_pool,
-    template_stages, user, xid,
+    STATES, cell, cloned_demo, policy_orm, project_module, real, records, run, stages_of,
+    system_for_pool, template_stages, user, xid,
 };
 
 const DEMO_PROJECTS: [&str; 2] = ["project_demo_website", "project_demo_warehouse"];
@@ -399,6 +400,73 @@ fn project_demo_data_loads_cleanly_with_stages_per_project() {
         drop(outcome);
         drop(init);
         drop(system);
+        drop(client);
+        db.cleanup().await.unwrap();
+    });
+}
+
+/// The project board shows the stages of one project, with no column for a task without a stage:
+/// on the demo data, every task of a project (archived ones included) sits in one of that
+/// project's stages, so the board of the project shows all of them.
+#[test]
+fn every_task_of_a_project_is_on_its_board() {
+    run(|| async {
+        let (db, installed) = cloned_demo().await;
+        let client = db.client().await.unwrap();
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let env = tx.env().with_context([("active_test", Value::Bool(false))]);
+        let projects = env
+            .records("project.project")
+            .unwrap()
+            .search(&mut tx, &Domain::TRUE)
+            .await
+            .unwrap()
+            .ids();
+        assert_eq!(projects.len(), DEMO_PROJECTS.len(), "{projects:?}");
+        for project in projects {
+            let stages: Vec<i64> = client
+                .query(
+                    "SELECT id::int8 FROM project_task_type WHERE project_id = $1::int8",
+                    &[&project],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            assert!(!stages.is_empty(), "project {project} has stages");
+            let in_project = Domain::field("project_id").unwrap().eq(project);
+            let tasks = env
+                .records("project.task")
+                .unwrap()
+                .search(&mut tx, &in_project)
+                .await
+                .unwrap()
+                .ids();
+            assert!(!tasks.is_empty(), "project {project} has demo tasks");
+            let on_board = env
+                .records("project.task")
+                .unwrap()
+                .search(
+                    &mut tx,
+                    &Domain::and([
+                        in_project.clone(),
+                        Domain::field("stage_id").unwrap().in_(stages.clone()),
+                    ]),
+                )
+                .await
+                .unwrap()
+                .ids();
+            assert_eq!(
+                on_board.len(),
+                tasks.len(),
+                "project {project}: tasks {tasks:?}, on its board {on_board:?}"
+            );
+        }
+        tx.rollback().await.unwrap();
+        drop(tx);
+
+        drop(installed);
         drop(client);
         db.cleanup().await.unwrap();
     });

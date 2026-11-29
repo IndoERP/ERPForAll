@@ -11,11 +11,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use erp_sdk::ValueMap;
 use erp_sdk::prelude::*;
 
+use crate::project::{fence, publish_row_versions};
 use crate::stage::first_stage;
 use crate::{CLOSED_STATES, MailActivityMixin, MailThread};
 
 /// Fields only the server writes.
 const MANAGED: &[&str] = &["date_last_stage_update"];
+
+/// Private context key: true while a task `write` changes `parent_id`, so the hierarchy
+/// constraint fences the ancestors it walked. A `create` or `write` through the model always
+/// sets it (false on create), overriding any caller value. Paths that skip these overrides (a
+/// batch upsert runs the constraints in the caller's environment) pass the caller's context
+/// through: there the key is absent unless the caller set it, and then only fences more rows.
+const HIERARCHY_FENCE: &str = "__project_task_hierarchy_fence";
+
+/// The ordered lock-and-update statement of [`crate::project::fence`], on `project_task`.
+const TASK_FENCE: &str = "WITH locked AS (SELECT id FROM project_task \
+     WHERE id = ANY($1::int8[]) ORDER BY id FOR NO KEY UPDATE) \
+     UPDATE project_task t SET write_date = t.write_date FROM locked l WHERE t.id = l.id";
 
 /// A task. A task of a project has its project's company; a task without a project has a company
 /// of its own, by default the creating user's current one. A task without a company is shared by
@@ -54,8 +67,9 @@ pub struct ProjectTask {
         string = "Project"
     )]
     pub project_id: Option<RecId>,
-    /// One of the project's stages; empty for a task without a project. A stage that tasks still
-    /// use cannot be deleted.
+    /// One of the project's stages, so every task of a project is on the project's board; empty
+    /// for a task without a project. A project without stages takes no tasks: add a stage first.
+    /// A stage that tasks still use cannot be deleted.
     #[field(
         many2one,
         comodel = "project.task.type",
@@ -178,10 +192,10 @@ fn optional_id(cell: &Cell, field: &str) -> Result<Option<i64>> {
     }
 }
 
-/// The id a `default_<field>` context key holds, if any.
+/// The id a `default_<field>` context key holds, if any (`false` holds none).
 fn context_id(env: &Env, field: &str) -> Result<Option<i64>> {
     match env.context().get(&format!("default_{field}")) {
-        None | Some(Value::False) => Ok(None),
+        None | Some(Value::False | Value::Bool(false)) => Ok(None),
         Some(Value::Int(id)) => Ok(Some(id)),
         Some(other) => Err(Error::validation(format!(
             "The context key default_{field} must be a record id, not {other:?}."
@@ -248,10 +262,10 @@ impl ProjectCache {
 const INHERITED: [&str; 3] = ["project_id", "partner_id", "stage_id"];
 
 /// Fill what a new task takes from its parent and project: project (explicit value, else the
-/// `default_project_id` context, else the parent's), customer (explicit or context value, else
-/// the parent's, else the project's), stage (explicit or context value, else the project's
-/// first unfolded stage) and company (the project's; without a project an explicit or context
-/// value, else the user's current company).
+/// `default_project_id` context, even an empty one, else the parent's), customer (explicit or
+/// context value, else the parent's, else the project's), stage (explicit or context value, else
+/// the project's first unfolded stage) and company (the project's; without a project an explicit
+/// or context value, else the user's current company).
 async fn complete_new_task(
     env: &Env,
     tx: &mut Transaction,
@@ -275,12 +289,11 @@ async fn complete_new_task(
     };
     let project = match vals.get("project_id") {
         Some(cell) => optional_id(cell, "project_id")?,
-        None => match context_id(env, "project_id")? {
-            Some(id) => Some(id),
-            None => match &parent {
-                Some(parent) => field_id(tx, parent, "project_id").await?,
-                None => None,
-            },
+        // an explicitly empty context project keeps the task out of the parent's project
+        None if has_default(env, "project_id") => context_id(env, "project_id")?,
+        None => match &parent {
+            Some(parent) => field_id(tx, parent, "project_id").await?,
+            None => None,
         },
     };
     let facts = match project {
@@ -365,7 +378,8 @@ impl ProjectTask {
 
     /// Create the tasks after filling what each takes from its parent and project (see
     /// [`complete_new_task`]), and stamp when each entered its stage. The projects are read once
-    /// per call, however many tasks share them.
+    /// per call, however many tasks share them, and fenced once the tasks exist (see
+    /// [`fence`]): a concurrent company change of one of them makes one of the two retry.
     #[method(override)]
     async fn create(
         this: &RecordSet<ProjectTask>,
@@ -381,14 +395,24 @@ impl ProjectTask {
             complete_new_task(env, tx, vals, &mut cache).await?;
             vals.insert("date_last_stage_update".into(), Cell::DateTime(now));
         }
-        sup.call(tx, this.as_records(), (vals_list,)).await
+        // a new task is nobody's ancestor yet: creating one never fences the hierarchy
+        let operation = this.with_context([(HIERARCHY_FENCE, Value::Bool(false))]);
+        let created: Records = sup.call(tx, operation.as_records(), (vals_list,)).await?;
+        let projects: Vec<i64> = cache.0.keys().copied().collect();
+        fence(tx, &projects).await?;
+        // the private key stays inside this call
+        Ok(created.with_env(env.clone()))
     }
 
-    /// Write the tasks. A move to another project without a stage puts the task in that
-    /// project's first unfolded stage (none without a project) and gives it the project's
+    /// Write the tasks. A move to another project without a stage, or with an empty one (as on
+    /// create), puts the task in that project's first unfolded stage (none without a project);
+    /// clearing the stage without a project move is refused by
+    /// [`ProjectTask::_check_stage_project`]. A move also gives the task the project's
     /// company; a real stage change stamps the stage time and puts an open task back to In
     /// Progress unless the same write sets the state. Several tasks moving at once are written
-    /// one by one inside one savepoint: all or none.
+    /// one by one inside one savepoint: all or none. A task entering a project fences the project
+    /// (see [`fence`]); a new parent fences the parent's ancestors (see
+    /// [`ProjectTask::_check_parent_recursion`]).
     #[method(override)]
     async fn write(
         this: &RecordSet<ProjectTask>,
@@ -396,12 +420,14 @@ impl ProjectTask {
         mut vals: RawVals,
         sup: Super,
     ) -> Result<()> {
-        let tasks = this.as_records();
         refuse_managed(this.env(), &vals, false)?;
+        let operation =
+            this.with_context([(HIERARCHY_FENCE, Value::Bool(vals.contains("parent_id")))]);
+        let tasks = operation.as_records();
         if tasks.is_empty() || !(vals.contains("stage_id") || vals.contains("project_id")) {
             return sup.call(tx, tasks, (vals,)).await;
         }
-        let env = this.env();
+        let env = operation.env();
         tx.savepoint(async move |tx| {
             if tasks.len() > 1 {
                 // each task has its own project and stage: move them one by one, all or none
@@ -410,10 +436,16 @@ impl ProjectTask {
                 }
                 return Ok(());
             }
+            let mut entered = None;
             if let Some(cell) = vals.get("project_id") {
                 let project = optional_id(cell, "project_id")?;
                 if project != field_id(tx, tasks, "project_id").await? {
-                    if !vals.contains("stage_id") {
+                    entered = project;
+                    let stage_given = match vals.get("stage_id") {
+                        Some(cell) => optional_id(cell, "stage_id")?.is_some(),
+                        None => false,
+                    };
+                    if !stage_given {
                         let stage = match project {
                             Some(id) => first_stage(env, tx, id).await?,
                             None => None,
@@ -446,12 +478,17 @@ impl ProjectTask {
                     }
                 }
             }
-            sup.call(tx, tasks, (vals,)).await
+            sup.call(tx, tasks, (vals,)).await?;
+            if let Some(project) = entered {
+                fence(tx, &[project]).await?;
+            }
+            Ok(())
         })
         .await
     }
 
-    /// A task of a project uses one of that project's stages; a task without a project has none.
+    /// A task of a project uses one of that project's stages, so it is on the project's board; a
+    /// task without a project has none.
     #[constrains("stage_id", "project_id")]
     async fn _check_stage_project(
         this: &RecordSet<ProjectTask>,
@@ -460,6 +497,13 @@ impl ProjectTask {
         let stages = this.env().records("project.task.type")?;
         for task in this.as_records().iter() {
             let Some(stage) = field_id(tx, &task, "stage_id").await? else {
+                if field_id(tx, &task, "project_id").await?.is_some() {
+                    return Err(Error::validation(
+                        "A task of a project needs one of the project's stages (stage_id): \
+                         choose a stage, or add a stage to the project first.",
+                    )
+                    .with_fields(["stage_id"]));
+                }
                 continue;
             };
             let Some(project) = field_id(tx, &task, "project_id").await? else {
@@ -512,12 +556,28 @@ impl ProjectTask {
     }
 
     /// A task is never its own subtask, directly or through other subtasks.
+    ///
+    /// During a `write` of `parent_id` the ancestors walked get a new row version (see
+    /// [`HIERARCHY_FENCE`]): two concurrent re-parentings that close a cycle together each write
+    /// the task the other walked through, so one of them fails with a serialization failure or a
+    /// deadlock (when both are still in flight), both retried, and its retry sees the cycle.
     #[constrains("parent_id")]
     async fn _check_parent_recursion(
         this: &RecordSet<ProjectTask>,
         tx: &mut Transaction,
     ) -> Result<()> {
+        let fenced = match this.env().context().get(HIERARCHY_FENCE) {
+            Some(Value::Bool(fenced)) => fenced,
+            // a create, or a direct check: nothing below a new task to protect
+            None => false,
+            Some(other) => {
+                return Err(Error::programming(format!(
+                    "the context key {HIERARCHY_FENCE} must be a boolean, not {other:?}"
+                )));
+            }
+        };
         let tasks = this.env().records("project.task")?;
+        let mut ancestors = BTreeSet::new();
         for id in this.as_records().rec_ids() {
             let start = id.get();
             let mut seen = BTreeSet::from([start]);
@@ -529,8 +589,13 @@ impl ProjectTask {
                     )
                     .with_fields(["parent_id"]));
                 }
+                ancestors.insert(parent);
                 cursor = parent;
             }
+        }
+        if fenced && !ancestors.is_empty() {
+            let ancestors: Vec<i64> = ancestors.into_iter().collect();
+            publish_row_versions(tx, TASK_FENCE, &ancestors, "task").await?;
         }
         Ok(())
     }
@@ -569,7 +634,8 @@ impl ProjectTask {
     }
 
     /// Choosing a parent suggests its project (with that project's first stage and company) when
-    /// the task has none, and its customer, else the project's, when the task has none.
+    /// the task has none and the context does not hold an explicitly empty default project, and
+    /// its customer, else the project's, when the task has none.
     #[onchange("parent_id")]
     async fn _onchange_parent(
         this: &RecordSet<ProjectTask>,
@@ -583,7 +649,10 @@ impl ProjectTask {
         }
         let mut result = OnchangeResult::none();
         let mut project = field_id(tx, task, "project_id").await?;
+        // only an explicitly empty context project keeps the parent's project out
+        let kept_out = has_default(env, "project_id") && context_id(env, "project_id")?.is_none();
         if project.is_none()
+            && !kept_out
             && let Some(id) = field_id(tx, &parent, "project_id").await?
         {
             project = Some(id);

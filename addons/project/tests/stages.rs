@@ -603,3 +603,215 @@ async fn counts_follow_a_task_to_another_project() {
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }
+
+/// Tasks given with their project are added once the project has its stages, so they start in
+/// its first unfolded stage like a task created afterwards: with copied template stages, with the
+/// project's own stages, and for an existing task linked to the new project.
+#[tokio::test]
+async fn a_project_created_with_its_first_task_starts_it_in_the_first_stage() {
+    let h = harness().await;
+    let mut tx = begin(&h).await;
+    templates(&mut tx).await;
+    let task_line = |name: &str| Command::create(task_vals(name));
+
+    // template stages and a task create command
+    let website = create(
+        &mut tx,
+        "project.project",
+        RawVals::new()
+            .set_cell("name", text("Website"))
+            .set_commands("task_ids", [task_line("First"), task_line("Second")]),
+    )
+    .await
+    .unwrap()
+    .ids()[0];
+    let later = task(
+        &mut tx,
+        task_vals("Later").set_cell("project_id", Cell::Id(website)),
+    )
+    .await;
+    let first_stage = stage_ids_of(&mut tx, website).await[0];
+    assert_eq!(
+        cell(&mut tx, "project.task", later, "stage_id").await,
+        Cell::Id(first_stage)
+    );
+    tx.flush().await.unwrap();
+    let rows = tx
+        .query(
+            "SELECT name, stage_id::int8, date_last_stage_update IS NOT NULL \
+             FROM project_task WHERE project_id = $1 ORDER BY name",
+            &[&website],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        let name: String = row.get(0);
+        assert_eq!(row.get::<_, Option<i64>>(1), Some(first_stage), "{name}");
+        assert!(row.get::<_, bool>(2), "{name} has no stage time");
+    }
+
+    // the project's own stages and a task create command: its first unfolded own stage
+    let custom = create(
+        &mut tx,
+        "project.project",
+        RawVals::new()
+            .set_cell("name", text("Custom"))
+            .set_commands(
+                "type_ids",
+                [
+                    Command::create(
+                        RawVals::new()
+                            .set_cell("name", text("Parked"))
+                            .set_cell("sequence", Cell::Int(1))
+                            .set_cell("fold", Cell::Bool(true)),
+                    ),
+                    Command::create(
+                        RawVals::new()
+                            .set_cell("name", text("Backlog"))
+                            .set_cell("sequence", Cell::Int(2)),
+                    ),
+                ],
+            )
+            .set_commands("task_ids", [task_line("Own stage")]),
+    )
+    .await
+    .unwrap()
+    .ids()[0];
+    let backlog = stage_ids_of(&mut tx, custom).await[1];
+    let own: Records = projects(&tx)
+        .browse([custom])
+        .unwrap()
+        .related(&mut tx, "task_ids")
+        .await
+        .unwrap();
+    assert_eq!(own.len(), 1);
+    assert_eq!(
+        own.cell(&mut tx, "stage_id").await.unwrap(),
+        Cell::Id(backlog)
+    );
+
+    // an existing task linked to the new project moves into its first stage
+    let loose = task(&mut tx, task_vals("Loose")).await;
+    let linked = create(
+        &mut tx,
+        "project.project",
+        RawVals::new()
+            .set_cell("name", text("Linked"))
+            .set_commands(
+                "task_ids",
+                [Command::link(RecId::from_real(loose).unwrap())],
+            ),
+    )
+    .await
+    .unwrap()
+    .ids()[0];
+    assert_eq!(
+        cell(&mut tx, "project.task", loose, "project_id").await,
+        Cell::Id(linked)
+    );
+    assert_eq!(
+        cell(&mut tx, "project.task", loose, "stage_id").await,
+        Cell::Id(stage_ids_of(&mut tx, linked).await[0])
+    );
+
+    // a plain list of task ids (what typed values give for the field) links the tasks the same
+    // way; an empty list or NULL adds none
+    let other = task(&mut tx, task_vals("Other loose")).await;
+    let listed = create(
+        &mut tx,
+        "project.project",
+        RawVals::new().set_cell("name", text("Listed")).set_cell(
+            "task_ids",
+            Cell::Ids([RecId::from_real(other).unwrap()].into()),
+        ),
+    )
+    .await
+    .unwrap()
+    .ids()[0];
+    assert_eq!(
+        cell(&mut tx, "project.task", other, "project_id").await,
+        Cell::Id(listed)
+    );
+    assert_eq!(
+        cell(&mut tx, "project.task", other, "stage_id").await,
+        Cell::Id(stage_ids_of(&mut tx, listed).await[0])
+    );
+    for (name, empty) in [("Empty list", Cell::Ids([].into())), ("Null", Cell::Null)] {
+        let id = create(
+            &mut tx,
+            "project.project",
+            RawVals::new()
+                .set_cell("name", text(name))
+                .set_cell("task_ids", empty),
+        )
+        .await
+        .unwrap()
+        .ids()[0];
+        assert_eq!(
+            cell(&mut tx, "project.project", id, "task_ids").await,
+            Cell::Ids([].into()),
+            "{name}"
+        );
+    }
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
+
+/// The counters count active tasks only, whatever `active_test` the read that fills them had:
+/// that key is not part of their cache key.
+#[tokio::test]
+async fn the_counters_leave_archived_tasks_out_under_any_active_test() {
+    let h = harness().await;
+    let mut tx = begin(&h).await;
+    templates(&mut tx).await;
+    let website = project(&mut tx, "Website").await;
+    task(
+        &mut tx,
+        task_vals("Active").set_cell("project_id", Cell::Id(website)),
+    )
+    .await;
+    task(
+        &mut tx,
+        task_vals("Archived")
+            .set_cell("project_id", Cell::Id(website))
+            .set_cell("active", Cell::Bool(false)),
+    )
+    .await;
+    let relaxed = projects(&tx)
+        .with_context([("active_test", Value::Bool(false))])
+        .browse([website])
+        .unwrap();
+    let plain = projects(&tx).browse([website]).unwrap();
+    let counters = async |tx: &mut Transaction, set: &Records| {
+        [
+            set.cell(tx, "task_count").await.unwrap(),
+            set.cell(tx, "open_task_count").await.unwrap(),
+        ]
+    };
+    // the relaxed read fills the counters first
+    assert_eq!(
+        counters(&mut tx, &relaxed).await,
+        [Cell::Int(1), Cell::Int(1)]
+    );
+    assert_eq!(
+        counters(&mut tx, &plain).await,
+        [Cell::Int(1), Cell::Int(1)]
+    );
+    task(
+        &mut tx,
+        task_vals("Second").set_cell("project_id", Cell::Id(website)),
+    )
+    .await;
+    // and now the default read first
+    assert_eq!(
+        counters(&mut tx, &plain).await,
+        [Cell::Int(2), Cell::Int(2)]
+    );
+    assert_eq!(
+        counters(&mut tx, &relaxed).await,
+        [Cell::Int(2), Cell::Int(2)]
+    );
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
