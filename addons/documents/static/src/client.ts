@@ -753,8 +753,17 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
   loadState.setAttribute("role", "status");
   loadState.hidden = true;
   main.insertBefore(loadState, table);
+  let shownQuery = "";
   async function refresh() {
     const seq = ++ticket;
+    const query = JSON.stringify([folder, mode.value, search.value.trim(), scope.value, offset]);
+    if (shownQuery !== query) {
+      shownQuery = query;
+      body.replaceChildren();
+      count.textContent = summary.textContent = "";
+      prev.disabled = next.disabled = true;
+      selection.hidden = true;
+    }
     main.setAttribute("aria-busy", "true");
     loadState.textContent = tr("Loading…", "Memuat…");
     loadState.hidden = body.rows.length > 0;

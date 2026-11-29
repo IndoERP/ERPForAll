@@ -74,6 +74,8 @@ it("opens an authorized folder with a bounded metadata query and loads version h
   button("Finance").click();
   expect(button("Choose files").disabled).toBe(false);
   expect(host.querySelector(".document-heading h1")?.textContent).toBe("Finance");
+  expect(host.querySelector(".document-count")?.textContent).toBe("");
+  expect(host.querySelectorAll("tbody tr")).toHaveLength(0);
   await vi.waitFor(() =>
     expect(
       calls.some(
