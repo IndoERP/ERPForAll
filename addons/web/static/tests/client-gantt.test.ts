@@ -2,7 +2,7 @@
 import { expect, test, vi } from "vitest";
 import { DateTime } from "luxon";
 import { describeViews, type GanttNode } from "../src/client/metadata.js";
-import { ganttRange, type GanttSource, type GanttState, placeBars, readGantt } from "../src/client/gantt.js";
+import { ganttRange, type GanttSource, type GanttState, placeBars, placeDisplayBars, readGantt } from "../src/client/gantt.js";
 import { mountGantt } from "../src/client/gantt-view.js";
 
 const model = "construction.task", ref = (name: string) => ({ model, name });
@@ -229,7 +229,7 @@ test("resource search pages the authorized related model and scopes bars to that
   expect(data.lanes.map((l) => l.label)).toEqual(["Lift B"]);
 });
 
-test("short monthly bars have a readable in-row detail list with the native open action", async () => {
+test("grouped lanes expand into 1:1 aligned sub-rows with readable details and native open action", async () => {
   const env = source([assets, rows(row)]), open = vi.fn(async () => {});
   const handle = mountGantt({
     ...env,
@@ -240,11 +240,114 @@ test("short monthly bars have a readable in-row detail list with the native open
     run: (job) => void job(),
   });
   await handle.reload();
-  const disclosure = handle.element.querySelector<HTMLDetailsElement>(".gantt-records")!;
-  expect(disclosure.querySelector("summary")?.getAttribute("aria-label")).toBe("Records for Lift A");
-  expect(disclosure.textContent).toContain("Inspect motor");
-  expect(disclosure.textContent).toContain("06:00");
-  disclosure.querySelector("button")!.click();
+  const toggle = handle.element.querySelector<HTMLButtonElement>(".gantt-expand-btn")!;
+  expect(toggle.getAttribute("aria-label")).toBe("Records for Lift A");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  const subrow = handle.element.querySelector<HTMLTableRowElement>(".gantt-subrow")!;
+  expect(subrow.hidden).toBe(true);
+  // Click expand -> reveals aligned sub-row with title, time, open button, and single bar
+  toggle.click();
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(subrow.hidden).toBe(false);
+  expect(subrow.textContent).toContain("Inspect motor");
+  expect(subrow.textContent).toContain("06:00");
+  expect(subrow.querySelectorAll(".gantt-bar")).toHaveLength(1);
+  subrow.querySelector<HTMLButtonElement>(".gantt-record-link")!.click();
   expect(open).toHaveBeenCalledWith(13);
+  // Empty lane (Lift B) has no expand toggle or sub-rows
+  expect(handle.element.querySelectorAll(".gantt-expand-btn")).toHaveLength(1);
+  expect(handle.element.querySelectorAll(".gantt-lane-row.is-empty")).toHaveLength(1);
+  handle.dispose();
+});
+
+test("placeDisplayBars snaps sub-day month bars cleanly, stacks same-day shifts, and clamps edge bars", () => {
+  const start = DateTime.fromISO("2026-11-01", { zone: "utc" });
+  const range = { start, end: start.plus({ months: 1 }) };
+  const make = (id: number, s: string, e: string) => ({
+    id,
+    title: `Shift ${id}`,
+    lane: "1",
+    color: 1,
+    start: DateTime.fromISO(s, { zone: "utc" }),
+    end: DateTime.fromISO(e, { zone: "utc" }),
+  });
+  const bars = [
+    make(1, "2026-11-23T01:00:00", "2026-11-23T09:00:00"),
+    make(2, "2026-11-23T14:00:00", "2026-11-23T22:00:00"),
+    make(3, "2026-11-30T23:00:00", "2026-12-01T07:00:00"),
+    make(4, "2026-11-10T00:00:00", "2026-11-15T00:00:00"),
+  ];
+  const placed = placeDisplayBars(bars, range, "month");
+  const byId = new Map(placed.map((p) => [p.bar.id, p]));
+  // Multi-day bar (5 days) uses full tier
+  expect(byId.get(4)!.tier).toBe("full");
+  expect(byId.get(4)!.width).toBeCloseTo(500 / 30);
+  // Two shifts on Nov 23 snap to Day 23 and stack onto tracks 0 and 1 without visual overlap
+  expect(byId.get(1)!.tier).toBe("compact");
+  expect(byId.get(1)!.width).toBeCloseTo(100 / 30);
+  expect(byId.get(1)!.track).toBe(0);
+  expect(byId.get(2)!.track).toBe(1);
+  // Right-edge overnight bar on Nov 30 stays strictly within 100% and marks clippedEnd
+  const edge = byId.get(3)!;
+  expect(edge.clippedEnd).toBe(true);
+  expect(edge.left + edge.width).toBeLessThanOrEqual(100.0001);
+  expect(edge.width).toBeCloseTo(100 / 30);
+});
+
+test("day scale renders 12 left-aligned two-hour ticks, month marks weekends, and expand-all toggles all lanes", async () => {
+  const twoBars = [
+    row,
+    { ...row, id: 14, title: "Service lift B", asset_id: { id: 22, display_name: "Lift B" } },
+  ];
+  const env = source([assets, rows(...twoBars), assets, rows(...twoBars)]);
+  const handle = mountGantt({
+    ...env,
+    view: describe(),
+    locale: { lang: "en_US", tz: "UTC", date_format: "", time_format: "" },
+    initial: { ...initial, scale: "day" },
+    run: (job) => void job(),
+  });
+  await handle.reload();
+  const hourTicks = handle.element.querySelectorAll(".gantt-tick-hour");
+  expect(hourTicks).toHaveLength(12);
+  expect(hourTicks[0]!.textContent).toBe("00:00");
+  expect(hourTicks[1]!.textContent).toBe("02:00");
+
+  // Expand all / Collapse all toggles both lanes
+  const expandAll = handle.element.querySelector<HTMLButtonElement>(".gantt-expand-all")!;
+  expect(expandAll.hidden).toBe(false);
+  expandAll.click();
+  expect([...handle.element.querySelectorAll<HTMLTableRowElement>(".gantt-subrow")].every((r) => !r.hidden)).toBe(true);
+  expect(expandAll.getAttribute("aria-pressed")).toBe("true");
+  expandAll.click();
+  expect([...handle.element.querySelectorAll<HTMLTableRowElement>(".gantt-subrow")].every((r) => r.hidden)).toBe(true);
+
+  // Switch to Month: weekend columns and weekday headers render
+  const monthBtn = [...handle.element.querySelectorAll<HTMLButtonElement>(".gantt-scale-btn")]
+    .find((b) => b.textContent === "Month")!;
+  monthBtn.click();
+  await vi.waitFor(() => expect(handle.element.querySelectorAll(".gantt-tick-month").length).toBe(31));
+  expect(handle.element.querySelectorAll(".gantt-col-weekend").length).toBeGreaterThan(0);
+  // Compact datetime bar in Month renders concise hour range without truncation
+  expect(handle.element.querySelector(".gantt-bar-compact-text")?.textContent).toBe("06–09");
+  handle.dispose();
+});
+
+test("ungrouped Gantt renders 1:1 rows without expand buttons or sub-rows", async () => {
+  const r = describe({ group_by: undefined, expand_groups: false }, "date");
+  const env = source([rows({ ...row, begins: "2026-03-11", ends: "2026-03-14" })]);
+  const handle = mountGantt({
+    ...env,
+    view: r,
+    locale: { lang: "en_US", tz: "UTC", date_format: "", time_format: "" },
+    initial: { ...initial, scale: "month" },
+    open: vi.fn(async () => {}),
+    run: (job) => void job(),
+  });
+  await handle.reload();
+  expect(handle.element.querySelector(".gantt-expand-btn")).toBeNull();
+  expect(handle.element.querySelector(".gantt-subrow")).toBeNull();
+  expect(handle.element.querySelector<HTMLButtonElement>(".gantt-expand-all")!.hidden).toBe(true);
+  expect(handle.element.querySelector(".gantt-bar")?.getAttribute("data-tier")).toBe("full");
   handle.dispose();
 });

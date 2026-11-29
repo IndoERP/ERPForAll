@@ -22,7 +22,8 @@
     <field name="model">hr.employee.shift</field>
     <field name="arch" type="xml">
       <gantt string="Employee Timeline" date_start="start_at" date_stop="end_at"
-             default_group_by="employee_id" label_field="name" default_scale="week" expand_groups="1"/>
+             default_group_by="employee_id" label_field="name" color="employee_id"
+             default_scale="week" expand_groups="1"/>
     </field>
   </record>
   <record id="shift_list" model="ir.ui.view">

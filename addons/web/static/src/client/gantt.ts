@@ -217,6 +217,12 @@ export interface Placement {
   left: number;
   width: number;
 }
+export type BarTier = "full" | "compact";
+export interface DisplayPlacement extends Placement {
+  readonly clippedStart: boolean;
+  readonly clippedEnd: boolean;
+  readonly tier: BarTier;
+}
 export function placeBars(bars: readonly Bar[], range: CalendarRange): Placement[] {
   const first = range.start.toMillis(), last = range.end.toMillis(), tracks: number[] = [];
   const placed: Placement[] = [];
@@ -231,6 +237,70 @@ export function placeBars(bars: readonly Bar[], range: CalendarRange): Placement
       track,
       left: 100 * (left - first) / (last - first),
       width: 100 * (right - left) / (last - first),
+    });
+  }
+  return placed;
+}
+
+/**
+ * Visual bar placement for the Gantt grid: preserves proportional positioning for multi-day
+ * and long spans while giving sub-day bars a readable minimum footprint (snapping single-day
+ * bars to their day slot in month view), clamping within [0%, 100%] so right-edge overnight
+ * bars never overflow, and packing tracks against visual spans so bars never overlap visually.
+ */
+export function placeDisplayBars(
+  bars: readonly Bar[],
+  range: CalendarRange,
+  scale: GanttScale,
+): DisplayPlacement[] {
+  const first = range.start.toMillis(), last = range.end.toMillis(), total = last - first;
+  if (total <= 0) return [];
+  const zone = range.start.zone;
+  let dayCount = 0;
+  if (scale === "month") {
+    for (let d = range.start; d < range.end; d = d.plus({ days: 1 })) dayCount++;
+  }
+  const minSpan = scale === "month"
+    ? total / Math.max(1, dayCount)
+    : scale === "week"
+    ? total * 0.046
+    : total * 0.048;
+  const fullThreshold = scale === "month" ? 8 : scale === "week" ? 7 : 8;
+  const tracks: number[] = [];
+  const placed: DisplayPlacement[] = [];
+  for (const bar of [...bars].sort((a, b) => +a.start - +b.start || +b.end - +a.end || a.id - b.id)) {
+    const rawLeft = Math.max(+bar.start, first), rawRight = Math.min(+bar.end, last);
+    if (rawRight <= rawLeft) continue;
+    const clippedStart = +bar.start < first;
+    const clippedEnd = +bar.end > last;
+    let visLeft = rawLeft, visRight = rawRight;
+    if (scale === "month") {
+      const dayStart = Math.max(first, DateTime.fromMillis(rawLeft, { zone }).startOf("day").toMillis());
+      const dayEnd = Math.min(last, DateTime.fromMillis(dayStart, { zone }).plus({ days: 1 }).toMillis());
+      if (rawRight <= dayEnd) {
+        visLeft = dayStart;
+        visRight = dayEnd;
+      } else if (visRight - visLeft < minSpan) {
+        visRight = Math.min(last, visLeft + minSpan);
+        visLeft = Math.max(first, visRight - minSpan);
+      }
+    } else if (visRight - visLeft < minSpan) {
+      visRight = Math.min(last, visLeft + minSpan);
+      visLeft = Math.max(first, visRight - minSpan);
+    }
+    let track = tracks.findIndex((end) => end <= visLeft);
+    if (track < 0) track = tracks.length;
+    tracks[track] = visRight;
+    const left = 100 * (visLeft - first) / total;
+    const width = 100 * (visRight - visLeft) / total;
+    placed.push({
+      bar,
+      track,
+      left,
+      width,
+      clippedStart,
+      clippedEnd,
+      tier: width >= fullThreshold ? "full" : "compact",
     });
   }
   return placed;
