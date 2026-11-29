@@ -44,7 +44,7 @@ absolute path of a directory containing `config.json`, `tokenizer.json`,
 [official checkpoint](https://huggingface.co/baidu/Unlimited-OCR-2/tree/cb16b920ec2249c4b280f3aa67942e00b5099122).
 Baidu publishes the checkpoint under MIT. The shards take about 6.7 GB on disk.
 The worker uses [oar-ocr-vl 0.11.0](https://docs.rs/oar-ocr-vl/0.11.0/oar_ocr_vl/)
-and Candle 0.11.0 for local inference. Size host memory and job deadlines for this
+and Candle 0.11.1 for local inference. Size host memory and job deadlines for this
 larger model. CPU mode uses F32 weights and needs about 13.4 GB for those weights
 plus runtime memory. GPU mode may use 16-bit weights. Treat the model directory
 as read-only while workers are running.
