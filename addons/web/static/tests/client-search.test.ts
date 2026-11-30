@@ -341,6 +341,7 @@ describe("SearchBar UI Component and User Interactions", () => {
 
     const items = autocomplete.querySelectorAll(".erp-autocomplete-item");
     expect(items.length).toBeGreaterThan(0);
+    // The first row is the picked field's (the default pick), so it is preselected.
     expect(items[0]!.classList.contains("active")).toBe(true);
 
     // Arrow down moves to next item

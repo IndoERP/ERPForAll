@@ -12,7 +12,8 @@ export function createSearchBar(
   element: HTMLElement;
   input: HTMLInputElement;
   form: HTMLFormElement;
-  /** The field picker: a styled dropdown whose `value` is the chosen field name (as a select's would be). */
+  /** The field picker: a styled dropdown whose `value` is the chosen field name (as a select's would be).
+   *  Setting `value` from code does not reorder open suggestions; picking an option does. */
   fieldSelect: HTMLElement & { value: string };
   render(): void;
   dispose(): void;
@@ -55,7 +56,9 @@ export function createSearchBar(
   input.setAttribute("aria-label", "Search records");
   input.autocomplete = "off";
   input.maxLength = 256;
+  // The chip being edited and the value of it shown in the input.
   let editingFacetId: string | undefined;
+  let editingValue = "";
 
   // Search field picker: the shared menu dropdown, not a native select. Same labels as the chips.
   const fieldSelect = Object.assign(document.createElement("div"), { value: "" });
@@ -86,7 +89,15 @@ export function createSearchBar(
     option.setAttribute("role", "menuitemradio");
     option.dataset["field"] = field.name;
     option.textContent = model.fieldLabel(field.name);
-    option.addEventListener("click", () => { setField(field.name); fieldDropdown.close(true); });
+    // Back to the input with the suggestions reordered, so Enter searches the picked field.
+    // `refreshAutocomplete` is declared below; this handler only runs after construction.
+    option.addEventListener("click", () => {
+      setField(field.name);
+      fieldDropdown.close(false);
+      errorNotice.hidden = true;
+      input.focus();
+      refreshAutocomplete();
+    });
     fieldOptions.set(field.name, option);
     fieldMenu.append(option);
   }
@@ -314,6 +325,7 @@ export function createSearchBar(
           if (target.closest(".chip-remove-btn")) return;
           const oldVal = facet.values[facet.values.length - 1] || "";
           editingFacetId = facet.id;
+          editingValue = oldVal;
           fieldSelect.value = facet.fieldName!;
           closeAutocomplete();
           input.value = oldVal;
@@ -344,22 +356,31 @@ export function createSearchBar(
     chipsContainer.scrollLeft = chipsContainer.scrollWidth;
   };
 
-  // Keyboard and Input event handlers
-  input.addEventListener("input", () => {
+  // The suggestions for the typed text, the picked field first. A row is preselected only when it
+  // searches the picked field; otherwise Enter searches the picked field itself (and a value it
+  // cannot take is shown as an error), never silently another field.
+  const refreshAutocomplete = (): void => {
     const term = input.value.trim();
     if (editingFacetId) return;
     if (term) {
       try {
-        const items = model.getAutocompleteItems(term);
-        activeIndex = items.length ? 0 : -1;
+        const items = model.getAutocompleteItems(term, fieldSelect.value);
+        activeIndex = items[0] && items[0].fieldName === fieldSelect.value ? 0 : -1;
         renderAutocomplete(items);
       } catch (error) { closeAutocomplete(); showError(error); }
     } else {
       closeAutocomplete();
     }
-  });
+  };
+
+  // Keyboard and Input event handlers
+  input.addEventListener("input", refreshAutocomplete);
+  // Leaving an emptied input ends the edit of a chip, so later typing starts a new search.
+  input.addEventListener("blur", () => { if (!input.value.trim()) editingFacetId = undefined; });
 
   input.addEventListener("keydown", e => {
+    // Keys that confirm an IME composition belong to the composition, not to the search.
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Backspace" && input.value === "") {
       // Backspace on empty input removes the last facet
       const removed = model.removeLastFacet();
@@ -371,15 +392,16 @@ export function createSearchBar(
     }
 
     if (autocompleteList.style.display !== "none" && currentAutocompleteItems.length) {
+      // The arrows pass through "no row" (-1), where Enter searches the picked field.
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        activeIndex = (activeIndex + 1) % currentAutocompleteItems.length;
+        activeIndex = activeIndex + 1 >= currentAutocompleteItems.length ? -1 : activeIndex + 1;
         updateActiveRow();
         return;
       }
       if (e.key === "ArrowUp") {
         e.preventDefault();
-        activeIndex = (activeIndex - 1 + currentAutocompleteItems.length) % currentAutocompleteItems.length;
+        activeIndex = activeIndex <= -1 ? currentAutocompleteItems.length - 1 : activeIndex - 1;
         updateActiveRow();
         return;
       }
@@ -390,10 +412,15 @@ export function createSearchBar(
         return;
       }
       if (e.key === "Enter" || e.key === "Tab") {
-        e.preventDefault();
-        const selected = activeIndex >= 0 ? currentAutocompleteItems[activeIndex] : currentAutocompleteItems[0];
+        const selected = currentAutocompleteItems[activeIndex];
         if (selected) {
+          e.preventDefault();
           selectAutocompleteItem(selected);
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          submitTyped();
+        } else {
+          closeAutocomplete();
         }
         return;
       }
@@ -403,6 +430,10 @@ export function createSearchBar(
         input.value = "";
         return;
       }
+    } else if (e.key === "Enter") {
+      // Handled here, not left to implicit form submission, so every Enter takes the same path.
+      e.preventDefault();
+      submitTyped();
     } else if (e.key === "Escape") {
       editingFacetId = undefined;
       input.value = "";
@@ -410,14 +441,15 @@ export function createSearchBar(
     }
   });
 
-  // Submit form handler
-  form.addEventListener("submit", e => {
-    e.preventDefault();
+  // The typed text as a search on the picked field (or the edited chip). A chip value whose field
+  // was changed in the picker moves to the new field. Declared after the keydown handler that
+  // calls it; event handlers only run after construction.
+  const submitTyped = (): void => {
     const term = input.value.trim();
     if (!term) return;
 
     const activeItem = currentAutocompleteItems[activeIndex];
-    if (autocompleteList.style.display !== "none" && activeIndex >= 0 && activeItem) {
+    if (autocompleteList.style.display !== "none" && activeItem) {
       selectAutocompleteItem(activeItem);
       return;
     }
@@ -431,7 +463,9 @@ export function createSearchBar(
     }
 
     try {
-      if (editingFacetId) model.editFieldFacet(editingFacetId, term);
+      const edited = editingFacetId === undefined ? undefined : model.getFacets().find(f => f.id === editingFacetId);
+      if (edited && edited.fieldName === fieldName) model.editFieldFacet(edited.id, term);
+      else if (edited) model.moveFieldFacet(edited.id, editingValue, fieldName, term);
       else model.addFieldFacet(fieldName, term);
     } catch (error) { showError(error); return; }
     editingFacetId = undefined;
@@ -439,6 +473,11 @@ export function createSearchBar(
     closeAutocomplete();
     renderFacets();
     notifySearchChange();
+  };
+
+  form.addEventListener("submit", e => {
+    e.preventDefault();
+    submitTyped();
   });
 
   // Document click listener to close autocomplete when clicking outside

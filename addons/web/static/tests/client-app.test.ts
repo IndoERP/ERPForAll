@@ -601,7 +601,7 @@ test("search autocomplete allows selection and triggers filtered search", async 
   const autocomplete = root.querySelector<HTMLElement>(".erp-search-autocomplete")!;
   expect(autocomplete.style.display).not.toBe("none");
 
-  // Press Enter to select first autocomplete item
+  // Enter takes the preselected row, the picked field's (Name, the default pick)
   searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
 
   await vi.waitFor(() => expect(searchQueries.some(q => JSON.stringify(q).includes("Project"))).toBe(true));

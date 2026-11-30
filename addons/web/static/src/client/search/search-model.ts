@@ -354,15 +354,19 @@ export class SearchModel {
     return field?.label || name;
   }
   /**
-    A
-   *  selection offers its options whose label matches; a many2one row expands into the matching
-   *  records (`loadChildren`); relational rows search the related records' names. 
+   *  Suggestions for typed text, in the view's field order. A selection offers its options whose
+   *  label matches; a many2one row expands into the matching records (`loadChildren`); relational
+   *  rows search the related records' names. `preferredField` (the field picked in the search bar)
+   *  comes first, so Enter searches it; an empty one means no preference, an unknown one is an error.
    */
-  getAutocompleteItems(searchTerm: string): AutocompleteItem[] {
+  getAutocompleteItems(searchTerm: string, preferredField?: string): AutocompleteItem[] {
     if (!searchTerm.trim()) return [];
     const value = term(searchTerm, "search value"), lower = value.toLowerCase();
+    const searchable = this.getSearchableFields();
+    const preferred = preferredField ? searchable.find(f => f.name === preferredField) ?? invalid("search field") : undefined;
+    const ordered = preferred ? [preferred, ...searchable.filter(f => f !== preferred)] : searchable;
     const result: AutocompleteItem[] = [];
-    for (const field of this.getSearchableFields()) {
+    for (const field of ordered) {
       const base = { fieldName: field.name, fieldLabel: this.fieldLabel(field.name) };
       if (field.kind === "integer") {
         if (/^-?\d+$/.test(value) && Number.isSafeInteger(Number(value))) result.push({ ...base, id: `auto_${field.name}`, label: `Search ${base.fieldLabel} for: "${value}"`, searchTerm: value, operator: "=" });
@@ -449,26 +453,45 @@ export class SearchModel {
   }
   private checkCapacity(): void { if (this.facets.length >= MAX_ITEMS) invalid("search: at most 32 facets"); }
   addFieldFacet(fieldName: string, value: string, operator = defaultOperator(this.fields.get(fieldName)), display?: string): void {
+    this.commitMutation(() => this.pushFieldValue(fieldName, value, operator, display));
+  }
+  /** Add one value to the field's facet (or a new facet); the caller commits. */
+  private pushFieldValue(fieldName: string, value: string, operator: string, display?: string): void {
+    const field = this.fields.get(fieldName);
+    let trimmed = term(value, "search value");
+    // A typed selection label means its key, as the autocomplete rows do.
+    if (field?.kind === "selection" && !field.selection?.some(([key]) => key === trimmed)) {
+      trimmed = field.selection?.find(([, label]) => label.toLowerCase() === trimmed.toLowerCase())?.[0] ?? trimmed;
+    }
+    if (display !== undefined && field?.kind === "many2one" && operator === "=") this.recordNames.set(`${fieldName}:${trimmed}`, display);
+    this.value(fieldName, operator, trimmed);
+    const existing = this.facets.find(f => f.type === "field" && f.fieldName === fieldName && f.operator === operator);
+    if (existing) {
+      if (existing.values.includes(trimmed)) return;
+      if (existing.values.length >= MAX_ITEMS) invalid("search values: at most 32");
+      const values = [...existing.values, trimmed];
+      existing.domain = this.fieldDomain(fieldName, values, operator); existing.values = values;
+    } else {
+      this.checkCapacity();
+      this.facets.push({ id: `field_${++this.sequence}`, type: "field", title: this.fieldLabel(fieldName), values: [trimmed], separator: "or", fieldName, operator, domain: this.fieldDomain(fieldName, [trimmed], operator) });
+    }
+    this.notify();
+  }
+  /**
+   *  Move one value of a typed-text facet to another field, in one change: `oldValue` leaves its
+   *  facet (the facet goes when it was the last value), `value` is searched on `fieldName`.
+   *  A chosen value (a record or an option, operator `=`) holds an id or key, not text, so it
+   *  cannot move.
+   */
+  moveFieldFacet(id: string, oldValue: string, fieldName: string, value: string): void {
     this.commitMutation(() => {
-      const field = this.fields.get(fieldName);
-      let trimmed = term(value, "search value");
-      // A typed selection label means its key, as the autocomplete rows do.
-      if (field?.kind === "selection" && !field.selection?.some(([key]) => key === trimmed)) {
-        trimmed = field.selection?.find(([, label]) => label.toLowerCase() === trimmed.toLowerCase())?.[0] ?? trimmed;
-      }
-      if (display !== undefined && field?.kind === "many2one" && operator === "=") this.recordNames.set(`${fieldName}:${trimmed}`, display);
-      this.value(fieldName, operator, trimmed);
-      const existing = this.facets.find(f => f.type === "field" && f.fieldName === fieldName && f.operator === operator);
-      if (existing) {
-        if (existing.values.includes(trimmed)) return;
-        if (existing.values.length >= MAX_ITEMS) invalid("search values: at most 32");
-        const values = [...existing.values, trimmed];
-        existing.domain = this.fieldDomain(fieldName, values, operator); existing.values = values;
-      } else {
-        this.checkCapacity();
-        this.facets.push({ id: `field_${++this.sequence}`, type: "field", title: this.fieldLabel(fieldName), values: [trimmed], separator: "or", fieldName, operator, domain: this.fieldDomain(fieldName, [trimmed], operator) });
-      }
-      this.notify();
+      const facet = this.facets.find(f => f.id === id);
+      if (!facet || facet.type !== "field" || !facet.fieldName || !facet.operator || !facet.values.includes(oldValue)) return invalid("field facet");
+      if (facet.operator !== "ilike") throw new ClientError("validation", `A chosen ${facet.title} cannot move to another field. Remove it and search again.`);
+      const kept = facet.values.filter(v => v !== oldValue);
+      if (kept.length) { facet.values = kept; facet.domain = this.fieldDomain(facet.fieldName, kept, facet.operator); }
+      else this.facets = this.facets.filter(f => f.id !== id);
+      this.pushFieldValue(fieldName, value, defaultOperator(this.fields.get(fieldName)));
     });
   }
   editFieldFacet(id: string, value: string): void {
