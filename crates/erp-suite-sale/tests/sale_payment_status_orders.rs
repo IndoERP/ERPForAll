@@ -313,37 +313,39 @@ fn order_without_an_invoice_is_no_invoice() {
     });
 }
 
+/// Draft and post the customer invoice of a confirmed order.
+async fn post_invoice(f: &Fixture, tx: &mut Transaction, order: &Records) {
+    let action: Value = order
+        .call(tx, "action_create_draft_invoice", ())
+        .await
+        .unwrap();
+    let invoice = match action {
+        Value::Map(map) => match map.get("res_id") {
+            Some(Value::Int(id)) => *id,
+            other => panic!("no res_id in {other:?}"),
+        },
+        Value::Json(json) => json["res_id"].as_i64().unwrap(),
+        other => panic!("not a window action: {other:?}"),
+    };
+    let invoice = f
+        .installed
+        .env(SUPERUSER_ID, Context::new())
+        .with_company(f.company)
+        .unwrap()
+        .records("account.move")
+        .unwrap()
+        .browse([invoice])
+        .unwrap();
+    invoice.call::<(), ()>(tx, "action_post", ()).await.unwrap();
+}
+
 #[test]
 fn posted_unpaid_invoice_leaves_the_order_not_paid_with_the_total_due() {
     run(async {
         let f = setup().await;
         let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
         let order = confirmed_sale(&f, &mut tx).await;
-        let action: Value = order
-            .call(&mut tx, "action_create_draft_invoice", ())
-            .await
-            .unwrap();
-        let invoice = match action {
-            Value::Map(map) => match map.get("res_id") {
-                Some(Value::Int(id)) => *id,
-                other => panic!("no res_id in {other:?}"),
-            },
-            Value::Json(json) => json["res_id"].as_i64().unwrap(),
-            other => panic!("not a window action: {other:?}"),
-        };
-        let invoice = f
-            .installed
-            .env(SUPERUSER_ID, Context::new())
-            .with_company(f.company)
-            .unwrap()
-            .records("account.move")
-            .unwrap()
-            .browse([invoice])
-            .unwrap();
-        invoice
-            .call::<(), ()>(&mut tx, "action_post", ())
-            .await
-            .unwrap();
+        post_invoice(&f, &mut tx, &order).await;
         assert_eq!(
             order.cell(&mut tx, "payment_status").await.unwrap(),
             text("not_paid")
@@ -359,6 +361,80 @@ fn posted_unpaid_invoice_leaves_the_order_not_paid_with_the_total_due() {
         assert_eq!(
             order.cell(&mut tx, "amount_paid").await.unwrap(),
             Cell::Decimal(Decimal::ZERO)
+        );
+        drop(tx);
+        drop(f.db);
+    });
+}
+
+/// A blank form of a new order is an unsaved record without an origin: opening it must not fail,
+/// and it has no document to summarise.
+#[test]
+fn unsaved_order_without_an_origin_is_no_invoice() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let orders = f
+            .installed
+            .env(SUPERUSER_ID, Context::new())
+            .with_company(f.company)
+            .unwrap()
+            .records("sale.order")
+            .unwrap();
+        let blank = tx
+            .new_record(&orders, RawVals::new(), None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            blank.cell(&mut tx, "payment_status").await.unwrap(),
+            text("no_invoice")
+        );
+        for field in ["amount_invoiced", "amount_paid", "amount_due"] {
+            assert_eq!(
+                blank.cell(&mut tx, field).await.unwrap(),
+                Cell::Decimal(Decimal::ZERO),
+                "{field}"
+            );
+        }
+        assert_eq!(
+            blank.cell(&mut tx, "has_overdue").await.unwrap(),
+            Cell::Bool(false)
+        );
+        drop(tx);
+        drop(f.db);
+    });
+}
+
+/// An onchange snapshot is a new record whose origin is the saved order: it shows the status of
+/// that order's posted documents.
+#[test]
+fn snapshot_of_an_invoiced_order_keeps_its_status() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let order = confirmed_sale(&f, &mut tx).await;
+        post_invoice(&f, &mut tx, &order).await;
+        let snapshot = tx
+            .new_record(
+                &f.installed
+                    .env(SUPERUSER_ID, Context::new())
+                    .with_company(f.company)
+                    .unwrap()
+                    .records("sale.order")
+                    .unwrap(),
+                RawVals::new(),
+                Some(order.rec_ids()[0]),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            snapshot.cell(&mut tx, "payment_status").await.unwrap(),
+            text("not_paid")
+        );
+        assert_eq!(
+            snapshot.cell(&mut tx, "amount_due").await.unwrap(),
+            Cell::Decimal(Decimal::from(200))
         );
         drop(tx);
         drop(f.db);

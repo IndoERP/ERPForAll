@@ -158,7 +158,6 @@ impl OrderPaymentStatus {
         out: &mut Assign<'_, SaleOrder>,
     ) -> Result<()> {
         let records = this.as_records();
-        let orders = records.ids();
         let order_currency = records.cells(tx, "currency_id").await?;
         let order_company = records.cells(tx, "company_id").await?;
         let found = readable_links(tx, records, ORDER_POSTED, "account.move").await?;
@@ -200,38 +199,43 @@ impl OrderPaymentStatus {
             .collect::<Result<_>>()?;
 
         let mut today_by_company: BTreeMap<i64, Date> = BTreeMap::new();
-        for (index, order) in orders.iter().enumerate() {
-            let order_id = *order;
-            let company = optional_id(&order_company[index])?
-                .ok_or_else(|| Error::invariant("a sales order has no company"))?;
-            let currency = optional_id(&order_currency[index])?;
+        // One pass per record of the set, in its order: `ids()` would skip a new record without an
+        // origin (a blank form) and shift the positions of the cells read above.
+        for (index, record) in records.rec_ids().iter().enumerate() {
             let mut documents = Vec::new();
-            for linked in found.get(&order_id).map(Vec::as_slice).unwrap_or_default() {
-                let fact = facts
-                    .get(linked)
-                    .ok_or_else(|| Error::invariant("a linked document was not read"))?;
-                if fact.currency != currency {
-                    return Err(Error::user(
-                        "Payment status supports invoices in the order currency only. \
-                         Invoices in another currency need a conversion rule first.",
-                    ));
+            // The date matters only to an overdue document; a blank form has none.
+            let mut today = Date::from_days(0);
+            if let Some(order_id) = record.as_real().or(record.origin()).map(|id| id.get()) {
+                let company = optional_id(&order_company[index])?
+                    .ok_or_else(|| Error::invariant("a sales order has no company"))?;
+                let currency = optional_id(&order_currency[index])?;
+                for linked in found.get(&order_id).map(Vec::as_slice).unwrap_or_default() {
+                    let fact = facts
+                        .get(linked)
+                        .ok_or_else(|| Error::invariant("a linked document was not read"))?;
+                    if fact.currency != currency {
+                        return Err(Error::user(
+                            "Payment status supports invoices in the order currency only. \
+                             Invoices in another currency need a conversion rule first.",
+                        ));
+                    }
+                    documents.push(Document {
+                        kind: fact.kind,
+                        payment_state: fact.payment_state.clone(),
+                        amount_total: fact.amount_total,
+                        residual: fact.residual,
+                        due: fact.due,
+                    });
                 }
-                documents.push(Document {
-                    kind: fact.kind,
-                    payment_state: fact.payment_state.clone(),
-                    amount_total: fact.amount_total,
-                    residual: fact.residual,
-                    due: fact.due,
-                });
+                today = match today_by_company.get(&company) {
+                    Some(day) => *day,
+                    None => {
+                        let day = business_date(tx, company).await?;
+                        today_by_company.insert(company, day);
+                        day
+                    }
+                };
             }
-            let today = match today_by_company.get(&company) {
-                Some(day) => *day,
-                None => {
-                    let day = business_date(tx, company).await?;
-                    today_by_company.insert(company, day);
-                    day
-                }
-            };
             let summary = summarize(&documents, today);
             out.set(
                 index,
