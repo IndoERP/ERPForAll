@@ -71,11 +71,15 @@ pub(super) async fn exercise(orm: &Orm, company: i64, product: i64) {
             .set_cell("journal_id", Cell::Id(journal)),
     )
     .await;
-    let draft = env
+    // Before publication a cost adjustment is refused. A separate transaction keeps the refused
+    // draft out of this one, which publishes the book next.
+    let mut early = orm.begin(SUPERUSER_ID).await.unwrap();
+    let early_env = early.env().with_company(company).unwrap();
+    let draft = early_env
         .records("stock.cost.adjustment")
         .unwrap()
         .create(
-            &mut tx,
+            &mut early,
             vec![
                 RawVals::new()
                     .set_cell("name", Cell::Str("Unconfigured costing".into()))
@@ -96,6 +100,7 @@ pub(super) async fn exercise(orm: &Orm, company: i64, product: i64) {
             .to_string()
             .contains("Publish a primary inventory posting book")
     );
+    early.rollback().await.unwrap();
     env.records("stock.posting.book")
         .unwrap()
         .browse([b])
@@ -120,6 +125,14 @@ pub(super) async fn exercise(orm: &Orm, company: i64, product: i64) {
     let r = &routes[0];
     let (incoming, store, outgoing, customer, inventory): (i64, i64, i64, i64, i64) =
         (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4));
+    // The journal is keyed by product category; give the fixture product one.
+    tx.execute(
+        "UPDATE product_template SET categ_id = (SELECT res_id FROM ir_model_data WHERE module='product' AND name='product_category_goods')
+         WHERE id = (SELECT product_tmpl_id FROM product_product WHERE id = $1)",
+        &[&product],
+    )
+    .await
+    .unwrap();
     let gained = create_transfer(
         &mut tx,
         company,
@@ -161,6 +174,26 @@ pub(super) async fn exercise(orm: &Orm, company: i64, product: i64) {
         assert!(r.get::<_, bool>(4));
         assert_eq!(r.get::<_, Decimal>(5), Decimal::ZERO);
         assert_eq!(r.get::<_, Decimal>(6), Decimal::from(v));
+    }
+    // The same two postings are carried into the valuation journal, one `initial` row each, in the book's method.
+    let journal_rows = tx
+        .query(
+            "SELECT j.role, j.quantity_delta, j.booked_delta, j.method, j.policy, s.kind, s.origin_model
+             FROM stk_value_journal j JOIN stk_value_source s ON s.id = j.source_id
+             WHERE j.company_id = $1 AND j.product_id = $2 ORDER BY j.id",
+            &[&company, &product],
+        )
+        .await
+        .unwrap();
+    assert_eq!(journal_rows.len(), 2);
+    for (r, (q, v)) in journal_rows.iter().zip([(4, 100), (-3, -75)]) {
+        assert_eq!(r.get::<_, String>(0), "initial");
+        assert_eq!(r.get::<_, Decimal>(1), Decimal::from(q));
+        assert_eq!(r.get::<_, Decimal>(2), Decimal::from(v));
+        assert_eq!(r.get::<_, String>(3), "fifo");
+        assert_eq!(r.get::<_, String>(4), "cost_scale_v1");
+        assert_eq!(r.get::<_, String>(5), "Movement");
+        assert_eq!(r.get::<_, String>(6), "stock.cost.distribution");
     }
     let pool = tx
         .query(
