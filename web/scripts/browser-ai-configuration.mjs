@@ -15,6 +15,19 @@ const failures = [], external = [], checks = [], shots = [];
 const context = await browser.newContext({viewport: {width: 1440, height: 900}});
 await context.addCookies(cookies.split("; ").map(cookie => { const i = cookie.indexOf("="); return {name: cookie.slice(0, i), value: cookie.slice(i + 1), url: origin}; }));
 const page = await context.newPage();
+// Only the vendor catalog is stubbed in this UI acceptance test. The Settings
+// forms, authenticated reads/writes and persistence still use the real server.
+// The actual catalog endpoint, CSRF, credentials and upstream protocols have
+// independent native integration coverage in ai_config_install/provider_models.rs.
+const catalog = ["local-model", "provider/browser"];
+await page.route(`${origin}/erp/ai/provider/models`, async route => {
+  const request = route.request();
+  assert.equal(request.method(), "POST");
+  assert.ok(request.headers()["x-csrf-token"], "catalog request must carry CSRF");
+  const args = request.postDataJSON();
+  assert.ok(Number.isSafeInteger(args.provider_id) || (args.name && args.family && args.base_url));
+  await route.fulfill({json: {models: catalog, allowed_models: catalog}});
+});
 page.on("pageerror", error => failures.push(error.message));
 page.on("request", request => { if (new URL(request.url()).origin !== origin) external.push(new URL(request.url()).origin); });
 page.on("response", response => { if (response.status() >= 400) failures.push(`${response.status()} ${new URL(response.url()).pathname}`); });
@@ -29,32 +42,45 @@ async function open(section) {
     [`/erp/action-${ids[`ai_base.${section}_action`]}`, String(ids[`ai_base.${section}_menu`])]);
   await page.locator('table[aria-label="Records"]').waitFor();
 }
-async function models() { const control = page.locator('textarea[name="allowed_models"]'); await control.waitFor(); return control; }
+async function models() { const control = page.locator('select[name="allowed_models"]'); await control.waitFor(); return control; }
+const removeModel = id => page.getByRole("button", {name: "Remove " + id, exact: true});
+async function selectedModels(ids) {
+  await page.waitForFunction(expected => JSON.stringify([...document.querySelectorAll(".ai-model-selection button[data-model-id]")].map(button => button.dataset.modelId)) === JSON.stringify(expected), ids);
+}
+async function clearModels() {
+  for (const id of catalog) {
+    await removeModel(id).click();
+    await removeModel(id).waitFor({state: "detached"});
+  }
+  assert.equal(await (await models()).getAttribute("aria-invalid"), "true");
+}
 try {
   await open("provider");
   const providerRow = page.getByRole("row").filter({has: page.getByRole("cell", {name: "local", exact: true})});
   assert.equal(await providerRow.count(), 1, "the seeded provider has one row");
   await providerRow.getByRole("cell", {name: "local", exact: true}).first().click();
   let control = await models();
-  assert.equal(await control.inputValue(), "local-model");
-  await control.fill("local-model\nprovider/browser");
+  await selectedModels(["local-model"]);
+  await control.selectOption("provider/browser");
+  await selectedModels(catalog);
   const saved = page.waitForResponse(response => response.url().endsWith("/ai.provider/web_save") && response.status() === 200);
   await control.press("Alt+s"); await saved;
   await page.reload({waitUntil: "networkidle"}); control = await models();
-  assert.equal(await control.inputValue(), "local-model\nprovider/browser");
-  checks.push("unblurred_keyboard_save_round_trip");
-  await control.fill("two words");
-  assert.equal(await control.getAttribute("aria-invalid"), "true");
+  await selectedModels(catalog);
+  checks.push("keyboard_save_catalog_selection_round_trip");
+  await clearModels();
   await control.press("Alt+j");
-  await page.waitForFunction(() => document.querySelector('textarea[name="allowed_models"]')?.value === "local-model\nprovider/browser");
+  await selectedModels(catalog);
   checks.push("keyboard_discard_invalid_draft");
-  control = await models(); await control.fill("two words");
+  control = await models(); await clearModels();
   // Back uses the client's guarded history path, rather than a full document navigation.
   await page.goBack();
   const dialog = page.getByRole("dialog", {name: "Unsaved changes"});
   await dialog.waitFor(); await dialog.getByRole("button", {name: "Cancel", exact: true}).click();
-  assert.equal(await (await models()).inputValue(), "two words");
+  await selectedModels([]);
+  assert.equal(await (await models()).getAttribute("aria-invalid"), "true");
   await (await models()).press("Alt+j");
+  await selectedModels(catalog);
   checks.push("invalid_only_navigation_guard");
   await open("budget");
   await page.getByRole("cell", {name:"Retail assistant", exact:true}).click();
@@ -81,7 +107,7 @@ try {
         await page.getByRole("button", {name: "New", exact: true}).click();
         await page.locator('input[name="name"]').waitFor();
         if (section === "provider") await models();
-        else await page.locator('input[name="model"]').waitFor();
+        else await page.locator('select[name="model"]').waitFor();
         await page.waitForLoadState("networkidle");
         assert.equal(await page.getByRole("dialog").count(), 0, "New must not open an error dialog");
         const geometry = await page.evaluate(() => ({viewport: innerWidth, document: document.documentElement.scrollWidth}));

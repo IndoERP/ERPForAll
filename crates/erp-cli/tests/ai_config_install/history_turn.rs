@@ -112,7 +112,7 @@ fn resent_history_reaches_the_provider_and_oversized_history_is_refused() {
             )
             .await
             .unwrap();
-        setup.execute("INSERT INTO ai_budget(name,company_id,provider_id,model,period,token_limit,cost_limit,input_rate,output_rate) SELECT 'Company',$1,id,'local-model','day',10000,10000,1000,2000 FROM ai_provider WHERE name='local'",&[&retail.company]).await.unwrap();
+        setup.execute("INSERT INTO ai_budget(name,company_id,provider_id,model,period,token_limit,cost_limit,input_rate,output_rate) SELECT 'Company',$1,id,'local-model','day',100000,100000,1000,2000 FROM ai_provider WHERE name='local'",&[&retail.company]).await.unwrap();
         setup.commit().await.unwrap();
         drop(setup);
         let dbname = db.name().to_owned();

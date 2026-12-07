@@ -9,7 +9,31 @@
 
 use erp_sdk::ErrorKind;
 use erp_sdk::prelude::*;
-use erp_testkit::{DomainPolicy, Harness, HarnessBuilder, Otherwise};
+use erp_testkit::{FieldPolicy, Harness, HarnessBuilder};
+
+#[path = "support/feature_groups.rs"]
+mod feature_groups;
+
+erp_sdk::addon!(name = "test_stock_location_ownership", depends = ["stock"]);
+
+/// Schema-only external IDs used by feature admission, as in move_flow tests.
+#[model(
+    name = "ir.model.data",
+    description = "Model Data",
+    addon = "test_stock_location_ownership"
+)]
+pub struct ModelData {
+    #[field(char, required = true)]
+    pub name: Option<Arc<str>>,
+    #[field(char, required = true)]
+    pub model: Option<Arc<str>>,
+    #[field(char, required = true)]
+    pub module: Option<Arc<str>>,
+    #[field(many2one_reference, model_field = "model")]
+    pub res_id: i64,
+    #[field(boolean)]
+    pub noupdate: bool,
+}
 
 fn builder() -> HarnessBuilder {
     Harness::builder([
@@ -21,6 +45,7 @@ fn builder() -> HarnessBuilder {
         &erp_addon_stock::ADDON,
         &erp_addon_web::ADDON,
         &erp_addon_reporting::ADDON,
+        &ADDON,
     ])
     .require_sql_objects([&erp_addon_stock::schema_guards::MANIFEST])
     .schema_sync_options(erp_testkit::SchemaSyncOptions::inline().lifecycle(true))
@@ -435,12 +460,12 @@ async fn ownership_is_derived_and_parent_cycles_leave_ownership_unchanged() {
 
 #[tokio::test]
 async fn caller_cannot_read_warehouse_but_cannot_change_derived_ownership() {
-    let policy = DomainPolicy::builder(Otherwise::Allow)
-        .deny("stock.warehouse", erp_sdk::Operation::Read)
-        .build()
-        .unwrap();
+    let policy = FieldPolicy::new()
+        .deny_model("stock.warehouse")
+        .member(7, ["stock.group_stock_multi_locations"]);
     let h = builder().policy(policy).build().await.unwrap();
     let mut tx = h.begin().await.unwrap();
+    feature_groups::enable(&mut tx, "group_stock_multi_locations").await;
     let c = company(&mut tx, "Company").await;
     let wh = warehouse(&mut tx, c, "Hidden warehouse", "HID").await;
     let stock = root(&mut tx, &wh, "lot_stock_id").await;

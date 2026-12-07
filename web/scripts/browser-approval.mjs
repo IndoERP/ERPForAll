@@ -67,7 +67,8 @@ try {
   await method.press("Enter");
   assert.equal(await method.inputValue(), "web_save");
   async function step(order, name, user) {
-    await button(approver, "Add a line").click();
+    // Add a line is inline-first; explicitly open the native detail form.
+    await button(approver, "Open line form").click();
     const dialog = approver.getByRole("dialog");
     await dialog.locator('input[name="name"]').fill(name);
     await dialog.locator('input[name="sequence"]').fill(String(order));
@@ -89,7 +90,7 @@ try {
   await screenshot(approver, "workflow");
   await approver.goto(`${origin}/erp/action-${legacyConfigurationAction}?menu=${configurationMenu}`);
   await row(approver, policy).waitFor();
-  assert.equal(new URL(approver.url()).pathname, new URL(workflows).pathname);
+  assert.equal(new URL(approver.url()).pathname, `/erp/workflows-${configurationAction}`);
   await screenshot(approver, "workflows");
   await sender.locator(".activity-menu-trigger").click();
   await sender.getByLabel("Notifications, 1 unread", { exact: true }).click();

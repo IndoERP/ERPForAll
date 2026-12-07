@@ -385,6 +385,14 @@ async fn cases(tx: &mut erp_orm::Transaction, company: i64) -> Vec<Case> {
         .cell(tx, "currency_id")
         .await
         .unwrap();
+    let bundle_template = create(
+        tx,
+        "product.template",
+        name("ACL bundle template")
+            .set_cell("type", Cell::Str("combo".into()))
+            .set_cell("company_id", Cell::Id(company)),
+    )
+    .await;
     let mut specs = vec![
         (
             "product.category",
@@ -496,6 +504,16 @@ async fn cases(tx: &mut erp_orm::Transaction, company: i64) -> Vec<Case> {
             "extra_price",
             Cell::Decimal(erp_sdk::Decimal::ZERO),
             Cell::Decimal(erp_sdk::Decimal::ONE),
+        ),
+        (
+            "product.bundle.slot",
+            name("ACL bundle slot")
+                .set_cell("product_tmpl_id", Cell::Id(bundle_template))
+                .set_cell("default_product_id", Cell::Id(variant))
+                .set_cell("quantity", Cell::Decimal(erp_sdk::Decimal::ONE)),
+            "name",
+            Cell::Str("ACL bundle slot".into()),
+            Cell::Str("Changed bundle slot".into()),
         ),
         (
             "product.uom",

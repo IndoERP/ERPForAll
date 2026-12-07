@@ -926,19 +926,38 @@ async fn the_dialog_creates_a_new_batch() {
 async fn links_and_batch_identity_are_not_written_directly() {
     let f = fixture().await;
     let mut tx = f.h.begin().await.unwrap();
+    let env = f.env(&tx);
+    // Provision a real alternate company before any deliberately rejected operation.
+    // The batch guard must be tested with valid foreign keys.
+    let currency = env
+        .records("res.company")
+        .unwrap()
+        .browse([f.company])
+        .unwrap()
+        .cell(&mut tx, "currency_id")
+        .await
+        .unwrap();
+    let other_company = create(
+        &mut tx,
+        "res.company",
+        RawVals::new()
+            .set_cell("name", text("Other batch company"))
+            .set_cell("currency_id", currency),
+    )
+    .await;
     let batch = f.batch(&mut tx).await.unwrap();
     let a = f.transfer(&mut tx, true, "1").await;
     let b = f.transfer(&mut tx, true, "1").await;
     f.add(&mut tx, batch, &[a]).await.unwrap();
-    let env = f.env(&tx);
     // a transfer cannot be pointed at a batch, moved or released by a plain write
     for target in [Cell::Id(batch), Cell::Null] {
-        let error = env
-            .records("stock.picking")
-            .unwrap()
-            .browse([b])
-            .unwrap()
-            .write(&mut tx, RawVals::new().set_cell("batch_id", target))
+        let records = env.records("stock.picking").unwrap().browse([b]).unwrap();
+        let error = tx
+            .savepoint(async move |tx| {
+                records
+                    .write(tx, RawVals::new().set_cell("batch_id", target))
+                    .await
+            })
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Validation, "{error:?}");
@@ -948,29 +967,33 @@ async fn links_and_batch_identity_are_not_written_directly() {
             error.message()
         );
     }
-    let error = env
-        .records("stock.picking")
-        .unwrap()
-        .create(
-            &mut tx,
-            vec![RawVals::new().set_cell("batch_id", Cell::Id(batch))],
-        )
+    let model = env.records("stock.picking").unwrap();
+    let error = tx
+        .savepoint(async move |tx| {
+            model
+                .create(
+                    tx,
+                    vec![RawVals::new().set_cell("batch_id", Cell::Id(batch))],
+                )
+                .await
+        })
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Validation, "{error:?}");
     assert_eq!(picking_batch(&mut tx, a).await, Some(batch));
     assert_eq!(picking_batch(&mut tx, b).await, None);
     // a transfer in a batch keeps its type and company
-    for field in ["picking_type_id", "company_id"] {
-        let error = env
-            .records("stock.picking")
-            .unwrap()
-            .browse([a])
-            .unwrap()
-            .write(
-                &mut tx,
-                RawVals::new().set_cell(field, Cell::Id(f.delivery_type + 1_000_000)),
-            )
+    for (field, target) in [
+        ("picking_type_id", f.manual_type),
+        ("company_id", other_company),
+    ] {
+        let records = env.records("stock.picking").unwrap().browse([a]).unwrap();
+        let error = tx
+            .savepoint(async move |tx| {
+                records
+                    .write(tx, RawVals::new().set_cell(field, Cell::Id(target)))
+                    .await
+            })
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Validation, "{field} {error:?}");
@@ -981,28 +1004,38 @@ async fn links_and_batch_identity_are_not_written_directly() {
         );
     }
     // a batch is not created with transfers
-    let error = env
-        .records("stock.picking.batch")
-        .unwrap()
-        .create(
-            &mut tx,
-            vec![RawVals::new().set_cell("picking_ids", ids(&[b]))],
-        )
+    let model = env.records("stock.picking.batch").unwrap();
+    let error = tx
+        .savepoint(async move |tx| {
+            model
+                .create(tx, vec![RawVals::new().set_cell("picking_ids", ids(&[b]))])
+                .await
+        })
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Validation, "{error:?}");
     // while it holds a transfer its type and company stay
-    for field in ["picking_type_id", "company_id"] {
-        let error = f
-            .batches(&tx, batch)
-            .write(
-                &mut tx,
-                RawVals::new().set_cell(field, Cell::Id(f.delivery_type)),
-            )
+    for (field, target) in [
+        ("picking_type_id", f.manual_type),
+        ("company_id", other_company),
+    ] {
+        let records = f.batches(&tx, batch);
+        let error = tx
+            .savepoint(async move |tx| {
+                records
+                    .write(tx, RawVals::new().set_cell(field, Cell::Id(target)))
+                    .await
+            })
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Validation, "{field} {error:?}");
     }
+    assert_eq!(picking_batch(&mut tx, a).await, Some(batch));
+    assert_eq!(picking_batch(&mut tx, b).await, None);
+    assert_eq!(batch_row(&mut tx, batch).await.3, Some(f.receipt_type));
+    tx.rollback().await.unwrap();
+    drop(tx);
+    f.h.cleanup().await.unwrap();
 }
 
 /// A batch that is not done can be deleted; one with a done transfer cannot.

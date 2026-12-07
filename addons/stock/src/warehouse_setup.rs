@@ -650,6 +650,8 @@ pub(crate) async fn create_operation_types(
 
 /// The route belongs to the warehouse whose new topology the caller just created. Existing
 /// choices survive, and the normal Stock route/rule creates still check the caller's rights.
+/// A manually supplied warehouse topology can lack an outbound operation or endpoint. Do not
+/// invent a delivery route until those records exist; delivery admission validates completeness.
 pub(crate) async fn create_ship_only_routes(
     tx: &mut Transaction,
     env: &Env,
@@ -671,9 +673,10 @@ pub(crate) async fn create_ship_only_routes(
         .query(
             "SELECT w.id, w.company_id, w.lot_stock_id, t.default_location_dest_id, \
                     t.id, w.active, w.code \
-             FROM stock_warehouse w LEFT JOIN stock_picking_type t ON t.id = w.out_type_id \
+             FROM stock_warehouse w JOIN stock_picking_type t ON t.id = w.out_type_id \
              WHERE w.id = ANY($1) AND w.delivery_steps = 'ship_only' \
-               AND w.delivery_route_id IS NULL ORDER BY w.id",
+               AND w.delivery_route_id IS NULL AND t.default_location_dest_id IS NOT NULL \
+               AND w.lot_stock_id IS NOT NULL ORDER BY w.id",
             &[&ids],
         )
         .await?

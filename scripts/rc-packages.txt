@@ -1,0 +1,9 @@
+erp-addon-account
+erp-addon-sale-payment-status
+erp-addon-purchase-payment-status
+erp-addon-stock
+erp-addon-stock-card
+erp-addon-valuation
+erp-suite-sale
+erp-suite-stock
+erp-cli

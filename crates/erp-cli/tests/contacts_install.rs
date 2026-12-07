@@ -332,7 +332,7 @@ fn contacts_menu_resolves_to_a_list_and_form_action() {
                  JOIN ir_ui_menu_group_rel r ON r.menu_id = m.id \
                  JOIN ir_model_data dg ON dg.model = 'res.groups' AND dg.res_id = r.gid \
                  WHERE dm.module = 'contacts' AND dm.name = 'menu_contacts_root' \
-                   AND m.parent_id IS NULL AND m.web_icon = 'lucide:contact'"
+                   AND m.parent_id IS NULL AND m.web_icon = 'base,static/description/icons/contacts.svg'"
             )
             .await,
             ["res.partner|list,form|contacts.contacts_overview_action|group_user"]
