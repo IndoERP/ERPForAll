@@ -104,6 +104,7 @@ fn internal_user_reads_topology_but_cannot_manage_it() {
         for group in [
             "stock.group_stock_multi_locations",
             "stock.group_stock_adv_location",
+            "stock.group_stock_tracking_lot",
         ] {
             erp_addon_base::ir_config_setting::toggle_group(&env, &mut features, group, true)
                 .await

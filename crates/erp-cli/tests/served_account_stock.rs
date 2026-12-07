@@ -80,6 +80,76 @@ async fn check_defaults(fixture: &NativeFixture, checks: &[(&str, &[&str])]) {
     }
 }
 
+/// Optional screens must first refuse access when disabled, then open through
+/// the real Settings/company APIs. Never waive a 403 in assert_actions_open.
+async fn enable_optional_features(fixture: &NativeFixture) {
+    for (module, name) in [
+        ("account", "action_account_asset"),
+        ("account", "action_account_cash_rounding"),
+        ("stock", "action_stock_lot"),
+    ] {
+        let action: i64 = fixture
+            .client
+            .query_one(
+                "SELECT res_id::int8 FROM ir_model_data WHERE model='ir.actions.act_window' AND module=$1 AND name=$2",
+                &[&module, &name],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let body =
+            serde_json::json!({"ids": [action], "wire_major": 1, "options": {"mobile": false}});
+        let reply = json_post(
+            fixture.port,
+            &fixture.cookies,
+            "/erp/json/2/ir.actions.act_window/erp_load_web_action_views",
+            &body.to_string(),
+        );
+        assert_eq!(reply.status, 403, "{module}.{name}: {}", reply.body);
+        assert!(
+            reply.body.contains("This feature is disabled in Settings."),
+            "{module}.{name}: {}",
+            reply.body
+        );
+    }
+    for key in [
+        "account.group_cost_center_controlling",
+        "account.group_asset_cip",
+        "account.group_budget_avc",
+        "account.group_group_consolidation",
+        "stock.group_stock_multi_locations",
+        "stock.group_stock_adv_location",
+        "stock.group_stock_production_lot",
+        "stock.group_stock_tracking_lot",
+        "stock.group_stock_picking_batch",
+    ] {
+        let reply = json_post(
+            fixture.port,
+            &fixture.cookies,
+            "/erp/json/2/ir.config.setting/erp_toggle_group",
+            &serde_json::json!({"key": key, "enabled": true}).to_string(),
+        );
+        assert_eq!(reply.status, 200, "enable {key}: {}", reply.body);
+    }
+    let company: i64 = fixture
+        .client
+        .query_one(
+            "SELECT res_id::int8 FROM ir_model_data WHERE module='base' AND name='main_company'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let reply = json_post(
+        fixture.port,
+        &fixture.cookies,
+        "/erp/json/2/res.company/write",
+        &serde_json::json!({"ids": [company], "vals": {"account_cash_rounding_enabled": true}})
+            .to_string(),
+    );
+    assert_eq!(reply.status, 200, "enable cash rounding: {}", reply.body);
+}
+
 fn count(port: u16, cookies: &str, model: &str) -> serde_json::Value {
     let reply = json_post(
         port,
@@ -200,6 +270,7 @@ async fn served_node_offers_and_installs_account_and_stock() {
     check_defaults(&fixture, install_defaults::STOCK).await;
     // purchase on top of account: its order screens, line sub-views and settings page open too
     assert_eq!(install(&fixture, "purchase"), ["purchase"]);
+    enable_optional_features(&fixture).await;
     assert_actions_open(&fixture, &["account", "stock", "purchase"]).await;
     // mail on top brings the bridges that give entries, orders and transfers their chatter; every
     // screen still opens with the chatter in its form

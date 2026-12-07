@@ -90,7 +90,7 @@ try {
   await screenshot(approver, "workflow");
   await approver.goto(`${origin}/erp/action-${legacyConfigurationAction}?menu=${configurationMenu}`);
   await row(approver, policy).waitFor();
-  assert.equal(new URL(approver.url()).pathname, new URL(workflows).pathname);
+  assert.equal(new URL(approver.url()).pathname, `/erp/workflows-${configurationAction}`);
   await screenshot(approver, "workflows");
   await sender.locator(".activity-menu-trigger").click();
   await sender.getByLabel("Notifications, 1 unread", { exact: true }).click();

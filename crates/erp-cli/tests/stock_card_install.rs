@@ -126,6 +126,9 @@ async fn install_modules(db: &TestDb, modules: &[&str]) -> Orm {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(tx);
+    let started = std::time::Instant::now();
+    eprintln!("installing {} addons together", modules.len());
     let env = init.orm.env(SUPERUSER_ID, Context::new());
     let installed = Box::pin(
         system.button_immediate_install(
@@ -143,6 +146,7 @@ async fn install_modules(db: &TestDb, modules: &[&str]) -> Orm {
         "{:?}",
         installed.post_commit
     );
+    eprintln!("all-addon install finished in {:?}", started.elapsed());
     policy_orm(db, &installed.orm).await
 }
 
@@ -206,5 +210,9 @@ fn every_addon_installs_together_and_the_stock_card_report_is_there() {
             .await
             .unwrap();
         assert_eq!(report[0].get::<_, i64>(0), 1);
+        tx.rollback().await.unwrap();
+        drop(tx);
+        drop(orm);
+        db.cleanup().await.unwrap();
     });
 }

@@ -13,7 +13,7 @@
         <field name="payment_ref"/>
         <field name="partner_id"/>
         <field name="matched_move_id" domain="[('state', '=', 'posted'), ('payment_state', 'in', ['not_paid', 'partial']), ('move_type', 'in', ['out_invoice', 'out_refund', 'in_invoice', 'in_refund'])]"/>
-        <field name="matched_batch_id" optional="hide" domain="[('state','=','sent'),('batch_type','=','inbound'),('journal_id','=',journal_id)]"/>
+        <field name="matched_batch_id" domain="[('state','=','sent'),('batch_type','=','inbound'),('journal_id','=',journal_id)]"/>
         <field name="counterpart_account_id"/>
         <field name="amount"/>
         <field name="currency_id"/>

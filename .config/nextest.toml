@@ -6,10 +6,19 @@
 # reads it to fill the Status column
 # No test may hang a run (round 2: one test polled forever and held a host run for
 # 8.8 h). A test still running after 60 s is reported slow; after 5 periods (5 min) it is killed and
-# fails. The slowest test of the ci.sh JUnit of a6f38d56 (2026-10-21) took 26.4 s. Every profile
-# inherits it from `default`.
+# fails by default. Every profile inherits the default unless a specific, bounded exception below
+# applies.
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# This single fixture installs the entire supported addon catalogue. CI #705
+# passed it in 293.966s, and #707 hit the 300s deadline. Keep all install and
+# report assertions, avoid contending with other DB fixtures, and bound the
+# exception to ten minutes. This also applies to the normal default profile.
+[[profile.default.overrides]]
+filter = 'test(=every_addon_installs_together_and_the_stock_card_report_is_there)'
+threads-required = "num-test-threads"
+slow-timeout = { period = "60s", terminate-after = 10 }
 
 [profile.ci.junit]
 path = "junit.xml"

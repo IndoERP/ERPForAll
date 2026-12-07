@@ -152,3 +152,29 @@ sudo, host-service changes or connection to the existing PG18 on 5436.
 
 The next exact-SHA normal receipt must validate the changes; none of the
 18 failures is declared fixed by edits alone.
+
+## CI #707 follow-up: four failures and one timeout
+
+Private native PostgreSQL startup, role-sensitive integration tests and cleanup
+passed. Nextest ran 1859 tests: 1854 passed, four failed and one timed out;
+34 pre-existing skips remained. Static and web checks passed.
+
+- Approval browser canonical route: assert /erp/workflows-<action> after
+  following the legacy action bookmark (retain the rest of the approval flow).
+- Served Accounting/Inventory: confirm representative disabled actions return
+  Access, enable the actual feature settings and the company cash-rounding
+  field using the real RPC, and continue to require every action/subview to
+  open before and after lifecycle changes. Fix the actual bank-statement
+  list by removing the unsupported optional attribute from matched_batch_id;
+  retain its domain and the column. No general UI validation relaxation.
+- Stock topology: enable Packages before asserting ordinary-user ACL denial.
+- Pick/pack/ship: run order confirmation, refused early validation, assignment
+  and each validation in their own transactions as the native UI does. Keep
+  all quantity/stage assertions and the ascending stock-balance lock rule.
+- Stock Card: the exact all-addon install test passed #705 in 293.966s and
+  timed out at 300s in #707. Give only this test a ten-minute bound and reserve
+  the nextest slots, log installation progress and explicitly clean its DB.
+  Keep the existing addon set and checks unchanged, with no new skips/retries.
+
+These fixes require a new normal receipt on the exact revision; no release
+or successful test verdict is inferred from the patch alone.

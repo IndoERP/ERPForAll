@@ -497,11 +497,6 @@ fn pick_pack_ship_short_pick_limits_native_downstream_transfers_and_delivery_qua
             .unwrap()
             .browse([order_id])
             .unwrap();
-        let line = env
-            .records("sale.order.line")
-            .unwrap()
-            .browse([line_id])
-            .unwrap();
         order
             .call::<(), ()>(&mut tx, "action_confirm", ())
             .await
@@ -516,6 +511,13 @@ fn pick_pack_ship_short_pick_limits_native_downstream_transfers_and_delivery_qua
             .map(|r| r.get::<_, i64>(0))
             .collect::<Vec<_>>();
         assert_eq!(ids.len(), 3);
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // Each button is a separate request/transaction in the native UI.
+        // A refused downstream validation must leave no locks or writes behind.
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let env = tx.env().with_company(world.company).unwrap();
         let picking = env.records("stock.picking").unwrap();
         let final_stage = picking.browse([ids[2]]).unwrap();
         let early = final_stage
@@ -523,14 +525,32 @@ fn pick_pack_ship_short_pick_limits_native_downstream_transfers_and_delivery_qua
             .await
             .unwrap_err();
         assert!(early.message().contains("preceding warehouse transfer"));
+        tx.rollback().await.unwrap();
+        drop(tx);
+
         for (stage, id) in ids.iter().enumerate() {
-            let step = picking.browse([*id]).unwrap();
+            let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+            let env = tx.env().with_company(world.company).unwrap();
+            let step = env.records("stock.picking").unwrap().browse([*id]).unwrap();
             assert_eq!(
                 step.cell(&mut tx, "sale_order_count").await.unwrap(),
                 Cell::Int(1)
             );
             step.call::<(), ()>(&mut tx, "action_assign", ())
                 .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            drop(tx);
+
+            // Retain the ascending balance-lock guard: reservations and
+            // physical movements in later stages must not reuse earlier locks.
+            let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+            let env = tx.env().with_company(world.company).unwrap();
+            let step = env.records("stock.picking").unwrap().browse([*id]).unwrap();
+            let line = env
+                .records("sale.order.line")
+                .unwrap()
+                .browse([line_id])
                 .unwrap();
             step.call::<(), ()>(&mut tx, "button_validate", ())
                 .await
@@ -543,9 +563,10 @@ fn pick_pack_ship_short_pick_limits_native_downstream_transfers_and_delivery_qua
                     Decimal::ZERO
                 })
             );
+            tx.commit().await.unwrap();
+            drop(tx);
         }
-        tx.rollback().await.unwrap();
-        drop(tx);
+        drop(orm);
         db.cleanup().await.unwrap();
     });
 }
