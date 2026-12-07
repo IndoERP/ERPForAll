@@ -90,16 +90,64 @@ trap 'exit 143' TERM
 
 if [[ "$level" != basic ]]; then
   cargo nextest --version
-  # Use the native server already provisioned by the runner owner. No initdb,
-  # pg_ctl, Docker database, or change to the server's durability settings.
-  source scripts/ci-postgres.sh
-  ci_pg_connect
-  ci_pg_preflight
-  export ERP_TESTKIT_RUN_ID="$(ci_pg_run_id)"
-  export DATABASE_URL="$(python3 -I -c 'import os,urllib.parse; p=urllib.parse.quote(os.environ["PGPASSWORD"],safe=""); print("postgresql://erpforall:"+p+"@127.0.0.1:"+os.environ["PGPORT"]+"/postgres")')"
+  # System-function ACL fixtures need an administrator INSIDE a private
+  # disposable cluster. Do not connect to any existing database service.
+  pg_bin="${ERPFORALL_PG_BIN:-/usr/lib/postgresql/18/bin}"
+  if [[ ! -x "$pg_bin/initdb" ]]; then
+    if command -v initdb >/dev/null; then pg_bin="$(dirname "$(command -v initdb)")"; fi
+  fi
+  if [[ ! -x "$pg_bin/initdb" || ! -x "$pg_bin/pg_ctl" || ! -x "$pg_bin/createdb" || ! -x "$pg_bin/postgres" ]]; then
+    echo "Install PostgreSQL 18 server binaries on the runner (e.g. postgresql-18 from PGDG), or set ERPFORALL_PG_BIN." >&2
+    exit 2
+  fi
+  pg_bin="$(cd "$pg_bin" && pwd -P)"
+  if ! "$pg_bin/postgres" --version | grep -Eq '(^|[[:space:]])18([.]|$)'; then
+    echo "PostgreSQL server version 18 is required." >&2; exit 2
+  fi
+  [[ "$(id -u)" != 0 ]] || { echo "Run initdb as the non-root runner user" >&2; exit 2; }
+  [[ ! -e "$run/pgdata" && ! -L "$run/pgdata" ]] || { echo "Refusing to adopt a pre-existing cluster" >&2; exit 2; }
+  printf '%s\n' "$pg_bin" > "$run/pg-bin"
+  # Do not inherit another database, service file, credentials or pg options.
+  unset DATABASE_URL ERP_TEST_DATABASE_URLS PGHOST PGHOSTADDR PGPORT PGUSER PGDATABASE PGPASSWORD PGPASSFILE PGSERVICE PGSERVICEFILE PGOPTIONS PGSSLMODE PGSSLROOTCERT
+  export PATH="$pg_bin:$PATH" ERP_PG_BIN="$pg_bin"
+  export ERP_TESTKIT_RUN_ID="ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+  password="$(python3 -I -c 'import secrets; print(secrets.token_hex(24))')"
+  echo "::add-mask::$password"
+  umask 077
+  printf '%s\n' "$password" > "$run/pg-password"
+  "$pg_bin/initdb" -D "$run/pgdata" --username=postgres \
+    --auth-local=reject --auth-host=scram-sha-256 --pwfile="$run/pg-password" \
+    --encoding=UTF8 --locale=C --no-sync >/dev/null
+  rm -f -- "$run/pg-password"
+  port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+  [[ "$port" =~ ^[0-9]+$ ]] || exit 2
+  cat >> "$run/pgdata/postgresql.conf" <<EOF
+# Disposable CI cluster only: never apply these durability settings to production.
+listen_addresses = '127.0.0.1'
+port = $port
+unix_socket_directories = ''
+max_connections = 300
+max_locks_per_transaction = 256
+shared_buffers = '1GB'
+fsync = off
+synchronous_commit = off
+full_page_writes = off
+jit = off
+checkpoint_timeout = '30min'
+max_wal_size = '4GB'
+EOF
+  "$pg_bin/pg_ctl" -D "$run/pgdata" -l "$run/postgres.log" -w -t 60 start
+  PGPASSWORD="$password" "$pg_bin/createdb" --host=127.0.0.1 --port="$port" \
+    --username=postgres --no-password erpforall_ci
+  export DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/erpforall_ci"
   export ERP_TEST_DATABASE_URLS="$DATABASE_URL"
   echo "::add-mask::$DATABASE_URL"
-  printf '%s\n' "$ERP_TESTKIT_RUN_ID" > "$run/pg-ready"
+  actual="$(PGPASSWORD="$password" "$pg_bin/psql" -X -w -h 127.0.0.1 -p "$port" -U postgres -d erpforall_ci -At -v ON_ERROR_STOP=1 -c "SELECT (current_setting('server_version_num')::int / 10000)::text || '|' || current_setting('data_directory') || '|' || rolsuper::text || '|' || EXISTS(SELECT 1 FROM pg_available_extensions WHERE name='pg_trgm')::text FROM pg_roles WHERE rolname=current_user")"
+  [[ "$actual" == "18|$run/pgdata|true|true" ]] || {
+    echo "Private PostgreSQL server identity or extension preflight failed." >&2; exit 2;
+  }
+  unset password
+  echo "Private native PostgreSQL 18 ready; all test roles and databases will be retired with this cluster."
 
   # CLI integration binaries include browser tests, even when the diff is Rust-only.
   # Prepare the pinned toolchain and compiler before Agent Kit captures artifacts.

@@ -126,3 +126,29 @@ requirements, not a claim that every reported ACL failure has this cause.
 The existing cleanup continues to remove exact-run tagged databases only;
 fixture roles are cleaned by their tests, and failed tests can leave roles
 requiring separate inspection. Never perform global role or database cleanup.
+
+## CI #705 attempt 2: 18 failures
+
+1859 tests executed; 1841 passed, 18 failed, 34 previously skipped. Authentication,
+role preflight and cleanup succeeded. No test exclusions were added.
+
+Nine stock/sale tests confused group XML IDs with Settings toggle keys;
+use the exact settings-panel keys, including lot tracking for serial ACLs.
+Two account installation tests share the oracle: include the Budget Account
+Groups menu and receipt actions with their exact domains. Release ended AI
+search fixture transactions to return pool connections. Update the browser
+fixtures for Discuss's short route, the explicit one2many line form button,
+and the model selector. Only the vendor catalog in the browser UI test is
+stubbed; the real endpoint, authentication, CSRF and upstream protocols are
+independently tested. Browser reads and writes still use the native server.
+Two lifecycle secret-leak assertions matched the old password embedded in
+public database names; retain those assertions and use a random secret.
+The maintenance fixture transfers ownership and revokes system-function ACLs;
+a restricted persistent role cannot perform all of those operations. PG18
+server binaries are now installed: use a disposable native initdb cluster
+under the runner with a private administrator, random password and loopback
+port, and remove the whole cluster including roles after tests. No Docker,
+sudo, host-service changes or connection to the existing PG18 on 5436.
+
+The next exact-SHA normal receipt must validate the changes; none of the
+18 failures is declared fixed by edits alone.

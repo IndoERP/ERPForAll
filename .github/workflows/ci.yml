@@ -83,8 +83,6 @@ jobs:
           set -euo pipefail
           bash -n scripts/ci-self-hosted.sh
           bash -n scripts/ci-run-resources.sh
-          bash -n scripts/ci-postgres.sh
-          bash scripts/test-ci-postgres.sh
           bash scripts/test-ci-run-resources.sh
           bash -n scripts/build-release-candidate.sh
           bash -n scripts/publish-release-candidate.sh
@@ -143,9 +141,6 @@ jobs:
             exit 2
           fi
       - name: Scoped Rust compilation, lint and tests
-        env:
-          ERPFORALL_CI_PG_PASSWORD: ${{ secrets.ERPFORALL_CI_PG_PASSWORD }}
-          ERPFORALL_CI_PG_PORT: ${{ vars.ERPFORALL_CI_PG_PORT }}
         run: bash scripts/ci-self-hosted.sh
       - name: Package tested release candidate on the dedicated runner
         id: package
@@ -173,9 +168,6 @@ jobs:
           retention-days: 14
       - name: Cleanup all owned run resources after artifact upload
         if: always()
-        env:
-          ERPFORALL_CI_PG_PASSWORD: ${{ secrets.ERPFORALL_CI_PG_PASSWORD }}
-          ERPFORALL_CI_PG_PORT: ${{ vars.ERPFORALL_CI_PG_PORT }}
         run: bash scripts/ci-run-resources.sh cleanup
 
   publish-rc:

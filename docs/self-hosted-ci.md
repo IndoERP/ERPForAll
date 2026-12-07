@@ -11,7 +11,7 @@ explicitly on an isolated self-hosted runner before promoting to stable.
 Use an isolated Linux x86-64 VM, dedicated to ERPForAll, not a production
 server. A useful starting size is 16 CPU cores, 64 GiB RAM, 1 TiB NVMe.
 Install Git, Python 3.10+, Bash, rustup, lld, cargo-nextest, and native
-a running dedicated native PostgreSQL 18 server and PostgreSQL client `psql`.
+PostgreSQL 18 server and client binaries (for example PGDG `postgresql-18` and `postgresql-client-18`).
 A Docker daemon is needed only for release images, not test databases.
 The CLI browser tests also need Chrome/Chromium system libraries; CI prepares
 the pinned Node/pnpm dependencies and UI compiler before testing. The runner needs outbound access for Cargo, Rustup, container images
@@ -71,36 +71,26 @@ each individual failure. Set `ERPFORALL_CI_FAIL_FAST=1` for a fast diagnostic
 iteration if needed; successful RCs always require all scoped tests.
 Never use a shared build cache with untrusted jobs.
 
-Normal/advanced connect to the existing native PostgreSQL **18** service on
-`127.0.0.1:5436` (the runner default) as the dedicated login role `erpforall` with CREATEDB and
-CREATEROLE, without superuser, replication or BYPASSRLS. On the dedicated test
-cluster only, configure:
-```sql
-ALTER ROLE erpforall WITH CREATEDB CREATEROLE NOSUPERUSER NOREPLICATION NOBYPASSRLS;
-ALTER ROLE erpforall SET createrole_self_grant = 'set, inherit';
-```
-The second setting lets the test administrator inherit privileges of its newly
-created fixture roles and use SET ROLE. It does not grant privileges on
-pre-existing roles. Required by role/ownership/security integration tests.
-Preflight checks these settings and creates and switches to a probe role
-inside a transaction that is rolled back. Do not grant CREATEROLE on a
-production or shared application cluster. The admin database
-is `postgres`. CI verifies the actual server version, role and pg_trgm
-availability before building. For another local PG18 port, set repository
-variable `ERPFORALL_CI_PG_PORT`. Do not point this at a production cluster.
+Normal/advanced create a private native PostgreSQL 18 cluster in the
+owned run directory, as the non-root runner user. Server binaries are
+discovered at `/usr/lib/postgresql/18/bin` (override `ERPFORALL_PG_BIN`).
+No Docker database, service restart, existing role, stored password or
+fixed host port is used. A random loopback port and per-attempt password
+are chosen and masked; verify the connected server's data directory,
+major version, test administrator identity and pg_trgm before compiling.
+System-function ACL integration fixtures need a PostgreSQL administrator
+inside the isolated cluster. This is not a superuser on any host-managed
+database. The separate host-managed PG18 service and its roles/credentials
+are left intact. The disposable cluster alone uses relaxed durability
+settings and bounded resources.
 
-Provide the password in environment secret `ERPFORALL_CI_PG_PASSWORD`
-(restricted to erpforall-rust-review) or create the runner user's
-`~/.config/erpforall/ci-pg-password` with mode 0600 and a single line.
-The secret takes precedence. Never commit the password or DSN in this public
-repository. No service restart is needed for the file. CI sets an exact
-`ERP_TESTKIT_RUN_ID` for the run. On success/failure it drops only test and
-template databases that have the expected testkit name, that exact run tag
-and ownership by the CI role. Other runs, untagged databases and system
-databases are not touched. The native service stays running; no cluster
-settings or other databases are changed. The remaining run files and target
-are cleaned up as before. Hard kills can require inspecting leftover tagged
-or untagged test databases manually.
+Test cleanup stops only the verified owned postgres process and removes
+the entire private cluster (all test databases, roles, WAL and logs) and
+Cargo target immediately after tests; final cleanup retires remaining
+run resources after artifact upload. No global Docker prune, Cargo home
+deletion, existing database or role cleanup. Hard kills may require
+inspecting abandoned owned directories; never delete a live cluster or
+signal an unrelated process.
 
 ## Manual fallback before workflow availability
 
