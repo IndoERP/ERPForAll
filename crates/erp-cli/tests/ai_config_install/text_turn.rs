@@ -120,7 +120,10 @@ fn browser_text_turn_requires_csrf_and_budget_then_returns_metered_provider_text
             .set_cell("model", Cell::Str("local-model".into()))
             .set_cell("period", Cell::Str("day".into()))
             .set_cell("token_limit", Cell::Int(1))
-            .set_cell("cost_limit", Cell::BigInt(erp_sdk::BigInt::from_i64(100000)));
+            .set_cell(
+                "cost_limit",
+                Cell::BigInt(erp_sdk::BigInt::from_i64(100000)),
+            );
         setup
             .env()
             .records("ai.budget")
