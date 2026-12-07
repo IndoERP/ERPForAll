@@ -103,7 +103,8 @@ fn internal_user_can_maintain_references_but_not_operational_rows() {
         let env = features.env();
         for group in [
             "stock.group_stock_multi_locations",
-            "stock.group_tracking_owner",
+            "stock.group_stock_production_lot",
+            "stock.group_stock_tracking_owner",
         ] {
             erp_addon_base::ir_config_setting::toggle_group(&env, &mut features, group, true)
                 .await

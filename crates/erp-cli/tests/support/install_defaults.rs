@@ -66,6 +66,7 @@ pub const ACCOUNT: &[(&str, &[&str])] = &[
             "menu_batch_payment_purchases",
             "menu_batch_payment_sales",
             "menu_board_journal_1",
+            "menu_budget_account_group",
             "menu_consolidation_groups",
             "menu_consolidation_root",
             "menu_consolidation_runs",
@@ -115,8 +116,10 @@ pub const ACCOUNT: &[(&str, &[&str])] = &[
          AND d.model = 'ir.actions.act_window' AND d.name LIKE 'action\\_move\\_%\\_type' ORDER BY d.name",
         &[
             "action_move_in_invoice_type=account.move/[('move_type', '=', 'in_invoice')]/{'default_move_type': 'in_invoice'}",
+            "action_move_in_receipt_type=account.move/[('move_type', '=', 'in_receipt')]/{'default_move_type': 'in_receipt'}",
             "action_move_in_refund_type=account.move/[('move_type', '=', 'in_refund')]/{'default_move_type': 'in_refund'}",
             "action_move_out_invoice_type=account.move/[('move_type', '=', 'out_invoice')]/{'default_move_type': 'out_invoice'}",
+            "action_move_out_receipt_type=account.move/[('move_type', '=', 'out_receipt')]/{'default_move_type': 'out_receipt'}",
             "action_move_out_refund_type=account.move/[('move_type', '=', 'out_refund')]/{'default_move_type': 'out_refund'}",
         ],
     ),

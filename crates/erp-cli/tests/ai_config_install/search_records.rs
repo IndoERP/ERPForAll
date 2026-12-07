@@ -115,6 +115,7 @@ fn session_search_reads_only_allowed_purchase_orders_through_audited_rpc() {
             );
         }
         tx.commit().await.unwrap();
+        drop(tx);
         let auth = Arc::new(
             Auth::new(orm.clone(), AuthConfig::DEFAULT, HashPool::global())
                 .await
@@ -181,6 +182,7 @@ fn session_search_reads_only_allowed_purchase_orders_through_audited_rpc() {
         let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
         assert_eq!(tx.query("SELECT COUNT(*) FROM erp_event.ir_audit_entry WHERE outcome='read_ok' AND model='purchase.order' AND method='web_search_read'",&[]).await.unwrap()[0].get::<_,i64>(0),1);
         tx.rollback().await.unwrap();
+        drop(tx);
         let mut session = auth
             .begin_session(
                 &cookie,
@@ -259,6 +261,7 @@ fn session_search_reads_only_allowed_purchase_orders_through_audited_rpc() {
             assert_eq!(relation.data().source().ids(), targets);
         }
         session.rollback().await.unwrap();
+        drop(session);
         let visible = run(tool(
             "report.job",
             json!(["name"]),
@@ -351,6 +354,7 @@ fn session_search_reads_only_allowed_purchase_orders_through_audited_rpc() {
             .await
             .unwrap();
         setup.commit().await.unwrap();
+        drop(setup);
         let clipped = run(tool(
             "purchase.order",
             json!(["state"]),

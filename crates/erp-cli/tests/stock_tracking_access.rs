@@ -102,9 +102,9 @@ fn internal_user_reads_quant_projections_but_cannot_manage_tracking() {
         let mut features = installed.begin(SUPERUSER_ID).await.unwrap();
         let env = features.env();
         for group in [
-            "stock.group_production_lot",
-            "stock.group_tracking_lot",
-            "stock.group_tracking_owner",
+            "stock.group_stock_production_lot",
+            "stock.group_stock_tracking_lot",
+            "stock.group_stock_tracking_owner",
         ] {
             erp_addon_base::ir_config_setting::toggle_group(&env, &mut features, group, true)
                 .await

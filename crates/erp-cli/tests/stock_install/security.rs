@@ -319,7 +319,7 @@ async fn enable_topology(orm: &Orm) {
     let env = tx.env();
     for group in [
         "stock.group_stock_multi_locations",
-        "stock.group_adv_location",
+        "stock.group_stock_adv_location",
     ] {
         erp_addon_base::ir_config_setting::toggle_group(&env, &mut tx, group, true)
             .await

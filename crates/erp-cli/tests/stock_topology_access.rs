@@ -103,7 +103,7 @@ fn internal_user_reads_topology_but_cannot_manage_it() {
         let env = features.env();
         for group in [
             "stock.group_stock_multi_locations",
-            "stock.group_adv_location",
+            "stock.group_stock_adv_location",
         ] {
             erp_addon_base::ir_config_setting::toggle_group(&env, &mut features, group, true)
                 .await

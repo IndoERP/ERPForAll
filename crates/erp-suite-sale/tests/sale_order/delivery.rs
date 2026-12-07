@@ -833,7 +833,10 @@ fn generated_shipments_ignore_saved_inventory_defaults() {
         let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
         admin(&mut tx).await;
         let env = tx.env();
-        for group in ["stock.group_tracking_owner", "stock.group_tracking_lot"] {
+        for group in [
+            "stock.group_stock_tracking_owner",
+            "stock.group_stock_tracking_lot",
+        ] {
             erp_addon_base::ir_config_setting::toggle_group(&env, &mut tx, group, true)
                 .await
                 .unwrap();
