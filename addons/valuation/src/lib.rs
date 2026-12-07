@@ -17,7 +17,7 @@ mod billing;
 pub mod costing;
 mod evidence;
 mod fiscal;
-mod journal;
+pub mod journal;
 mod ledger;
 pub mod lifecycle;
 mod production;

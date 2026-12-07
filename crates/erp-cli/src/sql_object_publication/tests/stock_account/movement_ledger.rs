@@ -195,6 +195,9 @@ pub(super) async fn exercise(orm: &Orm, company: i64, product: i64) {
         assert_eq!(r.get::<_, String>(5), "Movement");
         assert_eq!(r.get::<_, String>(6), "stock.cost.distribution");
     }
+    erp_addon_valuation::journal::require_projected_distributions(&mut tx, company, product, today)
+        .await
+        .unwrap();
     let pool = tx
         .query(
             "SELECT p.quantity,p.value,l.quantity,l.value,a.value FROM stock_cost_pool p

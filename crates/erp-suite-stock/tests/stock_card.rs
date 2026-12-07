@@ -802,6 +802,32 @@ fn a_receipt_and_a_delivery_give_opening_in_out_and_closing() {
 }
 
 #[test]
+fn expanding_a_product_excluded_by_the_report_filter_is_refused() {
+    run(async {
+        let f = setup().await;
+        let (_, visible_lines) = card(&f, f.clerk, f.company, MARCH, json!({"product_ids": [f.q]}))
+            .await
+            .unwrap();
+        let forbidden = product_line(&visible_lines, f.q);
+        let (opts, _) = card(&f, f.clerk, f.company, MARCH, json!({"product_ids": [f.p]}))
+            .await
+            .unwrap();
+        let mut tx = f.orm.begin(UserId::new(f.clerk).unwrap()).await.unwrap();
+        let env = tx
+            .env()
+            .with_company(f.company)
+            .unwrap()
+            .with_context([("tz", erp_sdk::Value::str("Asia/Jakarta"))]);
+        assert!(
+            runtime::report_expand(&env, &mut tx, &opts, forbidden["id"].as_str().unwrap(), 0)
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
 fn moves_before_the_period_make_the_opening_and_the_closing_meets_the_quants() {
     run(async {
         let f = setup().await;

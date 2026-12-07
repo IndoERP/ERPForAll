@@ -215,6 +215,50 @@ pub(crate) async fn project(tx: &mut Transaction, distribution: i64) -> Result<(
     Ok(())
 }
 
+/// Preflight for trusted internal valuation consumers, after authorizing the
+/// accounting/company scope. This is not an RPC. The cost distribution remains
+/// authoritative. Nonzero landed costs are conservatively refused because the
+/// current journal does not uniquely attribute them to their distribution.
+/// This is necessary, not sufficient, for a certified value report.
+pub async fn require_projected_distributions(
+    tx: &mut Transaction,
+    company: i64,
+    product: i64,
+    through: Date,
+) -> Result<()> {
+    let rows = tx
+        .query(
+            "SELECT EXISTS (
+                SELECT 1 FROM stock_cost_distribution d
+                JOIN stock_posting_book b ON b.id = d.book_id AND b.purpose = 'primary'
+                WHERE d.company_id = $1 AND d.product_id = $2 AND d.recognition_date <= $3
+                  AND NOT (d.event = 'landed_cost' AND d.value = 0 AND d.quantity = 0)
+                  AND 1 <> (
+                      SELECT COUNT(*) FROM stk_value_source s
+                      JOIN stk_value_journal j ON j.source_id = s.id
+                      WHERE s.origin_model = 'stock.cost.distribution' AND s.origin_id = d.id
+                        AND s.company_id = d.company_id AND s.product_id = d.product_id
+                        AND j.company_id = d.company_id AND j.product_id = d.product_id
+                        AND j.role = 'initial' AND j.quantity_delta = d.quantity
+                        AND j.booked_delta = d.value
+                  )
+            )",
+            &[&company, &product, &through],
+        )
+        .await?;
+    let missing: bool = rows
+        .first()
+        .ok_or_else(|| Error::invariant("Valuation journal coverage query returned no row."))?
+        .try_get(0)
+        .map_err(decode)?;
+    if missing {
+        return Err(Error::validation(
+            "Valuation journal coverage is incomplete. Use the cost distribution ledger; do not report a partial journal as inventory value.",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

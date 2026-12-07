@@ -359,11 +359,14 @@ async fn resolve(cx: &mut ReportCx<'_>, options: &Options) -> Result<Card> {
 
 impl Card {
     fn product_items(&self, product: Option<i64>) -> Vec<Json> {
-        match (product, &self.products) {
-            (Some(product), _) => vec![json!(["product_id", "=", product])],
-            (None, Some(ids)) => vec![json!(["product_id", "in", ids])],
-            (None, None) => vec![json!(["product_id.is_storable", "=", true])],
+        let mut items = vec![json!(["product_id.is_storable", "=", true])];
+        if let Some(ids) = &self.products {
+            items.push(json!(["product_id", "in", ids]));
         }
+        if let Some(product) = product {
+            items.push(json!(["product_id", "=", product]));
+        }
+        items
     }
 
     /// The done, active lines of the company for the product filter in `window`.
@@ -409,6 +412,29 @@ impl Card {
     }
 }
 
+/// Expansion and drill IDs are untrusted. Recheck both the product filter
+/// and the caller's product visibility before using them.
+async fn ensure_product_in_scope(cx: &mut ReportCx<'_>, card: &Card, product: i64) -> Result<()> {
+    if card.products.as_ref().is_some_and(|ids| !ids.contains(&product)) {
+        return Err(invalid("This product is not in the Stock Card scope."));
+    }
+    let visible = domain(vec![
+        json!(["id", "=", product]),
+        json!(["product_tmpl_id.is_storable", "=", true]),
+        json!(["active", "in", [true, false]]),
+    ])?;
+    let env = cx.env().clone();
+    if env
+        .records("product.product")?
+        .search_count(cx.tx(), &visible, None)
+        .await?
+        != 1
+    {
+        return Err(invalid("This product is not in the Stock Card scope."));
+    }
+    Ok(())
+}
+
 /// The product-unit quantity that moved `direction` in `window`, per product.
 async fn totals(
     cx: &mut ReportCx<'_>,
@@ -418,6 +444,7 @@ async fn totals(
     product: Option<i64>,
 ) -> Result<BTreeMap<i64, Decimal>> {
     let env = cx.env().clone();
+    let bound = cx.bounds().max_screen_lines;
     let mut items = card.line_items(product, window);
     items.extend(direction_items(direction, &card.locations));
     if !card.opts.lots.is_empty() {
@@ -430,11 +457,18 @@ async fn totals(
             cx.tx(),
             ReadGroup::new(domain(items)?)
                 .groupby(["product_id"])
-                .aggregates(["quantity_product_uom:sum"]),
+                .aggregates(["quantity_product_uom:sum"])
+                .limit(bound as u64 + 1),
         )
         .await?;
+    let rows = groups.rows();
+    if rows.len() > bound {
+        return Err(invalid(format!(
+            "Stock Card product groups exceed {SCREEN_SETTING}; narrow the scope."
+        )));
+    }
     let mut out = BTreeMap::new();
-    for row in groups.rows() {
+    for row in rows {
         out.insert(key(row.first())?, num(row.get(1))?);
     }
     if card.serial_lines.is_empty() {
@@ -477,6 +511,7 @@ async fn quants_now(
     card: &Card,
     product: Option<i64>,
 ) -> Result<BTreeMap<i64, Decimal>> {
+    let bound = cx.bounds().max_screen_lines;
     let mut items = vec![
         json!(["company_id", "=", card.company]),
         json!(["location_id", "in", card.locations]),
@@ -492,11 +527,18 @@ async fn quants_now(
             cx.tx(),
             ReadGroup::new(domain(items)?)
                 .groupby(["product_id"])
-                .aggregates(["quantity:sum"]),
+                .aggregates(["quantity:sum"])
+                .limit(bound as u64 + 1),
         )
         .await?;
+    let rows = groups.rows();
+    if rows.len() > bound {
+        return Err(invalid(format!(
+            "Stock Card product groups exceed {SCREEN_SETTING}; narrow the scope."
+        )));
+    }
     let mut out = BTreeMap::new();
-    for row in groups.rows() {
+    for row in rows {
         out.insert(key(row.first())?, num(row.get(1))?);
     }
     Ok(out)
@@ -1005,6 +1047,7 @@ async fn expand_product(
             ))
         })?;
     let card = resolve(cx, options).await?;
+    ensure_product_in_scope(cx, &card, pid).await?;
     refuse_serial_locations(cx, &card).await?;
     let env = cx.env().clone();
     let ctx = cell_cx(&card);
@@ -1519,9 +1562,15 @@ async fn drill_line(
         _ => return Err(invalid("This Stock Card line has nothing to open.")),
     };
     let card = resolve(cx, options).await?;
+    ensure_product_in_scope(cx, &card, pid).await?;
     let env = cx.env().clone();
     let line_id = match via_serial {
         Some(child) => {
+            if !card.opts.lots.is_empty()
+                && !card.serial_lines.values().any(|ids| ids.contains(&child))
+            {
+                return Err(invalid("This serial row is not in the Stock Card lot filter."));
+            }
             let rows = env
                 .records(SERIAL)?
                 .search(

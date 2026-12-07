@@ -1,0 +1,36 @@
+# Integration review of PRs #246–#251 (DRAFT)
+
+This branch preserves the original PR commits and contains review remediations.
+It is not a merge approval. The human submitter must review and sign off under
+the repository's DCO rule. No production deployment is authorized.
+
+| PR | Remediation | Remaining acceptance criteria |
+| --- | --- | --- |
+| 246, 249 | Shared accounting rule engine; visible-document scope; combined/foreign-currency amounts marked unavailable. | Exact order attribution including non-order lines, currency policy, ACL behavior, consolidated invoice/bill integration tests, cache invalidation and list/form reads. |
+| 247 | Exclude common local secrets; tracked-source build context; deployment documentation and readiness smoke script. | Build and run the image with isolated PostgreSQL 18, verify addon identity, mount permissions, UI assets and upgrades. |
+| 248 | Infer legacy profile only from a sole complete binary pair; reject ambiguous choice; persist after successful restart; regression script. | Test old fast/release installations, profile switching, reset, clean-cache, interrupted rebuild and server reuse on supported hosts. |
+| 250 | Revalidate product/lot scope, bound aggregate groups and add a forged-expansion regression test. | Non-superuser and serial/lot tests, large-data query plans, historical corrections. |
+| 251 | Conservative consumer coverage guard; stock card remains quantity-only. | Historical backfill, landed-cost attribution, category evidence, unsupported costing events, GL reconciliation. No monetary reporting certification. |
+
+## Agent Kit verification
+
+Use the official [ERPForAll Agent Kit](https://github.com/IndoERP/erpforall-agent-kit).
+
+```sh
+erpforall-addon-graph impact $(git diff --name-only 41dc614a1e278f3a35f07d3d5b73cb3c4ea19ece)
+for addon in account sale_payment_status purchase_payment_status stock stock_card valuation; do
+  erpforall-addon-lint --strict "addons/$addon" --addons-path addons || exit 1
+done
+bash scripts/test-install-profile.sh
+cargo fmt --all -- --check
+python3 -I scripts/check-layers.py
+python3 -I scripts/affected-packages.py --base origin/main --format json
+scripts/check.sh -p erp-addon-account -p erp-addon-sale-payment-status -p erp-addon-purchase-payment-status -p erp-addon-stock-card -p erp-addon-stock -p erp-addon-valuation -p erp-suite-sale -p erp-suite-stock -p erp-cli --tests
+```
+
+Run with PostgreSQL 18 and cargo-nextest. The Cargo.lock change may expand the
+affected plan; verify the scope. Investigate seven reported baseline stock
+failures separately. Use the toolkit's test-level receipt before approving.
+No automated ERP build, integration test, Docker test, benchmark or toolkit
+lint has been run for this integrated revision. Keep the PR in draft until
+the acceptance criteria and DCO review are satisfied.
