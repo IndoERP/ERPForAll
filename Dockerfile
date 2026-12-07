@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
 # Single-node ERPForAll server image. Secrets and server.toml are never baked in: the operator
-# mounts them at /etc/erp (see docs/deployment.md). Build with: docker build -t erpforall:local .
+# mounts them at /etc/erp (see docs/docker-image.md).
+# Build from reviewed source: git archive HEAD | docker build -t erpforall:local -
 
 # 1. Rust: the erp server and the UI compiler that the web build calls.
 FROM rust:1.98.1-bookworm AS rust

@@ -2,3 +2,17 @@
 **/target
 **/node_modules
 web/dist
+
+# Local state and credentials are not part of the build context.
+.env
+.env.*
+**/.env
+**/.env.*
+**/server.toml
+**/state.env
+**/admin-password
+**/private/
+.erpforall/
+.kg/
+logs/
+**/logs/

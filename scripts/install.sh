@@ -155,12 +155,19 @@ if [ -f "$STATE_FILE" ]; then
 fi
 ROLE_OWNER="${DB_NAME}_owner"; ROLE_WEB="${DB_NAME}_web"; ROLE_NODE="${DB_NAME}_node"; ROLE_MAINT="${DB_NAME}_maint"
 CFG="$PRIV/server.toml"
-# A flag wins; else the profile this installation was built with; an installation from before BUILD_PROFILE was
-# recorded was built with release (the old default); a new installation uses local.
-if [ -n "$ARG_PROFILE" ]; then PROFILE="$ARG_PROFILE"
-elif [ -n "$BUILD_PROFILE" ]; then PROFILE="$BUILD_PROFILE"
-elif [ -n "$DATABASE_PHASE" ]; then PROFILE="release"
-else PROFILE="local"; fi
+# shellcheck source=scripts/install-profile.sh
+. "$ROOT/scripts/install-profile.sh"
+# Reset does not need a binary, including on an ambiguous legacy install.
+if [ "$RESET" = 1 ]; then
+  PROFILE=release
+else
+  PROFILE="$(select_install_profile "$ARG_PROFILE" "$BUILD_PROFILE" "$DATABASE_PHASE" "$ROOT")" \
+    || die "Cannot identify the previous build profile; use --rebuild --fast or --rebuild --release."
+fi
+if [ "$RESET" = 0 ] && [ "$DATABASE_PHASE" = done ] && [ "$REBUILD" = 0 ] \
+   && [ -n "$ARG_PROFILE" ] && [ "$BUILD_PROFILE" != "$ARG_PROFILE" ]; then
+  die "Switch or enroll an installation profile with --rebuild --fast or --rebuild --release."
+fi
 CARGO_PROFILE_DIR="$PROFILE"
 ERP="$ROOT/target/$CARGO_PROFILE_DIR/erp"
 ERP_UI_COMPILER_BIN="$ROOT/target/$CARGO_PROFILE_DIR/erp-ui-compile"
@@ -266,7 +273,6 @@ build_binaries() {
   BUILD_SECONDS=$(( $(date +%s) - t0 ))
   [ -x "$ERP" ] && [ -x "$ERP_UI_COMPILER_BIN" ] || die "the build finished but $ERP or $ERP_UI_COMPILER_BIN is missing"
   say "  build time: ${BUILD_SECONDS}s ($first)"
-  [ ! -f "$STATE_FILE" ] || set_state BUILD_PROFILE "$PROFILE"
 }
 
 # ---- 4. web client ------------------------------------------------------------------------------
@@ -533,7 +539,10 @@ if [ "$DATABASE_PHASE" = done ]; then
     fi
     start_postgres
     start_server
-    [ "$DRY" = 1 ] || finish
+    if [ "$DRY" = 0 ]; then
+      set_state BUILD_PROFILE "$PROFILE"
+      finish
+    fi
     exit 0
   fi
   # Installed already: reuse everything, only start what is not running.
@@ -543,6 +552,7 @@ if [ "$DATABASE_PHASE" = done ]; then
   [ -x "$ERP" ] || die "$ERP is missing (the checkout was cleaned?). Run scripts/install.sh --reset --yes and install again."
   start_postgres
   start_server
+  set_state BUILD_PROFILE "$PROFILE"
   finish
   exit 0
 fi
