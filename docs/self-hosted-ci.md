@@ -70,7 +70,7 @@ CI uses fail-fast (a failure stops the iteration; successful RCs still require
 all scoped tests). Never use a shared build cache with untrusted jobs.
 
 Normal/advanced connect to the existing native PostgreSQL **18** service on
-`127.0.0.1:5432` as the dedicated login role `erpforall` with CREATEDB and
+`127.0.0.1:5435` (the runner default) as the dedicated login role `erpforall` with CREATEDB and
 without superuser, CREATEROLE, replication or BYPASSRLS. The admin database
 is `postgres`. CI verifies the actual server version, role and pg_trgm
 availability before building. For another local PG18 port, set repository

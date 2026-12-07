@@ -4,7 +4,7 @@
 # Sourced by ci-self-hosted.sh and ci-run-resources.sh.
 ci_pg_connect() {
   local port password password_file
-  port="${ERPFORALL_CI_PG_PORT:-5432}"
+  port="${ERPFORALL_CI_PG_PORT:-5435}"
   [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || {
     echo "Invalid ERPFORALL_CI_PG_PORT" >&2; return 2;
   }
@@ -19,7 +19,10 @@ ci_pg_connect() {
       400|600) ;;
       *) echo "CI PostgreSQL password file must have mode 0400 or 0600." >&2; return 2 ;;
     esac
-    IFS= read -r password < "$password_file" || [[ -n "$password" ]] || return 2
+    if ! IFS= read -r password < "$password_file" && [[ -z "$password" ]]; then
+      echo "CI PostgreSQL password file is empty: $password_file" >&2; return 2
+    fi
+    [[ -n "$password" ]] || { echo "CI PostgreSQL password file is empty: $password_file" >&2; return 2; }
   fi
   [[ -n "$password" && "$password" != *$'\n'* && "$password" != *$'\r'* ]] || {
     echo "Invalid CI PostgreSQL password" >&2; return 2;
