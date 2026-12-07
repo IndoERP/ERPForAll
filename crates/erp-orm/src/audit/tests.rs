@@ -389,3 +389,33 @@ fn account_lock_date_event_is_typed_and_bounded() {
         "Account lock-date audit date is outside PostgreSQL's date range."
     );
 }
+
+#[test]
+fn identity_rebase_event_encodes_both_identities() {
+    let old = erp_fields::Uuid::parse("11111111-1111-4111-8111-111111111111").unwrap();
+    let new = erp_fields::Uuid::parse("22222222-2222-4222-8222-222222222222").unwrap();
+    let event =
+        AttachmentIdentityRebased::new((u64::MAX, 1, old), (u64::MAX, 144_441, new)).unwrap();
+    assert_eq!(
+        AuthEvent::AttachmentIdentityRebased(event).to_json(),
+        serde_json::json!({"type":"attachment","event":"attachment.identity_rebased",
+        "old_system_identifier":"18446744073709551615","old_database_oid":1,
+        "old_incarnation":"11111111-1111-4111-8111-111111111111",
+        "new_system_identifier":"18446744073709551615","new_database_oid":144_441,
+        "new_incarnation":"22222222-2222-4222-8222-222222222222"})
+    );
+    let nil = erp_fields::Uuid::parse("00000000-0000-0000-0000-000000000000").unwrap();
+    for (a, b) in [
+        ((0, 1, old), (1, 1, new)),
+        ((1, 1, old), (1, 0, new)),
+        ((1, 1, nil), (1, 2, new)),
+        ((1, 1, old), (1, 2, old)),
+    ] {
+        let error = AttachmentIdentityRebased::new(a, b).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Programming);
+        assert_eq!(
+            error.message(),
+            "Attachment identity rebase audit requires two positive identities with distinct nonnil incarnations"
+        );
+    }
+}

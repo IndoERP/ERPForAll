@@ -3,7 +3,7 @@
 use crate::{
     CliError, Result,
     access::{pool_with_size, registry},
-    args::{AttachmentAction, AttachmentReasonArg, AttachmentTargetArgs},
+    args::{AttachmentAction, AttachmentReasonArg, AttachmentRebaseArgs, AttachmentTargetArgs},
     human,
 };
 use erp_addon_base::attachments::recovery::{self, Reason};
@@ -24,6 +24,7 @@ pub(crate) fn execute(action: &AttachmentAction) -> Result<String> {
                 "peer probe must use its dedicated operator runner",
             ));
         }
+        AttachmentAction::Rebase(args) => return human::runtime()?.block_on(rebase(args)),
         AttachmentAction::Inspect(t) => t,
         AttachmentAction::Claim(c) => &c.target,
         AttachmentAction::Status(s) => &s.target,
@@ -44,7 +45,7 @@ pub(crate) fn execute(action: &AttachmentAction) -> Result<String> {
         AttachmentAction::Claim(c) => c.resume.as_deref(),
         AttachmentAction::Status(s) => Some(s.operation.as_str()),
         AttachmentAction::Inspect(_) => None,
-        AttachmentAction::ProbeStore(_) => None,
+        AttachmentAction::ProbeStore(_) | AttachmentAction::Rebase(_) => None,
     }
     .map(Namespace::parse)
     .transpose()
@@ -83,6 +84,37 @@ fn owner_orm(
     Ok(builder.job_settings_source(Arc::new(source)).build()?)
 }
 
+/// Opens no store: the identity is one database row, and a copy's store may not be reachable yet.
+async fn rebase(args: &AttachmentRebaseArgs) -> Result<String> {
+    let config = human::config(&args.config)?;
+    let pool = pool_with_size(config.owner_connection(), 1)?;
+    let policy_pool = pool_with_size(config.owner_connection(), 1)?;
+    let orm = owner_orm(&pool, None, &policy_pool)?;
+    if !orm.check_audit_store().await?.is_ready() {
+        return Err(CliError::Execution(
+            "Attachment rebase requires a ready audit store; run erp audit maintain before retrying.".into(),
+        ));
+    }
+    let rebased = recovery::rebase(&orm).await?;
+    let (old, new) = (rebased.previous(), rebased.current());
+    let file = args.config.display();
+    Ok(format!(
+        "Recorded identity of {} replaced: cluster {}, OID {}, incarnation {} -> cluster {}, OID {}, incarnation {}\n\
+         Attachment maintenance stays refused until each store is claimed under the new identity:\n  \
+         erp attachments inspect --config {file} --store <store>\n  \
+         erp attachments claim --config {file} --store <store> --force --reason restore-primary --confirm <token>\n\
+         Isolate the database this copy came from, or give the copy its own store, before claiming.\n\
+         Restart the server after the last claim: its start schedules a fresh owner heartbeat.",
+        config.database(),
+        old.system_identifier(),
+        old.database_oid(),
+        old.incarnation(),
+        new.system_identifier(),
+        new.database_oid(),
+        new.incarnation(),
+    ))
+}
+
 async fn execute_async(
     action: &AttachmentAction,
     target: &AttachmentTargetArgs,
@@ -112,9 +144,9 @@ async fn execute_async(
         orm.check_audit_store().await?;
     }
     match action {
-        AttachmentAction::ProbeStore(_) => Err(invalid(
+        AttachmentAction::ProbeStore(_) | AttachmentAction::Rebase(_) => Err(invalid(
             "operation",
-            "peer probe must use its dedicated operator runner",
+            "peer probe and rebase must use their dedicated operator runners",
         )),
         AttachmentAction::Inspect(_) => {
             let inspected = recovery::inspect(&orm, &target.store).await?;

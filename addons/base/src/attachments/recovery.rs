@@ -4,16 +4,20 @@ use super::{
     ownership,
     runtime::{blob_error, col_error, runtime, store_by_key},
 };
+use erp_sdk::audit::{AttachmentIdentityRebased, AuthEvent};
 use erp_sdk::blob::{
     AttachmentStore, ContestState, Namespace, OwnerIdentity, OwnerMarker, OwnerState, OwnerVersion,
 };
-use erp_sdk::{BeginOptions, Error, Isolation, Orm, Result, SUPERUSER_ID, Transaction};
+use erp_sdk::{BeginOptions, Error, Isolation, Orm, Result, SUPERUSER_ID, Transaction, Uuid};
 use std::sync::Arc;
 
 const CHANGED: &str = "Attachment ownership snapshot changed; inspect and confirm again.";
 const IN_FLIGHT: &str = "An attachment ownership advancement is in flight; let the heartbeat settle it, then inspect and confirm again.";
 const ACTIVE: &str =
     "Attachment ownership recovery is active; resume its audited operation before maintenance.";
+const REBASE_UNRECORDED: &str = "This database has no recorded attachment ownership identity; the first ownership step records the current one, so there is nothing to rebase.";
+const REBASE_SAME: &str = "This database is the database its recorded attachment ownership identity names (same cluster and database OID), not a restored or cloned copy; nothing was changed.";
+const REBASE_ACTIVE: &str = "An attachment ownership recovery inherited from the database this copy came from is not completed and cannot be resumed under a new identity; complete it there and copy again. Nothing was changed.";
 fn decode<T>(r: std::result::Result<T, impl std::fmt::Display>) -> Result<T> {
     r.map_err(|e| col_error("attachment recovery", e))
 }
@@ -210,6 +214,84 @@ pub async fn inspect(orm: &Orm, key: &str) -> Result<Inspection> {
     i.owner = i.store.owner(&i.ns).await.map_err(blob_error)?;
     i.contest = i.store.contest_state(&i.ns).await.map_err(blob_error)?;
     Ok(i)
+}
+/// The identity a rebase replaced and the one it recorded.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Rebased {
+    previous: OwnerIdentity,
+    current: OwnerIdentity,
+}
+impl Rebased {
+    /// The identity of the database this copy came from.
+    pub fn previous(&self) -> &OwnerIdentity {
+        &self.previous
+    }
+    /// The physical identity of this database, with a fresh incarnation.
+    pub fn current(&self) -> &OwnerIdentity {
+        &self.current
+    }
+}
+/// Record the physical identity of a restored or cloned database, with a fresh incarnation.
+///
+/// Only the identity row changes. The owner markers each store row inherited still name the
+/// previous identity, so heartbeat and cleanup stay refused until every store is claimed again
+/// through [`inspect`] and [`begin`].
+/// # Errors
+/// Privilege errors; `User` when no identity is recorded or it already names this database;
+/// `Internal` while an inherited recovery is unfinished; an unready audit store; database errors.
+pub async fn rebase(orm: &Orm) -> Result<Rebased> {
+    let mut tx = begin_tx(orm).await?;
+    ownership::lock(&mut tx).await?;
+    require_owner(&mut tx).await?;
+    let rows = tx.query("SELECT p.system_identifier::text,(SELECT oid::int8 FROM pg_database WHERE datname=current_database()),i.system_identifier::text,i.database_oid,i.incarnation::text FROM pg_control_system() p LEFT JOIN ir_blob_owner_identity i ON i.singleton", &[]).await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| Error::db("Missing physical database identity"))?;
+    let system: String = decode(row.try_get(0))?;
+    let oid: i64 = decode(row.try_get(1))?;
+    let (Some(old_system), Some(old_oid), Some(old_incarnation)) = (
+        decode::<Option<String>>(row.try_get(2))?,
+        decode::<Option<i64>>(row.try_get(3))?,
+        decode::<Option<String>>(row.try_get(4))?,
+    ) else {
+        return Err(Error::user(REBASE_UNRECORDED));
+    };
+    if old_system == system && old_oid == oid {
+        return Err(Error::user(REBASE_SAME));
+    }
+    // An inherited operation names the previous identity: it could never be resumed here, and
+    // it would block every new claim.
+    let active = tx
+        .query(
+            "SELECT EXISTS(SELECT 1 FROM ir_blob_owner_recovery WHERE phase<>'completed')",
+            &[],
+        )
+        .await?;
+    if decode::<bool>(active[0].try_get(0))? {
+        return Err(Error::internal(REBASE_ACTIVE));
+    }
+    let previous = ownership::owner_identity(&old_system, old_oid, &old_incarnation)?;
+    let incarnation = Namespace::random().map_err(blob_error)?;
+    let current = ownership::owner_identity(&system, oid, incarnation.as_str())?;
+    let audited = |i: &OwnerIdentity| -> Result<(u64, u32, Uuid)> {
+        Ok((
+            i.system_identifier(),
+            i.database_oid(),
+            Uuid::parse(i.incarnation().as_str())?,
+        ))
+    };
+    tx.audit_auth(AuthEvent::AttachmentIdentityRebased(
+        AttachmentIdentityRebased::new(audited(&previous)?, audited(&current)?)?,
+    ))?;
+    let replaced = tx.execute("UPDATE ir_blob_owner_identity SET system_identifier=$1::text::numeric,database_oid=$2,incarnation=$3::text::uuid WHERE singleton", &[&system, &oid, &incarnation.as_str()]).await?;
+    if replaced != 1 {
+        return Err(Error::db(
+            "Attachment identity rebase did not replace exactly one row",
+        ));
+    }
+    tx.commit().await?;
+    Ok(Rebased { previous, current })
 }
 async fn audit(tx: &mut Transaction, id: i64, phase: &str) -> Result<()> {
     tx.audit_attachment_claim(phase, id).await

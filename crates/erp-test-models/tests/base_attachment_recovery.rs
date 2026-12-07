@@ -439,6 +439,116 @@ async fn recovery_refuses_generation_overflow_and_identity_change() {
     f.h.cleanup().await.unwrap();
 }
 
+async fn system_tx(f: &Fixture) -> erp_sdk::Transaction {
+    f.h.orm()
+        .begin_opts(BeginOptions::new(PrincipalHint::system()).isolation(Isolation::ReadCommitted))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn rebase_records_a_copied_database_and_claim_readmits_maintenance() {
+    const CHANGED: &str = "Attachment ownership database identity changed; neutralize or rebase the clone before maintenance.";
+    let f = fixture(external_limits()).await;
+    f.h.orm().check_audit_store().await.unwrap();
+    let e = recovery::rebase(f.h.orm()).await.unwrap_err();
+    assert_eq!(e.kind(), erp_sdk::ErrorKind::UserError);
+    assert_eq!(
+        e.message(),
+        "This database has no recorded attachment ownership identity; the first ownership step records the current one, so there is nothing to rebase."
+    );
+    admit_cleanup(f.h.orm()).await;
+    let e = recovery::rebase(f.h.orm()).await.unwrap_err();
+    assert_eq!(e.kind(), erp_sdk::ErrorKind::UserError);
+    assert_eq!(
+        e.message(),
+        "This database is the database its recorded attachment ownership identity names (same cluster and database OID), not a restored or cloned copy; nothing was changed."
+    );
+    // A restored or templated copy keeps the recorded row and gets another OID.
+    let db = f.h.db().client().await.unwrap();
+    db.execute("UPDATE ir_blob_owner_identity SET database_oid=1", &[])
+        .await
+        .unwrap();
+    let e = recovery::inspect(f.h.orm(), "main").await.unwrap_err();
+    assert_eq!(e.message(), CHANGED);
+    let rebased = recovery::rebase(f.h.orm()).await.unwrap();
+    assert_eq!(rebased.previous().database_oid(), 1);
+    assert_ne!(rebased.current().database_oid(), 1);
+    assert_ne!(
+        rebased.previous().incarnation(),
+        rebased.current().incarnation()
+    );
+    assert_eq!(scalar(&f.h,"SELECT count(*) FROM erp_event.ir_audit_entry e CROSS JOIN LATERAL jsonb_array_elements(e.events) j WHERE j->>'event'='attachment.identity_rebased' AND j->>'old_database_oid'='1' AND j->>'new_incarnation'=(SELECT incarnation::text FROM ir_blob_owner_identity)").await,1);
+    // The inherited markers still name the previous identity: nothing is admitted before a claim.
+    let mut tx = system_tx(&f).await;
+    let e = ownership::prepare(&mut tx, "main", Purpose::Heartbeat)
+        .await
+        .unwrap_err();
+    assert_eq!(e.message(), CHANGED);
+    tx.rollback().await.unwrap();
+    let mut tx = system_tx(&f).await;
+    let e = erp_addon_base::attachments::gc::check_cleanup(&mut tx, "main")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.message(),
+        "The attachment store failed: Attachment cleanup refused: database identity changed."
+    );
+    tx.rollback().await.unwrap();
+    drop(tx);
+    let inspected = recovery::inspect(f.h.orm(), "main").await.unwrap();
+    assert_eq!(inspected.identity(), rebased.current());
+    assert_eq!(
+        inspected.owner_marker().unwrap().identity().incarnation(),
+        rebased.previous().incarnation()
+    );
+    let claim = recovery::begin(f.h.orm(), &inspected, Reason::RestorePrimary)
+        .await
+        .unwrap();
+    claim.run(f.h.orm()).await.unwrap();
+    assert_eq!(
+        ownership::health(f.h.orm(), "main").await.unwrap(),
+        ownership::Health::Healthy
+    );
+    admit_cleanup(f.h.orm()).await;
+    let mut tx = system_tx(&f).await;
+    erp_addon_base::attachments::gc::check_cleanup(&mut tx, "main")
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    drop(tx);
+    f.h.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+async fn rebase_refuses_an_inherited_unfinished_recovery() {
+    let f = fixture(external_limits()).await;
+    contested(&f).await;
+    let inspected = recovery::inspect(f.h.orm(), "main").await.unwrap();
+    recovery::begin(f.h.orm(), &inspected, Reason::RestorePrimary)
+        .await
+        .unwrap();
+    let db = f.h.db().client().await.unwrap();
+    db.execute("UPDATE ir_blob_owner_identity SET database_oid=1", &[])
+        .await
+        .unwrap();
+    let e = recovery::rebase(f.h.orm()).await.unwrap_err();
+    assert_eq!(e.kind(), erp_sdk::ErrorKind::Internal);
+    assert_eq!(
+        e.message(),
+        "An attachment ownership recovery inherited from the database this copy came from is not completed and cannot be resumed under a new identity; complete it there and copy again. Nothing was changed."
+    );
+    assert_eq!(
+        scalar(
+            &f.h,
+            "SELECT count(*) FROM ir_blob_owner_identity WHERE database_oid=1"
+        )
+        .await,
+        1
+    );
+    f.h.cleanup().await.unwrap();
+}
+
 #[tokio::test]
 async fn recovery_on_selected_database_fences_the_previous_database() {
     use std::sync::Arc;

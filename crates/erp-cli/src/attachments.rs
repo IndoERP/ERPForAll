@@ -18,7 +18,10 @@ fn refused(text: impl Into<String>) -> CliError {
 pub(crate) fn execute(action: &AttachmentAction) -> Result<String> {
     let args = match action {
         AttachmentAction::ProbeStore(args) => args,
-        AttachmentAction::Inspect(_) | AttachmentAction::Claim(_) | AttachmentAction::Status(_) => {
+        AttachmentAction::Inspect(_)
+        | AttachmentAction::Claim(_)
+        | AttachmentAction::Status(_)
+        | AttachmentAction::Rebase(_) => {
             return crate::attachment_recovery::execute(action);
         }
     };

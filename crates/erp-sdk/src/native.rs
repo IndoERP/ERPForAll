@@ -170,10 +170,10 @@ pub use erp_registry::{Partition, PartitionDecl, PartitionInterval, PartitionRet
 pub mod audit {
     pub use erp_orm::audit::{
         AccountLockDateChanged, AccountLockField, ApiKeyIssued, ApiKeyRevoked, ApiKeysCollected,
-        AttachmentProbeRecorded, AuditError, AuditStoreState, AuthEvent, ElevationReason,
-        EmergencyReason, EmergencyRevocation, IdentityLink, KeyRouteScope, LinkedBy,
-        PasswordChanged, ProbeOutcome, RevokeCause, SecretRotated, SessionCause, SessionRevoked,
-        SuperuserAction, UserSessionsRevoked,
+        AttachmentIdentityRebased, AttachmentProbeRecorded, AuditError, AuditStoreState, AuthEvent,
+        ElevationReason, EmergencyReason, EmergencyRevocation, IdentityLink, KeyRouteScope,
+        LinkedBy, PasswordChanged, ProbeOutcome, RevokeCause, SecretRotated, SessionCause,
+        SessionRevoked, SuperuserAction, UserSessionsRevoked,
     };
 }
 
