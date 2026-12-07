@@ -28,7 +28,8 @@ A label and the environment gate in this workflow are not an authorization
 boundary against a pull request that modifies workflow files. Prefer an
 organization runner group restricted to selected trusted workflow refs
 (`IndoERP/ERPForAll/.github/workflows/ci.yml@refs/heads/main` and, only while
-reviewing this draft, the reviewed integration branch ref), if that control
+reviewing this draft, the reviewed integration branch ref and
+`IndoERP/ERPForAll/.github/workflows/ci.yml@refs/heads/release/v1.0-rc`), if that control
 is available to your organization. Restrict access and protect those refs.
 Do not attach a persistent, unrestricted runner to a public repository.
 If workflow-level runner restrictions are unavailable, use a disposable
@@ -93,9 +94,13 @@ successful self-hosted normal/advanced receipt. If the retired `dco` job
 is still a required status check, remove that check from the repository's
 branch protection or ruleset. Keep the technical and security checks in place.
 
-## Optional release candidate
+## Automatic release candidate
 
-After normal/advanced passes, select `release_candidate=true` on the manual
-workflow to package the same revision as a native release and Docker image
-archive. See [v1.0 release preparation](release-v1.md) for artifact names,
-receipt gates and limitations. Do not expose this runner to untrusted PRs.
+Only the dedicated `release/v1.0-rc` branch triggers automatic RC builds
+and publication. A push runs scoped **normal**, never full/advanced, with
+the exact packages from scripts/rc-packages.txt; after passing tests the
+runner packages the candidate and a separate hosted job publishes the
+pre-release and GHCR image. Add the release workflow ref to the allowed
+runner group and environment branches and protect the branch. For manual
+test-only runs on other branches leave `release_candidate=false`.
+See [release guide](release-v1.md).

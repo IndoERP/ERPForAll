@@ -1,85 +1,89 @@
-# ERPForAll v1.0 release preparation
+# ERPForAll v1.0 release candidates
 
-## Candidate, not stable release
+The maintainer advances the trusted `release/v1.0-rc` branch to an explicitly
+reviewed commit. Its push workflow automatically runs Agent Kit **normal**,
+builds the optimized Linux amd64 distribution and publishes a GitHub
+pre-release and GHCR image. Ordinary pull requests, pushes to main and
+untrusted branches never publish RCs. No full workspace test runs in this
+RC pipeline. The stable release process remains separate.
 
-The distribution version is `1.0.0-rc.g<12-character source SHA>`. The
-workspace Cargo version is still `0.1.0`: this candidate version identifies
-the tested distribution, not a claim that the compiled API is stable.
-No final v1.0 tag, GitHub Release, GHCR publication or production deployment
-is performed by this workflow. No multi-architecture build is claimed.
+## Scope and gates
 
-## Build on an isolated self-hosted runner
+- The self-hosted test job always uses the exact package set in
+  [rc-packages.txt](../scripts/rc-packages.txt), not an affected-plan fallback
+  to the full workspace. PostgreSQL 18 is disposable. Normal must pass for
+  the exact clean SHA. A basic, advanced/full or incomplete receipt is
+  refused by the RC packaging and publication gates.
+- The build uses `cargo build --release --locked` in Docker. This builds
+  the release binaries and dependencies, not the full workspace test suite.
+  It retains the 120 GiB disk guard and six release compile jobs. A
+  network-disabled, read-only runtime smoke checks binary startup and assets;
+  it does not claim database readiness.
+- Candidate artifacts keep source-SHA names (`1.0.0-rc.g<sha>`). The Cargo
+  workspace version remains 0.1.0. The publisher allocates the next unused
+  numeric tag (`v1.0.0-rc.1`, `v1.0.0-rc.2`, etc.), verifies checksums,
+  normal receipt, image ID, platform and revision, and publishes it as a
+  **pre-release**, never latest/stable. No production deployment occurs.
+- Publication runs in a separate fresh GitHub-hosted job with only
+  `contents: write` and `packages: write`. No release token is passed
+  to the self-hosted build. The publisher does not execute the built image.
+  Publication serializes globally, refuses stale branch heads and refuses
+  to reuse an existing RC tag for the same revision.
 
-Review the exact workflow SHA and protect runner access as described in
-[self-hosted CI](self-hosted-ci.md). Do not execute untrusted PRs on a runner
-sharing a Docker daemon or network with business systems. LLD, Docker,
-Rustup and cargo-nextest must be available to the runner user. The combined
-test and release job needs sufficient disk both for Cargo and Docker; the
-release script requires 120 GiB free at startup on the output and Docker
-volumes. This is a minimum, not a peak-usage guarantee. Default release
-compile parallelism is six jobs; do not prune unrelated Docker resources.
+## Runner and branch setup
 
-Dispatch CI for the reviewed integration branch with `level=normal` and
-the complete explicit package list in the runner guide, or `advanced` and
-an empty package list. Set `release_candidate=true`. The normal/advanced
-Agent Kit validation must pass first. The release script independently
-checks its receipt and refuses a different SHA, dirty worktree, basic-only
-or incomplete package scope.
+Use an isolated Linux x64 runner labeled `erpforall-rust`. Follow
+[self-hosted CI](self-hosted-ci.md), including runner group restrictions.
+Add `IndoERP/ERPForAll/.github/workflows/ci.yml@refs/heads/release/v1.0-rc`
+to the trusted workflow refs in the runner group and allow the branch in
+the `erpforall-rust-review` environment if restricted. Protect the release
+branch against untrusted writes. Do not give an unrestricted runner to
+public PRs or connect its Docker daemon to production services.
 
-If the Actions UI still exposes only the old workflow on main, do not
-dispatch it. On an isolated host, check out the reviewed revision and run
-Agent Kit normal or advanced with a receipt directory outside the checkout.
-Then use:
+To start an RC, advance only the release branch to a reviewed revision;
+normal checks, build and publication follow automatically. A manual rerun
+can select the same release branch, `level=normal`, and
+`release_candidate=true`. The package list is fixed for RCs regardless of
+the package input. For compile/test-only work on other branches, leave
+`release_candidate=false`.
 
-```sh
-export ERPFORALL_CI_RECEIPTS=/absolute/path/to/agent-kit-receipts
-bash scripts/build-release-candidate.sh /absolute/path/to/empty-output-directory
-```
+GitHub organization/repository Actions policies must permit the publisher's
+write-scoped GITHUB_TOKEN and GHCR package creation/update. The first GHCR
+package may be private by default; an authorized maintainer can make it
+public in its package settings if public pulls are desired. Never add a
+long-lived registry PAT to the self-hosted runner.
 
-The build uses `cargo build --release --locked` inside the Docker build,
-sets the binary build identity to the reviewed commit, and packages the
-native distribution from that same final runtime image (no second release
-compile). The UI addon selection matches the local installer. It runs a
-read-only, network-disabled container smoke for binary startup, assets and
-non-root user. This is not a database readiness or business-flow smoke.
+## Published outputs
 
-## Outputs
+- GitHub Releases: `v1.0.0-rc.N` with pre-release status. Native Linux amd64
+  binary, addons, assets, project licenses, matching source tarball,
+  BUILD.json, validation-receipt.json, RELEASE.json and SHA256SUMS.
+- GHCR: `ghcr.io/indoerp/erpforall:1.0.0-rc.N` and rolling
+  `ghcr.io/indoerp/erpforall:rc`. RELEASE.json records the image digest.
+  The publisher does not update `latest` or `1.0.0`.
+- Actions artifact: the original SHA-named candidate archives, including
+  the offline Docker tar.gz and original checksum manifest. It expires
+  after 14 days. The offline Docker archive is not duplicated into the
+  GitHub Release to avoid large-asset limits; pull from GHCR instead.
 
-- `erpforall-1.0.0-rc.g<sha>-linux-amd64.tar.gz`: optimized Linux x86_64
-  binary, addons, built assets, project licenses and deployment guide.
-- `erpforall-1.0.0-rc.g<sha>-linux-amd64.docker.tar.gz`: Docker image archive,
-  local tag `ghcr.io/indoerp/erpforall:1.0.0-rc.g<sha>`.
-- `erpforall-1.0.0-rc.g<sha>-source.tar.gz`: matching source, including
-  vendored source and license notices.
-- `BUILD.json`, `validation-receipt.json` and `SHA256SUMS`: provenance,
-  sanitized passing test receipt and artifact checksums.
+Verify the downloaded release files with `sha256sum -c SHA256SUMS`.
+Pull the immutable version or use the digest in RELEASE.json. The
+rolling rc alias advances only after the pre-release is published.
+If publication fails after reserving a tag, the draft release or tag
+may remain. Inspect the failed job and recover that incomplete release
+explicitly; the pipeline never overwrites an existing RC on retry.
+If publication succeeds but rolling alias update fails, the versioned
+release and image remain valid; inspect and repair the alias separately.
+The image is built against Debian bookworm; check native runtime library
+compatibility on other distributions. Use an isolated PostgreSQL 18
+database and [deployment.md](deployment.md).
 
-Download from the Actions run's candidate artifact. Verify the files before
-loading:
+## Stable v1.0.0 (separate)
 
-```sh
-sha256sum -c SHA256SUMS
-gzip -dc erpforall-1.0.0-rc.g*-linux-amd64.docker.tar.gz | docker load
-```
-
-The native binary is built against the Debian bookworm runtime environment;
-verify system-library compatibility on the target Linux distribution.
-Use PostgreSQL 18 and an isolated test database with the deployment guide.
-No image is pushed to a registry by this job, and no stable version is
-created. The image archive and other output files remain on the runner
-until its temporary storage is cleaned; Actions artifacts expire after 14 days.
-
-## Before the first stable release
-
-Resolve all review findings and tests for PR #252, including valuation
-coverage/backfill, costing events, exact invoice attribution and GL
-reconciliation. Run full advanced validation on the exact intended
-revision, test upgrade and rollback on a database copy, run the real
-PostgreSQL-backed Docker readiness and workflow smoke, validate the native
-artifact identity and UI assets, and review license obligations for
-redistributed dependencies. Confirm the product/workspace versioning
-strategy, API compatibility, migration policy and release notes with
-maintainers. Verify contribution rights, merge reviewed changes, and advance
-`stable` only after full tests pass per AGENTS.md. Only then prepare and
-approve `v1.0.0` publication and immutable image tags from that tested
-revision. Never promote a candidate merely because it compiled.
+Resolve accounting attribution, historical valuation/backfill, costing
+events and GL reconciliation; pass full advanced validation on the exact
+revision, test upgrades/rollback on a database copy, verify real
+PostgreSQL-backed Docker readiness, native addon identity, UI flows and
+redistribution obligations. Confirm API/migration/version policy, merge
+reviewed changes and advance stable under AGENTS.md. RC automation does not
+authorize a stable release.

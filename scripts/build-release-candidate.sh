@@ -23,37 +23,8 @@ jobs="${ERPFORALL_RELEASE_JOBS:-6}"
   echo "Set release jobs to an integer between 1 and 12" >&2; exit 2;
 }
 
-# A basic/compile-only receipt or a narrow unrelated test run is not enough.
-# The integration candidate must cover the affected business addons and CLI.
-python3 -I - "$receipt_dir" "$revision" "$out/validation-receipt.json" <<'PY'
-import json
-import pathlib
-import sys
-required = {
-    "erp-addon-account", "erp-addon-sale-payment-status",
-    "erp-addon-purchase-payment-status", "erp-addon-stock",
-    "erp-addon-stock-card", "erp-addon-valuation",
-    "erp-suite-sale", "erp-suite-stock", "erp-cli",
-}
-root, revision, output = sys.argv[1:]
-passed = []
-for path in pathlib.Path(root).rglob("receipt.json"):
-    r = json.loads(path.read_text())
-    if r.get("revision") != revision or r.get("verdict") != "passed" or not r.get("clean_tree"):
-        continue
-    scope = r.get("scope") or {}
-    if r.get("level") == "advanced" and scope.get("kind") == "workspace":
-        passed.append(r)
-    elif (r.get("level") == "normal" and scope.get("kind") == "packages"
-          and required.issubset(scope.get("packages", []))):
-        passed.append(r)
-if not passed:
-    sys.exit("Need a clean passing normal receipt with all integration packages, or advanced, for this exact revision.")
-# Export only the fields needed for provenance, not local paths or step logs.
-r = max(passed, key=lambda item: item.get("finished_utc", ""))
-safe = {k: r[k] for k in ("revision", "level", "verdict", "clean_tree", "scope", "finished_utc") if k in r}
-pathlib.Path(output).write_text(json.dumps(safe, indent=2) + "\n")
-PY
+# RC packaging accepts only normal tests for the exact package set and revision.
+python3 -I scripts/rc-release-gate.py receipt "$receipt_dir" "$revision" "$out/validation-receipt.json"
 
 # Disk guard: release build, native bundle and image archive can coexist.
 docker_root="$(docker info --format '{{.DockerRootDir}}')"

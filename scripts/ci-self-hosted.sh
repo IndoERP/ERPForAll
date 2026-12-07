@@ -5,6 +5,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 level="${ERPFORALL_CI_LEVEL:?Set basic, normal or advanced}"
 requested="${ERPFORALL_CI_PACKAGES:-}"
+if [[ "${ERPFORALL_RC:-false}" == true ]]; then
+  [[ "$level" == normal ]] || { echo "RC requires normal tests, not basic or advanced" >&2; exit 2; }
+  requested="$(paste -sd ' ' scripts/rc-packages.txt)"
+fi
 kit="${ERPFORALL_AGENT_KIT_DIR:?Missing Agent Kit checkout}"
 receipts="${ERPFORALL_CI_RECEIPTS:?Missing test receipt directory}"
 [[ -f "$kit/tools/test-levels.py" ]] || { echo "Agent Kit not found" >&2; exit 2; }

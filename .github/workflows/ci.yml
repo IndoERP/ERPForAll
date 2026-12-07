@@ -1,11 +1,11 @@
 # Public-repository CI: hosted runners do not compile the Rust workspace.
-# A maintainer must review a same-repository branch before manually dispatching
-# the isolated self-hosted validation job. Never route pull_request to it.
+# A maintainer must review a branch before dispatching it or advancing the
+# dedicated release branch. Never route pull_request to a self-hosted runner.
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, release/v1.0-rc]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -20,7 +20,7 @@ on:
         required: false
         default: ""
       release_candidate:
-        description: "After passing normal/advanced, package the v1.0 candidate (no publication)"
+        description: "On release/v1.0-rc only: normal tests, build and publish the RC"
         type: boolean
         default: false
 
@@ -83,6 +83,8 @@ jobs:
           set -euo pipefail
           bash -n scripts/ci-self-hosted.sh
           bash -n scripts/build-release-candidate.sh
+          bash -n scripts/publish-release-candidate.sh
+          python3 -I scripts/test-rc-release-gate.py
           if [ -f scripts/test-install-profile.sh ]; then
             for script in scripts/install.sh scripts/install-profile.sh scripts/test-install-profile.sh; do
               bash -n "$script"
@@ -94,13 +96,20 @@ jobs:
           fi
 
   rust-self-hosted:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'IndoERP/ERPForAll' && github.ref_type == 'branch'
+    needs: rust-static
+    if: >-
+      github.repository == 'IndoERP/ERPForAll' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref_type == 'branch') ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0-rc'))
     runs-on: [self-hosted, linux, x64, erpforall-rust]
+    outputs:
+      candidate_artifact: ${{ steps.package.outputs.name }}
     environment: erpforall-rust-review
     timeout-minutes: 360
     env:
-      ERPFORALL_CI_LEVEL: ${{ inputs.level }}
+      ERPFORALL_CI_LEVEL: ${{ github.event_name == 'push' && 'normal' || inputs.level }}
       ERPFORALL_CI_PACKAGES: ${{ inputs.packages }}
+      ERPFORALL_RC: ${{ github.event_name == 'push' || inputs.release_candidate }}
       AGENT_KIT_REVISION: bc516afbe4c40fab190d5b72abb24edfadf13e56
       RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
@@ -126,28 +135,28 @@ jobs:
           git -C "$ERPFORALL_AGENT_KIT_DIR" checkout --detach FETCH_HEAD
           test "$(git -C "$ERPFORALL_AGENT_KIT_DIR" rev-parse HEAD)" = "$AGENT_KIT_REVISION"
       - name: Validate candidate build request
-        if: inputs.release_candidate
-        env:
-          LEVEL: ${{ inputs.level }}
+        if: github.event_name == 'push' || inputs.release_candidate
         run: |
-          if [ "$LEVEL" = basic ]; then
-            echo "Release candidate packaging needs normal or advanced validation" >&2
+          if [ "$GITHUB_REF" != refs/heads/release/v1.0-rc ] || [ "$ERPFORALL_CI_LEVEL" != normal ]; then
+            echo "RC publication requires the trusted release/v1.0-rc branch and normal tests" >&2
             exit 2
           fi
       - name: Scoped Rust compilation, lint and tests
         run: bash scripts/ci-self-hosted.sh
       - name: Package tested release candidate on the dedicated runner
-        if: inputs.release_candidate
+        id: package
+        if: github.event_name == 'push' || inputs.release_candidate
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/erpforall-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           printf 'ERPFORALL_RELEASE_OUT=%s\n' "$out" >> "$GITHUB_ENV"
+          printf 'name=erpforall-v1.0-candidate-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           bash scripts/build-release-candidate.sh "$out"
       - name: Upload release candidate artifacts
-        if: success() && inputs.release_candidate
+        if: success() && (github.event_name == 'push' || inputs.release_candidate)
         uses: actions/upload-artifact@v4
         with:
-          name: erpforall-v1.0-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ steps.package.outputs.name }}
           path: ${{ env.ERPFORALL_RELEASE_OUT }}/*
           if-no-files-found: error
           compression-level: 0
@@ -163,6 +172,40 @@ jobs:
       - name: Remove test database for this run
         if: always()
         run: docker rm -f "erpforall-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >/dev/null 2>&1 || true
+
+  publish-rc:
+    needs: [rust-static, rust-self-hosted, plan, web]
+    if: >-
+      ${{ !cancelled() &&
+      github.repository == 'IndoERP/ERPForAll' &&
+      github.ref == 'refs/heads/release/v1.0-rc' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release_candidate)) &&
+      needs.rust-static.result == 'success' &&
+      needs.rust-self-hosted.result == 'success' &&
+      (needs.plan.result == 'success' || needs.plan.result == 'skipped') &&
+      (needs.web.result == 'success' || needs.web.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      packages: write
+    concurrency:
+      group: erpforall-v1-rc-publication
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download exact candidate artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.rust-self-hosted.outputs.candidate_artifact }}
+          path: ${{ runner.temp }}/erpforall-publisher-candidate
+      - name: Verify and publish numeric RC and GHCR image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-release-candidate.sh "$RUNNER_TEMP/erpforall-publisher-candidate"
 
   web:
     needs: plan

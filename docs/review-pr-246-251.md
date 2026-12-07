@@ -56,3 +56,15 @@ revision. It does not publish a stable release or image. See
 [release preparation](release-v1.md). Rust compilation, database readiness
 and accounting acceptance remain required; no artifact build has been run
 for this revision yet.
+
+## RC publication automation
+
+The dedicated release/v1.0-rc branch runs scoped normal tests only, using
+scripts/rc-packages.txt. Passing receipt and runtime build smoke gate a
+separate hosted publisher that allocates a numeric v1.0.0-rc.N pre-release,
+publishes its matching GHCR image and advances the rc alias. No stable
+release, main merge or production deployment follows automatically.
+The release branch, runner group and environment must remain trusted.
+See [release guide](release-v1.md). Full Rust compilation, normal tests,
+image build and publication are not claimed until the workflow reports
+their actual results.
