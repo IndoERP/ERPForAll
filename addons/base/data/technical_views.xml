@@ -447,7 +447,41 @@
   <record id="technical_act_server_form" model="ir.ui.view">
     <field name="name">ir.actions.server.technical.form</field>
     <field name="model">ir.actions.server</field>
-    <field name="arch" type="xml"><form record_mode="record"><field name="name"/><field name="model_id"/><field name="state"/><field name="usage"/><field name="sequence"/><field name="binding_model_id"/><field name="binding_type"/><field name="group_ids"/><field name="code" widget="code" options="{'mode': 'lua'}"/><field name="parent_id"/></form></field>
+    <field name="arch" type="xml">
+      <form record_mode="record">
+        <header>
+          <button name="create_action" type="object" string="Create Contextual Action" class="btn-primary" groups="base.group_system" invisible="binding_model_id or usage != 'ir_actions_server'"/>
+          <button name="unlink_action" type="object" string="Remove Contextual Action" groups="base.group_system" invisible="not binding_model_id"/>
+        </header>
+        <sheet>
+          <group string="Action">
+            <field name="name"/>
+            <field name="model_id"/>
+            <field name="state"/>
+            <field name="usage"/>
+            <field name="sequence"/>
+            <field name="parent_id"/>
+            <field name="group_ids"/>
+          </group>
+          <group string="Contextual Action">
+            <field name="binding_model_id" readonly="1"/>
+            <field name="binding_type" readonly="1"/>
+          </group>
+          <group string="Configuration">
+            <field name="update_path" invisible="state != 'object_write'" required="state == 'object_write'"/>
+            <field name="update_field_id" invisible="state != 'object_write'"/>
+            <field name="evaluation_type" invisible="state != 'object_write'"/>
+            <field name="update_boolean_value" invisible="state != 'object_write' or evaluation_type != 'value'"/>
+            <field name="update_m2m_operation" invisible="state != 'object_write' or evaluation_type != 'value'"/>
+            <field name="crud_model_id" invisible="state != 'object_create'"/>
+            <field name="link_field_id" invisible="state != 'object_create'"/>
+            <field name="value" string="Value or Luau expression" invisible="state not in ('object_write', 'object_create')"/>
+            <field name="code" string="Luau Code" widget="code" options="{'mode': 'lua'}" invisible="state != 'code'"/>
+            <field name="child_ids" invisible="state != 'multi'"/>
+          </group>
+        </sheet>
+      </form>
+    </field>
   </record>
   <record id="technical_act_server_search" model="ir.ui.view">
     <field name="name">ir.actions.server.technical.search</field>
