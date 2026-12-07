@@ -393,7 +393,10 @@ fn invoice_with_unlinked_commercial_item_has_unavailable_order_amounts() {
             )
             .await
             .unwrap();
-        invoice.call::<(), ()>(&mut tx, "action_post", ()).await.unwrap();
+        invoice
+            .call::<(), ()>(&mut tx, "action_post", ())
+            .await
+            .unwrap();
         assert_eq!(
             order.cell(&mut tx, "payment_status").await.unwrap(),
             text("unavailable")
