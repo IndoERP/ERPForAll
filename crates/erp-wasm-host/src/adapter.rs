@@ -643,11 +643,11 @@ fn element_value(data: &ColumnData, index: usize) -> Outcome<Value> {
             None => Value::False,
         },
         ColumnData::ColOptDateRange(v) => match v.get(index).ok_or_else(missing)? {
-            Some(range) => value_of(&ScalarValue::ValDateRange(range.clone()))?,
+            Some(range) => value_of(&ScalarValue::ValDateRange(*range))?,
             None => Value::False,
         },
         ColumnData::ColOptDatetimeRange(v) => match v.get(index).ok_or_else(missing)? {
-            Some(range) => value_of(&ScalarValue::ValDatetimeRange(range.clone()))?,
+            Some(range) => value_of(&ScalarValue::ValDatetimeRange(*range))?,
             None => Value::False,
         },
         _ => return Err(unsupported("this column kind")),
