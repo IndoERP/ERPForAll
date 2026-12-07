@@ -6,6 +6,7 @@ pub use erp_addon_account::order_payment::*;
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
     use super::*;
+    use erp_sdk::prelude::{Date, Decimal};
 
     fn d(value: i64) -> Decimal {
         Decimal::new(value, 0)
