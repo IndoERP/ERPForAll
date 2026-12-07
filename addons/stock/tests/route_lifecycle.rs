@@ -12,6 +12,31 @@ use erp_sdk::prelude::*;
 use erp_sdk::{Command, ErrorKind};
 use fixture::*;
 
+#[path = "support/feature_groups.rs"]
+mod feature_groups;
+
+erp_sdk::addon!(name = "test_stock_route_lifecycle", depends = ["stock"]);
+
+/// Schema-only external IDs used by feature admission, as in move_flow tests.
+#[model(
+    name = "ir.model.data",
+    description = "Model Data",
+    addon = "test_stock_route_lifecycle"
+)]
+pub struct ModelData {
+    #[field(char, required = true)]
+    pub name: Option<Arc<str>>,
+    #[field(char, required = true)]
+    pub model: Option<Arc<str>>,
+    #[field(char, required = true)]
+    pub module: Option<Arc<str>>,
+    #[field(many2one_reference, model_field = "model")]
+    pub res_id: i64,
+    #[field(boolean)]
+    pub noupdate: bool,
+}
+
+
 async fn route(tx: &mut Transaction, name: &str, company: Option<i64>) -> Records {
     create(
         tx,
@@ -439,14 +464,20 @@ async fn child_field_denial_rolls_back_a_direct_route_write() {
         &erp_addon_stock::ADDON,
         &erp_addon_web::ADDON,
         &erp_addon_reporting::ADDON,
+        &ADDON,
     ])
     .require_sql_objects([&erp_addon_stock::schema_guards::MANIFEST])
     .schema_sync_options(erp_testkit::SchemaSyncOptions::inline().lifecycle(true))
-    .policy(erp_testkit::FieldPolicy::new().deny("stock.rule", "active", FieldOp::Write))
+    .policy(
+        erp_testkit::FieldPolicy::new()
+            .deny("stock.rule", "active", FieldOp::Write)
+            .member(7, ["stock.group_adv_location"]),
+    )
     .build()
     .await
     .unwrap();
     let mut tx = h.begin().await.unwrap();
+    feature_groups::enable(&mut tx, "group_adv_location").await;
     let c = company(&mut tx, "A").await;
     let pt = picking_type(&mut tx, c, "Type").await;
     let dest = location(&mut tx, "Destination", "internal", None).await;
@@ -493,14 +524,20 @@ async fn inaccessible_company_labels_never_become_validation_diagnostics() {
         &erp_addon_stock::ADDON,
         &erp_addon_web::ADDON,
         &erp_addon_reporting::ADDON,
+        &ADDON,
     ])
     .require_sql_objects([&erp_addon_stock::schema_guards::MANIFEST])
     .schema_sync_options(erp_testkit::SchemaSyncOptions::inline().lifecycle(true))
-    .policy(erp_testkit::FieldPolicy::new().deny("res.company", "name", FieldOp::Read))
+    .policy(
+        erp_testkit::FieldPolicy::new()
+            .deny("res.company", "name", FieldOp::Read)
+            .member(7, ["stock.group_adv_location"]),
+    )
     .build()
     .await
     .unwrap();
     let mut tx = h.begin().await.unwrap();
+    feature_groups::enable(&mut tx, "group_adv_location").await;
     let a = company(&mut tx, "Private A").await;
     let b = company(&mut tx, "Private B").await;
     let pt = picking_type(&mut tx, b, "Type").await;
