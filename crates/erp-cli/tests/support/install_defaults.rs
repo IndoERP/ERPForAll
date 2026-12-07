@@ -47,9 +47,11 @@ pub const ACCOUNT: &[(&str, &[&str])] = &[
             "menu_action_account_payments_payable",
             "menu_action_account_payments_receivable",
             "menu_action_move_in_invoice_type",
+            "menu_action_move_in_receipt_type",
             "menu_action_move_in_refund_type",
             "menu_action_move_journal_line",
             "menu_action_move_out_invoice_type",
+            "menu_action_move_out_receipt_type",
             "menu_action_move_out_refund_type",
             "menu_action_payment_term",
             "menu_action_res_partner_bank_form",
@@ -64,6 +66,7 @@ pub const ACCOUNT: &[(&str, &[&str])] = &[
             "menu_batch_payment_purchases",
             "menu_batch_payment_sales",
             "menu_board_journal_1",
+            "menu_budget_account_group",
             "menu_consolidation_groups",
             "menu_consolidation_root",
             "menu_consolidation_runs",
@@ -113,8 +116,10 @@ pub const ACCOUNT: &[(&str, &[&str])] = &[
          AND d.model = 'ir.actions.act_window' AND d.name LIKE 'action\\_move\\_%\\_type' ORDER BY d.name",
         &[
             "action_move_in_invoice_type=account.move/[('move_type', '=', 'in_invoice')]/{'default_move_type': 'in_invoice'}",
+            "action_move_in_receipt_type=account.move/[('move_type', '=', 'in_receipt')]/{'default_move_type': 'in_receipt'}",
             "action_move_in_refund_type=account.move/[('move_type', '=', 'in_refund')]/{'default_move_type': 'in_refund'}",
             "action_move_out_invoice_type=account.move/[('move_type', '=', 'out_invoice')]/{'default_move_type': 'out_invoice'}",
+            "action_move_out_receipt_type=account.move/[('move_type', '=', 'out_receipt')]/{'default_move_type': 'out_receipt'}",
             "action_move_out_refund_type=account.move/[('move_type', '=', 'out_refund')]/{'default_move_type': 'out_refund'}",
         ],
     ),
@@ -133,8 +138,8 @@ pub const ACCOUNT: &[(&str, &[&str])] = &[
 ];
 
 /// The default removal strategies, shared locations, the MTO route, the topology version row
-/// and the main company's warehouse with its eight
-/// operation types, two of them active.
+/// and the main company's warehouse delivery rule. Operation type activation is checked
+/// separately because enabling Multiple locations changes the expected active types.
 pub const STOCK: &[(&str, &[&str])] = &[
     (
         "SELECT d.name || '=' || r.method || '/' || (r.name->>'en_US') FROM ir_model_data d \
@@ -158,6 +163,7 @@ pub const STOCK: &[(&str, &[&str])] = &[
             "stock_location_customers=customer/Customers/true/shared/1",
             "stock_location_inter_company=transit/Inter-company transit/false/shared/1",
             "stock_location_inventory=inventory/Virtual Locations/Inventory adjustment/true/shared/1",
+            "stock_location_kitting=production/Virtual Locations/Bundle Assembly/true/shared/1",
             "stock_location_scrap=inventory/Virtual Locations/Scrap/true/shared/1",
             "stock_location_suppliers=supplier/Vendors/true/shared/1",
             "stock_location_virtual=view/Virtual Locations/true/shared/1",
@@ -177,12 +183,6 @@ pub const STOCK: &[(&str, &[&str])] = &[
         &["stock_topology_version=0"],
     ),
     (
-        "SELECT w.name || '/' || w.code || '/' || count(t.id) FILTER (WHERE t.active)::text \
-         || '/' || count(t.id)::text FROM stock_warehouse w \
-         LEFT JOIN stock_picking_type t ON t.warehouse_id = w.id GROUP BY w.id ORDER BY w.id",
-        &["Main Company/Main/2/8"],
-    ),
-    (
         "SELECT w.code || '/' || s.action || '/' || s.procure_method || '/' || t.code \
          FROM stock_warehouse w JOIN stock_route r ON r.id = w.delivery_route_id \
          JOIN stock_rule s ON s.route_id = r.id AND s.company_id = w.company_id \
@@ -190,6 +190,26 @@ pub const STOCK: &[(&str, &[&str])] = &[
         &["Main/pull/make_to_stock/outgoing"],
     ),
 ];
+
+// Check both the number of generated types and their exact active identities. Counting alone
+// could let a wrong operation type become active in place of Internal Moves.
+const STOCK_WAREHOUSE_TYPES: &str = "SELECT w.name || '/' || w.code || '/' || count(t.id) FILTER (WHERE t.active)::text \
+     || '/' || count(t.id)::text || '/' || coalesce(string_agg(coalesce(t.generated_role, '?'), \
+     ',' ORDER BY t.sequence, t.id) FILTER (WHERE t.active), '') \
+     FROM stock_warehouse w LEFT JOIN stock_picking_type t ON t.warehouse_id = w.id \
+     GROUP BY w.id ORDER BY w.id";
+
+/// Fresh install: only receipts and deliveries are active.
+pub const STOCK_SINGLE_LOCATION: &[(&str, &[&str])] = &[(
+    STOCK_WAREHOUSE_TYPES,
+    &["Main Company/Main/2/8/in_type_id,out_type_id"],
+)];
+
+/// Multiple locations enables Internal Moves, without activating multi-step routes.
+pub const STOCK_MULTI_LOCATION: &[(&str, &[&str])] = &[(
+    STOCK_WAREHOUSE_TYPES,
+    &["Main Company/Main/3/8/in_type_id,int_type_id,out_type_id"],
+)];
 
 /// The Sales privilege and its groups, the access rows, the default team (no "Website" or "Point
 /// of Sale" team) and no menu of `sales_team` (B1).

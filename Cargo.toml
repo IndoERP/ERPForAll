@@ -25,6 +25,7 @@ members = [
     "addons/quality_control",
     "addons/stock_fleet",
     "addons/stock_mail",
+    "addons/stock_card",
     "addons/delivery",
     "addons/stock_delivery",
     "addons/product_expiry",
@@ -40,6 +41,7 @@ members = [
     "addons/account_mail",
     "addons/purchase",
     "addons/purchase_mail",
+    "addons/purchase_payment_status",
     "addons/purchase_three_way_match",
     "addons/sales_team",
     "addons/sale",
@@ -66,6 +68,7 @@ members = [
     "addons/hr_expense",
     "addons/documents_expense",
     "addons/sale_expense",
+    "addons/sale_payment_status",
     "addons/hr_timesheet",
     "addons/helpdesk_timesheet",
     "addons/sale_timesheet",
@@ -186,6 +189,7 @@ erp-addon-stock_barcode = { path = "addons/stock_barcode" }
 erp-addon-quality_control = { path = "addons/quality_control" }
 erp-addon-stock_fleet = { path = "addons/stock_fleet" }
 erp-addon-stock-mail = { path = "addons/stock_mail" }
+erp-addon-stock-card = { path = "addons/stock_card" }
 erp-addon-delivery = { path = "addons/delivery" }
 erp-addon-stock_delivery = { path = "addons/stock_delivery" }
 erp-addon-product_expiry = { path = "addons/product_expiry" }
@@ -201,6 +205,7 @@ erp-addon-account = { path = "addons/account" }
 erp-addon-account-mail = { path = "addons/account_mail" }
 erp-addon-purchase = { path = "addons/purchase" }
 erp-addon-purchase-mail = { path = "addons/purchase_mail" }
+erp-addon-purchase-payment-status = { path = "addons/purchase_payment_status" }
 erp-addon-purchase-three-way-match = { path = "addons/purchase_three_way_match" }
 erp-addon-sales_team = { path = "addons/sales_team" }
 erp-addon-sale = { path = "addons/sale" }
@@ -223,6 +228,7 @@ erp-addon-l10n-id-hr-payroll-bank = { path = "addons/l10n_id_hr_payroll_bank" }
 erp-addon-hr-expense = { path = "addons/hr_expense" }
 erp-addon-documents-expense = { path = "addons/documents_expense" }
 erp-addon-sale-expense = { path = "addons/sale_expense" }
+erp-addon-sale-payment-status = { path = "addons/sale_payment_status" }
 erp-addon-hr-timesheet = { path = "addons/hr_timesheet" }
 erp-addon-helpdesk-timesheet = { path = "addons/helpdesk_timesheet" }
 erp-addon-sale-timesheet = { path = "addons/sale_timesheet" }

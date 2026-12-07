@@ -49,10 +49,10 @@ the full workspace.
 
 ### What runs on a pull request
 
-The check on a pull request is light, so it fits a GitHub-hosted runner: formatting, layer checks and clippy for the
-packages your diff affects, and the web type check and tests when web files changed. Commit sign-off is optional.
-It does not run the Rust or database test suites. The maintainers run
-the full suite on their own hosts before `stable` moves to a `main` revision; a weekly run of the full workspace tests also runs here.
+The check on a pull request is light, so it fits a GitHub-hosted runner: Rust formatting, layer and Cargo metadata
+checks, shell regression checks, and web type checks and tests when affected. CI does not require commit sign-off.
+Rust compilation, Clippy and database tests run on a dedicated, manually dispatched self-hosted runner. See
+[Self-hosted CI](docs/self-hosted-ci.md). The maintainers run the full suite before `stable` moves to a `main` revision.
 Run the tests of the packages you change yourself (`scripts/check.sh -p <crate> --tests`) and say in the pull request
 what you ran.
 

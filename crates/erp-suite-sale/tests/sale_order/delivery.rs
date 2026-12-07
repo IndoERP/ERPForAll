@@ -832,6 +832,15 @@ fn generated_shipments_ignore_saved_inventory_defaults() {
         let (db, installed) = cloned_sales(true).await;
         let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
         admin(&mut tx).await;
+        let env = tx.env();
+        for group in [
+            "stock.group_stock_tracking_owner",
+            "stock.group_stock_tracking_lot",
+        ] {
+            erp_addon_base::ir_config_setting::toggle_group(&env, &mut tx, group, true)
+                .await
+                .unwrap();
+        }
         let salesperson = user(&mut tx, "delivery-default-sales", "group_sale_salesman").await;
         let inventory = user(&mut tx, "delivery-default-stock", "group_sale_salesman").await;
         let inventory_group = xmlid(&mut tx, "stock", "group_stock_user").await;
@@ -1364,7 +1373,9 @@ fn short_sales_delivery(always: bool, ask: bool) {
             .await
             .unwrap_err();
             assert!(
-                reassigned.message().contains("original demand"),
+                reassigned
+                    .message()
+                    .contains("retains its original product"),
                 "{reassigned}"
             );
             let replenished = tx.execute("UPDATE stock_quant SET quantity=quantity+1 WHERE company_id=$1 AND product_id=$2 AND location_id=$3", &[&world.company,&goods,&location]).await.unwrap();

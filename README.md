@@ -84,7 +84,7 @@ An addon declares dependencies in `manifest.toml` and contributes models, views,
 
 ## Contributing
 
-Sign off commits with `git commit -s` and include tests for behavior changes. Report security concerns through the private channel in the security policy.
+Include tests for behavior changes and contribute only material you have the right to license. Commit sign-off is optional. Report security concerns through the private channel in the security policy.
 
 [Contribution guide](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Discussions](https://github.com/IndoERP/ERPForAll/discussions) · [Agent toolkit](https://github.com/IndoERP/erpforall-agent-kit)
 

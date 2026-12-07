@@ -786,7 +786,15 @@ async fn partner_invoices_body() {
                 "move_type",
                 "in",
                 Value::list(
-                    ["out_invoice", "out_refund", "in_invoice", "in_refund"].map(Value::str)
+                    [
+                        "out_invoice",
+                        "out_refund",
+                        "in_invoice",
+                        "in_refund",
+                        "out_receipt",
+                        "in_receipt",
+                    ]
+                    .map(Value::str)
                 ),
             ),
         ])

@@ -72,7 +72,7 @@ try {
   await button(sidebar(first), "Open workspace").focus();
   await first.keyboard.press("Enter");
   await first.locator("[data-client-content] .discuss-workspace").waitFor();
-  assert.match(new URL(first.url()).pathname, /\/erp\/action-\d+$/);
+  assert.match(new URL(first.url()).pathname, /\/erp\/discuss-\d+$/);
   const route = first.url();
   const group = await choose(first, peers);
   await group.getByRole("textbox", { name: "Group name" }).fill(name);

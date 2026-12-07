@@ -168,6 +168,9 @@ async fn restore_legacy_shape(client: &Client, operations: &[i64]) -> Vec<i64> {
         DROP FUNCTION stock_move_counts();
         DROP FUNCTION stock_picking_eval_state();
         DROP FUNCTION stock_guard_location_bypass();
+        DROP TRIGGER stock_bundle_template_identity ON product_template;
+        DROP TRIGGER stock_bundle_variant_identity ON product_product;
+        DROP FUNCTION stock_guard_bundle_identity();
         DELETE FROM erp_schema_sql_object WHERE addon='stock';
         CREATE TEMP TABLE later_stock_security ON COMMIT DROP AS
             SELECT id,model,res_id FROM ir_model_data WHERE module='stock'

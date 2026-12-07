@@ -106,7 +106,7 @@ fn browser_text_turn_requires_csrf_and_budget_then_returns_metered_provider_text
         );
         let mut setup = retail.installed.begin(SUPERUSER_ID).await.unwrap();
         let uid = retail.users[0].get();
-        setup.execute("INSERT INTO ai_budget(name,company_id,provider_id,model,period,token_limit,cost_limit,input_rate,output_rate) SELECT 'Company',$1,id,'local-model','day',10000,10000,1000,2000 FROM ai_provider WHERE name='local'",&[&company]).await.unwrap();
+        setup.execute("INSERT INTO ai_budget(name,company_id,provider_id,model,period,token_limit,cost_limit,input_rate,output_rate) SELECT 'Company',$1,id,'local-model','day',100000,100000,1000,2000 FROM ai_provider WHERE name='local'",&[&company]).await.unwrap();
         let provider_id = setup
             .query("SELECT id FROM ai_provider WHERE name='local'", &[])
             .await
@@ -120,7 +120,10 @@ fn browser_text_turn_requires_csrf_and_budget_then_returns_metered_provider_text
             .set_cell("model", Cell::Str("local-model".into()))
             .set_cell("period", Cell::Str("day".into()))
             .set_cell("token_limit", Cell::Int(1))
-            .set_cell("cost_limit", Cell::BigInt(erp_sdk::BigInt::from_i64(10000)));
+            .set_cell(
+                "cost_limit",
+                Cell::BigInt(erp_sdk::BigInt::from_i64(100000)),
+            );
         setup
             .env()
             .records("ai.budget")
@@ -151,7 +154,7 @@ fn browser_text_turn_requires_csrf_and_budget_then_returns_metered_provider_text
         let mut setup = retail.installed.begin(SUPERUSER_ID).await.unwrap();
         setup
             .execute(
-                "UPDATE ai_budget SET token_limit=10000 WHERE user_id=$1",
+                "UPDATE ai_budget SET token_limit=100000 WHERE user_id=$1",
                 &[&uid],
             )
             .await
@@ -246,7 +249,7 @@ fn browser_text_turn_requires_csrf_and_budget_then_returns_metered_provider_text
                 .unwrap()[0]
                 .get(0);
             assert_eq!(state, "reserved");
-            let payload=json!({"object":"chat.completion","id":"fake-chat","model":"local-model","choices":[{"index":0,"message":{"role":"assistant","content":"Synthetic pong."},"finish_reason":"stop"}],"usage":{"prompt_tokens":11000,"completion_tokens":3,"total_tokens":11003}}).to_string();
+            let payload=json!({"object":"chat.completion","id":"fake-chat","model":"local-model","choices":[{"index":0,"message":{"role":"assistant","content":"Synthetic pong."},"finish_reason":"stop"}],"usage":{"prompt_tokens":110000,"completion_tokens":3,"total_tokens":110003}}).to_string();
             io.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",payload.len(),payload).as_bytes()).await.unwrap();
             (stale, route)
         });
@@ -255,7 +258,7 @@ fn browser_text_turn_requires_csrf_and_budget_then_returns_metered_provider_text
         assert_eq!(ok.status, 200, "{}", ok.body);
         assert_eq!(
             serde_json::from_str::<Value>(&ok.body).unwrap(),
-            json!({"text":"Synthetic pong.","model":"local-model","usage":{"input_tokens":11000,"output_tokens":3,"round_trips":1,"tool_calls":0}})
+            json!({"text":"Synthetic pong.","model":"local-model","usage":{"input_tokens":110000,"output_tokens":3,"round_trips":1,"tool_calls":0}})
         );
         let (mut stale, route) = upstream.await.unwrap();
         let refused = erp_addon_ai_base::ledger::reserve(
@@ -285,8 +288,8 @@ fn browser_text_turn_requires_csrf_and_budget_then_returns_metered_provider_text
             .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get::<_, String>(0), "settled");
-        assert_eq!(rows[0].get::<_, i64>(1), 11003);
-        assert_eq!(rows[0].get::<_, i64>(2), 11006);
+        assert_eq!(rows[0].get::<_, i64>(1), 110003);
+        assert_eq!(rows[0].get::<_, i64>(2), 110006);
         assert!(rows[0].get::<_, Option<String>>(3).is_none());
         assert!(
             rows[0].get::<_, bool>(4),

@@ -19,7 +19,8 @@ PORT=8069
 DB_NAME=erpforall_local
 CONTAINER=erpforall-local-postgres
 MODULES="$DEFAULT_MODULES"
-PROFILE="release"
+PROFILE=""
+ARG_PROFILE=""
 REBUILD=0
 CLEAN_CACHE=0
 RESET=0
@@ -62,7 +63,10 @@ Flags:
   --modules LIST      comma- or space-separated modules to install with demo data
                       (default: contacts hr account account_reporting stock sale sale_management purchase
                       sale_stock purchase_stock account_mail purchase_mail stock_mail product_mail)
-  --fast              build with Cargo's incremental `local` profile (faster rebuilds, smaller cache)
+  --fast              build with Cargo's incremental `local` profile (the default for a new install:
+                      faster rebuilds, smaller cache, slower server)
+  --release           build with the optimized `release` profile (slow rebuilds; for benchmarks)
+                      An installation keeps the profile it was built with unless one of these two is given.
   --rebuild           incrementally rebuild changed Rust/web code, sync addons, and restart without resetting DB
                       (it upgrades no module: the install guide says how to apply changed views and data)
   --clean-cache       remove stale debug/tmp caches and old hashed web bundles while keeping the active binary cache
@@ -98,7 +102,8 @@ while [ "$#" -gt 0 ]; do
     --pg-port) need_value "$@"; ARG_PG_PORT="$2"; shift 2 ;;
     --pg-container) need_value "$@"; ARG_CONTAINER="$2"; shift 2 ;;
     --modules) need_value "$@"; MODULES="$(printf '%s' "$2" | tr ',' ' ')"; shift 2 ;;
-    --fast) PROFILE="local"; shift ;;
+    --fast) ARG_PROFILE="local"; shift ;;
+    --release) ARG_PROFILE="release"; shift ;;
     --rebuild) REBUILD=1; shift ;;
     --clean-cache) CLEAN_CACHE=1; shift ;;
     --reset) RESET=1; shift ;;
@@ -139,7 +144,7 @@ sync_addons() {
 secret_write() { ( umask 077; cat > "$1" ); chmod 600 "$1"; }
 rand_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
-PG_MODE=""; PG_HOST=""; PG_PORT=""; PG_VOLUME=""; PG_CREATED=""; DATABASE_PHASE=""; BUILD_SECONDS=""
+PG_MODE=""; PG_HOST=""; PG_PORT=""; PG_VOLUME=""; PG_CREATED=""; DATABASE_PHASE=""; BUILD_SECONDS=""; BUILD_PROFILE=""
 if [ -f "$STATE_FILE" ]; then
   prev_db="$DB_NAME"; prev_port="$PORT"
   # shellcheck disable=SC1090
@@ -150,6 +155,19 @@ if [ -f "$STATE_FILE" ]; then
 fi
 ROLE_OWNER="${DB_NAME}_owner"; ROLE_WEB="${DB_NAME}_web"; ROLE_NODE="${DB_NAME}_node"; ROLE_MAINT="${DB_NAME}_maint"
 CFG="$PRIV/server.toml"
+# shellcheck source=scripts/install-profile.sh
+. "$ROOT/scripts/install-profile.sh"
+# Reset does not need a binary, including on an ambiguous legacy install.
+if [ "$RESET" = 1 ]; then
+  PROFILE=release
+else
+  PROFILE="$(select_install_profile "$ARG_PROFILE" "$BUILD_PROFILE" "$DATABASE_PHASE" "$ROOT")" \
+    || die "Cannot identify the previous build profile; use --rebuild --fast or --rebuild --release."
+fi
+if [ "$RESET" = 0 ] && [ "$DATABASE_PHASE" = done ] && [ "$REBUILD" = 0 ] \
+   && [ -n "$ARG_PROFILE" ] && [ "$BUILD_PROFILE" != "$ARG_PROFILE" ]; then
+  die "Switch or enroll an installation profile with --rebuild --fast or --rebuild --release."
+fi
 CARGO_PROFILE_DIR="$PROFILE"
 ERP="$ROOT/target/$CARGO_PROFILE_DIR/erp"
 ERP_UI_COMPILER_BIN="$ROOT/target/$CARGO_PROFILE_DIR/erp-ui-compile"
@@ -278,6 +296,7 @@ prepare_state() {
   mkdir -p "$PRIV"; chmod 700 "$PRIV"
   set_state DB_NAME "$DB_NAME"; set_state PORT "$PORT"; set_state PG_MODE "$PG_MODE"
   set_state PG_HOST "$PG_HOST"; set_state CONTAINER "$CONTAINER"; set_state PG_VOLUME "$PG_VOLUME"
+  set_state BUILD_PROFILE "$PROFILE"
   chmod 600 "$STATE_FILE"
   if [ "$PG_MODE" = docker ] && [ -z "$PG_PORT" ]; then PG_PORT="$(free_port 55432)"; fi
   set_state PG_PORT "$PG_PORT"
@@ -520,7 +539,10 @@ if [ "$DATABASE_PHASE" = done ]; then
     fi
     start_postgres
     start_server
-    [ "$DRY" = 1 ] || finish
+    if [ "$DRY" = 0 ]; then
+      set_state BUILD_PROFILE "$PROFILE"
+      finish
+    fi
     exit 0
   fi
   # Installed already: reuse everything, only start what is not running.
@@ -530,6 +552,7 @@ if [ "$DATABASE_PHASE" = done ]; then
   [ -x "$ERP" ] || die "$ERP is missing (the checkout was cleaned?). Run scripts/install.sh --reset --yes and install again."
   start_postgres
   start_server
+  set_state BUILD_PROFILE "$PROFILE"
   finish
   exit 0
 fi
