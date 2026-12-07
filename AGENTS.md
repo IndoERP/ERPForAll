@@ -51,8 +51,8 @@ subcommand help list what exists.
    do not add more. Do not paste code from other projects unless its licence allows it and you say where it came from.
 5. **Never claim what you did not run.** Report test and build results only if you ran them.
 6. **No secrets** in the repository, in logs or in test output.
-7. **DCO sign-off.** Every commit is signed off by the person who submits it (`git commit -s`). Agents do not sign
-   off on their own; the human submitter does.
+7. **Contribution rights.** Submit only code you have the right to license under the project's terms. DCO
+   sign-off (`git commit -s`) is optional and not a CI or merge prerequisite. Never fabricate another person's sign-off.
 8. **One topic per pull request**, small enough to review, against `main`.
 9. Match the surrounding style. `cargo fmt` and clippy with `-D warnings` must pass.
 

@@ -79,7 +79,7 @@ PostgreSQL-backed Docker readiness and workflow smoke, validate the native
 artifact identity and UI assets, and review license obligations for
 redistributed dependencies. Confirm the product/workspace versioning
 strategy, API compatibility, migration policy and release notes with
-maintainers. Obtain human DCO sign-offs, merge reviewed changes, and advance
+maintainers. Verify contribution rights, merge reviewed changes, and advance
 `stable` only after full tests pass per AGENTS.md. Only then prepare and
 approve `v1.0.0` publication and immutable image tags from that tested
 revision. Never promote a candidate merely because it compiled.

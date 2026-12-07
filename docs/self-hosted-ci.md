@@ -1,7 +1,7 @@
 # Rust verification on a self-hosted runner
 
-Hosted CI performs Rust formatting, layer and Cargo metadata checks, DCO,
-shell regression tests and affected web checks. It never runs Cargo
+Hosted CI performs Rust formatting, layer and Cargo metadata checks,
+shell regression tests and affected web checks. It does not require DCO sign-off. It never runs Cargo
 compilation, Clippy, nextest or workspace doctests. The previous scheduled
 and manual hosted full Rust build has been removed. Run advanced validation
 explicitly on an isolated self-hosted runner before promoting to stable.
@@ -87,11 +87,11 @@ erpforall-test basic --no-deploy \
 
 Then run normal with the same package list and an isolated PostgreSQL 18
 database configured using the testkit requirements. Review the receipt for
-the exact SHA and scope. DCO remains a human responsibility; do not disable
-the check or have the agent sign on behalf of a contributor. Hosted static
-success does not substitute for a successful self-hosted normal/advanced
-receipt. Update branch protection/check names with the maintainer's approval,
-not by silently replacing a required compilation gate with static checks.
+the exact SHA and scope. Commit sign-off is optional; never fabricate a
+contributor's attestation. Hosted static success does not substitute for a
+successful self-hosted normal/advanced receipt. If the retired `dco` job
+is still a required status check, remove that check from the repository's
+branch protection or ruleset. Keep the technical and security checks in place.
 
 ## Optional release candidate
 

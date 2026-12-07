@@ -1,8 +1,8 @@
 # Integration review of PRs #246–#251 (DRAFT)
 
 This branch preserves the original PR commits and contains review remediations.
-It is not a merge approval. The human submitter must review and sign off under
-the repository's DCO rule. No production deployment is authorized.
+It is not a merge approval. The submitter must review the changes and ensure
+contribution rights. Commit sign-off is optional. No production deployment is authorized.
 
 | PR | Remediation | Remaining acceptance criteria |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ affected plan; verify the scope. Investigate seven reported baseline stock
 failures separately. Use the toolkit's test-level receipt before approving.
 No automated ERP build, integration test, Docker test, benchmark or toolkit
 lint has been run for this integrated revision. Keep the PR in draft until
-the acceptance criteria and DCO review are satisfied.
+the technical and accounting acceptance criteria are satisfied.
 
 ## CI and review follow-up
 
@@ -45,8 +45,8 @@ test was added. No compilation result is claimed for the new revision.
 
 See [self-hosted CI](self-hosted-ci.md) for the new manual test workflow. Keep
 the branch in draft; the historical valuation/backfill and exact order
-allocation design remain unresolved. Obtain human DCO sign-off for all
-new non-merge commits after review, without rewriting the original PR commits.
+allocation design remain unresolved. Preserve the original PR commits.
+The maintainer has removed the mandatory DCO CI check; voluntary sign-offs remain valid.
 
 ## v1.0 packaging follow-up
 

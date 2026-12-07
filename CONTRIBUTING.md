@@ -1,6 +1,6 @@
 # Contributing to ERPForAll
 
-Thank you for helping. This page covers the licence of contributions, the sign-off, and how to build and test.
+Thank you for helping. This page covers the licence of contributions, optional sign-off, and how to build and test.
 
 ## Licence of contributions
 
@@ -14,8 +14,9 @@ licence, and no dependency whose licence `deny.toml` does not allow (`cargo deny
 
 ## Developer Certificate of Origin
 
-Every commit carries a sign-off line saying you have the right to submit it under the project licence, as defined by
-the [Developer Certificate of Origin 1.1](https://developercertificate.org/):
+A `Signed-off-by:` line is optional, not a CI or merge prerequisite. Contributors must still have the right to
+submit their changes under the project licence. If you choose to attest under the
+[Developer Certificate of Origin 1.1](https://developercertificate.org/), use:
 
 ```sh
 git commit -s
@@ -48,10 +49,10 @@ the full workspace.
 
 ### What runs on a pull request
 
-The check on a pull request is light, so it fits a GitHub-hosted runner: formatting, layer checks and clippy for the
-packages your diff affects, the web type check and tests when web files changed, and a check that every commit carries
-a `Signed-off-by:` line (`scripts/check-dco.py`). It does not run the Rust or database test suites. The maintainers run
-the full suite on their own hosts before `stable` moves to a `main` revision; a weekly run of the full workspace tests also runs here.
+The check on a pull request is light, so it fits a GitHub-hosted runner: Rust formatting, layer and Cargo metadata
+checks, shell regression checks, and web type checks and tests when affected. CI does not require commit sign-off.
+Rust compilation, Clippy and database tests run on a dedicated, manually dispatched self-hosted runner. See
+[Self-hosted CI](docs/self-hosted-ci.md). The maintainers run the full suite before `stable` moves to a `main` revision.
 Run the tests of the packages you change yourself (`scripts/check.sh -p <crate> --tests`) and say in the pull request
 what you ran.
 
@@ -77,13 +78,13 @@ checks can remain in their run logs.
 
 ## Pull requests
 
-- This project is built with AI agents alongside people. Contributions made by agents follow the same rules as any other; the person who submits the change adds the DCO sign-off.
+- This project is built with AI agents alongside people. The submitter remains responsible for contribution rights, review and testing. Sign-off is optional; do not attest on someone else's behalf.
 - One topic per pull request, with tests for the behaviour you change.
 - Errors fail loudly: no swallowed errors, no silent defaults; an unsupported case returns a clear error.
 - Keep the core small: business domains are addons, not core.
 - Run the formatting, lint and test commands above before you push.
 - Pull requests target `main`. An accepted pull request is reviewed by a maintainer and merged here on GitHub with a
-  merge commit: your commits, your authorship and your DCO sign-off stay, and the pull request shows as merged.
+  merge commit: your commits, authorship and any voluntary sign-offs stay, and the pull request shows as merged.
 - `main` is the integration branch and `stable` is the fully tested branch. The full test suite runs on the
   maintainers' hosts for a `main` revision before `stable` moves to it, so a change reaches `stable` some time after
   its merge. `stable` appears with the first full run that passes.
