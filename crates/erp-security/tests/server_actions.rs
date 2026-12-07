@@ -984,16 +984,114 @@ async fn warnings_refuse_the_run() {
 /// an action of another model than the active records', a runner returning something that is not
 /// an action, are refused.
 #[tokio::test]
+async fn duplicate_server_action_copies_the_selected_records_through_the_orm() {
+    let h = harness().await;
+    let client = connect(&h).await;
+    let seeded = seed(&client).await;
+    let orm = policy_orm(&h).await;
+    let first = record(
+        &h,
+        "x.partner",
+        vals(&[("name", s("Copy A")), ("city", s("First"))]),
+    )
+    .await;
+    let second = record(
+        &h,
+        "x.partner",
+        vals(&[("name", s("Copy B")), ("city", s("Second"))]),
+    )
+    .await;
+    let id = action(
+        &h,
+        "Duplicate selected",
+        seeded.partner_model,
+        "object_copy",
+        RawVals::new(),
+    )
+    .await;
+
+    assert!(
+        run(&orm, seeded.admin, id, "x.partner", &[])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        run(&orm, seeded.admin, id, "x.partner", &[first, second])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let rows = client
+        .query(
+            "SELECT name, city, count(*) FROM x_partner \
+             WHERE name IN ('Copy A', 'Copy B') GROUP BY name, city ORDER BY name",
+            &[],
+        )
+        .await
+        .unwrap();
+    let result: Vec<(String, String, i64)> = rows
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    assert_eq!(
+        result,
+        [
+            ("Copy A".to_owned(), "First".to_owned(), 2),
+            ("Copy B".to_owned(), "Second".to_owned(), 2),
+        ]
+    );
+    assert_eq!(
+        read(&h, "x.partner", first, "city").await,
+        Value::str("First")
+    );
+    assert_eq!(
+        read(&h, "x.partner", second, "city").await,
+        Value::str("Second")
+    );
+}
+
+#[tokio::test]
+async fn duplicate_server_action_group_does_not_grant_create_access() {
+    let h = harness().await;
+    let client = connect(&h).await;
+    let seeded = seed(&client).await;
+    let orm = policy_orm(&h).await;
+    let country = record(&h, "x.country", vals(&[("name", s("No duplicate"))])).await;
+    let id = action(
+        &h,
+        "Duplicate country",
+        seeded.country_model,
+        "object_copy",
+        RawVals::new().set_commands("group_ids", [Command::link(rid(seeded.group_runner))]),
+    )
+    .await;
+    // Membership admits the action, but the runner still lacks country creation rights.
+    let error = run(&orm, seeded.runner, id, "x.country", &[country])
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Access, "{error:?}");
+    let count: i64 = client
+        .query_one(
+            "SELECT count(*) FROM x_country WHERE name = 'No duplicate'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
 async fn unsupported_and_unknown_types() {
     let h = harness().await;
     let client = connect(&h).await;
     let seeded = seed(&client).await;
     let orm = policy_orm(&h).await;
     let partner = record(&h, "x.partner", vals(&[("name", s("P"))])).await;
-    for (state, task) in [
-        ("object_copy", "a later release"),
-        ("webhook", "a later release"),
-    ] {
+    {
+        let state = "webhook";
+        let task = "a later release";
         let id = action(&h, state, seeded.partner_model, state, RawVals::new()).await;
         // also without active records: these types are declared multi until they run
         for ids in [&[partner][..], &[]] {
