@@ -73,7 +73,18 @@ Never use a shared build cache with untrusted jobs.
 
 Normal/advanced connect to the existing native PostgreSQL **18** service on
 `127.0.0.1:5436` (the runner default) as the dedicated login role `erpforall` with CREATEDB and
-without superuser, CREATEROLE, replication or BYPASSRLS. The admin database
+CREATEROLE, without superuser, replication or BYPASSRLS. On the dedicated test
+cluster only, configure:
+```sql
+ALTER ROLE erpforall WITH CREATEDB CREATEROLE NOSUPERUSER NOREPLICATION NOBYPASSRLS;
+ALTER ROLE erpforall SET createrole_self_grant = 'set, inherit';
+```
+The second setting lets the test administrator inherit privileges of its newly
+created fixture roles and use SET ROLE. It does not grant privileges on
+pre-existing roles. Required by role/ownership/security integration tests.
+Preflight checks these settings and creates and switches to a probe role
+inside a transaction that is rolled back. Do not grant CREATEROLE on a
+production or shared application cluster. The admin database
 is `postgres`. CI verifies the actual server version, role and pg_trgm
 availability before building. For another local PG18 port, set repository
 variable `ERPFORALL_CI_PG_PORT`. Do not point this at a production cluster.

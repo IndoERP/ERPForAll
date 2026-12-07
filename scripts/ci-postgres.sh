@@ -47,11 +47,27 @@ ci_pg_preflight() {
   [[ "$major" == 18 ]] || {
     echo "PostgreSQL server major version 18 is required; detected $major. Set the port to the PG18 cluster." >&2; return 1;
   }
-  [[ "$info" == '18|t|f|f|f|f|t' ]] || {
-    echo "Use a dedicated non-superuser erpforall role with CREATEDB, without CREATEROLE/REPLICATION/BYPASSRLS, and install pg_trgm." >&2
+  [[ "$info" == '18|t|f|t|f|f|t' ]] || {
+    echo "Use the dedicated CI cluster: erpforall needs CREATEDB and CREATEROLE, without SUPERUSER/REPLICATION/BYPASSRLS, and pg_trgm must be available." >&2
     return 1
   }
-  echo "Native PostgreSQL 18 connected as erpforall (CREATEDB, non-superuser)."
+  # PostgreSQL 16+ gives CREATEROLE users ADMIN but not SET/INHERIT by default.
+  # CI fixtures create restricted roles, transfer object ownership, and switch
+  # to those roles. Check the login default rather than elevating the fixtures.
+  local self_grant probe
+  self_grant="$(ci_pg_psql -At -c "SELECT regexp_split_to_array(current_setting('createrole_self_grant'), '[[:space:],]+') @> ARRAY['set','inherit']")" || return 1
+  [[ "$self_grant" == t ]] || {
+    echo "CI role requires ALTER ROLE erpforall SET createrole_self_grant = 'set, inherit' on the dedicated test cluster." >&2
+    return 1
+  }
+  probe="ci_probe_$(ci_pg_run_id | tr '-' '_')"
+  # CREATE ROLE is transactional; a failing connection also rolls it back.
+  # No persistent role, object, or broad grant is created by preflight.
+  ci_pg_psql -q -c "BEGIN; CREATE ROLE $probe NOLOGIN; SET LOCAL ROLE $probe; RESET ROLE; ROLLBACK;" || {
+    echo "CI temporary role creation or SET ROLE preflight failed." >&2
+    return 1
+  }
+  echo "Native PostgreSQL 18 connected (CREATEDB, CREATEROLE, non-superuser; temporary role probe passed)."
   ci_pg_psql -At -c "SELECT 'max_connections=' || current_setting('max_connections') || ', max_locks_per_transaction=' || current_setting('max_locks_per_transaction')"
 }
 

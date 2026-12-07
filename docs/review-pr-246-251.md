@@ -110,3 +110,19 @@ retain the batch/link assertions and verify final state. The remaining normal
 tests were not executed. Collect failures in one normal run by default instead
 of stopping at the first failure, to reduce repeated rebuilds during repair.
 No test exclusions or release-gate changes. Cleanup succeeded in run #701.
+
+## PostgreSQL fixture roles follow-up
+
+The dedicated PostgreSQL 18 service was reachable, but the earlier preflight
+incorrectly prohibited CREATEROLE. Security/role integration fixtures in
+stock lines_schema, CLI native_http, uom_grants, sql_object_publication,
+and testkit read_only_role create temporary PostgreSQL roles, grant object
+privileges, and exercise ownership and SET ROLE. The CI database administrator
+therefore needs CREATEROLE and createrole_self_grant = 'set, inherit', while
+remaining NOSUPERUSER, NOREPLICATION and NOBYPASSRLS. Validate before building
+with a transactional CREATE ROLE/SET ROLE/ROLLBACK probe. The running #703
+job log was not yet downloadable; this correction follows verified fixture
+requirements, not a claim that every reported ACL failure has this cause.
+The existing cleanup continues to remove exact-run tagged databases only;
+fixture roles are cleaned by their tests, and failed tests can leave roles
+requiring separate inspection. Never perform global role or database cleanup.
