@@ -36,7 +36,6 @@ pub struct ModelData {
     pub noupdate: bool,
 }
 
-
 async fn route(tx: &mut Transaction, name: &str, company: Option<i64>) -> Records {
     create(
         tx,

@@ -427,7 +427,10 @@ fn pick_pack_ship_short_pick_limits_native_downstream_transfers_and_delivery_qua
         admin(&mut tx).await;
         let world = world(&mut tx).await;
         let env = tx.env().with_company(world.company).unwrap();
-        for group in ["stock.group_stock_multi_locations", "stock.group_adv_location"] {
+        for group in [
+            "stock.group_stock_multi_locations",
+            "stock.group_adv_location",
+        ] {
             erp_addon_base::ir_config_setting::toggle_group(&env, &mut tx, group, true)
                 .await
                 .unwrap();

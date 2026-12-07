@@ -269,9 +269,16 @@ impl SalesInvoiceItem {
         // Check the persisted component allocation after accounting's write, inside
         // the same savepoint. A deferred price recomputation must not leave an
         // incompatible draft behind, even when posting has not happened yet.
-        if ["price_unit", "quantity", "discount", "tax_ids", "product_id", "product_uom_id"]
-            .iter()
-            .any(|field| vals.contains(field))
+        if [
+            "price_unit",
+            "quantity",
+            "discount",
+            "tax_ids",
+            "product_id",
+            "product_uom_id",
+        ]
+        .iter()
+        .any(|field| vals.contains(field))
         {
             let ids = this.ids();
             return tx

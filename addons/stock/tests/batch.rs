@@ -978,16 +978,16 @@ async fn links_and_batch_identity_are_not_written_directly() {
     )
     .await;
     // a transfer in a batch keeps its type and company
-    for (field, target) in [("picking_type_id", f.manual_type), ("company_id", other_company)] {
+    for (field, target) in [
+        ("picking_type_id", f.manual_type),
+        ("company_id", other_company),
+    ] {
         let error = env
             .records("stock.picking")
             .unwrap()
             .browse([a])
             .unwrap()
-            .write(
-                &mut tx,
-                RawVals::new().set_cell(field, Cell::Id(target)),
-            )
+            .write(&mut tx, RawVals::new().set_cell(field, Cell::Id(target)))
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Validation, "{field} {error:?}");
@@ -1009,13 +1009,13 @@ async fn links_and_batch_identity_are_not_written_directly() {
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Validation, "{error:?}");
     // while it holds a transfer its type and company stay
-    for (field, target) in [("picking_type_id", f.manual_type), ("company_id", other_company)] {
+    for (field, target) in [
+        ("picking_type_id", f.manual_type),
+        ("company_id", other_company),
+    ] {
         let error = f
             .batches(&tx, batch)
-            .write(
-                &mut tx,
-                RawVals::new().set_cell(field, Cell::Id(target)),
-            )
+            .write(&mut tx, RawVals::new().set_cell(field, Cell::Id(target)))
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Validation, "{field} {error:?}");

@@ -35,7 +35,6 @@ pub struct ModelData {
     pub noupdate: bool,
 }
 
-
 fn builder() -> HarnessBuilder {
     Harness::builder([
         &erp_addon_base::ADDON,

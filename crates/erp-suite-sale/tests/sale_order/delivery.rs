@@ -1370,7 +1370,9 @@ fn short_sales_delivery(always: bool, ask: bool) {
             .await
             .unwrap_err();
             assert!(
-                reassigned.message().contains("retains its original product"),
+                reassigned
+                    .message()
+                    .contains("retains its original product"),
                 "{reassigned}"
             );
             let replenished = tx.execute("UPDATE stock_quant SET quantity=quantity+1 WHERE company_id=$1 AND product_id=$2 AND location_id=$3", &[&world.company,&goods,&location]).await.unwrap();

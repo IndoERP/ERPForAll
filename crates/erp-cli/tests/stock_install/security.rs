@@ -317,7 +317,10 @@ fn stock_security_installed_role_matrix_and_model_coverage() {
 async fn enable_topology(orm: &Orm) {
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
     let env = tx.env();
-    for group in ["stock.group_stock_multi_locations", "stock.group_adv_location"] {
+    for group in [
+        "stock.group_stock_multi_locations",
+        "stock.group_adv_location",
+    ] {
         erp_addon_base::ir_config_setting::toggle_group(&env, &mut tx, group, true)
             .await
             .unwrap();
