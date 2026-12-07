@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "description": "Pilot tasks and provisional discoverability targets; not measured baselines",
+  "tasks": [
+    {
+      "id": "stock-receipt-discovery",
+      "area": "Inventory",
+      "widths": [
+        1440,
+        390
+      ],
+      "maxInteractions": 25,
+      "fixture": "Disposable database with Stock installed; internal stock user, a warehouse with one-step receipt, one untracked product and vendor; no open receipt for this exercise.",
+      "task": "Receive five units of the fixture product from the vendor. Record the actual received quantity, complete the receipt, and find the completed transfer.",
+      "oracle": "Independent checker verifies exactly one completed fixture receipt, correct product, quantity, source and destination, and the expected stock increase. No extra receipt or unrelated write."
+    },
+    {
+      "id": "server-action-contextual",
+      "area": "Technical configuration",
+      "widths": [
+        1440,
+        390
+      ],
+      "maxInteractions": 30,
+      "fixture": "Disposable database after Server Action configuration improvement; administrator and ordinary user with checked rights; fixture contact and a safe editable field.",
+      "task": "Configure an action that updates the fixture contact's agreed field without writing a script. Offer it from the record's contextual menu, run it on the contact, then remove it from that menu.",
+      "oracle": "Independent checker verifies the exact intended field update, one binding to the action's model, final unbound action still exists, no extra record or permission change."
+    },
+    {
+      "id": "developer-context-discovery",
+      "area": "Developer tools",
+      "widths": [
+        1440,
+        390
+      ],
+      "maxInteractions": 12,
+      "fixture": "Disposable database after developer inspector improvement, internal user, a visible saved record; no restricted metadata deliberately exposed.",
+      "task": "Find developer mode, identify the current record's model and view, and copy its technical context for an issue report.",
+      "oracle": "Independent checker compares the model, real view and action identifiers against served metadata; verifies record identity and no raw record values, unauthorized fields, credentials or context in copied payload."
+    }
+  ]
+}
