@@ -193,8 +193,7 @@ pub const STOCK: &[(&str, &[&str])] = &[
 
 // Check both the number of generated types and their exact active identities. Counting alone
 // could let a wrong operation type become active in place of Internal Moves.
-const STOCK_WAREHOUSE_TYPES: &str =
-    "SELECT w.name || '/' || w.code || '/' || count(t.id) FILTER (WHERE t.active)::text \
+const STOCK_WAREHOUSE_TYPES: &str = "SELECT w.name || '/' || w.code || '/' || count(t.id) FILTER (WHERE t.active)::text \
      || '/' || count(t.id)::text || '/' || coalesce(string_agg(coalesce(t.generated_role, '?'), \
      ',' ORDER BY t.sequence, t.id) FILTER (WHERE t.active), '') \
      FROM stock_warehouse w LEFT JOIN stock_picking_type t ON t.warehouse_id = w.id \
