@@ -88,3 +88,13 @@ validation remains the RC gate. Receipts/artifacts are uploaded before
 deleting the run-owned output; no production service or global cache is
 pruned. The previous shared target is not automatically deleted because its
 ownership/use outside these jobs has not been verified.
+
+## Existing native PostgreSQL service
+
+Run 47766518837 passed hosted Rust static checks, but stopped before Rust
+tests because initdb/PostgreSQL 18 server binaries were not available in the
+runner's expected path. Use the maintainer-provisioned local erpforall login
+with CREATEDB instead. Credentials are supplied outside git; server version,
+role and extension preflight remain mandatory. Exact-run database tags and
+ownership restrict cleanup. Do not use a production cluster or broad database
+sweep. The prior 43 failures are still unverified until actual normal tests run.

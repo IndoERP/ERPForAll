@@ -11,7 +11,7 @@ explicitly on an isolated self-hosted runner before promoting to stable.
 Use an isolated Linux x86-64 VM, dedicated to ERPForAll, not a production
 server. A useful starting size is 16 CPU cores, 64 GiB RAM, 1 TiB NVMe.
 Install Git, Python 3.10+, Bash, rustup, lld, cargo-nextest, and native
-PostgreSQL 18 server binaries (for example the PGDG `postgresql-18` package).
+a running dedicated native PostgreSQL 18 server and PostgreSQL client `psql`.
 A Docker daemon is needed only for release images, not test databases.
 The CLI browser tests also need Chrome/Chromium system libraries; CI prepares
 the pinned Node/pnpm dependencies and UI compiler before testing. The runner needs outbound access for Cargo, Rustup, container images
@@ -69,17 +69,25 @@ The default is six Cargo build jobs and six nextest threads; configure
 CI uses fail-fast (a failure stops the iteration; successful RCs still require
 all scoped tests). Never use a shared build cache with untrusted jobs.
 
-Normal/advanced use a private native PostgreSQL 18 cluster created with
-`initdb` under the non-root runner user in the owned run directory. The
-server binds only to loopback on a dynamic port, uses a random password and
-has disposable-cluster-only durability settings. CI never starts/stops the
-host PostgreSQL service, uses a production DB, or changes its configuration.
-Use `ERPFORALL_PG_BIN` if server binaries are not in `/usr/lib/postgresql/18/bin`.
-The test trap stops and deletes the private cluster and target immediately;
-after artifact upload, an always-run step removes the remaining owned run
-directory. No global Docker prune, Cargo home deletion or service cleanup.
-Hard kills or host crashes can still require manual inspection of abandoned
-owned run directories; never delete a running cluster's data directory.
+Normal/advanced connect to the existing native PostgreSQL **18** service on
+`127.0.0.1:5432` as the dedicated login role `erpforall` with CREATEDB and
+without superuser, CREATEROLE, replication or BYPASSRLS. The admin database
+is `postgres`. CI verifies the actual server version, role and pg_trgm
+availability before building. For another local PG18 port, set repository
+variable `ERPFORALL_CI_PG_PORT`. Do not point this at a production cluster.
+
+Provide the password in environment secret `ERPFORALL_CI_PG_PASSWORD`
+(restricted to erpforall-rust-review) or create the runner user's
+`~/.config/erpforall/ci-pg-password` with mode 0600 and a single line.
+The secret takes precedence. Never commit the password or DSN in this public
+repository. No service restart is needed for the file. CI sets an exact
+`ERP_TESTKIT_RUN_ID` for the run. On success/failure it drops only test and
+template databases that have the expected testkit name, that exact run tag
+and ownership by the CI role. Other runs, untagged databases and system
+databases are not touched. The native service stays running; no cluster
+settings or other databases are changed. The remaining run files and target
+are cleaned up as before. Hard kills can require inspecting leftover tagged
+or untagged test databases manually.
 
 ## Manual fallback before workflow availability
 

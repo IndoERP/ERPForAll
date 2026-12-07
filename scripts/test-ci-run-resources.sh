@@ -12,13 +12,13 @@ mkdir "$tmp/other-service"
 touch "$tmp/other-service/keep"
 bash scripts/ci-run-resources.sh init
 run="$tmp/erpforall-ci-123456-2"
-mkdir -p "$run/target" "$run/pgdata" "$run/receipts" "$run/release"
-touch "$run/target/build" "$run/pgdata/test-data" "$run/receipts/receipt.json"
+mkdir -p "$run/target" "$run/receipts" "$run/release"
+touch "$run/target/build" "$run/receipts/receipt.json"
 if bash scripts/ci-run-resources.sh init 2>/dev/null; then
   echo "Existing directory was adopted" >&2; exit 1
 fi
 bash scripts/ci-run-resources.sh test-cleanup
-[[ ! -e "$run/target" && ! -e "$run/pgdata" && -f "$run/receipts/receipt.json" ]]
+[[ ! -e "$run/target" && -f "$run/receipts/receipt.json" ]]
 [[ -f "$tmp/other-service/keep" ]]
 printf 'wrong-owner\n' > "$run/.erpforall-owner"
 if bash scripts/ci-run-resources.sh cleanup 2>/dev/null; then

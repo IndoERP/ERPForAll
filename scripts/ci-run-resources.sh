@@ -17,23 +17,16 @@ owned() {
     && [[ "$(cat "$run/.erpforall-owner")" == "$owner" ]]
 }
 
-stop_database() {
-  # Never connect to or stop the machine's existing PostgreSQL service.
-  if [[ -f "$run/pgdata/postmaster.pid" ]]; then
-    local pg_bin
-    pg_bin="$(cat "$run/pg-bin")"
-    [[ -x "$pg_bin/pg_ctl" && ! -L "$run/pgdata" ]] || {
-      echo "Cannot verify the private PostgreSQL cluster for cleanup" >&2; return 1;
-    }
-    if ! "$pg_bin/pg_ctl" -D "$run/pgdata" -m fast -w -t 45 stop; then
-      # Only this run's disposable data directory may use immediate shutdown.
-      "$pg_bin/pg_ctl" -D "$run/pgdata" -m immediate -w -t 30 stop || return 1
-    fi
-  fi
-  if [[ -e "$run/pgdata/postmaster.pid" ]]; then
-    echo "Refusing to delete a PostgreSQL directory with a live/stale pid file; inspect manually" >&2
-    return 1
-  fi
+cleanup_database() {
+  [[ -e "$run/pg-ready" ]] || return 0
+  source "$(dirname "${BASH_SOURCE[0]}")/ci-postgres.sh"
+  [[ -f "$run/pg-ready" && ! -L "$run/pg-ready" && "$(cat "$run/pg-ready")" == "$(ci_pg_run_id)" ]] || {
+    echo "Refusing cleanup without the exact run marker" >&2; return 1;
+  }
+  ci_pg_connect
+  ci_pg_preflight
+  ci_pg_cleanup
+  rm -f -- "$run/pg-ready"
 }
 
 case "${1:-}" in
@@ -51,18 +44,18 @@ case "${1:-}" in
     ;;
   test-cleanup)
     owned || { echo "Refusing cleanup of an unowned run directory" >&2; exit 1; }
-    stop_database
-    rm -rf -- "$run/pgdata" "$run/pg-password" "$run/pg-bin" "$run/postgres.log" "$run/target"
+    cleanup_database
+    rm -rf -- "$run/target"
     # Only ignored output in the Actions checkout, not tracked source or host caches.
     if [[ "${GITHUB_WORKSPACE:-}" != "" && "$(pwd -P)" == "$(cd "$GITHUB_WORKSPACE" && pwd -P)" ]]; then
       git clean -qdX -f -- web addons logs
     fi
-    echo "Retired this run's PostgreSQL cluster and test build output; receipts retained for upload."
+    echo "Retired this run's tagged PostgreSQL databases and test build output; receipts retained for upload."
     ;;
   cleanup)
     if [[ ! -e "$run" && ! -L "$run" ]]; then exit 0; fi
     owned || { echo "Refusing cleanup of an unowned run directory" >&2; exit 1; }
-    stop_database
+    cleanup_database
     rm -rf -- "$run"
     echo "Retired remaining resources of this Actions attempt."
     ;;
