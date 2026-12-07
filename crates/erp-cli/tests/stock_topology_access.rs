@@ -98,6 +98,19 @@ fn internal_user_reads_topology_but_cannot_manage_it() {
             installed.post_commit
         );
         let installed = installed.orm;
+        // Activate the optional feature before checking ordinary-user model permissions.
+        let mut features = installed.begin(SUPERUSER_ID).await.unwrap();
+        let env = features.env();
+        for group in [
+            "stock.group_stock_multi_locations",
+            "stock.group_adv_location",
+        ] {
+            erp_addon_base::ir_config_setting::toggle_group(&env, &mut features, group, true)
+                .await
+                .unwrap();
+        }
+        features.commit().await.unwrap();
+        drop(features);
         let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
         let mut ids = Vec::new();
         for name in ["main_company", "group_system", "group_user"] {

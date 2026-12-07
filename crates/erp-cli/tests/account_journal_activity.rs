@@ -858,7 +858,11 @@ async fn trial_balance() {
         )
         .await
         .unwrap_err();
-    assert_eq!(error.message(), source_error.message());
+    assert_eq!(source_error.kind(), erp_sdk::ErrorKind::Access);
+    assert_eq!(
+        error.message(),
+        "Accounting access is required to view this financial report."
+    );
     drop(tx);
 
     // A source-row restriction can make visible books unbalanced; never bypass it to force totals.
@@ -1534,8 +1538,7 @@ fn partner_ledger_refuses_dates_before_existing_ledger_capture() {
     });
 }
 
-// The report must propagate the complete source-model refusal, including permitted groups.
-// Compare with an ordinary ORM read under the same principal, not a duplicated policy formatter.
+// Both the report feature gate and the source-model access check must refuse this principal.
 async fn assert_source_denial(tx: &mut Transaction, error: &Error) {
     let direct = tx
         .env()
@@ -1546,7 +1549,10 @@ async fn assert_source_denial(tx: &mut Transaction, error: &Error) {
         .unwrap_err();
     assert_eq!(direct.kind(), erp_sdk::ErrorKind::Access);
     assert_eq!(error.kind(), direct.kind());
-    assert_eq!(error.message(), direct.message());
+    assert_eq!(
+        error.message(),
+        "Accounting access is required to view this financial report."
+    );
 }
 
 async fn drill_values(env: &Env, tx: &mut Transaction, options: &Json, line: &Json) -> Vec<i64> {

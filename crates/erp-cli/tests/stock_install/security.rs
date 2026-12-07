@@ -19,6 +19,9 @@ const OPS: [(Operation, char); 4] = [
 // An independent behavioral oracle: employee / operator / manager, including inherited grants.
 const STOCK_MATRIX: &[(&str, [&str; 3])] = &[
     ("product.removal", ["r", "r", "r"]),
+    ("stock.bundle.availability", ["", "crud", "crud"]),
+    ("stock.bundle.order", ["", "crud", "crud"]),
+    ("stock.bundle.recipe", ["", "", ""]),
     ("stock.inventory.adjustment.new", ["", "", "crud"]),
     ("stock.location", ["r", "r", "crud"]),
     ("stock.location.policy", ["r", "r", "crud"]),
@@ -308,6 +311,18 @@ fn stock_security_installed_role_matrix_and_model_coverage() {
         }
         db.cleanup().await.unwrap();
     });
+}
+
+// Enable the optional topology features before exercising their record-level guards.
+async fn enable_topology(orm: &Orm) {
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = tx.env();
+    for group in ["stock.group_stock_multi_locations", "stock.group_adv_location"] {
+        erp_addon_base::ir_config_setting::toggle_group(&env, &mut tx, group, true)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
 }
 
 async fn set_batch_enabled(orm: &Orm, enabled: bool) {
@@ -840,6 +855,7 @@ fn stock_security_generated_company_rules_scope_real_records() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let installed = install(&db).await;
+        enable_topology(&installed).await;
         let users = roles(&installed).await;
         let a = xid(&installed, "base", "main_company").await;
         let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
@@ -998,6 +1014,7 @@ fn stock_security_route_changes_never_skip_records_of_hidden_companies() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let installed = install(&db).await;
+        enable_topology(&installed).await;
         let users = roles(&installed).await;
         let a = xid(&installed, "base", "main_company").await;
         let manager = xid(&installed, "stock", "group_stock_manager").await;
@@ -1908,6 +1925,7 @@ fn stock_security_operation_type_numbering_is_set_up_for_the_manager() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let installed = install(&db).await;
+        enable_topology(&installed).await;
         let users = roles(&installed).await;
         let a = xid(&installed, "base", "main_company").await;
         let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
@@ -2738,6 +2756,7 @@ fn stock_security_derived_assignments_refuse_context_defaults() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let installed = install(&db).await;
+        enable_topology(&installed).await;
         let users = roles(&installed).await;
         let company = xid(&installed, "base", "main_company").await;
         let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();

@@ -98,6 +98,20 @@ fn internal_user_reads_quant_projections_but_cannot_manage_tracking() {
             installed.post_commit
         );
         let installed = installed.orm;
+        // Activate the optional feature before checking ordinary-user model permissions.
+        let mut features = installed.begin(SUPERUSER_ID).await.unwrap();
+        let env = features.env();
+        for group in [
+            "stock.group_production_lot",
+            "stock.group_tracking_lot",
+            "stock.group_tracking_owner",
+        ] {
+            erp_addon_base::ir_config_setting::toggle_group(&env, &mut features, group, true)
+                .await
+                .unwrap();
+        }
+        features.commit().await.unwrap();
+        drop(features);
         // the compiled policy of the installed access data, as the server builds it
         let source = PolicySource::build(Arc::clone(installed.registry()), db.pool().clone())
             .await

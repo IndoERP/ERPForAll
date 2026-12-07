@@ -729,6 +729,13 @@ pub const MANIFEST: &[ModelCase] = &[
         PRODUCT_MANAGER,
     ),
     read_only(
+        "product.bundle.slot",
+        "product",
+        "Bundle Component",
+        ATTRIBUTE_BASIS,
+        PRODUCT_MANAGER,
+    ),
+    read_only(
         "product.combo.item",
         "product",
         "Product Combo Item",
@@ -1690,6 +1697,7 @@ impl Marker {
             "product.uom" => Marker::Char("barcode"),
             "product.pricelist.item" => Marker::Float("min_quantity"),
             "product.combo.item" => Marker::Float("extra_price"),
+            "product.bundle.slot" => Marker::Char("name"),
             "product.template.attribute.value" => Marker::Float("price_extra"),
             "product.template.attribute.line" => Marker::Bool("active"),
             "product.attribute"
@@ -2159,6 +2167,19 @@ impl<'a, 'f> Crud<'a, 'f> {
                 json!({"name": tag, "attribute_id": attribute})
             }
             "product.category" | "product.combo" => json!({"name": tag, "company_id": company}),
+            "product.bundle.slot" => {
+                let template = self.create_id(
+                    "product.template",
+                    json!({"name": parent, "type": "combo", "uom_id": base.uom}),
+                    &[],
+                );
+                json!({
+                    "name": tag,
+                    "product_tmpl_id": template,
+                    "default_product_id": self.make("product.product", tag, Co::Shared),
+                    "quantity": 1,
+                })
+            }
             "product.combo.item" => json!({
                 "combo_id": self.make("product.combo", &parent, Co::Shared),
                 "product_id": self.make("product.product", &parent, Co::Shared),

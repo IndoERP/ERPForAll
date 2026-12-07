@@ -427,13 +427,11 @@ fn pick_pack_ship_short_pick_limits_native_downstream_transfers_and_delivery_qua
         admin(&mut tx).await;
         let world = world(&mut tx).await;
         let env = tx.env().with_company(world.company).unwrap();
-        set_setting(
-            &mut tx,
-            "stock.group_stock_multi_locations",
-            Value::Bool(true),
-        )
-        .await;
-        set_setting(&mut tx, "stock.group_stock_adv_location", Value::Bool(true)).await;
+        for group in ["stock.group_stock_multi_locations", "stock.group_adv_location"] {
+            erp_addon_base::ir_config_setting::toggle_group(&env, &mut tx, group, true)
+                .await
+                .unwrap();
+        }
         let row = &tx
             .query(
                 "SELECT id,lot_stock_id,pick_type_id FROM stock_warehouse WHERE company_id=$1",
