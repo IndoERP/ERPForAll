@@ -11,7 +11,7 @@ cat > "$tmp/bin/psql" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "$PGHOST" == 127.0.0.1 && "$PGUSER" == erpforall && "$PGDATABASE" == postgres ]]
-[[ "$PGPORT" == "${MOCK_PORT:-5435}" && "$PGPASSWORD" == mock-test-only ]]
+[[ "$PGPORT" == "${MOCK_PORT:-5432}" && "$PGPASSWORD" == mock-test-only ]]
 if [[ "$*" == *server_version_num* ]]; then
   printf '%s\n' "${MOCK_INFO:-18|t|f|f|f|f|t}"
 elif [[ "$*" == *max_connections* ]]; then
@@ -35,7 +35,7 @@ if ci_pg_connect >/dev/null 2>&1; then echo "Accepted empty password file" >&2; 
 printf 'mock-test-only\n' > "$HOME/.config/erpforall/ci-pg-password"
 ci_pg_connect >/dev/null
 ci_pg_preflight
-export ERPFORALL_CI_PG_PORT=5432 MOCK_PORT=5432
+export ERPFORALL_CI_PG_PORT=5435 MOCK_PORT=5435
 ci_pg_connect >/dev/null
 ci_pg_preflight
 unset ERPFORALL_CI_PG_PORT MOCK_PORT
