@@ -94,6 +94,32 @@ impl Life {
         )
         .await?;
         let linked = row.related(tx, Self::TAG_IDS).await?.rec_ids().len();
+
+        // Exercise all five ABI1 relation commands. In particular, unlink
+        // a many2many relation without deleting its target, then explicitly
+        // delete a separately created target through the relation.
+        let other = children
+            .create(tx, vec![children.vals().set(LifeChild::NAME, "other")])
+            .await?;
+        let other_id = other.rec_ids()[0];
+        row.write(
+            tx,
+            row.vals().commands(Self::TAG_IDS, [Cmd::set([id, other_id])]),
+        )
+        .await?;
+        let set_count = row.related(tx, Self::TAG_IDS).await?.rec_ids().len();
+        row.write(tx, row.vals().commands(Self::TAG_IDS, [Cmd::unlink(id)]))
+            .await?;
+        let unlinked_count = row.related(tx, Self::TAG_IDS).await?.rec_ids().len();
+        let retained_child = row.related(tx, Self::CHILD_IDS).await?.rec_ids().len();
+        row.write(
+            tx,
+            row.vals().commands(Self::TAG_IDS, [Cmd::delete(other_id)]),
+        )
+        .await?;
+        let deleted_count = row.related(tx, Self::TAG_IDS).await?.rec_ids().len();
+        row.write(tx, row.vals().commands(Self::TAG_IDS, [Cmd::link(id)]))
+            .await?;
         row.write(tx, row.vals().commands(Self::TAG_IDS, [Cmd::clear()]))
             .await?;
         let dates = row.get(tx, Self::DATES).await?;
@@ -104,6 +130,11 @@ impl Life {
             "date_upper": dates.and_then(|range| range.upper()).map(|day| day.days()),
             "time_upper": times.and_then(|range| range.upper()).map(|time| time.micros()),
             "linked": linked,
+            "set_count": set_count,
+            "unlinked_count": unlinked_count,
+            "retained_child": retained_child,
+            "deleted_count": deleted_count,
+            "deleted_id": other_id.get(),
             "tags": row.related(tx, Self::TAG_IDS).await?.rec_ids().len(),
             "children": row.related(tx, Self::CHILD_IDS).await?.rec_ids().len(),
         }))

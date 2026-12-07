@@ -10,7 +10,7 @@ proof that the tests are green.
 | --- | --- | --- |
 | Model declarations | JSON, monetary, date_range, datetime_range, one2many, generated many2many | Valid/invalid declaration unit tests; actual installed package |
 | Runtime codecs | JSON and temporal ranges, including nullable values and exact timestamps | Scalar and column tests; actual guest ORM read/write roundtrip |
-| Guest relational API | Typed link, unlink, delete, clear and set | Lifecycle fixture exercises link and clear; remaining command and denied-operation cases required |
+| Guest relational API | Typed link, unlink, delete, clear and set | Lifecycle fixture exercises all five commands; denied-operation cases still required |
 | Lifecycle | Install a real unlinked guest, write/read data, upgrade and uninstall | PostgreSQL component test |
 | Frozen ABI | Do not silently reinterpret UUID, Xid8, TimestampTz, BigInt or binary as an ABI1 scalar | Existing native-field refusal tests |
 
