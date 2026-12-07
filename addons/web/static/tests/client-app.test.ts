@@ -728,7 +728,7 @@ test("systray user menu displays company and CSRF-protected logout", async () =>
   expect(header.querySelector(".company-menu-name")?.textContent).not.toBe("");
   const rowLabels = [...dropdown.querySelectorAll(".user-menu-row")].map(row => row.textContent ?? "");
   expect(rowLabels[0]).toContain("Shortcuts");
-  expect(rowLabels.slice(1)).toEqual(["My preferences", "Sign out"]);
+  expect(rowLabels.slice(1)).toEqual(["My preferences", "Activate developer mode", "Sign out"]);
 
   const logoutForm = dropdown.querySelector<HTMLFormElement>("form")!;
   expect(logoutForm.action).toContain("/erp/session/logout");
@@ -3632,6 +3632,33 @@ test("a window action domain may name uid", async () => {
   const root = host(); app = new HumanApp(root, bootstrap); await app.start();
   await vi.waitFor(() => expect(domains.length).toBeGreaterThan(0));
   expect(domains[0]).toEqual([["owner_id", "=", 2]]);
+});
+
+test("developer mode inspects the actual loaded form even without addon providers", async () => {
+  history.replaceState(null, "", "/erp/action-20/7?debug=1");
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => new Response(JSON.stringify(
+    path.endsWith("erp_load_web_menus") ? {
+      wire_major: 1, registry_version: "r1", roots: [10],
+      nodes: [{ module: null, id: 10, parent_id: null, label: "Notes", action_id: 20, children: [], icon: null }]
+    } : (path.endsWith("erp_load_web_action") || path.endsWith("erp_load_web_action_views")) ? actionMetadata(path, {
+      wire_major: 1, id: 20, name: "Notes", model: "test.note", target: "current",
+      views: [{ id: 2, type: "list" }, { id: 1, type: "form" }], domain: null, context: null
+    }, description) : path.endsWith("get_views") ? description
+      : path.endsWith("web_read") ? [{ id: 7, name: "Private fixture value" }] : []
+  ), { headers: { "Content-Type": "application/json" } })));
+  const root = host(); app = new HumanApp(root, bootstrap); await app.start();
+  const toggle = root.querySelector<HTMLButtonElement>(".debug-menu-button")!;
+  expect(toggle.closest<HTMLElement>(".debug-menu-container")?.hidden).toBe(false);
+  toggle.click();
+  const panel = () => root.querySelector<HTMLElement>(".debug-technical-inspector pre");
+  await vi.waitFor(() => expect(panel()).not.toBeNull());
+  const context = JSON.parse(panel()!.textContent!);
+  expect(context).toMatchObject({
+    model: "test.note", actionId: 20, viewId: 1, viewType: "form", recordId: 7, registryVersion: "r1",
+    fields: [{ name: "name", type: "char", required: true, readonly: false, relation: null }]
+  });
+  expect(panel()!.textContent).not.toContain("Private fixture value");
+  expect(panel()!.textContent).not.toContain("test-token-not-secret");
 });
 
 /// Second review pass: the developer menu appears with ?debug=1 and re-opening it disposes the earlier render.
