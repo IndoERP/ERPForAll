@@ -268,9 +268,11 @@ async fn served_node_offers_and_installs_account_and_stock() {
     assert_eq!(install(&fixture, "stock_account"), ["stock_account"]);
     check_defaults(&fixture, install_defaults::ACCOUNT).await;
     check_defaults(&fixture, install_defaults::STOCK).await;
+    check_defaults(&fixture, install_defaults::STOCK_SINGLE_LOCATION).await;
     // purchase on top of account: its order screens, line sub-views and settings page open too
     assert_eq!(install(&fixture, "purchase"), ["purchase"]);
     enable_optional_features(&fixture).await;
+    check_defaults(&fixture, install_defaults::STOCK_MULTI_LOCATION).await;
     assert_actions_open(&fixture, &["account", "stock", "purchase"]).await;
     // mail on top brings the bridges that give entries, orders and transfers their chatter; every
     // screen still opens with the chatter in its form
@@ -320,6 +322,8 @@ async fn served_node_offers_and_installs_account_and_stock() {
     }
     check_defaults(&fixture, install_defaults::ACCOUNT).await;
     check_defaults(&fixture, install_defaults::STOCK).await;
+    // Upgrading Base must preserve the enabled location setting and its active operation type.
+    check_defaults(&fixture, install_defaults::STOCK_MULTI_LOCATION).await;
     assert_actions_open(&fixture, &["account"]).await;
 
     // The value's analytic items use a different list from a journal item's dimensions.

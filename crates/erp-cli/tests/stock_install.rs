@@ -217,7 +217,10 @@ fn stock_installs_its_default_topology_records() {
         let db = TestDb::create().await.unwrap();
         let orm = install(&db).await;
 
-        for (sql, expected) in install_defaults::STOCK {
+        for (sql, expected) in install_defaults::STOCK
+            .iter()
+            .chain(install_defaults::STOCK_SINGLE_LOCATION)
+        {
             assert_eq!(strings(&orm, sql).await, *expected, "{sql}");
         }
         let unguarded = strings(
