@@ -133,6 +133,55 @@ async fn a_real_component_installs_upgrades_and_uninstalls_at_runtime() {
         "the registry before the install is untouched"
     );
 
+    // The package actually executes these types and relation commands on PostgreSQL.
+    let ctx = Context::from_pairs([("allowed_company_ids", Value::list([Value::Int(1)]))]);
+    let mut tx = installed.orm.begin_with(SUPERUSER_ID, ctx).await.unwrap();
+    let made = tx
+        .env()
+        .records(MODEL)
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                erp_sdk::RawVals::new().set_cell("name", erp_fields::Cell::Str("business".into())),
+            ],
+        )
+        .await
+        .unwrap();
+    let answer = call_method_json(&mut tx, &made, "exercise_business_fields", "null")
+        .await
+        .unwrap();
+    let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    let deleted_id = answer["deleted_id"].as_i64().unwrap();
+    assert!(deleted_id > 0);
+    assert_eq!(
+        answer,
+        serde_json::json!({
+            "payload": {"nested": [false, null, 9007199254740993_i64]},
+            "date_lower": -5, "date_upper": null,
+            "time_upper": 1709164800123456_i64,
+            "linked": 1, "tags": 0, "children": 1,
+            "set_count": 2, "unlinked_count": 1, "retained_child": 1,
+            "deleted_count": 0, "deleted_id": deleted_id,
+        })
+    );
+    assert_eq!(
+        made.cell(&mut tx, "payload").await.unwrap(),
+        erp_fields::Cell::Json(Arc::new(serde_json::json!({
+            "nested": [false, null, 9007199254740993_i64],
+        })))
+    );
+    let rows = tx
+        .query(
+            "SELECT count(*) FROM test_wasm_life_child WHERE id = $1",
+            &[&deleted_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows[0].get::<_, i64>(0), 0, "delete removes the target");
+    tx.commit().await.unwrap();
+    drop(tx);
+
     let upgraded = life
         .upgrade(&env(&installed.orm), package("1.1.0"))
         .await

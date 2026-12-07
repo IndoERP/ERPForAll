@@ -1092,8 +1092,57 @@ fn field_def(addon: &ModuleName, model: &str, field: &Value) -> Result<FieldDef>
             )));
         }
     }
+    // All metadata still passes the ordinary registry's relation, company,
+    // identifier and table ownership checks. A package may not choose an
+    // existing physical relation table; many2many names are registry-generated.
+    let name_attr = |key: &str| -> Result<Option<String>> {
+        attrs
+            .and_then(|a| a.get(key))
+            .map(|value| {
+                let what = format!("{model}.{name}: {key}");
+                let raw = value
+                    .as_str()
+                    .ok_or_else(|| unsupported(format!("{what}: expected a string")))?;
+                let text = unquote(addon, &what, raw)?;
+                if text.is_empty() {
+                    return Err(unsupported(format!("{what}: expected a non-empty name")));
+                }
+                Ok(text)
+            })
+            .transpose()
+    };
+    let required_name = |key: &str| -> Result<String> {
+        name_attr(key)?
+            .ok_or_else(|| unsupported(format!("field {model}.{name}: {kind_name} needs {key}")))
+    };
     let kind = match kind_name {
         "boolean" => KindDef::Boolean,
+        "json" => KindDef::Json,
+        "monetary" => KindDef::Monetary {
+            currency_field: name_attr("currency_field")?,
+        },
+        "one2many" => KindDef::One2many {
+            comodel: required_name("comodel")?,
+            inverse: required_name("inverse_name")?,
+        },
+        "many2many" => KindDef::Many2many {
+            comodel: required_name("comodel")?,
+            table: None,
+            ondelete: None,
+        },
+        "date_range" | "datetime_range" => {
+            let bounds = required_name("bounds")?;
+            let bounds = erp_fields::RangeBounds::parse(&bounds).ok_or_else(|| {
+                unsupported(format!(
+                    "field {model}.{name}: bounds must be \"[)\" or \"[]\""
+                ))
+            })?;
+            if kind_name == "date_range" {
+                KindDef::DateRange { bounds }
+            } else {
+                KindDef::DatetimeRange { bounds }
+            }
+        }
         "bigint" => KindDef::BigInt,
         "integer" => KindDef::Integer,
         "float" => KindDef::Float {
@@ -1170,8 +1219,8 @@ fn field_def(addon: &ModuleName, model: &str, field: &Value) -> Result<FieldDef>
         other => {
             return Err(unsupported(format!(
                 "field {model}.{name}: kind '{other}' (a WebAssembly addon declares boolean, \
-                 integer, float, selection, char, text, html, date, datetime and many2one fields \
-                 in this build)"
+                 integer, bigint, float, monetary, selection, char, text, html, date, datetime, \
+                 json, date_range, datetime_range, many2one, one2many and many2many fields in this build)"
             )));
         }
     };
@@ -1180,7 +1229,16 @@ fn field_def(addon: &ModuleName, model: &str, field: &Value) -> Result<FieldDef>
         let what = format!("{model}.{name}: {key}");
         match key.as_str() {
             "size" if kind_name == "char" => {}
-            "comodel" | "ondelete" if kind_name == "many2one" => {}
+            "comodel" if matches!(kind_name, "many2one" | "one2many" | "many2many") => {}
+            "ondelete" if kind_name == "many2one" => {}
+            "inverse_name" if kind_name == "one2many" => {}
+            "currency_field" if kind_name == "monetary" => {}
+            "bounds" if matches!(kind_name, "date_range" | "datetime_range") => {}
+            "relation" | "column1" | "column2" if kind_name == "many2many" => {
+                return Err(unsupported(format!(
+                    "field {model}.{name}: {key} is not available on package many2many fields; use a registry-generated relation table"
+                )));
+            }
             // read with the kind above
             "digits" if kind_name == "float" => {}
             "selection" if kind_name == "selection" => {}
@@ -4225,6 +4283,108 @@ mod tests {
             serde_json::json!({"groups": "\"base.group_system\""}),
         );
         assert_eq!(groups.unwrap().groups.as_deref(), Some("base.group_system"));
+    }
+
+    #[test]
+    fn business_field_declarations_use_existing_abi1_types() {
+        assert_eq!(
+            fields_of("json", serde_json::json!({})).unwrap().kind,
+            KindDef::Json
+        );
+        assert_eq!(
+            fields_of(
+                "monetary",
+                serde_json::json!({"currency_field": "\"currency_id\""}),
+            )
+            .unwrap()
+            .kind,
+            KindDef::Monetary {
+                currency_field: Some("currency_id".into()),
+            }
+        );
+        assert_eq!(
+            fields_of(
+                "one2many",
+                serde_json::json!({"comodel": "\"w.line\"", "inverse_name": "\"parent_id\""}),
+            )
+            .unwrap()
+            .kind,
+            KindDef::One2many {
+                comodel: "w.line".into(),
+                inverse: "parent_id".into(),
+            }
+        );
+        assert_eq!(
+            fields_of("many2many", serde_json::json!({"comodel": "\"w.tag\""}))
+                .unwrap()
+                .kind,
+            KindDef::Many2many {
+                comodel: "w.tag".into(),
+                table: None,
+                ondelete: None,
+            }
+        );
+        for (kind, expected) in [
+            (
+                "date_range",
+                KindDef::DateRange {
+                    bounds: erp_fields::RangeBounds::HalfOpen,
+                },
+            ),
+            (
+                "datetime_range",
+                KindDef::DatetimeRange {
+                    bounds: erp_fields::RangeBounds::HalfOpen,
+                },
+            ),
+        ] {
+            assert_eq!(
+                fields_of(kind, serde_json::json!({"bounds": "\"[)\""}))
+                    .unwrap()
+                    .kind,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn business_field_declarations_fail_closed_on_bad_parameters() {
+        for (kind, attrs, expected) in [
+            (
+                "one2many",
+                serde_json::json!({"comodel": "\"w.line\""}),
+                "inverse_name",
+            ),
+            (
+                "many2many",
+                serde_json::json!({"comodel": "\"\""}),
+                "comodel",
+            ),
+            (
+                "many2many",
+                serde_json::json!({"comodel": "\"w.tag\"", "relation": "\"existing_table\""}),
+                "relation",
+            ),
+            ("date_range", serde_json::json!({}), "bounds"),
+            (
+                "datetime_range",
+                serde_json::json!({"bounds": "\"()\""}),
+                "bounds",
+            ),
+            (
+                "json",
+                serde_json::json!({"currency_field": "\"currency_id\""}),
+                "currency_field",
+            ),
+            (
+                "monetary",
+                serde_json::json!({"currency_field": "false"}),
+                "currency_field",
+            ),
+        ] {
+            let error = fields_of(kind, attrs).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
     }
 
     #[test]

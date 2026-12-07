@@ -355,9 +355,22 @@ impl<M: Model> RecordSet<M> {
 
 /// The values of a `create` or `write` as the host takes them.
 fn rows_of(raw: &super::RawVals) -> Result<Vec<(String, ScalarValue)>> {
-    raw.iter()
+    let mut values = raw
+        .iter()
         .map(|(name, cell)| Ok((name.to_owned(), scalar_of(cell.clone())?)))
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    for (name, commands) in raw.iter_commands() {
+        values.push((
+            name.to_owned(),
+            ScalarValue::ValX2many(
+                commands
+                    .iter()
+                    .map(super::Command::wire)
+                    .collect::<Result<_>>()?,
+            ),
+        ));
+    }
+    Ok(values)
 }
 
 impl<A: Serialize, R: DeserializeOwned> Super<A, R> {
@@ -456,10 +469,35 @@ fn cell_at(data: &ColumnData, index: usize) -> Result<Cell> {
             .map_or(Cell::Null, |micros| {
                 Cell::DateTime(DateTime::from_micros(micros))
             }),
-        ColumnData::ColOptDateRange(_) | ColumnData::ColOptDatetimeRange(_) => {
-            return Err(unsupported("range"));
+        ColumnData::ColOptDateRange(v) => {
+            v.get(index)
+                .ok_or_else(missing)?
+                .as_ref()
+                .map_or(Cell::Null, |range| {
+                    Cell::DateRange(erp_fields::DateRange::new(
+                        range.lower.map(Date::from_days),
+                        range.upper.map(Date::from_days),
+                    ))
+                })
         }
-        ColumnData::ColOptJson(_) => return Err(unsupported("json")),
+        ColumnData::ColOptDatetimeRange(v) => {
+            v.get(index)
+                .ok_or_else(missing)?
+                .as_ref()
+                .map_or(Cell::Null, |range| {
+                    Cell::DatetimeRange(erp_fields::DatetimeRange::new(
+                        range.lower.map(DateTime::from_micros),
+                        range.upper.map(DateTime::from_micros),
+                    ))
+                })
+        }
+        ColumnData::ColOptJson(v) => match v.get(index).ok_or_else(missing)? {
+            Some(text) => Cell::Json(std::sync::Arc::new(
+                serde_json::from_str(text)
+                    .map_err(|_| Error::internal("the host returned invalid JSON"))?,
+            )),
+            None => Cell::Null,
+        },
         ColumnData::ColOptBytes(_) => return Err(unsupported("binary")),
     })
 }
@@ -485,11 +523,19 @@ fn scalar_of(cell: Cell) -> Result<ScalarValue> {
         }
         Cell::Str(s) => ScalarValue::ValStr(s.to_string()),
         Cell::Ids(ids) => ScalarValue::ValIds(ids.iter().map(|id| id.get()).collect()),
-        other => {
-            return Err(Error::programming(format!(
-                "writing a {other:?} value in a component is not supported yet \
-                 (a later release follow-up)"
-            )));
+        Cell::Json(value) => ScalarValue::ValJson(value.to_string()),
+        Cell::DateRange(range) => ScalarValue::ValDateRange(erp_guest::DateRange {
+            lower: range.lower().map(Date::days),
+            upper: range.upper().map(Date::days),
+        }),
+        Cell::DatetimeRange(range) => ScalarValue::ValDatetimeRange(erp_guest::DatetimeRange {
+            lower: range.lower().map(DateTime::micros),
+            upper: range.upper().map(DateTime::micros),
+        }),
+        Cell::BigInt(_) => {
+            return Err(Error::programming(
+                "bigint is not supported across frozen WASM ABI1; requires a future ABI major with typed native fields",
+            ));
         }
     })
 }
@@ -521,7 +567,7 @@ pub async fn call_by_name<M: Model, A: Serialize, R: DeserializeOwned>(
 pub(super) fn cell_json(cell: &Cell) -> Result<serde_json::Value> {
     match cell {
         Cell::Null => Ok(serde_json::Value::Null),
-        Cell::Uuid(_) | Cell::Xid8(_) | Cell::TimestampTz(_) | Cell::Bytes(_) => {
+        Cell::BigInt(_) | Cell::Uuid(_) | Cell::Xid8(_) | Cell::TimestampTz(_) | Cell::Bytes(_) => {
             Err(Error::programming(
                 "native scalar values are not supported across frozen WASM ABI1; requires a future ABI major with typed native fields",
             ))

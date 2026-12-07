@@ -247,13 +247,137 @@ impl<'de> serde::Deserialize<'de> for Records {
 }
 
 /// The values of a `create` or a `write`, field name to value, in insertion order: the same API
-/// as the native `RawVals` for scalar values. A selection is a `Str`; an x2many
-/// command list or a JSON document is held as `Cell::Json`. Date/datetime strings remain
+/// as the native `RawVals` for scalar values and explicit ABI1 relation commands.
+/// On the untyped JSON wire of an override, a list or object is still held as
+/// `Cell::Json` until field-aware host validation. Date/datetime strings remain
 /// `Cell::Str` until field-aware host validation; typed `Cell::Date`/`Cell::DateTime` values
 /// serialize in native server-text format (datetime seconds, without microseconds).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RawVals {
     items: Vec<(Cow<'static, str>, Cell)>,
+    commands: Vec<(Cow<'static, str>, Vec<Command>)>,
+}
+
+/// The relation operations already present in the frozen ABI1.
+/// Nested create/update are deliberately not encoded as JSON shortcuts:
+/// create or update the target through its own checked model operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Link(RecId),
+    Unlink(RecId),
+    Delete(RecId),
+    Clear,
+    Set(Vec<RecId>),
+}
+
+impl Command {
+    pub fn link(id: RecId) -> Self {
+        Self::Link(id)
+    }
+
+    pub fn unlink(id: RecId) -> Self {
+        Self::Unlink(id)
+    }
+
+    pub fn delete(id: RecId) -> Self {
+        Self::Delete(id)
+    }
+
+    pub fn clear() -> Self {
+        Self::Clear
+    }
+
+    pub fn set(ids: impl IntoIterator<Item = RecId>) -> Self {
+        Self::Set(ids.into_iter().collect())
+    }
+
+    pub(super) fn wire(&self) -> Result<erp_guest::X2manyCommand> {
+        use erp_guest::X2manyCommand as Wire;
+        let real = |id: RecId| {
+            id.as_real()
+                .map(|id| id.get())
+                .ok_or_else(|| Error::validation("WASM relation commands require saved records"))
+        };
+        Ok(match self {
+            Self::Link(id) => Wire::Link(real(*id)?),
+            Self::Unlink(id) => Wire::Unlink(real(*id)?),
+            Self::Delete(id) => Wire::Delete(real(*id)?),
+            Self::Clear => Wire::Clear,
+            Self::Set(ids) => Wire::Set(ids.iter().copied().map(real).collect::<Result<_>>()?),
+        })
+    }
+
+    fn json(&self) -> Result<serde_json::Value> {
+        use erp_guest::X2manyCommand as Wire;
+        Ok(match self.wire()? {
+            Wire::Link(id) => serde_json::json!([4, id, 0]),
+            Wire::Unlink(id) => serde_json::json!([3, id, 0]),
+            Wire::Delete(id) => serde_json::json!([2, id, 0]),
+            Wire::Clear => serde_json::json!([5, 0, 0]),
+            Wire::Set(ids) => serde_json::json!([6, 0, ids]),
+        })
+    }
+}
+
+/// A command whose target model matches the field's comodel.
+pub struct Cmd<C> {
+    command: Command,
+    _c: PhantomData<fn() -> C>,
+}
+
+impl<C: Model> Cmd<C> {
+    fn wrap(command: Command) -> Self {
+        Self {
+            command,
+            _c: PhantomData,
+        }
+    }
+
+    pub fn link(id: RecId) -> Self {
+        Self::wrap(Command::link(id))
+    }
+
+    pub fn unlink(id: RecId) -> Self {
+        Self::wrap(Command::unlink(id))
+    }
+
+    pub fn delete(id: RecId) -> Self {
+        Self::wrap(Command::delete(id))
+    }
+
+    pub fn clear() -> Self {
+        Self::wrap(Command::clear())
+    }
+
+    pub fn set(ids: impl IntoIterator<Item = RecId>) -> Self {
+        Self::wrap(Command::set(ids))
+    }
+
+    pub fn into_command(self) -> Command {
+        self.command
+    }
+}
+
+/// Maps typed relation fields to the commands they accept.
+pub trait X2manyValue: FieldValue {
+    type Command;
+    fn command(command: Self::Command) -> Command;
+}
+
+impl X2manyValue for Vec<RecId> {
+    type Command = Command;
+
+    fn command(command: Command) -> Command {
+        command
+    }
+}
+
+impl<C: Model> X2manyValue for X2many<C> {
+    type Command = Cmd<C>;
+
+    fn command(command: Cmd<C>) -> Command {
+        command.into_command()
+    }
 }
 
 impl RawVals {
@@ -271,6 +395,7 @@ impl RawVals {
 
     /// Insert or replace.
     pub fn insert(&mut self, name: Cow<'static, str>, cell: Cell) {
+        self.commands.retain(|(key, _)| key != &name);
         match self.items.iter_mut().find(|(n, _)| *n == name) {
             Some(slot) => slot.1 = cell,
             None => self.items.push((name, cell)),
@@ -298,14 +423,51 @@ impl RawVals {
         self.items.iter().map(|(n, c)| (n.as_ref(), c))
     }
 
-    /// Number of fields.
+    /// Number of fields, including command lists.
     pub fn len(&self) -> usize {
-        self.items.len()
+        self.items.len() + self.commands.len()
     }
 
     /// No fields.
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.items.is_empty() && self.commands.is_empty()
+    }
+
+    /// Set the commands for a named x2many field.
+    #[must_use]
+    pub fn set_commands(
+        mut self,
+        name: impl Into<Cow<'static, str>>,
+        commands: impl IntoIterator<Item = Command>,
+    ) -> Self {
+        self.insert_commands(name.into(), commands.into_iter().collect());
+        self
+    }
+
+    pub fn insert_commands(&mut self, name: Cow<'static, str>, commands: Vec<Command>) {
+        self.items.retain(|(key, _)| key != &name);
+        match self.commands.iter_mut().find(|(key, _)| key == &name) {
+            Some(slot) => slot.1 = commands,
+            None => self.commands.push((name, commands)),
+        }
+    }
+
+    pub fn commands(&self, name: &str) -> Option<&[Command]> {
+        self.commands
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, commands)| commands.as_slice())
+    }
+
+    pub fn remove_commands(&mut self, name: &str) -> Option<Vec<Command>> {
+        let index = self.commands.iter().position(|(key, _)| key == name)?;
+        Some(self.commands.remove(index).1)
+    }
+
+    pub fn iter_commands(&self) -> impl Iterator<Item = (&str, &[Command])> {
+        self.commands
+            .iter()
+            .map(|(key, commands)| (key.as_ref(), commands.as_slice()))
     }
 }
 
@@ -315,10 +477,18 @@ impl serde::Serialize for RawVals {
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::{Error as _, SerializeMap};
-        let mut map = serializer.serialize_map(Some(self.items.len()))?;
+        let mut map = serializer.serialize_map(Some(self.len()))?;
         for (name, cell) in &self.items {
             let json = rt::cell_json(cell).map_err(S::Error::custom)?;
             map.serialize_entry(name.as_ref(), &json)?;
+        }
+        for (name, commands) in self.iter_commands() {
+            let json = commands
+                .iter()
+                .map(Command::json)
+                .collect::<Result<Vec<_>>>()
+                .map_err(S::Error::custom)?;
+            map.serialize_entry(name, &json)?;
         }
         map.end()
     }
@@ -405,6 +575,23 @@ impl<M: Model> Vals<M> {
         self.raw.insert(
             Cow::Borrowed(field.name()),
             value.into_field_value().into_cell(),
+        );
+        self
+    }
+
+    /// Commands on a relation whose comodel is known to the field handle.
+    #[must_use]
+    pub fn commands<P: Model, T: X2manyValue>(
+        mut self,
+        field: Field<P, T>,
+        commands: impl IntoIterator<Item = T::Command>,
+    ) -> Self
+    where
+        M: Inherits<P>,
+    {
+        self.raw.insert_commands(
+            Cow::Borrowed(field.name()),
+            commands.into_iter().map(T::command).collect(),
         );
         self
     }
@@ -794,10 +981,10 @@ pub mod prelude {
     pub use std::sync::Arc;
 
     pub use crate::{
-        Assign, Batch, BigInt, Cell, ComputeSuper, Date, DateRange, DateTime, DatetimeRange,
-        Decimal, Domain, Env, Error, Field, Many2one, OnchangeResult, RawVals, ReadTx, RecId,
-        RecordSet, Records, Result, Super, TimestampTz, Transaction, UpsertCall, UpsertOutcome,
-        UpsertResult, Uuid, Vals, Value, X2many, Xid8, extend, methods, model,
+        Assign, Batch, BigInt, Cell, Cmd, Command, ComputeSuper, Date, DateRange, DateTime,
+        DatetimeRange, Decimal, Domain, Env, Error, Field, Many2one, OnchangeResult, RawVals,
+        ReadTx, RecId, RecordSet, Records, Result, Super, TimestampTz, Transaction, UpsertCall,
+        UpsertOutcome, UpsertResult, Uuid, Vals, Value, X2many, Xid8, extend, methods, model,
     };
 }
 
