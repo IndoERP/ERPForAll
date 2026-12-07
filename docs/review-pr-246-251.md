@@ -34,3 +34,16 @@ failures separately. Use the toolkit's test-level receipt before approving.
 No automated ERP build, integration test, Docker test, benchmark or toolkit
 lint has been run for this integrated revision. Keep the PR in draft until
 the acceptance criteria and DCO review are satisfied.
+
+## CI and review follow-up
+
+The initial CI run (47745756172) passed the layer check but stopped at three
+Rustfmt differences; DCO also failed for three new non-merge commits. The
+reported formatting differences have been applied. The payment lineage guard
+now also detects unlinked commercial items; a sales integration regression
+test was added. No compilation result is claimed for the new revision.
+
+See [self-hosted CI](self-hosted-ci.md) for the new manual test workflow. Keep
+the branch in draft; the historical valuation/backfill and exact order
+allocation design remain unresolved. Obtain human DCO sign-off for all
+new non-merge commits after review, without rewriting the original PR commits.
