@@ -313,8 +313,8 @@ fn order_without_an_invoice_is_no_invoice() {
     });
 }
 
-/// Draft and post the customer invoice of a confirmed order.
-async fn post_invoice(f: &Fixture, tx: &mut Transaction, order: &Records) {
+/// Draft the customer invoice of a confirmed order.
+async fn draft_invoice(f: &Fixture, tx: &mut Transaction, order: &Records) -> Records {
     let action: Value = order
         .call(tx, "action_create_draft_invoice", ())
         .await
@@ -327,15 +327,19 @@ async fn post_invoice(f: &Fixture, tx: &mut Transaction, order: &Records) {
         Value::Json(json) => json["res_id"].as_i64().unwrap(),
         other => panic!("not a window action: {other:?}"),
     };
-    let invoice = f
-        .installed
+    f.installed
         .env(SUPERUSER_ID, Context::new())
         .with_company(f.company)
         .unwrap()
         .records("account.move")
         .unwrap()
         .browse([invoice])
-        .unwrap();
+        .unwrap()
+}
+
+/// Draft and post the customer invoice of a confirmed order.
+async fn post_invoice(f: &Fixture, tx: &mut Transaction, order: &Records) {
+    let invoice = draft_invoice(f, tx, order).await;
     invoice.call::<(), ()>(tx, "action_post", ()).await.unwrap();
 }
 
@@ -360,6 +364,45 @@ fn posted_unpaid_invoice_leaves_the_order_not_paid_with_the_total_due() {
         );
         assert_eq!(
             order.cell(&mut tx, "amount_paid").await.unwrap(),
+            Cell::Decimal(Decimal::ZERO)
+        );
+        drop(tx);
+        drop(f.db);
+    });
+}
+
+#[test]
+fn invoice_with_unlinked_commercial_item_has_unavailable_order_amounts() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let order = confirmed_sale(&f, &mut tx).await;
+        let invoice = draft_invoice(&f, &mut tx, &order).await;
+        invoice
+            .write(
+                &mut tx,
+                RawVals::new().set_commands(
+                    "invoice_line_ids",
+                    [Command::create(
+                        RawVals::new()
+                            .set_cell("product_id", Cell::Id(f.desk))
+                            .set_cell("quantity", Cell::Decimal(Decimal::ONE))
+                            .set_cell("price_unit", Cell::Decimal(Decimal::from(50))),
+                    )],
+                ),
+            )
+            .await
+            .unwrap();
+        invoice
+            .call::<(), ()>(&mut tx, "action_post", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            order.cell(&mut tx, "payment_status").await.unwrap(),
+            text("unavailable")
+        );
+        assert_eq!(
+            order.cell(&mut tx, "amount_due").await.unwrap(),
             Cell::Decimal(Decimal::ZERO)
         );
         drop(tx);

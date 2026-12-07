@@ -415,7 +415,11 @@ impl Card {
 /// Expansion and drill IDs are untrusted. Recheck both the product filter
 /// and the caller's product visibility before using them.
 async fn ensure_product_in_scope(cx: &mut ReportCx<'_>, card: &Card, product: i64) -> Result<()> {
-    if card.products.as_ref().is_some_and(|ids| !ids.contains(&product)) {
+    if card
+        .products
+        .as_ref()
+        .is_some_and(|ids| !ids.contains(&product))
+    {
         return Err(invalid("This product is not in the Stock Card scope."));
     }
     let visible = domain(vec![
@@ -1569,7 +1573,9 @@ async fn drill_line(
             if !card.opts.lots.is_empty()
                 && !card.serial_lines.values().any(|ids| ids.contains(&child))
             {
-                return Err(invalid("This serial row is not in the Stock Card lot filter."));
+                return Err(invalid(
+                    "This serial row is not in the Stock Card lot filter.",
+                ));
             }
             let rows = env
                 .records(SERIAL)?

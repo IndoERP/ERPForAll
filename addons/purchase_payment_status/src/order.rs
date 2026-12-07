@@ -19,8 +19,13 @@ const ORDER_POSTED: &str = "SELECT DISTINCT k.order_id::int8, m.id::int8 FROM pu
     WHERE k.order_id = ANY($1) AND m.move_type IN ('in_invoice', 'in_refund') AND m.state = 'posted'";
 
 // Check only lineage of documents readable by the caller; never return other orders.
+// A document with any unlinked commercial item also needs an allocation policy.
 const SHARED_DOCUMENTS: &str = "SELECT k.bill_id::int8 FROM purchase_direct_bill_line k
-    WHERE k.bill_id = ANY($1) GROUP BY k.bill_id HAVING COUNT(DISTINCT k.order_id) > 1";
+    WHERE k.bill_id = ANY($1) GROUP BY k.bill_id HAVING COUNT(DISTINCT k.order_id) > 1
+    UNION
+    SELECT DISTINCT item.move_id::int8 FROM account_move_line item
+    WHERE item.move_id = ANY($1) AND item.display_type = 'product'
+      AND NOT EXISTS (SELECT 1 FROM purchase_direct_bill_line k WHERE k.bill_line_id = item.id)";
 
 /// The payment status and amounts of a purchase order, computed from its readable posted
 /// documents.

@@ -139,8 +139,8 @@ pub fn summarize(documents: &[Document], today: Date) -> Summary {
 }
 
 /// Check lineage of documents already filtered by the caller's ORM access.
-/// The supplied query returns only readable document ids with more than one
-/// order. It must not return other order ids or amounts.
+/// The supplied query returns only readable document ids whose full amount
+/// cannot be attributed to one order. It must not return other order ids or amounts.
 pub async fn shared_documents(
     tx: &mut Transaction,
     sql: &str,
@@ -248,7 +248,8 @@ mod tests {
 
     #[test]
     fn unattributable_documents_do_not_produce_financial_amounts() {
-        let summary = summarize_attributable(&[invoice(100, 100, "not_paid", None)], today(), false);
+        let summary =
+            summarize_attributable(&[invoice(100, 100, "not_paid", None)], today(), false);
         assert_eq!(summary.status.key(), "unavailable");
         assert_eq!(summary.invoiced, Decimal::ZERO);
         assert_eq!(summary.due, Decimal::ZERO);
