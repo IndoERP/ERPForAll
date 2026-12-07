@@ -80,7 +80,11 @@ if [ "$run_rust" = 1 ]; then
   if [ "$run_tests" = 1 ]; then
     # unoptimized test builds put the module install chain on deep frames: the default 2 MiB test thread overflows
     export RUST_MIN_STACK="${RUST_MIN_STACK:-16777216}"
-    step cargo nextest run --locked "${cargo_scope[@]}" --no-fail-fast
+    # RC repair iterations stop on the first failure; success still requires every
+    # selected test to pass. Local/advanced callers keep their full failure report.
+    fail_fast=--no-fail-fast
+    if [[ "${ERPFORALL_CI_FAIL_FAST:-0}" == 1 ]]; then fail_fast=--fail-fast; fi
+    step cargo nextest run --locked "${cargo_scope[@]}" "$fail_fast"
     step cargo test --locked "${cargo_scope[@]}" --doc
   fi
 else

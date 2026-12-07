@@ -11,14 +11,17 @@ RC pipeline. The stable release process remains separate.
 
 - The self-hosted test job always uses the exact package set in
   [rc-packages.txt](../scripts/rc-packages.txt), not an affected-plan fallback
-  to the full workspace. PostgreSQL 18 is disposable. Normal must pass for
+  to the full workspace. PostgreSQL 18 uses a private native `initdb` cluster,
+  not Docker. Normal runs fail-fast with bounded parallelism. Normal must pass for
   the exact clean SHA. A basic, advanced/full or incomplete receipt is
   refused by the RC packaging and publication gates.
 - The build uses `cargo build --release --locked` in Docker. This builds
   the release binaries and dependencies, not the full workspace test suite.
   It retains the 120 GiB disk guard and six release compile jobs. A
   network-disabled, read-only runtime smoke checks binary startup and assets;
-  it does not claim database readiness.
+  it does not claim database readiness. Test database/build output is removed
+  immediately after tests; a disposable buildx builder and local image are
+  removed after packaging. Run-owned files are deleted after upload.
 - Candidate artifacts keep source-SHA names (`1.0.0-rc.g<sha>`). The Cargo
   workspace version remains 0.1.0. The publisher allocates the next unused
   numeric tag (`v1.0.0-rc.1`, `v1.0.0-rc.2`, etc.), verifies checksums,

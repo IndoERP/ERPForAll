@@ -82,6 +82,8 @@ jobs:
         run: |
           set -euo pipefail
           bash -n scripts/ci-self-hosted.sh
+          bash -n scripts/ci-run-resources.sh
+          bash scripts/test-ci-run-resources.sh
           bash -n scripts/build-release-candidate.sh
           bash -n scripts/publish-release-candidate.sh
           python3 -I scripts/test-rc-release-gate.py
@@ -122,11 +124,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git status --short
-      - name: Configure per-run directories
-        run: |
-          set -euo pipefail
-          printf 'ERPFORALL_AGENT_KIT_DIR=%s/erpforall-agent-kit-%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
-          printf 'ERPFORALL_CI_RECEIPTS=%s/erpforall-ci-receipts/%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+      - name: Configure owned per-run directories
+        run: bash scripts/ci-run-resources.sh init
       - name: Checkout pinned ERPForAll Agent Kit
         run: |
           set -euo pipefail
@@ -148,10 +147,8 @@ jobs:
         if: github.event_name == 'push' || inputs.release_candidate
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/erpforall-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          printf 'ERPFORALL_RELEASE_OUT=%s\n' "$out" >> "$GITHUB_ENV"
           printf 'name=erpforall-v1.0-candidate-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          bash scripts/build-release-candidate.sh "$out"
+          bash scripts/build-release-candidate.sh "$ERPFORALL_RELEASE_OUT"
       - name: Upload release candidate artifacts
         if: success() && (github.event_name == 'push' || inputs.release_candidate)
         uses: actions/upload-artifact@v4
@@ -169,9 +166,9 @@ jobs:
           path: ${{ env.ERPFORALL_CI_RECEIPTS }}/**/receipt.json
           if-no-files-found: warn
           retention-days: 14
-      - name: Remove test database for this run
+      - name: Cleanup all owned run resources after artifact upload
         if: always()
-        run: docker rm -f "erpforall-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >/dev/null 2>&1 || true
+        run: bash scripts/ci-run-resources.sh cleanup
 
   publish-rc:
     needs: [rust-static, rust-self-hosted, plan, web]

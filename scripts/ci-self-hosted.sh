@@ -41,8 +41,22 @@ if [[ "$level" != advanced && ${#args[@]} -eq 0 ]]; then
   fi
 fi
 
-# Keep the target outside the checkout. A dedicated runner can reuse the cache.
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$(dirname "$(pwd)")/erpforall-ci-target}"
+# Each run owns its target and database. Keep dependency downloads in CARGO_HOME;
+# do not keep a growing shared test target on the runner.
+run="${ERPFORALL_CI_RUN_DIR:?Missing run directory}"
+[[ "${CARGO_TARGET_DIR:-}" == "$run/target" && -f "$run/.erpforall-owner" ]] || {
+  echo "Missing owned CI target" >&2; exit 2;
+}
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
+threads="${ERPFORALL_TEST_THREADS:-6}"
+[[ "$threads" =~ ^[1-9][0-9]*$ ]] && (( threads <= 12 )) || {
+  echo "Set ERPFORALL_TEST_THREADS between 1 and 12" >&2; exit 2;
+}
+if [[ "$level" == normal ]]; then export ERPFORALL_CI_FAIL_FAST=1; fi
+# Optional compiler cache is provisioned by the runner owner, never auto-installed.
+if [[ -z "${RUSTC_WRAPPER:-}" ]] && command -v sccache >/dev/null 2>&1; then
+  export RUSTC_WRAPPER="$(command -v sccache)"
+fi
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
@@ -58,9 +72,14 @@ cargo --version
 cargo clippy --version
 git rev-parse HEAD
 
-db=""
 cleanup() {
-  if [[ -n "$db" ]]; then docker rm -f "$db" >/dev/null 2>&1 || true; fi
+  local status=$?
+  trap - EXIT
+  set +e
+  bash scripts/ci-run-resources.sh test-cleanup
+  local cleaned=$?
+  if (( status == 0 && cleaned != 0 )); then status=$cleaned; fi
+  exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -68,33 +87,82 @@ trap 'exit 143' TERM
 
 if [[ "$level" != basic ]]; then
   cargo nextest --version
-  command -v docker >/dev/null
-  db="erpforall-ci-${GITHUB_RUN_ID:?Missing run ID}-${GITHUB_RUN_ATTEMPT:?Missing attempt}"
-  POSTGRES_PASSWORD="$(python3 -I -c 'import secrets; print(secrets.token_hex(24))')"
-  export POSTGRES_PASSWORD
-  echo "::add-mask::$POSTGRES_PASSWORD"
-  docker run -d --rm --name "$db" --publish 127.0.0.1::5432 \
-    -e POSTGRES_PASSWORD -e POSTGRES_DB=erpforall_ci \
-    postgres:18 -c max_connections=200 -c max_locks_per_transaction=256 >/dev/null
-  port="$(docker port "$db" 5432/tcp | sed -n 's/^127[.]0[.]0[.]1://p' | head -n1)"
-  [[ "$port" =~ ^[0-9]+$ ]] || { echo "Cannot resolve test database port" >&2; exit 1; }
-  ready=0
-  for ((i=0;i<60;i++)); do
-    if docker exec "$db" pg_isready -h 127.0.0.1 -U postgres -d erpforall_ci >/dev/null; then
-      ready=1
-      break
-    fi
-    sleep 2
-  done
-  [[ "$ready" == 1 ]] || { echo "PostgreSQL test database did not become ready" >&2; exit 1; }
-  export DATABASE_URL="postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/erpforall_ci"
+  # Discover the actual PostgreSQL 18 server binaries, not a client's psql.
+  pg_bin="${ERPFORALL_PG_BIN:-/usr/lib/postgresql/18/bin}"
+  if [[ ! -x "$pg_bin/initdb" ]]; then
+    if command -v initdb >/dev/null; then pg_bin="$(dirname "$(command -v initdb)")"; fi
+  fi
+  if [[ ! -x "$pg_bin/initdb" || ! -x "$pg_bin/pg_ctl" || ! -x "$pg_bin/createdb" || ! -x "$pg_bin/postgres" ]]; then
+    echo "Install PostgreSQL 18 server binaries on the runner (e.g. postgresql-18 from PGDG), or set ERPFORALL_PG_BIN." >&2
+    exit 2
+  fi
+  pg_bin="$(cd "$pg_bin" && pwd -P)"
+  if ! "$pg_bin/postgres" --version | grep -Eq '(^|[[:space:]])18([.]|$)'; then
+    echo "PostgreSQL server version 18 is required." >&2; exit 2
+  fi
+  [[ "$(id -u)" != 0 ]] || { echo "Run initdb as the non-root runner user" >&2; exit 2; }
+  printf '%s\n' "$pg_bin" > "$run/pg-bin"
+  # Do not inherit another database, service file, credentials or pg options.
+  unset DATABASE_URL ERP_TEST_DATABASE_URLS PGHOST PGHOSTADDR PGPORT PGUSER PGDATABASE PGPASSWORD PGPASSFILE PGSERVICE PGSERVICEFILE PGOPTIONS PGSSLMODE
+  export PATH="$pg_bin:$PATH"
+  password="$(python3 -I -c 'import secrets; print(secrets.token_hex(24))')"
+  echo "::add-mask::$password"
+  umask 077
+  printf '%s\n' "$password" > "$run/pg-password"
+  "$pg_bin/initdb" -D "$run/pgdata" --username=postgres \
+    --auth-local=trust --auth-host=scram-sha-256 --pwfile="$run/pg-password" \
+    --encoding=UTF8 --locale=C --no-sync >/dev/null
+  rm -f -- "$run/pg-password"
+  port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+  [[ "$port" =~ ^[0-9]+$ ]] || exit 2
+  cat >> "$run/pgdata/postgresql.conf" <<EOF
+# Disposable CI cluster only: never apply these durability settings to production.
+listen_addresses = '127.0.0.1'
+port = $port
+unix_socket_directories = ''
+max_connections = 200
+max_locks_per_transaction = 256
+shared_buffers = '1GB'
+fsync = off
+synchronous_commit = off
+full_page_writes = off
+jit = off
+checkpoint_timeout = '30min'
+max_wal_size = '4GB'
+EOF
+  "$pg_bin/pg_ctl" -D "$run/pgdata" -l "$run/postgres.log" -w -t 60 start
+  PGPASSWORD="$password" "$pg_bin/createdb" --host=127.0.0.1 --port="$port" \
+    --username=postgres --no-password erpforall_ci
+  export DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/erpforall_ci"
   export ERP_TEST_DATABASE_URLS="$DATABASE_URL"
   echo "::add-mask::$DATABASE_URL"
+  unset password
+  echo "Native disposable PostgreSQL 18 started on loopback; no Docker test database."
+
+  # CLI integration binaries include browser tests, even when the diff is Rust-only.
+  # Prepare the pinned toolchain and compiler before Agent Kit captures artifacts.
+  if [[ "$level" == advanced || " ${packages[*]} " == *" erp-cli "* || ${#packages[@]} == 0 ]]; then
+    scripts/web-toolchain.sh install
+    eval "$(scripts/web-toolchain.sh env)"
+    pnpm --dir web install --frozen-lockfile
+    cargo build --locked -p erp-ui-compiler-cli --bin erp-ui-compile
+    if [[ -z "${CHROME_BIN:-}" ]]; then
+      for candidate in google-chrome chromium chromium-browser; do
+        if command -v "$candidate" >/dev/null; then CHROME_BIN="$(command -v "$candidate")"; break; fi
+      done
+    fi
+    if [[ -z "${CHROME_BIN:-}" ]]; then
+      pnpm --dir web exec playwright install chromium
+      CHROME_BIN="$(cd web && node -e 'console.log(require("playwright").chromium.executablePath())')"
+    fi
+    export CHROME_BIN
+    [[ -x "$CHROME_BIN" ]] || { echo "Browser binary not executable: $CHROME_BIN" >&2; exit 2; }
+    (cd web && node --input-type=module -e 'import {chromium} from "playwright"; const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,headless:true}); await browser.close();')
+  fi
 else
-  # Do not let an inherited production DB configuration reach this job.
   unset DATABASE_URL ERP_TEST_DATABASE_URLS
 fi
 
 python3 -I "$kit/tools/test-levels.py" "$level" --no-deploy --base origin/main \
-  --out "$receipts" --min-free-gib "$floor" "${args[@]}"
+  --out "$receipts" --min-free-gib "$floor" --threads "$threads" "${args[@]}"
 python3 -I "$kit/tools/test-levels.py" status --out "$receipts" --require "$level"

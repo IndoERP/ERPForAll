@@ -10,9 +10,11 @@ explicitly on an isolated self-hosted runner before promoting to stable.
 
 Use an isolated Linux x86-64 VM, dedicated to ERPForAll, not a production
 server. A useful starting size is 16 CPU cores, 64 GiB RAM, 1 TiB NVMe.
-Install Git, Python 3.10+, Bash, rustup, lld, a Docker-compatible daemon
-accessible to the runner account, cargo-nextest, and the pinned web toolchain
-if needed. The runner needs outbound access for Cargo, Rustup, container images
+Install Git, Python 3.10+, Bash, rustup, lld, cargo-nextest, and native
+PostgreSQL 18 server binaries (for example the PGDG `postgresql-18` package).
+A Docker daemon is needed only for release images, not test databases.
+The CLI browser tests also need Chrome/Chromium system libraries; CI prepares
+the pinned Node/pnpm dependencies and UI compiler before testing. The runner needs outbound access for Cargo, Rustup, container images
 and GitHub. Do not store deployment credentials or connect production services.
 
 In GitHub, open repository **Settings → Actions → Runners → New self-hosted
@@ -59,16 +61,25 @@ unbounded affected plan without explicit packages. Advanced runs the whole
 workspace and must have an empty package input. The script refuses builds
 below 30/50/100 GiB free for basic/normal/advanced respectively. These are
 minimum start thresholds, not guarantees that a full build will fit.
-Set `CARGO_TARGET_DIR` in the runner environment to a dedicated fast disk if
-the default sibling-of-checkout directory is insufficient. Do not share the
-build cache with untrusted jobs. Monitor usage and prune only on that runner.
+CI sets `CARGO_TARGET_DIR` to a private per-run directory on the runner temp
+volume. It deletes that target immediately after tests, including on failure.
+Cargo dependency downloads and optionally provisioned sccache remain reusable.
+The default is six Cargo build jobs and six nextest threads; configure
+`CARGO_BUILD_JOBS` / `ERPFORALL_TEST_THREADS` for the dedicated host. Normal
+CI uses fail-fast (a failure stops the iteration; successful RCs still require
+all scoped tests). Never use a shared build cache with untrusted jobs.
 
-Normal/advanced use a short-lived PostgreSQL 18 container bound only to
-loopback on a dynamically assigned port, with an ephemeral random password.
-The script never uses a production DB. No deploy or upgrade is performed by
-Agent Kit. The workflow publishes JSON test receipts, not the database
-credentials, and removes the per-run database on exit. Clean up an orphan
-container manually after a hard cancellation if necessary.
+Normal/advanced use a private native PostgreSQL 18 cluster created with
+`initdb` under the non-root runner user in the owned run directory. The
+server binds only to loopback on a dynamic port, uses a random password and
+has disposable-cluster-only durability settings. CI never starts/stops the
+host PostgreSQL service, uses a production DB, or changes its configuration.
+Use `ERPFORALL_PG_BIN` if server binaries are not in `/usr/lib/postgresql/18/bin`.
+The test trap stops and deletes the private cluster and target immediately;
+after artifact upload, an always-run step removes the remaining owned run
+directory. No global Docker prune, Cargo home deletion or service cleanup.
+Hard kills or host crashes can still require manual inspection of abandoned
+owned run directories; never delete a running cluster's data directory.
 
 ## Manual fallback before workflow availability
 

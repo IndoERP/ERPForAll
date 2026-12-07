@@ -37,12 +37,47 @@ for volume in "$out" "$docker_root"; do
   }
 done
 
+# A disposable BuildKit builder and local tag belong to this packaging attempt.
+# Never prune the machine's shared Docker daemon or remove pre-existing images.
+if docker image inspect "$image" >/dev/null 2>&1; then
+  echo "Candidate image tag already exists locally; inspect/remove that exact tag before retrying." >&2
+  exit 2
+fi
+builder="erpforall-rc-${revision:0:12}-$(date +%s)-$$"
+stage="$(mktemp -d)"
+container=""
+builder_created=0
+image_owned=0
+cleanup() {
+  local status=$? failed=0
+  trap - EXIT
+  set +e
+  if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null || failed=1; fi
+  if (( image_owned )) && docker image inspect "$image" >/dev/null 2>&1; then
+    if [[ "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" == "$revision" ]]; then
+      docker image rm "$image" >/dev/null || failed=1
+    else
+      echo "Refusing to remove a changed local image tag" >&2; failed=1
+    fi
+  fi
+  if (( builder_created )); then docker buildx rm "$builder" || failed=1; fi
+  rm -rf -- "$stage" || failed=1
+  if (( status == 0 && failed != 0 )); then status=$failed; fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+docker buildx create --name "$builder" --driver docker-container >/dev/null
+builder_created=1
+image_owned=1
+
 # The archive is the exact source used for the Docker build; no working-tree
 # state, local configuration, database passwords or Git credentials are copied.
 source="erpforall-$version-source.tar.gz"
 git archive --format=tar --prefix=erpforall/ "$revision" | gzip -1 > "$out/$source"
 # Dockerfile paths require an unprefixed build context.
-git archive --format=tar "$revision" | docker build --platform linux/amd64 \
+git archive --format=tar "$revision" | docker buildx build --builder "$builder" --load --platform linux/amd64 \
   --build-arg "SOURCE_REVISION=$revision" --build-arg "CARGO_BUILD_JOBS=$jobs" \
   --label "org.opencontainers.image.source=https://github.com/IndoERP/ERPForAll" \
   --label "org.opencontainers.image.revision=$revision" \
@@ -60,15 +95,6 @@ docker run --rm --network none --read-only --entrypoint /bin/sh "$image" -ec '
   erp --help >/dev/null
 '
 
-stage="$(mktemp -d)"
-container=""
-cleanup() {
-  if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
-  rm -rf "$stage"
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 container="$(docker create --network none "$image")"
 bundle="erpforall-$version-linux-amd64"
 mkdir -p "$stage/$bundle/bin" "$stage/$bundle/addons" "$stage/$bundle/assets" "$stage/$bundle/licenses"
@@ -107,4 +133,4 @@ PY
   sha256sum -c SHA256SUMS
 )
 printf 'Candidate %s built locally from %s; artifacts: %s\n' "$version" "$revision" "$out"
-printf 'Image %s is a local tag only, not a GHCR publication.\n' "$image"
+printf 'Image %s was archived; the temporary local tag/builder are retired on exit.\n' "$image"

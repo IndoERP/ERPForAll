@@ -68,3 +68,23 @@ The release branch, runner group and environment must remain trusted.
 See [release guide](release-v1.md). Full Rust compilation, normal tests,
 image build and publication are not claimed until the workflow reports
 their actual results.
+
+## Normal CI failure triage (run 47752691632)
+
+Clippy succeeded. Nextest ran 1859 tests: 1815 passed, 43 failed, one timed
+out, and 34 were skipped. Test execution was 2412.565 seconds (40m12s),
+after a 6m53s test compile. The failures include stock harness/topology and
+security assertions, accounting/installed-manifest assertions, browser
+prerequisites (missing esbuild/UI compiler), AI-budget assertions, addon
+artifact identity changes during concurrent tests, and a full-addon install
+timeout. These are not all attributable to the PostgreSQL container; the
+seven stock failures need a separate baseline comparison. Do not waive them,
+alter assertions merely to get green CI, or claim a passing release receipt.
+
+The next iteration uses native PostgreSQL 18 per run, prepares browser
+dependencies, limits test/build concurrency, fails fast on normal failures,
+and cleans the cluster and test target on exit. Full-scope successful normal
+validation remains the RC gate. Receipts/artifacts are uploaded before
+deleting the run-owned output; no production service or global cache is
+pruned. The previous shared target is not automatically deleted because its
+ownership/use outside these jobs has not been verified.
