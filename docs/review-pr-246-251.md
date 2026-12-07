@@ -98,3 +98,15 @@ with CREATEDB instead. Credentials are supplied outside git; server version,
 role and extension preflight remain mandatory. Exact-run database tags and
 ownership restrict cleanup. Do not use a production cluster or broad database
 sweep. The prior 43 failures are still unverified until actual normal tests run.
+
+## CI #701 follow-up
+
+Native PostgreSQL 18 on port 5436 passed preflight; Clippy and Rust test
+compilation completed. Nextest stopped after 373 tests (372 passed, one failed)
+when the stock batch identity regression tried to create another company
+after deliberately rejected stock operations. Provision the alternate company
+before those operations and isolate each expected refusal in a savepoint;
+retain the batch/link assertions and verify final state. The remaining normal
+tests were not executed. Collect failures in one normal run by default instead
+of stopping at the first failure, to reduce repeated rebuilds during repair.
+No test exclusions or release-gate changes. Cleanup succeeded in run #701.

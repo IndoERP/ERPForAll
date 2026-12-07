@@ -66,8 +66,10 @@ volume. It deletes that target immediately after tests, including on failure.
 Cargo dependency downloads and optionally provisioned sccache remain reusable.
 The default is six Cargo build jobs and six nextest threads; configure
 `CARGO_BUILD_JOBS` / `ERPFORALL_TEST_THREADS` for the dedicated host. Normal
-CI uses fail-fast (a failure stops the iteration; successful RCs still require
-all scoped tests). Never use a shared build cache with untrusted jobs.
+CI collects all failures in its bounded package scope to avoid recompiling for
+each individual failure. Set `ERPFORALL_CI_FAIL_FAST=1` for a fast diagnostic
+iteration if needed; successful RCs always require all scoped tests.
+Never use a shared build cache with untrusted jobs.
 
 Normal/advanced connect to the existing native PostgreSQL **18** service on
 `127.0.0.1:5436` (the runner default) as the dedicated login role `erpforall` with CREATEDB and

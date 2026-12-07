@@ -12,7 +12,7 @@ RC pipeline. The stable release process remains separate.
 - The self-hosted test job always uses the exact package set in
   [rc-packages.txt](../scripts/rc-packages.txt), not an affected-plan fallback
   to the full workspace. PostgreSQL 18 uses the dedicated existing native service,
-  not Docker or a new `initdb` cluster. Cleanup is limited to this run's tagged databases. Normal runs fail-fast with bounded parallelism. Normal must pass for
+  not Docker or a new `initdb` cluster. Cleanup is limited to this run's tagged databases. Normal collects failures with bounded parallelism within the fixed package set. Normal must pass for
   the exact clean SHA. A basic, advanced/full or incomplete receipt is
   refused by the RC packaging and publication gates.
 - The build uses `cargo build --release --locked` in Docker. This builds

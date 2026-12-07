@@ -52,7 +52,10 @@ threads="${ERPFORALL_TEST_THREADS:-6}"
 [[ "$threads" =~ ^[1-9][0-9]*$ ]] && (( threads <= 12 )) || {
   echo "Set ERPFORALL_TEST_THREADS between 1 and 12" >&2; exit 2;
 }
-if [[ "$level" == normal ]]; then export ERPFORALL_CI_FAIL_FAST=1; fi
+# Normal still covers only the fixed RC packages. Collect all failures in one
+# compile/test attempt rather than repeatedly rebuilding for each first failure.
+# Keep fail-fast available as an explicit runner-side opt-in.
+export ERPFORALL_CI_FAIL_FAST="${ERPFORALL_CI_FAIL_FAST:-0}"
 # Optional compiler cache is provisioned by the runner owner, never auto-installed.
 if [[ -z "${RUSTC_WRAPPER:-}" ]] && command -v sccache >/dev/null 2>&1; then
   export RUSTC_WRAPPER="$(command -v sccache)"
