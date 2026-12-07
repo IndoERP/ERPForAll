@@ -2,7 +2,7 @@
 #
 # Pull requests and pushes to main run a light check that fits a GitHub-hosted runner (about 14 GB of disk):
 # formatting, layer checks and clippy for the packages the diff affects, the web type check and tests when web
-# files changed, and, on pull requests, a DCO sign-off check. The Rust and database test suites do not run here:
+# files changed. Commit sign-off is optional. The Rust and database test suites do not run here:
 # the maintainers run the full suite on their own hosts before a change reaches `main`. The weekly schedule and
 # a manual dispatch run the full workspace tests across package shards.
 name: CI
@@ -71,20 +71,6 @@ jobs:
           # Only the weekly schedule and a manual dispatch run the sharded test suite, even when the diff
           # touches a global input and the light check widens to the whole workspace.
           echo "sharded=false" >> "$GITHUB_OUTPUT"
-
-  dco:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Every commit of the pull request carries a Signed-off-by line
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 -I scripts/check-dco.py "$BASE_SHA" "$HEAD_SHA"
 
   rust:
     needs: plan

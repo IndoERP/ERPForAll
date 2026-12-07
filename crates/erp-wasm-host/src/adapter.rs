@@ -557,12 +557,12 @@ fn value_of(value: &ScalarValue) -> Outcome<Value> {
         ScalarValue::ValBytes(bytes) => Value::Bytes(Arc::from(bytes.as_slice())),
         ScalarValue::ValDate(days) => Value::Date(Date::from_days(*days)),
         ScalarValue::ValDatetime(micros) => Value::DateTime(DateTime::from_micros(*micros)),
-        ScalarValue::ValDateRange(range) => Value::Range(erp_fields::RangeValue::Date(
-            erp_fields::DateRange::new(
+        ScalarValue::ValDateRange(range) => {
+            Value::Range(erp_fields::RangeValue::Date(erp_fields::DateRange::new(
                 range.lower.map(Date::from_days),
                 range.upper.map(Date::from_days),
-            ),
-        )),
+            )))
+        }
         ScalarValue::ValDatetimeRange(range) => Value::Range(erp_fields::RangeValue::Datetime(
             erp_fields::DatetimeRange::new(
                 range.lower.map(DateTime::from_micros),
@@ -761,12 +761,12 @@ fn column_of(field: &str, ty: &FieldType, cells: &[Cell]) -> Outcome<ColumnData>
             cells
                 .iter()
                 .map(|c| match c {
-                    Cell::DateRange(range) => Ok(Some(
-                        crate::bindings::erpforall::addon::types::DateRange {
+                    Cell::DateRange(range) => {
+                        Ok(Some(crate::bindings::erpforall::addon::types::DateRange {
                             lower: range.lower().map(Date::days),
                             upper: range.upper().map(Date::days),
-                        },
-                    )),
+                        }))
+                    }
                     Cell::Null => Ok(None),
                     other => Err(wrong(other)),
                 })
@@ -911,8 +911,12 @@ mod tests {
 
         let json = serde_json::json!({"nested": [false, null, 9007199254740993_i64]});
         let doc = Arc::new(json.clone());
-        let col = column_of("payload", &FieldType::Json, &[Cell::Json(doc.clone()), Cell::Null])
-            .unwrap();
+        let col = column_of(
+            "payload",
+            &FieldType::Json,
+            &[Cell::Json(doc.clone()), Cell::Null],
+        )
+        .unwrap();
         assert_eq!(
             value_of(&ScalarValue::ValJson(json.to_string())).unwrap(),
             Value::Json(doc.clone())
@@ -934,10 +938,12 @@ mod tests {
         assert_eq!(element_value(&col, 0).unwrap(), value);
         assert_eq!(element_value(&col, 1).unwrap(), Value::False);
         assert_eq!(
-            value_of(&ScalarValue::ValDateRange(crate::bindings::erpforall::addon::types::DateRange {
-                lower: Some(-5),
-                upper: None,
-            }))
+            value_of(&ScalarValue::ValDateRange(
+                crate::bindings::erpforall::addon::types::DateRange {
+                    lower: Some(-5),
+                    upper: None,
+                }
+            ))
             .unwrap(),
             value
         );
@@ -960,7 +966,9 @@ mod tests {
     #[allow(clippy::unwrap_used, reason = "test assertions")]
     fn business_columns_reject_malformed_json_and_wrong_cell_kinds() {
         assert_eq!(
-            value_of(&ScalarValue::ValJson("{broken".into())).unwrap_err().kind,
+            value_of(&ScalarValue::ValJson("{broken".into()))
+                .unwrap_err()
+                .kind,
             BoundaryErrorKind::InvalidArgument
         );
         assert_eq!(

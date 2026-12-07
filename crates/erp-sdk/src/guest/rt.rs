@@ -469,28 +469,33 @@ fn cell_at(data: &ColumnData, index: usize) -> Result<Cell> {
             .map_or(Cell::Null, |micros| {
                 Cell::DateTime(DateTime::from_micros(micros))
             }),
-        ColumnData::ColOptDateRange(v) => v.get(index).ok_or_else(missing)?.as_ref().map_or(
-            Cell::Null,
-            |range| {
-                Cell::DateRange(erp_fields::DateRange::new(
-                    range.lower.map(Date::from_days),
-                    range.upper.map(Date::from_days),
-                ))
-            },
-        ),
-        ColumnData::ColOptDatetimeRange(v) => v.get(index).ok_or_else(missing)?.as_ref().map_or(
-            Cell::Null,
-            |range| {
-                Cell::DatetimeRange(erp_fields::DatetimeRange::new(
-                    range.lower.map(DateTime::from_micros),
-                    range.upper.map(DateTime::from_micros),
-                ))
-            },
-        ),
+        ColumnData::ColOptDateRange(v) => {
+            v.get(index)
+                .ok_or_else(missing)?
+                .as_ref()
+                .map_or(Cell::Null, |range| {
+                    Cell::DateRange(erp_fields::DateRange::new(
+                        range.lower.map(Date::from_days),
+                        range.upper.map(Date::from_days),
+                    ))
+                })
+        }
+        ColumnData::ColOptDatetimeRange(v) => {
+            v.get(index)
+                .ok_or_else(missing)?
+                .as_ref()
+                .map_or(Cell::Null, |range| {
+                    Cell::DatetimeRange(erp_fields::DatetimeRange::new(
+                        range.lower.map(DateTime::from_micros),
+                        range.upper.map(DateTime::from_micros),
+                    ))
+                })
+        }
         ColumnData::ColOptJson(v) => match v.get(index).ok_or_else(missing)? {
-            Some(text) => Cell::Json(std::sync::Arc::new(serde_json::from_str(text).map_err(
-                |_| Error::internal("the host returned invalid JSON"),
-            )?)),
+            Some(text) => Cell::Json(std::sync::Arc::new(
+                serde_json::from_str(text)
+                    .map_err(|_| Error::internal("the host returned invalid JSON"))?,
+            )),
             None => Cell::Null,
         },
         ColumnData::ColOptBytes(_) => return Err(unsupported("binary")),

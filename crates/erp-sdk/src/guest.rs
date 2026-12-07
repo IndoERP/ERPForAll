@@ -981,10 +981,10 @@ pub mod prelude {
     pub use std::sync::Arc;
 
     pub use crate::{
-        Assign, Batch, BigInt, Cell, Cmd, Command, ComputeSuper, Date, DateRange, DateTime, DatetimeRange,
-        Decimal, Domain, Env, Error, Field, Many2one, OnchangeResult, RawVals, ReadTx, RecId,
-        RecordSet, Records, Result, Super, TimestampTz, Transaction, UpsertCall, UpsertOutcome,
-        UpsertResult, Uuid, Vals, Value, X2many, Xid8, extend, methods, model,
+        Assign, Batch, BigInt, Cell, Cmd, Command, ComputeSuper, Date, DateRange, DateTime,
+        DatetimeRange, Decimal, Domain, Env, Error, Field, Many2one, OnchangeResult, RawVals,
+        ReadTx, RecId, RecordSet, Records, Result, Super, TimestampTz, Transaction, UpsertCall,
+        UpsertOutcome, UpsertResult, Uuid, Vals, Value, X2many, Xid8, extend, methods, model,
     };
 }
 

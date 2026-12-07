@@ -142,7 +142,9 @@ async fn a_real_component_installs_upgrades_and_uninstalls_at_runtime() {
         .unwrap()
         .create(
             &mut tx,
-            vec![erp_sdk::RawVals::new().set_cell("name", erp_fields::Cell::Str("business".into()))],
+            vec![
+                erp_sdk::RawVals::new().set_cell("name", erp_fields::Cell::Str("business".into())),
+            ],
         )
         .await
         .unwrap();

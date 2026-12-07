@@ -1112,9 +1112,8 @@ fn field_def(addon: &ModuleName, model: &str, field: &Value) -> Result<FieldDef>
             .transpose()
     };
     let required_name = |key: &str| -> Result<String> {
-        name_attr(key)?.ok_or_else(|| {
-            unsupported(format!("field {model}.{name}: {kind_name} needs {key}"))
-        })
+        name_attr(key)?
+            .ok_or_else(|| unsupported(format!("field {model}.{name}: {kind_name} needs {key}")))
     };
     let kind = match kind_name {
         "boolean" => KindDef::Boolean,
@@ -4351,13 +4350,37 @@ mod tests {
     #[test]
     fn business_field_declarations_fail_closed_on_bad_parameters() {
         for (kind, attrs, expected) in [
-            ("one2many", serde_json::json!({"comodel": "\"w.line\""}), "inverse_name"),
-            ("many2many", serde_json::json!({"comodel": "\"\""}), "comodel"),
-            ("many2many", serde_json::json!({"comodel": "\"w.tag\"", "relation": "\"existing_table\""}), "relation"),
+            (
+                "one2many",
+                serde_json::json!({"comodel": "\"w.line\""}),
+                "inverse_name",
+            ),
+            (
+                "many2many",
+                serde_json::json!({"comodel": "\"\""}),
+                "comodel",
+            ),
+            (
+                "many2many",
+                serde_json::json!({"comodel": "\"w.tag\"", "relation": "\"existing_table\""}),
+                "relation",
+            ),
             ("date_range", serde_json::json!({}), "bounds"),
-            ("datetime_range", serde_json::json!({"bounds": "\"()\""}), "bounds"),
-            ("json", serde_json::json!({"currency_field": "\"currency_id\""}), "currency_field"),
-            ("monetary", serde_json::json!({"currency_field": "false"}), "currency_field"),
+            (
+                "datetime_range",
+                serde_json::json!({"bounds": "\"()\""}),
+                "bounds",
+            ),
+            (
+                "json",
+                serde_json::json!({"currency_field": "\"currency_id\""}),
+                "currency_field",
+            ),
+            (
+                "monetary",
+                serde_json::json!({"currency_field": "false"}),
+                "currency_field",
+            ),
         ] {
             let error = fields_of(kind, attrs).unwrap_err();
             assert!(error.to_string().contains(expected), "{error}");

@@ -104,7 +104,8 @@ impl Life {
         let other_id = other.rec_ids()[0];
         row.write(
             tx,
-            row.vals().commands(Self::TAG_IDS, [Cmd::set([id, other_id])]),
+            row.vals()
+                .commands(Self::TAG_IDS, [Cmd::set([id, other_id])]),
         )
         .await?;
         let set_count = row.related(tx, Self::TAG_IDS).await?.rec_ids().len();
