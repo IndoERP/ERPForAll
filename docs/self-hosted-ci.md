@@ -24,10 +24,17 @@ Create the GitHub environment `erpforall-rust-review` and configure required
 reviewers and trusted deployment branches where supported. Restrict runner
 access to this repository; use an ephemeral or dedicated runner, with no
 production credentials, no sensitive mounts and no trusted LAN access.
-A label is routing, not an authorization boundary. Public repositories must
-not automatically run external pull request code on a self-hosted machine.
-Review the exact workflow and branch SHA before dispatch. Never dispatch a
-fork or an unreviewed branch.
+A label and the environment gate in this workflow are not an authorization
+boundary against a pull request that modifies workflow files. Prefer an
+organization runner group restricted to selected trusted workflow refs
+(`IndoERP/ERPForAll/.github/workflows/ci.yml@refs/heads/main` and, only while
+reviewing this draft, the reviewed integration branch ref), if that control
+is available to your organization. Restrict access and protect those refs.
+Do not attach a persistent, unrestricted runner to a public repository.
+If workflow-level runner restrictions are unavailable, use a disposable
+isolated host with the manual validation procedure, or a private trusted
+validation repository, instead. Review the exact workflow and branch SHA
+before dispatch. Never dispatch a fork or an unreviewed branch.
 
 ## Run PR #252
 

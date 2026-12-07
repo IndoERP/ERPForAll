@@ -94,7 +94,9 @@ jobs:
           set -euo pipefail
           bash -n scripts/ci-self-hosted.sh
           if [ -f scripts/test-install-profile.sh ]; then
-            bash -n scripts/install.sh scripts/install-profile.sh scripts/test-install-profile.sh
+            for script in scripts/install.sh scripts/install-profile.sh scripts/test-install-profile.sh; do
+              bash -n "$script"
+            done
             bash scripts/test-install-profile.sh
           fi
           if [ -f scripts/smoke-docker-image.sh ]; then
@@ -109,8 +111,6 @@ jobs:
     env:
       ERPFORALL_CI_LEVEL: ${{ inputs.level }}
       ERPFORALL_CI_PACKAGES: ${{ inputs.packages }}
-      ERPFORALL_AGENT_KIT_DIR: ${{ runner.temp }}/erpforall-agent-kit-${{ github.run_id }}-${{ github.run_attempt }}
-      ERPFORALL_CI_RECEIPTS: ${{ runner.temp }}/erpforall-ci-receipts/${{ github.run_id }}-${{ github.run_attempt }}
       AGENT_KIT_REVISION: bc516afbe4c40fab190d5b72abb24edfadf13e56
       RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
@@ -123,6 +123,11 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git status --short
+      - name: Configure per-run directories
+        run: |
+          set -euo pipefail
+          printf 'ERPFORALL_AGENT_KIT_DIR=%s/erpforall-agent-kit-%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+          printf 'ERPFORALL_CI_RECEIPTS=%s/erpforall-ci-receipts/%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: Checkout pinned ERPForAll Agent Kit
         run: |
           set -euo pipefail
