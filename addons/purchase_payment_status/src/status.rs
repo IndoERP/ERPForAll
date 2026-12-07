@@ -1,169 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The payment status of one purchase order from its posted vendor documents. Pure: the reads
-//! happen in [`crate::order`], so every rule here is checked without a database.
-//!
-//! Precedence, first match wins: no document; over paid (the vendor owes us); reversed (nothing
-//! due and every bill was cancelled by a credit note); blocked (a document is blocked for
-//! payment); settled (nothing due; "in payment" when a bill is waiting for its payment to post);
-//! partially paid (something paid, something due); not paid.
-//!
-//! A document in the paid, in-payment or reversed state counts as settled whatever its residual.
-
-use erp_sdk::prelude::*;
-
-/// Payment states that settle a document whatever its residual.
-const SETTLED: [&str; 3] = ["paid", "in_payment", "reversed"];
-
-/// Whether a posted vendor document is a bill or a credit note.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// `in_invoice`.
-    Bill,
-    /// `in_refund`.
-    Refund,
-}
-
-/// One posted vendor document of an order, in the order's currency.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Document {
-    /// Bill or credit note.
-    pub kind: Kind,
-    /// The accounting payment state of the document (`not_paid`, `partial`, `paid`, ...).
-    pub payment_state: String,
-    /// The document total, positive for both kinds.
-    pub amount_total: Decimal,
-    /// The amount still open, positive for both kinds.
-    pub residual: Decimal,
-    /// The due date of a bill.
-    pub due: Option<Date>,
-}
-
-/// The payment status of an order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Status {
-    /// No posted vendor document.
-    NoBill,
-    /// Nothing paid, something due.
-    NotPaid,
-    /// Something paid, something due.
-    Partial,
-    /// Nothing due, and a bill is waiting for its payment to post.
-    InPayment,
-    /// Nothing due.
-    Paid,
-    /// The vendor owes us.
-    OverPaid,
-    /// Nothing due and every bill was cancelled by a credit note.
-    Reversed,
-    /// A document is blocked for payment in accounting.
-    Blocked,
-}
-
-impl Status {
-    /// The stored key of the status.
-    pub fn key(self) -> &'static str {
-        match self {
-            Status::NoBill => "no_invoice",
-            Status::NotPaid => "not_paid",
-            Status::Partial => "partial",
-            Status::InPayment => "in_payment",
-            Status::Paid => "paid",
-            Status::OverPaid => "over_paid",
-            Status::Reversed => "reversed",
-            Status::Blocked => "blocked",
-        }
-    }
-}
-
-/// The figures of one order, with its status.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Summary {
-    /// The status, by the precedence above.
-    pub status: Status,
-    /// Posted bills minus posted credit notes.
-    pub billed: Decimal,
-    /// What we paid: billed minus due.
-    pub paid: Decimal,
-    /// Open bills minus open credit notes; negative when the vendor owes us.
-    pub due: Decimal,
-    /// Whether an open bill is past its due date.
-    pub has_overdue: bool,
-    /// The earliest due date among overdue open bills.
-    pub oldest_due: Option<Date>,
-    /// Days from the oldest overdue due date to `today`; zero when nothing is overdue.
-    pub days_overdue: i32,
-}
-
-/// Summarise the documents of one order as of the business date `today`.
-pub fn summarize(documents: &[Document], today: Date) -> Summary {
-    let mut billed = Decimal::ZERO;
-    let mut due = Decimal::ZERO;
-    let mut oldest_due: Option<Date> = None;
-    for document in documents {
-        let sign = match document.kind {
-            Kind::Bill => Decimal::ONE,
-            Kind::Refund => -Decimal::ONE,
-        };
-        billed += sign * document.amount_total;
-        let residual = if SETTLED.contains(&document.payment_state.as_str()) {
-            Decimal::ZERO
-        } else {
-            document.residual
-        };
-        due += sign * residual;
-        if document.kind == Kind::Bill
-            && residual > Decimal::ZERO
-            && let Some(date) = document.due.filter(|date| date.days() < today.days())
-        {
-            oldest_due = Some(oldest_due.map_or(date, |known| known.min(date)));
-        }
-    }
-    let paid = billed - due;
-    let has_overdue = oldest_due.is_some();
-    let days_overdue = oldest_due.map_or(0, |date| today.days() - date.days());
-    let status = classify(documents, due, paid);
-    Summary {
-        status,
-        billed,
-        paid,
-        due,
-        has_overdue,
-        oldest_due,
-        days_overdue,
-    }
-}
-
-fn classify(documents: &[Document], due: Decimal, paid: Decimal) -> Status {
-    if documents.is_empty() {
-        return Status::NoBill;
-    }
-    if due < Decimal::ZERO {
-        return Status::OverPaid;
-    }
-    let bills = || {
-        documents
-            .iter()
-            .filter(|document| document.kind == Kind::Bill)
-    };
-    if due.is_zero() && bills().next().is_some() && bills().all(|d| d.payment_state == "reversed") {
-        return Status::Reversed;
-    }
-    if documents.iter().any(|d| d.payment_state == "blocked") {
-        return Status::Blocked;
-    }
-    if due.is_zero() {
-        return if bills().any(|d| d.payment_state == "in_payment") {
-            Status::InPayment
-        } else {
-            Status::Paid
-        };
-    }
-    if paid > Decimal::ZERO {
-        Status::Partial
-    } else {
-        Status::NotPaid
-    }
-}
+//! Shared accounting payment rules.
+pub use erp_addon_account::order_payment::*;
 
 #[cfg(test)]
 mod tests {
@@ -184,7 +21,7 @@ mod tests {
 
     fn bill(total: i64, residual: i64, state: &str, due: Option<Date>) -> Document {
         Document {
-            kind: Kind::Bill,
+            kind: Kind::Invoice,
             payment_state: state.into(),
             amount_total: d(total),
             residual: d(residual),
@@ -205,8 +42,8 @@ mod tests {
     #[test]
     fn no_posted_document_is_no_bill() {
         let summary = summarize(&[], today());
-        assert_eq!(summary.status, Status::NoBill);
-        assert_eq!(summary.billed, Decimal::ZERO);
+        assert_eq!(summary.status, Status::NoInvoice);
+        assert_eq!(summary.invoiced, Decimal::ZERO);
         assert_eq!(summary.paid, Decimal::ZERO);
         assert_eq!(summary.due, Decimal::ZERO);
         assert!(!summary.has_overdue);
@@ -216,7 +53,7 @@ mod tests {
     fn unpaid_bill_is_not_paid_and_overdue_when_past_due() {
         let summary = summarize(&[bill(100, 100, "not_paid", day(2026, 5, 1))], today());
         assert_eq!(summary.status, Status::NotPaid);
-        assert_eq!(summary.billed, d(100));
+        assert_eq!(summary.invoiced, d(100));
         assert_eq!(summary.due, d(100));
         assert_eq!(summary.paid, Decimal::ZERO);
         assert!(summary.has_overdue);
@@ -255,7 +92,7 @@ mod tests {
             &[bill(100, 0, "paid", None), refund(30, 30, "not_paid")],
             today(),
         );
-        assert_eq!(summary.billed, d(70));
+        assert_eq!(summary.invoiced, d(70));
         assert_eq!(summary.due, d(-30));
         assert_eq!(summary.paid, d(100));
         assert_eq!(summary.status, Status::OverPaid);
@@ -268,7 +105,7 @@ mod tests {
             today(),
         );
         assert_eq!(summary.status, Status::Reversed);
-        assert_eq!(summary.billed, Decimal::ZERO);
+        assert_eq!(summary.invoiced, Decimal::ZERO);
         assert_eq!(summary.paid, Decimal::ZERO);
     }
 
@@ -312,7 +149,7 @@ mod tests {
             ],
             today(),
         );
-        assert_eq!(summary.billed, d(350));
+        assert_eq!(summary.invoiced, d(350));
         assert_eq!(summary.due, d(150));
         // 200 of the 350 is settled, so something was paid and something is due: partial.
         assert_eq!(summary.paid, d(200));
@@ -351,7 +188,7 @@ mod tests {
 
     #[test]
     fn status_keys_are_the_stored_selection_keys() {
-        assert_eq!(Status::NoBill.key(), "no_invoice");
+        assert_eq!(Status::NoInvoice.key(), "no_invoice");
         assert_eq!(Status::Partial.key(), "partial");
         assert_eq!(Status::OverPaid.key(), "over_paid");
     }

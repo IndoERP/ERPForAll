@@ -9,7 +9,7 @@ use erp_addon_base::company_calendar::business_date;
 use erp_addon_sale::{SaleOrder, readable_links};
 use erp_sdk::prelude::*;
 
-use crate::status::{Document, Kind, summarize};
+use crate::status::{Document, Kind, shared_documents, summarize_attributable};
 
 /// Sales order id, posted customer document id: the invoices and credit notes an order is
 /// billed through.
@@ -19,6 +19,12 @@ const ORDER_POSTED: &str = "SELECT DISTINCT s.order_id::int8, m.id::int8 FROM sa
     JOIN account_move m ON m.id = l.move_id \
     WHERE s.order_id = ANY($1) AND m.move_type IN ('out_invoice', 'out_refund') AND m.state = 'posted'";
 
+// Check only lineage of documents readable by the caller; never return other orders.
+const SHARED_DOCUMENTS: &str = "SELECT l.move_id::int8 FROM account_move_line l
+    JOIN sale_invoice_item k ON k.invoice_item_id = l.id
+    JOIN sale_order_line s ON s.id = k.sale_line_id
+    WHERE l.move_id = ANY($1) GROUP BY l.move_id HAVING COUNT(DISTINCT s.order_id) > 1";
+
 /// The payment status and amounts of a sales order, computed from its readable posted documents.
 #[extend(SaleOrder, addon = "sale_payment_status")]
 pub struct OrderPaymentStatus {
@@ -26,7 +32,8 @@ pub struct OrderPaymentStatus {
     #[field(
         selection,
         selection = [
-            ("no_invoice", "No Invoice"),
+            ("no_invoice", "No Readable Posted Invoice"),
+            ("unavailable", "Amounts Unavailable"),
             ("not_paid", "Not Paid"),
             ("partial", "Partially Paid"),
             ("in_payment", "In Payment"),
@@ -36,7 +43,7 @@ pub struct OrderPaymentStatus {
             ("blocked", "Blocked"),
         ],
         compute = "_compute_payment_status",
-        string = "Payment Status"
+        string = "Visible Payment Status"
     )]
     pub payment_status: Option<Arc<str>>,
 
@@ -163,6 +170,7 @@ impl OrderPaymentStatus {
         let found = readable_links(tx, records, ORDER_POSTED, "account.move").await?;
 
         let linked: Vec<i64> = found.values().flatten().copied().collect();
+        let shared = shared_documents(tx, SHARED_DOCUMENTS, &linked).await?;
         let moves = records.env().records("account.move")?.browse(linked)?;
         let ids = moves.ids();
         let kinds = moves.cells(tx, "move_type").await?;
@@ -203,6 +211,7 @@ impl OrderPaymentStatus {
         // origin (a blank form) and shift the positions of the cells read above.
         for (index, record) in records.rec_ids().iter().enumerate() {
             let mut documents = Vec::new();
+            let mut attributable = true;
             // The date matters only to an overdue document; a blank form has none.
             let mut today = Date::from_days(0);
             if let Some(order_id) = record.as_real().or(record.origin()).map(|id| id.get()) {
@@ -213,11 +222,8 @@ impl OrderPaymentStatus {
                     let fact = facts
                         .get(linked)
                         .ok_or_else(|| Error::invariant("a linked document was not read"))?;
-                    if fact.currency != currency {
-                        return Err(Error::user(
-                            "Payment status supports invoices in the order currency only. \
-                             Invoices in another currency need a conversion rule first.",
-                        ));
+                    if fact.currency != currency || shared.contains(linked) {
+                        attributable = false;
                     }
                     documents.push(Document {
                         kind: fact.kind,
@@ -236,7 +242,7 @@ impl OrderPaymentStatus {
                     }
                 };
             }
-            let summary = summarize(&documents, today);
+            let summary = summarize_attributable(&documents, today, attributable);
             out.set(
                 index,
                 OrderPaymentStatus::PAYMENT_STATUS,

@@ -134,3 +134,14 @@ stored fields or a new view surface; add them once stored fields are agreed (dec
    test vectors rather than code?
 5. **Branch.** This addon follows `sale_payment_status`, which is not on `upstream/main` until PR #246 merges. Start
    the implementation branch now from `upstream/main` (independent crate, no code shared), or wait for #246?
+
+## Review amendment: visible-document scope and unattributable amounts
+
+Both order addons use the shared accounting summary. The status describes readable
+posted documents only, not an assurance about all documents on the order.
+`no_invoice` means no readable posted documents. No hidden-document count or amount
+is exposed. If a readable document spans several orders or uses another currency,
+`unavailable` is returned; amount fields are zero placeholders hidden in the form.
+API callers must check the status. Do not sum these fields across orders. No allocation
+or conversion policy is invented. The purchase list shows status but no due amount.
+This supersedes earlier statements about failing the form on currency mismatch.

@@ -10,13 +10,17 @@ use erp_addon_purchase::order::PurchaseOrder;
 use erp_addon_purchase::readable_links;
 use erp_sdk::prelude::*;
 
-use crate::status::{Document, Kind, summarize};
+use crate::status::{Document, Kind, shared_documents, summarize_attributable};
 
 /// Purchase order id, posted vendor document id: the bills and credit notes an order is billed
 /// through.
 const ORDER_POSTED: &str = "SELECT DISTINCT k.order_id::int8, m.id::int8 FROM purchase_direct_bill_line k \
     JOIN account_move m ON m.id = k.bill_id \
     WHERE k.order_id = ANY($1) AND m.move_type IN ('in_invoice', 'in_refund') AND m.state = 'posted'";
+
+// Check only lineage of documents readable by the caller; never return other orders.
+const SHARED_DOCUMENTS: &str = "SELECT k.bill_id::int8 FROM purchase_direct_bill_line k
+    WHERE k.bill_id = ANY($1) GROUP BY k.bill_id HAVING COUNT(DISTINCT k.order_id) > 1";
 
 /// The payment status and amounts of a purchase order, computed from its readable posted
 /// documents.
@@ -26,7 +30,8 @@ pub struct OrderPaymentStatus {
     #[field(
         selection,
         selection = [
-            ("no_invoice", "No Bill"),
+            ("no_invoice", "No Readable Posted Bill"),
+            ("unavailable", "Amounts Unavailable"),
             ("not_paid", "Not Paid"),
             ("partial", "Partially Paid"),
             ("in_payment", "In Payment"),
@@ -36,7 +41,7 @@ pub struct OrderPaymentStatus {
             ("blocked", "Blocked"),
         ],
         compute = "_compute_payment_status",
-        string = "Payment Status"
+        string = "Visible Payment Status"
     )]
     pub payment_status: Option<Arc<str>>,
 
@@ -163,6 +168,7 @@ impl OrderPaymentStatus {
         let found = readable_links(tx, records, ORDER_POSTED, "account.move").await?;
 
         let linked: Vec<i64> = found.values().flatten().copied().collect();
+        let shared = shared_documents(tx, SHARED_DOCUMENTS, &linked).await?;
         let moves = records.env().records("account.move")?.browse(linked)?;
         let ids = moves.ids();
         let kinds = moves.cells(tx, "move_type").await?;
@@ -176,7 +182,7 @@ impl OrderPaymentStatus {
             .enumerate()
             .map(|(index, id)| {
                 let kind = match text(&kinds[index])?.as_str() {
-                    "in_invoice" => Kind::Bill,
+                    "in_invoice" => Kind::Invoice,
                     "in_refund" => Kind::Refund,
                     other => {
                         return Err(Error::invariant(format!(
@@ -203,6 +209,7 @@ impl OrderPaymentStatus {
         // origin (a blank form) and shift the positions of the cells read above.
         for (index, record) in records.rec_ids().iter().enumerate() {
             let mut documents = Vec::new();
+            let mut attributable = true;
             // The date matters only to an overdue document; a blank form has none.
             let mut today = Date::from_days(0);
             if let Some(order_id) = record.as_real().or(record.origin()).map(|id| id.get()) {
@@ -213,11 +220,8 @@ impl OrderPaymentStatus {
                     let fact = facts
                         .get(linked)
                         .ok_or_else(|| Error::invariant("a linked document was not read"))?;
-                    if fact.currency != currency {
-                        return Err(Error::user(
-                            "Payment status supports bills in the order currency only. \
-                             Bills in another currency need a conversion rule first.",
-                        ));
+                    if fact.currency != currency || shared.contains(linked) {
+                        attributable = false;
                     }
                     documents.push(Document {
                         kind: fact.kind,
@@ -236,13 +240,13 @@ impl OrderPaymentStatus {
                     }
                 };
             }
-            let summary = summarize(&documents, today);
+            let summary = summarize_attributable(&documents, today, attributable);
             out.set(
                 index,
                 OrderPaymentStatus::PAYMENT_STATUS,
                 Some(Arc::<str>::from(summary.status.key())),
             )?;
-            out.set(index, OrderPaymentStatus::AMOUNT_BILLED, summary.billed)?;
+            out.set(index, OrderPaymentStatus::AMOUNT_BILLED, summary.invoiced)?;
             out.set(index, OrderPaymentStatus::AMOUNT_PAID, summary.paid)?;
             out.set(index, OrderPaymentStatus::AMOUNT_DUE, summary.due)?;
             out.set(index, OrderPaymentStatus::HAS_OVERDUE, summary.has_overdue)?;
