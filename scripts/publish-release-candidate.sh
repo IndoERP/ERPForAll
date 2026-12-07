@@ -60,10 +60,10 @@ gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
 cat > "$tmp/notes.md" <<EOF
 ERPForAll $version — release candidate, **not production-ready**.
 
-- Source commit: `$GITHUB_SHA`
+- Source commit: \`$GITHUB_SHA\`
 - Validation: Agent Kit normal, explicit RC package scope, PostgreSQL 18 tests.
 - Linux amd64 optimized build; startup smoke without a database.
-- Docker: `docker pull $image`
+- Docker: \`docker pull $image\`
 - Full workspace validation, valuation backfill, accounting reconciliation,
   database readiness and stable-release approval remain separate requirements.
 - Build artifacts retain their source-SHA names; RELEASE.json records the public
