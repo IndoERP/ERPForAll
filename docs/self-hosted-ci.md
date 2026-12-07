@@ -92,3 +92,10 @@ the check or have the agent sign on behalf of a contributor. Hosted static
 success does not substitute for a successful self-hosted normal/advanced
 receipt. Update branch protection/check names with the maintainer's approval,
 not by silently replacing a required compilation gate with static checks.
+
+## Optional release candidate
+
+After normal/advanced passes, select `release_candidate=true` on the manual
+workflow to package the same revision as a native release and Docker image
+archive. See [v1.0 release preparation](release-v1.md) for artifact names,
+receipt gates and limitations. Do not expose this runner to untrusted PRs.

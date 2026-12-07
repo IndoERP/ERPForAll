@@ -24,3 +24,9 @@ scripts/smoke-docker-image.sh erpforall:local /absolute/test-config-directory --
 Acceptance requires non-root execution, successful readiness, and matching
 native addon identity. A successful image build alone does not prove these
 properties. Verify module install, upgrade and UI assets separately.
+
+## Tested release candidate
+
+For the receipt-gated optimized build and downloadable Docker image archive,
+see [v1.0 release preparation](release-v1.md). The candidate build also
+packages the matching native binary, addons, assets and source archive.

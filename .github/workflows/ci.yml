@@ -19,6 +19,10 @@ on:
         type: string
         required: false
         default: ""
+      release_candidate:
+        description: "After passing normal/advanced, package the v1.0 candidate (no publication)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -93,6 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           bash -n scripts/ci-self-hosted.sh
+          bash -n scripts/build-release-candidate.sh
           if [ -f scripts/test-install-profile.sh ]; then
             for script in scripts/install.sh scripts/install-profile.sh scripts/test-install-profile.sh; do
               bash -n "$script"
@@ -107,7 +112,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'IndoERP/ERPForAll' && github.ref_type == 'branch'
     runs-on: [self-hosted, linux, x64, erpforall-rust]
     environment: erpforall-rust-review
-    timeout-minutes: 240
+    timeout-minutes: 360
     env:
       ERPFORALL_CI_LEVEL: ${{ inputs.level }}
       ERPFORALL_CI_PACKAGES: ${{ inputs.packages }}
@@ -135,8 +140,33 @@ jobs:
           git -C "$ERPFORALL_AGENT_KIT_DIR" fetch --depth 1 https://github.com/IndoERP/erpforall-agent-kit.git "$AGENT_KIT_REVISION"
           git -C "$ERPFORALL_AGENT_KIT_DIR" checkout --detach FETCH_HEAD
           test "$(git -C "$ERPFORALL_AGENT_KIT_DIR" rev-parse HEAD)" = "$AGENT_KIT_REVISION"
+      - name: Validate candidate build request
+        if: inputs.release_candidate
+        env:
+          LEVEL: ${{ inputs.level }}
+        run: |
+          if [ "$LEVEL" = basic ]; then
+            echo "Release candidate packaging needs normal or advanced validation" >&2
+            exit 2
+          fi
       - name: Scoped Rust compilation, lint and tests
         run: bash scripts/ci-self-hosted.sh
+      - name: Package tested release candidate on the dedicated runner
+        if: inputs.release_candidate
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/erpforall-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          printf 'ERPFORALL_RELEASE_OUT=%s\n' "$out" >> "$GITHUB_ENV"
+          bash scripts/build-release-candidate.sh "$out"
+      - name: Upload release candidate artifacts
+        if: success() && inputs.release_candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: erpforall-v1.0-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.ERPFORALL_RELEASE_OUT }}/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - name: Upload Agent Kit test receipts
         if: always()
         uses: actions/upload-artifact@v4

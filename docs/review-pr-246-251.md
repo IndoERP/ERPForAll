@@ -47,3 +47,12 @@ See [self-hosted CI](self-hosted-ci.md) for the new manual test workflow. Keep
 the branch in draft; the historical valuation/backfill and exact order
 allocation design remain unresolved. Obtain human DCO sign-off for all
 new non-merge commits after review, without rewriting the original PR commits.
+
+## v1.0 packaging follow-up
+
+The optional manual release-candidate packaging step builds only after
+passing scoped normal or full advanced validation for the exact clean
+revision. It does not publish a stable release or image. See
+[release preparation](release-v1.md). Rust compilation, database readiness
+and accounting acceptance remain required; no artifact build has been run
+for this revision yet.
