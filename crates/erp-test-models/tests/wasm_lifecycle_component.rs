@@ -133,6 +133,40 @@ async fn a_real_component_installs_upgrades_and_uninstalls_at_runtime() {
         "the registry before the install is untouched"
     );
 
+    // The package actually executes these types and relation commands on PostgreSQL.
+    let ctx = Context::from_pairs([("allowed_company_ids", Value::list([Value::Int(1)]))]);
+    let mut tx = installed.orm.begin_with(SUPERUSER_ID, ctx).await.unwrap();
+    let made = tx
+        .env()
+        .records(MODEL)
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![erp_sdk::RawVals::new().set_cell("name", erp_fields::Cell::Str("business".into()))],
+        )
+        .await
+        .unwrap();
+    let answer = call_method_json(&mut tx, &made, "exercise_business_fields", "null")
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&answer).unwrap(),
+        serde_json::json!({
+            "payload": {"nested": [false, null, 9007199254740993_i64]},
+            "date_lower": -5, "date_upper": null,
+            "time_upper": 1709164800123456_i64,
+            "linked": 1, "tags": 0, "children": 1,
+        })
+    );
+    assert_eq!(
+        made.cell(&mut tx, "payload").await.unwrap(),
+        erp_fields::Cell::Json(Arc::new(serde_json::json!({
+            "nested": [false, null, 9007199254740993_i64],
+        })))
+    );
+    tx.commit().await.unwrap();
+    drop(tx);
+
     let upgraded = life
         .upgrade(&env(&installed.orm), package("1.1.0"))
         .await

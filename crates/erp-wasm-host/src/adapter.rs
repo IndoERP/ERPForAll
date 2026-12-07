@@ -845,6 +845,79 @@ mod tests {
 
     #[test]
     #[allow(clippy::unwrap_used, reason = "test assertions")]
+    fn business_columns_round_trip_exact_json_and_ranges() {
+        use erp_fields::{DateRange, DatetimeRange, RangeBounds, RangeValue};
+
+        let json = serde_json::json!({"nested": [false, null, 9007199254740993_i64]});
+        let doc = Arc::new(json.clone());
+        let col = column_of("payload", &FieldType::Json, &[Cell::Json(doc.clone()), Cell::Null])
+            .unwrap();
+        assert_eq!(
+            value_of(&ScalarValue::ValJson(json.to_string())).unwrap(),
+            Value::Json(doc.clone())
+        );
+        assert_eq!(element_value(&col, 0).unwrap(), Value::Json(doc));
+        assert_eq!(element_value(&col, 1).unwrap(), Value::False);
+
+        let dates = DateRange::new(Some(Date::from_days(-5)), None);
+        let times = DatetimeRange::new(None, Some(DateTime::from_micros(1709164800123456)));
+        let col = column_of(
+            "dates",
+            &FieldType::DateRange {
+                bounds: RangeBounds::HalfOpen,
+            },
+            &[Cell::DateRange(dates), Cell::Null],
+        )
+        .unwrap();
+        let value = Value::Range(RangeValue::Date(dates));
+        assert_eq!(element_value(&col, 0).unwrap(), value);
+        assert_eq!(element_value(&col, 1).unwrap(), Value::False);
+        assert_eq!(
+            value_of(&ScalarValue::ValDateRange(crate::bindings::erpforall::addon::types::DateRange {
+                lower: Some(-5),
+                upper: None,
+            }))
+            .unwrap(),
+            value
+        );
+        let col = column_of(
+            "times",
+            &FieldType::DatetimeRange {
+                bounds: RangeBounds::Closed,
+            },
+            &[Cell::DatetimeRange(times), Cell::Null],
+        )
+        .unwrap();
+        assert_eq!(
+            element_value(&col, 0).unwrap(),
+            Value::Range(RangeValue::Datetime(times))
+        );
+        assert_eq!(element_value(&col, 1).unwrap(), Value::False);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "test assertions")]
+    fn business_columns_reject_malformed_json_and_wrong_cell_kinds() {
+        assert_eq!(
+            value_of(&ScalarValue::ValJson("{broken".into())).unwrap_err().kind,
+            BoundaryErrorKind::InvalidArgument
+        );
+        assert_eq!(
+            element_value(&ColumnData::ColOptJson(vec![Some("{broken".into())]), 0)
+                .unwrap_err()
+                .kind,
+            BoundaryErrorKind::InvalidArgument
+        );
+        assert_eq!(
+            column_of("payload", &FieldType::Json, &[Cell::Int(1)])
+                .unwrap_err()
+                .kind,
+            BoundaryErrorKind::InternalError
+        );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "test assertions")]
     fn temporal_columns_refuse_wrong_cells_and_missing_elements() {
         for ty in [FieldType::Date, FieldType::Datetime] {
             let err = column_of("when", &ty, &[Cell::Int(3)]).unwrap_err();

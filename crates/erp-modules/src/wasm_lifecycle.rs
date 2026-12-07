@@ -4228,6 +4228,84 @@ mod tests {
     }
 
     #[test]
+    fn business_field_declarations_use_existing_abi1_types() {
+        assert_eq!(
+            fields_of("json", serde_json::json!({})).unwrap().kind,
+            KindDef::Json
+        );
+        assert_eq!(
+            fields_of(
+                "monetary",
+                serde_json::json!({"currency_field": "\"currency_id\""}),
+            )
+            .unwrap()
+            .kind,
+            KindDef::Monetary {
+                currency_field: Some("currency_id".into()),
+            }
+        );
+        assert_eq!(
+            fields_of(
+                "one2many",
+                serde_json::json!({"comodel": "\"w.line\"", "inverse_name": "\"parent_id\""}),
+            )
+            .unwrap()
+            .kind,
+            KindDef::One2many {
+                comodel: "w.line".into(),
+                inverse: "parent_id".into(),
+            }
+        );
+        assert_eq!(
+            fields_of("many2many", serde_json::json!({"comodel": "\"w.tag\""}))
+                .unwrap()
+                .kind,
+            KindDef::Many2many {
+                comodel: "w.tag".into(),
+                table: None,
+                ondelete: None,
+            }
+        );
+        for (kind, expected) in [
+            (
+                "date_range",
+                KindDef::DateRange {
+                    bounds: erp_fields::RangeBounds::HalfOpen,
+                },
+            ),
+            (
+                "datetime_range",
+                KindDef::DatetimeRange {
+                    bounds: erp_fields::RangeBounds::HalfOpen,
+                },
+            ),
+        ] {
+            assert_eq!(
+                fields_of(kind, serde_json::json!({"bounds": "\"[)\""}))
+                    .unwrap()
+                    .kind,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn business_field_declarations_fail_closed_on_bad_parameters() {
+        for (kind, attrs, expected) in [
+            ("one2many", serde_json::json!({"comodel": "\"w.line\""}), "inverse_name"),
+            ("many2many", serde_json::json!({"comodel": "\"\""}), "comodel"),
+            ("many2many", serde_json::json!({"comodel": "\"w.tag\"", "relation": "\"existing_table\""}), "relation"),
+            ("date_range", serde_json::json!({}), "bounds"),
+            ("datetime_range", serde_json::json!({"bounds": "\"()\""}), "bounds"),
+            ("json", serde_json::json!({"currency_field": "\"currency_id\""}), "currency_field"),
+            ("monetary", serde_json::json!({"currency_field": "false"}), "currency_field"),
+        ] {
+            let error = fields_of(kind, attrs).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[test]
     fn field_attribute_refusals_name_the_attribute() {
         let cases: Vec<(&str, Value, &str)> = vec![
             (
