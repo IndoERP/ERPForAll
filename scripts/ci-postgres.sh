@@ -4,7 +4,7 @@
 # Sourced by ci-self-hosted.sh and ci-run-resources.sh.
 ci_pg_connect() {
   local port password password_file
-  port="${ERPFORALL_CI_PG_PORT:-5432}"
+  port="${ERPFORALL_CI_PG_PORT:-5436}"
   [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || {
     echo "Invalid ERPFORALL_CI_PG_PORT" >&2; return 2;
   }
