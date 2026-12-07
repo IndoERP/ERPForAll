@@ -1029,7 +1029,9 @@ impl IrActionsServer {
             return Err(Error::validation("Select one saved server action."));
         }
         if !records.env().su() && !tx.has_group(records.env(), "base.group_system").await? {
-            return Err(Error::access("Only administrators can bind server actions."));
+            return Err(Error::access(
+                "Only administrators can bind server actions.",
+            ));
         }
         records.check_access(tx, Operation::Write).await?;
         let usage = records.cell(tx, "usage").await?;
@@ -1064,7 +1066,9 @@ impl IrActionsServer {
             return Err(Error::validation("Select one saved server action."));
         }
         if !records.env().su() && !tx.has_group(records.env(), "base.group_system").await? {
-            return Err(Error::access("Only administrators can unbind server actions."));
+            return Err(Error::access(
+                "Only administrators can unbind server actions.",
+            ));
         }
         records
             .write(tx, RawVals::new().set_cell("binding_model_id", Cell::Null))
