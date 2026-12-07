@@ -960,8 +960,25 @@ async fn links_and_batch_identity_are_not_written_directly() {
     assert_eq!(error.kind(), ErrorKind::Validation, "{error:?}");
     assert_eq!(picking_batch(&mut tx, a).await, Some(batch));
     assert_eq!(picking_batch(&mut tx, b).await, None);
+    // Existing alternate records reach the batch guard, unlike a missing foreign key.
+    let currency = env
+        .records("res.company")
+        .unwrap()
+        .browse([f.company])
+        .unwrap()
+        .cell(&mut tx, "currency_id")
+        .await
+        .unwrap();
+    let other_company = create(
+        &mut tx,
+        "res.company",
+        RawVals::new()
+            .set_cell("name", text("Other batch company"))
+            .set_cell("currency_id", currency),
+    )
+    .await;
     // a transfer in a batch keeps its type and company
-    for field in ["picking_type_id", "company_id"] {
+    for (field, target) in [("picking_type_id", f.manual_type), ("company_id", other_company)] {
         let error = env
             .records("stock.picking")
             .unwrap()
@@ -969,7 +986,7 @@ async fn links_and_batch_identity_are_not_written_directly() {
             .unwrap()
             .write(
                 &mut tx,
-                RawVals::new().set_cell(field, Cell::Id(f.delivery_type + 1_000_000)),
+                RawVals::new().set_cell(field, Cell::Id(target)),
             )
             .await
             .unwrap_err();
@@ -992,12 +1009,12 @@ async fn links_and_batch_identity_are_not_written_directly() {
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Validation, "{error:?}");
     // while it holds a transfer its type and company stay
-    for field in ["picking_type_id", "company_id"] {
+    for (field, target) in [("picking_type_id", f.manual_type), ("company_id", other_company)] {
         let error = f
             .batches(&tx, batch)
             .write(
                 &mut tx,
-                RawVals::new().set_cell(field, Cell::Id(f.delivery_type)),
+                RawVals::new().set_cell(field, Cell::Id(target)),
             )
             .await
             .unwrap_err();
