@@ -316,12 +316,16 @@ pub(super) async fn identity(tx: &mut Transaction) -> Result<OwnerIdentity> {
         return Err(Error::internal(IDENTITY_CHANGED));
     }
     let incarnation: String = decode(row.try_get(2))?;
+    owner_identity(&system, oid, &incarnation)
+}
+/// An identity from its catalogue or recorded columns.
+pub(super) fn owner_identity(system: &str, oid: i64, incarnation: &str) -> Result<OwnerIdentity> {
     OwnerIdentity::new(
         system
             .parse()
             .map_err(|_| Error::db("Invalid database system identifier"))?,
         u32::try_from(oid).map_err(|_| Error::db("Invalid database OID"))?,
-        Namespace::parse(&incarnation).map_err(blob_error)?,
+        Namespace::parse(incarnation).map_err(blob_error)?,
     )
     .map_err(blob_error)
 }

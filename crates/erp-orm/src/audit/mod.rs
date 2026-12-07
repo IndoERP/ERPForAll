@@ -62,9 +62,9 @@ pub(crate) use buffer::AuditBuffer;
 pub use elevation::{ElevationReason, SuperuserAction};
 pub use event::{
     AccountLockDateChanged, AccountLockField, ApiKeyIssued, ApiKeyRevoked, ApiKeysCollected,
-    AttachmentProbeRecorded, AuthEvent, EmergencyReason, EmergencyRevocation, IdentityLink,
-    KeyRouteScope, LinkedBy, PasswordChanged, ProbeOutcome, RevokeCause, SecretRotated,
-    SessionCause, SessionRevoked, UserSessionsRevoked,
+    AttachmentIdentityRebased, AttachmentProbeRecorded, AuthEvent, EmergencyReason,
+    EmergencyRevocation, IdentityLink, KeyRouteScope, LinkedBy, PasswordChanged, ProbeOutcome,
+    RevokeCause, SecretRotated, SessionCause, SessionRevoked, UserSessionsRevoked,
 };
 pub use persist::AuditAttempt;
 /// Isolated reader transport; authorization and projection remain separate from raw storage.

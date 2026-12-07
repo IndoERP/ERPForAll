@@ -1268,6 +1268,18 @@ pub enum AttachmentAction {
     Claim(AttachmentClaimArgs),
     /// Read a durable recovery operation's phase.
     Status(AttachmentStatusArgs),
+    /// Record the physical identity of a restored or cloned database; every store then needs a claim.
+    Rebase(AttachmentRebaseArgs),
+}
+/// The database of a protected configuration; the recorded identity is one row, not per store.
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentRebaseArgs {
+    /// Protected server configuration.
+    #[arg(long)]
+    pub config: PathBuf,
+    /// Confirm that this database is a copy that must own its attachment stores from now on.
+    #[arg(long, required = true)]
+    pub force: bool,
 }
 /// Protected configuration and an explicit configured store key.
 #[derive(Args, Debug, Clone, PartialEq, Eq)]

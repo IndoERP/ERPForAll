@@ -505,6 +505,32 @@ impl AttachmentProbeRecorded {
     }
 }
 
+/// The recorded attachment-ownership identity of a restored or cloned database was replaced.
+/// Each identity is `(cluster system identifier, database OID, incarnation)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AttachmentIdentityRebased {
+    old: (u64, u32, Uuid),
+    new: (u64, u32, Uuid),
+}
+impl AttachmentIdentityRebased {
+    /// Construct the operator event from the replaced and the newly recorded identity.
+    /// # Errors
+    /// `Programming` for a zero identifier or OID, a nil incarnation or a reused incarnation.
+    pub fn new(old: (u64, u32, Uuid), new: (u64, u32, Uuid)) -> Result<Self> {
+        if [old, new]
+            .iter()
+            .any(|(system, oid, incarnation)| *system == 0 || *oid == 0 || incarnation.is_nil())
+            || old.2 == new.2
+        {
+            return Err(erp_fields::Error::programming(
+                "Attachment identity rebase audit requires two positive identities with distinct nonnil incarnations",
+            ));
+        }
+        Ok(Self { old, new })
+    }
+}
+
 /// A typed lifecycle or owner-maintenance event, recorded with
 /// [`Transaction::audit_auth`](crate::Transaction::audit_auth).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -514,6 +540,8 @@ pub enum AuthEvent {
     AccountLockDateChanged(AccountLockDateChanged),
     /// An owner-operated attachment peer probe changed state.
     AttachmentProbeRecorded(AttachmentProbeRecorded),
+    /// An operator re-recorded the attachment-ownership identity of a copied database.
+    AttachmentIdentityRebased(AttachmentIdentityRebased),
     /// A key was issued.
     ApiKeyIssued(ApiKeyIssued),
     /// A key was revoked.
@@ -547,6 +575,14 @@ impl AuthEvent {
             Self::AttachmentProbeRecorded(e) => {
                 json!({"type":"attachment","event":"attachment.peer_probe","store_id":e.store,"session":e.session.to_string(),"outcome":e.outcome.text(),"participants":e.participants})
             }
+            // System identifiers are text: a u64 does not survive every JSON number reader.
+            Self::AttachmentIdentityRebased(e) => json!({
+                "type":"attachment", "event":"attachment.identity_rebased",
+                "old_system_identifier":e.old.0.to_string(), "old_database_oid":e.old.1,
+                "old_incarnation":e.old.2.to_string(),
+                "new_system_identifier":e.new.0.to_string(), "new_database_oid":e.new.1,
+                "new_incarnation":e.new.2.to_string(),
+            }),
             Self::ApiKeyIssued(e) => json!({
                 "type": "auth", "event": "api_key.issued",
                 "key_id": e.key.get(), "owner": e.owner.get(), "created_by": e.created_by.get(),

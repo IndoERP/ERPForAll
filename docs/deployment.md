@@ -614,6 +614,25 @@ To roll back an upgrade: stop the server, restore the pre-upgrade dump into a ne
 and assets back, point `server.toml` at the restored database, and start. Rolling a database back loses everything
 written after the backup.
 
+A database restored or cloned into a new database (`pg_restore`, `erp db restore`, `createdb --template`) still
+records the attachment ownership identity of the database it came from. Until that is corrected, attachment
+maintenance refuses with `Attachment ownership database identity changed`, staged uploads are never released and
+uploads end at the `staging_max_bytes` limit. On the copy that must own its attachment stores from now on, with the
+database it came from stopped or the copy on its own store:
+
+```sh
+erp audit maintain --config /etc/erp/server.toml             # only when the audit store is not ready
+erp attachments rebase --config /etc/erp/server.toml --force
+erp attachments inspect --config /etc/erp/server.toml --store main
+erp attachments claim --config /etc/erp/server.toml --store main --force --reason restore-primary --confirm <token>
+```
+
+`rebase` only records the new identity; nothing is admitted until each store is claimed. Restart the server after the
+last claim (a node with `attachment_maintenance_run_in_app = true` schedules the owner heartbeat at start); cleanup is
+admitted again about eleven minutes after its first successful heartbeat. Run `erp db neutralize` on a test copy
+before `rebase`: afterwards it refuses the database as not being a copy. The integration tests cover these steps with
+the in-memory store; they were **not run** against a restored production database for this guide.
+
 ## Hardening checklist
 
 - PostgreSQL listens only where it must, and only the three login roles can reach this database.

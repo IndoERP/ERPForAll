@@ -79,6 +79,26 @@ fn attachment_claim_requires_explicit_operator_decision() {
     );
 }
 
+#[test]
+fn attachment_rebase_requires_force_and_takes_no_store() {
+    let base = [
+        "erp",
+        "attachments",
+        "rebase",
+        "--config",
+        "/tmp/server.toml",
+    ];
+    let cli = Cli::try_parse_from(base.into_iter().chain(["--force"])).unwrap();
+    assert!(
+        matches!(cli.command,Commands::Attachments(ref c) if matches!(c.action,AttachmentAction::Rebase(_)))
+    );
+    let e = Cli::try_parse_from(base).unwrap_err();
+    assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    let e =
+        Cli::try_parse_from(base.into_iter().chain(["--force", "--store", "main"])).unwrap_err();
+    assert_eq!(e.kind(), clap::error::ErrorKind::UnknownArgument);
+}
+
 #[tokio::test]
 async fn configured_binary_claim_and_resume_use_real_store_and_audit() {
     use erp_addon_base::attachments::{

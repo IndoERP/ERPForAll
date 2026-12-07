@@ -570,7 +570,7 @@ async fn restore_async(args: &RestoreArgs) -> Result<String> {
             })?;
     }
     Ok(format!(
-        "Database {name} restored from {}; run erp db publish-grants for its runtime role (it refuses while an installed addon declares a SECURITY DEFINER function: the restore made the owner role its owner).",
+        "Database {name} restored from {}; run erp db publish-grants for its runtime role (it refuses while an installed addon declares a SECURITY DEFINER function: the restore made the owner role its owner). If it stores attachments, run erp attachments rebase and claim each store before attachment maintenance.",
         args.file.display()
     ))
 }
