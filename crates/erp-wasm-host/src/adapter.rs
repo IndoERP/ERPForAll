@@ -11,8 +11,8 @@
 //!
 //! Supported value kinds (a kind outside them is a typed `unsupported` error that names this
 //! module's follow-up, never a substituted value): boolean, integer, float, decimal, char, text,
-//! html, selection, many2one, one2many, many2many, JSON and binary on the way in; the first
-//! nine (without JSON and binary), plus dates and datetimes on both paths. Ranges remain a follow-up.
+//! html, selection, relations, dates, datetimes, JSON and temporal ranges in both directions.
+//! Native ABI1 field admission continues to refuse binary and new native scalar types.
 //! `write-columns` writes one record at a time through the ORM (correct and access-checked, not yet
 //! set-based); a failure after the first record poisons the transaction, since earlier records are
 //! already written.
@@ -557,9 +557,18 @@ fn value_of(value: &ScalarValue) -> Outcome<Value> {
         ScalarValue::ValBytes(bytes) => Value::Bytes(Arc::from(bytes.as_slice())),
         ScalarValue::ValDate(days) => Value::Date(Date::from_days(*days)),
         ScalarValue::ValDatetime(micros) => Value::DateTime(DateTime::from_micros(*micros)),
-        ScalarValue::ValDateRange(_) | ScalarValue::ValDatetimeRange(_) => {
-            return Err(unsupported("a range value"));
-        }
+        ScalarValue::ValDateRange(range) => Value::Range(erp_fields::RangeValue::Date(
+            erp_fields::DateRange::new(
+                range.lower.map(Date::from_days),
+                range.upper.map(Date::from_days),
+            ),
+        )),
+        ScalarValue::ValDatetimeRange(range) => Value::Range(erp_fields::RangeValue::Datetime(
+            erp_fields::DatetimeRange::new(
+                range.lower.map(DateTime::from_micros),
+                range.upper.map(DateTime::from_micros),
+            ),
+        )),
     })
 }
 
@@ -629,6 +638,18 @@ fn element_value(data: &ColumnData, index: usize) -> Outcome<Value> {
             .map_or(Value::False, |micros| {
                 Value::DateTime(DateTime::from_micros(micros))
             }),
+        ColumnData::ColOptJson(v) => match v.get(index).ok_or_else(missing)? {
+            Some(text) => value_of(&ScalarValue::ValJson(text.clone()))?,
+            None => Value::False,
+        },
+        ColumnData::ColOptDateRange(v) => match v.get(index).ok_or_else(missing)? {
+            Some(range) => value_of(&ScalarValue::ValDateRange(range.clone()))?,
+            None => Value::False,
+        },
+        ColumnData::ColOptDatetimeRange(v) => match v.get(index).ok_or_else(missing)? {
+            Some(range) => value_of(&ScalarValue::ValDatetimeRange(range.clone()))?,
+            None => Value::False,
+        },
         _ => return Err(unsupported("this column kind")),
     })
 }
@@ -721,6 +742,46 @@ fn column_of(field: &str, ty: &FieldType, cells: &[Cell]) -> Outcome<ColumnData>
                 .iter()
                 .map(|c| match c {
                     Cell::DateTime(d) => Ok(Some(d.micros())),
+                    Cell::Null => Ok(None),
+                    other => Err(wrong(other)),
+                })
+                .collect::<Outcome<_>>()?,
+        ),
+        FieldType::Json => ColumnData::ColOptJson(
+            cells
+                .iter()
+                .map(|c| match c {
+                    Cell::Json(value) => Ok(Some(value.to_string())),
+                    Cell::Null => Ok(None),
+                    other => Err(wrong(other)),
+                })
+                .collect::<Outcome<_>>()?,
+        ),
+        FieldType::DateRange { .. } => ColumnData::ColOptDateRange(
+            cells
+                .iter()
+                .map(|c| match c {
+                    Cell::DateRange(range) => Ok(Some(
+                        crate::bindings::erpforall::addon::types::DateRange {
+                            lower: range.lower().map(Date::days),
+                            upper: range.upper().map(Date::days),
+                        },
+                    )),
+                    Cell::Null => Ok(None),
+                    other => Err(wrong(other)),
+                })
+                .collect::<Outcome<_>>()?,
+        ),
+        FieldType::DatetimeRange { .. } => ColumnData::ColOptDatetimeRange(
+            cells
+                .iter()
+                .map(|c| match c {
+                    Cell::DatetimeRange(range) => Ok(Some(
+                        crate::bindings::erpforall::addon::types::DatetimeRange {
+                            lower: range.lower().map(DateTime::micros),
+                            upper: range.upper().map(DateTime::micros),
+                        },
+                    )),
                     Cell::Null => Ok(None),
                     other => Err(wrong(other)),
                 })
