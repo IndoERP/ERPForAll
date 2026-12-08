@@ -42,6 +42,7 @@ pub const LINKED: &[&str] = &[
     "valuation",
     "stock_mail",
     "stock_card",
+    "stock_card_account",
     "purchase_stock",
     "stock_landed_costs",
     "sales_team",

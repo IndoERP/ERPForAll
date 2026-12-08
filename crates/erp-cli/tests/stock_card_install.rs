@@ -180,7 +180,15 @@ fn every_addon_installs_together_and_the_stock_card_report_is_there() {
             .into_iter()
             .map(|(name, _)| name.as_str().to_owned())
             // the valuation addon binds a database role that only a provisioned cluster has
-            .filter(|n| !["valuation", "mrp_valuation", "manufacturing"].contains(&n.as_str()))
+            .filter(|n| {
+                ![
+                    "valuation",
+                    "mrp_valuation",
+                    "manufacturing",
+                    "stock_card_account",
+                ]
+                .contains(&n.as_str())
+            })
             .collect();
         assert!(names.iter().any(|n| n == "stock_card"));
         let all: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -189,7 +197,8 @@ fn every_addon_installs_together_and_the_stock_card_report_is_there() {
         let waiting = tx
             .query(
                 "SELECT name FROM ir_module_module WHERE state <> 'installed' \
-                 AND name NOT IN ('valuation', 'mrp_valuation', 'manufacturing') ORDER BY name",
+                 AND name NOT IN ('valuation', 'mrp_valuation', 'manufacturing', 'stock_card_account') \
+                 ORDER BY name",
                 &[],
             )
             .await

@@ -2,8 +2,65 @@
 //! Runs within the role-separated Stock Valuation integration fixture. The surrounding
 //! fixture also verifies that installing the addon alone leaves stock movements operational.
 use super::*;
+use serde_json::Value as Json;
 
-pub(super) async fn exercise(orm: &Orm, company: i64, product: i64) {
+/// The value of the column `label` on a report line; `None` when the caller has no such column.
+fn value<'a>(options: &Json, line: &'a Json, label: &str) -> Option<&'a Json> {
+    let at = options["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|column| column["label"] == label)?;
+    Some(&line["cells"][at]["value"])
+}
+
+/// That value as an amount; an empty cell counts as zero.
+fn amount(options: &Json, line: &Json, label: &str) -> Option<Decimal> {
+    value(options, line, label)
+        .map(|value| value.as_str().map_or(Decimal::ZERO, |v| v.parse().unwrap()))
+}
+
+/// The Stock Card as `caller` reads it over `days` with the `extra` options: the options it answers,
+/// then the lines from the product's own line on.
+async fn stock_card(
+    tx: &mut Transaction,
+    caller: &erp_orm::Env,
+    report: i64,
+    product: i64,
+    days: &(String, String),
+    extra: Json,
+) -> (Json, Vec<Json>) {
+    let company = caller.company_id().unwrap().unwrap();
+    let mut input = serde_json::json!({"report": report, "companies": [company],
+        "date": {"preset": "custom", "from": days.0, "to": days.1}});
+    for (key, value) in extra.as_object().unwrap() {
+        input[key] = value.clone();
+    }
+    let options = erp_addon_reporting::runtime::report_options(caller, tx, report, &input)
+        .await
+        .unwrap()["options"]
+        .clone();
+    let answer = erp_addon_reporting::runtime::report_lines(caller, tx, &options)
+        .await
+        .unwrap();
+    let lines = answer["lines"].as_array().unwrap();
+    let suffix = format!("product_id~product.product~{product}");
+    let top = lines
+        .iter()
+        .position(|line| line["id"].as_str().unwrap().ends_with(&suffix))
+        .unwrap_or_else(|| panic!("no Stock Card line for product {product}"));
+    (options, lines[top..].to_vec())
+}
+
+/// The move rows among the lines of one product.
+fn moves_of(lines: &[Json]) -> Vec<&Json> {
+    lines
+        .iter()
+        .filter(|line| line["kind"] == "detail")
+        .collect()
+}
+
+pub(super) async fn exercise(orm: &Orm, company: i64, product: i64, manager: i64, clerk: i64) {
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
     let env = tx.env().with_company(company).unwrap();
     let account = |code: &str, kind: &str| {
@@ -209,6 +266,101 @@ pub(super) async fn exercise(orm: &Orm, company: i64, product: i64) {
     for (i, n) in [1, 25, 1, 25, 75].into_iter().enumerate() {
         assert_eq!(pool[0].get::<_, Decimal>(i), Decimal::from(n));
     }
+    // The Stock Card shows a stock manager what those two moves were worth, from this ledger and
+    // under the request login. The period reaches a day each way: the moves are stamped in UTC.
+    let report: i64 = tx
+        .query(
+            "SELECT res_id FROM ir_model_data WHERE module='stock_card' AND name='report_stock_card'",
+            &[],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    let day = |offset: i32| erp_sdk::prelude::Date::from_days(today.days() + offset).to_string();
+    let days = (day(-1), day(1));
+    let as_manager = env.with_user(manager);
+    let unfolded = serde_json::json!({"unfold_all": true});
+    let (options, card) = stock_card(
+        &mut tx,
+        &as_manager,
+        report,
+        product,
+        &days,
+        unfolded.clone(),
+    )
+    .await;
+    let worth = |line: &Json, label: &str| amount(&options, line, label).unwrap();
+    assert_eq!(worth(&card[0], "value_in"), Decimal::from(100));
+    assert_eq!(worth(&card[0], "value_out"), Decimal::from(75));
+    assert_eq!(worth(&card[0], "balance_value"), Decimal::from(25));
+    let moves = moves_of(&card);
+    assert_eq!(moves.len(), 2);
+    assert_eq!(worth(moves[0], "value_in"), Decimal::from(100));
+    assert_eq!(worth(moves[0], "unit_cost"), Decimal::from(25));
+    assert_eq!(worth(moves[0], "balance_value"), Decimal::from(100));
+    assert_eq!(worth(moves[1], "value_out"), Decimal::from(75));
+    assert_eq!(worth(moves[1], "unit_cost"), Decimal::from(25));
+    assert_eq!(worth(moves[1], "balance_value"), Decimal::from(25));
+    // A stock user outside the managers reads the same card without a value column.
+    let as_clerk = env.with_user(clerk);
+    let (plain, card) = stock_card(&mut tx, &as_clerk, report, product, &days, unfolded).await;
+    assert_eq!(amount(&plain, &card[0], "qty_in"), Some(Decimal::from(4)));
+    assert_eq!(moves_of(&card).len(), 2);
+    for label in erp_addon_stock_card::values::VALUE_LABELS {
+        assert_eq!(amount(&plain, &card[0], label), None, "{label}");
+    }
+    // One location is not something the ledger values: the card keeps its quantities and leaves the
+    // value columns empty.
+    let within = serde_json::json!({"unfold_all": true, "provider": {"location_id": store}});
+    let (scoped, card) = stock_card(&mut tx, &as_manager, report, product, &days, within).await;
+    assert_eq!(amount(&scoped, &card[0], "qty_in"), Some(Decimal::from(4)));
+    assert_eq!(value(&scoped, &card[0], "balance_value"), Some(&Json::Null));
+    // Ten more gains of one unit make a second page of ten rows: it starts from the worth the first
+    // page left.
+    let mut gains = Vec::new();
+    for _ in 0..10 {
+        gains.push(
+            create_transfer(
+                &mut tx,
+                company,
+                incoming,
+                inventory,
+                store,
+                product,
+                Decimal::ONE,
+            )
+            .await,
+        );
+    }
+    validate_batch(&mut tx, company, &gains).await.unwrap();
+    env.records("reporting.report")
+        .unwrap()
+        .browse([report])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("load_more_limit", Cell::Int(10)),
+        )
+        .await
+        .unwrap();
+    let folded = serde_json::json!({});
+    let (paged, card) = stock_card(&mut tx, &as_manager, report, product, &days, folded).await;
+    assert_eq!(worth(&card[0], "balance_value"), Decimal::from(275));
+    let line = card[0]["id"].as_str().unwrap();
+    let mut pages = Vec::new();
+    for offset in [0, 10] {
+        let page =
+            erp_addon_reporting::runtime::report_expand(&as_manager, &mut tx, &paged, line, offset)
+                .await
+                .unwrap();
+        pages.push(page["lines"].as_array().unwrap().clone());
+    }
+    let (first, second) = (moves_of(&pages[0]), moves_of(&pages[1]));
+    assert_eq!((first.len(), second.len()), (10, 2));
+    assert_eq!(worth(first[9], "balance_value"), Decimal::from(225));
+    assert_eq!(worth(second[0], "value_in"), Decimal::from(25));
+    assert_eq!(worth(second[0], "balance_value"), Decimal::from(250));
+    assert_eq!(worth(second[1], "balance_value"), Decimal::from(275));
     let per_id:i64=tx.query("SELECT id FROM account_fiscal_period WHERE company_id=$1 AND kind='regular' AND $2 BETWEEN date_from AND date_to",&[&company,&today]).await.unwrap()[0].get(0);
     let period = env
         .records("account.fiscal.period")

@@ -2225,6 +2225,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "erp-addon-stock-card-account"
+version = "0.1.0"
+dependencies = [
+ "erp-addon-reporting",
+ "erp-addon-stock-card",
+ "erp-sdk",
+]
+
+[[package]]
 name = "erp-addon-stock-mail"
 version = "0.1.0"
 dependencies = [
@@ -2633,6 +2642,7 @@ dependencies = [
  "erp-addon-sign",
  "erp-addon-stock",
  "erp-addon-stock-card",
+ "erp-addon-stock-card-account",
  "erp-addon-stock-mail",
  "erp-addon-stock_account",
  "erp-addon-stock_barcode",

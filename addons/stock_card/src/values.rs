@@ -130,8 +130,8 @@ pub trait ValueSession: Send + Sync {
 
 /// An addon that values the card.
 pub trait CardValues: Send + Sync + 'static {
-    /// Start a call: `None` when the caller may not see values (the card then shows none), an error
-    /// when the scope cannot be valued.
+    /// Start a call: `None` when the card shows no values for it (the caller may not see them, or
+    /// nothing values this scope), an error when the values cannot be read.
     fn session<'a>(
         &'a self,
         cx: &'a mut ReportCx<'_>,

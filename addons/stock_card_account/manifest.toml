@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+name = "Stock Card Values"
+summary = "Unit cost and value columns on the Stock Card, read from the inventory cost ledger"
+category = "Inventory"
+author = "ERPForAll"
+license = "MIT OR Apache-2.0"
+version = "1.0.0"
+depends = ["base", "stock_card", "valuation"]
+auto_install = true
+data = ["data/stock_card_values.xml"]

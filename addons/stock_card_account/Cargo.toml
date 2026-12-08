@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "erp-addon-stock-card-account"
+description = "ERPForAll addon stock_card_account: unit cost and value columns on the Stock Card from the inventory cost ledger"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+erp-sdk = { workspace = true }
+erp-addon-reporting = { workspace = true }
+erp-addon-stock-card = { workspace = true }
+
+[lints]
+workspace = true

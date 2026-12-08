@@ -61,8 +61,9 @@ async fn check_completion_callback() {
     let observation = tokio::task::LocalSet::new()
         .run_until(async move {
             tokio::task::spawn_local(async move {
+                // on a development host about 75 s, a quarter of them for the Stock Card addons
                 tokio::time::timeout(
-                    std::time::Duration::from_secs(90),
+                    std::time::Duration::from_secs(120),
                     observe_admission(db_config, admin, owner, request, definer, password),
                 )
                 .await
@@ -195,9 +196,13 @@ async fn observe_admission(
         .await
         .unwrap();
     eprintln!("receipt-fixture phase=valuation-install");
+    // With it, the Stock Card and its value columns, which `movement_ledger` reads from this ledger.
     let installed = Box::pin(modules.button_immediate_install(
         &base_stock.orm.env(SUPERUSER_ID, Context::new()),
-        &[ModuleName::new("valuation").unwrap()],
+        &[
+            ModuleName::new("valuation").unwrap(),
+            ModuleName::new("stock_card_account").unwrap(),
+        ],
     ))
     .await
     .unwrap();
@@ -448,7 +453,7 @@ async fn observe_admission(
         .unlink_hook(erp_data::model_data::UNLINK_HOOK)
         .build()
         .unwrap();
-    movement_ledger::exercise(&runtime, company, product).await;
+    movement_ledger::exercise(&runtime, company, product, manager, stock_user.get()).await;
     let manager = UserId::new(manager).unwrap();
     let mut tx = runtime.begin_caller(manager).await.unwrap();
     assert_eq!(
