@@ -106,6 +106,61 @@ fn purchase_request_and_budget_source_views_render_with_the_native_contract()
     )
 }
 
+/// The purchase order list and form with the payment status extension applied: opening a
+/// purchase order renders both.
+#[test]
+fn purchase_order_views_with_payment_status_render_with_the_native_contract()
+-> Result<(), Box<dyn std::error::Error>> {
+    let registry = erp_sdk::RegistryBuilder::new([
+        &erp_addon_base::ADDON,
+        &erp_addon_web::ADDON,
+        &erp_addon_reporting::ADDON,
+        &erp_addon_uom::ADDON,
+        &erp_addon_product::ADDON,
+        &erp_addon_analytic::ADDON,
+        &erp_addon_account::ADDON,
+        &erp_addon_purchase::ADDON,
+        &erp_addon_purchase_payment_status::ADDON,
+    ])
+    .require_sql_objects([&erp_addon_account::reconcile::history_guard::MANIFEST])
+    .build()?;
+    let views = [
+        "purchase.purchase_order_list",
+        "purchase.purchase_order_form",
+        "purchase_payment_status.purchase_order_payment_status_list",
+        "purchase_payment_status.purchase_order_payment_status_form",
+    ];
+    native_view_layouts::check_matching(
+        registry,
+        &[
+            (
+                "account",
+                "security/account_security.xml",
+                include_str!("../../../addons/account/security/account_security.xml"),
+            ),
+            (
+                "purchase",
+                "security/purchase_security.xml",
+                include_str!("../../../addons/purchase/security/purchase_security.xml"),
+            ),
+            (
+                "purchase",
+                "views/purchase_views.xml",
+                include_str!("../../../addons/purchase/views/purchase_views.xml"),
+            ),
+            (
+                "purchase_payment_status",
+                "views/purchase_payment_status_views.xml",
+                include_str!(
+                    "../../../addons/purchase_payment_status/views/purchase_payment_status_views.xml"
+                ),
+            ),
+        ],
+        views.len(),
+        |name| views.contains(&name),
+    )
+}
+
 #[test]
 fn purchasing_and_inventory_expose_one_menu_per_shared_action() -> Result<(), erp_data::ParseError>
 {
