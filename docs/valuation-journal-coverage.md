@@ -1,22 +1,24 @@
-# Valuation journal projection: integration review gate
+# Valuation journal projection: withdrawn
 
-The cost distribution ledger remains the financial source of truth. The journal
-in PR #251 is a partial projection. The quantity-only stock card must not use it
-for official monetary totals. A future valuation report must explicitly authorize
-the company/product scope and run `require_projected_distributions` in its own
-transaction before using the journal. It must also validate effective-date,
-category, currency/rounding, allocation, and correction provenance. The guard
-conservatively refuses unmatched distributions and nonzero landed adjustments
-because the current journal records those adjustments on their receipt source.
+The cost distribution ledger is the financial source of truth. PR #251 also copied each primary-book posting into
+the valuation journal of `stock_account` (`stk_value_source`, `stk_value_journal`). That projection is no longer
+written.
 
-No automatic historical backfill is included: a historic category and currency
-increment cannot safely be inferred from current master data. Before enabling
-monetary reporting, design an idempotent source-to-journal migration using frozen
-historical evidence, map every supported costing event (including revaluation,
-NRV, period close/reopen, downstream/conversion costs), and reconcile quantity
-and value against the cost distribution and GL. Missing evidence must refuse
-certification, not use present-day defaults. Test upgrade from a populated
-predecessor database, repeat the migration, and reconcile again. Do not block
-existing accounting transactions merely because a secondary projection is partial.
+Why: `stock_account` reads any row in `stk_value_source` as a published valuation history of the product. With the
+projection on, a product that had one valued movement could no longer be assembled or disassembled as a bundle
+(`_check_bundle_value`), and the same rows are what the costing-method triggers and the issue preview look at.
+The projection was partial as well: it skipped revaluation, period close and reopen, NRV, downstream and conversion
+costs, opening imports, specific-identification and periodic-average books, and products without a category.
+Nothing read the journal it wrote.
 
-This guard is a containment measure, not a complete backfill or certification.
+Before a projection comes back:
+
+- Give it storage of its own, or agree with `stock_account` what a projected row means to its guards.
+- Map every costing event and method, or refuse the ones it cannot hold instead of skipping them.
+- Do not let a failed projection fail the financial posting.
+- Design the backfill from frozen historical evidence (category, currency increment), make it repeatable, and
+  reconcile quantity and value against the cost distribution and the general ledger.
+- A report that shows money from it must check coverage first and refuse a partial journal.
+
+Rows the projection wrote while it was on are not removed by this change: they are append-only history, and the
+guards above keep reading them. See the note in the commit that withdrew the projection.

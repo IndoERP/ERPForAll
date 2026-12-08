@@ -10,7 +10,7 @@ contribution rights. Commit sign-off is optional. No production deployment is au
 | 247 | Exclude common local secrets; tracked-source build context; deployment documentation and readiness smoke script. | Build and run the image with isolated PostgreSQL 18, verify addon identity, mount permissions, UI assets and upgrades. |
 | 248 | Infer legacy profile only from a sole complete binary pair; reject ambiguous choice; persist after successful restart; regression script. | Test old fast/release installations, profile switching, reset, clean-cache, interrupted rebuild and server reuse on supported hosts. |
 | 250 | Revalidate product/lot scope, bound aggregate groups and add a forged-expansion regression test. | Non-superuser and serial/lot tests, large-data query plans, historical corrections. |
-| 251 | Conservative consumer coverage guard; stock card remains quantity-only. | Historical backfill, landed-cost attribution, category evidence, unsupported costing events, GL reconciliation. No monetary reporting certification. |
+| 251 | Projection withdrawn (see `valuation-journal-coverage.md`): its rows tripped the bundle and costing-method guards of `stock_account`. Stock card remains quantity-only. | Historical backfill, landed-cost attribution, category evidence, unsupported costing events, GL reconciliation. No monetary reporting certification. |
 
 ## Agent Kit verification
 
