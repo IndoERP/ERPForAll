@@ -86,7 +86,10 @@ fn the_native_description_lists_both_addons_and_temporal_fixture() {
             .collect()
     };
     assert_eq!(field_names("model"), ["name", "qty", "double_qty"]);
-    assert_eq!(field_names("extend"), ["note", "loan_date", "returned_at"]);
+    assert_eq!(
+        field_names("extend"),
+        ["note", "loan_date", "returned_at", "amount"]
+    );
     // the override chain: the same method name is defined by A and overridden by B
     let label = |kind: &str| {
         entries(&doc)
