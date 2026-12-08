@@ -190,3 +190,89 @@ async fn erp_bound_actions_lists_the_bound_server_actions_the_caller_may_see() {
     );
     assert!(bound(&orm, seeded.demo, "x.country").await.is_empty());
 }
+
+async fn change_binding(
+    orm: &Orm,
+    uid: i64,
+    id: i64,
+    method: &'static str,
+) -> erp_fields::Result<Value> {
+    let mut tx = orm.begin(UserId::new(uid).unwrap()).await.unwrap();
+    let action = tx
+        .env()
+        .records("ir.actions.server")
+        .unwrap()
+        .browse([id])
+        .unwrap();
+    let result = action.call::<(), Value>(&mut tx, method, ()).await;
+    if result.is_ok() {
+        tx.commit().await.unwrap();
+    } else {
+        tx.rollback().await.unwrap();
+    }
+    result
+}
+
+#[tokio::test]
+async fn contextual_action_buttons_bind_the_own_model_and_unbind_without_deleting() {
+    let h = harness().await;
+    let client = connect(&h).await;
+    let seeded = seed(&client).await;
+    let orm = policy_orm(&h).await;
+    let id = action(&h, "Contextual", seeded.partner_model, "code", vals(&[])).await;
+
+    assert!(bound(&orm, seeded.demo, "x.partner").await.is_empty());
+    let denied = change_binding(&orm, seeded.demo, id, "create_action")
+        .await
+        .unwrap_err();
+    assert_eq!(denied.kind(), ErrorKind::Access);
+    assert!(bound(&orm, seeded.demo, "x.partner").await.is_empty());
+
+    for _ in 0..2 {
+        assert_eq!(
+            change_binding(&orm, seeded.admin, id, "create_action")
+                .await
+                .unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            bound(&orm, seeded.demo, "x.partner").await,
+            [(id, "Contextual".to_owned())]
+        );
+        assert!(bound(&orm, seeded.demo, "x.country").await.is_empty());
+    }
+
+    let denied = change_binding(&orm, seeded.demo, id, "unlink_action")
+        .await
+        .unwrap_err();
+    assert_eq!(denied.kind(), ErrorKind::Access);
+    assert_eq!(
+        bound(&orm, seeded.demo, "x.partner").await,
+        [(id, "Contextual".to_owned())]
+    );
+    assert_eq!(
+        change_binding(&orm, seeded.admin, id, "unlink_action")
+            .await
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert!(bound(&orm, seeded.demo, "x.partner").await.is_empty());
+    assert_eq!(
+        read(&h, "ir.actions.server", id, "name").await,
+        Value::str("Contextual")
+    );
+
+    let scheduled = action(
+        &h,
+        "Scheduled",
+        seeded.partner_model,
+        "code",
+        vals(&[("usage", s("ir_cron"))]),
+    )
+    .await;
+    let refused = change_binding(&orm, seeded.admin, scheduled, "create_action")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Validation);
+    assert!(bound(&orm, seeded.demo, "x.partner").await.is_empty());
+}
