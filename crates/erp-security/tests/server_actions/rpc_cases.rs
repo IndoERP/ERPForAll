@@ -275,4 +275,23 @@ async fn contextual_action_buttons_bind_the_own_model_and_unbind_without_deletin
         .unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::Validation);
     assert!(bound(&orm, seeded.demo, "x.partner").await.is_empty());
+
+    // a binding configured directly for another model is not moved by the button
+    let elsewhere = action(
+        &h,
+        "Elsewhere",
+        seeded.partner_model,
+        "code",
+        vals(&[("binding_model_id", Cell::Id(seeded.country_model))]),
+    )
+    .await;
+    let refused = change_binding(&orm, seeded.admin, elsewhere, "create_action")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Validation);
+    assert_eq!(
+        bound(&orm, seeded.demo, "x.country").await,
+        [(elsewhere, "Elsewhere".to_owned())]
+    );
+    assert!(bound(&orm, seeded.demo, "x.partner").await.is_empty());
 }

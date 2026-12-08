@@ -1043,6 +1043,14 @@ impl IrActionsServer {
         let Cell::Id(model_id) = records.cell(tx, "model_id").await? else {
             return Err(Error::validation("Choose the server action's model first."));
         };
+        // A binding configured directly for another model is kept: the administrator removes it first.
+        if let Cell::Id(bound) = records.cell(tx, "binding_model_id").await?
+            && bound != model_id
+        {
+            return Err(Error::validation(
+                "This server action is already offered on another model; remove that contextual action first.",
+            ));
+        }
         records
             .write(
                 tx,

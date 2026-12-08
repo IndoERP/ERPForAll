@@ -268,7 +268,10 @@ pub async fn rebase(orm: &Orm) -> Result<Rebased> {
             &[],
         )
         .await?;
-    if decode::<bool>(active[0].try_get(0))? {
+    let active = active
+        .first()
+        .ok_or_else(|| Error::db("Missing recovery state"))?;
+    if decode::<bool>(active.try_get(0))? {
         return Err(Error::internal(REBASE_ACTIVE));
     }
     let previous = ownership::owner_identity(&old_system, old_oid, &old_incarnation)?;
