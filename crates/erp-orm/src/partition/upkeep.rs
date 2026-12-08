@@ -382,10 +382,13 @@ impl Upkeep {
                 None => {
                     // one simple query: an implicit transaction, so a failed attach leaves no
                     // table; the attach locks the tables the foreign keys point to, so it runs
-                    // under the short lock timeout
+                    // under the short lock timeout. The new table takes the parent's grants before
+                    // it is attached: a role that holds rights on the model holds them on every
+                    // partition, as the publication of runtime grants left the earlier ones.
                     let sql = format!(
-                        "{}; {}",
+                        "{}; {}; {}",
                         erp_sql::partition::create_partition(&spec.table, &slot.name),
+                        erp_sql::partition::copy_grants(&spec.table, &slot.name),
                         erp_sql::partition::attach_partition(
                             &spec.table,
                             &slot.name,

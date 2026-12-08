@@ -118,6 +118,22 @@ pub fn create_partition(parent: &str, name: &str) -> String {
     )
 }
 
+/// Grant on the table `name` every table privilege `parent` grants to a role other than its owner.
+/// A table made by [`create_partition`] starts with its owner's rights only, and PostgreSQL does
+/// not pass the parent's grants on to a partition: a statement that names the partition, and a
+/// check of the rights a role holds on every table, need them on the partition itself. Grant
+/// options and column privileges are not copied.
+pub fn copy_grants(parent: &str, name: &str) -> String {
+    let (p_lit, n_lit) = (literal(&quote(parent)), literal(&quote(name)));
+    format!(
+        "DO $erp$ DECLARE g record; BEGIN FOR g IN SELECT a.privilege_type AS privilege, CASE WHEN \
+         a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END AS grantee \
+         FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a WHERE c.oid = {p_lit}::regclass \
+         AND a.grantee <> c.relowner LOOP EXECUTE format('GRANT %s ON TABLE %s TO %s', \
+         g.privilege, {n_lit}, g.grantee); END LOOP; END $erp$"
+    )
+}
+
 /// `ALTER TABLE parent ATTACH PARTITION name FOR VALUES FROM (from) TO (to)`: `SHARE UPDATE
 /// EXCLUSIVE` on the parent, so concurrent inserts and reads go on.
 pub fn attach_partition(parent: &str, name: &str, from: DateTime, to: DateTime) -> String {

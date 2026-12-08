@@ -674,6 +674,52 @@ async fn spec_ormx_027_ensure_and_retire_keep_the_window_and_report_every_action
     h.cleanup().await.unwrap();
 }
 
+/// A partition the upkeep creates takes the grants of its parent: a role that holds rights on the
+/// model's table holds the same on the new partition by name, and nothing more. Without them a
+/// check of the runtime role's rights on every table fails once the window moves.
+#[tokio::test]
+async fn a_created_partition_takes_the_grants_of_its_parent() {
+    let h = harness().await;
+    let owner = pool(&h, 1);
+    let now = db_now(&h).await;
+    let role = h.read_only_role().await.unwrap();
+    let role = role.get_user().unwrap().to_owned();
+    exec(&h, &format!("GRANT INSERT ON scale_event TO \"{role}\"")).await;
+
+    let (later, _, _) = day_partition("scale_event", now, 3);
+    let horizon = PartitionInterval::Day
+        .shift(PartitionInterval::Day.start_of(now).unwrap(), 3)
+        .unwrap();
+    let report = h
+        .orm()
+        .ensure_partitions(&owner, "scale.event", Horizon::Through(horizon))
+        .await
+        .unwrap();
+    assert_eq!(report.created(), std::slice::from_ref(&later));
+
+    let client = h.db().client().await.unwrap();
+    let held = client
+        .query_one(
+            "SELECT has_table_privilege($1, $2::text::regclass, 'SELECT'), \
+             has_table_privilege($1, $2::text::regclass, 'INSERT'), \
+             has_table_privilege($1, $2::text::regclass, 'UPDATE')",
+            &[&role, &later],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            held.get::<_, bool>(0),
+            held.get::<_, bool>(1),
+            held.get::<_, bool>(2)
+        ),
+        (true, true, false),
+        "{later} for {role}"
+    );
+    drop(client);
+    h.cleanup().await.unwrap();
+}
+
 /// The upkeep refuses a model that is not partitioned, a cutoff in the future and a lock timeout
 /// out of bounds, before it touches anything.
 #[tokio::test]
