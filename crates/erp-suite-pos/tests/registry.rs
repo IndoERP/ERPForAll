@@ -173,7 +173,9 @@ fn retail_backoffice_and_demo_compose() -> Result<(), Box<dyn std::error::Error>
         if parent.is_some() {
             continue;
         }
-        let layout = catalogue.combine(*id)?;
+        let mut layout = catalogue.combine(*id)?;
+        // get_view takes the feature guards out before lowering; the layout check sees the same.
+        let _feature_guards = layout.take_feature_attributes();
         let kind = layout.arch().root().tag();
         let (_, decl) = renderers
             .declarations()
