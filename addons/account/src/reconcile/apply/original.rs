@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Reproduce an issued domestic allocation whose source has no full-settlement document.
+//! Reproduce issued allocations whose source has no full-settlement document, each with the
+//! company-currency amount and the two currency legs exactly as issued.
 use super::*;
 use crate::reconcile::AccountPartialReconcile;
 use erp_sdk::ValueMap;
@@ -41,6 +42,8 @@ struct Issued<'a> {
     credit: &'a str,
     digest: &'a str,
     amount: Decimal,
+    debit_amount: Decimal,
+    credit_amount: Decimal,
     date: Date,
 }
 
@@ -89,16 +92,19 @@ impl<'a> Issued<'a> {
                 "Supply the original allocation as an object.",
             ));
         };
-        let base = amount(map, "amount")?;
+        let amounts = [
+            amount(map, "amount")?,
+            amount(map, "debit_amount_currency")?,
+            amount(map, "credit_amount_currency")?,
+        ];
         if !matches!(
             map.get("full_reference"),
             Some(Value::False | Value::Bool(false))
-        ) || base <= Decimal::ZERO
-            || base != amount(map, "debit_amount_currency")?
-            || base != amount(map, "credit_amount_currency")?
+        ) || amounts.iter().any(Decimal::is_sign_negative)
+            || amounts.iter().all(Decimal::is_zero)
         {
             return Err(Error::validation(
-                "An original open domestic allocation requires equal positive amounts and an explicitly absent full settlement.",
+                "An original open allocation requires nonnegative amounts, a nonzero amount and an explicitly absent full settlement.",
             ));
         }
         let digest = digest(map)?;
@@ -107,7 +113,9 @@ impl<'a> Issued<'a> {
             debit: alias(map, "debit_ref")?,
             credit: alias(map, "credit_ref")?,
             digest,
-            amount: base,
+            amount: amounts[0],
+            debit_amount: amounts[1],
+            credit_amount: amounts[2],
             date: Date::parse_odoo(string(map, "max_date")?)
                 .ok_or_else(|| Error::validation("Supply the original allocation date."))?,
         })
@@ -116,7 +124,8 @@ impl<'a> Issued<'a> {
 
 #[methods(AccountPartialReconcile, addon = "account")]
 impl AccountPartialReconcile {
-    /// Restore issued domestic matches that have no original full-settlement document.
+    /// Restore issued matches that have no original full-settlement document, with their currency
+    /// legs as issued. Nothing is closed: no settlement and no exchange entry is created.
     #[method]
     #[rpc(effect=write,model)]
     async fn action_restore_open_allocations(
@@ -200,13 +209,13 @@ async fn restore(tx: &mut Transaction, records: &Records, rows: &[Issued<'_>]) -
         .await?;
     hold(tx, &graph).await?;
     let items = read_items(tx, &all).await?;
-    if selected.iter().map(|id| &items[id]).any(|item| {
-        item.company != company
-            || item.parent_state != "posted"
-            || item.currency != item.company_currency
-    }) {
+    if selected
+        .iter()
+        .map(|id| &items[id])
+        .any(|item| item.company != company || item.parent_state != "posted")
+    {
         return Err(Error::validation(
-            "Original journal items must be posted domestic items of the selected company.",
+            "Original journal items must be posted items of the selected company.",
         ));
     }
     let refs: Vec<_> = rows.iter().map(|r| r.reference.to_string()).collect();
@@ -221,10 +230,10 @@ async fn restore(tx: &mut Transaction, records: &Records, rows: &[Issued<'_>]) -
     let prior: BTreeMap<String, _> = stored.into_iter().map(|r| (r.get(0), r)).collect();
     let existing: BTreeSet<_> = graph.edges.values().copied().collect();
     let mut pending = Vec::new();
-    let mut pairs = Vec::new();
     let mut seen = BTreeSet::new();
     let mut result = BTreeMap::new();
-    let mut delta: BTreeMap<i64, Decimal> = BTreeMap::new();
+    // per item: what the new allocations take in the company currency and in its own currency
+    let mut delta: BTreeMap<i64, (Decimal, Decimal)> = BTreeMap::new();
     for row in rows {
         let (d, c) = (ids[row.debit], ids[row.credit]);
         let (de, cr) = (&items[&d], &items[&c]);
@@ -237,15 +246,26 @@ async fn restore(tx: &mut Transaction, records: &Records, rows: &[Issued<'_>]) -
                 "Each original debit and credit pair must be distinct, share one account and match its original maximum item date.",
             ));
         }
+        if (de.currency == de.company_currency && row.amount != row.debit_amount)
+            || (cr.currency == cr.company_currency && row.amount != row.credit_amount)
+        {
+            return Err(Error::validation(
+                "A domestic leg must match its company-currency amount.",
+            ));
+        }
         if let Some(r) = prior.get(row.reference) {
             if r.get::<_, Option<i64>>(10).is_some()
                 || r.get::<_, i64>(1) != company
                 || r.get::<_, String>(2) != row.digest
                 || r.get::<_, Option<i64>>(4) != Some(d)
                 || r.get::<_, Option<i64>>(5) != Some(c)
-                || [6, 7, 8]
-                    .iter()
-                    .any(|k| r.get::<_, Option<Decimal>>(*k) != Some(row.amount))
+                || [
+                    (6, row.amount),
+                    (7, row.debit_amount),
+                    (8, row.credit_amount),
+                ]
+                .iter()
+                .any(|(k, issued)| r.get::<_, Option<Decimal>>(*k) != Some(*issued))
                 || r.get::<_, Option<Date>>(9) != Some(row.date)
             {
                 return Err(Error::validation(
@@ -260,70 +280,88 @@ async fn restore(tx: &mut Transaction, records: &Records, rows: &[Issued<'_>]) -
                 "The selected original pair already has a match or a closed item.",
             ));
         }
-        if de.residual() <= Decimal::ZERO
-            || de.residual_currency() <= Decimal::ZERO
-            || cr.residual() >= Decimal::ZERO
-            || cr.residual_currency() >= Decimal::ZERO
+        // a foreign item may be open in one of its two currencies only
+        if de.settled()
+            || cr.settled()
+            || de.residual() < Decimal::ZERO
+            || de.residual_currency() < Decimal::ZERO
+            || cr.residual() > Decimal::ZERO
+            || cr.residual_currency() > Decimal::ZERO
         {
             return Err(Error::validation(
                 "The original debit and credit must have outstanding amounts of the respective signs.",
             ));
         }
-        *delta.entry(d).or_default() += row.amount;
-        *delta.entry(c).or_default() -= row.amount;
+        let taken = delta.entry(d).or_default();
+        taken.0 += row.amount;
+        taken.1 += row.debit_amount;
+        let taken = delta.entry(c).or_default();
+        taken.0 -= row.amount;
+        taken.1 -= row.credit_amount;
         pending.push(row);
-        pairs.push(Pair {
-            debit: d,
-            credit: c,
-            amount: row.amount,
-        });
     }
     if !pending.is_empty() {
-        if items.values().any(|item| {
-            item.company != company
-                || item.parent_state != "posted"
-                || item.currency != item.company_currency
-        }) {
+        if items
+            .values()
+            .any(|item| item.company != company || item.parent_state != "posted")
+        {
             return Err(Error::validation(
-                "A new domestic allocation requires every connected journal item to be posted in the company currency.",
+                "A new allocation requires every connected journal item to be posted in the selected company.",
             ));
         }
         let seeds: Vec<_> = delta.keys().copied().collect();
         admit(tx, env, &seeds, &items, &graph).await?;
-        let currency = RecId::from_real(items[&seeds[0]].company_currency)
-            .ok_or_else(|| Error::invariant("Invalid company currency."))?;
-        let money = erp_addon_base::money::RoundingTable::load(env, tx, &[currency]).await?;
+        let currency =
+            |id| RecId::from_real(id).ok_or_else(|| Error::invariant("Invalid currency."));
+        let currencies = seeds
+            .iter()
+            .flat_map(|id| [items[id].currency, items[id].company_currency])
+            .map(currency)
+            .collect::<Result<Vec<_>>>()?;
+        let money = erp_addon_base::money::RoundingTable::load(env, tx, &currencies).await?;
         for row in &pending {
-            if money.get(currency)?.round(row.amount)? != row.amount {
-                return Err(Error::validation(
-                    "An original domestic amount must fit the company's currency rounding.",
-                ));
+            let (de, cr) = (&items[&ids[row.debit]], &items[&ids[row.credit]]);
+            for (amount, id) in [
+                (row.amount, de.company_currency),
+                (row.debit_amount, de.currency),
+                (row.credit_amount, cr.currency),
+            ] {
+                if money.get(currency(id)?)?.round(amount)? != amount {
+                    return Err(Error::validation(
+                        "An issued amount is not representable in its currency.",
+                    ));
+                }
             }
         }
-        for (id, amount) in &delta {
+        for (id, (base, own)) in &delta {
             let item = &items[id];
-            let enough = |res: Decimal| {
-                if *amount > Decimal::ZERO {
-                    res >= *amount
+            // what is taken lies between nothing and what is still open, on the item's side
+            let fits = |open: Decimal, taken: Decimal| {
+                if open >= Decimal::ZERO {
+                    (Decimal::ZERO..=open).contains(&taken)
                 } else {
-                    res <= *amount
+                    (open..=Decimal::ZERO).contains(&taken)
                 }
             };
-            if !enough(item.residual()) || !enough(item.residual_currency()) {
+            if !fits(item.residual(), *base) || !fits(item.residual_currency(), *own) {
                 return Err(Error::validation(
                     "An original allocation would overdraw an item or reverse its sign.",
                 ));
             }
         }
-        let ends = insert_matches(tx, &pairs, &items).await?;
+        let ds: Vec<_> = pending.iter().map(|r| ids[r.debit]).collect();
+        let cs: Vec<_> = pending.iter().map(|r| ids[r.credit]).collect();
+        let amounts: Vec<_> = pending.iter().map(|r| r.amount).collect();
+        let debit_amounts: Vec<_> = pending.iter().map(|r| r.debit_amount).collect();
+        let credit_amounts: Vec<_> = pending.iter().map(|r| r.credit_amount).collect();
+        let ends =
+            insert_exact_matches(tx, &ds, &cs, &amounts, &debit_amounts, &credit_amounts).await?;
         let updated = closure(tx, &ends).await?;
         settle(tx, &updated, false).await?;
         let moves = sorted(ends.iter().map(|i| items[i].move_id).collect());
         refresh_moves(tx, &moves).await?;
         let keys: Vec<_> = pending.iter().map(|r| r.reference.to_string()).collect();
         let hashes: Vec<_> = pending.iter().map(|r| r.digest.to_string()).collect();
-        let ds: Vec<_> = pairs.iter().map(|p| p.debit).collect();
-        let cs: Vec<_> = pairs.iter().map(|p| p.credit).collect();
         let bound = tx.query(
             "INSERT INTO account_reconcile_origin(name, company_id, source_digest, original_partial_id,
                                                   create_uid, write_uid, create_date, write_date)
