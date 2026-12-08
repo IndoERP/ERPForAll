@@ -125,8 +125,13 @@ fn issued_bundle_selection_posts_once_and_refunds_the_original_component() {
         }
         let mouse = mouse_line.unwrap();
         let original_amount = mouse.cell(&mut tx, "total").await.unwrap();
+        // The demo slot holds two mice: the whole component line is returned, not one unit of it.
+        let Cell::Decimal(sold) = mouse.cell(&mut tx, "qty").await.unwrap() else {
+            panic!("expected the sold component quantity")
+        };
+        assert_eq!(sold, Decimal::from(2));
         let request = json!({"key":"return-mouse","session_id":shift,"reason":"Component return",
-             "lines":[{"line_id":mouse.int().unwrap(),"qty":"1"}],"refund_method_id":cash,"payments":[]});
+             "lines":[{"line_id":mouse.int().unwrap(),"qty":sold.to_string()}],"refund_method_id":cash,"payments":[]});
         let returned = call(&receipt, &mut tx, "refund_v1", &request).await;
         assert_eq!(
             original_amount,
