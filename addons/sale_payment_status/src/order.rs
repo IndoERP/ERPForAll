@@ -161,7 +161,14 @@ impl OrderPaymentStatus {
     /// Summarise the readable posted documents of each order. Every value of an order comes from
     /// the same documents, and the status is never taken from one invoice of several.
     #[compute(
-        depends = ["order_line.invoice_item_link_ids", "currency_id", "company_id"],
+        depends = [
+            "order_line.invoice_item_link_ids",
+            "order_line.invoice_item_link_ids.invoice_item_id.move_id.state",
+            "order_line.invoice_item_link_ids.invoice_item_id.move_id.payment_state",
+            "order_line.invoice_item_link_ids.invoice_item_id.move_id.amount_residual",
+            "currency_id",
+            "company_id"
+        ],
         depends_context = ["uid", "allowed_company_ids"]
     )]
     async fn _compute_payment_status(

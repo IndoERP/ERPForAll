@@ -371,6 +371,116 @@ fn posted_unpaid_invoice_leaves_the_order_not_paid_with_the_total_due() {
     });
 }
 
+/// A bank journal with an outstanding account on its two manual method lines, so a payment posts.
+async fn bank_journal(tx: &mut Transaction, company: i64) {
+    let mut accounts = Vec::new();
+    for (code, kind) in [("PSP101", "asset_cash"), ("PSP111", "asset_current")] {
+        let account = create(
+            tx,
+            company,
+            "account.account",
+            RawVals::new()
+                .set_cell("code", text(code))
+                .set_cell("name", text(code))
+                .set_cell("account_type", text(kind)),
+        )
+        .await;
+        accounts.push(account);
+    }
+    let journal = create(
+        tx,
+        company,
+        "account.journal",
+        RawVals::new()
+            .set_cell("name", text("Payment status bank"))
+            .set_cell("code", text("PSPB"))
+            .set_cell("type", text("bank"))
+            .set_cell("company_id", Cell::Id(company))
+            .set_cell("default_account_id", Cell::Id(accounts[0])),
+    )
+    .await;
+    let lines = tx
+        .env()
+        .records("account.journal")
+        .unwrap()
+        .browse([journal])
+        .unwrap()
+        .related(tx, "payment_method_line_ids")
+        .await
+        .unwrap();
+    lines
+        .write(
+            tx,
+            RawVals::new().set_cell("payment_account_id", Cell::Id(accounts[1])),
+        )
+        .await
+        .unwrap();
+}
+
+/// The order's status is read before each step, so every later read has a cached value to replace:
+/// posting the invoice and paying it must both reach the order in the same transaction.
+#[test]
+fn posting_and_paying_the_invoice_change_a_status_already_read_in_the_transaction() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        bank_journal(&mut tx, f.company).await;
+        let order = confirmed_sale(&f, &mut tx).await;
+        let invoice = draft_invoice(&f, &mut tx, &order).await;
+        assert_eq!(
+            order.cell(&mut tx, "payment_status").await.unwrap(),
+            text("no_invoice")
+        );
+
+        invoice
+            .call::<(), ()>(&mut tx, "action_post", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            order.cell(&mut tx, "payment_status").await.unwrap(),
+            text("not_paid")
+        );
+        assert_eq!(
+            order.cell(&mut tx, "amount_due").await.unwrap(),
+            Cell::Decimal(Decimal::from(200))
+        );
+
+        let dialog = tx
+            .env()
+            .with_company(f.company)
+            .unwrap()
+            .records("account.payment.register")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![RawVals::new().set_commands(
+                    "invoice_ids",
+                    [Command::set(invoice.ids().into_iter().map(id))],
+                )],
+            )
+            .await
+            .unwrap();
+        dialog
+            .call::<(), Value>(&mut tx, "action_create_payments", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            order.cell(&mut tx, "payment_status").await.unwrap(),
+            text("paid")
+        );
+        assert_eq!(
+            order.cell(&mut tx, "amount_paid").await.unwrap(),
+            Cell::Decimal(Decimal::from(200))
+        );
+        assert_eq!(
+            order.cell(&mut tx, "amount_due").await.unwrap(),
+            Cell::Decimal(Decimal::ZERO)
+        );
+        drop(tx);
+        drop(f.db);
+    });
+}
+
 #[test]
 fn invoice_with_unlinked_commercial_item_has_unavailable_order_amounts() {
     run(async {

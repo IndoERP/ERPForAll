@@ -992,12 +992,16 @@ async fn refresh_invoices(tx: &mut Transaction, moves: &[i64]) -> Result<()> {
         &[&ids, &residuals, &states],
     )
     .await?;
-    // the payment status in the invoice's history (a no-op without a tracking addon)
-    let cell = |state: Option<&str>| state.map_or(Cell::Null, |s| Cell::Str(s.into()));
     let records = tx
         .env()
         .records("account.move")?
         .browse(ids.iter().copied())?;
+    // what depends on the two columns from another record (an order's payment status) is told too
+    records
+        .modified_external(tx, &["amount_residual", "payment_state"])
+        .await?;
+    // the payment status in the invoice's history (a no-op without a tracking addon)
+    let cell = |state: Option<&str>| state.map_or(Cell::Null, |s| Cell::Str(s.into()));
     tx.track_external(
         &records,
         "payment_state",
