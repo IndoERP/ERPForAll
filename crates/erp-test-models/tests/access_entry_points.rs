@@ -186,6 +186,7 @@ const ENTRY_POINTS: &[(&str, Class)] = &[
             "superuser-mode only (data expressions, as the reference ERP's loader runs as the superuser): refuses any other environment with Access before reading (test: x2many_capped.rs, a_capped_read_refuses_a_non_superuser_environment_and_a_non_singleton); its values are those of read_with under sudo",
         ),
     ),
+    ("Records::read_x2many_page", Checked(Hidden(Read))),
     ("Records::filtered_domain", Checked(Refused(Read))),
     ("Records::filtered_path", Checked(Refused(Read))),
     ("Records::filtered_values", Checked(Refused(Read))),
@@ -3163,6 +3164,14 @@ async fn probe(name: &str, tx: &mut Transaction, f: &Fixture) -> Option<erp_fiel
                         )
                     })
             }
+            "Records::read_x2many_page" => env
+                .records("test_access.container")
+                .unwrap()
+                .browse([f.container])
+                .unwrap()
+                .read_x2many_page(tx, "some_ids", 0, 10)
+                .await
+                .map(Seen::Ids),
             "Records::check_access" => hidden.check_access(tx, Read).await.map(|()| Seen::Done),
             "Records::has_access" => hidden.has_access(tx, Read).await.map(Seen::Bool),
             "Records::filtered_access" => all
