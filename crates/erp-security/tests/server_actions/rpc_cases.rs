@@ -191,7 +191,12 @@ async fn erp_bound_actions_lists_the_bound_server_actions_the_caller_may_see() {
     assert!(bound(&orm, seeded.demo, "x.country").await.is_empty());
 }
 
-async fn change_binding(orm: &Orm, uid: i64, id: i64, method: &str) -> erp_fields::Result<Value> {
+async fn change_binding(
+    orm: &Orm,
+    uid: i64,
+    id: i64,
+    method: &'static str,
+) -> erp_fields::Result<Value> {
     let mut tx = orm.begin(UserId::new(uid).unwrap()).await.unwrap();
     let action = tx
         .env()
