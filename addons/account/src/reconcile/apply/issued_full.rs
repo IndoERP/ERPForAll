@@ -84,6 +84,7 @@ impl<'a> Allocation<'a> {
 #[methods(AccountFullReconcile, addon = "account")]
 impl AccountFullReconcile {
     /// Restore one complete issued settlement, preserving its currency legs and original identities.
+    /// The source may have issued several allocations between the same debit and credit item.
     #[method]
     #[rpc(effect=write,model)]
     async fn action_restore_issued_full(
@@ -240,7 +241,6 @@ async fn validate_allocations(
     let closed = group.closed;
     let mut expected = Graph::default();
     let mut sums: BTreeMap<i64, (Decimal, Decimal)> = BTreeMap::new();
-    let mut pairs = BTreeSet::new();
     let mut precisions = BTreeSet::new();
     for i in items.values() {
         for id in [i.currency, i.company_currency] {
@@ -258,7 +258,6 @@ async fn validate_allocations(
         let d = &items[&aliases[r.debit]];
         let c = &items[&aliases[r.credit]];
         if d.id == c.id
-            || !pairs.insert((d.id, c.id))
             || r.date != d.date.max(c.date)
             || r.date > closed
             || d.balance < Decimal::ZERO
@@ -371,14 +370,33 @@ async fn create_settlement(
         .await?[0]
         .try_get(0)
         .map_err(db)?;
+    // Allocations of one pair bind by their amounts; identical ones are taken in order (k).
     tx.execute(
         "INSERT INTO account_reconcile_origin(name, company_id, source_digest, original_partial_id, issued_full_id)
          SELECT x.name, $5, x.sig, p.id, $7
-         FROM unnest($1::text[], $2::text[], $3::int8[], $4::int8[]) AS x(name, sig, d, c)
-         JOIN account_partial_reconcile p ON p.debit_move_id = x.d AND p.credit_move_id = x.c
-            AND p.full_reconcile_id = $6",
-        &[&keys, &sigs, &debits, &credits, &company, &id, &origin],
-    ).await?;
+         FROM (SELECT u.*, row_number() OVER (PARTITION BY d, c, a, da, ca ORDER BY n) AS k
+               FROM unnest($1::text[], $2::text[], $3::int8[], $4::int8[], $8::numeric[], $9::numeric[],
+                           $10::numeric[]) WITH ORDINALITY AS u(name, sig, d, c, a, da, ca, n)) x
+         JOIN (SELECT id, debit_move_id, credit_move_id, amount, debit_amount_currency, credit_amount_currency,
+                      row_number() OVER (PARTITION BY debit_move_id, credit_move_id, amount,
+                          debit_amount_currency, credit_amount_currency ORDER BY id) AS k
+               FROM account_partial_reconcile WHERE full_reconcile_id = $6) p
+            ON p.debit_move_id = x.d AND p.credit_move_id = x.c AND p.amount = x.a
+           AND p.debit_amount_currency = x.da AND p.credit_amount_currency = x.ca AND p.k = x.k",
+        &[
+            &keys,
+            &sigs,
+            &debits,
+            &credits,
+            &company,
+            &id,
+            &origin,
+            &amounts,
+            &debit_amounts,
+            &credit_amounts,
+        ],
+    )
+    .await?;
 
     Ok(id)
 }

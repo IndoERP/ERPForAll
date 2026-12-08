@@ -461,3 +461,206 @@ async fn complete_issued_group_preserves_allocations_and_disabled_setting() {
     drop(tx);
     h.cleanup().await.unwrap();
 }
+
+#[tokio::test]
+async fn allocations_repeated_on_one_pair_each_keep_their_identity() {
+    let (h, mut tx, env, currency, _) = history_fixture::ledger().await;
+    let account = |code: &str, kind: &str| {
+        RawVals::new()
+            .set_cell("name", Cell::Str(code.into()))
+            .set_cell("code", Cell::Str(code.into()))
+            .set_cell("account_type", Cell::Str(kind.into()))
+    };
+    let control = create(
+        &mut tx,
+        &env,
+        "account.account",
+        account("120", "asset_current").set_cell("reconcile", Cell::Bool(true)),
+    )
+    .await;
+    let contra = create(&mut tx, &env, "account.account", account("640", "expense")).await;
+    let journal = create(
+        &mut tx,
+        &env,
+        "account.journal",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Original".into()))
+            .set_cell("code", Cell::Str("HIS".into()))
+            .set_cell("type", Cell::Str("general".into())),
+    )
+    .await;
+    let foreign = create(
+        &mut tx,
+        &env,
+        "res.currency",
+        RawVals::new()
+            .set_cell("name", Cell::Str("EUR".into()))
+            .set_cell("symbol", Cell::Str("€".into()))
+            .set_cell("rounding", Cell::Decimal(dec("0.01"))),
+    )
+    .await;
+    let mut native = Vec::new();
+    for (label, base, fx, cur) in [("d", "100", "80", foreign), ("c", "-100", "-100", currency)] {
+        let line = |acc, bal, fc, cu| {
+            Command::create(
+                RawVals::new()
+                    .set_cell("name", Cell::Str(label.into()))
+                    .set_cell("account_id", Cell::Id(acc))
+                    .set_cell("balance", Cell::Decimal(bal))
+                    .set_cell("amount_currency", Cell::Decimal(fc))
+                    .set_cell("currency_id", Cell::Id(cu)),
+            )
+        };
+        let mv = env
+            .records("account.move")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("journal_id", Cell::Id(journal))
+                        .set_cell("date", Cell::Date(d(2020, 2, 10)))
+                        .set_commands(
+                            "line_ids",
+                            vec![
+                                line(control, dec(base), dec(fx), cur),
+                                line(contra, -dec(base), -dec(base), currency),
+                            ],
+                        ),
+                ],
+            )
+            .await
+            .unwrap();
+        mv.call::<_, ()>(&mut tx, "action_post", ()).await.unwrap();
+        let sid: i64 = tx
+            .query(
+                "SELECT id FROM account_move_line WHERE move_id=$1 AND account_id=$2",
+                &[&mv.ids()[0], &control],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        external(&mut tx, "account.move.line", label, sid).await;
+        native.push(sid);
+    }
+    // p1 and p2 are indistinguishable but for their identity; p3 differs in every amount.
+    let issued = [
+        ("p1", "30", "24", "30"),
+        ("p2", "30", "24", "30"),
+        ("p3", "40", "32", "40"),
+    ];
+    let rows: Vec<_> = issued
+        .iter()
+        .map(|(name, amount, debit_fx, credit_fx)| {
+            allocation(name, "d", "c", amount, debit_fx, credit_fx)
+        })
+        .collect();
+    let m = ["d", "c"];
+    let id = restore(&mut tx, &env, rows.clone(), &m).await.unwrap();
+    let bound = tx
+        .query(
+            "SELECT o.name, p.id, p.debit_move_id, p.credit_move_id, p.amount,
+                p.debit_amount_currency, p.credit_amount_currency
+         FROM account_partial_reconcile p
+         JOIN account_reconcile_origin o ON o.original_partial_id = p.id
+         WHERE p.full_reconcile_id = $1 ORDER BY o.name",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(bound.len(), 3);
+    let mut partials = Vec::new();
+    for (row, (name, amount, debit_fx, credit_fx)) in bound.iter().zip(issued) {
+        assert_eq!(row.get::<_, String>(0), format!("historic.{name}"));
+        partials.push(row.get::<_, i64>(1));
+        assert_eq!(row.get::<_, i64>(2), native[0]);
+        assert_eq!(row.get::<_, i64>(3), native[1]);
+        assert_eq!(row.get::<_, Decimal>(4), dec(amount));
+        assert_eq!(row.get::<_, Decimal>(5), dec(debit_fx));
+        assert_eq!(row.get::<_, Decimal>(6), dec(credit_fx));
+    }
+    partials.sort_unstable();
+    partials.dedup();
+    assert_eq!(partials.len(), 3, "each allocation has its own match");
+    let count = async |tx: &mut Transaction, sql: &str| -> i64 {
+        tx.query(sql, &[]).await.unwrap()[0].get(0)
+    };
+    assert_eq!(
+        count(&mut tx, "SELECT count(*) FROM account_partial_reconcile").await,
+        3
+    );
+    assert_eq!(
+        tx.query(
+            "SELECT count(*) FROM account_move_line WHERE full_reconcile_id=$1 AND id=ANY($2)",
+            &[&id, &native],
+        )
+        .await
+        .unwrap()[0]
+            .get::<_, i64>(0),
+        2
+    );
+    assert_eq!(
+        count(&mut tx, "SELECT count(*) FROM account_open_item").await,
+        0
+    );
+    let mut reversed = rows.clone();
+    reversed.reverse();
+    assert_eq!(restore(&mut tx, &env, reversed, &m).await.unwrap(), id);
+    assert_eq!(
+        count(&mut tx, "SELECT count(*) FROM account_partial_reconcile").await,
+        3
+    );
+    assert_eq!(
+        count(&mut tx, "SELECT count(*) FROM account_reconcile_origin").await,
+        3
+    );
+    assert_eq!(
+        count(&mut tx, "SELECT count(*) FROM account_full_reconcile").await,
+        1
+    );
+    // The same allocations under other amounts are not the issued group.
+    let mut moved = rows.clone();
+    moved[1] = allocation("p2", "d", "c", "20", "16", "20");
+    moved[2] = allocation("p3", "d", "c", "50", "40", "50");
+    assert!(restore(&mut tx, &env, moved, &m).await.is_err());
+    // Unmatching one of the three reopens the items by that allocation alone.
+    let third: i64 = tx
+        .query(
+            "SELECT original_partial_id FROM account_reconcile_origin WHERE name=$1",
+            &[&"historic.p3"],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    env.records("account.partial.reconcile")
+        .unwrap()
+        .browse([third])
+        .unwrap()
+        .unlink(&mut tx)
+        .await
+        .unwrap();
+    let open = tx
+        .query(
+            "SELECT amount_residual, amount_residual_currency FROM account_open_item
+             WHERE line_id=ANY($1) ORDER BY line_id",
+            &[&native],
+        )
+        .await
+        .unwrap();
+    assert_eq!(open.len(), 2);
+    for (row, (base, own)) in open.iter().zip([("40", "32"), ("-40", "-40")]) {
+        assert_eq!(row.get::<_, Decimal>(0), dec(base));
+        assert_eq!(row.get::<_, Decimal>(1), dec(own));
+    }
+    assert_eq!(
+        count(&mut tx, "SELECT count(*) FROM account_partial_reconcile").await,
+        2
+    );
+    assert!(
+        restore(&mut tx, &env, rows, &m).await.is_err(),
+        "A later unmatch must not recreate the issued group"
+    );
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
