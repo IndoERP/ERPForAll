@@ -686,6 +686,20 @@ test("a current-window result of a dialog's button closes the dialog and opens o
   expect(entryUrl().searchParams.get("method_action")).toBeNull();
 });
 
+/// A wizard that answers with a client action (a report screen opened with the chosen options).
+test("a client-action result of a dialog's button closes the dialog and mounts the screen on the page under it", async () => {
+  let screen: ClientActionEnvironment | undefined;
+  registerClientAction("test.loan_report", { create: async env => { screen = env; return { dispose() {} }; } });
+  const { calls } = await setup({ kind: "client", id: 40, name: "Loan report", tag: "test.loan_report", params: { borrower: "Borrower" } });
+  dialogButton("Confirm loan").click();
+  await vi.waitFor(() => expect(screen).toBeDefined());
+  expect(document.querySelector(".wizard-dialog")).toBeNull();
+  expect(screen!.action).toMatchObject({ tag: "test.loan_report", params: { borrower: "Borrower" } });
+  expect(calls.filter(c => c.path.endsWith("confirm_loan"))).toHaveLength(1);
+  expect(entryUrl().searchParams.get("method_action")).not.toBeNull();
+  expect(presented).toEqual([]);
+});
+
 /// (partial: a fresh page refuses a copied or reloaded identity)
 /// The same holds for the short address the bar shows (`/related`): it names the action only, never a list to open in its place.
 test.each(["whole route", "short address"])("a copied related-list link (%s) in a fresh page fails loudly without opening an unfiltered destination", async kind => {

@@ -5905,12 +5905,17 @@ export class HumanApp {
       return;
     }
     if (result.kind === "client") {
-      if (source) throw new ClientError("unsupported", "A dialog cannot open a client action yet.");
-      const invocation = this.pendingInvocation;
-      if (!invocation || invocation.caller !== caller || invocation.generation !== binding) throw new ClientError("validation", "The action's source is no longer available for navigation.");
+      // As for a current-window result: the screen replaces the page under the dialog, which closes first.
+      if (source) {
+        if (!await source.canLeave(true) || this.wizard !== source || !this.live(binding)) return;
+        this.wizard = undefined;
+        source.dispose(true);
+      }
+      const invocation = source ? undefined : this.pendingInvocation;
+      if (!source && (!invocation || invocation.caller !== caller || invocation.generation !== binding)) throw new ClientError("validation", "The action's source is no longer available for navigation.");
       const origin = { ...this.current }, key = this.keepClientResult(result);
       try { await this.navigate({ action: origin.action, menu: origin.menu, cids: origin.cids, method_action: key }, false, false, invocation); }
-      catch (error) { this.clientResults.delete(key); await refresh(); throw error; }
+      catch (error) { this.clientResults.delete(key); if (!source || this.live(binding)) await refresh(); throw error; }
       return;
     }
     // Only the identity confirmation carries the operation it answers.
