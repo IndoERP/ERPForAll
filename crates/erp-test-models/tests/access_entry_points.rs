@@ -1500,11 +1500,6 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "creates and confirms one outgoing transfer and its exact moves from an authorized, locked quotation; caller-side checks admit its complete line set, product and unit chains, and ship-only route before creation. The private company-scoped environment drops default overrides, retains the caller identity, and returns no Stock records or new access rights to the caller",
     ),
     (
-        "stock_account/report_value.rs::value",
-        1,
-        "only stock managers read published cost values for company, product and lot keys of quants aggregated as the caller; scope and row limit are applied before the value read; only summed amounts leave the provider",
-    ),
-    (
         "account/fiscal/settings.rs::read",
         1,
         "reads the fiscal calendar settings (year end, horizon) of a root company for period creation; the framework reads its own configuration, and a user whose entry needs a period needs no settings group; the values are bounded and only named in refusals (a later release)",

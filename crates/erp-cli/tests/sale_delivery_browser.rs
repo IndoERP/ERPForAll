@@ -51,7 +51,7 @@ async fn installed_sales_warehouse_keyboard_save_and_confirm() {
         .current_dir(root)
         .args([
             "-c",
-            "set -euo pipefail; scripts/web-toolchain.sh check; eval \"$(scripts/web-toolchain.sh env)\"; exec node \"$1\" --addons web,acceptance_notes,reporting,stock_account",
+            "set -euo pipefail; scripts/web-toolchain.sh check; eval \"$(scripts/web-toolchain.sh env)\"; exec node \"$1\" --addons web,acceptance_notes,reporting",
             "sale-delivery-assets",
         ])
         .arg(root.join("web/scripts/build-human-ui.mjs"))
