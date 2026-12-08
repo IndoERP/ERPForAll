@@ -210,18 +210,6 @@ impl ReceiptPicking {
                             keys.len()
                         )));
                     }
-                    let wait = i32::try_from(
-                        erp_sdk::params::get_int(tx, &crate::ADDON, crate::LOCK_WAIT).await?,
-                    )
-                    .map_err(|_| Error::invariant("Invalid valuation admission lock timeout."))?;
-                    for (company, product) in &keys {
-                        tx.query(
-                            "SELECT public.stk_admit_receipt_control($1,$2,$3)",
-                            &[company, product, &wait],
-                        )
-                        .await
-                        .map_err(Error::retry_whole_unit_on_lock_timeout)?;
-                    }
                 }
                 let prior = tx.extension::<Admitted>().0.replace(keys);
                 let result = sup.call(tx, &records, ()).await;

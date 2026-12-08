@@ -81,7 +81,7 @@ pub(super) fn build_assets(root: &Path, compiler: &Path) -> tempfile::TempDir {
         .current_dir(root)
         .args([
             "-c",
-            "set -euo pipefail; scripts/web-toolchain.sh check; eval \"$(scripts/web-toolchain.sh env)\"; exec node \"$1\" --addons web,acceptance_notes,reporting,stock_account",
+            "set -euo pipefail; scripts/web-toolchain.sh check; eval \"$(scripts/web-toolchain.sh env)\"; exec node \"$1\" --addons web,acceptance_notes,reporting",
             "form-open-assets",
         ])
         .arg(root.join("web/scripts/build-human-ui.mjs"))

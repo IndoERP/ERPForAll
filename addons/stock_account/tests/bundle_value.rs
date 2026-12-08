@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The standard-cost bridge may reclassify unbooked stock, but may not leave an existing
-//! valuation journal or FIFO/average state behind when quantities change.
+//! A bundle transfer at standard cost moves no value: what the components are worth goes into
+//! the finished product.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
 mod common;
@@ -8,7 +8,7 @@ mod common;
 use erp_sdk::prelude::*;
 
 #[tokio::test]
-async fn an_existing_valuation_source_requires_the_primary_two_sided_writer() {
+async fn a_standard_cost_bundle_must_conserve_value() {
     let h = common::harness().await;
     let mut tx = h.begin().await.unwrap();
     common::seed(&mut tx).await;
@@ -29,15 +29,23 @@ async fn an_existing_valuation_source_requires_the_primary_two_sided_writer() {
         )
         .await
         .unwrap();
-    let signed = (vec![101_i64, 102], vec![Decimal::from(-2), Decimal::ONE]);
+    // two components at 8 make one finished product at 16
     draft
-        .call::<_, ()>(&mut tx, "_check_bundle_value", signed.clone())
+        .call::<_, ()>(
+            &mut tx,
+            "_check_bundle_value",
+            (vec![101_i64, 102], vec![Decimal::from(-2), Decimal::ONE]),
+        )
         .await
         .unwrap();
-    common::source(&mut tx, "published").await;
+    // three do not
     let error = draft
-        .call::<_, ()>(&mut tx, "_check_bundle_value", signed)
+        .call::<_, ()>(
+            &mut tx,
+            "_check_bundle_value",
+            (vec![101_i64, 102], vec![Decimal::from(-3), Decimal::ONE]),
+        )
         .await
-        .expect_err("a protected product cannot post a stock-only transfer");
-    assert!(error.to_string().contains("published valuation"), "{error}");
+        .expect_err("value would appear from nowhere");
+    assert!(error.to_string().contains("standard cost"), "{error}");
 }

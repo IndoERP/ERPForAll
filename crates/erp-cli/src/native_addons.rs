@@ -121,6 +121,5 @@ pub static SQL_MANIFESTS: &[&erp_registry::SqlObjectManifest] = &[
 /// Expected lifecycle guards for native addons linked by this host.
 pub static UNINSTALL_MANIFESTS: &[&erp_modules::sql_uninstall::SqlUninstallGuardManifest] = &[
     &erp_addon_account::reconcile::history_guard::UNINSTALL,
-    &erp_addon_stock_account::uninstall_guard::MANIFEST,
     &erp_addon_valuation::lifecycle::MANIFEST,
 ];

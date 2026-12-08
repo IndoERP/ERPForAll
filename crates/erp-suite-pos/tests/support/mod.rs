@@ -66,10 +66,7 @@ fn system(pool: Pool) -> ModuleSystem {
             &erp_addon_stock::schema_guards::MANIFEST,
             &erp_addon_stock_account::history_guards::MANIFEST,
         ])
-        .require_sql_uninstall_guards([
-            &erp_addon_account::reconcile::history_guard::UNINSTALL,
-            &erp_addon_stock_account::uninstall_guard::MANIFEST,
-        ])
+        .require_sql_uninstall_guards([&erp_addon_account::reconcile::history_guard::UNINSTALL])
         .code(native)
         .build()
         .unwrap()

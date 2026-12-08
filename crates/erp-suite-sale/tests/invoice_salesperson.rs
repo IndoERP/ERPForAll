@@ -62,11 +62,6 @@ fn build_system(pool: erp_testkit::deadpool_postgres::Pool, history: bool) -> Mo
             .into_iter()
             .filter(|_| history),
         )
-        .require_sql_uninstall_guards(
-            [&erp_addon_stock_account::uninstall_guard::MANIFEST]
-                .into_iter()
-                .filter(|_| history),
-        )
         .native_artifact_identities(identities)
         .view_types(erp_addon_web::view_type_contributions())
         .require_core_tables(erp_security::auth::core_tables())

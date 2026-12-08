@@ -28,20 +28,8 @@ impl BundleValue {
     ) -> Result<()> {
         let order = this.ensure_one()?.as_records();
         let env = order.env();
-        let company = order.related(tx, "company_id").await?.int()?;
         let items = env.records("product.product")?.browse(products.clone())?;
         items.check_access(tx, Operation::Read).await?;
-        // The valuation addon holds its own admission keys during button_validate and excludes
-        // sealed keys. An already-published primary ledger must never get ahead of its writer.
-        let rows = tx.query(
-            "SELECT 1 FROM stk_value_source WHERE company_id=$1 AND product_id=ANY($2)
-             UNION ALL SELECT 1 FROM stk_cost_state WHERE company_id=$1 AND product_id=ANY($2) LIMIT 1",
-            &[&company, &products]).await?;
-        if !rows.is_empty() {
-            return Err(Error::user(
-                "This bundle includes a product with a published valuation history. A two-sided valuation journal is required before assembly or disassembly.",
-            ));
-        }
         if order
             .call::<(), bool>(tx, "_posts_bundle_costs", ())
             .await?

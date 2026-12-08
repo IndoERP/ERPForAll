@@ -71,7 +71,6 @@ fn business_system(pool: erp_testkit::deadpool_postgres::Pool) -> ModuleSystem {
         ])
         .require_sql_uninstall_guards([
             &erp_addon_account::reconcile::history_guard::UNINSTALL,
-            &erp_addon_stock_account::uninstall_guard::MANIFEST,
             &erp_addon_valuation::lifecycle::MANIFEST,
         ])
         .code([

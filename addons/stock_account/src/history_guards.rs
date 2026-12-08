@@ -1,63 +1,84 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Database invariants independent of writer identity.
+//! The database rule of the default costing method, and the list of what versions up to 1.10
+//! installed for the valuation engine that 1.11 removed.
 use erp_sdk::sql_objects::{
     SqlConditionDecl, SqlConditionKind, SqlDep, SqlEvent, SqlFunctionDecl, SqlLanguage, SqlLevel,
     SqlObjectDecl, SqlObjectManifest, SqlResult, SqlTiming, SqlTriggerDecl,
 };
 
 /// Inventory of required linked declarations, verified when composing this bridge.
+///
+/// The retired keys and models are the valuation engine no addon wrote to: its history, receipt,
+/// control, layer and cost book guards, the costing method transition rule that read only its
+/// source table, and its eleven models. An upgrade drops them with the rows they hold.
 pub static MANIFEST: SqlObjectManifest = SqlObjectManifest::new(
     "stock_account",
     &[
-        "row_immutable",
-        "receipt_final",
-        "control_keys",
-        "layer_original",
-        "book_policy",
-        "fn_history",
-        "fn_receipt",
-        "fn_control",
-        "fn_layer",
-        "fn_book_policy",
-        "source_update",
-        "source_delete",
-        "source_truncate",
-        "alloc_update",
-        "alloc_delete",
-        "alloc_truncate",
-        "journal_update",
-        "journal_delete",
-        "journal_truncate",
-        "remainder_update",
-        "remainder_delete",
-        "remainder_truncate",
-        "consumption_update",
-        "consumption_delete",
-        "consumption_truncate",
-        "receipt_update",
-        "receipt_delete",
-        "receipt_truncate",
-        "control_update",
-        "control_delete",
-        "control_truncate",
-        "layer_update",
-        "book_update",
-        "cost_method_transition",
         "cost_method_default_scope",
-        "fn_cost_category",
-        "fn_cost_product",
-        "fn_cost_variant",
-        "fn_cost_category_delete",
-        "cost_variant_update",
-        "cost_category_delete",
         "fn_cost_default",
-        "cost_category_update",
-        "cost_product_update",
         "cost_default_insert",
         "cost_default_update",
-        "cost_default_delete",
     ],
-);
+)
+.retired(&[
+    "row_immutable",
+    "receipt_final",
+    "control_keys",
+    "layer_original",
+    "book_policy",
+    "fn_history",
+    "fn_receipt",
+    "fn_control",
+    "fn_layer",
+    "fn_book_policy",
+    "source_update",
+    "source_delete",
+    "source_truncate",
+    "alloc_update",
+    "alloc_delete",
+    "alloc_truncate",
+    "journal_update",
+    "journal_delete",
+    "journal_truncate",
+    "remainder_update",
+    "remainder_delete",
+    "remainder_truncate",
+    "consumption_update",
+    "consumption_delete",
+    "consumption_truncate",
+    "receipt_update",
+    "receipt_delete",
+    "receipt_truncate",
+    "control_update",
+    "control_delete",
+    "control_truncate",
+    "layer_update",
+    "book_update",
+    "cost_method_transition",
+    "fn_cost_category",
+    "fn_cost_product",
+    "fn_cost_variant",
+    "fn_cost_category_delete",
+    "cost_variant_update",
+    "cost_category_delete",
+    "cost_category_update",
+    "cost_product_update",
+    // without the transition rule a deleted default has nothing left to check
+    "cost_default_delete",
+])
+.retired_models(&[
+    ("stock.valuation.source", "stk_value_source"),
+    ("stock.valuation.source.alloc", "stk_value_source_alloc"),
+    ("stock.valuation.receipt", "stk_value_receipt"),
+    ("stock.valuation.journal", "stk_value_journal"),
+    ("stock.valuation.remainder", "stk_value_remainder"),
+    ("stock.valuation.state", "stk_cost_state"),
+    ("stock.valuation.control", "stk_cost_control"),
+    ("stock.valuation.checkpoint", "stk_cost_checkpoint"),
+    ("stock.valuation.layer", "stk_cost_layer"),
+    ("stock.valuation.layer.consumption", "stk_layer_consumption"),
+    ("stock.cost.book", "stock_cost_book"),
+]);
 
 macro_rules! object {
     ($name:ident, $decl:expr) => {
@@ -67,265 +88,87 @@ macro_rules! object {
     };
 }
 
-macro_rules! condition {
-    ($name:ident, $code:literal, $key:literal, $msg:literal) => {
-        object!(
-            $name,
-            SqlObjectDecl::condition(
-                "stock_account",
-                $key,
-                SqlConditionDecl::new($code, concat!("stock_valuation_", $key), $msg)
-                    .kind(SqlConditionKind::Programming)
-            )
-        );
-    };
-}
-condition!(
-    HISTORY,
-    "ERP61",
-    "row_immutable",
-    "Valuation history cannot be changed after insertion."
-);
-condition!(
-    RECEIPT,
-    "ERP62",
-    "receipt_final",
-    "A valuation receipt can be finalized once and must keep its identity."
-);
-condition!(
-    CONTROL,
-    "ERP63",
-    "control_keys",
-    "A valuation control row must keep its identity and its counters may only advance."
-);
-condition!(
-    LAYER,
-    "ERP64",
-    "layer_original",
-    "An existing valuation layer must keep its identity and original receipt values."
-);
-
 object!(
-    BOOK_POLICY,
+    DEFAULT_SCOPE,
     SqlObjectDecl::condition(
         "stock_account",
-        "book_policy",
+        "cost_method_default_scope",
         SqlConditionDecl::new(
-            "ERP65",
-            "stock_valuation_book_policy",
-            "Create a new cost book to change its company, purpose, method, currency or effective date.",
+            "ERP68",
+            "stock_valuation_cost_method_default_scope",
+            "Set a supported default costing method on the company record.",
         )
         .kind(SqlConditionKind::Validation)
     )
 );
 
-macro_rules! function {
-    ($name:ident, $key:literal, $condition:literal, $sql:literal) => {
-        object!(
-            $name,
-            SqlObjectDecl::function(
-                "stock_account",
-                $key,
-                SqlFunctionDecl::new(
-                    concat!("stk_val_", $key),
-                    SqlLanguage::PlPgSql,
-                    SqlResult::Trigger,
-                    $sql
-                )
-                .deps(&[SqlDep::Object {
-                    addon: "stock_account",
-                    key: $condition
-                }])
-            )
-        );
-    };
-}
-
-// A TRUNCATE trigger has no transition relation. Keep its unconditional refusal in its own statement.
-function!(
-    HISTORY_FN,
-    "fn_history",
-    "row_immutable",
-    r#"
-BEGIN
-    IF TG_OP = 'TRUNCATE' THEN
-        RAISE EXCEPTION 'immutable valuation history' USING ERRCODE='ERP61', CONSTRAINT='stock_valuation_row_immutable';
-    ELSIF EXISTS (SELECT FROM old_rows) THEN
-        RAISE EXCEPTION 'immutable valuation history' USING ERRCODE='ERP61', CONSTRAINT='stock_valuation_row_immutable';
-    END IF;
-    RETURN NULL;
-END
-"#
-);
-function!(
-    RECEIPT_FN,
-    "fn_receipt",
-    "receipt_final",
-    r#"
-BEGIN
-    IF TG_OP = 'TRUNCATE' THEN
-        RAISE EXCEPTION 'immutable valuation receipt' USING ERRCODE='ERP62', CONSTRAINT='stock_valuation_receipt_final';
-    ELSIF TG_OP = 'DELETE' THEN
-        IF EXISTS (SELECT FROM old_rows) THEN
-            RAISE EXCEPTION 'immutable valuation receipt' USING ERRCODE='ERP62', CONSTRAINT='stock_valuation_receipt_final';
-        END IF;
-    ELSIF EXISTS (
-        SELECT FROM old_rows o LEFT JOIN new_rows n USING(id)
-        WHERE n.id IS NULL OR o.state <> 'pending' OR n.state <> 'applied'
-           OR n.applied_mode NOT IN ('inline', 'replay')
-           OR (n.source_id,n.company_id,n.product_id,n.recorded_at) IS DISTINCT FROM
-              (o.source_id,o.company_id,o.product_id,o.recorded_at)
-    ) THEN
-        RAISE EXCEPTION 'invalid valuation receipt transition' USING ERRCODE='ERP62', CONSTRAINT='stock_valuation_receipt_final';
-    END IF;
-    RETURN NULL;
-END
-"#
-);
-function!(
-    CONTROL_FN,
-    "fn_control",
-    "control_keys",
-    r#"
-BEGIN
-    IF TG_OP = 'TRUNCATE' THEN
-        RAISE EXCEPTION 'permanent valuation control' USING ERRCODE='ERP63', CONSTRAINT='stock_valuation_control_keys';
-    ELSIF TG_OP = 'DELETE' THEN
-        IF EXISTS (SELECT FROM old_rows) THEN
-            RAISE EXCEPTION 'permanent valuation control' USING ERRCODE='ERP63', CONSTRAINT='stock_valuation_control_keys';
-        END IF;
-    ELSIF EXISTS (
-        SELECT FROM old_rows o LEFT JOIN new_rows n USING(id)
-        WHERE n.id IS NULL OR (n.company_id,n.product_id,n.recorded_at) IS DISTINCT FROM (o.company_id,o.product_id,o.recorded_at)
-           OR n.worker_epoch < o.worker_epoch OR n.seal_revision < o.seal_revision OR n.publication_generation < o.publication_generation
-    ) THEN
-        RAISE EXCEPTION 'invalid valuation control change' USING ERRCODE='ERP63', CONSTRAINT='stock_valuation_control_keys';
-    END IF;
-    RETURN NULL;
-END
-"#
-);
-function!(
-    LAYER_FN,
-    "fn_layer",
-    "layer_original",
-    r#"
+// A default costing method is one of the three methods, set per company for everyone.
+object!(
+    COMPANY_POLICY,
+    SqlObjectDecl::function(
+        "stock_account",
+        "fn_cost_default",
+        SqlFunctionDecl::new(
+            "stk_val_fn_cost_default",
+            SqlLanguage::PlPgSql,
+            SqlResult::Trigger,
+            r#"
 BEGIN
     IF EXISTS (
-        SELECT FROM old_rows o LEFT JOIN new_rows n USING(id)
-        WHERE n.id IS NULL OR
-            (n.company_id,n.product_id,n.lot_id,n.source_id,n.kind,n.effective_time,
-             n.original_quantity,n.original_value,n.shortage_source_id,n.shortage_policy)
-            IS DISTINCT FROM
-            (o.company_id,o.product_id,o.lot_id,o.source_id,o.kind,o.effective_time,
-             o.original_quantity,o.original_value,o.shortage_source_id,o.shortage_policy)
+        SELECT FROM new_rows d JOIN public.ir_model_fields f ON f.id=d.field_id
+        WHERE f.model='product.category' AND f.name='property_cost_method'
+            AND (d.company_id IS NULL OR d.user_id IS NOT NULL OR d.condition IS NOT NULL
+                OR (d.json_value::jsonb #>> '{}') IS NULL
+                OR (d.json_value::jsonb #>> '{}') NOT IN ('standard','average','fifo'))
     ) THEN
-        RAISE EXCEPTION 'valuation layer original changed' USING ERRCODE='ERP64', CONSTRAINT='stock_valuation_layer_original';
+        RAISE EXCEPTION 'cost method default scope' USING ERRCODE='ERP68', CONSTRAINT='stock_valuation_cost_method_default_scope';
     END IF;
     RETURN NULL;
 END
 "#
+        )
+        .deps(&[
+            SqlDep::Object {
+                addon: "stock_account",
+                key: "cost_method_default_scope"
+            },
+            SqlDep::Model("ir.default"),
+            SqlDep::Model("ir.model.fields"),
+        ])
+    )
 );
 
-// A book's policy is write-once regardless of which Stock Account writer is used.
-function!(
-    BOOK_FN,
-    "fn_book_policy",
-    "book_policy",
-    r#"
-BEGIN
-    IF EXISTS (
-        SELECT FROM old_rows o LEFT JOIN new_rows n USING(id)
-        WHERE n.id IS NULL OR
-            (n.company_id, n.purpose, n.method, n.currency_id, n.effective_from)
-            IS DISTINCT FROM
-            (o.company_id, o.purpose, o.method, o.currency_id, o.effective_from)
-    ) THEN
-        RAISE EXCEPTION 'cost book policy changed' USING ERRCODE='ERP65', CONSTRAINT='stock_valuation_book_policy';
-    END IF;
-    RETURN NULL;
-END
-"#
-);
-
-macro_rules! update {
-    ($symbol:ident, $table:literal, $model:literal, $function:literal) => {
+macro_rules! default_trigger {
+    ($symbol:ident, $event:ident, $name:literal $(, $relation:ident = $rows:literal)+) => {
         object!(
             $symbol,
             SqlObjectDecl::trigger(
                 "stock_account",
-                concat!($table, "_update"),
+                $name,
                 SqlTriggerDecl::new(
-                    concat!("stk_val_", $table, "_update"),
-                    $model,
-                    ("stock_account", $function),
+                    concat!("stk_val_", $name),
+                    "ir.default",
+                    ("stock_account", "fn_cost_default"),
                     SqlTiming::After,
-                    &[SqlEvent::Update],
-                    SqlLevel::Statement
+                    &[SqlEvent::$event],
+                    SqlLevel::Statement,
                 )
-                .old_table("old_rows")
-                .new_table("new_rows")
+                $(.$relation($rows))+
             )
         );
     };
 }
-macro_rules! permanent {
-    ($module:ident, $table:literal, $model:literal, $function:literal) => {
-        mod $module {
-            use super::*;
-            update!(UPDATE, $table, $model, $function);
-            object!(
-                DELETE,
-                SqlObjectDecl::trigger(
-                    "stock_account",
-                    concat!($table, "_delete"),
-                    SqlTriggerDecl::new(
-                        concat!("stk_val_", $table, "_delete"),
-                        $model,
-                        ("stock_account", $function),
-                        SqlTiming::After,
-                        &[SqlEvent::Delete],
-                        SqlLevel::Statement
-                    )
-                    .old_table("old_rows")
-                )
-            );
-            object!(
-                TRUNCATE,
-                SqlObjectDecl::trigger(
-                    "stock_account",
-                    concat!($table, "_truncate"),
-                    SqlTriggerDecl::new(
-                        concat!("stk_val_", $table, "_truncate"),
-                        $model,
-                        ("stock_account", $function),
-                        SqlTiming::Before,
-                        &[SqlEvent::Truncate],
-                        SqlLevel::Statement
-                    )
-                )
-            );
-        }
-    };
-}
-permanent!(source, "source", "stock.valuation.source", "fn_history");
-permanent!(alloc, "alloc", "stock.valuation.source.alloc", "fn_history");
-permanent!(journal, "journal", "stock.valuation.journal", "fn_history");
-permanent!(
-    remainder,
-    "remainder",
-    "stock.valuation.remainder",
-    "fn_history"
+default_trigger!(
+    DEFAULT_INSERT,
+    Insert,
+    "cost_default_insert",
+    new_table = "new_rows"
 );
-permanent!(
-    consumption,
-    "consumption",
-    "stock.valuation.layer.consumption",
-    "fn_history"
+// `old_rows` is no longer read; the trigger keeps the shape it was installed with.
+default_trigger!(
+    DEFAULT_UPDATE,
+    Update,
+    "cost_default_update",
+    old_table = "old_rows",
+    new_table = "new_rows"
 );
-permanent!(receipt, "receipt", "stock.valuation.receipt", "fn_receipt");
-permanent!(control, "control", "stock.valuation.control", "fn_control");
-update!(LAYER_UPDATE, "layer", "stock.valuation.layer", "fn_layer");
-update!(BOOK_UPDATE, "book", "stock.cost.book", "fn_book_policy");
-
-mod cost_policy;

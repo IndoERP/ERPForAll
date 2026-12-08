@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Optional inventory costing, journal publication and receipt admission.
-use erp_sdk::sql_objects::{
-    SqlBinding, SqlDep, SqlFunctionDecl, SqlLanguage, SqlObjectDecl, SqlObjectManifest, SqlResult,
-    SqlScalar, SqlSecurity, SqlTableGrantDecl, SqlTableOp, SqlType,
-};
+use erp_sdk::sql_objects::SqlObjectManifest;
 
 erp_sdk::addon!(
     name = "valuation",
@@ -19,6 +16,7 @@ mod evidence;
 mod fiscal;
 mod ledger;
 pub mod lifecycle;
+mod migrations;
 mod production;
 mod profile;
 mod publication;
@@ -31,7 +29,6 @@ mod worksheet;
 pub(crate) const KEY_LIMIT: &str = "valuation.max_admission_keys_per_unit";
 pub(crate) const SOURCE_LIMIT: &str = "valuation.max_admission_source_rows";
 pub(crate) const UNIT_LIMIT: &str = "valuation.unit_transaction_timeout_ms";
-pub(crate) const LOCK_WAIT: &str = "valuation.admission_lock_timeout_ms";
 
 fn parameters() -> erp_sdk::Result<Vec<erp_sdk::settings::ParameterDecl>> {
     use erp_sdk::settings::ParameterDecl;
@@ -54,48 +51,11 @@ fn parameters() -> erp_sdk::Result<Vec<erp_sdk::settings::ParameterDecl>> {
             120000,
             (30001, 600000),
         )?,
-        ParameterDecl::integer(
-            LOCK_WAIT,
-            "Valuation admission lock wait (ms)",
-            5000,
-            (1, 30000),
-        )?,
     ])
 }
 erp_sdk::system_parameters!(parameters);
 
-/// Required SQL declarations for opt-in admission.
+/// The addon declares no SQL object. Versions up to 1.6 installed the receipt admission
+/// function; an upgrade drops it.
 pub static MANIFEST: SqlObjectManifest =
-    SqlObjectManifest::new("valuation", &["control_policy", "admit"]);
-#[erp_sdk::sql_objects::linkme::distributed_slice(erp_sdk::sql_objects::SQL_OBJECT_DECLS)]
-#[linkme(crate = erp_sdk::sql_objects::linkme)]
-static POLICY: SqlObjectDecl = SqlObjectDecl::table_grant(
-    "valuation",
-    "control_policy",
-    SqlTableGrantDecl::new(
-        "stock.valuation.control",
-        SqlBinding::Definer,
-        &[SqlTableOp::Select, SqlTableOp::Insert, SqlTableOp::Update],
-    )
-    .exclusive_grantees(),
-);
-#[erp_sdk::sql_objects::linkme::distributed_slice(erp_sdk::sql_objects::SQL_OBJECT_DECLS)]
-#[linkme(crate = erp_sdk::sql_objects::linkme)]
-static ADMIT: SqlObjectDecl = SqlObjectDecl::function(
-    "valuation",
-    "admit",
-    SqlFunctionDecl::new(
-        "stk_admit_receipt_control",
-        SqlLanguage::PlPgSql,
-        SqlResult::Void,
-        include_str!("control.sql"),
-    )
-    .args(&[
-        SqlType::Scalar(SqlScalar::BigInt),
-        SqlType::Scalar(SqlScalar::BigInt),
-        SqlType::Scalar(SqlScalar::Integer),
-    ])
-    .deps(&[SqlDep::Model("stock.valuation.control")])
-    .security(SqlSecurity::Definer)
-    .grant_execute(&[SqlBinding::Request]),
-);
+    SqlObjectManifest::new("valuation", &[]).retired(&["admit"]);

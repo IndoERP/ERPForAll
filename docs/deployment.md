@@ -579,8 +579,8 @@ database. Rehearse it on a copy first:
    The same option applies to native module installation and removal. It selects the owner
    connection, addon directories, field encryption keys and SQL object roles. The database
    in the configuration must match `-d`. Provision each declared role before running the
-   operation. For Stock Valuation Admission, use a dedicated NOLOGIN function owner and
-   grant membership with SET and INHERIT only to the schema owner.
+   operation. For an addon whose SQL objects run under a definer role, use a dedicated NOLOGIN
+   function owner and grant membership with SET and INHERIT only to the schema owner.
 
    Name the modules to upgrade (installed modules that depend on them are upgraded too); `--dry-run` shows the plan
    without changing anything. A non-zero exit code means the operation was refused or failed; the message names the

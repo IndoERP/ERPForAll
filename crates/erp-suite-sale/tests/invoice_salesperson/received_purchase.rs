@@ -19,9 +19,8 @@ async fn original(tx: &mut Transaction, model: &str, id: i64, prefix: &str) -> S
 
 async fn balances(tx: &mut Transaction) -> Vec<String> {
     let rows=tx.query("SELECT (SELECT count(*) FROM account_move_line)::text,
-            (SELECT coalesce(bit_xor(hashtextextended(to_jsonb(q)::text,0)),0) FROM stock_quant q)::text,
-            (SELECT coalesce(bit_xor(hashtextextended(to_jsonb(v)::text,0)),0) FROM stk_value_source v)::text",&[]).await.unwrap();
-    (0..3).map(|index| rows[0].get(index)).collect()
+            (SELECT coalesce(bit_xor(hashtextextended(to_jsonb(q)::text,0)),0) FROM stock_quant q)::text",&[]).await.unwrap();
+    (0..2).map(|index| rows[0].get(index)).collect()
 }
 
 async fn original_bill(

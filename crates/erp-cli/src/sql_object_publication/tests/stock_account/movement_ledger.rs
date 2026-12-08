@@ -224,17 +224,6 @@ pub(super) async fn exercise(orm: &Orm, company: i64, product: i64, manager: i64
         assert_eq!(r.get::<_, Decimal>(5), Decimal::ZERO);
         assert_eq!(r.get::<_, Decimal>(6), Decimal::from(v));
     }
-    // The postings leave the valuation sources of stock_account alone: a row there would freeze the
-    // product's costing method and refuse its bundles, which this book values itself.
-    let sources: i64 = tx
-        .query(
-            "SELECT COUNT(*) FROM stk_value_source WHERE company_id = $1 AND product_id = $2",
-            &[&company, &product],
-        )
-        .await
-        .unwrap()[0]
-        .get(0);
-    assert_eq!(sources, 0);
     let bundle = tx
         .new_record(
             &env.records("stock.bundle.order").unwrap(),

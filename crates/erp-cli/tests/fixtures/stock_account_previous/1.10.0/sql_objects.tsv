@@ -1,0 +1,48 @@
+stock_account	alloc_delete	trigger	trigger "stk_val_alloc_delete" on "stk_value_source_alloc"
+stock_account	alloc_truncate	trigger	trigger "stk_val_alloc_truncate" on "stk_value_source_alloc"
+stock_account	alloc_update	trigger	trigger "stk_val_alloc_update" on "stk_value_source_alloc"
+stock_account	book_policy	condition	condition ERP65 "stock_valuation_book_policy"
+stock_account	book_update	trigger	trigger "stk_val_book_update" on "stock_cost_book"
+stock_account	consumption_delete	trigger	trigger "stk_val_consumption_delete" on "stk_layer_consumption"
+stock_account	consumption_truncate	trigger	trigger "stk_val_consumption_truncate" on "stk_layer_consumption"
+stock_account	consumption_update	trigger	trigger "stk_val_consumption_update" on "stk_layer_consumption"
+stock_account	control_delete	trigger	trigger "stk_val_control_delete" on "stk_cost_control"
+stock_account	control_keys	condition	condition ERP63 "stock_valuation_control_keys"
+stock_account	control_truncate	trigger	trigger "stk_val_control_truncate" on "stk_cost_control"
+stock_account	control_update	trigger	trigger "stk_val_control_update" on "stk_cost_control"
+stock_account	cost_category_delete	trigger	trigger "stk_val_cost_category_delete" on "product_category"
+stock_account	cost_category_update	trigger	trigger "stk_val_cost_category_update" on "product_category"
+stock_account	cost_default_delete	trigger	trigger "stk_val_cost_default_delete" on "ir_default"
+stock_account	cost_default_insert	trigger	trigger "stk_val_cost_default_insert" on "ir_default"
+stock_account	cost_default_update	trigger	trigger "stk_val_cost_default_update" on "ir_default"
+stock_account	cost_method_default_scope	condition	condition ERP68 "stock_valuation_cost_method_default_scope"
+stock_account	cost_method_transition	condition	condition ERP67 "stock_valuation_cost_method_transition"
+stock_account	cost_product_update	trigger	trigger "stk_val_cost_product_update" on "product_template"
+stock_account	cost_variant_update	trigger	trigger "stk_val_cost_variant_update" on "product_product"
+stock_account	fn_book_policy	function	function "public"."stk_val_fn_book_policy"()
+stock_account	fn_control	function	function "public"."stk_val_fn_control"()
+stock_account	fn_cost_category	function	function "public"."stk_val_fn_cost_category"()
+stock_account	fn_cost_category_delete	function	function "public"."stk_val_fn_cost_category_delete"()
+stock_account	fn_cost_default	function	function "public"."stk_val_fn_cost_default"()
+stock_account	fn_cost_product	function	function "public"."stk_val_fn_cost_product"()
+stock_account	fn_cost_variant	function	function "public"."stk_val_fn_cost_variant"()
+stock_account	fn_history	function	function "public"."stk_val_fn_history"()
+stock_account	fn_layer	function	function "public"."stk_val_fn_layer"()
+stock_account	fn_receipt	function	function "public"."stk_val_fn_receipt"()
+stock_account	journal_delete	trigger	trigger "stk_val_journal_delete" on "stk_value_journal"
+stock_account	journal_truncate	trigger	trigger "stk_val_journal_truncate" on "stk_value_journal"
+stock_account	journal_update	trigger	trigger "stk_val_journal_update" on "stk_value_journal"
+stock_account	layer_original	condition	condition ERP64 "stock_valuation_layer_original"
+stock_account	layer_update	trigger	trigger "stk_val_layer_update" on "stk_cost_layer"
+stock_account	receipt_delete	trigger	trigger "stk_val_receipt_delete" on "stk_value_receipt"
+stock_account	receipt_final	condition	condition ERP62 "stock_valuation_receipt_final"
+stock_account	receipt_truncate	trigger	trigger "stk_val_receipt_truncate" on "stk_value_receipt"
+stock_account	receipt_update	trigger	trigger "stk_val_receipt_update" on "stk_value_receipt"
+stock_account	remainder_delete	trigger	trigger "stk_val_remainder_delete" on "stk_value_remainder"
+stock_account	remainder_truncate	trigger	trigger "stk_val_remainder_truncate" on "stk_value_remainder"
+stock_account	remainder_update	trigger	trigger "stk_val_remainder_update" on "stk_value_remainder"
+stock_account	row_immutable	condition	condition ERP61 "stock_valuation_row_immutable"
+stock_account	source_delete	trigger	trigger "stk_val_source_delete" on "stk_value_source"
+stock_account	source_truncate	trigger	trigger "stk_val_source_truncate" on "stk_value_source"
+stock_account	source_update	trigger	trigger "stk_val_source_update" on "stk_value_source"
+valuation	admit	function	function "public"."stk_admit_receipt_control"(bigint, bigint, integer)

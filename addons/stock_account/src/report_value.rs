@@ -1,28 +1,25 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Value column of the dynamic Stock Report (`stock.report_stock_position`, design
-//! ): a registered report function.
+//! The Value column of the dynamic Stock Report (`stock.report_stock_position`): a registered
+//! report function.
 //!
-//! Observed: a quant is worth its share
-//! of the total value of its product (of its lot for lot-valued products), counted only in a
-//! valued location (one with a company, internal or transit) and not for consigned stock (an
-//! owner other than the company's own partner). Modified: our share is
-//! `quantity x value / quantity` of the cost state of (company, product, lot)
-//! (`stock.valuation.state`), and the function sums it per group in the report.
+//! A quant is worth its share of the inventory cost pool of its company, product, lot and
+//! location, counted only in a valued location (one with a company, internal or transit) and not
+//! for consigned stock (an owner other than the company's own partner). The pools come from
+//! `_inventory_cost_pools`, which the addon that keeps inventory costs overrides; without one a
+//! quant has no cost and the report says so.
 //!
-//! The quants are read as the caller (record rules apply). The cost states have no access row for
-//! any group, so they are read elevated, only after the caller proved to be a stock
-//! manager, only for the companies the report options selected (already limited to the caller's
-//! allowed companies) and only for the products the caller's own quant read returned.
+//! The quants are read as the caller (record rules apply), only after the caller proved to be a
+//! stock manager and only for the companies the report options selected.
 use std::collections::BTreeMap;
 
 use erp_addon_reporting::functions::{NativeRequest, NativeValues};
 use erp_addon_reporting::options::Options;
 use erp_addon_reporting::provider::ReportCx;
 use erp_addon_reporting::settings::EXPORT_MAX_ROWS;
-use erp_sdk::money::{ExactRatio, GridValue, Increment, RoundingMode};
+use erp_sdk::money::{ExactRatio, Increment, RoundingMode};
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::json;
-use erp_sdk::{BoxFuture, Load, SearchOptions};
+use erp_sdk::{BoxFuture, Load};
 
 const MANAGERS: &str = "stock.group_stock_manager";
 
@@ -150,7 +147,6 @@ async fn value(
     let max_rows = cx.bounds().export_max_rows;
     let limit = u64::try_from(max_rows + 1)
         .map_err(|_| Error::internal("The stock valuation row limit does not fit u64."))?;
-    let companies = &options.companies;
     let (valued, currency) = eligible(&env, cx.tx(), options, request.model).await?;
     let mut by: Vec<&str> = request.group.into_iter().collect();
     let financial = env.registry().model("stock.cost.pool").is_some();
@@ -266,53 +262,6 @@ async fn value(
             );
         }
     }
-    let mut lots: Vec<i64> = quants.iter().filter_map(|q| q.3).collect();
-    lots.sort_unstable();
-    lots.dedup();
-    let domain = Domain::from_json(&json!([
-        ["company_id", "in", companies],
-        ["product_id", "in", products],
-        "|",
-        ["lot_id", "=", false],
-        ["lot_id", "in", lots]
-    ]))?;
-    // Valuation storage has no user grants. Authorize the manager and the caller's quants first.
-    let states = env
-        .sudo(true)
-        .records("stock.valuation.state")?
-        .search_with(cx.tx(), &domain, &SearchOptions::new().limit(limit))
-        .await?;
-    if states.len() > max_rows {
-        return Err(Error::validation(format!(
-            "Stock Value exceeds {max_rows} cost states (setting {EXPORT_MAX_ROWS})."
-        )));
-    }
-    // The generic ORM Decimal boundary is narrower than the persisted G256 grid. Fetch
-    // exactly the authorized, bounded IDs through the SDK's wide NUMERIC codec. All
-    // state operands come from one statement in this transaction, so a concurrent
-    // publication cannot mix one generation's grid with another's quantity/currency.
-    let state_ids = states.ids();
-    let states = cx.tx().query(
-        "SELECT company_id,product_id,lot_id,grid_value,quantity,currency_id FROM stk_cost_state WHERE id=ANY($1::bigint[])",
-        &[&state_ids],
-    ).await?;
-    let mut state = BTreeMap::new();
-    for row in &states {
-        let decode = |error| {
-            Error::internal("Stock Value could not decode a published cost state.")
-                .with_source(error)
-        };
-        let company: i64 = row.try_get(0).map_err(decode)?;
-        let product: i64 = row.try_get(1).map_err(decode)?;
-        let lot: Option<i64> = row.try_get(2).map_err(decode)?;
-        let grid: GridValue = row.try_get(3).map_err(decode)?;
-        let quantity: Decimal = row.try_get(4).map_err(decode)?;
-        let currency: i64 = row.try_get(5).map_err(decode)?;
-        state.insert(
-            (Some(company), Some(product), lot),
-            (grid, quantity, currency),
-        );
-    }
     let id_currency =
         currency.ok_or_else(|| Error::validation("Select a company currency for Stock Value."))?;
     let currencies = env
@@ -329,44 +278,22 @@ async fn value(
         if quantity.is_zero() {
             continue;
         }
-        if let Some((units, cost)) = financial_pools.get(&(company, product, lot, location)) {
-            if units.is_zero() {
-                return Err(Error::validation(
-                    "This product has physical stock but no financial balance in its active inventory book. Review its approved opening inventory.",
-                ));
-            }
-            let worth = ExactRatio::quotient(quantity, *units)?
-                .checked_mul(&ExactRatio::from_decimal(*cost)?)?;
-            let sum = sums.entry(group).or_insert_with(ExactRatio::zero);
-            *sum = sum.checked_add(&worth)?;
-            continue;
-        }
-        // The null-lot cost key prices tracked lots when the product is valued as a whole.
-        let published = state.get(&(company, product, lot))
-            .or_else(|| state.get(&(company, product, None)))
-            .ok_or_else(|| {
-                let prod_hint = product
-                    .map(|id| format!(" (product id {id})"))
-                    .unwrap_or_default();
-                Error::validation(format!(
-                    "A stock line{prod_hint} has no published valuation. Publish its cost state before requesting Stock Value."
-                ))
-            })?;
-        if Some(published.2) != currency {
+        let Some((units, cost)) = financial_pools.get(&(company, product, lot, location)) else {
+            let prod_hint = product
+                .map(|id| format!(" (product id {id})"))
+                .unwrap_or_default();
+            return Err(Error::validation(format!(
+                "A stock line{prod_hint} has no inventory cost. Publish an inventory posting book in Inventory Accounting before requesting Stock Value."
+            )));
+        };
+        if units.is_zero() {
             return Err(Error::validation(
-                "A stock cost state uses a different currency from its company.",
-            ));
-        }
-        let grid = &published.0;
-        let on_hand = published.1;
-        if on_hand.is_zero() {
-            return Err(Error::validation(
-                "A stock line has quantity but its published cost state has zero units.",
+                "This product has physical stock but no financial balance in its active inventory book. Review its approved opening inventory.",
             ));
         }
         // Multiply the exact share, then round once per displayed group.
-        let fraction = ExactRatio::quotient(quantity, on_hand)?;
-        let worth = fraction.checked_mul(&grid.to_ratio()?)?;
+        let worth = ExactRatio::quotient(quantity, *units)?
+            .checked_mul(&ExactRatio::from_decimal(*cost)?)?;
         let sum = sums.entry(group).or_insert_with(ExactRatio::zero);
         *sum = sum.checked_add(&worth)?;
     }

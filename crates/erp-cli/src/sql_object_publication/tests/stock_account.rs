@@ -40,7 +40,6 @@ async fn check_completion_callback() {
         erp_sql::quote(&request),
         erp_sql::quote(&definer),
     );
-    let former_sql = erp_sql::quote(&format!("{request}_old"));
     let password = "fixture-valuation-request-password";
     let admin = db.client().await.unwrap();
     admin
@@ -48,7 +47,6 @@ async fn check_completion_callback() {
             "CREATE ROLE {owner_sql} NOLOGIN;
          CREATE ROLE {request_sql} LOGIN PASSWORD {};
          CREATE ROLE {definer_sql} NOLOGIN;
-         CREATE ROLE {former_sql} LOGIN;
          GRANT {definer_sql} TO {owner_sql} WITH INHERIT TRUE, SET TRUE;
          ALTER SCHEMA public OWNER TO {owner_sql};
          GRANT CREATE ON DATABASE {} TO {owner_sql}",
@@ -80,7 +78,7 @@ async fn check_completion_callback() {
     tokio::spawn(connection);
     cleanup
         .batch_execute(&format!(
-            "DROP ROLE {owner_sql}, {request_sql}, {definer_sql}, {former_sql}"
+            "DROP ROLE {owner_sql}, {request_sql}, {definer_sql}"
         ))
         .await
         .unwrap();
@@ -152,49 +150,8 @@ async fn observe_admission(
     grant_ordinary(&mut before, &request, base_stock.orm.registry())
         .await
         .unwrap();
-    assert!(
-        before
-            .query(
-                "SELECT has_table_privilege($1::name,'public.stk_cost_control','INSERT')",
-                &[&request]
-            )
-            .await
-            .unwrap()[0]
-            .get::<_, bool>(0)
-    );
-    let former = format!("{request}_old");
-    let former_sql = erp_sql::quote(&former);
-    grant_ordinary(&mut before, &former, base_stock.orm.registry())
-        .await
-        .unwrap();
     before.commit().await.unwrap();
     drop(before);
-    let refused = match Box::pin(modules.button_immediate_install(
-        &base_stock.orm.env(SUPERUSER_ID, Context::new()),
-        &[ModuleName::new("valuation").unwrap()],
-    ))
-    .await
-    {
-        Ok(_) => panic!("old request role still has direct grants on the protected control"),
-        Err(error) => error,
-    };
-    let refusal = crate::error::CliError::ModuleOperation(Box::new(refused)).to_string();
-    assert!(refusal.contains(&former), "{refusal}");
-    let sequence_name: String = admin
-        .query_one(
-            "SELECT pg_get_serial_sequence('public.stk_cost_control','id')",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    admin
-        .batch_execute(&format!(
-            "REVOKE ALL ON public.stk_cost_control FROM {former_sql};
-        REVOKE ALL ON SEQUENCE {sequence_name} FROM {former_sql}"
-        ))
-        .await
-        .unwrap();
     eprintln!("receipt-fixture phase=valuation-install");
     // With it, the Stock Card and its value columns, which `movement_ledger` reads from this ledger.
     let installed = Box::pin(modules.button_immediate_install(
@@ -262,25 +219,6 @@ async fn observe_admission(
     tx.verify_sql_object_publication(&registry, &options)
         .await
         .unwrap();
-    for grant in [
-        "SELECT ON public.stk_cost_control".to_owned(),
-        "UPDATE(seal_revision) ON public.stk_cost_control".to_owned(),
-        format!("USAGE ON SEQUENCE {sequence_name}"),
-    ] {
-        let privilege_error = tx
-            .savepoint(async |tx| {
-                tx.execute(&format!("GRANT {grant} TO {former_sql}"), &[])
-                    .await?;
-                tx.verify_sql_object_publication(&registry, &options).await
-            })
-            .await
-            .expect_err("a former login acquired independent access");
-        assert_eq!(privilege_error.kind(), ErrorKind::Access);
-        assert!(
-            privilege_error.message().contains(&former),
-            "{privilege_error}"
-        );
-    }
     let company: i64 = tx
         .query(
             "SELECT res_id FROM ir_model_data WHERE module='base' AND name='main_company'",
@@ -508,14 +446,6 @@ async fn observe_admission(
             .await
             .unwrap();
         clerk.commit().await.unwrap();
-        assert_eq!(
-            admin
-                .query_one("SELECT count(*) FROM stk_cost_control", &[])
-                .await
-                .unwrap()
-                .get::<_, i64>(0),
-            0
-        );
     }
     {
         let mut tx = runtime.begin_caller(ordinary).await.unwrap();
@@ -650,25 +580,6 @@ async fn observe_admission(
         Decimal::from(7)
     );
     assert!(line.get::<_, bool>(2));
-    // Inspect actual effective database privileges, after ordinary application publication.
-    let authority = admin.query_one(
-        "SELECT has_table_privilege($1::name, 'public.stk_cost_control', 'INSERT'),
-                has_any_column_privilege($1::name, 'public.stk_cost_control', 'UPDATE'),
-                has_table_privilege($1::name, 'public.stk_cost_control', 'DELETE'),
-                (SELECT count(*) FROM public.stk_cost_control WHERE company_id=$2 AND product_id=$3)",
-        &[&request, &company, &product],
-    ).await.unwrap();
-    let actual = (
-        authority.get::<_, bool>(0),
-        authority.get::<_, bool>(1),
-        authority.get::<_, bool>(2),
-        authority.get::<_, i64>(3),
-    );
-    assert_eq!(
-        actual,
-        (false, false, false, 1),
-        "the receipt's control is created only through bounded admission"
-    );
     let mut setup = runtime.begin_caller(manager).await.unwrap();
     let left = create_transfer(
         &mut setup,
@@ -799,16 +710,14 @@ async fn observe_admission(
             config.commit().await.unwrap();
             drop(config);
             policy.refresh_shared().await.unwrap();
-            let unchanged = admin
+            let done = admin
                 .query_one(
-                    "SELECT (SELECT count(*) FROM public.stk_cost_control WHERE company_id=$1 AND product_id=$2),
-                        (SELECT count(*) FROM public.stock_picking WHERE id=ANY($3) AND date_done IS NOT NULL)",
-                    &[&company, &extra_product, &vec![left, right]],
+                    "SELECT count(*) FROM public.stock_picking WHERE id=ANY($1) AND date_done IS NOT NULL",
+                    &[&vec![left, right]],
                 )
                 .await
                 .unwrap();
-            assert_eq!(unchanged.get::<_, i64>(0), 0);
-            assert_eq!(unchanged.get::<_, i64>(1), 0);
+            assert_eq!(done.get::<_, i64>(0), 0);
         }
     }
 
@@ -886,7 +795,7 @@ async fn observe_admission(
     );
 
     eprintln!("receipt-fixture phase=observer-rollback");
-    // A caught late failure followed by a real commit leaves neither control nor stock behind.
+    // A caught late failure followed by a real commit leaves the receipt undone.
     let mut failed = runtime.begin_caller(manager).await.unwrap();
     failed
         .execute(
@@ -906,186 +815,27 @@ async fn observe_admission(
     );
     failed.commit().await.unwrap();
     drop(failed);
-    assert_eq!(
+    assert!(
         admin
             .query_one(
-                "SELECT count(*) FROM stk_cost_control WHERE company_id=$1 AND product_id=$2",
-                &[&company, &extra_product]
+                "SELECT date_done IS NULL FROM stock_picking WHERE id=$1",
+                &[&left]
             )
             .await
             .unwrap()
-            .get::<_, i64>(0),
-        0
+            .get::<_, bool>(0)
     );
-
-    eprintln!("receipt-fixture phase=first-control-race");
-    // Both snapshots precede the first control. The loser has not yet locked its picking.
-    let mut first = runtime.begin_caller(manager).await.unwrap();
-    let mut next = runtime.begin_caller(manager).await.unwrap();
-    let waiting_pid: i32 = next.query("SELECT pg_backend_pid()", &[]).await.unwrap()[0].get(0);
-    validate_picking(&mut first, company, left).await.unwrap();
-    let contender = tokio::spawn(async move {
-        let result = validate_picking(&mut next, company, right).await;
-        next.rollback().await.unwrap();
-        result
-    });
-    wait_for_database_lock(&admin, waiting_pid).await;
-    admin
-        .query_one(
-            "SELECT id FROM stock_picking WHERE id=$1 FOR UPDATE NOWAIT",
-            &[&right],
-        )
-        .await
-        .unwrap();
-    first.commit().await.unwrap();
-    drop(first);
-    assert_eq!(
-        contender.await.unwrap().unwrap_err().sqlstate(),
-        Some("40001")
-    );
-    let mut retry = runtime.begin_caller(manager).await.unwrap();
-    validate_picking(&mut retry, company, right).await.unwrap();
-    retry.commit().await.unwrap();
-    drop(retry);
-    let evidence=admin.query_one("SELECT (SELECT count(*) FROM stk_cost_control WHERE company_id=$1 AND product_id=$2),
-        (SELECT sum(quantity) FROM stock_quant WHERE company_id=$1 AND product_id=$2 AND location_id=$3)",&[&company,&extra_product,&dest]).await.unwrap();
-    assert_eq!(evidence.get::<_, i64>(0), 1);
-    assert_eq!(evidence.get::<_, Decimal>(1), Decimal::from(3));
-
-    eprintln!("receipt-fixture phase=stale-seal");
-    // An exclusive coordinator fence precedes an RR writer with an old snapshot.
-    let mut stale = runtime.begin_caller(manager).await.unwrap();
-    let waiting_pid: i32 = stale.query("SELECT pg_backend_pid()", &[]).await.unwrap()[0].get(0);
-    admin.batch_execute("BEGIN").await.unwrap();
-    admin.query_one("SELECT pg_advisory_xact_lock(hashtext('erpforall.stock.valuation.control.v1'),hashtext($1::bigint::text || '/' || $2::bigint::text))",&[&company,&product]).await.unwrap();
-    admin.execute("UPDATE stk_cost_control SET sealed=true, seal_token='00000000-0000-4000-8000-000000000001',sealed_until=clock_timestamp(),seal_revision=seal_revision+1 WHERE company_id=$1 AND product_id=$2",&[&company,&product]).await.unwrap();
-    let waiter = tokio::spawn(async move {
-        let result = stale
-            .env()
-            .with_company(company)
-            .unwrap()
-            .records("stock.picking")
-            .unwrap()
-            .browse([other, sealed])
-            .unwrap()
-            .call::<(), ()>(&mut stale, "button_validate", ())
-            .await;
-        stale.rollback().await.unwrap();
-        result
-    });
-    wait_for_database_lock(&admin, waiting_pid).await;
-    admin
-        .query_one(
-            "SELECT id FROM stock_picking WHERE id=$1 FOR UPDATE NOWAIT",
-            &[&sealed],
-        )
-        .await
-        .unwrap();
-    assert!(admin.query_one("SELECT pg_try_advisory_xact_lock(hashtext('erpforall.stock.valuation.control.v1'),hashtext($1::bigint::text || '/' || $2::bigint::text))",&[&company,&extra_product]).await.unwrap().get::<_,bool>(0), "higher key already locked despite reversed input");
-    admin.batch_execute("COMMIT").await.unwrap();
-    assert_eq!(waiter.await.unwrap().unwrap_err().sqlstate(), Some("40001"));
-    let mut fresh = runtime.begin_caller(manager).await.unwrap();
-    assert_eq!(
-        validate_picking(&mut fresh, company, sealed)
+    assert!(
+        !admin
+            .query_one(
+                "SELECT pg_has_role($1::name,$2::name,'SET')",
+                &[&request, &definer]
+            )
             .await
-            .unwrap_err()
-            .sqlstate(),
-        Some("40001")
+            .unwrap()
+            .get::<_, bool>(0),
+        "request login can become the definer"
     );
-    assert_eq!(
-        fresh.commit().await.unwrap_err().kind(),
-        ErrorKind::Concurrency
-    );
-    fresh.rollback().await.unwrap();
-    drop(fresh);
-    let evidence=admin.query_one("SELECT p.date_done IS NULL,c.sealed,c.seal_revision FROM stock_picking p JOIN stk_cost_control c ON c.company_id=p.company_id WHERE p.id=$1 AND c.product_id=$2",&[&sealed,&product]).await.unwrap();
-    assert!(evidence.get::<_, bool>(0));
-    assert!(evidence.get::<_, bool>(1));
-    assert_eq!(evidence.get::<_, i32>(2), 1);
-
-    eprintln!("receipt-fixture phase=timeout-retry");
-    // Unlike NOWAIT, a positively identified admission deadline retries the native operation.
-    admin.batch_execute("BEGIN").await.unwrap();
-    admin.query_one("SELECT pg_advisory_xact_lock(hashtext('erpforall.stock.valuation.control.v1'),hashtext($1::bigint::text || '/' || $2::bigint::text))",&[&company,&extra_product]).await.unwrap();
-    let mut attempts = 0;
-    let result = runtime
-        .run(manager, Context::new(), async |tx| {
-            attempts += 1;
-            tx.execute("SET LOCAL lock_timeout = '40ms'", &[]).await?;
-            let result = tx
-                .savepoint(async |tx| validate_picking(tx, company, other).await)
-                .await;
-            if attempts == 1 {
-                assert_eq!(result.as_ref().unwrap_err().sqlstate(), Some("55P03"));
-                assert!(result.as_ref().unwrap_err().retries_transaction());
-                admin.batch_execute("COMMIT").await.unwrap();
-                // Deliberately swallow the nested refusal. The transaction owner must find
-                // the original 55P03 at commit and rerun the whole unit on a fresh connection checkout.
-                return Ok(());
-            }
-            result
-        })
-        .await;
-    assert!(
-        result.is_ok(),
-        "timed-out admission was not retried: {result:?}"
-    );
-    assert_eq!(attempts, 2);
-    let isolated=admin.query_one("SELECT has_table_privilege($1::name,'public.stk_cost_control','SELECT'),
-      has_sequence_privilege($1::name,pg_get_serial_sequence('public.stk_cost_control','id'),'USAGE,SELECT,UPDATE'),
-      pg_has_role($1::name,$2::name,'SET')",&[&request,&definer]).await.unwrap();
-    assert!(
-        !isolated.get::<_, bool>(0),
-        "control data must only be read through the fixed helper"
-    );
-    assert!(
-        !isolated.get::<_, bool>(1),
-        "ordinary publication left prior direct access to the control identity sequence"
-    );
-    assert!(
-        !isolated.get::<_, bool>(2),
-        "request login can become the control definer"
-    );
-
-    eprintln!("receipt-fixture phase=uninstall");
-    // A neutral control alone must retain its protection, even without any valued source.
-    let controls: i64 = admin
-        .query_one("SELECT count(*) FROM public.stk_cost_control", &[])
-        .await
-        .unwrap()
-        .get(0);
-    let refusal = Box::pin(modules.button_immediate_uninstall(
-        &modules.system_env(Context::new()),
-        &[ModuleName::new("valuation").unwrap()],
-    ))
-    .await
-    .unwrap_err();
-    let erp_modules::Error::Orm(refusal) = refusal else {
-        panic!("unexpected admission uninstall failure: {refusal:?}");
-    };
-    assert_eq!(refusal.kind(), ErrorKind::UserError);
-    assert_eq!(
-        refusal.message(),
-        format!(
-            "Stock valuation admission controls prevent uninstalling Stock Valuation Admission. ({controls})"
-        )
-    );
-    let retained = admin
-        .query_one(
-            "SELECT state::text,
-                (SELECT count(*) FROM public.stk_cost_control),
-                has_function_privilege($1::name,
-                    'public.stk_admit_receipt_control(bigint,bigint,integer)', 'EXECUTE'),
-                has_table_privilege($1::name, 'public.stk_cost_control', 'INSERT,UPDATE,DELETE')
-             FROM public.ir_module_module WHERE name='valuation'",
-            &[&request],
-        )
-        .await
-        .unwrap();
-    assert_eq!(retained.get::<_, String>(0), "installed");
-    assert_eq!(retained.get::<_, i64>(1), controls);
-    assert!(retained.get::<_, bool>(2));
-    assert!(!retained.get::<_, bool>(3));
 }
 
 async fn validate_batch(
@@ -1099,27 +849,6 @@ async fn validate_batch(
         .browse(pickings.iter().copied())?
         .call(tx, "button_validate", ())
         .await
-}
-
-async fn wait_for_database_lock(admin: &deadpool_postgres::Object, pid: i32) {
-    tokio::time::timeout(std::time::Duration::from_secs(4), async {
-        loop {
-            let waiting: bool = admin
-                .query_one(
-                    "SELECT EXISTS (SELECT FROM pg_locks WHERE pid=$1 AND NOT granted)",
-                    &[&pid],
-                )
-                .await
-                .unwrap()
-                .get(0);
-            if waiting {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("writer never reached the database lock");
 }
 
 async fn validate_picking(tx: &mut Transaction, company: i64, picking: i64) -> erp_sdk::Result<()> {

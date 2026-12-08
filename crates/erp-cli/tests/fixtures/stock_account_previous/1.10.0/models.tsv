@@ -1,0 +1,11 @@
+stock.cost.book	stock_cost_book
+stock.valuation.checkpoint	stk_cost_checkpoint
+stock.valuation.control	stk_cost_control
+stock.valuation.journal	stk_value_journal
+stock.valuation.layer	stk_cost_layer
+stock.valuation.layer.consumption	stk_layer_consumption
+stock.valuation.receipt	stk_value_receipt
+stock.valuation.remainder	stk_value_remainder
+stock.valuation.source	stk_value_source
+stock.valuation.source.alloc	stk_value_source_alloc
+stock.valuation.state	stk_cost_state

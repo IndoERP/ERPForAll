@@ -1,6 +1,6 @@
 [package]
 name = "erp-addon-stock_account"
-description = "ERPForAll addon stock_account: stock valuation engine, cost state, FIFO layers and value journal"
+description = "ERPForAll addon stock_account: costing method choice, stock value in the Stock Report and bundle value checks"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

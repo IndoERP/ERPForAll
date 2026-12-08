@@ -1,0 +1,23 @@
+{
+  "license": "SPDX-License-Identifier: MIT OR Apache-2.0",
+  "revision": "e0c0af05067cf88819efa7ea83d3966d1e6ac1a4",
+  "versions": {
+    "stock_account": "1.10.0",
+    "valuation": "1.6.2"
+  },
+  "sources": {
+    "stock_account/, valuation/manifest.toml": "git show <revision>:addons/<path>, unchanged",
+    "sql_objects.tsv": "SELECT addon, key, kind, physical_identity FROM erp_schema_sql_object WHERE addon IN ('stock_account', 'valuation') ORDER BY addon, key; on a database the erp binary built from <revision> installed (erp db init, erp module install stock_account valuation), PostgreSQL 18",
+    "models.tsv": "model and table of the eleven models that revision's stock_account declared and 1.11.0 does not; each table was found in that database"
+  },
+  "files_sha256": {
+    "models.tsv": "485d7fe2f3b4a4b8478cd6590c483cc83ad02c2b57b54f9a754d0a05592b954e",
+    "sql_objects.tsv": "46e845810a658b414457eb36a4d3f5e84a89c65aa822ff437f255072fadd702a",
+    "stock_account/data/stock_account_report_data.xml": "3a9edecb6caed51b969854a6695a8c57dca1f0245d46803e003b6c633eb98a6b",
+    "stock_account/manifest.toml": "17c39e4ea635cf540430fa1cab29748d74984b9ff3a39b8a2772f99c868e541d",
+    "stock_account/security/ir.access.csv": "145c9aa64655910cc141466134fa203d06afd6a1242b1c66f910feee92afc177",
+    "stock_account/views/stock_quant.xml": "3f46ced24c854d021eaf803b9d2ab221784c997ff66904a6681c3f515ecc7e23",
+    "stock_account/views/stock_valuation_menus.xml": "361b8c42df3fb15afba044d73e8d1619984009e3e4d03dba22c1fded37ddfed7",
+    "valuation/manifest.toml": "05e59201cc4ee47d606c21b85752ccc482329d73098af4666e32052e0ce88228"
+  }
+}

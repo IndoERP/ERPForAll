@@ -1,9 +1,9 @@
 name = "Stock Account"
-summary = "Stock valuation engine, cost state, FIFO layers and value journal"
+summary = "Costing method choice, stock value in the Stock Report and bundle value checks"
 category = "Inventory"
 author = "ERPForAll"
 license = "MIT OR Apache-2.0"
-version = "1.10.0"
+version = "1.11.0"
 depends = ["base", "stock", "account", "reporting"]
-data = ["security/ir.access.csv", "data/stock_account_report_data.xml", "views/stock_quant.xml", "views/stock_valuation_menus.xml"]
+data = ["data/stock_account_report_data.xml", "views/stock_valuation_menus.xml"]
 exact_only = true

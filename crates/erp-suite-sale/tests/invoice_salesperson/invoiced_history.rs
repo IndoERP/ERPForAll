@@ -590,7 +590,7 @@ async fn check_open_delivery(
     ev
 }
 
-pub(super) async fn stock_outputs(tx: &mut Transaction) -> [i64; 6] {
-    let rows=tx.query("SELECT (SELECT count(*) FROM stock_picking),(SELECT count(*) FROM stock_move),(SELECT count(*) FROM stock_move_line),(SELECT count(*) FROM stock_quant),(SELECT count(*) FROM stk_value_source),(SELECT count(*) FROM account_move)",&[]).await.unwrap();
+pub(super) async fn stock_outputs(tx: &mut Transaction) -> [i64; 5] {
+    let rows=tx.query("SELECT (SELECT count(*) FROM stock_picking),(SELECT count(*) FROM stock_move),(SELECT count(*) FROM stock_move_line),(SELECT count(*) FROM stock_quant),(SELECT count(*) FROM account_move)",&[]).await.unwrap();
     std::array::from_fn(|i| rows[0].get(i))
 }

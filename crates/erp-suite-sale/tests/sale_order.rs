@@ -114,7 +114,6 @@ fn system_for_pool(pool: erp_testkit::deadpool_postgres::Pool, stock: bool) -> M
             ])
             .require_sql_uninstall_guards([
                 &erp_addon_account::reconcile::history_guard::UNINSTALL,
-                &erp_addon_stock_account::uninstall_guard::MANIFEST,
                 &erp_addon_valuation::lifecycle::MANIFEST,
             ])
     } else {
