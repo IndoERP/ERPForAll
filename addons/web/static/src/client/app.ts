@@ -103,7 +103,8 @@ import { openCommandPalette } from "./command-palette.js";
 import type { ActivityWindowAction } from "./activity-menu.js";
 import { renderSystray, type SystrayEnvironment } from "./systray.js";
 import { composeUserMenuItems, renderUserMenuItems, type UserMenuEnvironment } from "./user-menu.js";
-import { renderDebugMenu, createDebugCommandProvider, type DebugEnvironment } from "./debug-menu.js";
+import { renderDebugMenu, createDebugCommandProvider, type DebugEnvironment, type DebugItemProvider } from "./debug-menu.js";
+import { describeTechnicalScreen, technicalInspectorItems, type TechnicalScreen } from "./technical-inspector.js";
 import { createChoiceDropdown } from "./choice-dropdown.js";
 import { attachMenuDropdown } from "./menu-dropdown.js";
 import { navOverflowCount } from "./navbar-overflow.js";
@@ -289,6 +290,7 @@ export class HumanApp {
   private officeSidebarHidden?: boolean;
   private headerMenuSearchReady: (() => void) | undefined;
   private current: Route = {};
+  private technicalScreen: TechnicalScreen | undefined;
   /**
    * The systray's copy of the shell context, published to every systray item once. It is a
    * separate object so the open-record keys (`active_model`/`active_id`/`active_ids`) can be
@@ -677,6 +679,17 @@ export class HumanApp {
     if (menu) { menu.classList.remove("open"); menu.parentElement?.querySelector<HTMLElement>(".nav-dropdown-toggle")?.focus(); }
   }
 
+  private debugProviders(): DebugItemProvider[] {
+    // Snapshot the displayed view, not an uncommitted navigation or URL-provided model.
+    const screen = this.technicalScreen;
+    const recordId = this.record?.id;
+    return [() => technicalInspectorItems(screen, recordId, async value => {
+      if (!navigator.clipboard?.writeText) throw new ClientError("unsupported", "Clipboard access is unavailable. Select the technical context in the inspector instead.");
+      await navigator.clipboard.writeText(value);
+      this.notice("Technical context copied.");
+    }), ...[...debugItemProviders.entries()].map(([, provider]) => provider)];
+  }
+
   public openCommandPalette(options?: { namespace?: string; initialSearch?: string }): void {
     const providers = [...commandProviders.entries()].map(([, p]) => p);
     // The authorized menus are a built-in provider, so "Con" finds Contacts; an empty query lists the first ones.
@@ -702,7 +715,7 @@ export class HumanApp {
         loadPath: url => this.loadPath(url)
       };
       providers.push(createDebugCommandProvider(
-        [...debugItemProviders.entries()].map(([, p]) => p),
+        this.debugProviders(),
         debugSections,
         debugEnv
       ));
@@ -814,9 +827,8 @@ export class HumanApp {
     }).catch(error => this.reportError(error));
 
     if (this.debug) {
-      // No registered debug item provider: nothing to list, so no trigger (an empty dropdown is a sliver).
+      // Debug mode always offers the built-in inspector, even before addons register providers.
       const debugMenuContainer = el("div", undefined, "debug-menu-container");
-      debugMenuContainer.hidden = debugItemProviders.entries().length === 0;
       const debugDropdown = el("div", undefined, "debug-menu-dropdown");
       let debugHandle: { dispose(): void } | undefined;
       this.disposeHeader.push(() => debugHandle?.dispose());
@@ -846,7 +858,7 @@ export class HumanApp {
           debugHandle = undefined;
           renderDebugMenu(
             debugDropdown,
-            [...debugItemProviders.entries()].map(([, p]) => p),
+            this.debugProviders(),
             debugSections,
             debugEnv,
             () => { dropdownHelper.close(false); }
@@ -1195,7 +1207,19 @@ export class HumanApp {
       this.openCommandPalette();
     });
     const divider = (): HTMLElement => { const rule = el("div", undefined, "user-menu-divider"); rule.setAttribute("role", "separator"); return rule; };
-    userDropdown.append(userInfo, divider(), shortcutsBtn, preferencesBtn, ...(this.approvalsMenu() ? [approvalBtn] : []), customUserMenuContainer, divider(), logoutForm);
+    const developerToggle = el("button", this.debug ? "Deactivate developer mode" : "Activate developer mode", "user-menu-row");
+    developerToggle.type = "button";
+    developerToggle.prepend(icon("wrench"));
+    developerToggle.addEventListener("click", () => {
+      this.userDropdownOpen = false;
+      userDropdown.classList.remove("open");
+      const route = { ...this.current };
+      if (this.debug) delete route.debug;
+      else route.debug = "1";
+      // The server reads debug at page load. Use the existing leave guard before reloading.
+      this.run(() => this.loadPath(routeUrl(route)));
+    });
+    userDropdown.append(userInfo, divider(), shortcutsBtn, preferencesBtn, ...(this.approvalsMenu() ? [approvalBtn] : []), customUserMenuContainer, developerToggle, divider(), logoutForm);
     for (const row of userDropdown.querySelectorAll<HTMLElement>(".user-menu-row")) row.setAttribute("role", "menuitem");
     userDropdown.setAttribute("role", "menu");
     userDropdown.addEventListener("keydown", (e: KeyboardEvent) => {
@@ -1251,7 +1275,7 @@ export class HumanApp {
     for (const stop of [...this.disposeWidgets, ...this.disposeListeners, ...this.disposeHeader]) release(stop);
     for (const stop of this.disposeNavMenus) release(stop);
     this.disposeWidgets = []; this.disposeListeners = []; this.disposeHeader = []; this.disposeNavMenus = [];
-    this.record = undefined; this.service = undefined; this.clientMounted = undefined; this.pendingClient = undefined; this.clientResults.clear(); this.clientStates.clear(); this.pendingInvocation = undefined; this.methodActions.clear();
+    this.record = undefined; this.technicalScreen = undefined; this.service = undefined; this.clientMounted = undefined; this.pendingClient = undefined; this.clientResults.clear(); this.clientStates.clear(); this.pendingInvocation = undefined; this.methodActions.clear();
     release(() => this.messages.dispose());
     if (errors.length) throw new AggregateError(errors, "Application scope cleanup failed.");
   }
@@ -2705,6 +2729,7 @@ export class HumanApp {
       }
       const staging = el("div");
       let nextRecord: RecordState | undefined;
+      let nextTechnicalScreen: TechnicalScreen | undefined;
       let nextService: ServiceController | undefined;
       let nextDispose: (() => void) | undefined;
       let nextSettle: (() => void) | undefined;
@@ -2762,6 +2787,7 @@ export class HumanApp {
         const viewType = route.view_type ?? defaultViewType(views, route.id, kanban?.fields, Boolean(kanban && kanbanRoot(kanban).defaultGroupBy));
         const view = description.views.get(viewType);
         if (!view) throw new ClientError("unsupported", "The requested view is unavailable.");
+        if (this.debug) nextTechnicalScreen = describeTechnicalScreen(model, entry ? null : actionId, view, this.registry);
 
         if (route.kanban_scope !== undefined && view.type !== "kanban") {
           const board = description.views.get("kanban");
@@ -2901,6 +2927,7 @@ export class HumanApp {
       stagedDisposers.length = 0;
 
       this.record = nextRecord;
+      this.technicalScreen = nextTechnicalScreen;
       this.service = nextService;
       if (this.listResume && (!nextRecord || this.listResume.url !== routeUrl(listRouteOf(route)))) this.listResume = undefined;
       this.current = route;
@@ -2989,6 +3016,7 @@ export class HumanApp {
     for (const dispose of this.disposeWidgets) dispose();
     this.disposeWidgets = [() => page.dispose()];
     this.record = undefined;
+    this.technicalScreen = undefined;
     this.service = undefined;
     this.breadcrumbs.clear();
     this.current = home;

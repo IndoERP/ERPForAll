@@ -2821,6 +2821,10 @@ input[type="file"][hidden] { display: none; }
   padding: 6px 12px; border-radius: var(--radius-control); color: var(--text); cursor: pointer; font-size: 13px; text-decoration: none;
 }
 .debug-menu-item:hover { background: var(--hover); }
+.debug-technical-inspector { padding: 8px 12px; max-width: min(340px, calc(100vw - 32px)); overflow-wrap: anywhere; }
+.debug-technical-inspector p { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
+.debug-technical-inspector summary { cursor: pointer; }
+.debug-technical-inspector pre { max-height: 240px; overflow: auto; white-space: pre-wrap; font-size: 12px; }
 
 /* Activity menu in systray: a read-only panel (counts are text), opened by attachMenuDropdown in class-open mode. */
 .activity-menu-systray { position: relative; display: inline-flex; align-items: center; }
