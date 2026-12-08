@@ -6,12 +6,14 @@ import json
 import pathlib
 import re
 import sys
+import tarfile
 
 PACKAGES = frozenset((pathlib.Path(__file__).parent / "rc-packages.txt").read_text().split())
 RECEIPT_KEYS = ("revision", "level", "verdict", "clean_tree", "scope", "finished_utc")
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 RC_REF = re.compile(r"refs/tags/v1\.0\.0-rc\.([1-9][0-9]*)")
+CONFIG = re.compile(r"blobs/sha256/([0-9a-f]{64})")
 
 def normal_receipt(r, revision):
     scope = r.get("scope") or {}
@@ -93,6 +95,22 @@ def verify_artifacts(root, revision):
         raise ValueError("Invalid Docker image ID.")
     return image_id
 
+def image_config(stream):
+    """The config digest of a saved image. `docker image inspect` gives it as the image ID only in
+    Docker's classic image store; the containerd store gives the manifest digest, so the ID of one
+    image differs between two hosts. Both stores name the same config in a saved image."""
+    entries = None
+    with tarfile.open(fileobj=stream, mode="r|*") as archive:
+        for member in archive:  # to the end: a piped `docker image save` must not be cut off
+            if member.name == "manifest.json":
+                entries = json.load(archive.extractfile(member))
+    if not isinstance(entries, list) or len(entries) != 1 or not isinstance(entries[0], dict):
+        raise ValueError("Saved image does not describe exactly one image.")
+    m = CONFIG.fullmatch(str(entries[0].get("Config", "")))
+    if not m:
+        raise ValueError("Saved image names no config digest.")
+    return "sha256:" + m[1]
+
 def next_tag(lines, revision):
     used = []
     for line in lines.splitlines():
@@ -115,17 +133,21 @@ def main():
         a.add_argument("revision")
         if command == "receipt":
             a.add_argument("output", type=pathlib.Path)
+    sub.add_parser("image-id").add_argument("path", type=pathlib.Path, help="saved image, or - for standard input")
     args = p.parse_args()
-    if not SHA.fullmatch(args.revision):
+    if args.command != "image-id" and not SHA.fullmatch(args.revision):
         p.error("Expected a full source commit SHA.")
     try:
-        if args.command == "receipt":
+        if args.command == "image-id":
+            with (sys.stdin.buffer if str(args.path) == "-" else args.path.open("rb")) as stream:
+                print(image_config(stream))
+        elif args.command == "receipt":
             args.output.write_text(json.dumps(select_receipt(args.path, args.revision), indent=2) + "\n")
         elif args.command == "verify":
             print(verify_artifacts(args.path, args.revision))
         else:
             print(next_tag(args.path.read_text(), args.revision))
-    except (OSError, ValueError, TypeError, KeyError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, tarfile.TarError) as exc:
         p.exit(1, f"RC gate: {exc}\n")
 
 if __name__ == "__main__":

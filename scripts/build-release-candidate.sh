@@ -108,7 +108,8 @@ printf '%s\n' "$version" > "$stage/$bundle/RELEASE_CANDIDATE"
 tar -C "$stage" -czf "$out/$bundle.tar.gz" "$bundle"
 docker image save "$image" | gzip -1 > "$out/$bundle.docker.tar.gz"
 
-image_id="$(docker image inspect "$image" --format '{{.Id}}')"
+# The config digest: `docker image inspect` reports another ID in the containerd image store.
+image_id="$(python3 -I scripts/rc-release-gate.py image-id "$out/$bundle.docker.tar.gz")"
 python3 -I - "$revision" "$version" "$image" "$image_id" "$out/BUILD.json" <<'PY'
 import json
 import pathlib

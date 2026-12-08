@@ -41,8 +41,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 docker load --input "$dir/$image_archive"
-actual="$(docker image inspect "$local_image" --format '{{.Id}} {{.Os}} {{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}')"
-[[ "$actual" == "$expected_id linux amd64 $GITHUB_SHA" ]] || { echo "Loaded image identity or platform mismatch" >&2; exit 1; }
+# Compared by config digest, read back from this daemon: its image store, and so the image ID it
+# reports, need not be the builder's.
+loaded_id="$(docker image save "$local_image" | python3 -I scripts/rc-release-gate.py image-id -)"
+actual="$loaded_id $(docker image inspect "$local_image" --format '{{.Os}} {{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}')"
+expected="$expected_id linux amd64 $GITHUB_SHA"
+[[ "$actual" == "$expected" ]] || { echo "Loaded image mismatch: got '$actual', expected '$expected'" >&2; exit 1; }
 
 # Publisher jobs serialize globally. Reserve a never-used numeric RC tag only
 # after verification, and never overwrite one on a retry or subsequent build.

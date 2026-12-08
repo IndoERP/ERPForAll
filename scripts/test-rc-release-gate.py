@@ -2,8 +2,10 @@
 """Standard-library tests; no network, Docker or Rust build required."""
 import hashlib
 import importlib.util
+import io
 import json
 import pathlib
+import tarfile
 import tempfile
 import unittest
 
@@ -76,6 +78,22 @@ class GateTests(unittest.TestCase):
             (root / "BUILD.json").write_text("{}")
             with self.assertRaises(ValueError):
                 gate.verify_artifacts(root, REV)
+
+    def test_image_id_is_the_config_digest_of_a_saved_image(self):
+        def saved(manifest):
+            data = json.dumps(manifest).encode()
+            out = io.BytesIO()
+            with tarfile.open(fileobj=out, mode="w:gz") as archive:
+                for name in ("blobs/sha256/" + "d" * 64, "manifest.json", "index.json"):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    archive.addfile(info, io.BytesIO(data))
+            return io.BytesIO(out.getvalue())
+        config = "blobs/sha256/" + "c" * 64
+        self.assertEqual(gate.image_config(saved([{"Config": config}])), "sha256:" + "c" * 64)
+        for manifest in ([], [{"Config": config}, {"Config": config}], [{"Config": "c" * 64}], {}):
+            with self.assertRaises(ValueError):
+                gate.image_config(saved(manifest))
 
 if __name__ == "__main__":
     unittest.main()
