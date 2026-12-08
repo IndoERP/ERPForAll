@@ -1,10 +1,10 @@
 # Documents and Sign
 
-Install `documents` for the file workspace and `sign` for electronic signature requests. Include both when building the web client. An existing deployment should also include its other client addons in the same asset manifest.
+Install `documents` for the file workspace and `sign` for electronic signature requests. Both have client code: build the web client with `--addons all`, which includes it with that of every other addon.
 
 ```sh
 erp module install -d example documents sign --addons-path /srv/erp/addons
-ERP_UI_COMPILER=/srv/erp/bin/erp-ui-compile node web/scripts/build-human-ui.mjs --addons web,documents,sign
+ERP_UI_COMPILER=/srv/erp/bin/erp-ui-compile node web/scripts/build-human-ui.mjs --addons all
 erp db publish-grants --config /srv/erp/private/server.toml
 ```
 

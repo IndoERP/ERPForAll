@@ -1,6 +1,6 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 // Trusted XML is compiled ahead of publication. No template strings reach the browser compiler.
-import { readFile, mkdir, writeFile, realpath } from "node:fs/promises";
+import { readFile, mkdir, writeFile, realpath, readdir, access } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -12,12 +12,23 @@ const options = new Map();
 for (let i = 0; i < args.length; i += 2) {
   const key = args[i], value = args[i + 1];
   if (!["--addons", "--catalogue", "--extract-terms"].includes(key) || !value || value.startsWith("--") || options.has(key)) {
-    throw new Error("Usage: build-human-ui.mjs [--addons web,addon] [--catalogue catalogue.json | --extract-terms output.json]");
+    throw new Error("Usage: build-human-ui.mjs [--addons web,addon | --addons all] [--catalogue catalogue.json | --extract-terms output.json]");
   }
   options.set(key, value);
 }
 if (options.has("--catalogue") && options.has("--extract-terms")) throw new Error("Choose either extraction or localized compilation.");
-const addons = (options.get("--addons") ?? "web").split(",");
+// "all" is what a deployment serves: every addon with client code, `web` first and the themes last so
+// their styles win. `acceptance_notes` is a test fixture; the browser tests that need it name it.
+async function shippedAddons() {
+  const names = [];
+  for (const name of (await readdir(path.join(root, "addons"))).sort()) {
+    if (name === "web" || name === "acceptance_notes") continue;
+    if (await access(path.join(root, "addons", name, "static", "client.json")).then(() => true, () => false)) names.push(name);
+  }
+  const theme = name => name.startsWith("theme_");
+  return ["web", ...names.filter(name => !theme(name)), ...names.filter(theme)];
+}
+const addons = options.get("--addons") === "all" ? await shippedAddons() : (options.get("--addons") ?? "web").split(",");
 if (!addons.includes("web") || new Set(addons).size !== addons.length || addons.some(name => !/^[a-z][a-z0-9_]*$/.test(name))) throw new Error("Invalid or duplicate addon selection");
 const frames = [Buffer.from("ERPUI2\n")], entries = [], styles = [];
 function frame(value) { const payload = Buffer.from(value), length = Buffer.alloc(4); length.writeUInt32BE(payload.length); frames.push(length, payload); }

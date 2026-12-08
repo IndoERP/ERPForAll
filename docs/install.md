@@ -109,7 +109,7 @@ ERP_UI_COMPILER="$PWD/target/release/erp-ui-compile" node web/scripts/build-huma
 
 The output is in `web/dist/human-ui/`; `manifest.json` there is what the server configuration points at. To include
 the client side of other addons, name them: `node web/scripts/build-human-ui.mjs --addons web,my_addon` (the list
-must start with `web`).
+must start with `web`), or pass `--addons all` for every addon in `addons/` that has client code.
 
 ## Prepare the addons directory
 

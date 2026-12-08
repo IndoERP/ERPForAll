@@ -30,7 +30,7 @@ COPY --from=rust /src/target/release/erp-ui-compile /usr/local/bin/erp-ui-compil
 COPY . .
 RUN pnpm --dir web install --frozen-lockfile \
  && ERP_UI_COMPILER=/usr/local/bin/erp-ui-compile node web/scripts/build-human-ui.mjs \
-      --addons web,mrp_planning,approvals,ai_base,analytic,account,reporting,stock_account,hr,crm,helpdesk,calendar,hr_leave,hr_expense,hr_timesheet,point_of_sale,pos_restaurant,theme_office_blue
+      --addons all
 
 # 3. Runtime: the binary, the addons and the assets, with no toolchains.
 FROM debian:bookworm-slim AS runtime
