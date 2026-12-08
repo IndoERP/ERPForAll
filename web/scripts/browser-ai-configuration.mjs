@@ -52,6 +52,9 @@ async function clearModels() {
     await removeModel(id).click();
     await removeModel(id).waitFor({state: "detached"});
   }
+  // A removal is committed with an onchange. While it is in flight the form locks its controls and
+  // answers Back, Save and Discard with "Wait for the current operation to finish.", not with a dialog.
+  await page.waitForFunction(() => document.querySelector('select[name="allowed_models"]')?.disabled === false);
   assert.equal(await (await models()).getAttribute("aria-invalid"), "true");
 }
 try {
