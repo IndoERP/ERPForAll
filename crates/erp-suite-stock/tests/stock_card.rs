@@ -683,16 +683,9 @@ async fn card(
     let input = json!({"report": f.report, "companies": [company], "unfold_all": true,
         "date": {"preset": "custom", "from": from, "to": to}, "provider": provider});
     let opts = runtime::report_options(&env, &mut tx, f.report, &input).await?["options"].clone();
+    // one read, as the screen and the exports make it: the engine unfolds the products
     let answer = runtime::report_lines(&env, &mut tx, &opts).await?;
-    let mut lines = Vec::new();
-    for top in answer["lines"].as_array().unwrap() {
-        lines.push(top.clone());
-        if top["unfoldable"] == true {
-            let id = top["id"].as_str().unwrap();
-            let children = runtime::report_expand(&env, &mut tx, &opts, id, 0).await?;
-            lines.extend(children["lines"].as_array().unwrap().iter().cloned());
-        }
-    }
+    let lines = answer["lines"].as_array().unwrap().clone();
     tx.rollback().await.unwrap();
     Ok((opts, lines))
 }
@@ -798,6 +791,33 @@ fn a_receipt_and_a_delivery_give_opening_in_out_and_closing() {
         assert_eq!(rows.len(), 2, "{brief:#?}");
         assert_eq!(rows.len(), 2);
         assert_eq!(number(&rows[1], &opts, "balance"), dec("70"));
+    });
+}
+
+#[test]
+fn unfolding_one_product_on_the_screen_shows_its_moves() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.orm.begin(UserId::new(f.clerk).unwrap()).await.unwrap();
+        let env = tx.env().with_company(f.company).unwrap();
+        let input = json!({"report": f.report, "companies": [f.company],
+            "date": {"preset": "custom", "from": MARCH.0, "to": MARCH.1},
+            "provider": {"product_ids": [f.q]}});
+        let mut opts = runtime::report_options(&env, &mut tx, f.report, &input)
+            .await
+            .unwrap()["options"]
+            .clone();
+        let folded = runtime::report_lines(&env, &mut tx, &opts).await.unwrap();
+        let folded = folded["lines"].as_array().unwrap().clone();
+        assert_eq!(folded.len(), 1, "a folded card is the product row alone");
+        assert_eq!(folded[0]["unfolded"], false);
+        // the screen unfolds a row by reading the lines again with the row's id
+        opts["unfolded"] = json!([folded[0]["id"]]);
+        let lines = runtime::report_lines(&env, &mut tx, &opts).await.unwrap();
+        let lines = lines["lines"].as_array().unwrap().clone();
+        assert_eq!(product_line(&lines, f.q)["unfolded"], true);
+        assert_eq!(rows_of(&lines, f.q).len(), 2);
+        tx.rollback().await.unwrap();
     });
 }
 

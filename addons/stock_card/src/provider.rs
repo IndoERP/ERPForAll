@@ -978,8 +978,8 @@ async fn top_lines(
                 },
             )?,
         );
+        // `unfolded` stays false: the engine unfolds the lines the options ask for and marks them
         line.unfoldable = true;
-        line.unfolded = options.unfold_all || options.unfolded.contains(&line.id);
         lines.push(line);
     }
     Ok(Expansion::new(lines))
