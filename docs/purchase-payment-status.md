@@ -1,6 +1,7 @@
 # Purchase Payment Status (spec)
 
-Status: draft for review. Nothing is implemented yet.
+Status: implemented in `addons/purchase_payment_status`. Where the review amendment at the end differs from an
+earlier section, the amendment is what the code does.
 
 ## Purpose
 
@@ -13,9 +14,8 @@ New addon `purchase_payment_status`, depends on `base`, `web`, `purchase`, `acco
 
 ## Where it comes from
 
-Behaviour reference: the OCloud module `oc_purchase_payment_status` (Odoo 20, LGPL-3), read at
-`/home/milzam/Workspace/odoo-dev/libraries/ocloud-odoo-modules/20.0/20.0/base/oc_purchase_payment_status`. This spec
-restates its observable rules in our own words. No code is copied (`AGENTS.md` rule 4); the implementation follows
+Behaviour reference: the OCloud module `oc_purchase_payment_status` (Odoo 20, LGPL-3). This spec restates
+its observable rules in our own words. No code is copied (`AGENTS.md` rule 4); the implementation follows
 `addons/sale_payment_status`.
 
 ## Which documents count
@@ -37,7 +37,7 @@ Computed, read-only, not stored in v1. Amounts are in the order currency.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `payment_status` | selection | One of the eight statuses below. |
+| `payment_status` | selection | One of the eight statuses below, or `unavailable` (review amendment). |
 | `amount_billed` | monetary | Posted bills minus posted credit notes ("Net Billed"). |
 | `amount_paid` | monetary | `amount_billed - amount_due`. Credit notes are not payments. |
 | `amount_due` | monetary | Open balance of bills minus open balance of credit notes. Negative when the vendor owes us. |
