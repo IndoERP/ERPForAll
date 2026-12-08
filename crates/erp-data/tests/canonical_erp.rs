@@ -168,6 +168,12 @@ fn active_addon_data_parses_and_preserves_application_icons() {
             }
         }
     }
-    assert!(icons.contains(&("Settings".into(), "lucide:settings".into())));
-    assert!(icons.contains(&("Notes".into(), "lucide:notebook-pen".into())));
+    assert!(icons.contains(&(
+        "Settings".into(),
+        "base,static/description/icons/base.svg".into()
+    )));
+    assert!(icons.contains(&(
+        "Notes".into(),
+        "base,static/description/icons/acceptance_notes.svg".into()
+    )));
 }
