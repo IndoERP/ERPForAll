@@ -115,9 +115,11 @@ if [[ "$level" != basic ]]; then
   echo "::add-mask::$password"
   umask 077
   printf '%s\n' "$password" > "$run/pg-password"
+  # C order, Unicode character classes: with LC_CTYPE=C too, lower() and ILIKE fold ASCII only,
+  # and every test database copies its LC_CTYPE from this cluster's template0.
   "$pg_bin/initdb" -D "$run/pgdata" --username=postgres \
     --auth-local=reject --auth-host=scram-sha-256 --pwfile="$run/pg-password" \
-    --encoding=UTF8 --locale=C --no-sync >/dev/null
+    --encoding=UTF8 --locale=C --lc-ctype=C.UTF-8 --no-sync >/dev/null
   rm -f -- "$run/pg-password"
   port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
   [[ "$port" =~ ^[0-9]+$ ]] || exit 2

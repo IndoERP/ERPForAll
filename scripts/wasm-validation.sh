@@ -77,7 +77,7 @@ if [[ "${GITHUB_ACTIONS:-false}" == true ]]; then
 fi
 printf '%s\n' "$password" > "$run/pg-password"
 "$pg_bin/initdb" -D "$run/pgdata" --username=postgres --auth-local=reject \
-    --auth-host=scram-sha-256 --pwfile="$run/pg-password" --encoding=UTF8 --locale=C --no-sync >/dev/null
+    --auth-host=scram-sha-256 --pwfile="$run/pg-password" --encoding=UTF8 --locale=C --lc-ctype=C.UTF-8 --no-sync >/dev/null
 rm -- "$run/pg-password"
 port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 [[ "$port" =~ ^[0-9]+$ ]]
