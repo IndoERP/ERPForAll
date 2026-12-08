@@ -173,7 +173,7 @@ ERP="$ROOT/target/$CARGO_PROFILE_DIR/erp"
 ERP_UI_COMPILER_BIN="$ROOT/target/$CARGO_PROFILE_DIR/erp-ui-compile"
 
 # ---- platform and helpers -----------------------------------------------------------------------
-OS="${ERPFORALL_INSTALL_UNAME_S:-$(uname -s)}"   # the two overrides exist for tests/scripts/test_install.py
+OS="${ERPFORALL_INSTALL_UNAME_S:-$(uname -s)}"   # the two overrides let a test name another platform
 ARCH="${ERPFORALL_INSTALL_UNAME_M:-$(uname -m)}"
 case "$OS/$ARCH" in
   Linux/x86_64|Darwin/arm64) ;;
@@ -530,12 +530,14 @@ if [ "$DATABASE_PHASE" = done ]; then
     build_binaries
     build_web
     if [ "$DRY" = 0 ]; then
-      sync_addons
       local_pid="$(server_pid)"
       if [ -n "$local_pid" ]; then
         kill "$local_pid"; i=0
         while [ -n "$(server_pid)" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+        # otherwise start_server would find the old binary answering and report the rebuild as done
+        [ -z "$(server_pid)" ] || die "the running server (pid $local_pid) did not stop within 60 s, so the new build was not started. Stop it and run --rebuild again."
       fi
+      sync_addons   # after the stop: the running server must not read a half-replaced addons directory
     fi
     start_postgres
     start_server
