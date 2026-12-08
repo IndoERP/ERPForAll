@@ -372,7 +372,8 @@ fn shift_downtime_and_parallel_work_are_revalidated_on_reschedule() {
             task.cell(&mut tx, "planned_start").await.unwrap(),
             Cell::DateTime(at(45))
         );
-        tx.commit().await.unwrap();
+        // A refused write poisons its transaction: roll back, as a served request does.
+        tx.rollback().await.unwrap();
         let mut tx = orm.begin(UserId::new(admin).unwrap()).await.unwrap();
         create(
             &mut tx,
