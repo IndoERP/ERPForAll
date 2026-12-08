@@ -116,6 +116,11 @@ pub(crate) struct BoundRoles {
 }
 
 impl BoundRoles {
+    /// The configured roles, quoted.
+    pub(crate) fn quoted(&self) -> Vec<&str> {
+        self.roles.iter().map(|b| b.quoted.as_str()).collect()
+    }
+
     fn get(&self, binding: SqlBinding) -> Result<&Bound> {
         // S0 refused every object naming a binding that is not configured
         self.roles

@@ -141,6 +141,8 @@ pub struct ExecutionReport {
     /// Generated company restrictions rewritten by `--restore-generated-restrictions`, one line
     /// each (`model: what`).
     pub restored_restrictions: Vec<String>,
+    /// Tables of retired models an upgrade dropped, one line each (`table (N rows)`).
+    pub retired_tables: Vec<String>,
     /// Post-commit steps that ran.
     pub post_commit_done: usize,
     /// Post-commit steps that failed, as `module/key: message`.
@@ -192,6 +194,9 @@ impl std::fmt::Display for ExecutionReport {
         )?;
         for restored in &self.restored_restrictions {
             writeln!(f, "  generated restriction restored: {restored}")?;
+        }
+        for table in &self.retired_tables {
+            writeln!(f, "  retired table dropped with its rows: {table}")?;
         }
         writeln!(f, "  post-commit steps run: {}", self.post_commit_done)?;
         for failure in &self.post_commit_failed {

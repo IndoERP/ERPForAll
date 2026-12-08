@@ -143,9 +143,19 @@ impl<'r> Item<'r> {
     }
 }
 
+/// A provenance row whose key its addon retired ([`erp_registry::SqlObjectManifest::retired`]):
+/// what was recorded is all that is left to drop the object by.
+struct Retired {
+    id: SqlObjectId,
+    kind: String,
+    identity: String,
+    installed: Option<Vec<u8>>,
+}
+
 /// The SQL object work of one schema sync, planned by S0.
 pub(crate) struct SqlObjectSync<'r> {
     items: Vec<Item<'r>>,
+    retired: Vec<Retired>,
     lifecycle: bool,
     create_tables: bool,
     ran: bool,
@@ -224,6 +234,7 @@ impl Transaction {
         let graph = registry.sql_objects();
         let mut sync = SqlObjectSync {
             items: Vec::new(),
+            retired: Vec::new(),
             lifecycle: options.is_lifecycle(),
             create_tables: !provenance && !graph.objects().is_empty(),
             ran: false,
@@ -251,7 +262,8 @@ impl Transaction {
             let found = self
                 .query(
                     "SELECT addon, key, format_version, step_state, shape, declaration_sha256, \
-                     body_sha256, installed_sha256 FROM erp_schema_sql_object WHERE addon = ANY($1) \
+                     body_sha256, installed_sha256, kind, physical_identity FROM \
+                     erp_schema_sql_object WHERE addon = ANY($1) \
                      OR ($2 AND kind = 'exclusive_sequence') ORDER BY \
                      addon, key",
                     &[&addons, &(scope == SqlObjectScope::Full)],
@@ -278,11 +290,31 @@ impl Transaction {
                     ));
                 }
                 if graph.get(&addon, &key).is_none() {
-                    return Err(Error::programming(format!(
-                        "SQL object '{addon}/{key}': recorded in SQL object provenance but no \
-                         longer declared while addon '{addon}' is installed; removing it needs \
-                         a later release"
-                    )));
+                    let Some(id) = graph.retired(&addon, &key) else {
+                        return Err(Error::programming(format!(
+                            "SQL object '{addon}/{key}': recorded in SQL object provenance but no \
+                             longer declared while addon '{addon}' is installed; list the key as \
+                             retired in the addon's SQL object manifest to drop it on upgrade"
+                        )));
+                    };
+                    if !sync.lifecycle {
+                        return Err(refuse(
+                            id,
+                            format!(
+                                "retired by addon '{addon}' but still installed; upgrade the \
+                                 addon to drop it"
+                            ),
+                        ));
+                    }
+                    sync.retired.push(Retired {
+                        id,
+                        kind: get(8)?,
+                        identity: get(9)?,
+                        installed: row
+                            .try_get(7)
+                            .map_err(|e| unreadable("installed hash", e))?,
+                    });
+                    continue;
                 }
                 rows.insert(
                     (addon, key),
@@ -604,7 +636,146 @@ impl Transaction {
             sync.ran = true;
         }
         self.install_integrity_catalog(sync).await?;
+        self.retire_sql_objects(sync).await?;
+        self.revoke_retired_tables(sync).await?;
         self.install_functions(sync, Phase::Early).await
+    }
+
+    /// A bound role keeps no privilege on the table of a retired model. The policy that granted
+    /// it left the declarations with the model, and the table stays until its addon's upgrade
+    /// drops it; the effective check would refuse the leftover grant.
+    async fn revoke_retired_tables(&mut self, sync: &SqlObjectSync<'_>) -> Result<()> {
+        let roles = sync
+            .roles
+            .as_ref()
+            .map(crate::schema_sqlobj_roles::BoundRoles::quoted)
+            .unwrap_or_default();
+        let tables: Vec<&str> = sync.graph.retired_tables().collect();
+        if !sync.lifecycle || roles.is_empty() || tables.is_empty() {
+            return Ok(());
+        }
+        let found = self
+            .query(
+                "SELECT quote_ident(u.t) FROM unnest($1::text[]) AS u(t) \
+                 WHERE to_regclass(quote_ident(u.t)) IS NOT NULL ORDER BY 1",
+                &[&tables],
+            )
+            .await?;
+        let mut existing = Vec::with_capacity(found.len());
+        for row in &found {
+            let table: String = row.try_get(0).map_err(|e| unreadable("retired table", e))?;
+            existing.push(table);
+        }
+        if existing.is_empty() {
+            return Ok(());
+        }
+        self.batch(&format!(
+            "REVOKE ALL PRIVILEGES ON TABLE {} FROM {}",
+            existing.join(", "),
+            roles.join(", ")
+        ))
+        .await
+    }
+
+    /// Drop what the addons retired, from provenance alone: each trigger, then each function,
+    /// after its installed definition proved to be the recorded one; a condition has no DDL.
+    /// `RESTRICT`, so an object something still uses stops the upgrade. Then the provenance rows.
+    async fn retire_sql_objects(&mut self, sync: &mut SqlObjectSync<'_>) -> Result<()> {
+        if sync.retired.is_empty() {
+            return Ok(());
+        }
+        let unreadable_identity = |r: &Retired| refuse(r.id, "provenance identity is unreadable");
+        // a trigger before the function it calls
+        sync.retired.sort_by_key(|r| r.kind != "trigger");
+        for retired in &sync.retired {
+            let (id, identity) = (retired.id, retired.identity.as_str());
+            let (observed, drop) = match retired.kind.as_str() {
+                "condition" => continue,
+                "trigger" => {
+                    let (name, table) = identity
+                        .strip_prefix("trigger ")
+                        .and_then(|rest| rest.split_once(" on "))
+                        .ok_or_else(|| unreadable_identity(retired))?;
+                    let bare = name.trim_matches('"');
+                    if erp_sql::quote(bare) != name
+                        || erp_sql::quote(table.trim_matches('"')) != table
+                    {
+                        return Err(unreadable_identity(retired));
+                    }
+                    let sql = "SELECT pg_get_triggerdef(t.oid) || ' enabled=' || \
+                               t.tgenabled::text FROM pg_trigger t WHERE t.tgrelid = \
+                               to_regclass($1) AND t.tgname = $2";
+                    let observed = self.recorded_definition(id, sql, &[&table, &bare]).await?;
+                    (observed, format!("DROP TRIGGER {name} ON {table} RESTRICT"))
+                }
+                "function" => {
+                    let signature = identity
+                        .strip_prefix("function ")
+                        .ok_or_else(|| unreadable_identity(retired))?;
+                    let sql = "SELECT pg_get_functiondef(to_regprocedure($1))";
+                    let observed = self.recorded_definition(id, sql, &[&signature]).await?;
+                    // the catalog's own rendering of the signature, never the recorded text
+                    let found = self
+                        .query("SELECT to_regprocedure($1)::text", &[&signature])
+                        .await?;
+                    let canonical: Option<String> = found
+                        .first()
+                        .map(|r| r.try_get(0))
+                        .transpose()
+                        .map_err(|e| unreadable("retired function", e))?
+                        .flatten();
+                    let canonical = canonical.ok_or_else(|| unreadable_identity(retired))?;
+                    (observed, format!("DROP FUNCTION {canonical} RESTRICT"))
+                }
+                kind => return Err(refuse(id, format!("retiring a {kind} is not supported"))),
+            };
+            if retired.installed.as_deref() != observed.as_deref() {
+                return Err(refuse(
+                    id,
+                    "installed definition is missing or differs from the recorded one; a \
+                     retired object is dropped only as it was installed",
+                ));
+            }
+            self.sql_object_step(id, &drop, "retiring").await?;
+        }
+        let addons: Vec<&str> = sync.retired.iter().map(|r| r.id.addon()).collect();
+        let keys: Vec<&str> = sync.retired.iter().map(|r| r.id.key()).collect();
+        for table in [DEPENDENCY_TABLE, OBJECT_TABLE] {
+            self.execute(
+                &format!(
+                    "DELETE FROM {table} o USING unnest($1::text[], $2::text[]) AS u(a, k) \
+                     WHERE o.addon = u.a AND o.key = u.k"
+                ),
+                &[&addons, &keys],
+            )
+            .await?;
+        }
+        sync.retired.clear();
+        sync.ran = true;
+        Ok(())
+    }
+
+    /// SHA-256 of the installed definition `sql` reads back, `None` when the object is gone.
+    async fn recorded_definition(
+        &mut self,
+        id: SqlObjectId,
+        sql: &str,
+        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+    ) -> Result<Option<Vec<u8>>> {
+        let found = self.query(sql, params).await?;
+        let def: Option<String> = found
+            .first()
+            .map(|r| r.try_get(0))
+            .transpose()
+            .map_err(|e| {
+                Error::new(
+                    ErrorKind::Database,
+                    format!("SQL object '{id}': unreadable installed definition"),
+                )
+                .with_source(e)
+            })?
+            .flatten();
+        Ok(def.map(|def| sha256(def.as_bytes())))
     }
 
     /// S2: render each catalog-derived body from the final columns of its table and install
@@ -762,10 +933,14 @@ impl Transaction {
     }
 
     pub(crate) async fn sql_object_ddl(&mut self, id: SqlObjectId, sql: &str) -> Result<()> {
+        self.sql_object_step(id, sql, "installing").await
+    }
+
+    async fn sql_object_step(&mut self, id: SqlObjectId, sql: &str, step: &str) -> Result<()> {
         self.batch(sql).await.map_err(|e| {
             Error::new(
                 e.kind(),
-                format!("SQL object '{id}': installing failed: {}", e.message()),
+                format!("SQL object '{id}': {step} failed: {}", e.message()),
             )
             .with_sqlstate(e.sqlstate().map(str::to_owned))
             .with_source(e)

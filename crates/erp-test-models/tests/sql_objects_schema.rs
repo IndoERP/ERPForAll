@@ -217,16 +217,22 @@ fn broken() -> SqlObjectDecl {
 /// The registry of `base_users` and `test_sqlobj` with `models` and `decls`, the manifest listing
 /// exactly the keys of `decls`.
 fn build(models: Vec<ModelDecl>, decls: Vec<SqlObjectDecl>) -> erp_fields::Result<Arc<Registry>> {
+    let keys: Vec<&'static str> = decls.iter().map(|d| d.key()).collect();
+    let manifest = (!decls.is_empty()).then(|| SqlObjectManifest::new(ADDON, leak_slice(keys)));
+    build_with(models, decls, manifest)
+}
+
+/// [`build`] with `manifest` as given.
+fn build_with(
+    models: Vec<ModelDecl>,
+    decls: Vec<SqlObjectDecl>,
+    manifest: Option<SqlObjectManifest>,
+) -> erp_fields::Result<Arc<Registry>> {
     let decls: Vec<&'static SqlObjectDecl> = decls.into_iter().map(leak).collect();
-    let mut manifests: Vec<&'static SqlObjectManifest> = Vec::new();
-    if !decls.is_empty() {
-        let keys: Vec<&'static str> = decls.iter().map(|d| d.key()).collect();
-        manifests.push(leak(SqlObjectManifest::new(ADDON, leak_slice(keys))));
-    }
     let models: Vec<&'static ModelDecl> = models.into_iter().map(leak).collect();
     RegistryBuilder::new([&base_users::ADDON, &SQLOBJ])
         .with_decls(models)
-        .require_sql_objects(manifests)
+        .require_sql_objects(manifest.map(leak))
         .with_sql_objects(decls)
         .linked(false)
         .build()
@@ -1153,8 +1159,8 @@ async fn unowned_definer_undeclared_and_missing_objects_are_refused() {
     refused(
         sync(&h, build(vec![move_model(&[])], vec![]).unwrap()).await,
         "SQL object 'test_sqlobj/fn_label': recorded in SQL object provenance but no longer \
-         declared while addon 'test_sqlobj' is installed; removing it needs \
-         a later release",
+         declared while addon 'test_sqlobj' is installed; list the key as retired in the addon's \
+         SQL object manifest to drop it on upgrade",
     );
 
     // a recorded object missing from the catalog
@@ -1168,6 +1174,101 @@ async fn unowned_definer_undeclared_and_missing_objects_are_refused() {
         "SQL object 'test_sqlobj/trg_label': installed trigger differs; reconcile through addon \
          upgrade",
     );
+}
+
+/// Retired keys: only an install or upgrade drops the recorded trigger and function, each as it
+/// was installed, and forgets their provenance; a condition only loses its row.
+#[tokio::test]
+async fn retired_objects_are_dropped_by_a_lifecycle_sync() {
+    const RETIRED: &[&str] = &[
+        "fn_no_truncate",
+        "trg_no_truncate",
+        "cond_truncate",
+        "fn_positive",
+        "trg_positive",
+        "cond_negative",
+    ];
+    let h = harness().await;
+    sync(&h, build(vec![move_model(&[])], guards()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(provenance(&h).await.len(), 8);
+    // the next version keeps the stamp and retires the rest
+    let next = || {
+        let kept = guards()
+            .into_iter()
+            .filter(|d| !RETIRED.contains(&d.key()))
+            .collect();
+        let manifest = SqlObjectManifest::new(ADDON, &["fn_stamp", "trg_stamp"]).retired(RETIRED);
+        build_with(vec![move_model(&[])], kept, Some(manifest)).unwrap()
+    };
+    let count = async |sql: &str| cell(&h, sql).await.unwrap();
+    const LEFT: &str = "SELECT count(*)::text FROM pg_proc WHERE proname IN \
+                        ('sqlobj_no_truncate', 'sqlobj_positive')";
+
+    // outside an install or upgrade nothing is dropped
+    refused(
+        sync_as(&h, next(), false).await,
+        "SQL object 'test_sqlobj/cond_negative': retired by addon 'test_sqlobj' but still \
+         installed; upgrade the addon to drop it",
+    );
+
+    // a retired function someone changed is not dropped, and neither is anything else
+    let recorded =
+        count("SELECT pg_get_functiondef('public.sqlobj_positive()'::regprocedure)").await;
+    let mut tx = begin(&h).await;
+    tx.batch(
+        "CREATE OR REPLACE FUNCTION public.sqlobj_positive() RETURNS trigger LANGUAGE plpgsql AS \
+         'BEGIN RETURN NULL; END'",
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    refused(
+        sync(&h, next()).await,
+        "SQL object 'test_sqlobj/fn_positive': installed definition is missing or differs from \
+         the recorded one; a retired object is dropped only as it was installed",
+    );
+    assert_eq!(provenance(&h).await.len(), 8);
+    assert!(
+        trigger_oid(&h, MOVE_TABLE, "sqlobj_no_truncate")
+            .await
+            .is_some()
+    );
+    assert_eq!(count(LEFT).await, "2");
+    let mut tx = begin(&h).await;
+    tx.batch(&recorded).await.unwrap();
+    tx.commit().await.unwrap();
+
+    // the upgrade drops them and keeps what is still declared
+    sync(&h, next()).await.unwrap();
+    let keys: Vec<_> = provenance(&h)
+        .await
+        .into_iter()
+        .map(|r| r[0].clone())
+        .collect();
+    assert_eq!(
+        keys,
+        [Some("fn_stamp".to_owned()), Some("trg_stamp".to_owned())]
+    );
+    assert_eq!(count(LEFT).await, "0");
+    for name in ["sqlobj_no_truncate", "sqlobj_positive"] {
+        assert!(trigger_oid(&h, MOVE_TABLE, name).await.is_none(), "{name}");
+    }
+    assert!(trigger_oid(&h, MOVE_TABLE, "sqlobj_stamp").await.is_some());
+    assert_eq!(
+        count(
+            "SELECT count(*)::text FROM erp_schema_sql_object_dependency WHERE key <> ALL \
+               (ARRAY['fn_stamp', 'trg_stamp'])"
+        )
+        .await,
+        "0"
+    );
+    // nothing is left to do, in or outside an upgrade
+    for lifecycle in [true, false] {
+        let captured = sync_as(&h, next(), lifecycle).await.unwrap();
+        assert_eq!(writes(&captured), Vec::<String>::new());
+    }
 }
 
 #[tokio::test]

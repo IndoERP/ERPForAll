@@ -55,6 +55,10 @@ pub struct SqlObjectGraph {
     limits: SqlObjectLimits,
     /// `(SQLSTATE, identifier)` to the position of the object declaring that condition.
     conditions: BTreeMap<(&'static str, &'static str), usize>,
+    /// `(addon, key)` an addon of the set retired ([`SqlObjectManifest::retired`]).
+    retired: BTreeSet<(&'static str, &'static str)>,
+    /// Per addon, the `(model, table)` it retired ([`SqlObjectManifest::retired_models`]).
+    retired_models: BTreeMap<&'static str, &'static [(&'static str, &'static str)]>,
 }
 
 impl SqlObjectGraph {
@@ -68,6 +72,34 @@ impl SqlObjectGraph {
     pub fn get(&self, addon: &str, key: &str) -> Option<&SqlObject> {
         let index: &BTreeMap<(&str, &str), usize> = &self.index;
         index.get(&(addon, key)).and_then(|&i| self.objects.get(i))
+    }
+
+    /// The identity of `addon/key` when the addon retired that key, `None` otherwise.
+    pub fn retired(&self, addon: &str, key: &str) -> Option<SqlObjectId> {
+        // a scan keeps the `'static` names; an addon retires a handful of keys
+        self.retired
+            .iter()
+            .find(|(a, k)| *a == addon && *k == key)
+            .map(|&(addon, key)| SqlObjectId { addon, key })
+    }
+
+    /// Whether `addon` retired a key: its schema step has SQL object work even when it declares
+    /// no object any more.
+    pub fn retires(&self, addon: &str) -> bool {
+        self.retired.iter().any(|(owner, _)| *owner == addon)
+    }
+
+    /// The `(model, table)` pairs `addon` retired.
+    pub fn retired_models(&self, addon: &str) -> &'static [(&'static str, &'static str)] {
+        let models: &BTreeMap<&str, &'static [(&'static str, &'static str)]> = &self.retired_models;
+        models.get(addon).copied().unwrap_or_default()
+    }
+
+    /// The table of every retired model, of all addons.
+    pub fn retired_tables(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.retired_models
+            .values()
+            .flat_map(|models| models.iter().map(|(_, table)| *table))
     }
 
     /// The admission bounds the declarations were validated with; schema sync applies them to
@@ -391,6 +423,8 @@ pub(crate) fn resolve(
         .collect();
     manifests.sort_by_key(|m| m.addon);
     let mut expected: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut retired = BTreeSet::new();
+    let mut retired_models = BTreeMap::new();
     for m in &manifests {
         let addon = m.addon;
         if expected.contains_key(addon) {
@@ -414,6 +448,42 @@ pub(crate) fn resolve(
                     "listed more than once in the manifest of addon '{addon}'"
                 ));
             }
+        }
+        for key in m.retired {
+            let who = (addon, *key);
+            check_key(who)?;
+            if keys.contains(key) {
+                return Err(err!(
+                    who,
+                    "both listed and retired in the manifest of addon '{addon}'"
+                ));
+            }
+            if !retired.insert(who) {
+                return Err(err!(
+                    who,
+                    "retired more than once in the manifest of addon '{addon}'"
+                ));
+            }
+        }
+        for &(model, table) in m.retired_models {
+            let user = registry.models().iter().find(|kept| {
+                kept.name == model
+                    || (kept.has_table() && kept.table == table)
+                    || kept.fields.iter().any(|f| {
+                        matches!(&f.ty, erp_fields::FieldType::Many2many { relation: Some(r), .. }
+                            if f.store && r.table == table)
+                    })
+            });
+            if let Some(kept) = user {
+                return Err(Error::programming(format!(
+                    "addon '{addon}' retires model '{model}' (table '{table}'), but model '{}' \
+                     still uses it",
+                    kept.name
+                )));
+            }
+        }
+        if !m.retired_models.is_empty() {
+            retired_models.insert(addon, m.retired_models);
         }
         expected.insert(addon, keys);
     }
@@ -488,6 +558,8 @@ pub(crate) fn resolve(
     check_collisions(&objects)?;
     let mut graph = order(objects)?;
     graph.limits = graph_limits;
+    graph.retired = retired;
+    graph.retired_models = retired_models;
     Ok(graph)
 }
 

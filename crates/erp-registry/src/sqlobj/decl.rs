@@ -10,12 +10,38 @@
 pub struct SqlObjectManifest {
     pub(crate) addon: &'static str,
     pub(crate) expected: &'static [&'static str],
+    pub(crate) retired: &'static [&'static str],
+    pub(crate) retired_models: &'static [(&'static str, &'static str)],
 }
 
 impl SqlObjectManifest {
     /// Addon `addon` expects exactly the local keys `expected` to be declared.
     pub const fn new(addon: &'static str, expected: &'static [&'static str]) -> Self {
-        Self { addon, expected }
+        Self {
+            addon,
+            expected,
+            retired: &[],
+            retired_models: &[],
+        }
+    }
+
+    /// Local keys an earlier version of the addon declared and this one no longer does. The
+    /// first install or upgrade of any addon with this build drops the function or trigger each
+    /// recorded, and forgets its provenance; it does not wait for the upgrade of this addon. Keep
+    /// a key listed for as long as a database installed from that earlier version may be upgraded.
+    #[must_use]
+    pub const fn retired(mut self, keys: &'static [&'static str]) -> Self {
+        self.retired = keys;
+        self
+    }
+
+    /// `(model, table)` of models an earlier version of the addon declared and this one no
+    /// longer does. An upgrade or an uninstall of the addon drops each table with its rows, and
+    /// the model's reflection records and external ids. This cannot be undone.
+    #[must_use]
+    pub const fn retired_models(mut self, models: &'static [(&'static str, &'static str)]) -> Self {
+        self.retired_models = models;
+        self
     }
 }
 

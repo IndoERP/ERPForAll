@@ -442,6 +442,74 @@ fn spec_ormx_037_native_declarations_resolve_to_an_owned_graph() {
         )]),
         "SQL object 'test_sqa/fn_helper': listed more than once in the manifest of addon 'test_sqa'",
     );
+    // retired keys: one still listed, one retired twice, one still declared
+    refused(
+        Build::new(vec![helper()]).manifests(vec![
+            SqlObjectManifest::new("test_sqa", &["fn_helper"]).retired(&["fn_helper"]),
+        ]),
+        "SQL object 'test_sqa/fn_helper': both listed and retired in the manifest of addon 'test_sqa'",
+    );
+    refused(
+        Build::new(vec![helper()]).manifests(vec![
+            SqlObjectManifest::new("test_sqa", &["fn_helper"]).retired(&["fn_old", "fn_old"]),
+        ]),
+        "SQL object 'test_sqa/fn_old': retired more than once in the manifest of addon 'test_sqa'",
+    );
+    refused(
+        Build::new(vec![helper()]).manifests(vec![
+            SqlObjectManifest::new("test_sqa", &[]).retired(&["fn_helper"]),
+        ]),
+        "SQL object 'test_sqa/fn_helper': not listed in the SQL object manifest of addon 'test_sqa'",
+    );
+    // a retired model the registry still has, by name or by table
+    for pair in [(MOVE, "sqa_gone"), ("sqa.gone", "sqa_move")] {
+        refused(
+            Build::new(vec![helper()]).manifests(vec![
+                SqlObjectManifest::new("test_sqa", &["fn_helper"]).retired_models(leak([pair])),
+            ]),
+            &format!(
+                "addon 'test_sqa' retires model '{}' (table '{}'), but model 'sqa.move' still \
+                 uses it",
+                pair.0, pair.1
+            ),
+        );
+    }
+    // or as the relation table of a many2many that stays
+    let mut relation = Build::new(vec![helper()]).manifests(vec![
+        SqlObjectManifest::new("test_sqa", &["fn_helper"])
+            .retired_models(&[("sqa.gone", "sqa_gone")]),
+    ]);
+    relation.models.push(
+        ModelDecl::new("test_sqa", "sqa.tag").fields(
+            const {
+                &[
+                    FieldDecl::many2many("move_ids", MOVE)
+                        .relation("sqa_gone", "tag_id", "move_id"),
+                ]
+            },
+        ),
+    );
+    refused(
+        relation,
+        "addon 'test_sqa' retires model 'sqa.gone' (table 'sqa_gone'), but model 'sqa.tag' still \
+         uses it",
+    );
+    // what an addon retired is answered by the graph
+    let registry = Build::new(vec![helper()])
+        .manifests(vec![
+            SqlObjectManifest::new("test_sqa", &["fn_helper"])
+                .retired(&["fn_old"])
+                .retired_models(&[("sqa.gone", "sqa_gone")]),
+        ])
+        .run()
+        .unwrap();
+    let graph = registry.sql_objects();
+    let retired = graph.retired("test_sqa", "fn_old").map(|id| id.to_string());
+    assert_eq!(retired.as_deref(), Some("test_sqa/fn_old"));
+    assert!(graph.retired("test_sqa", "fn_helper").is_none());
+    assert!(graph.retires("test_sqa") && !graph.retires("test_sqb"));
+    assert_eq!(graph.retired_models("test_sqa"), [("sqa.gone", "sqa_gone")]);
+    assert!(graph.retired_models("test_sqb").is_empty());
     // explicit input of an addon outside the set is refused (mirrors explicit model decls)
     let mut absent = Build::new(vec![helper()]);
     absent.addons = vec![&SQC];

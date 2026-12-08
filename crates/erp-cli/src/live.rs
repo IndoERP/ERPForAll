@@ -347,6 +347,11 @@ fn report_of(outcome: &OperationOutcome) -> ExecutionReport {
             .iter()
             .map(|r| format!("{}: {}", r.model, r.what))
             .collect(),
+        retired_tables: outcome
+            .retired_tables
+            .iter()
+            .map(|(table, rows)| format!("{table} ({rows} rows)"))
+            .collect(),
         post_commit_done: outcome.post_commit.done.len(),
         post_commit_failed: outcome
             .post_commit

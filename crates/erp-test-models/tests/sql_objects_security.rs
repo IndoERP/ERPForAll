@@ -868,6 +868,64 @@ async fn spec_ormx_051_reconciliation_is_idempotent_and_revokes_removed_grants()
     f.finish().await;
 }
 
+/// The table of a retired model outlives its policy until its addon is upgraded. The bound
+/// roles lose what they held on it, so the effective check, which lets the definer hold nothing
+/// outside the declared tables, passes while the table is still there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bound_roles_keep_nothing_on_the_table_of_a_retired_model() {
+    const OLD: &str = "test_sqlobj.old";
+    let registry = |retired: bool| {
+        let mut decls = objects(&[SqlBinding::Request]);
+        let mut keys: Vec<&'static str> = decls.iter().map(SqlObjectDecl::key).collect();
+        let mut models = vec![leak(token_model())];
+        let manifest = if retired {
+            SqlObjectManifest::new(ADDON, leak_slice(keys))
+                .retired(&["grant_old_definer"])
+                .retired_models(&[(OLD, "test_sqlobj_old")])
+        } else {
+            decls.push(SqlObjectDecl::table_grant(
+                ADDON,
+                "grant_old_definer",
+                SqlTableGrantDecl::new(OLD, SqlBinding::Definer, &[SqlTableOp::Select]),
+            ));
+            keys.push("grant_old_definer");
+            models.push(leak(
+                ModelDecl::new(ADDON, OLD).fields(const { &[FieldDecl::char("name")] }),
+            ));
+            SqlObjectManifest::new(ADDON, leak_slice(keys))
+        };
+        Arc::new(
+            RegistryBuilder::new([&base_users::ADDON, &SQLOBJ])
+                .with_decls(models)
+                .require_sql_objects([leak(manifest)])
+                .with_sql_objects(decls.into_iter().map(leak))
+                .linked(false)
+                .build()
+                .unwrap(),
+        )
+    };
+    let f = Fixture::new("request").await;
+    f.sync(registry(false)).await.unwrap();
+    let held = format!(
+        "SELECT count(*)::text FROM information_schema.role_table_grants \
+         WHERE table_name = 'test_sqlobj_old' AND grantee = '{}'",
+        f.definer
+    );
+    assert_eq!(f.admin_rows(&held).await[0][0].as_deref(), Some("1"));
+
+    f.sync(registry(true)).await.unwrap();
+    assert_eq!(f.admin_rows(&held).await[0][0].as_deref(), Some("0"));
+    assert_eq!(
+        f.admin_rows("SELECT (to_regclass('public.test_sqlobj_old') IS NOT NULL)::text")
+            .await[0][0]
+            .as_deref(),
+        Some("true"),
+        "the table goes with its addon's upgrade, not with the sync"
+    );
+    f.sync(registry(true)).await.unwrap();
+    f.finish().await;
+}
+
 /// non-superuser schema owner)
 /// `ALTER FUNCTION … OWNER TO` the definer needs the schema owner's SET membership in the
 /// definer and the definer's CREATE on the schema, which [`sqlobj::transfer_to_definer`] gives for

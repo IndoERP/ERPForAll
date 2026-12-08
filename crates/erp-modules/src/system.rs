@@ -397,6 +397,9 @@ pub struct OperationOutcome {
     /// Generated company restrictions rewritten because the operation asked for it
     /// ([`ModuleSystem::button_immediate_upgrade_restoring`]), one notice per row.
     pub restored_restrictions: Vec<crate::company_access::GeneratedRestrictionRestored>,
+    /// Tables of retired models ([`SqlObjectManifest::retired_models`]) the operation dropped,
+    /// each with the number of rows it held.
+    pub retired_tables: Vec<(String, i64)>,
 }
 
 impl OperationOutcome {
@@ -421,6 +424,7 @@ impl std::fmt::Debug for OperationOutcome {
             .field("post_commit", &self.post_commit)
             .field("data_notices", &self.data_notices)
             .field("restored_restrictions", &self.restored_restrictions)
+            .field("retired_tables", &self.retired_tables)
             .finish_non_exhaustive()
     }
 }
@@ -1974,6 +1978,8 @@ struct Run<'s> {
     /// The generated restrictions rewritten by this operation
     /// ([`OperationOutcome::restored_restrictions`]).
     restored: Vec<crate::company_access::GeneratedRestrictionRestored>,
+    /// The retired tables this operation dropped ([`OperationOutcome::retired_tables`]).
+    retired_tables: Vec<(String, i64)>,
     /// What the data loading reported ([`OperationOutcome::data_notices`]).
     notices: Vec<DataNotice>,
 }
@@ -3667,6 +3673,7 @@ impl ModuleSystem {
                     post_commit,
                     data_notices: run.notices,
                     restored_restrictions: run.restored,
+                    retired_tables: run.retired_tables,
                 })
             }
             Err(failure) => {
@@ -5506,6 +5513,7 @@ impl<'s> Run<'s> {
             demo_only: false,
             restore_generated: false,
             restored: Vec::new(),
+            retired_tables: Vec::new(),
             notices: Vec::new(),
         }
     }
@@ -5913,6 +5921,11 @@ impl<'s> Run<'s> {
                             &holders_after(pending, &module)?,
                         ))
                         .await?;
+                        let declared = Arc::clone(tx.registry());
+                        let lost = drop_retired_models(tx, &declared, &module)
+                            .await
+                            .map_err(step_error(&module, ModuleStep::Schema, None))?;
+                        self.retired_tables.extend(lost);
                         let mode = ConvertMode::Update;
                         let demo = Box::pin(self.load_files(
                             tx,
@@ -5955,6 +5968,11 @@ impl<'s> Run<'s> {
                         if !self.demo_only {
                             // a reinit runs no `pre` migration: nothing waits for a later step
                             Box::pin(self.update_schema(tx, limits, &module, &[])).await?;
+                            let declared = Arc::clone(tx.registry());
+                            let lost = drop_retired_models(tx, &declared, &module)
+                                .await
+                                .map_err(step_error(&module, ModuleStep::Schema, None))?;
+                            self.retired_tables.extend(lost);
                         }
                         let mode = ConvertMode::Init;
                         let demo = Box::pin(self.load_files(
@@ -6104,6 +6122,11 @@ impl<'s> Run<'s> {
             refuse_orphaning_uninstall(tx, &removing, &names, self.system.parts.loader.is_some())
                 .await?;
             let dropped_tables = drop_removed_schema(tx, &old, &removing).await?;
+            // An addon uninstalled before its upgrade ran still has the tables it retired.
+            for module in &removing {
+                let lost = drop_retired_models(tx, &old, module).await?;
+                self.retired_tables.extend(lost);
+            }
             tx.execute(
                 "DELETE FROM ir_model_data WHERE module = ANY($1)",
                 &[&names],
@@ -6243,7 +6266,8 @@ impl<'s> Run<'s> {
             .sql_objects()
             .objects()
             .iter()
-            .any(|o| o.owner() == module.as_str());
+            .any(|o| o.owner() == module.as_str())
+            || registry.sql_objects().retires(module.as_str());
         if ids.is_empty() && declares_sql_objects {
             // no table model to sync, but SQL objects to install (plan D9)
             tx.init_sql_objects_subset(&options).await.map_err(|e| {
@@ -8155,28 +8179,136 @@ async fn drop_removed_schema(
             forget_generated_provenance(tx, &schema, &tables, &columns).await?;
             Ok(tables)
         }
-        Err(e) => {
-            // `2BP01` (dependent objects still exist): PostgreSQL's detail names them. Without
-            // the detail the database error is returned as it is.
-            let blocked = (e.sqlstate() == Some("2BP01"))
-                .then(|| std::error::Error::source(&e))
-                .flatten()
-                .and_then(|s| s.downcast_ref::<tokio_postgres::Error>())
-                .and_then(tokio_postgres::Error::as_db_error)
-                .and_then(|db| {
-                    db.detail()
-                        .map(|detail| (db.message().to_owned(), detail.replace('\n', "; ")))
-                });
-            match blocked {
-                Some((message, detail)) => Err(Error::SchemaDropBlocked {
-                    modules: removing.to_vec(),
-                    message,
-                    detail,
-                }),
-                None => Err(e.into()),
-            }
-        }
+        Err(e) => Err(schema_drop_error(e, removing)),
     }
+}
+
+/// The error of a refused drop. `2BP01` (dependent objects still exist) becomes
+/// [`Error::SchemaDropBlocked`] with PostgreSQL's detail, which names them. Without the detail
+/// the database error is returned as it is.
+fn schema_drop_error(e: erp_fields::Error, modules: &[ModuleName]) -> Error {
+    let blocked = (e.sqlstate() == Some("2BP01"))
+        .then(|| std::error::Error::source(&e))
+        .flatten()
+        .and_then(|s| s.downcast_ref::<tokio_postgres::Error>())
+        .and_then(tokio_postgres::Error::as_db_error)
+        .and_then(|db| {
+            db.detail()
+                .map(|detail| (db.message().to_owned(), detail.replace('\n', "; ")))
+        });
+    match blocked {
+        Some((message, detail)) => Error::SchemaDropBlocked {
+            modules: modules.to_vec(),
+            message,
+            detail,
+        },
+        None => e.into(),
+    }
+}
+
+/// Drop the tables of the models `module` retired
+/// ([`SqlObjectManifest::retired_models`], read from `declared`: the registry that still has the
+/// module) with their rows, and the models' reflection records and external ids, in the
+/// operation's transaction. One `DROP TABLE` without `CASCADE`: a foreign key or a view of
+/// something that stays stops the operation ([`Error::SchemaDropBlocked`]). A table that is
+/// already gone is skipped, so a later upgrade finds nothing to do. Returns each dropped table
+/// with the number of rows it held.
+async fn drop_retired_models(
+    tx: &mut Transaction,
+    declared: &Registry,
+    module: &ModuleName,
+) -> Result<Vec<(String, i64)>> {
+    let registry = Arc::clone(tx.registry());
+    let retired = declared.sql_objects().retired_models(module.as_str());
+    let mut lost = Vec::new();
+    if retired.is_empty() {
+        return Ok(lost);
+    }
+    let schema = current_schema(tx).await?;
+    // the lock of every schema change of the module system; free when this step holds it already
+    tx.query(erp_sql::ddl::SCHEMA_LOCK, &[]).await?;
+    let names: Vec<&str> = retired.iter().map(|(_, table)| *table).collect();
+    let found = tx
+        .query(
+            "SELECT u.t FROM unnest($2::text[]) AS u(t) WHERE \
+             to_regclass(quote_ident($1) || '.' || quote_ident(u.t)) IS NOT NULL ORDER BY u.t",
+            &[&schema, &names],
+        )
+        .await?;
+    let mut tables = Vec::with_capacity(found.len());
+    for row in &found {
+        let table: String = row.try_get(0).map_err(|e| Error::InvariantViolation {
+            message: format!("retired table name: {e}"),
+        })?;
+        tables.push(table);
+    }
+    if !tables.is_empty() {
+        let quoted: Vec<String> = tables
+            .iter()
+            .map(|t| format!("{}.{}", erp_sql::quote(&schema), erp_sql::quote(t)))
+            .collect();
+        // What is lost is said before it is: the rows cannot be brought back after the commit.
+        for (table, quoted) in tables.iter().zip(&quoted) {
+            let rows = tx
+                .query(&format!("SELECT count(*) FROM {quoted}"), &[])
+                .await?;
+            let count: i64 = rows
+                .first()
+                .ok_or_else(|| Error::InvariantViolation {
+                    message: format!("count of retired table {table} returned no row"),
+                })?
+                .try_get(0)
+                .map_err(|e| Error::InvariantViolation {
+                    message: format!("count of retired table {table}: {e}"),
+                })?;
+            lost.push((table.clone(), count));
+        }
+        let said: Vec<String> = lost
+            .iter()
+            .map(|(table, rows)| format!("{table} ({rows} rows)"))
+            .collect();
+        tracing::warn!(
+            target: "erp::modules",
+            "upgrade of {module}: dropping the tables of its retired models: {}",
+            said.join(", ")
+        );
+        // One statement: foreign keys between the retired tables do not block each other.
+        tx.batch(&format!("DROP TABLE {}", quoted.join(", ")))
+            .await
+            .map_err(|e| schema_drop_error(e, std::slice::from_ref(module)))?;
+        forget_generated_provenance(tx, &schema, &tables, &[]).await?;
+        delete_steps_of_dropped_tables(tx, &tables).await?;
+    }
+    if registry.model("ir.model").is_none() || registry.model("ir.model.fields").is_none() {
+        return Ok(lost);
+    }
+    // The reflection records, as `reflect_models` wrote them: the external ids first (with those
+    // of the records the tables held), then the model rows. Their fields, selections, access rows
+    // and defaults go by their foreign keys.
+    let models: Vec<&str> = retired.iter().map(|(model, _)| *model).collect();
+    if registry.model("ir.model.data").is_some() {
+        let selections = if registry.model("ir.model.fields.selection").is_some() {
+            " OR (d.model = 'ir.model.fields.selection' AND d.res_id IN (SELECT s.id FROM \
+             ir_model_fields_selection s JOIN ir_model_fields f ON f.id = s.field_id WHERE \
+             f.model = ANY($1)))"
+        } else {
+            ""
+        };
+        tx.execute(
+            &format!(
+                "DELETE FROM ir_model_data d WHERE d.model = ANY($1) OR (d.model = 'ir.model' AND \
+                 d.res_id IN (SELECT id FROM ir_model WHERE model = ANY($1))) OR (d.model = \
+                 'ir.model.fields' AND d.res_id IN (SELECT id FROM ir_model_fields WHERE model = \
+                 ANY($1))){selections}"
+            ),
+            &[&models],
+        )
+        .await?;
+    }
+    tx.execute("DELETE FROM ir_model WHERE model = ANY($1)", &[&models])
+        .await?;
+    tx.invalidate_all().await?;
+    Ok(lost)
 }
 
 /// The error of `CREATE EXTENSION <name>`: for a missing privilege (`42501`), the message names
