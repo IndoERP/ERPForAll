@@ -69,8 +69,11 @@
             </group>
             <group>
               <field name="start_date" readonly="state != 'draft'"/>
-              <field name="period_months" readonly="state != 'draft'"/>
-              <field name="total_periods" readonly="state != 'draft'"/>
+              <field name="allocation_method" readonly="state != 'draft'"/>
+              <field name="end_date" readonly="state != 'draft'" invisible="allocation_method != 'daily'" required="allocation_method == 'daily'"/>
+              <field name="period_months" readonly="state != 'draft'" invisible="allocation_method == 'daily'"/>
+              <!-- the daily method counts the periods itself when the schedule starts -->
+              <field name="total_periods" readonly="state != 'draft' or allocation_method == 'daily'" invisible="allocation_method == 'daily' and state == 'draft'"/>
               <field name="total_amount" readonly="state != 'draft'"/>
               <field name="posted_periods" readonly="1"/>
               <field name="next_date" readonly="1"/>

@@ -304,6 +304,83 @@ async fn a_locked_period_posts_later_and_the_plan_keeps_its_dates() {
     h.cleanup().await.unwrap();
 }
 
+fn daily_terms(b: &Books, start: Date, end: Date, total: &str) -> RawVals {
+    terms(b, 12, total)
+        .set_cell("allocation_method", Cell::Str("daily".into()))
+        .set_cell("start_date", Cell::Date(start))
+        .set_cell("end_date", Cell::Date(end))
+}
+
+#[tokio::test]
+async fn a_daily_schedule_plans_the_fiscal_periods_between_its_dates() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx, "Daily schedule").await;
+    let vals = daily_terms(&b, d(2024, 1, 15), d(2024, 4, 14), "910");
+    let schedule = schedule(&mut tx, &b, vals).await;
+    schedule
+        .call::<_, ()>(&mut tx, "action_start", ())
+        .await
+        .unwrap();
+    // 17 + 29 + 31 + 14 days, each period dated on its last day of service
+    assert_eq!(
+        periods(&mut tx, &schedule).await,
+        vec![
+            (1, d(2024, 1, 31), dec("170"), "planned".to_owned(), None),
+            (2, d(2024, 2, 29), dec("290"), "planned".to_owned(), None),
+            (3, d(2024, 3, 31), dec("310"), "planned".to_owned(), None),
+            (4, d(2024, 4, 14), dec("140"), "planned".to_owned(), None),
+        ]
+    );
+    assert_eq!(
+        progress(&mut tx, &schedule).await,
+        ("running".to_owned(), 0, Some(d(2024, 1, 31)), None)
+    );
+    let counted: i32 = tx
+        .query(
+            "SELECT total_periods FROM account_recurring_entry WHERE id = $1",
+            &[&schedule.ids()[0]],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(counted, 4);
+    for _ in 0..4 {
+        schedule
+            .call::<_, ()>(&mut tx, "action_post_next_entry", ())
+            .await
+            .unwrap();
+    }
+    assert_eq!(progress(&mut tx, &schedule).await.0, "done");
+
+    let model = co_env(&tx, b.company)
+        .records("account.recurring.entry")
+        .unwrap();
+    for bad in [
+        daily_terms(&b, d(2024, 1, 15), d(2024, 1, 14), "910"),
+        terms(&b, 12, "910").set_cell("allocation_method", Cell::Str("daily".into())),
+    ] {
+        let refused = model.create(&mut tx, vec![bad]).await.unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Validation, "{refused}");
+    }
+    // eleven years of months are more than the administrator's bound (120 unless changed)
+    let vals = daily_terms(&b, d(2024, 1, 1), d(2034, 12, 31), "1320");
+    let long = self::schedule(&mut tx, &b, vals).await;
+    let refused = long
+        .call::<_, ()>(&mut tx, "action_start", ())
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("account.deferral_max_periods")
+            && refused.to_string().contains("132"),
+        "{refused}"
+    );
+    assert!(periods(&mut tx, &long).await.is_empty());
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
 #[tokio::test]
 async fn terms_a_schedule_cannot_run_with_are_refused() {
     let h = harness().await;

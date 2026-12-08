@@ -12,6 +12,7 @@ use erp_sdk::Operation;
 use erp_sdk::money::Increment;
 use erp_sdk::prelude::*;
 
+use crate::fiscal::settings::FiscalCalendar;
 use crate::moves::post::strip_default_context;
 use crate::moves::post_moves;
 
@@ -149,6 +150,22 @@ pub struct AccountRecurringEntry {
     /// Total number of scheduled postings.
     #[field(integer, required = true, default = 12, string = "Total Periods")]
     pub total_periods: i32,
+    /// How the total is spread over the periods. The daily method plans one period for every
+    /// fiscal period between the start and end dates and counts `total_periods` itself.
+    #[field(
+        selection,
+        selection = [
+            ("equal", "Equal installments"),
+            ("daily", "By days in each fiscal period"),
+        ],
+        required = true,
+        default = "equal",
+        string = "Allocation"
+    )]
+    pub allocation_method: Option<Arc<str>>,
+    /// Last day of the service period, for the daily method.
+    #[field(date, string = "End Date")]
+    pub end_date: Option<Date>,
     /// Total amount recognized across all periods.
     #[field(monetary, currency_field = "currency_id", string = "Total Amount")]
     pub total_amount: Decimal,
@@ -333,7 +350,10 @@ impl AccountRecurringEntry {
         "total_periods",
         "period_months",
         "debit_account_id",
-        "credit_account_id"
+        "credit_account_id",
+        "allocation_method",
+        "start_date",
+        "end_date"
     )]
     async fn _check_terms(
         this: &RecordSet<AccountRecurringEntry>,
@@ -343,11 +363,14 @@ impl AccountRecurringEntry {
         let rows = tx
             .query(
                 "SELECT COALESCE(name, '')::text, COALESCE(total_amount, 0) < 0, \
-                        COALESCE(total_periods, 0) < 1 OR COALESCE(period_months, 0) < 1 \
+                        COALESCE(total_periods, 0) < 1 OR COALESCE(period_months, 0) < 1, \
+                        debit_account_id = credit_account_id \
                  FROM account_recurring_entry \
                  WHERE id = ANY($1::int8[]) \
                    AND (COALESCE(total_amount, 0) < 0 OR COALESCE(total_periods, 0) < 1 \
-                        OR COALESCE(period_months, 0) < 1 OR debit_account_id = credit_account_id) \
+                        OR COALESCE(period_months, 0) < 1 OR debit_account_id = credit_account_id \
+                        OR (allocation_method = 'daily' \
+                            AND (end_date IS NULL OR end_date < start_date))) \
                  ORDER BY id LIMIT 1",
                 &[&this.ids()],
             )
@@ -360,8 +383,10 @@ impl AccountRecurringEntry {
             "its total amount cannot be negative"
         } else if row.try_get::<_, bool>(2).map_err(db)? {
             "total periods and interval months must be at least 1"
-        } else {
+        } else if row.try_get::<_, Option<bool>>(3).map_err(db)? == Some(true) {
             "its debit and credit accounts must differ"
+        } else {
+            "the daily method needs an end date on or after the start date"
         };
         Err(Error::validation(format!(
             "Schedule {name:?} cannot be saved: {reason}."
@@ -416,7 +441,7 @@ impl AccountRecurringEntry {
             .query(
                 "SELECT state::text, COALESCE(total_amount, 0), COALESCE(total_periods, 0), \
                         COALESCE(period_months, 0), start_date, currency_id::int8, \
-                        entry_kind::text \
+                        entry_kind::text, allocation_method::text, end_date, company_id::int8 \
                  FROM account_recurring_entry WHERE id = $1 FOR UPDATE",
                 &[&rid],
             )
@@ -442,12 +467,13 @@ impl AccountRecurringEntry {
         }
         let start = start.ok_or_else(|| Error::validation("Start Date is required."))?;
         let max = settings::max_periods(tx).await?;
-        if periods > max {
-            return Err(Error::user(format!(
-                "A schedule is planned for at most {max} periods (system parameter {}).",
+        let over = |periods: i64| {
+            Error::user(format!(
+                "A schedule is planned for at most {max} periods (system parameter {}), not \
+                 {periods}.",
                 settings::MAX_PERIODS
-            )));
-        }
+            ))
+        };
         let currency_id: i64 = row
             .try_get::<_, Option<i64>>(5)
             .map_err(db)?
@@ -456,28 +482,48 @@ impl AccountRecurringEntry {
         let currency = RecId::from_real(currency_id)
             .ok_or_else(|| Error::invariant("Invalid schedule currency id."))?;
         let rounding = RoundingTable::load(rec.env(), tx, &[currency]).await?;
-        let planned = plan::equal(
-            total,
-            periods,
-            interval,
-            start,
-            rounding.get(currency)?.increment(),
-        )?;
+        let increment = rounding.get(currency)?.increment();
+        let planned = if row.try_get::<_, String>(7).map_err(db)? == "daily" {
+            let end = row
+                .try_get::<_, Option<Date>>(8)
+                .map_err(db)?
+                .ok_or_else(|| Error::validation("End Date is required for the daily method."))?;
+            // the fiscal periods are those of the company's root, as everywhere in the ledger
+            let (root, _) =
+                crate::fiscal::ensure::company_tree(tx, row.try_get(9).map_err(db)?).await?;
+            let year_end = FiscalCalendar::read(tx, root).await?.year_end();
+            let count = plan::fiscal_periods(start, end, &year_end)?;
+            if count > i64::from(max) {
+                return Err(over(count));
+            }
+            plan::daily(total, start, end, &year_end, increment)?
+        } else {
+            if periods > max {
+                return Err(over(i64::from(periods)));
+            }
+            plan::equal(total, periods, interval, start, increment)?
+        };
+        let first = planned
+            .first()
+            .ok_or_else(|| Error::invariant("A started schedule plans at least one period."))?
+            .date;
+        let count = i32::try_from(planned.len())
+            .map_err(|_| Error::invariant("A schedule plans more periods than it can count."))?;
         let uid = rec.env().uid();
         history::plan_periods(tx, rid, 1, currency_id, &kind, uid, &planned).await?;
         tx.execute(
             "UPDATE account_recurring_entry \
-             SET state = 'running', next_date = $2, \
+             SET state = 'running', next_date = $2, total_periods = $4, \
                  write_uid = $3, write_date = now() AT TIME ZONE 'UTC' \
              WHERE id = $1 AND state = 'draft'",
-            &[&rid, &start, &uid],
+            &[&rid, &first, &uid, &count],
         )
         .await?;
         tx.invalidate_model("account.recurring.period", None)
             .await?;
         tx.invalidate_records(
             rec.as_records(),
-            Some(&["state", "next_date", "issued_period_ids"]),
+            Some(&["state", "next_date", "total_periods", "issued_period_ids"]),
         )
         .await
     }
