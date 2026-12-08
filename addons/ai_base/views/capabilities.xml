@@ -91,4 +91,11 @@
   <menuitem id="workspace_skills_menu" name="Skills" parent="workspace_configuration_menu" action="skill_catalog_action" groups="base.group_system" sequence="20"/>
   <menuitem id="workspace_import_tool_menu" name="Import Tool" parent="workspace_configuration_menu" action="import_tool_action" groups="base.group_system" sequence="30"/>
   <menuitem id="workspace_import_skill_menu" name="Import Skill" parent="workspace_configuration_menu" action="import_skill_action" groups="base.group_system" sequence="40"/>
+  <record id="tools_menu" model="ir.ui.menu"><field name="web_icon">lucide:wrench</field></record>
+  <record id="skills_menu" model="ir.ui.menu"><field name="web_icon">lucide:book-open</field></record>
+  <record id="workspace_configuration_menu" model="ir.ui.menu"><field name="web_icon">lucide:settings</field></record>
+  <record id="workspace_tools_menu" model="ir.ui.menu"><field name="web_icon">lucide:wrench</field></record>
+  <record id="workspace_skills_menu" model="ir.ui.menu"><field name="web_icon">lucide:book-open</field></record>
+  <record id="workspace_import_tool_menu" model="ir.ui.menu"><field name="web_icon">lucide:download</field></record>
+  <record id="workspace_import_skill_menu" model="ir.ui.menu"><field name="web_icon">lucide:download</field></record>
 </erp>

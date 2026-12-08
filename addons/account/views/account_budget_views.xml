@@ -400,5 +400,6 @@
   <record id="menu_account_budget" model="ir.ui.menu"><field name="web_icon">lucide:trending-up</field></record>
   <record id="menu_account_budget_amendment" model="ir.ui.menu"><field name="web_icon">lucide:notebook-pen</field></record>
   <record id="menu_account_budget_commitment" model="ir.ui.menu"><field name="web_icon">lucide:lock</field></record>
+  <record id="menu_budget_account_group" model="ir.ui.menu"><field name="web_icon">lucide:layers</field></record>
   <record id="menu_account_budget_profile" model="ir.ui.menu"><field name="web_icon">lucide:shield-check</field></record>
 </erp>

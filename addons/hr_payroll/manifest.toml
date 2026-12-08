@@ -1,6 +1,6 @@
 name = "Payroll"
 summary = "Compute and approve employee pay using salary structures and exact Luau formulas"
-version = "1.1.0"
+version = "1.1.1"
 license = "MIT OR Apache-2.0"
 author = "ERPForAll"
 category = "Human Resources/Employees"

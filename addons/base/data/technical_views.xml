@@ -1126,6 +1126,7 @@
   <record id="technical_modules_menu" model="ir.ui.menu"><field name="web_icon">lucide:boxes</field></record>
   <record id="technical_modules_act_menu" model="ir.ui.menu"><field name="web_icon">lucide:boxes</field></record>
   <record id="technical_automation_menu" model="ir.ui.menu"><field name="web_icon">lucide:workflow</field></record>
+  <record id="technical_cron_menu" model="ir.ui.menu"><field name="web_icon">lucide:timer</field></record>
   <record id="technical_jobs_menu" model="ir.ui.menu"><field name="web_icon">lucide:server</field></record>
   <record id="technical_job_runs_menu" model="ir.ui.menu"><field name="web_icon">lucide:clock</field></record>
   <record id="technical_jobs_settings_menu" model="ir.ui.menu"><field name="web_icon">lucide:sliders-horizontal</field></record>

@@ -400,9 +400,11 @@
   <record id="menu_finance_receivables" model="ir.ui.menu"><field name="web_icon">lucide:contact</field></record>
   <record id="menu_action_move_out_invoice_type" model="ir.ui.menu"><field name="web_icon">lucide:receipt-text</field></record>
   <record id="menu_action_move_out_refund_type" model="ir.ui.menu"><field name="web_icon">lucide:undo-2</field></record>
+  <record id="menu_action_move_out_receipt_type" model="ir.ui.menu"><field name="web_icon">lucide:receipt</field></record>
   <record id="menu_finance_payables" model="ir.ui.menu"><field name="web_icon">lucide:handshake</field></record>
   <record id="menu_action_move_in_invoice_type" model="ir.ui.menu"><field name="web_icon">lucide:receipt-text</field></record>
   <record id="menu_action_move_in_refund_type" model="ir.ui.menu"><field name="web_icon">lucide:undo-2</field></record>
+  <record id="menu_action_move_in_receipt_type" model="ir.ui.menu"><field name="web_icon">lucide:receipt</field></record>
   <record id="view_account_move_reversal_form" model="ir.ui.view">
     <field name="name">account.move.reversal.form</field>
     <field name="model">account.move.reversal</field>

@@ -29,4 +29,6 @@
   <record id="entitlement_action" model="ir.actions.act_window"><field name="name">Entitlement reconciliations</field><field name="res_model">hr.leave.history.activation</field><field name="view_mode">list,form</field></record>
   <menuitem id="menu_history" name="Historical leave" parent="menu_root" action="history_action" sequence="80" groups="hr.group_hr_user"/>
   <menuitem id="menu_entitlement_history" name="Entitlement reconciliations" parent="menu_root" action="entitlement_action" sequence="81" groups="hr.group_hr_user"/>
+  <record id="menu_history" model="ir.ui.menu"><field name="web_icon">lucide:archive</field></record>
+  <record id="menu_entitlement_history" model="ir.ui.menu"><field name="web_icon">lucide:scale</field></record>
 </erp>

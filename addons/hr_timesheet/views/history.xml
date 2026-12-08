@@ -25,4 +25,5 @@
   </record>
   <menuitem id="history_menu" name="Historical Time Entries" parent="root" action="history_action"
     sequence="41" groups="hr.group_hr_manager"/>
+  <record id="history_menu" model="ir.ui.menu"><field name="web_icon">lucide:archive</field></record>
 </erp>
