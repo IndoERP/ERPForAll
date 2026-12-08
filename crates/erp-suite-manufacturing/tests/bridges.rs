@@ -553,6 +553,9 @@ async fn validate_movement(tx: &mut Transaction, transfer: &Records, quantity: i
             .set_cell("quantity", Cell::Decimal(quantity.into())),
     )
     .await;
+    // Entering the quantity reserves it at the source. Validation is a later request: a
+    // transaction that holds the source balance may not lock a destination key below it.
+    tx.commit().await.unwrap();
     transfer
         .related(tx, "picking_id")
         .await
