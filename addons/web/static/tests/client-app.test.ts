@@ -1,7 +1,7 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 import { entryUrl } from "./support/entry-url.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { registerFieldWidget, registerDebugItemProvider, configureClientTemplates, registerCommandCategory, commandCategories, registerCommandProvider, commandProviders, resolveFieldWidget } from "../src/client/registry.js";
+import { registerClientAction, registerFieldWidget, registerDebugItemProvider, configureClientTemplates, registerCommandCategory, commandCategories, registerCommandProvider, commandProviders, resolveFieldWidget } from "../src/client/registry.js";
 import { RecordForm } from "../src/client/record-form.js";
 import { HumanApp } from "../src/client/app.js";
 import { describeViews } from "../src/client/metadata.js";
@@ -4221,8 +4221,16 @@ test("a list-only action has no open cell, no New button and no row navigation",
   expect(root.querySelector(".notification-danger, .client-notification[data-level=danger]")).toBeNull();
 });
 
-test("a menu wizard stays above the list until its button opens the result record", async () => {
-  history.replaceState(null, "", "/erp/action-20?menu=11");
+// From the home page no action is under the dialog: its result then opens from the dialog's own menu action.
+test.each([
+  ["a list", "/erp/action-20?menu=11", "record"],
+  ["the home page", "/erp", "record"],
+  ["the home page", "/erp", "screen"],
+] as const)("a menu wizard stays above %s (%s) until its button opens the result %s", async (_page, address, opens) => {
+  const home = address === "/erp";
+  let screen: unknown;
+  if (opens === "screen") registerClientAction("test.lead_report", { create: async env => { screen = env.action; return { dispose() {} }; } });
+  history.replaceState(null, "", address);
   const wizardDescription = {
     ...description,
     model: "test.wizard",
@@ -4258,7 +4266,9 @@ test("a menu wizard stays above the list until its button opens the result recor
             : actionMetadata(path, { wire_major: 1, id: 20, name: "Leads", model: "test.note", target: "current", views: [{ id: 2, type: "list" }, { id: 1, type: "form" }], domain: null, context: null }, description))
       : path.endsWith("get_views") ? (path.includes("test.wizard/") ? wizardDescription : description)
       : path.endsWith("erp_normalize_action_result") && body["result"] === "submitted"
-        ? { wire_major: 1, result: { kind: "current_window", name: "Submitted lead", model: "test.note", res_id: 51, views: [{ id: 1, type: "form" }], domain: [["id", "=", 51]], context: {} } }
+        ? { wire_major: 1, result: opens === "screen"
+            ? { kind: "client", id: 40, name: "Lead report", tag: "test.lead_report", params: { lead: 51 } }
+            : { kind: "current_window", name: "Submitted lead", model: "test.note", res_id: 51, views: [{ id: 1, type: "form" }], domain: [["id", "=", 51]], context: {} } }
       : path.endsWith("erp_normalize_action_result")
         ? { wire_major: 1, result: { kind: "window", name: "Submit Lead", model: "test.wizard", res_id: null, views: [{ id: 1, type: "form" }], context: {} } }
       : path.endsWith("default_get") ? { name: "New lead" }
@@ -4273,23 +4283,29 @@ test("a menu wizard stays above the list until its button opens the result recor
   const root = host();
   app = new HumanApp(root, bootstrap);
   await app.start();
-  await vi.waitFor(() => expect(root.querySelector("table[aria-label=Records] tbody tr")).not.toBeNull());
-  const submitItem = [...root.querySelectorAll<HTMLElement>("button, a")].find(node => node.textContent?.trim() === "Submit Lead");
-  expect(submitItem).toBeDefined();
-  submitItem!.click();
+  if (!home) await vi.waitFor(() => expect(root.querySelector("table[aria-label=Records] tbody tr")).not.toBeNull());
+  const submitItem = await vi.waitFor(() => {
+    const item = [...root.querySelectorAll<HTMLElement>("button, a")].find(node => node.textContent?.trim() === "Submit Lead");
+    expect(item).toBeDefined();
+    return item!;
+  });
+  submitItem.click();
   const submit = await vi.waitFor(() => {
     const button = document.querySelector<HTMLButtonElement>('.wizard-dialog [data-focus-key="button:submit"]');
     expect(button).not.toBeNull();
     return button!;
   });
   expect(document.querySelector(".wizard-dialog")?.textContent).toContain("Submit Lead");
-  expect(entryUrl().pathname).toBe("/erp/action-20");
-  expect(root.querySelector("table[aria-label=Records] tbody tr")?.textContent).toContain("Existing Lead");
+  expect(entryUrl().pathname).toBe(home ? "/erp" : "/erp/action-20");
+  if (!home) expect(root.querySelector("table[aria-label=Records] tbody tr")?.textContent).toContain("Existing Lead");
   expect(root.querySelector(".notification-danger, .client-notification[data-level=danger]")).toBeNull();
   submit.click();
-  await vi.waitFor(() => expect(root.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe("Submitted lead"));
+  if (opens === "screen") await vi.waitFor(() => expect(screen).toMatchObject({ tag: "test.lead_report", params: { lead: 51 } }));
+  else await vi.waitFor(() => expect(root.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe("Submitted lead"));
   expect(document.querySelector(".wizard-dialog")).toBeNull();
+  expect(entryUrl().pathname).toBe(home ? "/erp/action-25" : "/erp/action-20");
   expect(entryUrl().searchParams.get("method_action")).not.toBeNull();
+  expect(root.querySelector(".notification-danger, .client-notification[data-level=danger]")).toBeNull();
 });
 
 test("Control+C on Mac opens New from the list and dirty form shortcuts are anchored to their buttons", async () => {

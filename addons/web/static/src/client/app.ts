@@ -328,6 +328,8 @@ export class HumanApp {
   private service: ServiceController | undefined;
   /** Client action results kept for their route (`client:<n>`), bounded; and the state each client action left. */
   private readonly clientResults = new Map<string, ClientResult>();
+  /** The menu action of a dialog opened over a page without an action (the home page): what its result opens from. */
+  private readonly dialogAnchors = new WeakMap<WizardDialog, Route>();
   private readonly clientStates = new Map<string, unknown>();
   private readonly clientResultPage = newRequestId();
   private clientCounter = 0;
@@ -2982,7 +2984,7 @@ export class HumanApp {
     }
     if (pendingDialog && !this.expired && this.generation === previousGeneration) {
       const origin = { ...this.current };
-      await this.openWindowDialog(
+      const dialog = await this.openWindowDialog(
         pendingDialog,
         undefined,
         previousGeneration,
@@ -2995,6 +2997,7 @@ export class HumanApp {
         undefined,
         this.context,
       );
+      if (dialog && !origin.action && route.action) this.dialogAnchors.set(dialog, { action: route.action, ...(route.menu ? { menu: route.menu } : {}) });
     }
   }
 
@@ -5845,8 +5848,14 @@ export class HumanApp {
     return button(entry.originLabel, () => this.run(() => this.navigate({ ...entry.origin })), "link breadcrumb-origin");
   }
 
+  /** The page a result opens from: the current page, or the dialog's own menu action when the page under the dialog has none. */
+  private resultOrigin(anchor?: Route): Route {
+    return this.current.action === undefined && anchor ? { ...this.current, ...anchor } : { ...this.current };
+  }
+
   private async consumeAction(result: ActionResult, caller: RecordState, binding: Binding, refresh: () => Promise<void>, source?: WizardDialog, callerContext = this.context, resubmit?: Resubmission): Promise<void> {
     if (!this.live(binding)) return;
+    const anchor = source && this.dialogAnchors.get(source);
     if (result.kind === "notification") {
       if (source && !result.then_close) source.notify(result);
       else this.messages.notifications.add(result.message, { ...(result.title ? { title: result.title } : {}), level: result.level });
@@ -5883,7 +5892,7 @@ export class HumanApp {
       if (!source && (!invocation || invocation.caller !== caller || invocation.generation !== binding)) throw new ClientError("validation", "The action's source is no longer available for navigation.");
       const context = { ...callerContext, active_model: caller.model, active_id: caller.id,
         active_ids: caller.id === undefined ? [] : [caller.id], ...result.context };
-      const origin = { ...this.current };
+      const origin = this.resultOrigin(anchor);
       // The way back names the page the result opens from: its record, or its own crumb (a dialog the user menu opened
       // has no caller on the page, and its own record is not that page).
       const page = this.record, name = page?.values["display_name"] ?? page?.values["name"];
@@ -5913,7 +5922,7 @@ export class HumanApp {
       }
       const invocation = source ? undefined : this.pendingInvocation;
       if (!source && (!invocation || invocation.caller !== caller || invocation.generation !== binding)) throw new ClientError("validation", "The action's source is no longer available for navigation.");
-      const origin = { ...this.current }, key = this.keepClientResult(result);
+      const origin = this.resultOrigin(anchor), key = this.keepClientResult(result);
       try { await this.navigate({ action: origin.action, menu: origin.menu, cids: origin.cids, method_action: key }, false, false, invocation); }
       catch (error) { this.clientResults.delete(key); if (!source || this.live(binding)) await refresh(); throw error; }
       return;
@@ -6008,6 +6017,8 @@ export class HumanApp {
         if (this.live(binding)) await refresh();
       }
     });
+    const anchor = source && this.dialogAnchors.get(source);
+    if (anchor) this.dialogAnchors.set(scope, anchor);
     previous?.dispose();
     this.wizard = scope;
     scope.mount();
