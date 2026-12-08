@@ -3,13 +3,15 @@
 //! deferred revenue recognition, and prepaid expense amortization.
 
 pub(crate) mod history;
+pub(crate) mod plan;
+pub(crate) mod settings;
+pub mod upgrade;
 
 use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable};
 use erp_sdk::Operation;
 use erp_sdk::money::Increment;
 use erp_sdk::prelude::*;
 
-use crate::fiscal::calendar::add_months;
 use crate::moves::post::strip_default_context;
 use crate::moves::post_moves;
 
@@ -186,7 +188,7 @@ pub struct AccountRecurringEntry {
         inverse_name = "entry_id",
         readonly = true,
         copy = false,
-        string = "Issued Periods"
+        string = "Recognition Periods"
     )]
     pub issued_period_ids: Vec<RecId>,
     /// The original nominal plan and signed opening basis are retained on the evidence.
@@ -324,6 +326,48 @@ impl AccountRecurringEntry {
         sup.call(tx, this.as_records(), (vals,)).await
     }
 
+    /// Terms a schedule can never run with are refused when it is saved; a positive amount and
+    /// the period bound are checked when it starts.
+    #[constrains(
+        "total_amount",
+        "total_periods",
+        "period_months",
+        "debit_account_id",
+        "credit_account_id"
+    )]
+    async fn _check_terms(
+        this: &RecordSet<AccountRecurringEntry>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        tx.flush().await?;
+        let rows = tx
+            .query(
+                "SELECT COALESCE(name, '')::text, COALESCE(total_amount, 0) < 0, \
+                        COALESCE(total_periods, 0) < 1 OR COALESCE(period_months, 0) < 1 \
+                 FROM account_recurring_entry \
+                 WHERE id = ANY($1::int8[]) \
+                   AND (COALESCE(total_amount, 0) < 0 OR COALESCE(total_periods, 0) < 1 \
+                        OR COALESCE(period_months, 0) < 1 OR debit_account_id = credit_account_id) \
+                 ORDER BY id LIMIT 1",
+                &[&this.ids()],
+            )
+            .await?;
+        let Some(row) = rows.first() else {
+            return Ok(());
+        };
+        let name: String = row.try_get(0).map_err(db)?;
+        let reason = if row.try_get::<_, bool>(1).map_err(db)? {
+            "its total amount cannot be negative"
+        } else if row.try_get::<_, bool>(2).map_err(db)? {
+            "total periods and interval months must be at least 1"
+        } else {
+            "its debit and credit accounts must differ"
+        };
+        Err(Error::validation(format!(
+            "Schedule {name:?} cannot be saved: {reason}."
+        )))
+    }
+
     #[method(override)]
     async fn unlink(
         this: &RecordSet<AccountRecurringEntry>,
@@ -351,10 +395,13 @@ impl AccountRecurringEntry {
                 }
             }
         }
+        // A plan that posted nothing goes with its schedule; a posted period keeps it.
+        history::drop_plan(tx, &this.ids()).await?;
         sup.call(tx, this.as_records(), ()).await
     }
 
-    /// Activates the schedule and sets `next_date = start_date`.
+    /// Activates the schedule: plans every period (date and amount) and sets `next_date` to the
+    /// first one.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_start(
@@ -368,7 +415,8 @@ impl AccountRecurringEntry {
         let rows = tx
             .query(
                 "SELECT state::text, COALESCE(total_amount, 0), COALESCE(total_periods, 0), \
-                        COALESCE(period_months, 0), start_date \
+                        COALESCE(period_months, 0), start_date, currency_id::int8, \
+                        entry_kind::text \
                  FROM account_recurring_entry WHERE id = $1 FOR UPDATE",
                 &[&rid],
             )
@@ -393,20 +441,48 @@ impl AccountRecurringEntry {
             ));
         }
         let start = start.ok_or_else(|| Error::validation("Start Date is required."))?;
+        let max = settings::max_periods(tx).await?;
+        if periods > max {
+            return Err(Error::user(format!(
+                "A schedule is planned for at most {max} periods (system parameter {}).",
+                settings::MAX_PERIODS
+            )));
+        }
+        let currency_id: i64 = row
+            .try_get::<_, Option<i64>>(5)
+            .map_err(db)?
+            .ok_or_else(|| Error::validation("Schedule has no currency."))?;
+        let kind: String = row.try_get(6).map_err(db)?;
+        let currency = RecId::from_real(currency_id)
+            .ok_or_else(|| Error::invariant("Invalid schedule currency id."))?;
+        let rounding = RoundingTable::load(rec.env(), tx, &[currency]).await?;
+        let planned = plan::equal(
+            total,
+            periods,
+            interval,
+            start,
+            rounding.get(currency)?.increment(),
+        )?;
         let uid = rec.env().uid();
+        history::plan_periods(tx, rid, 1, currency_id, &kind, uid, &planned).await?;
         tx.execute(
             "UPDATE account_recurring_entry \
-             SET state = 'running', next_date = COALESCE(next_date, $2), \
+             SET state = 'running', next_date = $2, \
                  write_uid = $3, write_date = now() AT TIME ZONE 'UTC' \
              WHERE id = $1 AND state = 'draft'",
             &[&rid, &start, &uid],
         )
         .await?;
-        tx.invalidate_records(rec.as_records(), Some(&["state", "next_date"]))
-            .await
+        tx.invalidate_model("account.recurring.period", None)
+            .await?;
+        tx.invalidate_records(
+            rec.as_records(),
+            Some(&["state", "next_date", "issued_period_ids"]),
+        )
+        .await
     }
 
-    /// Generates and posts the next periodic journal entry and advances the schedule.
+    /// Posts the next planned period as a journal entry and advances the schedule.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_post_next_entry(
@@ -420,10 +496,10 @@ impl AccountRecurringEntry {
         let rows = tx
             .query(
                 "SELECT state::text, COALESCE(posted_periods, 0), COALESCE(total_periods, 0), \
-                        COALESCE(total_amount, 0), COALESCE(period_months, 0), \
-                        COALESCE(next_date, start_date), COALESCE(name, 'Recurring Entry')::text, \
+                        COALESCE(name, 'Recurring Entry')::text, \
                         company_id::int8, currency_id::int8, journal_id::int8, \
-                        debit_account_id::int8, credit_account_id::int8, partner_id::int8, issued_schedule IS NOT NULL \
+                        debit_account_id::int8, credit_account_id::int8, partner_id::int8, \
+                        issued_schedule IS NOT NULL \
                  FROM account_recurring_entry WHERE id = $1 FOR UPDATE",
                 &[&rid],
             )
@@ -437,7 +513,7 @@ impl AccountRecurringEntry {
                 "Start the schedule before posting periodic entries.",
             ));
         }
-        if row.try_get::<_, bool>(13).map_err(db)? {
+        if row.try_get::<_, bool>(10).map_err(db)? {
             return history::post_reserved(tx, rec.as_records(), rid).await;
         }
         let posted: i32 = row.try_get(1).map_err(db)?;
@@ -448,43 +524,44 @@ impl AccountRecurringEntry {
             ));
         }
         let next_idx = posted + 1;
-        let total_amount: Decimal = row.try_get(3).map_err(db)?;
-        let interval: i32 = row.try_get(4).map_err(db)?;
-        let post_date: Date = row
-            .try_get::<_, Option<Date>>(5)
-            .map_err(db)?
-            .ok_or_else(|| Error::validation("Schedule has no posting date."))?;
-        let name: String = row.try_get(6).map_err(db)?;
+        let name: String = row.try_get(3).map_err(db)?;
         let company_id: i64 = row
-            .try_get::<_, Option<i64>>(7)
+            .try_get::<_, Option<i64>>(4)
             .map_err(db)?
             .ok_or_else(|| Error::validation("Schedule has no company."))?;
         let currency_id: i64 = row
-            .try_get::<_, Option<i64>>(8)
+            .try_get::<_, Option<i64>>(5)
             .map_err(db)?
             .ok_or_else(|| Error::validation("Schedule has no currency."))?;
         let journal_id: i64 = row
-            .try_get::<_, Option<i64>>(9)
+            .try_get::<_, Option<i64>>(6)
             .map_err(db)?
             .ok_or_else(|| Error::validation("Schedule has no journal."))?;
         let debit_acc: i64 = row
-            .try_get::<_, Option<i64>>(10)
+            .try_get::<_, Option<i64>>(7)
             .map_err(db)?
             .ok_or_else(|| Error::validation("Schedule has no debit account."))?;
         let credit_acc: i64 = row
-            .try_get::<_, Option<i64>>(11)
+            .try_get::<_, Option<i64>>(8)
             .map_err(db)?
             .ok_or_else(|| Error::validation("Schedule has no credit account."))?;
-        let partner_id: Option<i64> = row.try_get(12).map_err(db)?;
+        let partner_id: Option<i64> = row.try_get(9).map_err(db)?;
+        let planned = tx
+            .query(
+                "SELECT date, amount FROM account_recurring_period \
+                 WHERE entry_id = $1 AND sequence = $2 AND state = 'planned' AND move_id IS NULL",
+                &[&rid, &next_idx],
+            )
+            .await?;
+        let Some(period) = planned.first() else {
+            return Err(Error::user(format!(
+                "Schedule {name:?} has no planned period {next_idx} to post."
+            )));
+        };
+        let post_date: Date = period.try_get(0).map_err(db)?;
+        let amount: Decimal = period.try_get(1).map_err(db)?;
 
         let env = strip_default_context(rec.env()).with_company(company_id)?;
-        let cur_rec = RecId::from_real(currency_id)
-            .ok_or_else(|| Error::invariant("Invalid schedule currency id."))?;
-        let rounding = RoundingTable::load(&env, tx, &[cur_rec]).await?;
-        let inc = rounding.get(cur_rec)?.increment();
-        let amount =
-            compute_deferred_period_amount_inc(total_amount, total_periods, next_idx, inc)?;
-
         let label = format!("{name} ({next_idx}/{total_periods})");
         let mut mvals = RawVals::new();
         mvals.insert("move_type".into(), Cell::Str("entry".into()));
@@ -527,25 +604,34 @@ impl AccountRecurringEntry {
         unchecked_lines.create(tx, vec![dline, cline]).await?;
         post_moves(tx, &env.records("account.move")?.browse([move_id])?).await?;
 
+        // Linked only now: a journal that is already a period's when it is posted is checked as
+        // an adopted original (`history::record_posted`), which this entry is not.
+        let uid = rec.env().uid();
+        tx.execute(
+            "UPDATE account_recurring_period \
+             SET move_id = $3, state = 'posted', \
+                 write_uid = $4, write_date = now() AT TIME ZONE 'UTC' \
+             WHERE entry_id = $1 AND sequence = $2",
+            &[&rid, &next_idx, &move_id, &uid],
+        )
+        .await?;
         let new_state = if next_idx >= total_periods {
             "done"
         } else {
             "running"
         };
-        let next_date = if next_idx >= total_periods {
-            None
-        } else {
-            Some(add_months(post_date, interval)?)
-        };
-        let uid = rec.env().uid();
         tx.execute(
             "UPDATE account_recurring_entry \
-             SET posted_periods = $2, next_date = $3, last_move_id = $4, state = $5, \
-                 write_uid = $6, write_date = now() AT TIME ZONE 'UTC' \
+             SET posted_periods = $2, last_move_id = $3, state = $4, \
+                 next_date = (SELECT p.date FROM account_recurring_period p \
+                              WHERE p.entry_id = $1 AND p.sequence = $2 + 1), \
+                 write_uid = $5, write_date = now() AT TIME ZONE 'UTC' \
              WHERE id = $1 AND state = 'running'",
-            &[&rid, &next_idx, &next_date, &move_id, &new_state, &uid],
+            &[&rid, &next_idx, &move_id, &new_state, &uid],
         )
         .await?;
+        tx.invalidate_model("account.recurring.period", None)
+            .await?;
         tx.invalidate_records(
             rec.as_records(),
             Some(&["posted_periods", "next_date", "last_move_id", "state"]),
@@ -584,16 +670,20 @@ impl AccountRecurringEntry {
         if state != "running" {
             return Err(Error::user("Schedule is already in draft status."));
         }
+        history::drop_plan(tx, &[rid]).await?;
         let uid = rec.env().uid();
         tx.execute(
-            "UPDATE account_recurring_entry SET state = 'draft', \
+            "UPDATE account_recurring_entry SET state = 'draft', next_date = NULL, \
              write_uid = $2, write_date = now() AT TIME ZONE 'UTC' \
              WHERE id = $1 AND state = 'running'",
             &[&rid, &uid],
         )
         .await?;
-        tx.invalidate_records(rec.as_records(), Some(&["state"]))
-            .await
+        tx.invalidate_records(
+            rec.as_records(),
+            Some(&["state", "next_date", "issued_period_ids"]),
+        )
+        .await
     }
 }
 

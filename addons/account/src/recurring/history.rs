@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Adopt issued recognition journals without generating or reposting an original period.
+//! Recognition periods (`account.recurring.period`): the dated plan of every schedule, and the
+//! adoption of issued recognition journals without generating or reposting an original period.
 #![allow(
     clippy::too_many_arguments,
     reason = "The RPC and its generated binding preserve typed original controls and period columns."
@@ -13,9 +14,10 @@ use erp_sdk::{
 };
 use std::collections::BTreeSet;
 
-#[model(name = "account.recurring.period", description = "Issued Recognition Period",
+#[model(name = "account.recurring.period", description = "Recognition Period",
     order = "entry_id, sequence", company_access = parent(edge = "entry_id"),
-    keys = [key(name = "_move", fields = ["move_id"], message = "A journal belongs to one recognition period."),
+    indexes = [("_planned_date", "(date) WHERE state = 'planned'")],
+    keys = [key(name = "_move", fields = ["move_id"], nulls_distinct = true, message = "A journal belongs to one recognition period."),
             key(name = "_entry_sequence", fields = ["entry_id", "sequence"], message = "A recognition period is already present.")])]
 pub struct AccountRecurringPeriod {
     #[field(
@@ -38,15 +40,32 @@ pub struct AccountRecurringPeriod {
     pub currency_id: Option<RecId>,
     #[field(monetary, currency_field = "currency_id", required = true)]
     pub amount: Decimal,
-    #[field(
-        many2one,
-        comodel = "account.move",
-        required = true,
-        ondelete = "restrict"
-    )]
+    /// The period's journal entry: reserved from the start on an adopted schedule, written when
+    /// the period is posted on any other.
+    #[field(many2one, comodel = "account.move", ondelete = "restrict")]
     pub move_id: Option<RecId>,
     #[field(boolean, string = "Originally Posted")]
     pub original_posted: bool,
+    #[field(
+        selection,
+        selection = [("planned", "Planned"), ("posted", "Posted")],
+        required = true,
+        default = "planned",
+        string = "Status"
+    )]
+    pub state: Option<Arc<str>>,
+    #[field(
+        selection,
+        selection = [
+            ("recurring", "Recurring Entry"),
+            ("deferred_revenue", "Deferred Revenue"),
+            ("deferred_expense", "Deferred Expense"),
+        ],
+        related = "entry_id.entry_kind",
+        store = true,
+        string = "Schedule Type"
+    )]
+    pub entry_kind: Option<Arc<str>>,
 }
 
 #[methods(AccountRecurringPeriod, addon = "account")]
@@ -59,7 +78,7 @@ impl AccountRecurringPeriod {
         _sup: Super,
     ) -> Result<Records> {
         Err(Error::user(
-            "Use the schedule to adopt original recognition journals.",
+            "Recognition periods are planned by their schedule: start the schedule, or adopt its original journals.",
         ))
     }
     #[method(override)]
@@ -69,12 +88,14 @@ impl AccountRecurringPeriod {
         _vals: RawVals,
         _sup: Super,
     ) -> Result<()> {
-        Err(Error::user("An issued recognition period is immutable."))
+        Err(Error::user(
+            "A recognition period changes only through its schedule.",
+        ))
     }
     #[method(override)]
     async fn unlink(_this: &RecordSet<Self>, _tx: &mut Transaction, _sup: Super) -> Result<()> {
         Err(Error::user(
-            "An issued recognition period must be retained.",
+            "A recognition period is removed only by resetting its schedule to draft.",
         ))
     }
 }
@@ -96,6 +117,45 @@ pub(super) async fn protect_schedules(tx: &mut Transaction, ids: &[i64]) -> Resu
         if row.try_get::<_,bool>(0).map_err(db)? {
             return Err(Error::user("Retain the issued schedule and its original journals."));
         }
+    }
+    Ok(())
+}
+
+/// Writes `plan` as the schedule's planned periods, numbered from `first`.
+pub(super) async fn plan_periods(
+    tx: &mut Transaction,
+    entry: i64,
+    first: i32,
+    currency: i64,
+    kind: &str,
+    uid: i64,
+    plan: &[super::plan::Planned],
+) -> Result<()> {
+    let dates: Vec<Date> = plan.iter().map(|p| p.date).collect();
+    let amounts: Vec<Decimal> = plan.iter().map(|p| p.amount).collect();
+    tx.execute("INSERT INTO account_recurring_period(entry_id,sequence,date,amount,currency_id,original_posted,state,entry_kind,create_uid,write_uid,create_date,write_date)
+                SELECT $1,($2::int8+e.seq-1)::int4,e.dt,e.amount,$3,false,'planned',$4,$5,$5,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC'
+                FROM unnest($6::date[],$7::numeric[]) WITH ORDINALITY e(dt,amount,seq)",
+                &[&entry,&i64::from(first),&currency,&kind,&uid,&dates,&amounts]).await?;
+    Ok(())
+}
+
+/// Removes the planned periods that posted nothing; a posted period stays with its journal.
+pub(super) async fn drop_plan(tx: &mut Transaction, entries: &[i64]) -> Result<()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    tx.flush().await?;
+    let removed = tx
+        .execute(
+            "DELETE FROM account_recurring_period \
+             WHERE entry_id = ANY($1::int8[]) AND state = 'planned' AND move_id IS NULL",
+            &[&entries],
+        )
+        .await?;
+    if removed > 0 {
+        tx.invalidate_model("account.recurring.period", None)
+            .await?;
     }
     Ok(())
 }
@@ -375,10 +435,10 @@ async fn adopt(tx: &mut Transaction, rec: &Records, board: IssuedBoard) -> Resul
         tx.execute("INSERT INTO account_recurring_origin_rel(entry_id,line_id) SELECT $1,unnest($2::bigint[])",&[&id,&origins]).await?;
     }
     let uid = env.uid();
-    tx.execute("INSERT INTO account_recurring_period(entry_id,sequence,date,amount,move_id,currency_id,original_posted,create_uid,write_uid,create_date,write_date)
-                SELECT $1,e.seq,e.dt,e.amount,e.mid,$2,e.seq<=$3,$4,$4,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC'
+    tx.execute("INSERT INTO account_recurring_period(entry_id,sequence,date,amount,move_id,currency_id,original_posted,state,entry_kind,create_uid,write_uid,create_date,write_date)
+                SELECT $1,e.seq,e.dt,e.amount,e.mid,$2,e.seq<=$3,CASE WHEN e.seq<=$3 THEN 'posted' ELSE 'planned' END,$8,$4,$4,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC'
                 FROM unnest($5::date[],$6::numeric[],$7::bigint[]) WITH ORDINALITY e(dt,amount,mid,seq)",
-                &[&id,&currency,&posted_count,&uid,&dates,&amounts,&move_ids]).await?;
+                &[&id,&currency,&posted_count,&uid,&dates,&amounts,&move_ids,&kind]).await?;
     let operational = if original_state == "disabled" {
         "disabled"
     } else if posted_count as usize == n {
@@ -481,9 +541,15 @@ pub(crate) async fn record_posted(tx: &mut Transaction, env: &Env, mids: &[i64])
             last = Some(row.try_get::<_, i64>(1).map_err(db)?);
         }
         let state = if next == total { "done" } else { "running" };
+        tx.execute("UPDATE account_recurring_period SET state='posted',write_uid=$3,write_date=now() AT TIME ZONE 'UTC'
+            WHERE entry_id=$1 AND move_id=ANY($2) AND state<>'posted'",&[&id,&mids,&env.uid()]).await?;
         tx.execute("UPDATE account_recurring_entry SET posted_periods=$2,last_move_id=$3,state=$4,
             next_date=(SELECT p.date FROM account_recurring_period p WHERE p.entry_id=$1 AND p.sequence=$2+1),
             write_uid=$5,write_date=now() AT TIME ZONE 'UTC' WHERE id=$1",&[&id,&next,&last,&state,&env.uid()]).await?;
+    }
+    if !owners.is_empty() {
+        tx.invalidate_model("account.recurring.period", Some(&["state"]))
+            .await?;
     }
     tx.invalidate_records(
         &env.records("account.recurring.entry")?.browse(owners)?,

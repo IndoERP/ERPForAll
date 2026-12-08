@@ -1070,7 +1070,7 @@ async fn consequences(
         let has_recognition: bool = row.try_get(10).map_err(db)?;
         let mut reasons = Vec::new();
         if has_recognition {
-            reasons.push("it belongs to an issued recognition schedule".to_owned());
+            reasons.push("it belongs to a recognition schedule".to_owned());
         }
         if matched {
             reasons.push(

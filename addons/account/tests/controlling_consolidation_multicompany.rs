@@ -2779,3 +2779,6 @@ mod asset_history;
 
 #[path = "controlling_consolidation_multicompany/issued_recognition.rs"]
 mod issued_recognition;
+
+#[path = "controlling_consolidation_multicompany/recurring_plan.rs"]
+mod recurring_plan;
