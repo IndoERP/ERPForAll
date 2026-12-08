@@ -230,3 +230,4 @@ jobs:
           cd web
           pnpm run typecheck
           pnpm exec vitest run --exclude "**/differential-property.test.ts" --exclude "**/hostile-property.test.ts"
+          node --test scripts/ux-acceptance.test.mjs
