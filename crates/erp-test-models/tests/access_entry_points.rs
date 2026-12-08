@@ -2171,16 +2171,6 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "reads only `display_name` (archived included) of the records the old and new values of tracked relational fields point at, to store them as the history's display text, as the reference stores display names at write time; the names reach readers through the thread only, and a change of a field restricted to groups is dropped for readers outside them",
     ),
     (
-        "product/product.rs::write",
-        1,
-        "counts `product.combo.item` rows that use the variants being archived, so a variant in a combo the caller cannot read is still refused; only the count is used and the error names no combo",
-    ),
-    (
-        "product/template.rs::write",
-        1,
-        "the template form of the combo check: counts combo items that use the template's variants before archiving, count only, no names in the error",
-    ),
-    (
         "product/attribute.rs::attribute_usage",
         1,
         "finds the attribute lines of active templates that use one attribute, in every company (an attribute is global), so a product the caller cannot read still blocks the archive, delete or variant-mode change; it runs after the caller's write or unlink check on the attribute, and the lines feed only an emptiness test and `visible_product_names`, which searches the templates again with the caller's own access and names a hidden one only as \"restricted products\"",
@@ -2212,8 +2202,8 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     ),
     (
         "project/project.rs::write",
-        1,
-        "after the base write checked the caller's write right on the projects (record rules included), searches every task of those projects, archived ones and ones a record rule hides from the caller included, and writes only their `company_id` to the project's new company: a task of a project has its project's company (`_check_company_project`), so a task left behind would stay visible in the old company only and break that rule; the project rows are fenced first, reads no task field and returns nothing (test: access.rs, a_project_move_takes_the_tasks_its_manager_cannot_see)",
+        2,
+        "after the base write checked the caller's write right on the projects (record rules included), searches every task of those projects, archived ones and ones a record rule hides from the caller included, and writes only their `company_id` to the project's new company: a task of a project has its project's company (`_check_company_project`), so a task left behind would stay visible in the old company only and break that rule; the project rows are fenced first, reads no task field and returns nothing; a second elevated search does the same for every milestone and status update of those projects, writing only their `company_id` (test: access.rs, a_project_move_takes_the_tasks_its_manager_cannot_see)",
     ),
     (
         "project/settings.rs::read_setting",
@@ -2226,7 +2216,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "the addon loader or an authorized warehouse creation provisions one generated Buy rule for each eligible warehouse using its own company, receiving operation and locations; a rule already serving the same company or shared destination prevents a duplicate",
     ),
     (
-        "purchase_stock/replenish.rs::direct_buy_route",
+        "purchase_stock/replenish.rs::warehouse_buy_route",
         1,
         "compares a bounded count of active local and shared rules on this route and destination to the caller-visible count; denies incomplete visibility, then reads and validates the selected rule as the caller",
     ),
@@ -2291,11 +2281,6 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "reads only `sale_invoice_policy` of the companies of the order lines being computed, or of the current company for a new product, so the policy does not depend on the reader's company rule; one selection value per company, which lands on the caller's own line or product and is never returned as a company record",
     ),
     (
-        "sale/settings.rs::read_bool",
-        1,
-        "reads declared boolean global switches of `sale` (such as `sale.lock_confirmed_sales`) inside order workflows; callers need no settings group, the framework reads its own configuration, and only the boolean leaves",
-    ),
-    (
         "sale/settings.rs::quotation_validity_days",
         1,
         "reads the company-scoped integer setting `sale.quotation_validity_days` to default quotation expiration dates; callers need no settings group and only the bounded integer leaves",
@@ -2336,9 +2321,9 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "invalidates/updates linked budget lines after checking caller write access and `account.group_account_manager` on the budget amendment inside a savepoint",
     ),
     (
-        "account/budget/avc.rs::check_and_apply_move_avc",
+        "account/budget/avc.rs::apply_move_avc",
         1,
-        "during posting, creates mail.message notifications on moves with budget warnings using escaped, server-generated text and cleared default context",
+        "Called from `post_moves` after the poster-group and write-access check on the entries and the lock of their headers; creates only `mail.message` notifications on those entries, with escaped, server-built budget warning text and the default context stripped.",
     ),
     (
         "account/budget/avc/procurement.rs::sync_procurement_exposure",
@@ -2471,9 +2456,9 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "creates the numbering sequence of the operation type being created, after the caller's create right on the type was checked; writes only that type's name, prefix, padding, company and implementation, and the new sequence id goes only to the type's own sequence_id, which is what later prefix edits may write",
     ),
     (
-        "stock/operation_type.rs::write",
+        "stock/operation_type.rs::set_prefix",
         1,
-        "writes the name and prefix of the sequence linked to the operation type being edited, after the caller's write right on the type was checked; a caller can link only the type's own numbering or one another type of its company uses (any other link is refused on create and write, context defaults included), and the written sequence must have no lookup code and the type's company, so another application's numbering is never reached; only those two values are written and nothing is returned",
+        "Writes only the name and prefix of the sequence linked to each operation type whose prefix is edited, after `write` checked the caller's write right on the type and this helper locked the type rows and took the link from the locked row. The sequence must have no lookup code and the type's company, so another application's numbering is never reached.",
     ),
     (
         "stock/res_company.rs::create",
@@ -2559,6 +2544,216 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "erp-test-models/test_rpc.rs::client_address",
         1,
         "test-model probe `test_rpc.effects.client_address`: derives a superuser environment only to show that `sudo()` keeps the request's client address; it reads nothing and writes nothing through it",
+    ),
+    (
+        "account/bank/batch.rs::settle",
+        1,
+        "Private step of `action_reconcile_line`, after the reconciler-group check, write access and locks on the statement line, the sent inbound batch and its payments; inserts only the deposit match rows of that line. The payment, clearing-item and deposit-item ids come from the batch's own clearing query and the bank entry just posted, none from the client.",
+    ),
+    (
+        "base/feature_gate.rs::disabled_features",
+        2,
+        "Reads only whether declared boolean global settings, and boolean `res.company` fields of the caller's current company, are on, for feature switches named by addon code or by a view's feature attributes; a non-boolean switch is refused and only the set of disabled features leaves the function.",
+    ),
+    (
+        "helpdesk/history.rs::restore",
+        1,
+        "A Helpdesk manager with create access restores one ticket in one of their own companies. The team, stage, service-calendar team, reporter, organization and event authors are read-checked in the caller's environment and historical actors must belong to that company; then one `helpdesk.ticket` is created from the fixed set of parsed original fields, with the context replaced.",
+    ),
+    (
+        "hr_expense/history/restore.rs::privileged",
+        1,
+        "Private to the expense-history module: returns a company-pinned superuser environment with the caller's context dropped and the restore marker set. Its four callers require the history importer group and use it only to create one validated original report with its items and receipts, to clear `claimant_user_id` on a report the caller can read, or to store hash-verified content or a bound upload on one locked receipt.",
+    ),
+    (
+        "hr_leave/history/restore.rs::activate",
+        1,
+        "Reached only from `reconcile_original`, which requires an HR manager; after read access to the company, employee and leave type (same company, one of the caller's), creates the reconciliation receipt, its grant receipts and the daily debits of read-checked approved history requests of that employee, and links them to the receipt. The import is refused unless the resulting native balance equals the stated one.",
+    ),
+    (
+        "hr_leave/history/restore.rs::request",
+        1,
+        "Reached only from `restore_original` and `restore_originals`, which require an HR manager; after read access to the company, employee and leave type (same company, one of the caller's), creates one historical request receipt and its decision rows from the parsed fixed fields. A linked decision maker must be readable by the caller.",
+    ),
+    (
+        "hr_payroll/approval.rs::advance",
+        1,
+        "Private helper that only upserts the per-company, per-employee, per-year payroll revision counter and adds one to it, with defaults stripped. `action_approve` reaches it for the employees of the locked batch after the payroll-manager check; the private `_advance_tax_basis_revision` reaches it for the history addon, which derives company, year and employees from locked historical payslips the reviewer can read.",
+    ),
+    (
+        "hr_payroll/approval.rs::revisions",
+        1,
+        "Reads only `employee_id` and `revision` of the service-owned revision counter for one company, year and employee set chosen by the server: the contracts of the batch being computed, the slips of the batch being approved, or the historical payslips under review. The counter is stamped on the generated slip or review, or compared at approval.",
+    ),
+    (
+        "hr_payroll/workflow.rs::action_approve",
+        1,
+        "After the payroll-manager check, write access and a row lock on the batch, and only from the `computed` state, writes only `state = approved` on the batch's own slips, in one savepoint with the revision claim; the slips' write override is open only during this call.",
+    ),
+    (
+        "hr_payroll/workflow.rs::action_reset",
+        1,
+        "After the payroll-user check, write access and a row lock on the batch, and only while it is `computed`, deletes the batch's own generated slips so it can be recalculated; an approved batch is refused.",
+    ),
+    (
+        "hr_payroll/workflow.rs::persist",
+        1,
+        "Private step of `action_compute`, after the payroll-user check, write access and a row lock on the draft batch; creates only the batch's payslips and their lines from server-calculated amounts, with contracts and employee names read under the caller's own access and defaults stripped.",
+    ),
+    (
+        "hr_payroll_account/posting.rs::post",
+        1,
+        "After the Payroll Accountant check, read access and a row lock on the approved batch, the journal entry is created and posted under the caller's own rights; the elevation only inserts the `hr.payroll.posting` row that links that batch to that entry, a model the role can only read.",
+    ),
+    (
+        "hr_payroll_account/posting.rs::reverse",
+        1,
+        "After the Payroll Accountant check, read access and a row lock on the batch, the reversal is created and posted under the caller's own rights; the elevation only writes `reversal_id` on that batch's posting row, with the entry accounting returned.",
+    ),
+    (
+        "l10n_id_hr_payroll_bank/beneficiary.rs::capture_at_approval",
+        1,
+        "Runs only inside the `action_approve` override, when the base approval (payroll manager, locked `computed` batch) has just succeeded; reads the name, company and bank destination fields of the employees paid by that batch's approved slips, checks the company, and passes them only to the frozen beneficiary rows. Nothing is returned to the approver.",
+    ),
+    (
+        "l10n_id_hr_payroll_bank/beneficiary.rs::store",
+        1,
+        "Private insert of frozen beneficiary rows for one batch, the only way past the model's create refusal. Approval capture supplies rows read from the employees paid by the batch; Finance confirmation supplies one validated destination after the Payroll Accountant check on a locked approved batch, for a readable, payable employee of the same company that has no frozen row yet.",
+    ),
+    (
+        "mrp_quality/lib.rs::_mrp_after_release",
+        1,
+        "Private release hook, reached only from `action_release` after the planner check, the read check and the row lock on a draft order. Reads the title, team, company, test type, norm, tolerances, note and unit of the active production quality points of the order's company that the server matched to the order's materials, and copies them into the inspections it generates. Nothing is returned.",
+    ),
+    (
+        "mrp_quality/lib.rs::action_prepare_inspection",
+        1,
+        "After read and write access on the production event and read access on its order, with the order row locked, reads the specification fields of the lot inspection templates the server selected for that order and the event's material, and copies each into one inspection for the event's lot. Only a window action filtered on that order and material is returned.",
+    ),
+    (
+        "mrp_quality/lib.rs::generate",
+        1,
+        "Private helper that creates one `quality.check` in the company named in its values, with the context replaced. Its three callers build the values from a released quality point, a lot template, or the failed check being retested (write access, inspector group and a row lock first); only the new id is returned.",
+    ),
+    (
+        "mrp_subcontracting/lib.rs::_after_stock_completion",
+        1,
+        "Private stock completion hook. For the work orders the server finds through the vendor transfers whose moves own the lines stock just completed, validates the vendor setup and the confirmed service purchase line and refreshes that line's received quantity; the order state is read only to refuse a change on a closed order. Nothing is returned.",
+    ),
+    (
+        "mrp_subcontracting/lib.rs::refresh",
+        1,
+        "Only tells the ORM (`modified_external`) that `qty_received` and `qty_received_method` of one purchase line were changed by SQL. The line is the work order's own confirmed service line and the quantity is summed by the server from done stock lines.",
+    ),
+    (
+        "point_of_sale/pricing.rs::freeze_bundle",
+        2,
+        "For a shift the caller was admitted to, reads the id of the register's stock source location and the free loose quantity there, in the shift's company, of the bundle product and of each component of its server-side definition, after `item` checked the caller's read access on each product. Only those quantities are added to the bundle shown to the cashier.",
+    ),
+    (
+        "product/bundle.rs::check_archive",
+        1,
+        "Counts, capped at one, the `product.combo.item` and `product.bundle.slot` rows that use the variants being archived, so a variant used in a combo or bundle the caller cannot read is still refused. Only whether a row exists is used and the fixed error names no combo. Both `write` overrides call it before the base write checks the caller's write right.",
+    ),
+    (
+        "product/bundle.rs::complete_relation",
+        1,
+        "Reads only the identities behind one relation (`bundle_slot_ids`, `default_product_id`, `combo_id`, `combo_item_ids`, `product_id`) of a template, slot, combo or combo item the caller already reads, archived targets included, then rebinds them to the caller's environment and checks the caller's read access on all of them. No elevated record leaves the function.",
+    ),
+    (
+        "product_expiry/lib.rs::_compute_print_expiry",
+        1,
+        "Reads one declared company setting (`product_expiry.display_expiration_on_delivery_slip`) for the company of each transfer being computed, so the slip prints the same for every user who may read the transfer. One boolean per company lands on the non-stored `print_expiry` field.",
+    ),
+    (
+        "project/milestone.rs::project_company_cell",
+        1,
+        "Reads only `company_id` of the project named in the values of a milestone being created or written and puts it into the milestone's own `company_id`, replacing any client value. It is not returned, and the base create or write that follows applies the caller's access.",
+    ),
+    (
+        "project/update.rs::project_company_cell",
+        1,
+        "The status update form of the milestone helper: reads only `company_id` of the project named in the values of an update being created or written and puts it into the update's own `company_id`, replacing any client value. The base create or write that follows applies the caller's access.",
+    ),
+    (
+        "project/update.rs::sync_project_health",
+        2,
+        "After the base create, write or unlink of status updates succeeded for the caller, takes the latest update of each affected project, whoever may read it, and writes only `last_update_status` and `last_update_progress` of that project (`to_define` and 0 when none is left). The project ids come from the caller's own records and values; nothing is returned.",
+    ),
+    (
+        "purchase/bill_origins.rs::adopt_locked",
+        2,
+        "After `adopt` required the Purchase Manager and Accounting Manager groups and write access on the one selected bill, with the bill, its items, the purchase lines and the orders locked and the caller's read and write access on the orders checked. Creates only the private `purchase.direct.bill.line` links and the one `purchase.bill.origin.receipt` of that bill, from the locked rows and the validated pairings. Nothing is returned.",
+    ),
+    (
+        "purchase_stock/receipt.rs::_action_cancel",
+        1,
+        "After the write check on the orders being cancelled, cancels the open transfers found through their `purchase.stock.receipt.link` rows, in the link's company: the receipt itself with the caller's rights, only the internal warehouse transfer stages behind it elevated. A done receipt or a backorder refuses first.",
+    ),
+    (
+        "sale_timesheet/history_delivery.rs::adopt",
+        2,
+        "Reached only from `adopt_source_delivery`, which requires system administration, HR manager and Sales manager rights together. After the selected company, the caller's write access and locks on the closed order and its line, read access to the project and the complete readable time history and posted invoice items were matched to the evidence, the elevated search finds the delivery already recorded for that company, source system and original line (compared only, its id returned) and the elevated create writes one delivery row from those verified values, on a model no user may create.",
+    ),
+    (
+        "sale_timesheet/history_delivery.rs::original_times",
+        1,
+        "Searches the ids of the imported time entries of one company, source system and original sales line only to compare them with the set the caller can read: any difference refuses the attribution. The entries returned and read afterwards are the caller's own search result.",
+    ),
+    (
+        "stock/bundle.rs::compile_moves",
+        1,
+        "Reads only which lots are selected on the bundle order being posted, archived ones included, then rebinds that recordset to the caller's environment and checks the caller's read access before any lot field is read. `action_post` checked write access to the order and `post` locked its row first; nothing elevated is returned.",
+    ),
+    (
+        "stock/trade_steps.rs::confirm",
+        1,
+        "Creates, chains and confirms the internal stage transfers behind the receipt or delivery a trade order just created. Operation types and locations come only from `resolve`, which takes them from the warehouse's own generated internal types of that company; company, partner, origin, products and quantities are those of the order its two callers (`sale_stock` `_action_confirm`, `purchase_stock` `_approve`) admitted after the caller's write check. Nothing is read back or returned.",
+    ),
+    (
+        "stock/trade_steps.rs::settle_short_supply",
+        1,
+        "After a transfer was validated, cancelled or deleted under the caller's own write or unlink check and row locks, lowers the demand of the waiting moves of the next generated warehouse stage to what the completed upstream moves supplied and cancels those left with nothing. The moves are found by SQL from the stage links of the moves just settled, so the caller supplies no id or value, and only `product_uom_qty` is written with privileges.",
+    ),
+    (
+        "trade_history_migration/acceptance.rs::restore",
+        1,
+        "Stamps only `acceptance_digest` on the one import receipt that `verified_sale::lock` matched to the sale: the caller passed the migration administrator gate, has write access to the locked order and read access to the locked receipt, and the receipt's company, model, order id, external id and source digest equal the evidence. The digest is a validated SHA-256 written once; a replay must match.",
+    ),
+    (
+        "trade_history_migration/completed_receipt.rs::restore",
+        2,
+        "After the migration administrator gate and, as the caller, write access and a lock on the staged receipt resolved from its import identity in the selected company (header matched to the evidence) and write access to its moves and detail lines: the elevated recordset looks up and creates the import receipt of that transfer, and the elevated call runs stock's superuser-only `_complete_original_receipt` on that one transfer, which requires the supplied moves and details to be exactly the transfer's own. Only the receipt id is returned.",
+    ),
+    (
+        "trade_history_migration/invoiced_sale.rs::adopt",
+        1,
+        "Looks up and creates the import receipt (company, external id, digest, order id, invoice id) of the sale that `restore` write-checked and locked for a migration administrator in the selected company, after the caller's write access and locks on the original invoice, its items and the order lines were taken and the invoice, quantities and prices matched to the order. An existing receipt is only compared with the evidence and its id returned.",
+    ),
+    (
+        "trade_history_migration/lib.rs::restore",
+        2,
+        "Looks up and creates the import receipt of a service order for a migration administrator: the company must be the selected one, the external id must resolve to the order, the caller needs write access to the locked order and its header must equal the evidence. The search is by that company, model and external id; a found receipt is only compared and its id returned, and the created row holds only those validated values.",
+    ),
+    (
+        "trade_history_migration/open_delivery.rs::restore",
+        2,
+        "After `verified_sale::lock` (migration administrator, write access to the locked sale, its billed import receipt matched) and the caller's write access and locks on the original transfer, its moves and details and the order lines, creates the delivery link of that order and transfer and one move link per evidenced pair, which must cover exactly the order's lines and the transfer's moves in the same company. The second elevation stamps only `delivery_digest` on that receipt; only its id is returned.",
+    ),
+    (
+        "trade_history_migration/received_purchase.rs::adopt",
+        2,
+        "After the migration administrator gate, the caller's write access and locks on the staged purchase order and its lines, and a replay of the completed stock receipt (same company, origin, vendor and warehouse receipt type as the order), creates the receipt link of that order and transfer and one move link per evidenced pair, which must cover exactly the order's lines and the transfer's moves on an unclaimed draft order. The second elevation creates the order's import receipt from the validated values; only its id is returned.",
+    ),
+    (
+        "valuation/ledger.rs::post_dimensional_entry",
+        1,
+        "Private writer of the automatic inventory journal: creates and posts one `account.move` in the given company, journal and date with a server-built label and balanced legs, in a company-scoped environment with the caller's context dropped, then verifies it is posted there and returns only its id. Every caller is crate-private and derives journal and accounts on the server (the published posting profile, stored distributions, or legs frozen by the stock transaction); the one user-entered amount, an adjustment, needs write access, the Accounting Manager group and an approver other than the preparer.",
+    ),
+    (
+        "valuation/ledger/movements.rs::item_cost",
+        1,
+        "Reads the unit cost (`_get_standard_price`) of one product in the company of a completed stock line, to value an inventory gain when the valuation pool holds no quantity. Company and product come from the done move lines given to the completion hook, which checks the caller's read access to those lines; the cost only enters the posted gain value and is not returned to the caller.",
     ),
 ];
 
