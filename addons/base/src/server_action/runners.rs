@@ -1,5 +1,5 @@
-//! The runners `base` declares: `object_write`, `object_create`, `multi`, and the states whose
-//! runner is a later task (`code`, `object_copy`, `webhook`).
+//! The runners `base` declares: record write/create/copy, multi, Luau code,
+//! and the explicitly unsupported webhook runner.
 
 use std::borrow::Cow;
 use std::str::FromStr;
@@ -42,7 +42,7 @@ pub static MULTI: RunnerDecl =
 pub static CODE: RunnerDecl =
     RunnerDecl::__declare(&crate::ADDON, "code", true, code, file!(), line!());
 
-/// `object_copy`: needs `copy` over JSON-2.
+/// `object_copy`: use the native, checked ORM copy chain on the active records.
 pub static OBJECT_COPY: RunnerDecl = RunnerDecl::__declare(
     &crate::ADDON,
     "object_copy",
@@ -90,8 +90,13 @@ fn code(mut ctx: RunnerCtx<'_>) -> BoxFuture<'_, Result<Option<ActionResult>>> {
     })
 }
 
-fn object_copy(ctx: RunnerCtx<'_>) -> BoxFuture<'_, Result<Option<ActionResult>>> {
-    unsupported(&ctx, "a later release")
+fn object_copy(mut ctx: RunnerCtx<'_>) -> BoxFuture<'_, Result<Option<ActionResult>>> {
+    Box::pin(async move {
+        let records = ctx.records().clone();
+        // Preserve the ORM's copy flags, overrides, access rules and traversal limits.
+        records.copy(ctx.tx(), None).await?;
+        Ok(None)
+    })
 }
 
 fn webhook(ctx: RunnerCtx<'_>) -> BoxFuture<'_, Result<Option<ActionResult>>> {

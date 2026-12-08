@@ -20,10 +20,9 @@
 //! child's access check, a runner's or the ORM's error): **the caller rolls back on every error**
 //! ([`run_server_action`]).
 //!
-//! Built-in runners ([`runners`]): `object_write` and `object_create` (as the caller), `multi`;
-//! sandboxed Luau `code` and per-record equations; `object_copy`, `webhook`, and running an action
-//! flagged `run_as_superuser` waits for the audit trail: each is a typed
-//! [`ServerActionError::Unsupported`] naming that task.
+//! Built-in runners ([`runners`]): record write, create and copy (through checked ORM methods),
+//! `multi`, sandboxed Luau `code` and per-record equations. Webhook delivery remains unsupported;
+//! running an action flagged `run_as_superuser` waits for its audit trail.
 //!
 //! Machine view: one statement reads the tree (actions, their models, groups and the fields they
 //! name, joined); the access check costs what the access engine's write check costs (memoized per
