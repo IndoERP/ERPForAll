@@ -89,7 +89,9 @@ fn accounting_views_name_icons_the_web_client_ships() {
                 .chars()
                 .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
                 .collect();
-            let icon = root.join("web/vendor/lucide/icons").join(format!("{name}.svg"));
+            let icon = root
+                .join("web/vendor/lucide/icons")
+                .join(format!("{name}.svg"));
             assert!(
                 icon.is_file(),
                 "{}: the web client does not ship the icon {name}",
