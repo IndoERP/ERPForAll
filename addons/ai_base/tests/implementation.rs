@@ -10,6 +10,7 @@ fn every_shipped_addon_has_reviewed_coverage_or_an_explicit_platform_exclusion()
     let addons = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("addons");
+    let mut uncovered = Vec::new();
     for entry in fs::read_dir(addons).expect("addons directory") {
         let path = entry.expect("addon entry").path();
         if path.join("manifest.toml").exists() {
@@ -17,13 +18,18 @@ fn every_shipped_addon_has_reviewed_coverage_or_an_explicit_platform_exclusion()
                 .file_name()
                 .expect("addon name")
                 .to_str()
-                .expect("UTF-8");
-            assert!(
-                !matches!(coverage(name), Coverage::Unknown),
-                "{name} requires a scenario"
-            );
+                .expect("UTF-8")
+                .to_owned();
+            if matches!(coverage(&name), Coverage::Unknown) {
+                uncovered.push(name);
+            }
         }
     }
+    uncovered.sort();
+    assert!(
+        uncovered.is_empty(),
+        "addons that require a scenario or a platform exclusion: {uncovered:?}"
+    );
     assert!(matches!(coverage("customer_extension"), Coverage::Unknown));
     assert!(matches!(coverage("web"), Coverage::Platform));
     assert!(matches!(coverage("web_gantt"), Coverage::Platform));

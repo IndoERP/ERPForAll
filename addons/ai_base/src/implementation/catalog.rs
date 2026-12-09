@@ -462,7 +462,115 @@ pub fn coverage(addon: &str) -> Coverage {
             "Configure a test template, its recipient roles and required signing fields.",
             "Complete a signature request and verify that the signed document and its completion evidence are available.",
         ),
-        "web" | "web_gantt" | "theme_office_blue" | "report_fonts" | "ai_base" => {
+        "hr_payroll" => (
+            "Payroll computation",
+            "hr.payroll.structure",
+            "Configure salary structures, rule categories and salary rules, and assign the payroll roles to the people who prepare and approve pay.",
+            "Compute a test payslip run, reconcile each payslip line to its salary rule and approve the run as a payroll manager.",
+        ),
+        "hr_payroll_account" => (
+            "Payroll posting",
+            "hr.payroll.account.map",
+            "Choose the payroll journal and map each salary rule to its debit and credit accounts for every company.",
+            "Post an approved test payroll run and reconcile the journal entry to the totals of its salary rules.",
+        ),
+        "hr_payroll_history" => (
+            "Payroll history",
+            "hr.payroll.history.slip",
+            "Map the source payslips, their details, journal references and opening tax contributions before the import.",
+            "Import a test employee's historical payslips and reconcile their amounts and journal links to the source system.",
+        ),
+        "l10n_id_hr_payroll" => (
+            "Indonesian statutory payroll",
+            "hr.payroll.structure",
+            "Enter each employee's tax status and BPJS terms and review the PPh 21, BPJS, THR and overtime rules of the structure.",
+            "Compute a test payslip and reconcile its PPh 21 and BPJS lines to a manual calculation for the same employee.",
+        ),
+        "l10n_id_hr_payroll_bank" => (
+            "Payroll bank files",
+            "hr.employee",
+            "Record each employee's beneficiary bank, account and payment channel and the company's debit account.",
+            "Prepare the bank file of an approved test payroll run and reconcile its recipients and total to the run.",
+        ),
+        "manufacturing" => (
+            "Manufacturing suite",
+            "mrp.production",
+            "Assign the operator, planner and manager roles and confirm that the warehouses and products of the plant are ready.",
+            "Plan, release and complete a test manufacturing order and trace its materials, inspection and cost to the finished lot.",
+        ),
+        "mrp" => (
+            "Production definitions and orders",
+            "mrp.bom",
+            "Set up work centers and publish a bill of materials or recipe revision with its operations, components and outputs.",
+            "Release a test manufacturing order, record consumption and output on the shop floor and reconcile the inventory postings.",
+        ),
+        "mrp_barcode" => (
+            "Production scanning",
+            "mrp.production",
+            "Label materials, lots and manufacturing orders with the barcodes operators scan.",
+            "Scan the consumption of a test material on a manufacturing order and verify the posted quantity and lot.",
+        ),
+        "mrp_planning" => (
+            "Production planning",
+            "mrp.plan",
+            "Create a warehouse plan with its date range, add supply rules for the planned products and enter work center capacity.",
+            "Enter a test forecast, calculate requirements and reconcile a supply proposal to the projected balance of its week.",
+        ),
+        "mrp_quality" => (
+            "Production inspection",
+            "quality.point",
+            "Configure control points for manufacturing operations and orders, with their measurement units and lot scope.",
+            "Fail an inspection on a test manufacturing order, request a retest and trace both checks to the order.",
+        ),
+        "mrp_reporting" => (
+            "Production reports",
+            "mrp.bom",
+            "Decide who reads the BoM Overview and the lot traceability reports, and review their inventory access.",
+            "Open the BoM Overview of a test revision and follow an input lot downstream to the deliveries it affects.",
+        ),
+        "mrp_subcontracting" => (
+            "Outside processing",
+            "mrp.workorder",
+            "Mark the operations a vendor performs and set their vendor, purchased service and custody locations.",
+            "Send a test operation to its vendor and reconcile the service purchase order and the vendor movements.",
+        ),
+        "mrp_valuation" => (
+            "Production costing",
+            "mrp.production",
+            "Choose the cost elements of production charges and confirm the costing of the consumed and produced products.",
+            "Allocate a test production charge to the receipts of an order and reconcile the cost adjustment to the charge.",
+        ),
+        "purchase_payment_status" => (
+            "Purchase payment status",
+            "purchase.order",
+            "Confirm that vendor bills and credit notes are linked to their purchase orders and review the payment terms in use.",
+            "Pay part of a test vendor bill and verify the payment status and amount due shown on its purchase order.",
+        ),
+        "sale_payment_status" => (
+            "Sales payment status",
+            "sale.order",
+            "Confirm that customer invoices and credit notes are linked to their sales orders and review the payment terms in use.",
+            "Register a partial payment on a test invoice and verify the payment status and amount due shown on its sales order.",
+        ),
+        "stock_card" => (
+            "Stock card",
+            "product.product",
+            "Decide which warehouses and locations the stock card covers and who may read it.",
+            "Open the stock card of a test product for a period and reconcile its opening balance, moves and closing balance.",
+        ),
+        "stock_card_account" => (
+            "Valued stock card",
+            "product.product",
+            "Confirm that the products on the stock card are valued and that their cost ledger is complete for the period.",
+            "Open the stock card of a test product and reconcile its value balance to the inventory valuation of the same date.",
+        ),
+        "trade_history_migration" => (
+            "Historical orders",
+            "sale.order",
+            "Agree which confirmed sales and purchase orders are restored at cutover and import their invoices and receipts first.",
+            "Restore a test historical order and reconcile its import receipt, confirmed state and original invoice link to the source.",
+        ),
+        "web" | "web_gantt" | "web_grid" | "theme_office_blue" | "report_fonts" | "ai_base" => {
             return Coverage::Platform;
         }
         _ => return Coverage::Unknown,
