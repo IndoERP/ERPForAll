@@ -164,7 +164,12 @@ pub struct Input {
         readonly
     )]
     pub currency_id: Option<RecId>,
-    #[field(monetary, currency_field = "currency_id", string = "Input amount")]
+    #[field(
+        monetary,
+        currency_field = "currency_id",
+        string = "Input amount",
+        encrypted_if_keyed = true
+    )]
     pub amount: Decimal,
 }
 
@@ -224,7 +229,8 @@ pub struct Slip {
         text,
         readonly,
         string = "Contract and payroll inputs at computation",
-        groups = "hr_payroll.group_payroll_user"
+        groups = "hr_payroll.group_payroll_user",
+        encrypted_if_keyed = true
     )]
     pub calculation_context: Option<Arc<str>>,
     #[field(date, required)]
@@ -241,7 +247,12 @@ pub struct Slip {
         readonly
     )]
     pub currency_id: Option<RecId>,
-    #[field(monetary, currency_field = "currency_id", string = "Net pay")]
+    #[field(
+        monetary,
+        currency_field = "currency_id",
+        string = "Net pay",
+        encrypted_if_keyed = true
+    )]
     pub net_amount: Decimal,
     #[field(one2many, comodel = "hr.payslip.line", inverse_name = "slip_id")]
     pub line_ids: Vec<RecId>,
@@ -289,7 +300,12 @@ pub struct Line {
         readonly
     )]
     pub currency_id: Option<RecId>,
-    #[field(monetary, currency_field = "currency_id", string = "Amount")]
+    #[field(
+        monetary,
+        currency_field = "currency_id",
+        string = "Amount",
+        encrypted_if_keyed = true
+    )]
     pub amount: Decimal,
     #[field(boolean, string = "Included in net pay")]
     pub affects_net: bool,
@@ -297,7 +313,8 @@ pub struct Line {
         text,
         readonly,
         string = "Calculation snapshot",
-        groups = "hr_payroll.group_payroll_user"
+        groups = "hr_payroll.group_payroll_user",
+        encrypted_if_keyed = true
     )]
     pub calculation: Option<Arc<str>>,
 }
@@ -327,7 +344,7 @@ pub struct ContractParameter {
     pub contract_id: Option<RecId>,
     #[field(char, required, string = "Code")]
     pub code: Option<Arc<str>>,
-    #[field(float,digits=(28,8),required,string="Contract value")]
+    #[field(float,digits=(28,8),required,string="Contract value",encrypted_if_keyed=true)]
     pub amount: Decimal,
 }
 

@@ -134,21 +134,51 @@ pub struct Slip {
     pub credit_note: bool,
     #[field(boolean, string = "Tax contributions classified")]
     pub tax_totals_verified: bool,
-    #[field(float, digits = 0, string = "Source gross")]
+    #[field(float, digits = 0, string = "Source gross", encrypted_if_keyed = true)]
     pub gross_amount: Decimal,
-    #[field(float, digits = 0, string = "Source net")]
+    #[field(float, digits = 0, string = "Source net", encrypted_if_keyed = true)]
     pub net_amount: Decimal,
-    #[field(float, digits = 0, string = "Source income tax")]
+    #[field(
+        float,
+        digits = 0,
+        string = "Source income tax",
+        encrypted_if_keyed = true
+    )]
     pub source_tax_amount: Decimal,
-    #[field(float, digits = 0, string = "Taxable gross for YTD")]
+    #[field(
+        float,
+        digits = 0,
+        string = "Taxable gross for YTD",
+        encrypted_if_keyed = true
+    )]
     pub taxable_gross: Decimal,
-    #[field(float, digits = 0, string = "Tax withheld for YTD")]
+    #[field(
+        float,
+        digits = 0,
+        string = "Tax withheld for YTD",
+        encrypted_if_keyed = true
+    )]
     pub tax_withheld: Decimal,
-    #[field(float, digits = 0, string = "Employee pension deduction")]
+    #[field(
+        float,
+        digits = 0,
+        string = "Employee pension deduction",
+        encrypted_if_keyed = true
+    )]
     pub pension_deduction: Decimal,
-    #[field(float, digits = 0, string = "Employment expense deduction")]
+    #[field(
+        float,
+        digits = 0,
+        string = "Employment expense deduction",
+        encrypted_if_keyed = true
+    )]
     pub job_expense: Decimal,
-    #[field(float, digits = 0, string = "Eligible religious contribution")]
+    #[field(
+        float,
+        digits = 0,
+        string = "Eligible religious contribution",
+        encrypted_if_keyed = true
+    )]
     pub religious_deduction: Decimal,
     #[field(
         one2many,
@@ -215,13 +245,18 @@ pub struct Detail {
     pub code: Option<Arc<str>>,
     #[field(integer, string = "Source sequence")]
     pub sequence: i32,
-    #[field(float, digits = 0, string = "Source total")]
+    #[field(float, digits = 0, string = "Source total", encrypted_if_keyed = true)]
     pub amount: Decimal,
-    #[field(float, digits = 0, string = "Source unit amount")]
+    #[field(
+        float,
+        digits = 0,
+        string = "Source unit amount",
+        encrypted_if_keyed = true
+    )]
     pub unit_amount: Decimal,
-    #[field(float, digits = 0, string = "Quantity")]
+    #[field(float, digits = 0, string = "Quantity", encrypted_if_keyed = true)]
     pub quantity: Decimal,
-    #[field(float, digits = 0, string = "Rate")]
+    #[field(float, digits = 0, string = "Rate", encrypted_if_keyed = true)]
     pub rate: Decimal,
     #[field(float, digits = 0, string = "Worked days")]
     pub days: Decimal,

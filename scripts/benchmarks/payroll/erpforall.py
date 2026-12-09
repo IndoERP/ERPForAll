@@ -49,6 +49,17 @@ def create(model, rows):
     return ids
 
 
+def read_all(model, domain, fields):
+    """Every record of the domain, in pages, with relations as bare ids."""
+    rows = []
+    while True:
+        page = rpc(model, "search_read", {"domain": domain, "fields": fields, "order": "id",
+                                          "offset": len(rows), "limit": 5000, "load": False})
+        rows.extend(page)
+        if len(page) < 5000:
+            return rows
+
+
 def query(statement):
     result = subprocess.run(["psql", "--no-psqlrc", "--tuples-only", "--no-align", "-F", "\t",
                              "-v", "ON_ERROR_STOP=1", "-d", db, "-c", statement],
@@ -96,11 +107,13 @@ for i in range(fixture.REPEATS):
         rpc("hr.payslip.run", "action_compute", {"ids": [run]})
     seconds = timing["seconds"]
     queries = statements() - count
-    lines = query(f"""SELECT s.employee_id,l.code,l.amount FROM hr_payslip_line l
-                      JOIN hr_payslip s ON s.id=l.slip_id WHERE s.run_id={run}""")
-    nets = query(f"SELECT employee_id,net_amount FROM hr_payslip WHERE run_id={run}")
-    digest = fixture.verify(((indices[int(emp)], code, n) for emp, code, n in lines),
-                            {indices[int(emp)]: n for emp, n in nets})
+    # The amounts are encrypted in the database: read them as the application does, after the
+    # statement count of the sample.
+    slips = read_all("hr.payslip", [["run_id", "=", run]], ["employee_id", "net_amount"])
+    employee = {slip["id"]: indices[slip["employee_id"]] for slip in slips}
+    lines = read_all("hr.payslip.line", [["slip_id.run_id", "=", run]], ["slip_id", "code", "amount"])
+    digest = fixture.verify(((employee[line["slip_id"]], line["code"], line["amount"]) for line in lines),
+                            {indices[slip["employee_id"]]: slip["net_amount"] for slip in slips})
     samples.append({**timing, "sql_statements": queries, "digest": digest})
     print(f"Sample {i+1}: {seconds:.3f}s, {queries} statements, {digest[:12]}", flush=True)
 fixture.report("ERPForAll hr_payroll", samples)

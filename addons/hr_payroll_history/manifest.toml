@@ -1,7 +1,7 @@
 name = "Payroll History"
 summary = "Inspect migrated payslips, payroll evidence, journal links and opening tax contributions"
 category = "Human Resources/Payroll"
-version = "1.1.2"
+version = "1.2.0"
 license = "MIT OR Apache-2.0"
 author = "ERPForAll"
 depends = ["base", "web", "hr_payroll", "account"]

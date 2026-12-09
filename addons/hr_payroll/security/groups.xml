@@ -15,6 +15,5 @@
     <field name="sequence">20</field>
     <field name="privilege_id" ref="privilege_payroll"/>
     <field name="implied_ids" eval="[Command.link(ref('group_payroll_user'))]"/>
-    <field name="implied_by_ids" eval="[Command.link(ref('base.group_system'))]"/>
   </record>
 </erp>

@@ -1,6 +1,6 @@
 name = "Payroll Accounting"
 summary = "Post approved payroll to company journals and trace reversals"
-version = "1.0.0"
+version = "1.0.1"
 category = "Human Resources"
 license = "MIT OR Apache-2.0"
 author = "ERPForAll"

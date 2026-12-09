@@ -2,6 +2,25 @@
 
 Open **Employees → Payroll** to configure a salary structure and assign it to employment contracts. A Payroll Officer prepares batches and inputs. A Payroll Manager maintains rules and approves calculated pay. Assign the separate Payroll Accountant role to the people who map accounts, post payroll journals and prepare bank files. Employees can read their own approved slips under **My Payslips**.
 
+A system administrator has no payroll role unless one is assigned on the user. Before version 1.2 every administrator was a Payroll Manager; the upgrade to 1.2 withdraws that. Give the Payroll Manager role to the people who approve pay before or right after that upgrade, or rules and approvals have nobody to act on them. An administrator can still assign any role, including to themself: this keeps payroll out of an administrator's ordinary screens, it does not keep an administrator out (see [Who can read what](deployment.md#who-can-read-what) in the deployment guide).
+
+## Encrypting stored amounts
+
+From version 1.2 the payroll addons can store pay figures encrypted (see [Encrypted fields](deployment.md#encrypted-fields)). The deployment decides: a node that has a key file (`field_key_file`) encrypts them, a node without one stores them in clear, as before. The fields are:
+
+- `hr_payroll`: the net pay and the calculation source values of a payslip, the amount and the calculation snapshot of a payslip line, payroll input amounts and contract payroll values;
+- `hr_payroll_history`: the amounts of imported payslips, of their lines (total, unit amount, quantity and rate) and of tax basis reviews;
+- `l10n_id_hr_payroll`: the JKN minimum wage and the fixed allowances of a contract, and the tax, KPJ and JKN identification numbers;
+- `l10n_id_hr_payroll_bank`: the account number of an approved payment destination.
+
+**Without a key file** nothing changes: the columns are clear, lists sort and total them, and the journal posting lets the database sum the lines.
+
+**To turn encryption on**, set `field_key_file` (or pass `--field-key-file` to `erp module install` and `erp module upgrade`) and install the payroll addons. On a database that already has them, run `erp module upgrade` for `hr_payroll` with the key file: the addons that depend on it are upgraded too, and the upgrade encrypts the existing values in the same transaction (on a database with years of payslips this lengthens it). Until that upgrade has run, a server that has the key file does not load the database; its error names the first column that is still clear. Back the key file up apart from the database: a dump without it cannot be read for these fields.
+
+**There is no way back yet.** A database whose payroll columns are encrypted is refused by a node without the key file, with an error naming the first such column; decrypting a column is not built.
+
+What changes for users once the amounts are encrypted: these columns cannot be sorted, grouped, filtered or totalled in a list, and they are not offered for import, export, the MCP catalog or the assistant. Rule codes, line names, employees, periods and states stay clear, so someone who reads the database still sees who was paid in which period and which pay components a person has, but no amount. The monthly wage and the bank account number of an employee belong to the `hr` addon and are not encrypted yet. Who can read what, and what is not covered, is in [Who can read what](deployment.md#who-can-read-what).
+
 ## Calculate a batch
 
 Choose a company, the inclusive dates and a batch kind. Regular payroll covers the eligible days of each contract. The wage for a partial month uses covered calendar days divided by the number of calendar days in that month. A structure on the batch limits the contracts selected. An open attendance or overlapping eligible contracts prevents calculation. If a person changes contract during the period, assign their inputs to the relevant contract.

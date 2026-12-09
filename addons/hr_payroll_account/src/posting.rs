@@ -86,24 +86,54 @@ async fn balances(
         };
         rules.insert(foreign(&row, "rule_id")?, pair);
     }
-    // All lines of a rule have the same debit/credit mapping. Apply that mapping to
-    // the exact database sum, retaining the caller's ordinary line access policy.
+    // All lines of a rule have the same debit/credit mapping. Apply that mapping to the exact
+    // sum of each rule, retaining the caller's ordinary line access policy.
     let domain = Domain::field("slip_id.run_id")?.eq(run.int()?);
-    let groups = run
-        .env()
-        .records("hr.payslip.line")?
-        .read_group(
-            tx,
-            ReadGroup::new(domain)
-                .groupby(["rule_id", "code"])
-                .aggregates(["amount:sum"]),
-        )
-        .await?;
+    let lines = run.env().records("hr.payslip.line")?;
+    let sealed = tx
+        .registry()
+        .model("hr.payslip.line")
+        .and_then(|model| model.field("amount"))
+        .is_some_and(|field| field.encrypted);
+    let mut totals: BTreeMap<(i64, String), Decimal> = BTreeMap::new();
+    if sealed {
+        // the database cannot sum encrypted amounts: read the lines and sum them here
+        let rows = lines
+            .search(tx, &domain)
+            .await?
+            .read_with(tx, &["rule_id", "code", "amount"], Load::Raw)
+            .await?;
+        for row in &rows {
+            let (Some(Value::Str(code)), Some(Value::Decimal(amount))) =
+                (row.get("code"), row.get("amount"))
+            else {
+                return Err(Error::invariant("Invalid payroll posting amount."));
+            };
+            let total = totals
+                .entry((foreign(row, "rule_id")?, code.to_string()))
+                .or_default();
+            *total = total.checked_add(*amount).ok_or_else(|| {
+                Error::validation("Payroll journal total exceeds the supported precision.")
+            })?;
+        }
+    } else {
+        let groups = lines
+            .read_group(
+                tx,
+                ReadGroup::new(domain)
+                    .groupby(["rule_id", "code"])
+                    .aggregates(["amount:sum"]),
+            )
+            .await?;
+        for row in groups {
+            let [Value::Int(id), Value::Str(code), Value::Decimal(amount)] = row.as_slice() else {
+                return Err(Error::invariant("Invalid grouped payroll posting amount."));
+            };
+            totals.insert((*id, code.to_string()), *amount);
+        }
+    }
     let mut balances = BTreeMap::new();
-    for row in groups {
-        let [Value::Int(id), Value::Str(code), Value::Decimal(amount)] = row.as_slice() else {
-            return Err(Error::invariant("Invalid grouped payroll posting amount."));
-        };
+    for ((id, code), amount) in &totals {
         let mapping = rules.get(id).ok_or_else(|| {
             Error::validation(format!(
                 "Configure a posting or informational mapping for rule {code}."

@@ -135,8 +135,7 @@ async fn seed_company(
         .await;
     }
 }
-async fn check() {
-    let db = TestDb::builder().pool_size(10).create().await.unwrap();
+fn system_for_pool(pool: erp_testkit::deadpool_postgres::Pool) -> ModuleSystem {
     let root = std::env::var_os("ERP_TEST_ADDONS_ROOT")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../addons"));
@@ -169,7 +168,15 @@ async fn check() {
             (name, identity.digest().to_owned())
         })
         .collect();
-    let system = ModuleSystem::builder(db.pool().clone(), index)
+    // this node has field keys, so payroll amounts are sealed: a fixed test key, never a deployment's
+    erp_orm::field_encryption::install(
+        erp_orm::field_encryption::FieldKeys::parse(
+            "t1 BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=\n",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    ModuleSystem::builder(pool, index)
         .native_artifact_identities(identities)
         .view_types(erp_addon_web::view_type_contributions())
         .view_types(erp_addon_web_gantt::view_type_contributions())
@@ -177,18 +184,91 @@ async fn check() {
         .require_core_tables(erp_addon_base::partner_hierarchy::core_tables())
         .code(addons)
         .build()
-        .unwrap();
+        .unwrap()
+}
+
+/// `s` is the external id of the system administrators, `m` of the payroll managers.
+const SYSTEM_AND_MANAGER: &str = "s.module='base' AND s.name='group_system' \
+     AND s.model='res.groups' AND m.module='hr_payroll' AND m.name='group_payroll_manager' \
+     AND m.model='res.groups'";
+
+async fn check() {
+    let db = TestDb::builder().pool_size(10).create().await.unwrap();
+    let system = system_for_pool(db.pool().clone());
     let init = Box::pin(system.initialize(InitOptions::new().with_skip_auto_install(true)))
         .await
         .unwrap();
     let env = init.orm.env(SUPERUSER_ID, Context::new());
+    let payroll = [ModuleName::new("hr_payroll").unwrap()];
+    let outcome = Box::pin(system.button_immediate_install(&env, &payroll))
+        .await
+        .unwrap();
+    assert!(outcome.post_commit.is_clean());
+    let client = db.client().await.unwrap();
+    let implications = async || -> i64 {
+        client
+            .query_one(
+                &format!(
+                    "SELECT count(*) FROM res_groups_implied_rel r, ir_model_data s, \
+                     ir_model_data m WHERE r.gid=s.res_id AND r.hid=m.res_id \
+                     AND {SYSTEM_AND_MANAGER}"
+                ),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    };
+    // a new database ships no implication from the administrators to the payroll managers
+    assert_eq!(implications().await, 0);
+    // a database installed before 1.2 has it: the upgrade withdraws it
+    client
+        .execute(
+            &format!(
+                "INSERT INTO res_groups_implied_rel(gid,hid) SELECT s.res_id,m.res_id \
+                 FROM ir_model_data s, ir_model_data m WHERE {SYSTEM_AND_MANAGER}"
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "UPDATE ir_module_module SET latest_version='1.1.1' WHERE name='hr_payroll'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(implications().await, 1);
+    // ... and holds its amounts in clear columns: the upgrade turns them into envelope columns
+    client
+        .batch_execute(
+            "ALTER TABLE hr_payslip ALTER COLUMN net_amount TYPE numeric USING NULL; \
+             ALTER TABLE hr_payslip_line ALTER COLUMN amount TYPE numeric USING NULL; \
+             ALTER TABLE hr_payslip_line ALTER COLUMN calculation TYPE text USING NULL",
+        )
+        .await
+        .unwrap();
+    let system = system_for_pool(db.pool().clone());
+    // a node with field keys does not serve clear pay columns; the load before the upgrade passes
+    let refused = Box::pin(system.load()).await.err().unwrap();
+    assert!(
+        format!("{refused:?}").contains("the column still holds clear values"),
+        "{refused:?}"
+    );
+    let before = Box::pin(system.load_before_operation()).await.unwrap();
+    assert!(
+        before.post_commit_pending.is_empty(),
+        "{:?}",
+        before.post_commit_pending
+    );
     let outcome =
-        Box::pin(system.button_immediate_install(&env, &[ModuleName::new("hr_payroll").unwrap()]))
+        Box::pin(system.button_immediate_upgrade(&system.system_env(Context::new()), &payroll))
             .await
             .unwrap();
-    assert!(outcome.post_commit.is_clean());
+    assert!(outcome.post_commit.is_clean(), "{:?}", outcome.post_commit);
+    assert_eq!(implications().await, 0);
     let orm = Box::pin(system.load()).await.unwrap().orm;
-    let client = db.client().await.unwrap();
     let company: i64 = client
         .query_one(
             "SELECT res_id FROM ir_model_data WHERE module='base' AND name='main_company'",
@@ -277,8 +357,46 @@ async fn check() {
         .begin_with(SUPERUSER_ID, Context::new().with_company_id(company))
         .await
         .unwrap();
-    let row=client.query_one("SELECT s.calculation_context FROM hr_payslip s JOIN hr_employee e ON e.id=s.employee_id WHERE e.user_id=$1 AND s.run_id=$2", &[&own,&approved]).await.unwrap();
-    let totals: Value = serde_json::from_str(row.get::<_, &str>(0)).unwrap();
+    // the database holds only envelopes of the amounts and of what a slip was computed from
+    let sealed: i64 = client
+        .query_one(
+            "SELECT count(*) FROM information_schema.columns WHERE udt_name = 'bytea' \
+             AND (table_name::text, column_name::text) IN (('hr_payslip','calculation_context'), \
+             ('hr_payslip','net_amount'), ('hr_payslip_line','amount'), \
+             ('hr_payslip_line','calculation'), ('hr_payslip_input','amount'), \
+             ('hr_payroll_contract_parameter','amount'))",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(sealed, 6);
+    let leaked: i64 = client
+        .query_one(
+            "SELECT count(*) FROM hr_payslip \
+             WHERE position(convert_to('BONUS', 'UTF8') IN calculation_context) > 0",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(leaked, 0);
+    let slip = tx
+        .env()
+        .records("hr.payslip")
+        .unwrap()
+        .search(
+            &mut tx,
+            &(erp_sdk::Domain::condition("employee_id.user_id", erp_sdk::Operator::Eq, own)
+                .unwrap()
+                & erp_sdk::Domain::condition("run_id", erp_sdk::Operator::Eq, approved).unwrap()),
+        )
+        .await
+        .unwrap();
+    let Cell::Str(context) = slip.cell(&mut tx, "calculation_context").await.unwrap() else {
+        panic!("the slip has no calculation context");
+    };
+    let totals: Value = serde_json::from_str(&context).unwrap();
     assert_eq!(totals["contract_values"]["BONUS"], "150.12345678");
     for (key, n) in [
         ("scheduled_days", 22),
@@ -410,7 +528,20 @@ async fn check() {
     .unwrap();
     let me = principal(&auth, "payroll-owner").await;
     let officer = principal(&auth, "payroll-officer").await;
+    let administrator = principal(&auth, "payroll-fixture-admin").await;
     let service = RpcService::new(secured.clone(), Host, RpcConfig::default());
+    // a system administrator without a payroll role prepares no batch and reads no rule
+    for model in ["hr.payslip.run", "hr.salary.rule"] {
+        let (status, res) = call(
+            &service,
+            &administrator,
+            model,
+            "search_read",
+            &json!({"domain":[],"fields":["name"]}),
+        )
+        .await;
+        assert_eq!(status, 403, "{model}: {res}");
+    }
     for (model, table) in [
         ("hr.payslip", "hr_payslip"),
         ("hr.payslip.line", "hr_payslip_line"),
@@ -436,6 +567,26 @@ async fn check() {
         .await;
         assert_eq!(status, 200, "{res}");
         assert_eq!(res.as_array().unwrap().len(), 4, "{res}");
+        // like any employee without a slip of their own, the administrator sees none
+        let (status, res) = call(
+            &service,
+            &administrator,
+            model,
+            "search_read",
+            &json!({"domain":[],"fields":["name"]}),
+        )
+        .await;
+        assert_eq!(status, 200, "{res}");
+        assert_eq!(res.as_array().unwrap().len(), 0, "{res}");
+        let (status, res) = call(
+            &service,
+            &administrator,
+            model,
+            "read",
+            &json!({"ids":[mine],"fields":["name"]}),
+        )
+        .await;
+        assert_eq!(status, 403, "{res}");
         let record: i64 = client
             .query_one(
                 &format!("SELECT id FROM {table} WHERE company_id=$1"),

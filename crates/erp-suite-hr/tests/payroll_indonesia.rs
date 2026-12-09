@@ -72,6 +72,14 @@ async fn installed_company(with_history: bool) -> (TestDb, erp_orm::Orm, Transac
             (name, identity.digest().to_owned())
         })
         .collect();
+    // this node has field keys, so payroll amounts are sealed: a fixed test key, never a deployment's
+    erp_orm::field_encryption::install(
+        erp_orm::field_encryption::FieldKeys::parse(
+            "t1 BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=\n",
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let system = ModuleSystem::builder(db.pool().clone(), index)
         .native_artifact_identities(identities)
         .view_types(erp_addon_web::view_type_contributions())
@@ -939,25 +947,94 @@ async fn measure_payroll() {
         let queries = tx.query_count();
         tx.commit().await.unwrap();
         let elapsed = now.elapsed().as_millis();
-        let row=client.query_one("SELECT count(distinct s.id), count(l.id), min(s.net_amount)::text, max(s.net_amount)::text FROM hr_payslip s JOIN hr_payslip_line l ON l.slip_id=s.id WHERE s.run_id=$1", &[&batch]).await.unwrap();
+        // a committed transaction keeps its connection until it is dropped
+        drop(tx);
+        // Linux: the peak resident memory so far, before the audit below reads every line
+        let peak_rss_kb = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+                line.split_whitespace().nth(1)?.parse::<u64>().ok()
+            });
+        let row=client.query_one("SELECT count(distinct s.id), count(l.id) FROM hr_payslip s JOIN hr_payslip_line l ON l.slip_id=s.id WHERE s.run_id=$1", &[&batch]).await.unwrap();
         let slips: i64 = row.get(0);
         let lines: i64 = row.get(1);
         assert_eq!(slips, count as i64);
         assert_eq!(lines as u64, slips as u64 * rule_count);
-        // 10m - 100k JKN - 200k JHT - 100k JP - (10.454m gross × 2.5% TER A).
-        for column in [2, 3] {
-            assert_eq!(
-                Decimal::from_str_exact(row.get::<_, &str>(column)).unwrap(),
-                Decimal::from(9_338_650)
-            );
+        // The amounts are encrypted in the database: the audit reads them as the application
+        // does, outside the timed part. Its digest is not the SQL digest of earlier records.
+        let mut tx = orm
+            .begin_with(SUPERUSER_ID, Context::new().with_company_id(company))
+            .await
+            .unwrap();
+        let in_run = |field| erp_sdk::Domain::condition(field, erp_sdk::Operator::Eq, batch);
+        let mut employees = std::collections::BTreeMap::new();
+        for slip in tx
+            .env()
+            .records("hr.payslip")
+            .unwrap()
+            .search(&mut tx, &in_run("run_id").unwrap())
+            .await
+            .unwrap()
+            .read_with(
+                &mut tx,
+                &["id", "employee_id", "net_amount"],
+                erp_sdk::Load::Raw,
+            )
+            .await
+            .unwrap()
+        {
+            // 10m - 100k JKN - 200k JHT - 100k JP - (10.454m gross × 2.5% TER A).
+            assert_eq!(slip["net_amount"], Value::Decimal(Decimal::from(9_338_650)));
+            employees.insert(format!("{:?}", slip["id"]), slip["employee_id"].clone());
         }
-        let digest: String = client.query_one(
-            "SELECT encode(sha256(convert_to(string_agg(jsonb_build_array(s.employee_id,s.net_amount,l.code,l.sequence,l.affects_net,l.amount,l.calculation::jsonb)::text,E'\n' ORDER BY s.employee_id,l.sequence,l.code),'UTF8')),'hex') FROM hr_payslip s JOIN hr_payslip_line l ON l.slip_id=s.id WHERE s.run_id=$1",
-            &[&batch],
-        ).await.unwrap().get(0);
+        let mut audit: Vec<String> = tx
+            .env()
+            .records("hr.payslip.line")
+            .unwrap()
+            .search(&mut tx, &in_run("slip_id.run_id").unwrap())
+            .await
+            .unwrap()
+            .read_with(
+                &mut tx,
+                &[
+                    "slip_id",
+                    "sequence",
+                    "code",
+                    "affects_net",
+                    "amount",
+                    "calculation",
+                ],
+                erp_sdk::Load::Raw,
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|line| {
+                format!(
+                    "{:?} {:?} {:?} {:?} {:?} {:?}",
+                    employees[&format!("{:?}", line["slip_id"])],
+                    line["sequence"],
+                    line["code"],
+                    line["affects_net"],
+                    line["amount"],
+                    line["calculation"]
+                )
+            })
+            .collect();
+        drop(tx);
+        audit.sort();
+        let digest: String = client
+            .query_one(
+                "SELECT encode(sha256(convert_to($1, 'UTF8')), 'hex')",
+                &[&audit.join("\n")],
+            )
+            .await
+            .unwrap()
+            .get(0);
         println!(
             "{}",
-            serde_json::json!({"sample":sample,"employees":count,"rules":rule_count,"persisted_lines":lines,"compute_and_commit_ms":elapsed,"orm_statements":queries,"audit_sha256":digest})
+            serde_json::json!({"sample":sample,"employees":count,"rules":rule_count,"persisted_lines":lines,"compute_and_commit_ms":elapsed,"orm_statements":queries,"peak_rss_kb":peak_rss_kb,"audit_sha256":digest})
         );
     }
 }

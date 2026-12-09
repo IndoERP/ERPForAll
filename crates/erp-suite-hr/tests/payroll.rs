@@ -72,6 +72,19 @@ async fn check() {
             (name, identity.digest().to_owned())
         })
         .collect();
+    // This file is two test programs: `payroll` runs on a node without field keys (the amounts
+    // are clear columns), `payroll_sealed` includes it and runs on a node with them.
+    let sealed = env!("CARGO_CRATE_NAME") == "payroll_sealed";
+    if sealed {
+        // a fixed test key, never a deployment's
+        erp_orm::field_encryption::install(
+            erp_orm::field_encryption::FieldKeys::parse(
+                "t1 BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=\n",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    }
     let system = ModuleSystem::builder(db.pool().clone(), index)
         .native_artifact_identities(identities)
         .view_types(erp_addon_web::view_type_contributions())
@@ -114,6 +127,16 @@ async fn check() {
         .await
         .unwrap()
         .get(0);
+    let amount_column: String = client
+        .query_one(
+            "SELECT t.typname::text FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid \
+             WHERE a.attrelid = 'hr_payslip_line'::regclass AND a.attname = 'amount'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(amount_column, if sealed { "bytea" } else { "numeric" });
     let mut tx = orm
         .begin_with(SUPERUSER_ID, Context::new().with_company_id(company))
         .await

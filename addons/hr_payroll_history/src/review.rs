@@ -29,17 +29,36 @@ pub struct Review {
     supersedes_id: Option<RecId>,
     #[field(text, required, string = "Approval reference")]
     approval_reference: Option<Arc<str>>,
-    #[field(float, digits = 0, required, string = "Taxable gross")]
+    #[field(
+        float,
+        digits = 0,
+        required,
+        string = "Taxable gross",
+        encrypted_if_keyed = true
+    )]
     taxable_gross: Decimal,
-    #[field(float, digits = 0, required, string = "Tax withheld")]
+    #[field(
+        float,
+        digits = 0,
+        required,
+        string = "Tax withheld",
+        encrypted_if_keyed = true
+    )]
     tax_withheld: Decimal,
-    #[field(float, digits = 0, required, string = "Employee pension deduction")]
+    #[field(
+        float,
+        digits = 0,
+        required,
+        string = "Employee pension deduction",
+        encrypted_if_keyed = true
+    )]
     pension_deduction: Decimal,
     #[field(
         float,
         digits = 0,
         required,
-        string = "Eligible religious contribution"
+        string = "Eligible religious contribution",
+        encrypted_if_keyed = true
     )]
     religious_deduction: Decimal,
     #[field(integer, readonly, required, copy = false, string = "Payroll revision")]

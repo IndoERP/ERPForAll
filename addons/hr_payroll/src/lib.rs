@@ -7,6 +7,7 @@ erp_sdk::addon!(
 mod approval;
 pub mod engine;
 mod jobs;
+mod migrations;
 mod models;
 mod rules;
 mod workflow;

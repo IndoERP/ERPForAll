@@ -16,7 +16,7 @@ PAYROLL_BENCH_OUTPUT=/tmp/payroll-odoo.json "$ODOO_PYTHON" "$ODOO_BIN" shell \
   < scripts/benchmarks/payroll/odoo.py
 ```
 
-For ERPForAll, start the PostgreSQL test cluster with `pg_stat_statements` loaded and enable the extension in the test database. Set PostgreSQL client variables for the local diagnostic reader. Give the JSON-2 user the payroll manager and HR manager roles for the chosen test company.
+For ERPForAll, start the PostgreSQL test cluster with `pg_stat_statements` loaded and enable the extension in the test database. Set PostgreSQL client variables for the local diagnostic reader. Give the JSON-2 user the payroll manager and HR manager roles for the chosen test company. Payroll amounts are stored encrypted when the server has a `field_key_file` (give it a disposable test key to measure that mode, none to measure clear columns); the driver reads the computed lines back through JSON-2 after each sample, outside its timer and statement count, which works in both modes.
 
 ```sh
 export PAYROLL_BENCH_URL=http://127.0.0.1:8069
