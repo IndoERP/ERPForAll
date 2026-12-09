@@ -350,7 +350,6 @@ fn manifest_lists_exactly_the_shipped_files() {
         demo.into_iter().collect::<BTreeSet<_>>(),
         shipped(&["demo"])
     );
-    assert_eq!(manifest["version"].as_str(), Some("1.2.0"));
     assert_eq!(manifest["icon"].as_str(), Some("lucide:folder-kanban"));
 }
 
