@@ -11,11 +11,13 @@ fn local_navigation_has_a_closed_grammar() {
         "/odoo/action-42",
         "/odoo/action-42?id=4&view_type=form&cids=1,2",
     ] {
-        assert_eq!(
-            policy.shell(value).unwrap(),
-            value.replace("/odoo", "/erp").replace(",", "%2C")
-        );
+        assert_eq!(policy.shell(value).unwrap(), value.replace("/odoo", "/erp"));
     }
+    // the escaped spelling a browser may send is the same address
+    assert_eq!(
+        policy.shell("/erp/action-42?cids=1%2C2").unwrap(),
+        "/erp/action-42?cids=1,2"
+    );
     for value in [
         "https://evil.invalid",
         "//evil.invalid",
