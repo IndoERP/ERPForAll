@@ -119,7 +119,7 @@
             <button name="action_view_payments" type="object" class="oe_stat_button" icon="lucide:banknote" invisible="payment_count == 0">
               <field name="payment_count" widget="statinfo" string="Payments"/>
             </button>
-            <button name="action_view_deferrals" type="object" class="oe_stat_button" icon="lucide:calendar-clock" invisible="deferral_count == 0">
+            <button name="action_view_deferrals" type="object" class="oe_stat_button" icon="lucide:calendar-days" invisible="deferral_count == 0">
               <field name="deferral_count" widget="statinfo" string="Deferrals"/>
             </button>
           </div>

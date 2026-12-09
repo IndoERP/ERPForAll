@@ -74,3 +74,29 @@ fn deferral_fields_render_on_the_invoice_and_company_forms()
         |name| views.contains(&name),
     )
 }
+
+/// A view that names an icon the web client does not ship keeps the whole form from opening
+/// ("Unknown button icon"), which no server-side view check notices.
+#[test]
+fn accounting_views_name_icons_the_web_client_ships() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(root.join("addons/account/views")).unwrap() {
+        let path = entry.unwrap().path();
+        let xml = std::fs::read_to_string(&path).unwrap();
+        for part in xml.split("lucide:").skip(1) {
+            let name: String = part
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+                .collect();
+            let icon = root.join("web/vendor/lucide/icons").join(format!("{name}.svg"));
+            assert!(
+                icon.is_file(),
+                "{}: the web client does not ship the icon {name}",
+                path.display()
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen > 0, "no icon found in the accounting views");
+}
