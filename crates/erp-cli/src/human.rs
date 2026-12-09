@@ -1253,6 +1253,7 @@ fn server_orm_builder(
         .require_job_kinds(erp_addon_mail::job_kinds())
         .require_job_kinds(erp_addon_hr_payroll::job_kinds())
         .require_job_kinds(erp_addon_membership::job_kinds())
+        .require_job_kinds(erp_addon_account_deferral_scheduler::job_kinds())
         .require_job_kinds(erp_addon_documents::job_kinds())
         .require_job_kinds(erp_addon_sign::job_kinds())
         .require_job_kinds(crate::smtp::probe::job_kinds())

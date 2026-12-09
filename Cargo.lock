@@ -1562,6 +1562,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "erp-addon-account-deferral-scheduler"
+version = "0.1.0"
+dependencies = [
+ "erp-addon-account",
+ "erp-addon-base",
+ "erp-sdk",
+]
+
+[[package]]
 name = "erp-addon-account-mail"
 version = "0.1.0"
 dependencies = [
@@ -2575,6 +2584,7 @@ dependencies = [
  "csv",
  "deadpool-postgres",
  "erp-addon-account",
+ "erp-addon-account-deferral-scheduler",
  "erp-addon-account-mail",
  "erp-addon-account-reporting",
  "erp-addon-ai-base",
@@ -3155,13 +3165,17 @@ name = "erp-suite-account"
 version = "0.1.0"
 dependencies = [
  "erp-addon-account",
+ "erp-addon-account-deferral-scheduler",
  "erp-addon-analytic",
  "erp-addon-base",
  "erp-addon-product",
  "erp-addon-uom",
  "erp-addon-web",
  "erp-data",
+ "erp-modules",
+ "erp-orm",
  "erp-sdk",
+ "erp-security",
  "erp-testkit",
  "erp-views",
  "tokio",

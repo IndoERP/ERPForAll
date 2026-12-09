@@ -234,6 +234,12 @@ pub fn coverage(addon: &str) -> Coverage {
             "Review document followers and activities for invoices and vendor bills.",
             "Schedule an activity on a test invoice and verify its recipient sees the invoice activity.",
         ),
+        "account_deferral_scheduler" => (
+            "Automatic deferral posting",
+            "account.recurring.entry",
+            "Choose on the company accounting form which companies have their due recognition periods posted automatically.",
+            "Start a test deferral schedule with a due period and verify that the hourly job posts it, or records its reason on the schedule.",
+        ),
         "purchase_mail" => (
             "Purchase collaboration",
             "purchase.order",

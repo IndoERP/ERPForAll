@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<erp>
+  <record id="company_accounting_form_auto_post" model="ir.ui.view">
+    <field name="name">res.company.accounting.form.deferral.scheduler</field>
+    <field name="model">res.company</field>
+    <field name="inherit_id" ref="account.company_accounting_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//field[@name='deferral_method']" position="after">
+        <field name="deferral_auto_post"/>
+      </xpath>
+    </field>
+  </record>
+
+  <record id="recurring_entry_form_post_error" model="ir.ui.view">
+    <field name="name">account.recurring.entry.form.deferral.scheduler</field>
+    <field name="model">account.recurring.entry</field>
+    <field name="inherit_id" ref="account.view_account_recurring_entry_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//field[@name='deferral_move_id']" position="after">
+        <field name="post_error" readonly="1" invisible="not post_error"/>
+      </xpath>
+    </field>
+  </record>
+
+  <record id="recurring_entry_search_post_error" model="ir.ui.view">
+    <field name="name">account.recurring.entry.search.deferral.scheduler</field>
+    <field name="model">account.recurring.entry</field>
+    <field name="inherit_id" ref="account.view_account_recurring_entry_search"/>
+    <field name="arch" type="xml">
+      <xpath expr="//filter[@name='filter_done']" position="after">
+        <separator/>
+        <filter name="filter_post_error" string="Automatic Posting Failed" domain="[('post_error', '!=', False)]"/>
+      </xpath>
+    </field>
+  </record>
+</erp>

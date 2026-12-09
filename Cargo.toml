@@ -40,6 +40,7 @@ members = [
     "addons/analytic",
     "addons/account",
     "addons/account_mail",
+    "addons/account_deferral_scheduler",
     "addons/purchase",
     "addons/purchase_mail",
     "addons/purchase_payment_status",
@@ -205,6 +206,7 @@ erp-addon-stock_dropshipping = { path = "addons/stock_dropshipping" }
 erp-addon-analytic = { path = "addons/analytic" }
 erp-addon-account = { path = "addons/account" }
 erp-addon-account-mail = { path = "addons/account_mail" }
+erp-addon-account-deferral-scheduler = { path = "addons/account_deferral_scheduler" }
 erp-addon-purchase = { path = "addons/purchase" }
 erp-addon-purchase-mail = { path = "addons/purchase_mail" }
 erp-addon-purchase-payment-status = { path = "addons/purchase_payment_status" }

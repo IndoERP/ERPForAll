@@ -75,6 +75,65 @@ fn deferral_fields_render_on_the_invoice_and_company_forms()
     )
 }
 
+/// The Deferral Scheduler's switch, reason field and filter apply to the forms they extend.
+#[test]
+fn the_deferral_scheduler_extends_the_company_and_schedule_views()
+-> Result<(), Box<dyn std::error::Error>> {
+    let registry = erp_sdk::RegistryBuilder::new([
+        &erp_addon_base::ADDON,
+        &erp_addon_web::ADDON,
+        &erp_addon_uom::ADDON,
+        &erp_addon_product::ADDON,
+        &erp_addon_analytic::ADDON,
+        &erp_addon_account::ADDON,
+        &erp_addon_account_deferral_scheduler::ADDON,
+    ])
+    .require_sql_objects([&erp_addon_account::reconcile::history_guard::MANIFEST])
+    .build()?;
+    let views = [
+        "account.company_accounting_form",
+        "account.view_account_recurring_entry_form",
+        "account.view_account_recurring_entry_search",
+        "account_deferral_scheduler.company_accounting_form_auto_post",
+        "account_deferral_scheduler.recurring_entry_form_post_error",
+        "account_deferral_scheduler.recurring_entry_search_post_error",
+    ];
+    native_view_layouts::check_matching(
+        registry,
+        &[
+            (
+                "base",
+                "data/bootstrap_groups.xml",
+                include_str!("../../../addons/base/data/bootstrap_groups.xml"),
+            ),
+            (
+                "account",
+                "security/account_security.xml",
+                include_str!("../../../addons/account/security/account_security.xml"),
+            ),
+            (
+                "account",
+                "views/res_company_views.xml",
+                include_str!("../../../addons/account/views/res_company_views.xml"),
+            ),
+            (
+                "account",
+                "views/account_recurring_views.xml",
+                include_str!("../../../addons/account/views/account_recurring_views.xml"),
+            ),
+            (
+                "account_deferral_scheduler",
+                "views/deferral_scheduler_views.xml",
+                include_str!(
+                    "../../../addons/account_deferral_scheduler/views/deferral_scheduler_views.xml"
+                ),
+            ),
+        ],
+        views.len(),
+        |name| views.contains(&name),
+    )
+}
+
 /// A view that names an icon the web client does not ship keeps the whole form from opening
 /// ("Unknown button icon"), which no server-side view check notices.
 #[test]

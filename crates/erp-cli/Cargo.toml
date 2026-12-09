@@ -56,6 +56,8 @@ erp-addon-delivery.workspace = true
 erp-addon-stock_sms.workspace = true
 # message thread and chatter on entries, purchase orders and transfers (bridges, auto-installed with mail)
 erp-addon-account-mail.workspace = true
+# hourly posting of due deferral periods (opt-in, ships its scheduler user)
+erp-addon-account-deferral-scheduler.workspace = true
 erp-addon-purchase-mail.workspace = true
 erp-addon-purchase-payment-status.workspace = true
 erp-addon-purchase-three-way-match.workspace = true

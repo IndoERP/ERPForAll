@@ -24,6 +24,7 @@ pub const LINKED: &[&str] = &[
     "analytic",
     "account",
     "account_mail",
+    "account_deferral_scheduler",
     "purchase",
     "purchase_mail",
     "purchase_payment_status",

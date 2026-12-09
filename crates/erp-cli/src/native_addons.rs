@@ -34,6 +34,7 @@ pub static DESCRIPTORS: &[&AddonDescriptor] = &[
     &erp_addon_analytic::ADDON,
     &erp_addon_account::ADDON,
     &erp_addon_account_mail::ADDON,
+    &erp_addon_account_deferral_scheduler::ADDON,
     &erp_addon_purchase::ADDON,
     &erp_addon_purchase_mail::ADDON,
     &erp_addon_purchase_payment_status::ADDON,

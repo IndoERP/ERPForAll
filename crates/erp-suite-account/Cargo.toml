@@ -10,13 +10,17 @@ publish.workspace = true
 
 [dev-dependencies]
 erp-addon-account.workspace = true
+erp-addon-account-deferral-scheduler.workspace = true
 erp-addon-analytic.workspace = true
 erp-addon-base.workspace = true
 erp-addon-product.workspace = true
 erp-addon-uom.workspace = true
 erp-addon-web = { workspace = true, features = ["test-support"] }
 erp-data.workspace = true
+erp-modules.workspace = true
+erp-orm.workspace = true
 erp-sdk.workspace = true
+erp-security.workspace = true
 erp-testkit.workspace = true
 erp-views.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
