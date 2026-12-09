@@ -40,6 +40,13 @@ fn host_port() -> String {
     format!("{host}:{port}")
 }
 
+/// `host:port/database` of `DATABASE_URL`: the label the testkit gives that cluster.
+fn database_label() -> String {
+    let config: Config = url().parse().expect("parse DATABASE_URL");
+    let database = config.get_dbname().expect("a database name");
+    format!("{}/{database}", host_port())
+}
+
 /// A local port that accepts connections, reads the startup packet and hangs up: what a client
 /// sees through an ssh tunnel whose far end has no server.
 async fn hang_up_listener() -> u16 {
@@ -86,7 +93,7 @@ async fn a_refused_cluster_is_excluded_and_the_next_one_is_used() {
         .await
         .expect("falls over to DATABASE_URL");
     assert_eq!(db.cluster().position(), 2);
-    assert_eq!(db.cluster().label(), format!("{}/erpforall", host_port()));
+    assert_eq!(db.cluster().label(), database_label());
     assert!(
         db.cluster()
             .database_exists(db.name())
@@ -297,7 +304,7 @@ async fn the_probe_command_reports_every_cluster_and_its_kind() {
             "connection closed before the server answered"
         ]
     );
-    let primary_label = format!("{}/erpforall", host_port());
+    let primary_label = database_label();
     assert_eq!(lines[2][..3], ["reachable", "3/3", primary_label.as_str()]);
     assert_eq!(lines[2].len(), 5, "{stdout}");
     assert!(lines[2][3].ends_with("%)"), "{stdout}");
@@ -313,9 +320,8 @@ async fn the_probe_command_reports_every_cluster_and_its_kind() {
     );
 
     let bad = format!(
-        "postgres://erpforall_no_such_role:wrong@{}/erpforall \
-         postgres://nobody@127.0.0.1:{refused}/erpforall",
-        host_port()
+        "postgres://erpforall_no_such_role:wrong@{primary_label} \
+         postgres://nobody@127.0.0.1:{refused}/erpforall"
     );
     let (status, stdout, _) = run_probe(bad).await;
     assert_eq!(status, Some(1), "{stdout}");
