@@ -7,7 +7,7 @@ An administrator can start with ordinary sales, purchasing, receipts and invoici
 | Sales | Quotation templates, sales pricelists, manual discounts, margin display and online quotation requirements. Automatic invoicing and locking govern what happens on confirmation. An existing order keeps its agreed commercial amounts. Other applications can use a shared product pricelist independently of Sales. |
 | Purchase | Purchase warnings require activation. Approval thresholds, order locking, billing control and receipt reminders govern their respective steps. Three-way matching and dropshipping follow the installed addons. |
 | Inventory | Locations and routes, lots, packages, consignment, batch transfers, delivery signatures, labels and delivery-slip detail have separate purposes. Standard warehouse receipts and deliveries still use internal locations. Expiry detail on a delivery document also depends on the document company's policy. |
-| Accounting | Controlling, fixed assets and construction in progress, budget availability control and consolidation have separate activation controls. Menus, reports and financial operations check the applicable feature. The active company controls cash-rounding configuration and vendor bill dimensions. Dimension master data is shared when either controlling or native bill dimensions is enabled. |
+| Accounting | Controlling, fixed assets and construction in progress, budget availability control and consolidation have separate activation controls. Menus, reports and financial operations check the applicable feature. The active company controls cash-rounding configuration and vendor bill dimensions. Dimension master data is shared when either controlling or native bill dimensions is enabled. Each company chooses whether its invoice and bill lines with a service period are deferred. |
 | Notes | Shared Notes controls the notes action and changes to notes. Administrators can turn it on again from Settings. |
 | Project | Automatic stage copying and the default deadline affect new records. Users can still work with existing projects, tasks and stages. |
 | AI | The settings entries link to providers, company routes, budgets and usage. Access follows the corresponding menu and role. |
@@ -16,6 +16,14 @@ An administrator can start with ordinary sales, purchasing, receipts and invoici
 ## Accounting settings that store preferences
 
 The company accounting form identifies seven stored preferences whose processing is pending. These cover Anglo-Saxon accounting, cash-basis taxes, credit-limit enforcement, invoice totals in words, invoice QR codes, quick entry and automatic posting of vendor bills. Their saved values are visible read-only. Enabling cash-rounding configuration allows the maintenance of rounding rules. Applying these rules to the final invoice total needs a separate implementation.
+
+## Deferrals
+
+Recurring and deferred schedules (Accounting, Recurring & Deferred) need no switch. Each company sets its own deferral policy on the company accounting form, in the group Deferrals:
+
+- **Defer Lines with a Service Period** shows a service start and end date on invoice and bill lines. When such a document is posted, a line whose service period ends after the fiscal period of the document gets a deferral schedule: the amount moves to the company's deferred revenue or deferred expense account and is recognised period by period. The company chooses whether the schedule starts with the document or waits as a draft, and whether it allocates by days or in equal monthly installments. The server follows the policy of the document's company; the two date columns follow the selected company. A company that opts in needs its deferred revenue account, deferred expense account and automatic entry journal; posting names the missing one.
+
+Turning a policy off leaves existing schedules as they are; they can still be posted by hand. Deferral Analysis (Accounting, Deferral Analysis) shows the planned and posted periods of the deferral schedules by month.
 
 ## Adding a switch
 

@@ -158,10 +158,11 @@ fn account_demo_ledger_and_journals_load_with_demo() {
         assert_eq!(
             rows[0],
             [
-                "account.account=25",
+                "account.account=26",
                 "account.account.tag=3",
                 "account.journal=6",
                 "account.journal.group=1",
+                "account.recurring.entry=1",
                 "account.tax=2",
                 "account.tax.group=1",
             ],
@@ -184,6 +185,7 @@ fn account_demo_ledger_and_journals_load_with_demo() {
                 "159000 Construction in Progress (CIP) asset_non_current []",
                 "211000 Trade Payables liability_payable [Operating Activities]",
                 "221000 Sales Tax Payable liability_current []",
+                "231000 Unearned Revenue liability_current []",
                 "251000 Long-term Bank Loan liability_non_current [Financing Activities]",
                 "301000 Owner Capital equity [Financing Activities]",
                 "399000 Profit of the Year equity_unaffected []",

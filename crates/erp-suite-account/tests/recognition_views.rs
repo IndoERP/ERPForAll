@@ -22,7 +22,7 @@ fn recurring_and_issued_period_views_render() -> Result<(), Box<dyn std::error::
             "views/account_recurring_views.xml",
             include_str!("../../../addons/account/views/account_recurring_views.xml"),
         )],
-        5,
+        9,
     )
 }
 

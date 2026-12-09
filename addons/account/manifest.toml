@@ -60,4 +60,5 @@ demo = [
     "demo/account_payment_demo.xml",
     "demo/account_tax_demo.xml",
     "demo/account_controlling_demo.xml",
+    "demo/account_deferral_demo.xml",
 ]

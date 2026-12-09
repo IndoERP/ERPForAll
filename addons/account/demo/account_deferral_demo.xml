@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- Demo deferrals of the main company: the accounts and the journal its deferral schedules use, and
+     one prepaid rent schedule waiting to be started. Invented records. -->
+<erp noupdate="1">
+  <record id="account_demo_unearned_revenue" model="account.account">
+    <field name="name">Unearned Revenue</field>
+    <field name="code">231000</field>
+    <field name="account_type">liability_current</field>
+    <field name="company_ids" eval="[(6, 0, [ref('base.main_company')])]"/>
+  </record>
+
+  <!-- the switch itself (Defer Lines with a Service Period) stays off: a company opts in -->
+  <record id="base.main_company" model="res.company">
+    <field name="expense_accrual_account_id" ref="account_demo_prepaid_rent"/>
+    <field name="revenue_accrual_account_id" ref="account_demo_unearned_revenue"/>
+    <field name="automatic_entry_default_journal_id" ref="journal_demo_general"/>
+  </record>
+
+  <record id="recurring_demo_prepaid_rent" model="account.recurring.entry">
+    <field name="name">Office rent paid for the year</field>
+    <field name="entry_kind">deferred_expense</field>
+    <field name="company_id" ref="base.main_company"/>
+    <field name="journal_id" ref="journal_demo_general"/>
+    <field name="debit_account_id" ref="account_demo_office_rent"/>
+    <field name="credit_account_id" ref="account_demo_prepaid_rent"/>
+    <field name="start_date">2026-01-31</field>
+    <field name="total_periods">12</field>
+    <field name="total_amount">12000</field>
+  </record>
+</erp>
