@@ -338,8 +338,14 @@ length of an encrypted text still follows the length of the text.
 
 An encrypted field is read from the database only when it is asked for: reading the other fields of a record
 neither fetches nor opens it (declare `prefetch = true` on a field that is nearly always read with its record).
-Opening or sealing one value costs one to two microseconds; [the measured costs](benchmarks/field-encryption.md)
-list what that adds to a list, a payroll batch and the table size.
+Opening or sealing one value costs under a microsecond; [the measured costs](benchmarks/field-encryption.md)
+list what that adds to a list, a payroll batch and the table size. On x86-64 that figure needs the build to select
+the portable Poly1305 code: the image and `scripts/install.sh` do, and a release built by hand does with one more
+argument to `cargo build`. Without it the result is the same and a value costs one to two microseconds.
+
+```sh
+--config "target.'cfg(target_arch=\"x86_64\")'.rustflags=['--cfg','poly1305_backend=\"soft\"']"
+```
 
 The keys come from `field_key_file`, never from the database. The file is mode 600, one key per line, the key that
 encrypts new values first:

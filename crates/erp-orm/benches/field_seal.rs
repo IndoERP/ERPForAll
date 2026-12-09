@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Cost of sealing and opening one value of an encrypted field (`FieldKeys::seal` and `open`):
-//! 14 bytes (the clear form of a decimal), 16 and 64 bytes. No database.
+//! 14 bytes (the clear form of a decimal), 16 and 64 bytes, and 16 KiB for a long text. No database.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "benchmark setup")]
 
 use std::hint::black_box;
@@ -13,7 +13,7 @@ const KEYS: &str = "b1 BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=\n";
 
 fn seal_open(c: &mut Criterion) {
     let keys = FieldKeys::parse(KEYS).unwrap();
-    for len in [14_usize, 16, 64] {
+    for len in [14_usize, 16, 64, 16_384] {
         let clear = vec![0x5a_u8; len];
         c.bench_function(&format!("seal_{len}b"), |b| {
             b.iter(|| {

@@ -20,6 +20,14 @@ ERP_PAYROLL_BENCH_EMPLOYEES=1000 cargo test --release --locked -p erp-suite-hr \
   --test payroll_indonesia -- --ignored --nocapture
 ```
 
+On x86-64 the cost of one value depends on which Poly1305 code the build selects (see "Where the time goes").
+The image and `scripts/install.sh` select the portable code. To measure what they ship, give each command above
+the same argument:
+
+```sh
+--config "target.'cfg(target_arch=\"x86_64\")'.rustflags=['--cfg','poly1305_backend=\"soft\"']"
+```
+
 `erp-test-models` enables test-only features that refuse a plain release build, hence the `release-tests` profile.
 The payroll test installs a test key, so it measures the sealed mode. The batch is compared with the revision
 before payroll amounts could be sealed (`eb182003`), built the same way in its own checkout and target directory,
@@ -27,7 +35,25 @@ the two taking turns. From `hr_payroll` 1.2 that test reads the
 amounts back through the ORM for its audit digest, so the digest differs from the ones recorded earlier, which
 were computed in SQL.
 
+## Results of 2026-12-10: the portable Poly1305 code
+
+Same host as below, load average about 6. The two builds of one revision (`5a22073f` with the build argument and
+without it) took turns, three runs each; the table gives the range of the estimates.
+
+| Measure | AVX2 code picked at run time | Portable code | Budget | Result |
+|---|---|---|---|---|
+| Seal one value of 14, 16 or 64 bytes | 1.47 to 1.55 µs | 0.61 to 0.66 µs | 2 µs | within |
+| Open one value of 14, 16 or 64 bytes | 1.20 to 1.23 µs | 0.36 to 0.38 µs | 1 µs | within |
+| Seal one value of 16 KiB | 10.9 to 12.1 µs | 13.3 to 13.6 µs | | 2 µs slower |
+| Open one value of 16 KiB | 11.4 to 11.7 µs | 14.1 to 14.6 µs | | 3 µs slower |
+
+A short value, which every sealed number and date is, opens three times faster and seals more than twice as fast.
+A long text pays for it: by a straight line through the two sizes the two builds meet near 4 KiB (not measured).
+
 ## Results of 2026-12-09
+
+Measured before the build selected the portable Poly1305 code; the two rows for one value are replaced by the
+table above.
 
 Host: AMD Ryzen 5 7600X (12 threads), 61 GB, Ubuntu 22.04, rustc 1.98.1, PostgreSQL 18.7 on the same host with
 `fsync = off`. Other work ran on the host throughout (load average 7 to 12), so the spread between samples is as
@@ -68,9 +94,16 @@ one 14-byte value with 45 bytes of associated data (not part of the repository) 
 | AES-256-GCM, `aws-lc-rs` | 94 ns | 86 ns |
 
 RustCrypto's Poly1305 picks its AVX2 code at run time on x86-64; its setup pays off on long messages and costs
-more than the whole message on a short one. Neither the build flag nor another cipher is applied here: the flag
-would have to be set wherever the server is built, and another cipher needs a new envelope version and, with a
-96-bit nonce, a limit on the values sealed under one key.
+more than the whole message on a short one. Other targets have only the portable code.
+
+Since 2026-12-10 the build flag is applied where the project builds a server: the `Dockerfile` and
+`scripts/install.sh`. Cargo has no stable place in the repository for it (`.cargo/config.toml` is a file of each
+checkout, not tracked), so any other x86-64 build has to pass the argument shown under "How to measure". A
+`RUSTFLAGS` in the environment replaces it, as the CI test job's does. A build without the flag gives the same
+result and is only slower.
+
+Another cipher is not applied: it needs a new envelope version and, with a 96-bit nonce, a limit on the values
+sealed under one key.
 
 ## Not measured
 

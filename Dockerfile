@@ -13,10 +13,13 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends lld \
  && rm -rf /var/lib/apt/lists/*
 COPY . .
+# poly1305_backend: the portable Poly1305 code. On x86-64 it is about four times faster than the
+# AVX2 code picked at run time for the short values of encrypted fields
+# (docs/benchmarks/field-encryption.md).
 RUN if [ -n "$SOURCE_REVISION" ]; then \
       export ERP_BUILD_COMMIT="$SOURCE_REVISION" ERP_BUILD_DIRTY=0; \
     fi; \
-    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld" \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld --cfg poly1305_backend=\"soft\"" \
     cargo build --release --locked --jobs "$CARGO_BUILD_JOBS" \
       -p erp-cli --bin erp \
       -p erp-ui-compiler-cli --bin erp-ui-compile

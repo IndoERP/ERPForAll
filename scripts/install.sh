@@ -265,7 +265,11 @@ build_binaries() {
   step "3/8 Building erp and erp-ui-compile ($PROFILE)"
   local cargo_flag=(--release)
   [ "$PROFILE" = release ] || cargo_flag=(--profile "$PROFILE")
-  dry "cd $ROOT && cargo build ${cargo_flag[*]} -p erp-cli --bin erp -p erp-ui-compiler-cli --bin erp-ui-compile" && return 0
+  # The portable Poly1305 code: on x86-64 about four times faster than the AVX2 code picked at run
+  # time for the short values of encrypted fields (docs/benchmarks/field-encryption.md). No effect
+  # on other targets. A RUSTFLAGS in the environment replaces it: same result, only slower.
+  cargo_flag+=(--config "target.'cfg(target_arch=\"x86_64\")'.rustflags=['--cfg','poly1305_backend=\"soft\"']")
+  dry "cd $ROOT && cargo build $(printf '%q ' "${cargo_flag[@]}")-p erp-cli --bin erp -p erp-ui-compiler-cli --bin erp-ui-compile" && return 0
   local first=rebuild t0
   [ -x "$ERP" ] || first="first build"
   t0="$(date +%s)"
