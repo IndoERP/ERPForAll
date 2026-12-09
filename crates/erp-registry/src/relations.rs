@@ -808,6 +808,12 @@ fn related_encrypted(
     by_name: &FxHashMap<&'static str, ModelId>,
 ) -> Result<()> {
     propagate_along_related(models, by_name, |f| f.encrypted, |f| f.encrypted = true);
+    propagate_along_related(
+        models,
+        by_name,
+        |f| f.encrypted_if_keyed,
+        |f| f.encrypted_if_keyed = true,
+    );
     // a related field of a blind-indexed field is searched like its target (a stored one keeps
     // a companion column of its own)
     propagate_along_related(models, by_name, |f| f.blind_index, |f| f.blind_index = true);
@@ -815,7 +821,7 @@ fn related_encrypted(
         for field in model
             .fields
             .iter()
-            .filter(|f| f.encrypted && f.related.is_some())
+            .filter(|f| (f.encrypted || f.encrypted_if_keyed) && f.related.is_some())
         {
             let why = if field.index.is_some() {
                 "is indexed"

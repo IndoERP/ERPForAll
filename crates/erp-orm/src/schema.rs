@@ -3083,12 +3083,25 @@ impl Transaction {
                             // encryption off needs a decrypting migration (not built yet)
                             if udt == "bytea"
                                 && !field.encrypted
-                                && matches!(field.ty, FieldType::Char { .. } | FieldType::Text)
+                                && matches!(
+                                    field.ty,
+                                    FieldType::Char { .. }
+                                        | FieldType::Text
+                                        | FieldType::Integer
+                                        | FieldType::Float { .. }
+                                        | FieldType::Monetary { .. }
+                                        | FieldType::Date
+                                )
                             {
+                                let why = if field.encrypted_if_keyed {
+                                    "this process has no field keys (set field_key_file)"
+                                } else {
+                                    "the field is no longer declared encrypted"
+                                };
                                 return Err(Error::programming(format!(
-                                    "{}.{}: the column holds encrypted values (bytea) but the \
-                                     field is no longer declared encrypted; decrypting a column \
-                                     is not supported yet, so the column is unchanged",
+                                    "{}.{}: the column holds encrypted values (bytea) but \
+                                     {why}; decrypting a column is not supported yet, so the \
+                                     column is unchanged",
                                     spec.name, field.name
                                 )));
                             }
@@ -3220,13 +3233,21 @@ impl Transaction {
                                     &col.name,
                                 )));
                             } else {
-                                let alter = if field.encrypted
-                                    && matches!(udt.as_str(), "varchar" | "text" | "bpchar")
-                                {
-                                    // the clear text becomes its UTF-8 bytes here; the schema
-                                    // step seals them before it returns
-                                    // (`field_encryption::sync`)
-                                    ddl::alter_column_to_utf8_bytea(&spec.table, &col.name)
+                                // the clear values of a field that became encrypted become
+                                // bytes here; the schema step seals them before it returns
+                                // (`field_encryption::sync`)
+                                let clear_bytea = field
+                                    .encrypted
+                                    .then(|| {
+                                        ddl::alter_column_to_clear_bytea(
+                                            &spec.table,
+                                            &col.name,
+                                            udt.as_str(),
+                                        )
+                                    })
+                                    .flatten();
+                                let alter = if let Some(alter) = clear_bytea {
+                                    alter
                                 } else if textual {
                                     ddl::alter_column_type_collated(
                                         &spec.table,

@@ -56,7 +56,7 @@ role, and a `NOLOGIN` maintenance role. Notes for a real deployment:
 | `assets_manifest` | yes | Path of the client `manifest.json`. |
 | `shutdown_deadline_secs` | no | Time running requests get to finish on shutdown; 5 to 3600, default 45. |
 | `http_header_deadline_secs`, `http_keep_alive_idle_secs`, `http_max_connection_age_secs` | no | HTTP/1 connection limits; defaults 5, 30 and 120. |
-| `field_key_file` | when addons declare encrypted fields | File with the keys of encrypted fields (see [Encrypted fields](#encrypted-fields)). |
+| `field_key_file` | when addons declare `encrypted` fields | File with the keys of encrypted fields. A field declared `encrypted_if_keyed` is encrypted only when it is set (see [Encrypted fields](#encrypted-fields)). |
 | `[startup_limits]` | no | Optional tables of memory and size limits; invalid or inconsistent values stop the start with an error. Defaults apply when absent. |
 
 Secret files must be regular files with mode 600, not symbolic links. In `direct` mode `bind` must be a loopback
@@ -326,10 +326,20 @@ to the execution operation, and the decision is a separate call by the eligible 
 
 ## Encrypted fields
 
-A `char` or `text` field declared `encrypted = true` (`#[field(char, encrypted = true)]`) is stored encrypted: its
-column is `bytea` and holds an envelope sealed with XChaCha20-Poly1305 (RustCrypto `chacha20poly1305`) with a new
-random nonce on every write, bound to its model and field. The application reads and writes the clear value; the
-database, its dumps and replicas, and any role that reads the table see only the envelope.
+A `char`, `text`, `integer`, `float`, `monetary` or `date` field declared `encrypted = true`
+(`#[field(char, encrypted = true)]`) is stored encrypted: its column is `bytea` and holds an envelope sealed with
+XChaCha20-Poly1305 (RustCrypto `chacha20poly1305`) with a new random nonce on every write, bound to its model and
+field. The application reads and writes the clear value; the database, its dumps and replicas, and any role that reads
+the table see only the envelope.
+
+A number or a date is sealed in a fixed width (4 bytes for an integer or a date, 8 for a float, 13 for a decimal), so
+every envelope of such a field has the same length whatever the value: 58 bytes plus the key id for a decimal. The
+length of an encrypted text still follows the length of the text.
+
+An encrypted field is read from the database only when it is asked for: reading the other fields of a record
+neither fetches nor opens it (declare `prefetch = true` on a field that is nearly always read with its record).
+Opening or sealing one value costs one to two microseconds; [the measured costs](benchmarks/field-encryption.md)
+list what that adds to a list, a payroll batch and the table size.
 
 The keys come from `field_key_file`, never from the database. The file is mode 600, one key per line, the key that
 encrypts new values first:
@@ -351,6 +361,13 @@ of a database needs the same file: the node settings check refuses a node whose 
   hold the same keys.
 - **Missing key:** when the linked addons declare an encrypted field and no key file is given, every command that
   builds the ORM (the server, `erp db init`, `erp module upgrade`, …) stops with an error naming the field.
+- **Optional encryption:** a field declared `encrypted_if_keyed = true` leaves the choice to the deployment. A node
+  without a key file keeps it as an ordinary clear column, with sorting, totals and indexes of the database. A node
+  with a key file treats it as an encrypted field: new databases get the sealed column, and an existing one gets it
+  when the addon that declares the field is upgraded (**Existing data** below). Until then the server does not load
+  that database and names the first column that is still clear. A database whose column is sealed is refused by a
+  node without the key file. All nodes of one database therefore have the key file, or none has. The shipped
+  payroll addons declare their amounts this way (see [Payroll](payroll.md#encrypting-stored-amounts)).
 - **Lost key:** values sealed with it cannot be read again. Back the key file up separately from the database dumps;
   a dump without its key file is unreadable for these fields, which is the point.
 - **Rotation:** put a new key on the first line and keep the old ones below it. New and changed values are sealed
@@ -361,7 +378,9 @@ of a database needs the same file: the node settings check refuses a node whose 
   column and encrypts every existing value in the same transaction (in batches of 1,000 rows; on a large table this
   lengthens the upgrade). Declaring an encrypted field plain again is refused: decrypting a column is not built yet.
 - **Searching:** conditions, sorting, grouping and aggregates on an encrypted field are refused with an error naming
-  the field (the database cannot compare encrypted values), except equality on a blind-indexed field (below).
+  the field (the database cannot compare encrypted values), except equality on a blind-indexed field (below). The
+  web client offers no sorting, grouping or column total on such a field. A sum over encrypted numbers is computed by
+  the application, from the values it reads.
   Keys, indexes and exclusion constraints on such a field are refused when the registry is built (a typed key on a
   blind-indexed field excepted); an addon's SQL must not read the column directly.
 - **Audit:** the call digest of the audit trail replaces an encrypted field's value with `{"$redacted":"encrypted"}`;
@@ -369,8 +388,10 @@ of a database needs the same file: the node settings check refuses a node whose 
 
 ### Blind indexes
 
-A field declared `blind_index = true` as well (`#[field(char, encrypted = true, blind_index = true)]`) can be
-searched for equal values and made unique, while the database still holds no clear value:
+A `char` or `text` field declared `blind_index = true` as well
+(`#[field(char, encrypted = true, blind_index = true)]`) can be searched for equal values and made unique, while the
+database still holds no clear value. A number or a date takes too few values for this: whoever holds the key could
+find them by trying, so `blind_index` is refused on them.
 
 ```rust
 #[field(char, encrypted = true, blind_index = true)]
@@ -407,6 +428,23 @@ static OBJECTS: &[TableObjectDecl] = &[TableObjectDecl {
 - **What it reveals:** which rows hold equal values, which is what a unique key or an equality search needs. A
   short or guessable value (a small number range) can be found by whoever holds the key file and the database;
   without the key file the hashes give nothing back.
+
+### Who can read what
+
+An encrypted field protects its values from whoever reads the database without the key file. It does not decide
+who reads them through the application, and a compiled server changes nothing about who holds the host:
+
+| Who | Encrypted field values |
+|---|---|
+| A reader of PostgreSQL, a dump, a replica or a backup, without the key file | Not readable. Row counts, sizes, dates and every clear column are. |
+| A user of the application | Readable when the user's access rights and the field's `groups` allow it: the server opens the value for every reader the policy lets through. |
+| A system administrator of the application | Readable. An administrator assigns groups, edits access rows and field overrides, and so can grant themself the access. Superuser mode passes field `groups`. |
+| Root on the application host | Readable: the key file is on that host and the values are clear in the server's memory. Another build of the server can be put in its place. |
+
+Keep the key file and the database dumps with different people when the first row is the point. Keeping an
+administrator of the application out of a field needs a key the server does not hold on its own; that is not built
+yet.
+
 ### Request throttling (`[auth]`)
 
 Three per-process token buckets screen requests before the database is asked; a value outside its bounds stops

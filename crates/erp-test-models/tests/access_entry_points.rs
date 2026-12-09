@@ -959,6 +959,12 @@ const ENTRY_POINTS: &[(&str, Class)] = &[
     ("Transaction::signal_generations", Unchecked(SIGNAL)),
     ("Transaction::init_models", Unchecked(SCHEMA)),
     ("Transaction::init_models_with", Unchecked(SCHEMA)),
+    (
+        "Transaction::check_keyed_columns",
+        Unchecked(
+            "compares the catalog type of the columns of `encrypted_if_keyed` fields with the node's field keys when the module system loads a database; reads pg_attribute only, no record of a model is read for a caller",
+        ),
+    ),
     ("Transaction::init_sql_objects", Unchecked(SCHEMA)),
     (
         "Transaction::init_sql_objects_subset",

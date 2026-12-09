@@ -394,6 +394,10 @@ pub struct FieldSpec {
     /// (`erp_orm::field_encryption`); conditions, ordering and grouping on it are refused. A
     /// related field whose path ends at an encrypted field is encrypted too.
     pub encrypted: bool,
+    /// `encrypted_if_keyed`: the declaration leaves encryption to the deployment, so `encrypted`
+    /// is true only in a registry composed for a node with field keys
+    /// (`RegistryBuilder::field_keys`). A related field whose path ends at such a field has it too.
+    pub encrypted_if_keyed: bool,
     /// `blind_index`: an encrypted field whose column has a companion column
     /// ([`FieldSpec::blind_index_column`]) holding an HMAC-SHA256 of the value, which equality
     /// conditions and typed keys use. A related field whose path ends at such a

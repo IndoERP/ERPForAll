@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Encryption of field values at rest (`#[field(char, encrypted = true)]`).
 //!
-//! A stored `char` or `text` field declared `encrypted` keeps its value in a `bytea` column as an
-//! envelope sealed with XChaCha20-Poly1305 (RustCrypto `chacha20poly1305`, no cryptography of our
-//! own). The cache, `read`, `write` and every surface above them see the clear text; the database,
-//! its dumps, replicas and any role reading the table see only the envelope.
+//! A stored `char`, `text`, `integer`, `float`, `monetary` or `date` field declared `encrypted`
+//! keeps its value in a `bytea` column as an envelope sealed with XChaCha20-Poly1305 (RustCrypto
+//! `chacha20poly1305`, no cryptography of our own). The cache, `read`, `write` and every surface
+//! above them see the clear value; the database, its dumps, replicas and any role reading the
+//! table see only the envelope.
+//!
+//! What is sealed: the UTF-8 bytes of a text, or one tag byte and the value in a fixed width for
+//! a number or a date (4 bytes for an integer or a date, 8 for a float, 13 for a decimal). Every
+//! envelope of such a field has the same length, so its size says nothing about the size of the
+//! number it holds; the length of a text still shows.
 //!
 //! Envelope, in this order: the magic bytes `EF`, the format version (`1`), the length of the key
 //! id, the key id, a random 24-byte nonce (one per sealed value: a new nonce on every write, so
@@ -34,10 +40,10 @@ use std::sync::{Arc, OnceLock};
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use erp_fields::{Cell, Error, ErrorKind, Result};
+use erp_fields::{Cell, Date, Decimal, Error, ErrorKind, Result, Storage};
 use erp_registry::{FieldSpec, ModelSpec, Registry, TableObjectKind};
 use sha2::{Digest as _, Sha256};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 mod blind;
 mod sync;
@@ -62,6 +68,80 @@ const MAX_KEY_ID_LEN: usize = 32;
 const MAX_KEYS: usize = 16;
 /// Domain separation of the associated data.
 const AAD_LABEL: &[u8] = b"erpforall.field.v1";
+/// Tags of the fixed-width clear forms (a text is its UTF-8 bytes, without a tag).
+const TAG_INT: u8 = b'i';
+const TAG_FLOAT: u8 = b'f';
+const TAG_DECIMAL: u8 = b'n';
+const TAG_DATE: u8 = b'd';
+/// The longest fixed-width clear form: the tag and the 13 bytes of a decimal.
+const FIXED_MAX: usize = 14;
+/// The sign of a decimal, in the byte that also holds its scale (at most 28).
+const DECIMAL_NEGATIVE: u8 = 0x80;
+
+/// The fixed-width clear form of a number or a date of `storage` and its length; `None` when
+/// `cell` is not a value of `storage`, or `storage` has no such form.
+fn fixed_form(storage: Storage, cell: &Cell) -> Option<([u8; FIXED_MAX], usize)> {
+    let mut out = [0u8; FIXED_MAX];
+    let (tag, len) = match (storage, cell) {
+        (Storage::Int, Cell::Int(value)) => {
+            out[1..5].copy_from_slice(&value.to_be_bytes());
+            (TAG_INT, 5)
+        }
+        (Storage::Date, Cell::Date(value)) => {
+            out[1..5].copy_from_slice(&value.days().to_be_bytes());
+            (TAG_DATE, 5)
+        }
+        (Storage::Float, Cell::Float(value)) => {
+            out[1..9].copy_from_slice(&value.to_bits().to_be_bytes());
+            (TAG_FLOAT, 9)
+        }
+        (Storage::Decimal, Cell::Decimal(value)) => {
+            // the sign and the scale, then the 96-bit magnitude: 5.10 stays 5.10
+            let sign = if value.is_sign_negative() {
+                DECIMAL_NEGATIVE
+            } else {
+                0
+            };
+            out[1] = sign | u8::try_from(value.scale()).ok()?;
+            out[2..14].copy_from_slice(&value.mantissa().unsigned_abs().to_be_bytes()[4..]);
+            (TAG_DECIMAL, 14)
+        }
+        _ => return None,
+    };
+    out[0] = tag;
+    Some((out, len))
+}
+
+/// The cache cell of `storage` that opened bytes hold; `None` when they are not its clear form
+/// (the value was sealed while the field had another type).
+fn clear_cell(storage: Storage, clear: &[u8]) -> Option<Cell> {
+    let fixed = |tag: u8| clear.strip_prefix(&[tag]);
+    Some(match storage {
+        Storage::Str => Cell::Str(std::str::from_utf8(clear).ok()?.into()),
+        Storage::Int => Cell::Int(i32::from_be_bytes(fixed(TAG_INT)?.try_into().ok()?)),
+        Storage::Date => Cell::Date(Date::from_days(i32::from_be_bytes(
+            fixed(TAG_DATE)?.try_into().ok()?,
+        ))),
+        Storage::Float => Cell::Float(f64::from_bits(u64::from_be_bytes(
+            fixed(TAG_FLOAT)?.try_into().ok()?,
+        ))),
+        Storage::Decimal => {
+            let (head, digits) = fixed(TAG_DECIMAL)?.split_first()?;
+            let mut magnitude = [0u8; 16];
+            magnitude
+                .get_mut(4..)?
+                .copy_from_slice(<&[u8; 12]>::try_from(digits).ok()?);
+            let mut value = Decimal::try_from_i128_with_scale(
+                i128::from_be_bytes(magnitude),
+                u32::from(head & !DECIMAL_NEGATIVE),
+            )
+            .ok()?;
+            value.set_sign_negative(head & DECIMAL_NEGATIVE != 0);
+            Cell::Decimal(value)
+        }
+        _ => return None,
+    })
+}
 
 /// One key of the key file.
 #[derive(Clone)]
@@ -283,35 +363,61 @@ impl FieldKeys {
             })
     }
 
-    /// Seal a cache cell of `model.field`: text becomes its envelope, NULL stays NULL.
-    pub(crate) fn seal_cell(&self, model: &str, field: &str, cell: Cell) -> Result<Cell> {
-        match cell {
-            Cell::Null => Ok(Cell::Null),
-            Cell::Str(text) => Ok(Cell::Bytes(
-                self.seal(model, field, text.as_bytes())?.into(),
-            )),
-            _ => Err(Error::invariant(format!(
-                "the cache value of the encrypted field {model}.{field} is not text"
-            ))),
-        }
+    /// Seal a cache cell of `model.field`, a field of `storage`: the value becomes its envelope,
+    /// NULL stays NULL.
+    pub(crate) fn seal_cell(
+        &self,
+        model: &str,
+        field: &str,
+        storage: Storage,
+        cell: Cell,
+    ) -> Result<Cell> {
+        let sealed = match (storage, &cell) {
+            (_, Cell::Null) => return Ok(Cell::Null),
+            (Storage::Str, Cell::Str(text)) => self.seal(model, field, text.as_bytes()),
+            _ => {
+                let (mut clear, len) = fixed_form(storage, &cell).ok_or_else(|| {
+                    Error::invariant(format!(
+                        "the cache value of the encrypted field {model}.{field} is not a value \
+                         of its type"
+                    ))
+                })?;
+                let sealed = self.seal(model, field, &clear[..len]);
+                clear.zeroize();
+                sealed
+            }
+        }?;
+        Ok(Cell::Bytes(sealed.into()))
     }
 
-    /// Open a fetched cell of `model.field`: an envelope becomes its text, NULL stays NULL.
-    pub(crate) fn open_cell(&self, model: &str, field: &str, cell: Cell) -> Result<Cell> {
+    /// Open a fetched cell of `model.field`, a field of `storage`: an envelope becomes its
+    /// value, NULL stays NULL.
+    pub(crate) fn open_cell(
+        &self,
+        model: &str,
+        field: &str,
+        storage: Storage,
+        cell: Cell,
+    ) -> Result<Cell> {
         match cell {
             Cell::Null => Ok(Cell::Null),
             Cell::Bytes(bytes) => {
                 let clear = self.open(model, field, &bytes)?;
-                let text = std::str::from_utf8(&clear).map_err(|_| {
+                clear_cell(storage, &clear).ok_or_else(|| {
+                    let what = if storage == Storage::Str {
+                        "UTF-8 text"
+                    } else {
+                        "a value of the field's type (it was sealed while the field had \
+                         another type)"
+                    };
                     Error::new(
                         ErrorKind::Database,
                         format!(
                             "the stored value of the encrypted field {model}.{field} is not \
-                             UTF-8 text once opened"
+                             {what} once opened"
                         ),
                     )
-                })?;
-                Ok(Cell::Str(text.into()))
+                })
             }
             _ => Err(Error::invariant(format!(
                 "the column of the encrypted field {model}.{field} did not decode as bytes"
@@ -366,6 +472,8 @@ fn associated_data(model: &str, field: &str, header: &[u8]) -> Vec<u8> {
 pub(crate) struct Sealed {
     model: &'static str,
     field: &'static str,
+    /// How the cache holds the clear value.
+    storage: Storage,
 }
 
 impl Sealed {
@@ -374,12 +482,13 @@ impl Sealed {
         (field.encrypted && field.has_column()).then_some(Self {
             model: spec.name,
             field: field.name,
+            storage: field.storage(),
         })
     }
 
     /// Seal one cache cell for the column.
     pub(crate) fn seal(self, cell: Cell) -> Result<Cell> {
-        keys_for(self.model, self.field)?.seal_cell(self.model, self.field, cell)
+        keys_for(self.model, self.field)?.seal_cell(self.model, self.field, self.storage, cell)
     }
 
     /// Seal the cells of one column parameter.
@@ -387,13 +496,51 @@ impl Sealed {
         let keys = keys_for(self.model, self.field)?;
         cells
             .into_iter()
-            .map(|cell| keys.seal_cell(self.model, self.field, cell))
+            .map(|cell| keys.seal_cell(self.model, self.field, self.storage, cell))
             .collect()
     }
 
     /// Open one fetched cell into its cache value.
     pub(crate) fn open(self, cell: Cell) -> Result<Cell> {
-        keys_for(self.model, self.field)?.open_cell(self.model, self.field, cell)
+        keys_for(self.model, self.field)?.open_cell(self.model, self.field, self.storage, cell)
+    }
+
+    /// The cache cell of the bytes schema sync left in a column that became encrypted
+    /// (`erp_sql::ddl::alter_column_to_clear_bytea`): the 8 bytes of a `float8`, the UTF-8 text
+    /// of any other value (for a date, of its number of days since 1970-01-01).
+    ///
+    /// # Errors
+    ///
+    /// A `Database` error naming the field (never the value) when the bytes are not such a
+    /// value: a `numeric` that is not a number (`NaN`, an infinity) or that a decimal cannot
+    /// hold exactly.
+    pub(crate) fn converted(self, bytes: &[u8]) -> Result<Cell> {
+        let text = || std::str::from_utf8(bytes).ok();
+        let cell = match self.storage {
+            Storage::Str => text().map(|text| Cell::Str(text.into())),
+            Storage::Int => text().and_then(|text| text.parse().ok()).map(Cell::Int),
+            // never rounded: a value a decimal cannot hold exactly stops the conversion
+            Storage::Decimal => text()
+                .and_then(|text| Decimal::from_str_exact(text).ok())
+                .map(Cell::Decimal),
+            Storage::Date => text()
+                .and_then(|text| text.parse().ok())
+                .map(|days| Cell::Date(Date::from_days(days))),
+            Storage::Float => bytes
+                .try_into()
+                .ok()
+                .map(|bits| Cell::Float(f64::from_bits(u64::from_be_bytes(bits)))),
+            _ => None,
+        };
+        cell.ok_or_else(|| {
+            Error::new(
+                ErrorKind::Database,
+                format!(
+                    "{}.{}: a value converted for encryption is not a value of the field's type",
+                    self.model, self.field
+                ),
+            )
+        })
     }
 }
 
@@ -428,11 +575,15 @@ pub fn installed() -> Option<&'static Arc<FieldKeys>> {
     INSTALLED.get()
 }
 
+/// How a process gets its field keys, for the errors that ask for them.
+pub(crate) const HOW_TO_GIVE_KEYS: &str = "set field_key_file in server.toml, or pass \
+    --field-key-file to an erp command without --config (see the deployment guide, \"Encrypted \
+    fields\")";
+
 fn no_keys(model: &str, field: &str) -> Error {
     Error::programming(format!(
-        "the field {model}.{field} is encrypted, but this process has no field keys: set \
-         field_key_file in server.toml, or pass --field-key-file to an erp command without \
-         --config (see the deployment guide, \"Encrypted fields\")"
+        "the field {model}.{field} is encrypted, but this process has no field keys: \
+         {HOW_TO_GIVE_KEYS}"
     ))
 }
 
@@ -489,7 +640,9 @@ pub fn validate(registry: &Registry) -> Result<()> {
                 .iter()
                 .filter_map(|name| model.field(name))
                 .find(|field| {
-                    field.encrypted && !(blind_allowed && field.blind_index_column().is_some())
+                    // refused on a node without keys too: the declaration is the same everywhere
+                    (field.encrypted || field.encrypted_if_keyed)
+                        && !(blind_allowed && field.blind_index_column().is_some())
                 });
             if let Some(field) = refused {
                 let hint = if field.blind_index_column().is_some() {

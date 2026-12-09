@@ -131,14 +131,132 @@ fn an_unknown_key_and_clear_text_are_refused_by_name() {
 #[test]
 fn cells_round_trip_and_null_stays_null() {
     let keys = keys(TWO_KEYS);
-    assert_eq!(keys.seal_cell("m", "f", Cell::Null).unwrap(), Cell::Null);
-    let sealed = keys.seal_cell("m", "f", Cell::Str("é".into())).unwrap();
+    assert_eq!(
+        keys.seal_cell("m", "f", Storage::Str, Cell::Null).unwrap(),
+        Cell::Null
+    );
+    let sealed = keys
+        .seal_cell("m", "f", Storage::Str, Cell::Str("é".into()))
+        .unwrap();
     assert!(matches!(sealed, Cell::Bytes(_)));
     assert_eq!(
-        keys.open_cell("m", "f", sealed).unwrap(),
+        keys.open_cell("m", "f", Storage::Str, sealed).unwrap(),
         Cell::Str("é".into())
     );
-    assert!(keys.seal_cell("m", "f", Cell::Int(1)).is_err());
+    assert!(
+        keys.seal_cell("m", "f", Storage::Str, Cell::Int(1))
+            .is_err()
+    );
+}
+
+/// The length of an envelope, for telling that it does not follow the value.
+fn sealed_len(keys: &FieldKeys, storage: Storage, cell: Cell) -> usize {
+    match keys.seal_cell("m", "f", storage, cell).unwrap() {
+        Cell::Bytes(bytes) => bytes.len(),
+        other => panic!("not an envelope: {other:?}"),
+    }
+}
+
+#[test]
+fn numbers_and_dates_round_trip_in_a_fixed_width() {
+    let keys = keys(TWO_KEYS);
+    let decimal = |text: &str| Cell::Decimal(text.parse().unwrap());
+    let cases = [
+        (
+            Storage::Int,
+            vec![
+                Cell::Int(0),
+                Cell::Int(-1),
+                Cell::Int(i32::MAX),
+                Cell::Int(i32::MIN),
+            ],
+        ),
+        (
+            Storage::Float,
+            vec![
+                Cell::Float(0.0),
+                Cell::Float(-0.0),
+                Cell::Float(1.0e-300),
+                Cell::Float(f64::MAX),
+            ],
+        ),
+        (
+            Storage::Decimal,
+            vec![
+                decimal("0"),
+                decimal("0.01"),
+                decimal("-12345678901234567890.12345678"),
+                // the scale is part of the value: 5.10 stays 5.10
+                decimal("5.10"),
+                decimal("79228162514264337593543950335"),
+            ],
+        ),
+        (
+            Storage::Date,
+            vec![
+                Cell::Date(Date::from_ymd(1, 1, 1).unwrap()),
+                Cell::Date(Date::from_ymd(2026, 12, 9).unwrap()),
+                Cell::Date(Date::from_ymd(9999, 12, 31).unwrap()),
+            ],
+        ),
+    ];
+    for (storage, cells) in cases {
+        let mut lengths = Vec::new();
+        for cell in cells {
+            let sealed = keys.seal_cell("m", "f", storage, cell.clone()).unwrap();
+            let opened = keys.open_cell("m", "f", storage, sealed).unwrap();
+            match (&opened, &cell) {
+                // -0.0 == 0.0: compare the bits
+                (Cell::Float(a), Cell::Float(b)) => assert_eq!(a.to_bits(), b.to_bits()),
+                // 5.10 == 5.1: compare the digits too
+                (Cell::Decimal(a), Cell::Decimal(b)) => assert_eq!(a.to_string(), b.to_string()),
+                _ => assert_eq!(opened, cell),
+            }
+            lengths.push(sealed_len(&keys, storage, cell));
+        }
+        lengths.dedup();
+        assert_eq!(
+            lengths.len(),
+            1,
+            "{storage:?}: an envelope's length follows the value"
+        );
+    }
+    assert_eq!(
+        keys.seal_cell("m", "f", Storage::Decimal, Cell::Null)
+            .unwrap(),
+        Cell::Null
+    );
+}
+
+#[test]
+fn a_value_of_another_type_is_refused_both_ways() {
+    let keys = keys(TWO_KEYS);
+    // a cache value that is not of the field's storage is never sealed
+    assert!(
+        keys.seal_cell("m", "f", Storage::Decimal, Cell::Int(1))
+            .is_err()
+    );
+    assert!(
+        keys.seal_cell("m", "f", Storage::Int, Cell::Str("1".into()))
+            .is_err()
+    );
+    // a value sealed while the field was text does not open as a number, and the other way round
+    let text = keys
+        .seal_cell("m", "f", Storage::Str, Cell::Str("12".into()))
+        .unwrap();
+    let error = keys.open_cell("m", "f", Storage::Int, text).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Database);
+    assert!(error.message().contains("m.f"), "{}", error.message());
+    assert!(!error.message().contains("12"), "{}", error.message());
+    let date = keys
+        .seal_cell(
+            "m",
+            "f",
+            Storage::Date,
+            Cell::Date(Date::from_ymd(2026, 1, 1).unwrap()),
+        )
+        .unwrap();
+    assert!(keys.open_cell("m", "f", Storage::Int, date).is_err());
 }
 
 #[test]
@@ -195,11 +313,69 @@ static ADDON: AddonDescriptor = AddonDescriptor {
 };
 
 fn registry(fields: &'static [FieldDecl]) -> erp_fields::Result<Registry> {
+    registry_on(fields, false)
+}
+
+/// The registry of a node with (`keyed`) or without field keys.
+fn registry_on(fields: &'static [FieldDecl], keyed: bool) -> erp_fields::Result<Registry> {
     RegistryBuilder::new([&ADDON])
         .with_decls([&*Box::leak(Box::new(
             ModelDecl::new("crypt_test", "crypt_test.person").fields(fields),
         ))])
+        .field_keys(keyed)
         .build()
+}
+
+#[test]
+fn an_encrypted_if_keyed_field_is_encrypted_only_on_a_node_with_keys() {
+    let fields: &'static [FieldDecl] =
+        const { &[FieldDecl::float("wage").encrypted_if_keyed(true)] };
+    // no keys: an ordinary column, and the registry needs no keys
+    let clear = registry_on(fields, false).unwrap();
+    let field = clear
+        .model("crypt_test.person")
+        .unwrap()
+        .field("wage")
+        .unwrap();
+    assert!(field.encrypted_if_keyed && !field.encrypted && field.prefetch);
+    assert_eq!(field.column(), Some(erp_fields::ColumnType::Float8));
+    require_keys(&clear, None).unwrap();
+    // keys: an encrypted field like any other
+    let sealed = registry_on(fields, true).unwrap();
+    let field = sealed
+        .model("crypt_test.person")
+        .unwrap()
+        .field("wage")
+        .unwrap();
+    assert!(field.encrypted_if_keyed && field.encrypted && !field.prefetch);
+    assert_eq!(field.column(), Some(erp_fields::ColumnType::Bytea));
+    require_keys(&sealed, None).unwrap_err();
+
+    // what an encrypted field cannot have is refused on both nodes
+    for keyed in [false, true] {
+        for (fields, expected) in [
+            (
+                const { &[FieldDecl::boolean("n").encrypted_if_keyed(true)] }
+                    as &'static [FieldDecl],
+                "can be encrypted",
+            ),
+            (
+                const { &[FieldDecl::char("n").encrypted_if_keyed(true).tracking(10)] },
+                "tracking an encrypted field is refused",
+            ),
+            (
+                const {
+                    &[FieldDecl::char("n")
+                        .encrypted_if_keyed(true)
+                        .blind_index(true)]
+                },
+                "blind_index is for an encrypted field",
+            ),
+        ] {
+            let error = registry_on(fields, keyed).unwrap_err();
+            assert!(error.message().contains(expected), "{}", error.message());
+        }
+    }
 }
 
 #[test]
@@ -241,11 +417,57 @@ fn an_encrypted_field_has_a_bytea_column_and_text_in_the_cache() {
 }
 
 #[test]
+fn an_encrypted_number_or_date_keeps_its_cache_type_and_leaves_the_prefetch_group() {
+    let registry = registry(
+        const {
+            &[
+                FieldDecl::char("name"),
+                FieldDecl::integer("grade").encrypted(true),
+                FieldDecl::float("rate").encrypted(true),
+                FieldDecl::float_digits("salary", erp_fields::Digits::Unrounded).encrypted(true),
+                FieldDecl::date("joined").encrypted(true),
+                FieldDecl::text("note").encrypted(true).prefetch(true),
+            ]
+        },
+    )
+    .unwrap();
+    let model = registry.model("crypt_test.person").unwrap();
+    for (name, storage) in [
+        ("grade", Storage::Int),
+        ("rate", Storage::Float),
+        ("salary", Storage::Decimal),
+        ("joined", Storage::Date),
+    ] {
+        let field = model.field(name).unwrap();
+        assert_eq!(
+            field.column(),
+            Some(erp_fields::ColumnType::Bytea),
+            "{name}"
+        );
+        assert_eq!(field.storage(), storage, "{name}");
+        // fetched and opened only when it is read
+        assert!(!field.prefetch, "{name}");
+        assert!(!model.prefetch_fields.contains(&field.id), "{name}");
+    }
+    assert!(model.field("name").unwrap().prefetch);
+    // a declaration can still ask for it
+    assert!(model.field("note").unwrap().prefetch);
+}
+
+#[test]
 fn declarations_an_encrypted_field_cannot_have_are_refused() {
     for (fields, expected) in [
         (
-            const { &[FieldDecl::integer("n").encrypted(true)] } as &'static [FieldDecl],
-            "only char and text fields can be encrypted",
+            const { &[FieldDecl::boolean("n").encrypted(true)] } as &'static [FieldDecl],
+            "only char, text, integer, float, monetary and date fields can be encrypted",
+        ),
+        (
+            const { &[FieldDecl::datetime("n").encrypted(true)] },
+            "this field is datetime",
+        ),
+        (
+            const { &[FieldDecl::integer("n").encrypted(true).blind_index(true)] },
+            "blind_index is for an encrypted char or text field",
         ),
         (
             const {

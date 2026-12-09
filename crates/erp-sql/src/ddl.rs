@@ -273,24 +273,46 @@ pub fn alter_column_type(table: &str, column: &str, ty: ColumnType) -> String {
     )
 }
 
-/// Change a `varchar` or `text` column to `bytea` holding the UTF-8 bytes of its text (a field
-/// that became encrypted; the ORM seals the bytes in the same transaction). A plain `::bytea` cast
-/// would parse the text as `bytea` input and alter values with backslashes.
+/// The catalog types of a clear column that [`alter_column_to_clear_bytea`] converts.
+pub const CLEAR_SEALABLE_TYPES: [&str; 7] = [
+    "varchar", "text", "bpchar", "int4", "numeric", "date", "float8",
+];
+
+/// Change a clear column of catalog type `udt` to `bytea` holding each value in a form the ORM
+/// reads back (a field that became encrypted; the ORM seals the values in the same transaction):
+/// the UTF-8 bytes of a text, of the decimal digits of an `int4` or a `numeric` and of the
+/// number of days of a `date` since 1970-01-01 (whatever `DateStyle` says; an infinite date
+/// stops the statement), and the 8 bytes of a `float8` (exact whatever `extra_float_digits`
+/// says). A plain `::bytea` cast would parse a text as
+/// `bytea` input and alter values with backslashes. `None` for a type outside
+/// [`CLEAR_SEALABLE_TYPES`].
 ///
 /// ```
 /// assert_eq!(
-///     erp_sql::ddl::alter_column_to_utf8_bytea("t", "c"),
+///     erp_sql::ddl::alter_column_to_clear_bytea("t", "c", "text").unwrap(),
 ///     "ALTER TABLE \"t\" ALTER COLUMN \"c\" DROP DEFAULT, ALTER COLUMN \"c\" TYPE bytea USING \
 ///      convert_to(\"c\", 'UTF8')"
 /// );
+/// assert_eq!(
+///     erp_sql::ddl::alter_column_to_clear_bytea("t", "c", "numeric").unwrap(),
+///     "ALTER TABLE \"t\" ALTER COLUMN \"c\" DROP DEFAULT, ALTER COLUMN \"c\" TYPE bytea USING \
+///      convert_to(\"c\"::text, 'UTF8')"
+/// );
+/// assert!(erp_sql::ddl::alter_column_to_clear_bytea("t", "c", "jsonb").is_none());
 /// ```
-pub fn alter_column_to_utf8_bytea(table: &str, column: &str) -> String {
-    format!(
-        "ALTER TABLE {t} ALTER COLUMN {c} DROP DEFAULT, ALTER COLUMN {c} TYPE bytea USING \
-         convert_to({c}, 'UTF8')",
+pub fn alter_column_to_clear_bytea(table: &str, column: &str, udt: &str) -> Option<String> {
+    let c = quote(column);
+    let bytes = match udt {
+        "varchar" | "text" | "bpchar" => format!("convert_to({c}, 'UTF8')"),
+        "int4" | "numeric" => format!("convert_to({c}::text, 'UTF8')"),
+        "date" => format!("convert_to(({c} - DATE '1970-01-01')::text, 'UTF8')"),
+        "float8" => format!("float8send({c})"),
+        _ => return None,
+    };
+    Some(format!(
+        "ALTER TABLE {t} ALTER COLUMN {c} DROP DEFAULT, ALTER COLUMN {c} TYPE bytea USING {bytes}",
         t = quote(table),
-        c = quote(column),
-    )
+    ))
 }
 
 /// Change textual column collation without dropping defaults or changing values.

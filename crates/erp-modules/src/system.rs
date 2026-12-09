@@ -1588,6 +1588,18 @@ async fn rollback_plain(tx: &mut Transaction, error: Error) -> Error {
     }
 }
 
+/// Refuse a database whose `encrypted_if_keyed` columns this node cannot read
+/// (`Transaction::check_keyed_columns`). A load that serves (`serving`) also refuses columns a
+/// node with field keys has not sealed yet; the load before a module operation does not, since
+/// the upgrade is what seals them.
+async fn check_keyed_columns(orm: &Orm, serving: bool) -> Result<()> {
+    let mut tx = orm.begin(SUPERUSER_ID).await?;
+    match tx.check_keyed_columns(serving).await {
+        Ok(()) => Ok(tx.rollback().await?),
+        Err(error) => Err(rollback_plain(&mut tx, error.into()).await),
+    }
+}
+
 /// Roll back after `error`; a failing rollback is returned with it, never instead of it.
 async fn rollback_after(optx: &mut OperationTx, error: Error) -> Error {
     // Classified commit already discarded the connection. An unknown answer is not proof of
@@ -2291,6 +2303,7 @@ impl Parts {
                         .filter(|d| names.contains(d.addon())),
                 )
                 .overlay(&overlay)
+                .field_keys(erp_orm::field_encryption::installed().is_some())
                 .build()?,
         );
         for guard in self.sql_guards.iter().filter(|g| names.contains(g.addon())) {
@@ -3325,6 +3338,7 @@ impl ModuleSystem {
             let outcome = self
                 .operation(Request::Pending, LockWait::Wait, AfterCommit::LeavePending)
                 .await?;
+            check_keyed_columns(&outcome.orm, register_hooks_now).await?;
             let post_commit_pending = self.pending_post_commit().await?;
             warn_pending_after_load(&post_commit_pending);
             return Ok(LoadOutcome {
@@ -3364,6 +3378,7 @@ impl ModuleSystem {
         let loaded = graph.plain_load_names();
         let admitted_addons = ordered_addon_entries(&loaded, &entries)?;
         let orm = self.orm_for(&loaded, &entries)?;
+        check_keyed_columns(&orm, register_hooks_now).await?;
         if register_hooks_now {
             let mut optx = OperationTx::plain(&orm).await?;
             let hooked = register_hooks(&mut optx.tx, &optx.guard).await;

@@ -746,10 +746,13 @@ pub struct FieldDecl {
     /// `secret` (redaction v2): the field holds a credential. The audit trail replaces
     /// its value with `{"$redacted":"secret"}` before the call digest is hashed.
     pub secret: Option<bool>,
-    /// `encrypted`: a stored `char` or `text` field whose value the ORM keeps encrypted at rest
-    /// (an envelope in a `bytea` column, sealed with the node's field key). Only ever turns on:
-    /// an extension cannot switch it off.
+    /// `encrypted`: a stored `char`, `text`, `integer`, `float`, `monetary` or `date` field whose
+    /// value the ORM keeps encrypted at rest (an envelope in a `bytea` column, sealed with the
+    /// node's field key). Only ever turns on: an extension cannot switch it off.
     pub encrypted: Option<bool>,
+    /// `encrypted_if_keyed`: `encrypted` on a node that has field keys, a clear column on a node
+    /// that has none (the deployment decides). Only ever turns on, like `encrypted`.
+    pub encrypted_if_keyed: Option<bool>,
     /// `blind_index`: an `encrypted` field also keeps a keyed hash (HMAC-SHA256) of its value in a
     /// companion column, so that equality conditions and keys can use it (see
     /// `erp_orm::field_encryption`).
@@ -836,6 +839,7 @@ impl FieldDecl {
             user_writeable: None,
             secret: None,
             encrypted: None,
+            encrypted_if_keyed: None,
             blind_index: None,
             tracking: None,
             translate: None,
@@ -1301,13 +1305,22 @@ impl FieldDecl {
         self
     }
 
-    /// Keep the value encrypted at rest (`char` and `text` fields): the column holds an envelope
-    /// sealed with the node's field key, and conditions, ordering and grouping on the field are
-    /// refused. Registry build refuses it on other types, on a computed field that is not
-    /// stored, and together with `translate`, `company_dependent`, `index`, `tracking`,
-    /// `collation` or a generated column.
+    /// Keep the value encrypted at rest (`char`, `text`, `integer`, `float`, `monetary` and `date`
+    /// fields): the column holds an envelope sealed with the node's field key, and conditions,
+    /// ordering and grouping on the field are refused. Registry build refuses it on other types,
+    /// on a computed field that is not stored, and together with `translate`,
+    /// `company_dependent`, `index`, `tracking`, `collation` or a generated column.
     pub const fn encrypted(mut self, on: bool) -> Self {
         self.encrypted = Some(on);
+        self
+    }
+
+    /// Keep the value encrypted at rest where the deployment chose to: on a node that has field
+    /// keys the field is [`encrypted`](Self::encrypted), on a node without keys it is a clear
+    /// column. The declaration must be one an encrypted field can have on every node. A database
+    /// whose column is sealed is refused by a node without keys.
+    pub const fn encrypted_if_keyed(mut self, on: bool) -> Self {
+        self.encrypted_if_keyed = Some(on);
         self
     }
 

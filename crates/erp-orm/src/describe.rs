@@ -65,7 +65,7 @@ fn describe(
     put(
         "sortable",
         Value::Bool(
-            (has_column && !matches!(field.ty, FieldType::Binary { .. }))
+            (has_column && !field.encrypted && !matches!(field.ty, FieldType::Binary { .. }))
                 || matches!(field.ty, FieldType::Id),
         ),
     );
@@ -78,7 +78,11 @@ fn describe(
             | FieldType::DateRange { .. }
             | FieldType::DatetimeRange { .. }
     );
-    put("groupable", Value::Bool(has_column && !ungroupable));
+    // the database holds only the envelope of an encrypted value: it sorts, groups and sums none
+    put(
+        "groupable",
+        Value::Bool(has_column && !ungroupable && !field.encrypted),
+    );
     if let Some(related) = field.related {
         put("related", Value::str(related));
     }
@@ -89,7 +93,7 @@ fn describe(
         field.ty,
         FieldType::Integer | FieldType::Float { .. } | FieldType::Monetary { .. }
     );
-    if numeric && has_column && field.name != "sequence" {
+    if numeric && has_column && !field.encrypted && field.name != "sequence" {
         put("aggregator", Value::str("sum"));
     }
     match &field.ty {

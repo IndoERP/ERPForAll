@@ -102,6 +102,10 @@ name = "field_access"
 harness = false
 
 [[bench]]
+name = "field_seal"
+harness = false
+
+[[bench]]
 name = "node_admission"
 harness = false
 required-features = ["bench-seams"]

@@ -110,6 +110,7 @@ pub struct RegistryBuilder {
     sql_decls: Vec<&'static SqlObjectDecl>,
     sql_limits: SqlObjectLimits,
     input_adapters: Vec<&'static crate::GeneratedInputAdapterDecl>,
+    field_keys: bool,
 }
 
 impl RegistryBuilder {
@@ -126,6 +127,7 @@ impl RegistryBuilder {
             sql_decls: Vec::new(),
             sql_limits: SqlObjectLimits::DEFAULT,
             input_adapters: Vec::new(),
+            field_keys: false,
         }
     }
 
@@ -214,6 +216,14 @@ impl RegistryBuilder {
     #[must_use]
     pub fn manual_fields(mut self, policy: ManualFieldPolicy) -> Self {
         self.policy = policy;
+        self
+    }
+
+    /// Whether the node this registry is composed for has field keys (default false): an
+    /// `encrypted_if_keyed` field is encrypted when it does, a clear column when it does not.
+    #[must_use]
+    pub fn field_keys(mut self, on: bool) -> Self {
+        self.field_keys = on;
         self
     }
 
@@ -384,7 +394,14 @@ impl RegistryBuilder {
                     .map(|d| d.addon),
             );
         }
-        compose(order.to_vec(), &known, &decls, &self.events, sink)
+        compose(
+            order.to_vec(),
+            &known,
+            &decls,
+            &self.events,
+            self.field_keys,
+            sink,
+        )
     }
 }
 
@@ -714,6 +731,7 @@ fn compose(
     known: &FxHashSet<&'static str>,
     decls: &[&'static ModelDecl],
     events: &[&'static ModelDecl],
+    keyed: bool,
     sink: &mut Sink,
 ) -> Result<Registry> {
     let is_event = |decl: &ModelDecl| events.iter().any(|e| std::ptr::eq(*e, decl));
@@ -861,7 +879,7 @@ fn compose(
             })
             .collect();
         let id = ModelId(ci as u32);
-        let spec = build_model(id, &classes[ci], &mro, decls, sink)?;
+        let spec = build_model(id, &classes[ci], &mro, decls, keyed, sink)?;
         by_name.insert(spec.name, id);
         models.push(spec);
     }
@@ -1308,6 +1326,7 @@ impl Merged {
             let secret = self.params.secret;
             // and `encrypted`: a type change cannot silently leave sealed values unread
             let encrypted = self.params.encrypted;
+            let encrypted_if_keyed = self.params.encrypted_if_keyed;
             let blind_index = self.params.blind_index;
             let collation = self.params.collation;
             let native = if decl.runtime {
@@ -1329,6 +1348,7 @@ impl Merged {
             };
             self.params.secret = secret;
             self.params.encrypted = encrypted;
+            self.params.encrypted_if_keyed = encrypted_if_keyed;
             self.params.blind_index = blind_index;
             self.params.collation = collation;
         }
@@ -1532,7 +1552,15 @@ impl Merged {
         }
         // `encrypted` only ever turns on as well: switching it off would leave the stored
         // envelopes to be read as text (decrypting a column is a later slice)
-        if fd.encrypted == Some(false) && p.encrypted == Some(true) {
+        // (`encrypted_if_keyed` is the same promise on the nodes that have field keys)
+        let off = if fd.encrypted == Some(false) && p.encrypted == Some(true) {
+            Some("encrypted")
+        } else if fd.encrypted_if_keyed == Some(false) && p.encrypted_if_keyed == Some(true) {
+            Some("encrypted_if_keyed")
+        } else {
+            None
+        };
+        if let Some(attr) = off {
             let earlier = self
                 .modules
                 .iter()
@@ -1541,13 +1569,16 @@ impl Merged {
                 .collect::<Vec<_>>()
                 .join("', '");
             return Err(Error::programming(format!(
-                "field '{model}.{}' is declared encrypted by addon(s) '{earlier}'; addon \
-                 '{addon}' cannot switch `encrypted` off",
+                "field '{model}.{}' is declared {attr} by addon(s) '{earlier}'; addon \
+                 '{addon}' cannot switch `{attr}` off",
                 fd.name
             )));
         }
         if fd.encrypted.is_some() {
             p.encrypted = fd.encrypted;
+        }
+        if fd.encrypted_if_keyed.is_some() {
+            p.encrypted_if_keyed = fd.encrypted_if_keyed;
         }
         if fd.blind_index.is_some() {
             p.blind_index = fd.blind_index;
@@ -1827,8 +1858,9 @@ pub(crate) fn merge_declarations(
             None => merged = Some(Merged::start(model, fd, decl, magic)?),
         }
     }
+    // as on a node with field keys: who may change a column does not depend on the node
     merged
-        .map(|m| resolve_field(model, FieldId(0), m))
+        .map(|m| resolve_field(model, FieldId(0), m, true))
         .transpose()
 }
 
@@ -1837,6 +1869,7 @@ fn build_model(
     class: &Class,
     mro: &[&'static ModelDecl],
     decls: &[&'static ModelDecl],
+    keyed: bool,
     sink: &mut Sink,
 ) -> Result<ModelSpec> {
     let name = class.name;
@@ -2027,7 +2060,7 @@ fn build_model(
         };
         let custom = m.manual && m.modules.is_empty();
         let fid = FieldId(fields.len() as u32);
-        match resolve_field(name, fid, m) {
+        match resolve_field(name, fid, m, keyed) {
             Ok(field) => {
                 fields.push(field);
                 by_name.insert(*fname, fid);
@@ -2567,9 +2600,18 @@ fn check_encrypted(
     p: &FieldDecl,
     tracked: bool,
 ) -> Result<()> {
-    let why = if !matches!(ty, FieldType::Char { .. } | FieldType::Text) {
+    let why = if !matches!(
+        ty,
+        FieldType::Char { .. }
+            | FieldType::Text
+            | FieldType::Integer
+            | FieldType::Float { .. }
+            | FieldType::Monetary { .. }
+            | FieldType::Date
+    ) {
         Some(format!(
-            "only char and text fields can be encrypted (this field is {})",
+            "only char, text, integer, float, monetary and date fields can be encrypted (this \
+             field is {})",
             ty.type_name()
         ))
     } else if !store && p.related.is_none() {
@@ -2602,9 +2644,11 @@ fn check_encrypted(
     }
 }
 
-fn resolve_field(model: &str, id: FieldId, merged: Merged) -> Result<FieldSpec> {
+fn resolve_field(model: &str, id: FieldId, merged: Merged, keyed: bool) -> Result<FieldSpec> {
     let p = merged.params;
     let name = p.name;
+    let encrypted_if_keyed = p.encrypted_if_keyed.unwrap_or(false);
+    let encrypted = p.encrypted.unwrap_or(false) || (keyed && encrypted_if_keyed);
     let mut copy_default = !matches!(p.kind, KindDecl::Id | KindDecl::One2many { .. });
     if name == "state" {
         copy_default = false;
@@ -3007,10 +3051,11 @@ fn resolve_field(model: &str, id: FieldId, merged: Merged) -> Result<FieldSpec> 
         )));
     }
     // file content is never loaded with the other columns of a record unless the declaration
-    // asks for it (the reference does not prefetch binary fields either)
+    // asks for it (the reference does not prefetch binary fields either); nor is an encrypted
+    // value, which is fetched and opened only when it is read
     let prefetch = p
         .prefetch
-        .unwrap_or(!matches!(ty, FieldType::Binary { .. }))
+        .unwrap_or(!matches!(ty, FieldType::Binary { .. }) && !encrypted)
         && column.is_some();
     // Native literal defaults need a reviewed ORM/schema-backfill contract. Until
     // then they must not compose successfully while sql_default omits their fill.
@@ -3061,15 +3106,23 @@ fn resolve_field(model: &str, id: FieldId, merged: Merged) -> Result<FieldSpec> 
             )));
         }
     }
-    let encrypted = p.encrypted.unwrap_or(false);
-    if encrypted {
+    // checked on every node: a declaration only a node with keys refuses would surprise it
+    if encrypted || encrypted_if_keyed {
         check_encrypted(model, name, &ty, store, &p, tracking.is_some())?;
     }
     let blind_index = p.blind_index.unwrap_or(false);
-    if blind_index && !encrypted {
+    if blind_index && p.encrypted != Some(true) {
         return Err(Error::programming(format!(
             "field '{model}.{name}': blind_index is for an encrypted field (declare \
              `encrypted = true`, or search the clear column directly)"
+        )));
+    }
+    if blind_index && !matches!(ty, FieldType::Char { .. } | FieldType::Text) {
+        return Err(Error::programming(format!(
+            "field '{model}.{name}': a blind index is the keyed hash of a text, so blind_index \
+             is for an encrypted char or text field (this field is {}); the few values a number \
+             or a date can take would be found by trying them",
+            ty.type_name()
         )));
     }
     let quoted_name = crate::ident::quote_arc(name);
@@ -3129,6 +3182,7 @@ fn resolve_field(model: &str, id: FieldId, merged: Merged) -> Result<FieldSpec> 
         user_writeable: p.user_writeable.unwrap_or(false),
         secret: p.secret.unwrap_or(false),
         encrypted,
+        encrypted_if_keyed,
         blind_index,
         db_default,
         tracking,
@@ -3258,6 +3312,7 @@ mod manual_extension_tests {
             &FxHashSet::default(),
             &[&BASE_DECL, decl],
             &[],
+            false,
             &mut sink,
         )
     }

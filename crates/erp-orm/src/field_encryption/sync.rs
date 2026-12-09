@@ -2,25 +2,29 @@
 //! Schema synchronization of encrypted fields: a field that becomes encrypted on a table that
 //! already holds its clear values.
 //!
-//! Before the DDL, the catalog says which encrypted fields still have a `varchar` or `text`
-//! column. Schema sync changes such a column to `bytea` holding the UTF-8 bytes of each value
-//! (`erp_sql::ddl::alter_column_to_utf8_bytea`), and [`Transaction::seal_clear_columns`] then seals
-//! those bytes in batches, in the same transaction: the commit holds either the clear column or
+//! Before the DDL, the catalog says which encrypted fields still have a clear column (text, a
+//! number or a date). Schema sync changes such a column to `bytea` holding each value in a form
+//! the ORM reads back (`erp_sql::ddl::alter_column_to_clear_bytea`), and
+//! [`Transaction::seal_clear_columns`] then seals
+//! those values in batches, in the same transaction: the commit holds either the clear column or
 //! the sealed one, never a mix. On a large table this runs inside the module operation (it is not
 //! a post-commit schema step yet); its duration grows with the row count.
 //!
 //! The reverse (an encrypted field declared plain again) is refused by schema sync before any DDL.
+//!
+//! An `encrypted_if_keyed` field follows the node: [`Transaction::check_keyed_columns`] compares
+//! its column with what this node's registry expects when a database is loaded.
 
 use erp_fields::{Error, ErrorKind, Result};
 use erp_registry::ModelSpec;
 
-use super::{Sealed, keys_for};
+use super::{HOW_TO_GIVE_KEYS, Sealed, keys_for};
 use crate::Transaction;
 
 /// Rows read and written per round trip while sealing a converted column.
 const SEAL_BATCH: i64 = 1_000;
 
-/// An encrypted field whose column still holds clear text.
+/// An encrypted field whose column still holds clear values.
 pub(crate) struct ClearColumn {
     table: String,
     column: &'static str,
@@ -39,8 +43,8 @@ fn db_error(what: &'static str) -> impl Fn(tokio_postgres::Error) -> Error {
 }
 
 impl Transaction {
-    /// The encrypted fields of `specs` whose existing column is still `varchar` or `text` (read
-    /// from the catalog before schema sync converts them).
+    /// The encrypted fields of `specs` whose existing column still has a clear type (read from
+    /// the catalog before schema sync converts them).
     ///
     /// # Errors
     ///
@@ -67,8 +71,12 @@ impl Transaction {
                      JOIN pg_type t ON t.oid = a.atttypid \
                      WHERE a.attrelid = to_regclass($1) AND a.attname = ANY($2) \
                      AND a.attnum > 0 AND NOT a.attisdropped \
-                     AND t.typname IN ('varchar', 'text', 'bpchar')",
-                    &[&erp_sql::quote(&spec.table), &names],
+                     AND t.typname = ANY($3)",
+                    &[
+                        &erp_sql::quote(&spec.table),
+                        &names,
+                        &erp_sql::ddl::CLEAR_SEALABLE_TYPES.as_slice(),
+                    ],
                 )
                 .await?;
             for row in rows {
@@ -90,12 +98,74 @@ impl Transaction {
         Ok(out)
     }
 
-    /// Seal the UTF-8 bytes schema sync left in each of `columns` (now `bytea`), in batches of
+    /// Compare the column of every stored `encrypted_if_keyed` field with this node: a sealed
+    /// column needs a node with field keys, and (with `serving`) a node with field keys needs the
+    /// column sealed, which the next upgrade of the declaring addon does. A column that does
+    /// not exist yet is skipped.
+    ///
+    /// # Errors
+    ///
+    /// A database error; `Programming` naming the first field whose column and node disagree.
+    pub async fn check_keyed_columns(&mut self, serving: bool) -> Result<()> {
+        let registry = std::sync::Arc::clone(self.registry());
+        let fields: Vec<_> = registry
+            .models()
+            .iter()
+            .flat_map(|model| model.fields.iter().map(move |field| (model, field)))
+            .filter(|(_, field)| field.encrypted_if_keyed && field.has_column())
+            .collect();
+        if fields.is_empty() {
+            return Ok(());
+        }
+        let tables: Vec<String> = fields
+            .iter()
+            .map(|(model, _)| erp_sql::quote(&model.table))
+            .collect();
+        let columns: Vec<&str> = fields.iter().map(|(_, field)| field.name).collect();
+        let rows = self
+            .query(
+                "SELECT w.ord - 1, t.typname = 'bytea' \
+                 FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w(tbl, col, ord) \
+                 JOIN pg_attribute a ON a.attrelid = to_regclass(w.tbl) AND a.attname = w.col \
+                 AND a.attnum > 0 AND NOT a.attisdropped \
+                 JOIN pg_type t ON t.oid = a.atttypid ORDER BY w.ord",
+                &[&tables, &columns],
+            )
+            .await?;
+        let read = db_error("could not read the catalog of an encrypted column");
+        for row in rows {
+            let at: i64 = row.try_get(0).map_err(&read)?;
+            let sealed: bool = row.try_get(1).map_err(&read)?;
+            let Some(&(model, field)) = usize::try_from(at).ok().and_then(|at| fields.get(at))
+            else {
+                continue;
+            };
+            if sealed && !field.encrypted {
+                return Err(Error::programming(format!(
+                    "{}.{}: the column holds encrypted values, but this process has no field \
+                     keys: {HOW_TO_GIVE_KEYS}",
+                    model.name, field.name
+                )));
+            }
+            if serving && field.encrypted && !sealed {
+                return Err(Error::programming(format!(
+                    "{}.{}: this process has field keys, but the column still holds clear \
+                     values: upgrade the addon that declares the field (`erp module upgrade`) \
+                     to seal it, or start without field_key_file",
+                    model.name, field.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Seal the clear values schema sync left in each of `columns` (now `bytea`), in batches of
     /// [`SEAL_BATCH`] rows by ascending id.
     ///
     /// # Errors
     ///
-    /// A database error; a `Database` error naming the field when a value is not UTF-8.
+    /// A database error; a `Database` error naming the field when a value is not one of the
+    /// field's type.
     pub(crate) async fn seal_clear_columns(&mut self, columns: &[ClearColumn]) -> Result<()> {
         for clear in columns {
             let table = erp_sql::quote(&clear.table);
@@ -126,18 +196,9 @@ impl Transaction {
                     let bytes: Vec<u8> = row
                         .try_get(1)
                         .map_err(db_error("could not read a converted encrypted value"))?;
-                    let text = std::str::from_utf8(&bytes).map_err(|_| {
-                        Error::new(
-                            ErrorKind::Database,
-                            format!(
-                                "{}.{}: a value converted for encryption is not UTF-8 text",
-                                clear.sealed.model, clear.sealed.field
-                            ),
-                        )
-                    })?;
-                    let sealed = clear.sealed.seal(erp_fields::Cell::Str(text.into()))?;
+                    let sealed = clear.sealed.seal(clear.sealed.converted(&bytes)?)?;
                     let erp_fields::Cell::Bytes(envelope) = sealed else {
-                        return Err(Error::invariant("sealing text did not produce bytes"));
+                        return Err(Error::invariant("sealing a value did not produce bytes"));
                     };
                     ids.push(id);
                     envelopes.push(envelope.to_vec());
