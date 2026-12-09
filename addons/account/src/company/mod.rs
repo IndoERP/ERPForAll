@@ -205,6 +205,33 @@ struct AccountingCompany {
     /// Opt-in posting of bill expense allocations as native general ledger items.
     #[field(boolean, default = false, string = "Post Vendor Bill Dimensions")]
     pub native_bill_dimensions: bool,
+    /// Opt-in: a posted invoice or bill line that carries a service period gets a deferral
+    /// schedule (`recurring::origin`).
+    #[field(boolean, default = false, string = "Defer Lines with a Service Period")]
+    pub deferral_from_lines: bool,
+    /// Whether such a schedule starts with its document or waits as a draft. Empty means
+    /// `automatic`: the column is not required, so a company row written without it is valid.
+    #[field(
+        selection,
+        selection = [
+            ("automatic", "When the document is posted"),
+            ("draft", "By hand, from a draft schedule"),
+        ],
+        default = "automatic",
+        string = "Start Deferrals"
+    )]
+    pub deferral_start: Option<Arc<str>>,
+    /// How such a schedule spreads the amount over the service period. Empty means `daily`.
+    #[field(
+        selection,
+        selection = [
+            ("daily", "By days in each fiscal period"),
+            ("equal", "Equal monthly installments"),
+        ],
+        default = "daily",
+        string = "Deferral Allocation"
+    )]
+    pub deferral_method: Option<Arc<str>>,
     /// Enable cash basis tax accounting.
     #[field(boolean, default = false, string = "Cash Basis Taxes")]
     pub tax_exigibility: bool,

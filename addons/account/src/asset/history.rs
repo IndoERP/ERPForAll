@@ -513,7 +513,7 @@ async fn adopt(
 }
 
 pub(crate) async fn protect_original_moves(tx: &mut Transaction, move_ids: &[i64]) -> Result<()> {
-    if !move_ids.is_empty() && !tx.query("SELECT 1 WHERE EXISTS (SELECT 1 FROM account_asset_depreciation_line WHERE move_id=ANY($1) AND history_ref IS NOT NULL) OR EXISTS (SELECT 1 FROM account_recurring_period WHERE move_id=ANY($1))",&[&move_ids]).await?.is_empty() {
+    if !move_ids.is_empty() && !tx.query("SELECT 1 WHERE EXISTS (SELECT 1 FROM account_asset_depreciation_line WHERE move_id=ANY($1) AND history_ref IS NOT NULL) OR EXISTS (SELECT 1 FROM account_recurring_period WHERE move_id=ANY($1)) OR EXISTS (SELECT 1 FROM account_recurring_entry WHERE deferral_move_id=ANY($1))",&[&move_ids]).await?.is_empty() {
         return Err(Error::user("The original journal and its issued references belong to the recognition or depreciation schedule."));
     }
     Ok(())

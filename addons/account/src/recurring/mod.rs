@@ -3,6 +3,7 @@
 //! deferred revenue recognition, and prepaid expense amortization.
 
 pub(crate) mod history;
+pub(crate) mod origin;
 pub(crate) mod plan;
 pub(crate) mod settings;
 pub mod upgrade;
@@ -11,6 +12,7 @@ use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable};
 use erp_sdk::Operation;
 use erp_sdk::money::Increment;
 use erp_sdk::prelude::*;
+use erp_sdk::serde_json::Value as Json;
 
 use crate::fiscal::settings::FiscalCalendar;
 use crate::moves::post::strip_default_context;
@@ -67,12 +69,115 @@ async fn resolve_default_today(tx: &mut Transaction, env: &Env) -> Result<Date> 
 }
 
 /// `account.recurring.entry`: schedule that posts periodic recurring or deferred journal entries.
+/// One journal of a schedule: `amount` debited to `debit` and credited to `credit`.
+struct Journal<'a> {
+    company: i64,
+    currency: i64,
+    journal: i64,
+    date: Date,
+    label: &'a str,
+    partner: Option<i64>,
+    debit: i64,
+    credit: i64,
+    amount: Decimal,
+}
+
+/// What the income or expense item of a schedule's journals carries from the invoice or bill
+/// line the schedule was made from, so the analytic view follows the deferral too.
+struct OriginAnalytic {
+    account: i64,
+    analytic_account: Option<i64>,
+    distribution: Option<Json>,
+}
+
+async fn origin_analytic(tx: &mut Transaction, schedule: i64) -> Result<Option<OriginAnalytic>> {
+    let rows = tx
+        .query(
+            "SELECT l.account_id::int8, l.analytic_account_id::int8, l.analytic_distribution \
+             FROM account_recurring_entry e \
+             JOIN account_move_line l ON l.id = e.origin_line_id WHERE e.id = $1",
+            &[&schedule],
+        )
+        .await?;
+    rows.first()
+        .map(|row| {
+            Ok(OriginAnalytic {
+                account: row.try_get(0).map_err(db)?,
+                analytic_account: row.try_get(1).map_err(db)?,
+                distribution: row.try_get(2).map_err(db)?,
+            })
+        })
+        .transpose()
+}
+
+/// Creates and posts a two-item journal of a schedule, and returns it.
+async fn post_journal(
+    tx: &mut Transaction,
+    env: &Env,
+    journal: Journal<'_>,
+    origin: Option<&OriginAnalytic>,
+) -> Result<i64> {
+    let env = strip_default_context(env).with_company(journal.company)?;
+    let mut mvals = RawVals::new();
+    mvals.insert("move_type".into(), Cell::Str("entry".into()));
+    mvals.insert("journal_id".into(), Cell::Id(journal.journal));
+    mvals.insert("company_id".into(), Cell::Id(journal.company));
+    mvals.insert("currency_id".into(), Cell::Id(journal.currency));
+    mvals.insert("date".into(), Cell::Date(journal.date));
+    mvals.insert("ref".into(), Cell::Str(journal.label.into()));
+    if let Some(pid) = journal.partner {
+        mvals.insert("partner_id".into(), Cell::Id(pid));
+    }
+    let unchecked_moves = crate::moves::unchecked(&env.records("account.move")?);
+    let move_id = unchecked_moves.create(tx, vec![mvals]).await?.ids()[0];
+
+    let item = |account: i64, balance: Decimal| {
+        let mut line = RawVals::new();
+        line.insert("move_id".into(), Cell::Id(move_id));
+        line.insert("account_id".into(), Cell::Id(account));
+        line.insert("name".into(), Cell::Str(journal.label.into()));
+        line.insert("currency_id".into(), Cell::Id(journal.currency));
+        line.insert("balance".into(), Cell::Decimal(balance));
+        line.insert("amount_currency".into(), Cell::Decimal(balance));
+        if let Some(pid) = journal.partner {
+            line.insert("partner_id".into(), Cell::Id(pid));
+        }
+        if let Some(origin) = origin.filter(|origin| origin.account == account) {
+            if let Some(analytic) = origin.analytic_account {
+                line.insert("analytic_account_id".into(), Cell::Id(analytic));
+            }
+            if let Some(distribution) = &origin.distribution {
+                line.insert(
+                    "analytic_distribution".into(),
+                    Cell::Json(Arc::new(distribution.clone())),
+                );
+            }
+        }
+        line
+    };
+    let items = vec![
+        item(journal.debit, journal.amount),
+        item(journal.credit, -journal.amount),
+    ];
+    crate::moves::unchecked(&env.records("account.move.line")?)
+        .create(tx, items)
+        .await?;
+    post_moves(tx, &env.records("account.move")?.browse([move_id])?).await?;
+    Ok(move_id)
+}
+
 #[model(
     name = "account.recurring.entry",
     description = "Recurring / Deferred Entry",
     order = "start_date desc, id desc",
     check_company_auto = true,
-    company_access = direct(field = "company_id", branch = "exact", empty = "deny")
+    company_access = direct(field = "company_id", branch = "exact", empty = "deny"),
+    keys = [key(
+        name = "_origin_line",
+        fields = ["origin_line_id"],
+        nulls_distinct = true,
+        message = "An invoice or bill line has one deferral schedule."
+    )]
 )]
 pub struct AccountRecurringEntry {
     /// Schedule description (e.g. "Prepaid Office Rent Amortization").
@@ -220,6 +325,42 @@ pub struct AccountRecurringEntry {
         string = "Original Items"
     )]
     pub issued_origin_ids: Vec<RecId>,
+    /// The invoice or bill line whose amount this schedule defers (`origin`).
+    #[field(
+        many2one,
+        comodel = "account.move.line",
+        readonly = true,
+        copy = false,
+        check_company = true,
+        ondelete = "restrict",
+        index = "btree_not_null",
+        string = "Source Item"
+    )]
+    pub origin_line_id: Option<RecId>,
+    /// The document of `origin_line_id`.
+    #[field(
+        many2one,
+        comodel = "account.move",
+        readonly = true,
+        copy = false,
+        check_company = true,
+        ondelete = "restrict",
+        index = "btree_not_null",
+        string = "Source Document"
+    )]
+    pub origin_move_id: Option<RecId>,
+    /// The journal that moved the line's amount to the deferral account when the schedule started.
+    #[field(
+        many2one,
+        comodel = "account.move",
+        readonly = true,
+        copy = false,
+        check_company = true,
+        ondelete = "restrict",
+        index = "btree_not_null",
+        string = "Deferral Entry"
+    )]
+    pub deferral_move_id: Option<RecId>,
     /// Schedule status.
     #[field(
         selection,
@@ -441,8 +582,11 @@ impl AccountRecurringEntry {
             .query(
                 "SELECT state::text, COALESCE(total_amount, 0), COALESCE(total_periods, 0), \
                         COALESCE(period_months, 0), start_date, currency_id::int8, \
-                        entry_kind::text, allocation_method::text, end_date, company_id::int8 \
-                 FROM account_recurring_entry WHERE id = $1 FOR UPDATE",
+                        entry_kind::text, allocation_method::text, end_date, company_id::int8, \
+                        (SELECT o.date FROM account_move o WHERE o.id = e.origin_move_id), \
+                        journal_id::int8, debit_account_id::int8, credit_account_id::int8, \
+                        partner_id::int8, COALESCE(name, '')::text \
+                 FROM account_recurring_entry e WHERE e.id = $1 FOR UPDATE",
                 &[&rid],
             )
             .await?;
@@ -483,14 +627,14 @@ impl AccountRecurringEntry {
             .ok_or_else(|| Error::invariant("Invalid schedule currency id."))?;
         let rounding = RoundingTable::load(rec.env(), tx, &[currency]).await?;
         let increment = rounding.get(currency)?.increment();
-        let planned = if row.try_get::<_, String>(7).map_err(db)? == "daily" {
+        let company: i64 = row.try_get(9).map_err(db)?;
+        let mut planned = if row.try_get::<_, String>(7).map_err(db)? == "daily" {
             let end = row
                 .try_get::<_, Option<Date>>(8)
                 .map_err(db)?
                 .ok_or_else(|| Error::validation("End Date is required for the daily method."))?;
             // the fiscal periods are those of the company's root, as everywhere in the ledger
-            let (root, _) =
-                crate::fiscal::ensure::company_tree(tx, row.try_get(9).map_err(db)?).await?;
+            let (root, _) = crate::fiscal::ensure::company_tree(tx, company).await?;
             let year_end = FiscalCalendar::read(tx, root).await?.year_end();
             let count = plan::fiscal_periods(start, end, &year_end)?;
             if count > i64::from(max) {
@@ -503,27 +647,57 @@ impl AccountRecurringEntry {
             }
             plan::equal(total, periods, interval, start, increment)?
         };
+        let count = i32::try_from(planned.len())
+            .map_err(|_| Error::invariant("A schedule plans more periods than it can count."))?;
+        // A schedule made from an invoice or bill line first moves the line's amount to the
+        // deferral account on the document's date, and recognizes nothing before that date.
+        let mut opening = None;
+        if let Some(document_date) = row.try_get::<_, Option<Date>>(10).map_err(db)? {
+            for period in &mut planned {
+                period.date = period.date.max(document_date);
+            }
+            let name: String = row.try_get(15).map_err(db)?;
+            let label = format!("Deferral: {name}");
+            let origin = origin_analytic(tx, rid).await?;
+            let journal = Journal {
+                company,
+                currency: currency_id,
+                journal: row.try_get(11).map_err(db)?,
+                date: document_date,
+                label: &label,
+                partner: row.try_get(14).map_err(db)?,
+                // the reverse of a period: the periods bring the amount back
+                debit: row.try_get(13).map_err(db)?,
+                credit: row.try_get(12).map_err(db)?,
+                amount: total,
+            };
+            opening = Some(post_journal(tx, rec.env(), journal, origin.as_ref()).await?);
+        }
         let first = planned
             .first()
             .ok_or_else(|| Error::invariant("A started schedule plans at least one period."))?
             .date;
-        let count = i32::try_from(planned.len())
-            .map_err(|_| Error::invariant("A schedule plans more periods than it can count."))?;
         let uid = rec.env().uid();
         history::plan_periods(tx, rid, 1, currency_id, &kind, uid, &planned).await?;
         tx.execute(
             "UPDATE account_recurring_entry \
-             SET state = 'running', next_date = $2, total_periods = $4, \
+             SET state = 'running', next_date = $2, total_periods = $4, deferral_move_id = $5, \
                  write_uid = $3, write_date = now() AT TIME ZONE 'UTC' \
              WHERE id = $1 AND state = 'draft'",
-            &[&rid, &first, &uid, &count],
+            &[&rid, &first, &uid, &count, &opening],
         )
         .await?;
         tx.invalidate_model("account.recurring.period", None)
             .await?;
         tx.invalidate_records(
             rec.as_records(),
-            Some(&["state", "next_date", "total_periods", "issued_period_ids"]),
+            Some(&[
+                "state",
+                "next_date",
+                "total_periods",
+                "deferral_move_id",
+                "issued_period_ids",
+            ]),
         )
         .await
     }
@@ -607,48 +781,25 @@ impl AccountRecurringEntry {
         let post_date: Date = period.try_get(0).map_err(db)?;
         let amount: Decimal = period.try_get(1).map_err(db)?;
 
-        let env = strip_default_context(rec.env()).with_company(company_id)?;
         let label = format!("{name} ({next_idx}/{total_periods})");
-        let mut mvals = RawVals::new();
-        mvals.insert("move_type".into(), Cell::Str("entry".into()));
-        mvals.insert("journal_id".into(), Cell::Id(journal_id));
-        mvals.insert("company_id".into(), Cell::Id(company_id));
-        mvals.insert("currency_id".into(), Cell::Id(currency_id));
-        mvals.insert("date".into(), Cell::Date(post_date));
-        mvals.insert("ref".into(), Cell::Str(label.as_str().into()));
-        if let Some(pid) = partner_id {
-            mvals.insert("partner_id".into(), Cell::Id(pid));
-        }
-
-        let unchecked_moves = crate::moves::unchecked(&env.records("account.move")?);
-        let created = unchecked_moves.create(tx, vec![mvals]).await?;
-        let move_id = created.ids()[0];
-
-        let mut dline = RawVals::new();
-        dline.insert("move_id".into(), Cell::Id(move_id));
-        dline.insert("account_id".into(), Cell::Id(debit_acc));
-        dline.insert("name".into(), Cell::Str(label.as_str().into()));
-        dline.insert("currency_id".into(), Cell::Id(currency_id));
-        dline.insert("balance".into(), Cell::Decimal(amount));
-        dline.insert("amount_currency".into(), Cell::Decimal(amount));
-        if let Some(pid) = partner_id {
-            dline.insert("partner_id".into(), Cell::Id(pid));
-        }
-
-        let mut cline = RawVals::new();
-        cline.insert("move_id".into(), Cell::Id(move_id));
-        cline.insert("account_id".into(), Cell::Id(credit_acc));
-        cline.insert("name".into(), Cell::Str(label.as_str().into()));
-        cline.insert("currency_id".into(), Cell::Id(currency_id));
-        cline.insert("balance".into(), Cell::Decimal(-amount));
-        cline.insert("amount_currency".into(), Cell::Decimal(-amount));
-        if let Some(pid) = partner_id {
-            cline.insert("partner_id".into(), Cell::Id(pid));
-        }
-
-        let unchecked_lines = crate::moves::unchecked(&env.records("account.move.line")?);
-        unchecked_lines.create(tx, vec![dline, cline]).await?;
-        post_moves(tx, &env.records("account.move")?.browse([move_id])?).await?;
+        let origin = origin_analytic(tx, rid).await?;
+        let move_id = post_journal(
+            tx,
+            rec.env(),
+            Journal {
+                company: company_id,
+                currency: currency_id,
+                journal: journal_id,
+                date: post_date,
+                label: &label,
+                partner: partner_id,
+                debit: debit_acc,
+                credit: credit_acc,
+                amount,
+            },
+            origin.as_ref(),
+        )
+        .await?;
 
         // Linked only now: a journal that is already a period's when it is posted is checked as
         // an adopted original (`history::record_posted`), which this entry is not.
@@ -698,7 +849,7 @@ impl AccountRecurringEntry {
         history::protect_schedules(tx, &[rid]).await?;
         let rows = tx
             .query(
-                "SELECT state::text, COALESCE(posted_periods, 0) \
+                "SELECT state::text, COALESCE(posted_periods, 0), deferral_move_id IS NOT NULL \
                  FROM account_recurring_entry WHERE id = $1 FOR UPDATE",
                 &[&rid],
             )
@@ -715,6 +866,12 @@ impl AccountRecurringEntry {
         }
         if state != "running" {
             return Err(Error::user("Schedule is already in draft status."));
+        }
+        if row.try_get::<_, bool>(2).map_err(db)? {
+            return Err(Error::user(
+                "This schedule has posted its deferral entry and cannot return to draft. Correct \
+                 the source document with a credit note; its schedule offsets this one.",
+            ));
         }
         history::drop_plan(tx, &[rid]).await?;
         let uid = rec.env().uid();

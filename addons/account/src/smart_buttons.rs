@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Cross-document smart buttons owned by `account`:
-//! - `account.move`: Payments (`payment_count` / `action_view_payments`)
+//! - `account.move`: Payments (`payment_count` / `action_view_payments`) and Deferrals
+//!   (`deferral_count` / `action_view_deferrals`)
 //! - `account.payment`: Reconciled Invoices/Bills (`reconciled_invoice_count` / `action_view_reconciled_invoices`)
 //!   and Journal Entry (`action_open_journal_entry`)
 //! - `res.partner`: Invoices & Bills (`invoice_count` / `action_view_partner_invoices`)
@@ -349,6 +350,46 @@ impl AccountMove {
             out.set(index, AccountMove::PAYMENT_COUNT, count)?;
         }
         Ok(())
+    }
+
+    #[compute(depends = ["state", "company_id"], depends_context = ["uid", "allowed_company_ids"])]
+    async fn _compute_deferral_count(
+        this: &RecordSet<AccountMove>,
+        tx: &mut Transaction,
+        out: &mut Assign<'_, AccountMove>,
+    ) -> Result<()> {
+        let records = this.as_records();
+        let found = grouped_counts(
+            tx,
+            records,
+            "account.recurring.entry",
+            "origin_move_id",
+            Domain::TRUE,
+        )
+        .await?;
+        for (index, count) in found.into_iter().enumerate() {
+            out.set(index, AccountMove::DEFERRAL_COUNT, count)?;
+        }
+        Ok(())
+    }
+
+    /// Open the deferral schedules made from this document's lines.
+    #[method]
+    #[rpc(effect = read)]
+    async fn action_view_deferrals(
+        this: &RecordSet<AccountMove>,
+        tx: &mut Transaction,
+    ) -> Result<Value> {
+        let id = the_one(this.as_records(), tx).await?;
+        domain_action(
+            tx,
+            this.as_records(),
+            "Deferrals",
+            "account.recurring.entry",
+            Vec::new(),
+            vec![leaf("origin_move_id", "=", Value::Int(id))],
+        )
+        .await
     }
 
     /// Open the readable payments linked to this invoice, bill, or journal entry.

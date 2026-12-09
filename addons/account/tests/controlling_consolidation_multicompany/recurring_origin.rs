@@ -1,0 +1,537 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Deferral schedules made from invoice and bill lines that carry a service period: the line
+//! keeps its income or expense account, the schedule moves the amount to the company's deferral
+//! account on the document's date and brings it back over the service period, by the policy of
+//! the document's company.
+use super::*;
+
+struct Books {
+    company: i64,
+    general: i64,
+    sales: i64,
+    bills: i64,
+    income: i64,
+    expense: i64,
+    unearned: i64,
+    prepaid: i64,
+    partner: i64,
+}
+
+async fn books(tx: &mut Transaction, name: &str) -> Books {
+    seed_security_groups(tx).await;
+    company(tx, name).await
+}
+
+async fn company(tx: &mut Transaction, name: &str) -> Books {
+    let usd = ensure_currency(tx, "USD", "$").await;
+    let company = make_company(tx, name, usd).await;
+    make_account(tx, company, "Receivable", "121000", "asset_receivable").await;
+    make_account(tx, company, "Payable", "211000", "liability_payable").await;
+    let income = make_account(tx, company, "Subscriptions", "401000", "income").await;
+    let expense = make_account(tx, company, "Insurance", "611000", "expense").await;
+    let mut trade = Vec::new();
+    for (label, code, kind, account) in [
+        ("Sales", "INV1", "sale", income),
+        ("Bills", "BILL1", "purchase", expense),
+    ] {
+        let id: i64 = tx
+            .query(
+                "INSERT INTO account_journal (name, code, active, type, company_id, sequence, \
+                 default_account_id, refund_sequence, payment_sequence, \
+                 sequence_reset, sequence_padding, color, show_on_dashboard) \
+                 VALUES (jsonb_build_object('en_US', $2::text), $3::text, true, $4::text, $1, 10, \
+                 $5, false, false, 'month', 4, 0, true) RETURNING id::int8",
+                &[&company, &label, &code, &kind, &account],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        trade.push(id);
+    }
+    let partner = co_env(tx, company)
+        .records("res.partner")
+        .unwrap()
+        .create(
+            tx,
+            vec![RawVals::new().set_cell("name", Cell::Str("Counterparty".into()))],
+        )
+        .await
+        .unwrap()
+        .ids()[0];
+    Books {
+        company,
+        general: make_journal(tx, company, "Recognition", "DEF").await,
+        sales: trade[0],
+        bills: trade[1],
+        income,
+        expense,
+        unearned: make_account(tx, company, "Unearned", "215000", "liability_current").await,
+        prepaid: make_account(tx, company, "Prepaid", "141200", "asset_current").await,
+        partner,
+    }
+}
+
+/// Opts the company in, with its deferral accounts and journal.
+async fn policy(tx: &mut Transaction, b: &Books, start: &str, method: &str) {
+    tx.env()
+        .records("res.company")
+        .unwrap()
+        .browse([b.company])
+        .unwrap()
+        .write(
+            tx,
+            RawVals::new()
+                .set_cell("deferral_from_lines", Cell::Bool(true))
+                .set_cell("deferral_start", Cell::Str(start.into()))
+                .set_cell("deferral_method", Cell::Str(method.into()))
+                .set_cell("revenue_accrual_account_id", Cell::Id(b.unearned))
+                .set_cell("expense_accrual_account_id", Cell::Id(b.prepaid))
+                .set_cell("automatic_entry_default_journal_id", Cell::Id(b.general))
+                .set_cell("allow_posted_reset", Cell::Bool(true)),
+        )
+        .await
+        .unwrap();
+}
+
+/// A one-line invoice or bill, its line on the income or expense account.
+async fn document(
+    tx: &mut Transaction,
+    b: &Books,
+    move_type: &str,
+    date: Date,
+    amount: &str,
+    service: (Option<Date>, Option<Date>),
+) -> Records {
+    let (journal, account) = if move_type.starts_with("out") {
+        (b.sales, b.income)
+    } else {
+        (b.bills, b.expense)
+    };
+    let mut line = RawVals::new()
+        .set_cell("name", Cell::Str("Annual cover".into()))
+        .set_cell("account_id", Cell::Id(account))
+        .set_cell("quantity", Cell::Decimal(Decimal::ONE))
+        .set_cell("price_unit", Cell::Decimal(dec(amount)));
+    if let Some(from) = service.0 {
+        line = line.set_cell("service_start_date", Cell::Date(from));
+    }
+    if let Some(to) = service.1 {
+        line = line.set_cell("service_end_date", Cell::Date(to));
+    }
+    let mut vals = RawVals::new()
+        .set_cell("move_type", Cell::Str(move_type.into()))
+        .set_cell("partner_id", Cell::Id(b.partner))
+        .set_cell("journal_id", Cell::Id(journal))
+        .set_cell("invoice_date", Cell::Date(date));
+    vals.insert_commands("invoice_line_ids".into(), vec![Command::Create(line)]);
+    co_env(tx, b.company)
+        .records("account.move")
+        .unwrap()
+        .create(tx, vec![vals])
+        .await
+        .unwrap()
+}
+
+async fn post(tx: &mut Transaction, document: &Records) {
+    document
+        .call::<(), ()>(tx, "action_post", ())
+        .await
+        .unwrap();
+}
+
+#[derive(Debug)]
+struct Schedule {
+    id: i64,
+    kind: String,
+    state: String,
+    method: String,
+    debit: i64,
+    credit: i64,
+    total: Decimal,
+    periods: i32,
+    company: i64,
+    opening: Option<i64>,
+}
+
+/// The schedules made from the lines of `document`.
+async fn schedules(tx: &mut Transaction, document: &Records) -> Vec<Schedule> {
+    tx.query(
+        "SELECT id::int8, entry_kind::text, state::text, allocation_method::text, \
+                debit_account_id::int8, credit_account_id::int8, total_amount, total_periods, \
+                company_id::int8, deferral_move_id::int8 \
+         FROM account_recurring_entry WHERE origin_move_id = $1 ORDER BY id",
+        &[&document.ids()[0]],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| Schedule {
+        id: r.get(0),
+        kind: r.get(1),
+        state: r.get(2),
+        method: r.get(3),
+        debit: r.get(4),
+        credit: r.get(5),
+        total: r.get(6),
+        periods: r.get(7),
+        company: r.get(8),
+        opening: r.get(9),
+    })
+    .collect()
+}
+
+fn record(tx: &Transaction, b: &Books, model: &str, id: i64) -> Records {
+    co_env(tx, b.company)
+        .records(model)
+        .unwrap()
+        .browse([id])
+        .unwrap()
+}
+
+/// `(account, balance)` of the items of a posted journal, the debit first.
+async fn items(tx: &mut Transaction, journal: i64) -> Vec<(i64, Decimal)> {
+    tx.query(
+        "SELECT l.account_id::int8, l.balance FROM account_move_line l \
+         JOIN account_move m ON m.id = l.move_id \
+         WHERE m.id = $1 AND m.state = 'posted' ORDER BY l.balance DESC",
+        &[&journal],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| (r.get(0), r.get(1)))
+    .collect()
+}
+
+/// `(date, amount)` of the planned and posted periods of a schedule.
+async fn plan(tx: &mut Transaction, schedule: i64) -> Vec<(Date, Decimal)> {
+    tx.query(
+        "SELECT date, amount FROM account_recurring_period WHERE entry_id = $1 ORDER BY sequence",
+        &[&schedule],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| (r.get(0), r.get(1)))
+    .collect()
+}
+
+/// A service period of 91 days over four fiscal periods: 17, 29, 31 and 14 days.
+fn quarter() -> (Option<Date>, Option<Date>) {
+    (Some(d(2024, 1, 15)), Some(d(2024, 4, 14)))
+}
+
+#[tokio::test]
+async fn a_posted_bill_line_with_a_service_period_is_deferred_over_it() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx, "Deferred bill").await;
+    policy(&mut tx, &b, "automatic", "daily").await;
+    let bill = document(&mut tx, &b, "in_invoice", d(2024, 1, 15), "910", quarter()).await;
+    post(&mut tx, &bill).await;
+
+    let found = schedules(&mut tx, &bill).await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    let s = &found[0];
+    assert_eq!(
+        (s.kind.as_str(), s.state.as_str(), s.method.as_str()),
+        ("deferred_expense", "running", "daily")
+    );
+    assert_eq!(
+        (s.debit, s.credit, s.total, s.periods, s.company),
+        (b.expense, b.prepaid, dec("910"), 4, b.company)
+    );
+    // the bill's line stays on the expense account; the deferral entry moves it out on the
+    // bill's date
+    let opening = s
+        .opening
+        .expect("a started schedule has its deferral entry");
+    assert_eq!(
+        items(&mut tx, opening).await,
+        vec![(b.prepaid, dec("910")), (b.expense, dec("-910"))]
+    );
+    let dated: Date = tx
+        .query("SELECT date FROM account_move WHERE id = $1", &[&opening])
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(dated, d(2024, 1, 15));
+    assert_eq!(
+        plan(&mut tx, s.id).await,
+        vec![
+            (d(2024, 1, 31), dec("170")),
+            (d(2024, 2, 29), dec("290")),
+            (d(2024, 3, 31), dec("310")),
+            (d(2024, 4, 14), dec("140")),
+        ]
+    );
+    assert_eq!(
+        bill.cell(&mut tx, "deferral_count").await.unwrap(),
+        Cell::Int(1)
+    );
+
+    // a period brings its share back to the expense account
+    let schedule = record(&tx, &b, "account.recurring.entry", s.id);
+    schedule
+        .call::<_, ()>(&mut tx, "action_post_next_entry", ())
+        .await
+        .unwrap();
+    let first: i64 = tx
+        .query(
+            "SELECT move_id::int8 FROM account_recurring_period \
+             WHERE entry_id = $1 AND sequence = 1",
+            &[&s.id],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(
+        items(&mut tx, first).await,
+        vec![(b.expense, dec("170")), (b.prepaid, dec("-170"))]
+    );
+
+    // the bill stays posted while its schedule runs, and the deferral entry is the schedule's
+    let refused = tx
+        .savepoint(async |tx| bill.call::<(), ()>(tx, "button_draft", ()).await)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message().contains("recognition schedule"),
+        "{}",
+        refused.message()
+    );
+    let entry = record(&tx, &b, "account.move", opening);
+    assert!(
+        tx.savepoint(async |tx| entry.call::<(), ()>(tx, "button_draft", ()).await)
+            .await
+            .is_err()
+    );
+    assert!(
+        tx.savepoint(async |tx| entry.call::<(), Value>(tx, "action_reverse", ()).await)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_company_that_starts_deferrals_by_hand_gets_a_draft_schedule() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx, "Draft deferral").await;
+    policy(&mut tx, &b, "draft", "equal").await;
+    let year = (Some(d(2024, 1, 1)), Some(d(2024, 12, 31)));
+    let invoice = document(&mut tx, &b, "out_invoice", d(2024, 1, 1), "1200", year).await;
+    post(&mut tx, &invoice).await;
+
+    let found = schedules(&mut tx, &invoice).await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    let s = &found[0];
+    assert_eq!(
+        (s.kind.as_str(), s.state.as_str(), s.method.as_str()),
+        ("deferred_revenue", "draft", "equal")
+    );
+    assert_eq!(
+        (s.debit, s.credit, s.total, s.periods, s.opening),
+        (b.unearned, b.income, dec("1200"), 12, None)
+    );
+    assert!(plan(&mut tx, s.id).await.is_empty());
+
+    // nothing was moved yet: the invoice returns to draft and takes its draft schedule along,
+    // and posting it again makes the schedule anew
+    invoice
+        .call::<(), ()>(&mut tx, "button_draft", ())
+        .await
+        .unwrap();
+    assert!(schedules(&mut tx, &invoice).await.is_empty());
+    post(&mut tx, &invoice).await;
+    let again = schedules(&mut tx, &invoice).await;
+    assert_eq!(again.len(), 1, "{again:?}");
+
+    let schedule = record(&tx, &b, "account.recurring.entry", again[0].id);
+    schedule
+        .call::<_, ()>(&mut tx, "action_start", ())
+        .await
+        .unwrap();
+    let started = &schedules(&mut tx, &invoice).await[0];
+    assert_eq!(started.state, "running");
+    let opening = started.opening.expect("starting posts the deferral entry");
+    assert_eq!(
+        items(&mut tx, opening).await,
+        vec![(b.income, dec("1200")), (b.unearned, dec("-1200"))]
+    );
+    let planned = plan(&mut tx, started.id).await;
+    assert_eq!(planned.len(), 12);
+    assert!(planned.iter().all(|(_, amount)| *amount == dec("100")));
+    assert_eq!(
+        (planned[0].0, planned[11].0),
+        (d(2024, 1, 1), d(2024, 12, 1))
+    );
+
+    // started: neither the schedule nor its invoice returns to draft
+    let refused = tx
+        .savepoint(async |tx| schedule.call::<_, ()>(tx, "action_reset_draft", ()).await)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message().contains("cannot return to draft"),
+        "{}",
+        refused.message()
+    );
+    assert!(
+        tx.savepoint(async |tx| invoice.call::<(), ()>(tx, "button_draft", ()).await)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_credit_note_keeps_the_service_period_and_offsets_the_deferral() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx, "Credited deferral").await;
+    policy(&mut tx, &b, "automatic", "daily").await;
+    let invoice = document(&mut tx, &b, "out_invoice", d(2024, 1, 15), "910", quarter()).await;
+    post(&mut tx, &invoice).await;
+    let original = &schedules(&mut tx, &invoice).await[0];
+    assert_eq!((original.debit, original.credit), (b.unearned, b.income));
+
+    let wizard = co_env(&tx, b.company)
+        .records("account.move.reversal")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("move_id", Cell::Id(invoice.ids()[0]))
+                    .set_cell("date", Cell::Date(d(2024, 2, 10))),
+            ],
+        )
+        .await
+        .unwrap();
+    let _: Value = wizard.call(&mut tx, "reverse_moves", ()).await.unwrap();
+    let row = &tx
+        .query(
+            "SELECT m.id::int8, l.service_start_date, l.service_end_date \
+             FROM account_move m JOIN account_move_line l ON l.move_id = m.id \
+             WHERE m.company_id = $1 AND m.move_type = 'out_refund' AND l.display_type = 'product'",
+            &[&b.company],
+        )
+        .await
+        .unwrap()[0];
+    let (from, to) = quarter();
+    assert_eq!(
+        (row.get::<_, Option<Date>>(1), row.get::<_, Option<Date>>(2)),
+        (from, to)
+    );
+    let credit_note = record(&tx, &b, "account.move", row.get(0));
+    post(&mut tx, &credit_note).await;
+
+    let found = schedules(&mut tx, &credit_note).await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    let mirror = &found[0];
+    assert_eq!(
+        (mirror.kind.as_str(), mirror.state.as_str()),
+        ("deferred_revenue", "running")
+    );
+    assert_eq!((mirror.debit, mirror.credit), (b.income, b.unearned));
+    assert_eq!(
+        items(&mut tx, mirror.opening.unwrap()).await,
+        vec![(b.unearned, dec("910")), (b.income, dec("-910"))]
+    );
+    // the same shares as the invoice's schedule, none dated before the credit note
+    assert_eq!(
+        plan(&mut tx, mirror.id).await,
+        vec![
+            (d(2024, 2, 10), dec("170")),
+            (d(2024, 2, 29), dec("290")),
+            (d(2024, 3, 31), dec("310")),
+            (d(2024, 4, 14), dec("140")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn each_company_follows_its_own_deferral_policy() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let on = books(&mut tx, "Defers").await;
+    policy(&mut tx, &on, "automatic", "daily").await;
+    let off = company(&mut tx, "Does not defer").await;
+
+    let deferred = document(&mut tx, &on, "in_invoice", d(2024, 1, 15), "910", quarter()).await;
+    post(&mut tx, &deferred).await;
+    let plain = document(
+        &mut tx,
+        &off,
+        "in_invoice",
+        d(2024, 1, 15),
+        "910",
+        quarter(),
+    )
+    .await;
+    post(&mut tx, &plain).await;
+    let found = schedules(&mut tx, &deferred).await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].company, on.company);
+    assert!(schedules(&mut tx, &plain).await.is_empty());
+    assert_eq!(
+        plain.cell(&mut tx, "deferral_count").await.unwrap(),
+        Cell::Int(0)
+    );
+
+    // a service that ends within the fiscal period of its document defers nothing
+    let month = (Some(d(2024, 1, 15)), Some(d(2024, 1, 31)));
+    let short = document(&mut tx, &on, "in_invoice", d(2024, 1, 15), "100", month).await;
+    post(&mut tx, &short).await;
+    assert!(schedules(&mut tx, &short).await.is_empty());
+
+    // half a service period is refused with its line named
+    let open = (Some(d(2024, 1, 15)), None);
+    let half = document(&mut tx, &on, "in_invoice", d(2024, 1, 15), "100", open).await;
+    let refused = tx
+        .savepoint(async |tx| half.call::<(), ()>(tx, "action_post", ()).await)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Validation);
+    assert!(
+        refused
+            .message()
+            .contains("both its start and its end date"),
+        "{}",
+        refused.message()
+    );
+
+    // a company that opted in without its deferral account is told which one is missing
+    let unset = company(&mut tx, "No deferral account").await;
+    record(&tx, &unset, "res.company", unset.company)
+        .write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("deferral_from_lines", Cell::Bool(true))
+                .set_cell(
+                    "automatic_entry_default_journal_id",
+                    Cell::Id(unset.general),
+                ),
+        )
+        .await
+        .unwrap();
+    let bill = document(
+        &mut tx,
+        &unset,
+        "in_invoice",
+        d(2024, 1, 15),
+        "910",
+        quarter(),
+    )
+    .await;
+    let refused = tx
+        .savepoint(async |tx| bill.call::<(), ()>(tx, "action_post", ()).await)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message().contains("deferred expense account")
+            && refused.message().contains("No deferral account"),
+        "{}",
+        refused.message()
+    );
+}

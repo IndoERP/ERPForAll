@@ -101,9 +101,16 @@ impl AccountRecurringPeriod {
 }
 
 pub(super) fn protect_fields(vals: &RawVals) -> Result<()> {
-    if ["issued_schedule", "issued_period_ids", "issued_origin_ids"]
-        .iter()
-        .any(|field| vals.contains(field))
+    if [
+        "issued_schedule",
+        "issued_period_ids",
+        "issued_origin_ids",
+        "origin_line_id",
+        "origin_move_id",
+        "deferral_move_id",
+    ]
+    .iter()
+    .any(|field| vals.contains(field))
     {
         return Err(Error::user(
             "Original recognition evidence is owned by its schedule.",

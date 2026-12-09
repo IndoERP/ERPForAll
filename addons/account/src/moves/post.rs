@@ -563,6 +563,7 @@ pub async fn post_moves(tx: &mut Transaction, moves: &Records) -> Result<()> {
             .map(|h| h.id)
             .collect();
         crate::partner_rank::increase_ranks(tx, &documents).await?;
+        crate::recurring::origin::generate_for_moves(tx, moves.env(), &documents).await?;
         invalidate(tx, moves).await
     })
     .await
@@ -755,6 +756,7 @@ pub async fn reset_moves(tx: &mut Transaction, moves: &Records) -> Result<()> {
             refuse_locked(tx, &closed, "reset to draft", LockScope::Tax, None).await?;
             refuse_consequences(tx, &posted, "reset to draft").await?;
             crate::asset::cip::remove_cip_lines_for_moves(tx, &posted).await?;
+            crate::recurring::origin::remove_drafts_for_moves(tx, moves.env(), &posted).await?;
             // Retain the posted amount and dimension snapshot for audit. Releasing only the
             // current projection's link permits the draft item to be edited/deleted and reposted.
             let retired=tx.execute("UPDATE account_analytic_line f SET active=false,source_journal_item_number=f.move_line_id,move_line_id=NULL
@@ -1048,6 +1050,7 @@ async fn consequences(
                         EXISTS (SELECT 1 FROM account_move_line l \
                                 JOIN account_asset_acquisition_item acq ON acq.line_id=l.id WHERE l.move_id=m.id), \
                         EXISTS (SELECT 1 FROM account_recurring_period rp WHERE rp.move_id=m.id) OR EXISTS (SELECT 1 FROM account_recurring_origin_rel o JOIN account_move_line l ON l.id=o.line_id WHERE l.move_id=m.id) \
+                          OR EXISTS (SELECT 1 FROM account_recurring_entry re WHERE re.deferral_move_id=m.id OR (re.origin_move_id=m.id AND re.state<>'draft')) \
                  FROM account_move m LEFT JOIN account_payment p ON p.id = m.origin_payment_id \
                  WHERE m.id = ANY($1::int8[]) \
                  ORDER BY m.id"
@@ -1500,7 +1503,8 @@ pub async fn reverse_move_with_options(
                         COALESCE(ARRAY(SELECT r.account_tax_id::int8 FROM account_move_line_account_tax_rel r \
                                        WHERE r.account_move_line_id = l.id ORDER BY r.account_tax_id), '{}'), \
                         l.analytic_account_id::int8, l.trading_partner_company_id::int8, \
-                        CASE WHEN a.asset_type = 'cip' AND a.state IN ('draft', 'cip') THEN l.asset_id::int8 ELSE NULL END, l.analytic_distribution, l.bill_dimension_allocation, l.sequence \
+                        CASE WHEN a.asset_type = 'cip' AND a.state IN ('draft', 'cip') THEN l.asset_id::int8 ELSE NULL END, l.analytic_distribution, l.bill_dimension_allocation, l.sequence, \
+                        l.service_start_date, l.service_end_date \
                  FROM account_move_line l \
                  LEFT JOIN account_asset a ON a.id = l.asset_id \
                  WHERE l.move_id = $1 ORDER BY l.sequence, l.id",
@@ -1593,6 +1597,12 @@ pub async fn reverse_move_with_options(
                 lvals.insert("quantity".into(), Cell::Decimal(qty));
                 lvals.insert("price_unit".into(), Cell::Decimal(price_unit));
                 lvals.insert("discount".into(), Cell::Decimal(discount));
+                // the service period too, so the credit note's deferral offsets the original's
+                for (field, column) in [("service_start_date", 20), ("service_end_date", 21)] {
+                    if let Some(day) = lrow.try_get::<_, Option<Date>>(column).map_err(db)? {
+                        lvals.insert(field.into(), Cell::Date(day));
+                    }
+                }
                 if !tax_ids.is_empty() {
                     let rec_ids: Vec<RecId> =
                         tax_ids.into_iter().filter_map(RecId::from_real).collect();

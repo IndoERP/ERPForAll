@@ -2782,3 +2782,6 @@ mod issued_recognition;
 
 #[path = "controlling_consolidation_multicompany/recurring_plan.rs"]
 mod recurring_plan;
+
+#[path = "controlling_consolidation_multicompany/recurring_origin.rs"]
+mod recurring_origin;

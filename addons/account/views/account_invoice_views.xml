@@ -48,6 +48,8 @@
         <field name="price_unit"/>
         <field name="discount" string="Disc. %"/>
         <field name="tax_ids" widget="many2many_tags"/>
+        <field name="service_start_date" feature_company_field="deferral_from_lines"/>
+        <field name="service_end_date" feature_company_field="deferral_from_lines"/>
         <field name="currency_id" invisible="1"/>
         <field name="price_subtotal"/>
       </list>
@@ -81,6 +83,8 @@
               <field name="price_unit" readonly="parent_state in ('posted', 'cancel')"/>
               <field name="discount" readonly="parent_state in ('posted', 'cancel')"/>
               <field name="tax_ids" widget="many2many_tags" readonly="parent_state in ('posted', 'cancel')"/>
+              <field name="service_start_date" feature_company_field="deferral_from_lines" readonly="parent_state in ('posted', 'cancel')"/>
+              <field name="service_end_date" feature_company_field="deferral_from_lines" readonly="parent_state in ('posted', 'cancel')"/>
               <field name="currency_id" invisible="1" readonly="parent_state in ('posted', 'cancel')"/>
               <field name="price_subtotal" readonly="1"/>
             </group>
@@ -114,6 +118,9 @@
           <div class="oe_button_box" name="button_box">
             <button name="action_view_payments" type="object" class="oe_stat_button" icon="lucide:banknote" invisible="payment_count == 0">
               <field name="payment_count" widget="statinfo" string="Payments"/>
+            </button>
+            <button name="action_view_deferrals" type="object" class="oe_stat_button" icon="lucide:calendar-clock" invisible="deferral_count == 0">
+              <field name="deferral_count" widget="statinfo" string="Deferrals"/>
             </button>
           </div>
           <widget name="web_ribbon" title="Paid" bg_color="bg-success" invisible="state != 'posted' or payment_state != 'paid'"/>

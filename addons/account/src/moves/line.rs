@@ -300,6 +300,13 @@ pub struct AccountMoveLine {
     /// Due date of the line.
     #[field(date, string = "Due Date")]
     pub date_maturity: Option<Date>,
+    /// First day of the period the line's product or service covers. With the last day, a
+    /// company that opted in defers the line's amount over it (`recurring::origin`).
+    #[field(date, copy = false, string = "Service Start")]
+    pub service_start_date: Option<Date>,
+    /// Last day of the period the line's product or service covers.
+    #[field(date, copy = false, string = "Service End")]
+    pub service_end_date: Option<Date>,
     /// The product of an invoice line.
     #[field(
         many2one,

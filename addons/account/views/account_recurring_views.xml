@@ -78,6 +78,9 @@
               <field name="posted_periods" readonly="1"/>
               <field name="next_date" readonly="1"/>
               <field name="last_move_id" readonly="1" invisible="not last_move_id"/>
+              <field name="origin_move_id" readonly="1" invisible="not origin_move_id"/>
+              <field name="origin_line_id" readonly="1" invisible="not origin_line_id"/>
+              <field name="deferral_move_id" readonly="1" invisible="not deferral_move_id"/>
               <field name="currency_id" readonly="1"/>
               <field name="company_id" readonly="1"/>
             </group>

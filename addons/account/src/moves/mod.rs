@@ -311,6 +311,13 @@ pub struct AccountMove {
     /// Readable payments linked to or reconciled with this move.
     #[field(integer, compute = "_compute_payment_count", string = "Payment Count")]
     pub payment_count: i32,
+    /// Readable deferral schedules made from this document's lines.
+    #[field(
+        integer,
+        compute = "_compute_deferral_count",
+        string = "Deferral Count"
+    )]
+    pub deferral_count: i32,
     /// Salesperson of a customer invoice or credit note: the partner's, else its commercial
     /// partner's, else the internal user who creates it (`invoice::header`). Empty elsewhere.
     #[field(
