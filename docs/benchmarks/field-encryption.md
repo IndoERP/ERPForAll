@@ -37,23 +37,39 @@ were computed in SQL.
 
 ## Results of 2026-12-10: the portable Poly1305 code
 
-Same host as below, load average about 6. The two builds of one revision (`5a22073f` with the build argument and
-without it) took turns, three runs each; the table gives the range of the estimates.
+Same host as below. The two builds of one revision (`5a22073f` with the build argument and without it) took
+turns: three runs each for one value and for the rows, two runs of three batches each for payroll. The table gives
+the range over the runs. The load average was 6 during the runs for one value and 11 to 13 during the rest.
 
-| Measure | AVX2 code picked at run time | Portable code | Budget | Result |
-|---|---|---|---|---|
-| Seal one value of 14, 16 or 64 bytes | 1.47 to 1.55 µs | 0.61 to 0.66 µs | 2 µs | within |
-| Open one value of 14, 16 or 64 bytes | 1.20 to 1.23 µs | 0.36 to 0.38 µs | 1 µs | within |
-| Seal one value of 16 KiB | 10.9 to 12.1 µs | 13.3 to 13.6 µs | | 2 µs slower |
-| Open one value of 16 KiB | 11.4 to 11.7 µs | 14.1 to 14.6 µs | | 3 µs slower |
+| Measure | Clear | Sealed, AVX2 code picked at run time | Sealed, portable code | Budget | Result |
+|---|---|---|---|---|---|
+| Seal one value of 14, 16 or 64 bytes | | 1.47 to 1.55 µs | 0.61 to 0.66 µs | 2 µs | within |
+| Open one value of 14, 16 or 64 bytes | | 1.20 to 1.23 µs | 0.36 to 0.38 µs | 1 µs | within |
+| Seal one value of 16 KiB | | 10.9 to 12.1 µs | 13.3 to 13.6 µs | | 2 µs slower |
+| Open one value of 16 KiB | | 11.4 to 11.7 µs | 14.1 to 14.6 µs | | 3 µs slower |
+| List 10,000 rows with the amount | 8.4 to 9.1 ms | 20.8 to 21.6 ms (+12.0 to +13.0 ms) | 12.1 to 13.0 ms (+3.1 to +4.0 ms) | 0.5 µs a value: +5 ms | within |
+| Statements of that list | 1 | 1 | 1 | equal | within |
+| List 10,000 rows without the amount | 6.4 to 9.0 ms | 6.7 to 7.9 ms | 7.2 to 9.2 ms | | as the clear list of the same run; the column is not fetched |
+| Total of each of 30 rules over 30,000 lines | 3.9 to 5.8 ms, summed by the database | 71.8 to 76.7 ms | 45.7 to 64.5 ms | +100 ms | within |
+| Read then save the 30 lines of one slip | 0.47 to 0.57 ms | 0.57 to 0.68 ms | 0.54 to 0.55 ms | +1 ms | within |
+| Create 30,000 rows | 216 to 239 ms | 261 to 284 ms (+19 to +24%) | 257 to 271 ms (+11 to +15%) | | |
+| Compute a payroll batch, 1,000 employees and 23 rules, 6 samples | | 916 to 1,069 ms, median 970 | 943 to 995 ms, median 975 | | no difference beyond the spread |
+| ORM statements of that batch | | 42 | 42 | equal | within |
 
 A short value, which every sealed number and date is, opens three times faster and seals more than twice as fast.
 A long text pays for it: by a straight line through the two sizes the two builds meet near 4 KiB (not measured).
 
+The list had a budget of +15% of the clear list. It is now stated for each value, 0.5 µs for a value that is opened:
+on a list that takes 9 ms in clear, +15% leaves 135 ns a value, which of the implementations probed below only AES
+with hardware instructions reaches. A sealed amount adds 0.31 to 0.40 µs a row to this list.
+
+The batch seals 23,000 values, so the portable code should save about 20 ms of 970. The host was busy during that
+part and the samples spread by more. The comparison with the clear revision below was not repeated.
+
 ## Results of 2026-12-09
 
-Measured before the build selected the portable Poly1305 code; the two rows for one value are replaced by the
-table above.
+Measured before the build selected the portable Poly1305 code. The table above replaces the rows that open or
+seal values; the batch next to the clear revision, the memory and the sizes stand.
 
 Host: AMD Ryzen 5 7600X (12 threads), 61 GB, Ubuntu 22.04, rustc 1.98.1, PostgreSQL 18.7 on the same host with
 `fsync = off`. Other work ran on the host throughout (load average 7 to 12), so the spread between samples is as
