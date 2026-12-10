@@ -209,13 +209,7 @@ impl Transaction {
                 .await?[0]
                 .get(0)
         };
-        let fence = "CASE WHEN pg_try_advisory_xact_lock_shared(hashtextextended('erpforall.vault:' || $1::text,0)) THEN COALESCE(pg_visible_in_snapshot(pg_sequence_last_value(to_regclass('public.erp_vault_change'))::text::xid8,pg_current_snapshot()),true) ELSE false END";
-        let sql = if exists {
-            format!("SELECT {fence}, (SELECT epoch FROM ir_vault WHERE name=$1 AND active)")
-        } else {
-            format!("SELECT {fence}, NULL::int8")
-        };
-        let rows = self.query(&sql, &[&vault]).await?;
+        let rows = self.query_vault_epoch(vault, exists).await?;
         let row = rows
             .first()
             .ok_or_else(|| Error::invariant("vault state query returned no row"))?;

@@ -2386,6 +2386,15 @@ const SESSION_STATE_FUNCTIONS: [&str; 15] = [
 /// in another session, outside the read-only transaction.
 const DBLINK: &str = "dblink";
 
+/// Only the engine-owned vault epoch statement may take a shared transaction
+/// lock during a read. The public SQL entry points always use the ordinary guard.
+#[derive(Clone, Copy)]
+enum QuerySource {
+    Public,
+    Generated,
+    VaultEpoch,
+}
+
 /// The first [`SESSION_STATE_FUNCTIONS`] name `sql` calls (in the list's order, lowercase), else
 /// the first `dblink…` name as written, judged on the words outside comments and string literals.
 ///
@@ -3998,6 +4007,15 @@ impl Transaction {
     /// Inside a [`HookScope`] a statement whose first keyword is transaction control is refused
     /// first, whatever the intent; `call` is the public entry point named in that refusal.
     fn require_writable_sql(&mut self, call: &'static str, sql: &str) -> Result<()> {
+        self.check_sql_effect(call, sql, QuerySource::Public)
+    }
+
+    fn check_sql_effect(
+        &mut self,
+        call: &'static str,
+        sql: &str,
+        source: QuerySource,
+    ) -> Result<()> {
         self.refuse_report_sql()?;
         self.refuse_pure_effect()?;
         if self.in_generated_input() && self.require_select_only(sql).is_err() {
@@ -4030,6 +4048,11 @@ impl Transaction {
             });
         }
         match session_state_function(sql) {
+            Some("pg_try_advisory_xact_lock_shared")
+                if matches!(source, QuerySource::VaultEpoch) =>
+            {
+                Ok(())
+            }
             Some(function) => Err(Error::programming(format!(
                 "'{entry}' is declared effect = read but called {function}(), which a read-only \
                  transaction allows but whose effect outlives the call; declare effect = write \
@@ -4768,7 +4791,7 @@ impl Transaction {
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> impl std::future::Future<Output = Result<Vec<Row>>> {
-        self.query_allowed("Transaction::query", sql, params, true)
+        self.query_allowed("Transaction::query", sql, params, QuerySource::Public)
     }
 
     /// Generated ORM DELETE RETURNING whose caller applies followed-delete invalidation.
@@ -4777,7 +4800,31 @@ impl Transaction {
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> impl std::future::Future<Output = Result<Vec<Row>>> {
-        self.query_allowed("ORM statement", sql, params, false)
+        self.query_allowed("ORM statement", sql, params, QuerySource::Generated)
+    }
+
+    /// Check a declared vault's database epoch under its shared transaction lock.
+    /// Read-intent callers cannot substitute an SQL statement or an advisory-lock key.
+    pub(crate) async fn query_vault_epoch(
+        &mut self,
+        name: &str,
+        catalog: bool,
+    ) -> Result<Vec<Row>> {
+        if self.registry().vault(name).is_none() {
+            return Err(Error::programming("unknown vault for epoch verification"));
+        }
+        macro_rules! epoch_query {
+            ($epoch:literal) => { concat!("SELECT CASE WHEN pg_try_advisory_xact_lock_shared(hashtextextended('erpforall.vault:' || $1::text,0))
+                THEN COALESCE(pg_visible_in_snapshot(pg_sequence_last_value(to_regclass('public.erp_vault_change'))::text::xid8,pg_current_snapshot()),true)
+                ELSE false END, ",$epoch) };
+        }
+        let sql = if catalog {
+            epoch_query!("(SELECT epoch FROM public.ir_vault WHERE name=$1 AND active)")
+        } else {
+            epoch_query!("NULL::int8")
+        };
+        self.query_allowed("vault epoch", sql, &[&name], QuerySource::VaultEpoch)
+            .await
     }
 
     // Return this future directly: an extra async wrapper deepens every caller's generator.
@@ -4787,10 +4834,10 @@ impl Transaction {
         call: &'static str,
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
-        scan_deletes: bool,
+        source: QuerySource,
     ) -> Result<Vec<Row>> {
-        self.require_writable_sql(call, sql)?;
-        if scan_deletes {
+        self.check_sql_effect(call, sql, source)?;
+        if matches!(source, QuerySource::Public) {
             self.follow_sql_deletes(sql);
         }
         self.ensure_open().await?;

@@ -82,8 +82,18 @@ impl Transaction {
             return Ok(false);
         };
         let (model_id, field_id) = (spec.id, field.id);
-        if self.check_vault_field(env, field).is_err() {
-            return Ok(false);
+        if let Some(vault) = field.vault {
+            if self.cache.vaults.epoch(vault).is_none() {
+                self.vault_epoch_for_use(vault).await?;
+            }
+            if self
+                .cache
+                .vaults
+                .verify_subject(vault, env.principal())
+                .is_err()
+            {
+                return Ok(false);
+            }
         }
         if bypasses_field_groups(env) {
             return Ok(true);

@@ -935,6 +935,35 @@ async fn owner_cutover_and_rotation_cover_multiple_columns_and_an_empty_value() 
         .unwrap()
         .ids()[0];
     owner.commit().await.unwrap();
+    let mut read = orm
+        .begin_opts(
+            erp_orm::BeginOptions::new(SUPERUSER_ID)
+                .read_only("test_crypt.pay.read")
+                .on_primary(),
+        )
+        .await
+        .unwrap();
+    let env = read.env();
+    assert!(
+        read.has_field_access(&env, "test_crypt.pay", "rate", erp_orm::FieldOp::Read)
+            .await
+            .unwrap()
+    );
+    let pay = env.records("test_crypt.pay").unwrap().browse([id]).unwrap();
+    assert_eq!(
+        pay.cell(&mut read, "rate").await.unwrap(),
+        str_cell("420.10")
+    );
+    let raw = read
+        .query(
+            "SELECT pg_try_advisory_xact_lock_shared(34891::bigint)",
+            &[],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(raw.kind(), ErrorKind::Programming);
+    read.rollback().await.unwrap();
+    drop(read);
     owner
         .execute("INSERT INTO ir_vault VALUES($1,1,true)", &[&vault])
         .await
