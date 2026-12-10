@@ -427,7 +427,7 @@ pub struct Principal {
     actor: Option<Actor>,
     resolution: Arc<Resolution>,
     companies: CompanyContext,
-    scope: Option<Scope>,
+    scope: Option<Arc<Scope>>,
     grants: GrantBinding,
     elevation: Elevation,
     debug: bool,
@@ -766,7 +766,7 @@ impl Principal {
 
     /// The API-key scope (`None`: unscoped).
     pub fn scope(&self) -> Option<&Scope> {
-        self.scope.as_ref()
+        self.scope.as_deref()
     }
 
     /// The grant binding.
@@ -930,7 +930,7 @@ impl PrincipalBuilder {
             actor,
             resolution: Arc::new(resolution),
             companies,
-            scope: self.scope,
+            scope: self.scope.map(Arc::new),
             grants: GrantBinding::None,
             elevation: Elevation::None,
             debug: self.debug,
