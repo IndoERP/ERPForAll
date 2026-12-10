@@ -29,9 +29,55 @@ async fn stage(tx: &mut Transaction, id: i64, action: &'static str) -> erp_field
 }
 
 #[test]
+fn position_applicant_subviews_load_with_role_scoped_cv_download() {
+    use erp_views::wire::ViewNode;
+    run(|| async {
+        let (db, orm) = installed("erp-suite-hr:recruitment:v2", "hr_recruitment").await;
+        let company = xid(&db, "base", "main_company").await;
+        let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+        let admin = xid(&db, "base", "group_system").await;
+        recruitment_user(&mut setup, "Recruitment administrator", company, admin).await;
+        let hr = xid(&db, "hr", "group_hr_user").await;
+        let interview = xid(&db, "hr_recruitment", "group_interviewer").await;
+        let officer = recruitment_user(&mut setup, "Hiring officer", company, hr).await;
+        let interviewer = recruitment_user(&mut setup, "Interviewer", company, interview).await;
+        setup.commit().await.unwrap();
+
+        for (user, can_download) in [(officer, true), (interviewer, false)] {
+            let mut tx = orm
+                .begin(erp_orm::UserId::new(user).unwrap())
+                .await
+                .unwrap();
+            // The position's application_ids loads both views together using these field-context refs.
+            let env = tx.env().with_context([
+                ("list_view_ref", Value::str("hr_recruitment.applicant_list")),
+                ("form_view_ref", Value::str("hr_recruitment.applicant_form")),
+            ]);
+            let request =
+                ["list", "form"].map(|kind| Value::list([Value::False, Value::str(kind)]));
+            let described = erp_addon_web::metadata_test_support::test_get_views(
+                &env,
+                &mut tx,
+                APP,
+                Vec::from(request),
+                1024 * 1024,
+            )
+            .await
+            .unwrap();
+            assert_eq!(described.views.len(), 2);
+            let has_cv = described.views.iter().flat_map(|view| &view.nodes).any(|node|
+                matches!(node, ViewNode::Button { name, .. } if name == "action_download_cv")
+            );
+            assert_eq!(has_cv, can_download);
+            tx.rollback().await.unwrap();
+        }
+    });
+}
+
+#[test]
 fn hiring_consumes_one_opening_and_creates_one_employee_and_checklist() {
     run(|| async {
-        let (db, orm) = installed("erp-suite-hr:recruitment:v1", "hr_recruitment").await;
+        let (db, orm) = installed("erp-suite-hr:recruitment:v2", "hr_recruitment").await;
         let company = xid(&db, "base", "main_company").await;
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
         let currency = cell(&mut tx, "res.company", company, "currency_id").await;
@@ -251,7 +297,7 @@ async fn with_cv_store(orm: &Orm) -> Orm {
 #[test]
 fn form_intake_and_assigned_interview_have_distinct_access() {
     run(|| async {
-        let (db, orm) = installed("erp-suite-hr:recruitment:v1", "hr_recruitment").await;
+        let (db, orm) = installed("erp-suite-hr:recruitment:v2", "hr_recruitment").await;
         let orm = with_cv_store(&orm).await;
         let company = xid(&db, "base", "main_company").await;
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();

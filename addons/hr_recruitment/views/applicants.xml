@@ -65,6 +65,8 @@
                   confirm="Hire this applicant and start their onboarding?"/>
           <button name="action_reject" type="object" string="Reject" groups="hr.group_hr_user"
                   invisible="state in ('hired', 'rejected')" confirm="Reject this application?"/>
+          <button name="action_download_cv" type="object" string="Download submitted CV"
+                  groups="hr.group_hr_user" invisible="not cv_attachment_id"/>
           <field name="state" widget="statusbar" readonly="1"/>
         </header>
         <sheet>
@@ -83,7 +85,6 @@
               <group>
                 <group string="Contact"><field name="email"/><field name="phone"/>
                   <field name="cv_attachment_id" invisible="1" groups="hr.group_hr_user"/>
-                  <button name="action_download_cv" type="object" string="Download submitted CV" groups="hr.group_hr_user" invisible="not cv_attachment_id"/>
                 </group>
                 <group string="Application Source">
                   <field name="source"/><field name="source_id"/><field name="medium_id"/>
