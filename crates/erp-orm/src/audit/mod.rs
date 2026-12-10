@@ -65,6 +65,7 @@ pub use event::{
     AttachmentIdentityRebased, AttachmentProbeRecorded, AuthEvent, EmergencyReason,
     EmergencyRevocation, IdentityLink, KeyRouteScope, LinkedBy, PasswordChanged, PolicyRowChange,
     ProbeOutcome, RevokeCause, SecretRotated, SessionCause, SessionRevoked, UserSessionsRevoked,
+    VaultOperation,
 };
 pub use persist::AuditAttempt;
 /// Isolated reader transport; authorization and projection remain separate from raw storage.

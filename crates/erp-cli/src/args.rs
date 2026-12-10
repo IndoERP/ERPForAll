@@ -109,6 +109,9 @@ pub enum Commands {
     /// Inspect and repair the access policy of a database (as the System principal)
     Access(AccessCommand),
 
+    /// Inspect vault enrollment metadata
+    Vault(VaultCommand),
+
     /// Database operations run by an operator (`erp db build-object`)
     Db(DbCommand),
 
@@ -465,6 +468,23 @@ pub struct AccessCommand {
     /// Access action to perform
     #[command(subcommand)]
     pub action: AccessAction,
+}
+
+/// Vault status command for the host operator.
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VaultCommand {
+    /// Operation to perform.
+    #[command(subcommand)]
+    pub action: VaultAction,
+}
+
+/// Host-visible vault metadata. Custody operations use the member's browser session.
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum VaultAction {
+    /// Show activation, epoch and counts of members, open sessions and pending invitations.
+    Status(AccessArgs),
 }
 
 /// Access actions (`report`, `disable-rule`).

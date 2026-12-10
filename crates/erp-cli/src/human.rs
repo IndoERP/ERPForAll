@@ -865,6 +865,14 @@ async fn grant_runtime_with_registry(
     tx.reconcile_sql_object_grants(registry, &options).await?;
     crate::sql_object_publication::grant_ordinary(tx, role, registry).await?;
     tx.batch(&format!("REVOKE ALL ON erp_module_install_audit FROM {role_sql}; REVOKE ALL ON SEQUENCE erp_module_install_audit_id_seq FROM {role_sql}")).await?;
+    // Custody columns and job envelopes never appear in model metadata. Narrow the ordinary
+    // role's blanket grants to the statements used by the browser ceremony and the worker.
+    tx.batch(&format!("REVOKE ALL ON public.ir_vault, public.erp_vault_member, public.erp_vault_invite, public.erp_vault_session, public.erp_vault_attempt, public.erp_vault_rotation, public.erp_vault_rotation_invite, public.erp_vault_job_ticket FROM {role_sql};
+        GRANT SELECT, INSERT, UPDATE ON public.ir_vault TO {role_sql};
+        GRANT SELECT, INSERT, UPDATE, DELETE ON public.erp_vault_member, public.erp_vault_invite, public.erp_vault_session, public.erp_vault_attempt TO {role_sql};
+        GRANT SELECT, INSERT, DELETE ON public.erp_vault_rotation, public.erp_vault_rotation_invite, public.erp_vault_job_ticket TO {role_sql};
+        REVOKE ALL ON SEQUENCE public.erp_vault_change FROM {role_sql};
+        GRANT SELECT, UPDATE ON SEQUENCE public.erp_vault_change TO {role_sql}")).await?;
     // Assistant sessions (5): the event log is append-only (SELECT, INSERT, no
     // UPDATE or DELETE) and the session row has no DELETE; the blanket grant above gave both
     // tables full CRUD, so narrow them when the addon is installed. A half-present schema is a

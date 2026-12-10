@@ -550,6 +550,12 @@ pub enum AuthEvent {
     },
     /// The host changed the database's protection state.
     ProtectionSwitched { enabled: bool },
+    /// An authenticated browser changed custody. Only the declared vault, operation and affected user leave the ceremony.
+    VaultChanged {
+        vault: String,
+        operation: VaultOperation,
+        target: Option<i64>,
+    },
     /// A company lock-date policy changed.
     AccountLockDateChanged(AccountLockDateChanged),
     /// An owner-operated attachment peer probe changed state.
@@ -578,6 +584,32 @@ pub enum AuthEvent {
     EmergencyRevocation(EmergencyRevocation),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+/// A closed set of vault custody events.
+pub enum VaultOperation {
+    /// Founded vault custody.
+    Founded,
+    /// Opened vault custody.
+    Opened,
+    /// Locked vault custody.
+    Locked,
+    /// Invited vault custody.
+    Invited,
+    /// Redeemed vault custody.
+    Redeemed,
+    /// Revoked vault custody.
+    Revoked,
+    /// Recovered vault custody.
+    Recovered,
+    /// Queued a vault rotation.
+    RotationQueued,
+    /// Rotated vault custody.
+    Rotated,
+    /// Refused vault custody.
+    Refused,
+}
+
 /// Operation on an access or field-access rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyRowChange {
@@ -592,6 +624,11 @@ impl AuthEvent {
     /// The event as the JSON object stored in the `events` array: stable keys, integers only.
     pub(crate) fn to_json(&self) -> Value {
         match self {
+            Self::VaultChanged {
+                vault,
+                operation,
+                target,
+            } => json!({"type":"vault","event":operation,"vault":vault,"user":target}),
             Self::MembershipChanged {
                 user,
                 group,

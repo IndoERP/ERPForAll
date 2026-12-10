@@ -180,7 +180,7 @@ $$";
 /// the driver logs at `info` under `tokio_postgres` and no test asserts, so the server log is
 /// where an operator finds the one-time cleanup: silent-delta N-8), then the key is added and
 /// validated.
-pub const AUTH_AFTER_MODELS_DDL: &str = "\
+pub const AUTH_AFTER_MODELS_DDL: &str = concat!(include_str!("vault/schema.sql"), include_str!("vault/job_ticket.sql"), "\
 DO $$
 DECLARE
     orphans bigint;
@@ -220,7 +220,7 @@ BEGIN
             FOREIGN KEY (user_id) REFERENCES res_users (id) ON DELETE CASCADE;
     END IF;
 END
-$$";
+$$");
 
 erp_orm::core_ddl!(
     AUTH_TABLES,

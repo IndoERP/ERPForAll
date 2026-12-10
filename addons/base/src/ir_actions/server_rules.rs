@@ -242,7 +242,13 @@ pub(super) fn sets_flag(vals: &RawVals) -> bool {
 
 /// New and re-bound server actions cannot expose a protected system to contextual actions.
 pub(super) async fn check_protected_bindings(tx: &mut Transaction, ids: &[i64]) -> Result<()> {
-    if ids.is_empty() || !erp_sdk::lock_access_protection(tx).await? {
+    if ids.is_empty()
+        || !(erp_sdk::lock_access_protection(tx).await?
+            || tx
+                .registry()
+                .vaults()
+                .any(|v| tx.policy().vault_epoch(v.name).is_some()))
+    {
         return Ok(());
     }
     tx.flush().await?;

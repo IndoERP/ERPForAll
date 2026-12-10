@@ -817,6 +817,11 @@ impl<'r> JobContext<'r> {
                 }
             }
         }
+        if let Some(vault) = self.claimed.decl.vault {
+            super::vault_ticket::open(tx, &self.claimed, vault)
+                .await
+                .map_err(db)?;
+        }
         let output = body.run(tx).await.map_err(ChunkFailure::from)?;
         let settings = self.claimed.settings.settings();
         let size = super::enqueue::jsonb_text_len(&output.progress);

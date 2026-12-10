@@ -3,6 +3,14 @@
 //! entering the ORM, including relational paths and nested search domains.
 use erp_sdk::{Domain, Error, Registry, Result};
 
+pub(crate) fn guarded(tx: &erp_sdk::Transaction) -> bool {
+    tx.policy().protection_enabled()
+        || tx
+            .registry()
+            .vaults()
+            .any(|v| tx.policy().vault_epoch(v.name).is_some())
+}
+
 pub(in crate::server_action) fn model(registry: &Registry, name: &str) -> Result<()> {
     if registry.governance().is_model(name) {
         return Err(Error::access(format!(
@@ -21,7 +29,12 @@ pub(in crate::server_action) fn field_path<'a>(
     for part in path.split('.') {
         let Some(current) = at else { break };
         model(registry, current)?;
-        if registry.governance().is_field(current, part) {
+        if registry.governance().is_field(current, part)
+            || registry
+                .model(current)
+                .and_then(|m| m.field(part))
+                .is_some_and(|f| f.vault.is_some())
+        {
             return Err(Error::access(format!(
                 "A server action cannot use the protected field {current}.{part}."
             )));
@@ -60,6 +73,7 @@ pub(in crate::server_action) fn writable(registry: &Registry, name: &str) -> Res
         "ir.access"
             | "ir.field.access"
             | "ir.model.fields"
+            | "ir.model.data"
             | "ir.capability"
             | "ir.access.protection"
             | "res.groups"

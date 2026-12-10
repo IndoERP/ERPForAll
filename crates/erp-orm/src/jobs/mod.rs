@@ -30,6 +30,7 @@ mod settings;
 mod settings_source;
 mod transition;
 mod trigger;
+mod vault_ticket;
 mod wake;
 
 pub use admin::{CancelOutcome, MAX_CANCEL_KEYS, RecurringSpec};

@@ -594,6 +594,8 @@ pub struct Auth {
     bearer_prefilter: Prefilter,
     api_key_budget: Prefilter,
     check_sql: String,
+    vaultless_check_sql: String,
+    pub(super) vault_schema: bool,
     api_key_sql: String,
     legacy_memo: super::apikey_legacy::LegacyMemo,
     #[cfg(feature = "test-support")]
@@ -2009,11 +2011,30 @@ impl Auth {
             }
         };
         let permits = admission_size(pool.config().permits(), connections, checks_overridden);
+        let vault_schema = if orm.registry().vaults().next().is_some() {
+            let mut tx = orm.begin(SUPERUSER_ID).await?;
+            let rows=tx.query("SELECT to_regclass('ir_vault') IS NOT NULL AND to_regclass('erp_vault_session') IS NOT NULL AND to_regclass('erp_vault_change') IS NOT NULL",&[]).await?;
+            let installed = rows
+                .first()
+                .ok_or_else(|| Error::db("Missing vault schema status."))?
+                .try_get(0)
+                .map_err(|_| Error::db("Invalid vault schema status."))?;
+            tx.rollback().await?;
+            installed
+        } else {
+            false
+        };
         let has_languages = orm.registry().model("res.lang").is_some();
         let resolver = Resolver::for_registry(orm.registry())?;
         let registration = pool::register_for(&orm, pool)?;
         Ok(Self {
-            check_sql: session::check_sql(&resolver, &token_plan),
+            vault_schema,
+            check_sql: if vault_schema {
+                session::browser_check_sql(&resolver, &token_plan)
+            } else {
+                session::check_sql(&resolver, &token_plan)
+            },
+            vaultless_check_sql: session::check_sql(&resolver, &token_plan),
             api_key_sql: super::apikey_verify::check_sql(&resolver, &token_plan),
             legacy_memo: super::apikey_legacy::LegacyMemo::default(),
             #[cfg(feature = "test-support")]
@@ -2488,17 +2509,32 @@ impl Auth {
         secret: &SessionSecret,
         options: CredentialOptions,
     ) -> Result<SessionBegin> {
+        self.begin_browser(secret, options, true).await
+    }
+
+    pub(super) async fn begin_browser(
+        &self,
+        secret: &SessionSecret,
+        options: CredentialOptions,
+        include_vaults: bool,
+    ) -> Result<SessionBegin> {
+        let sql = if include_vaults {
+            &self.check_sql
+        } else {
+            &self.vaultless_check_sql
+        };
         let digest = secret.digest();
         for _ in 0..2 {
             let cached = self.settings_current().await?;
             let check = SessionCheck {
                 orm: &self.orm,
-                sql: &self.check_sql,
+                sql,
                 digest,
                 cached,
             };
             match self.orm.begin_credential(options.clone(), &check).await? {
-                CredentialBegin::Open { tx, value } => {
+                CredentialBegin::Open { mut tx, value } => {
+                    super::vault::bind(&mut tx, &value, secret).await?;
                     return Ok(SessionBegin { tx, session: value });
                 }
                 CredentialBegin::Refused(refused) if refused.reason() == Refusal::KeysStale => {
@@ -2549,12 +2585,12 @@ impl Auth {
         });
         let check = SessionCheck {
             orm: &self.orm,
-            sql: &self.check_sql,
+            sql: &self.vaultless_check_sql,
             digest: secret.digest(),
             cached,
         };
         let digest = session::hex(&check.digest);
-        let rows = tx.query(&self.check_sql, &[&digest]).await?;
+        let rows = tx.query(&self.vaultless_check_sql, &[&digest]).await?;
         // Lifecycle transactions intentionally use the engine's System-only policy. Build
         // current human policy from the same primary snapshot rather than treating it as
         // a human authorization source or importing another transaction's cached groups.
@@ -2613,17 +2649,32 @@ impl Auth {
         let id = session.id().to_text();
         let new_hex = session::hex(&next.digest());
         let old_hex = session::hex(&presented.digest());
-        let params: [(&(dyn ToSql + Sync), Type); 3] = [
-            (&id, Type::TEXT),
-            (&new_hex, Type::TEXT),
-            (&old_hex, Type::TEXT),
-        ];
         let absorbed = &self.counters.retries.rotate;
-        let rows = retry(DEADLOCK, absorbed, "rotate", || {
-            one_flight(&self.orm, read_committed(), session::ROTATE_SQL, &params)
+        if !self.vault_schema {
+            let params: [(&(dyn ToSql + Sync), Type); 3] = [
+                (&id, Type::TEXT),
+                (&new_hex, Type::TEXT),
+                (&old_hex, Type::TEXT),
+            ];
+            let rows = retry(DEADLOCK, absorbed, "rotate", || {
+                one_flight(&self.orm, read_committed(), session::ROTATE_SQL, &params)
+            })
+            .await?;
+            return Ok((!rows.is_empty()).then_some(next));
+        }
+        let rotated = retry(DEADLOCK, absorbed, "rotate", || async {
+            let mut tx = self.orm.begin_opts(read_committed()).await?;
+            let rows = tx
+                .query(session::ROTATE_SQL, &[&id, &new_hex, &old_hex])
+                .await?;
+            if !rows.is_empty() {
+                super::vault::rotate_session(&mut tx, session, presented, &next).await?;
+            }
+            tx.commit().await?;
+            Ok(!rows.is_empty())
         })
         .await?;
-        Ok((!rows.is_empty()).then_some(next))
+        Ok(rotated.then_some(next))
     }
 
     /// Write `last_seen_at`, the address and the user agent of `touches` not seen within
@@ -2658,7 +2709,11 @@ impl Auth {
                 let interval = policy.touch_interval().as_secs_f64();
                 let grace = policy.rotation_grace().as_secs_f64();
                 tx.query(
-                    session::TOUCH_SQL,
+                    if self.vault_schema {
+                        session::TOUCH_VAULT_SQL
+                    } else {
+                        session::TOUCH_SQL
+                    },
                     &[&ids, &addrs, &agents, &interval, &grace],
                 )
                 .await
@@ -4420,7 +4475,7 @@ impl Auth {
                 admission: &admission,
                 settlement: &settlement,
                 sql: &self.api_key_sql,
-                session_sql: &self.check_sql,
+                session_sql: &self.vaultless_check_sql,
                 digest,
                 kid,
                 malformed,

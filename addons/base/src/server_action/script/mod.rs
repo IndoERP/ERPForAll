@@ -58,7 +58,7 @@ pub(super) async fn evaluate(
     source: String,
 ) -> Result<Evaluation> {
     check_active(records)?;
-    if tx.policy().protection_enabled() {
+    if governed::guarded(tx) {
         governed::model(env.registry(), records.model_name())?;
     }
     if source.len() > ScriptLimits::MAX_SOURCE_BYTES {

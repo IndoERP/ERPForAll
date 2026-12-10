@@ -160,6 +160,8 @@ pub struct JobKindDecl {
     pub version: u16,
     /// Versions this binary can run; `None` means exactly `version`.
     pub accepts: Option<RangeInclusive<u16>>,
+    /// Vault whose open member must authorize this job while the vault is active.
+    pub vault: Option<&'static str>,
     /// How the work runs.
     pub handler: HandlerRef,
     /// Retry delays; `None` uses `jobs.backoff_base_secs` and `jobs.backoff_cap_secs`.
@@ -200,6 +202,7 @@ impl JobKindDecl {
             name,
             version: 1,
             accepts: None,
+            vault: None,
             handler,
             backoff: None,
             max_attempts: None,
@@ -213,6 +216,13 @@ impl JobKindDecl {
             elevated: false,
             schedule: None,
         }
+    }
+
+    /// Require a short-lived ticket from the member who queued the job when this vault is active.
+    #[must_use]
+    pub const fn vault(mut self, name: &'static str) -> Self {
+        self.vault = Some(name);
+        self
     }
 
     /// The version written on enqueue.
@@ -410,6 +420,17 @@ pub fn validate(kinds: &[&JobKindDecl], required: &[&JobKindRequirement]) -> Res
     let mut seen: Vec<&JobKindDecl> = Vec::with_capacity(kinds.len());
     for decl in kinds {
         let name = decl.name;
+        if let Some(vault) = decl.vault
+            && (crate::QualifiedXmlId::parse(vault).is_err()
+                || decl.principal != PrincipalPolicy::Caller
+                || decl.elevated
+                || decl.schedule.is_some()
+                || !decl.triggers.is_empty())
+        {
+            return Err(Error::programming(format!(
+                "Vault job '{name}' requires a qualified vault and an unscheduled, unelevated caller principal."
+            )));
+        }
         if !is_valid_kind_name(name) {
             return Err(Error::programming(format!(
                 "job kind '{name}' is not a valid kind name: it must be '<addon>.<name>' \

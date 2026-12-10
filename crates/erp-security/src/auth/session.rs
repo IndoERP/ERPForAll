@@ -344,6 +344,7 @@ pub struct CheckedSession {
     rotation_due: bool,
     touch_due: bool,
     remaining: Duration,
+    pub(super) vaults: Vec<super::vault::SessionGrant>,
 }
 
 impl CheckedSession {
@@ -592,6 +593,14 @@ impl ObservationStamp {
 /// The check statement over `subject_columns` (the resolver's, alias `u`); the columns of the
 /// plan's added token fields (as text) follow `u.login, u.password`, from column 16.
 pub(crate) fn check_sql(resolver: &Resolver, plan: &TokenPlan) -> String {
+    credential_sql(resolver, plan, "")
+}
+
+pub(super) fn browser_check_sql(resolver: &Resolver, plan: &TokenPlan) -> String {
+    credential_sql(resolver, plan, super::vault::GRANT_SELECT)
+}
+
+fn credential_sql(resolver: &Resolver, plan: &TokenPlan, grant_select: &str) -> String {
     format!(
         "SELECT {},\n       \
          s.id::text, {}, s.state, s.token, s.token_kid,\n       \
@@ -599,7 +608,7 @@ pub(crate) fn check_sql(resolver: &Resolver, plan: &TokenPlan) -> String {
          extract(epoch FROM now() - s.last_seen_at)::float8,\n       \
          extract(epoch FROM now() - s.rotated_at)::float8,\n       \
          extract(epoch FROM s.expires_at - now())::float8,\n       \
-         u.login, u.password{}\n  \
+         u.login, u.password{}{grant_select}\n  \
          FROM (SELECT decode($1::text, 'hex') AS digest) d\n  \
          JOIN erp_session s ON s.sid_digest = d.digest OR s.prev_digest = d.digest\n  \
          JOIN res_users u ON u.id = s.user_id
@@ -733,6 +742,7 @@ impl CredentialCheck for SessionCheck<'_> {
                 && since_rotation >= self.cached.settings.session_policy().rotation_interval(),
             touch_due: since_seen >= self.cached.settings.session_policy().touch_interval(),
             remaining: secs(expires_in),
+            vaults: super::vault::session_grants(row)?,
         };
         Ok(CredentialVerdict::accepted(principal, checked))
     }
@@ -754,8 +764,9 @@ RETURNING id";
 /// touches never lock in opposite orders (database review M1).
 /// `$1`: ids (sorted, distinct), `$2`: addresses (text or NULL), `$3`: user agents (or NULL), `$4`:
 /// the touch interval, `$5`: the rotation grace, seconds.
-pub(crate) const TOUCH_SQL: &str = "\
-UPDATE erp_session s
+macro_rules! touched_rows {
+    () => {
+        "UPDATE erp_session s
    SET last_seen_at = now(),
        last_addr = COALESCE(v.addr::inet, s.last_addr),
        last_agent = COALESCE(v.agent, s.last_agent),
@@ -768,7 +779,18 @@ UPDATE erp_session s
                    AND last_seen_at < now() - make_interval(secs => $4)
                  ORDER BY id
                    FOR NO KEY UPDATE SKIP LOCKED)
-RETURNING s.id";
+RETURNING s.id"
+    };
+}
+pub(crate) const TOUCH_SQL: &str = touched_rows!();
+pub(super) const TOUCH_VAULT_SQL: &str = concat!(
+    "WITH touched AS (",
+    touched_rows!(),
+    "), refreshed AS (
+    UPDATE erp_vault_session w SET expires_at=clock_timestamp()+interval '15 minutes'
+    FROM touched WHERE w.session_id=touched.id AND w.expires_at>clock_timestamp()
+) SELECT id FROM touched"
+);
 
 #[cfg(test)]
 mod parser_contract_tests {

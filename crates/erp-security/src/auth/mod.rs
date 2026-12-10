@@ -50,6 +50,7 @@ pub mod settings;
 pub mod store;
 pub mod throttle;
 pub mod token_plan;
+pub mod vault;
 mod warn;
 
 /// Integration regression seams; absent from default production builds.

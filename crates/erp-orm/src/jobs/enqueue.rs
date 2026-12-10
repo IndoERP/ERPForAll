@@ -424,17 +424,23 @@ impl Transaction {
                     .map(|id| EnqueueOutcome::Inserted(JobRef::new(*id, r.uuid)))
             })
             .collect();
-        if outcomes.iter().all(Option::is_some) {
-            return outcomes
-                .into_iter()
-                .map(|o| o.ok_or_else(|| Error::internal("enqueue lost an outcome")))
-                .collect();
+        if outcomes.iter().any(Option::is_none) {
+            self.resolve_coalesced(&rows, &mut outcomes).await?;
         }
-        self.resolve_coalesced(&rows, &mut outcomes).await?;
-        outcomes
+        let outcomes: Vec<_> = outcomes
             .into_iter()
             .map(|o| o.ok_or_else(|| Error::internal("enqueue lost an outcome")))
-            .collect()
+            .collect::<Result<_>>()?;
+        for (row, outcome) in rows.iter().zip(&outcomes) {
+            if let Some(vault) = row.decl.vault
+                && let Err(error) =
+                    super::vault_ticket::issue(self, env, row.decl, *outcome, vault).await
+            {
+                self.poison(&error);
+                return Err(error);
+            }
+        }
+        Ok(outcomes)
     }
 
     /// Tell the job runners that a job is due now (a trigger that made a schedule due, say): poke

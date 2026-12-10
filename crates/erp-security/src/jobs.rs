@@ -26,9 +26,12 @@ erp_orm::register_job_kind!(
 
 erp_orm::register_job_kind!(DEAD_EXPIRY_KIND, erp_orm::jobs::dead_expiry_decl());
 
-const REQUIRED: [JobKindRequirement; 2] = [
+erp_orm::register_job_kind!(VAULT_ROTATION, crate::auth::vault::rotation_kind());
+
+const REQUIRED: [JobKindRequirement; 3] = [
     JobKindRequirement::new("core.jobs_history_retention", "erp-security"),
     JobKindRequirement::new("core.jobs_dead_expiry", "erp-security"),
+    JobKindRequirement::new("base.vault_rotate", "erp-security"),
 ];
 
 /// The core job kinds, for `OrmBuilder::require_job_kinds` at the build site of every binary that
@@ -37,6 +40,7 @@ pub fn core_job_kinds() -> &'static [JobKindRequirement] {
     // the references pull the registrations' object file into the binary
     std::hint::black_box(&HISTORY_RETENTION_KIND);
     std::hint::black_box(&DEAD_EXPIRY_KIND);
+    std::hint::black_box(&VAULT_ROTATION);
     &REQUIRED
 }
 

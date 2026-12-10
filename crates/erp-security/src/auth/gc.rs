@@ -473,6 +473,17 @@ impl Auth {
             }
             let ended = match self
                 .batch(lease, &async |tx: &mut Transaction| {
+                    if self.vault_schema {
+                        // Remove expired key copies independently of their parent browser session or a
+                        // delayed/held job. Expiry checks already refuse them at every use.
+                        tx.execute("WITH stale AS (
+                            DELETE FROM erp_vault_rotation WHERE vault IN (SELECT vault FROM erp_vault_rotation WHERE expires_at<=now() LIMIT $1) AND expires_at<=now()
+                        ), jobs AS (
+                            DELETE FROM erp_vault_job_ticket WHERE job_uuid IN (SELECT job_uuid FROM erp_vault_job_ticket WHERE expires_at<=floor(extract(epoch FROM now()))::bigint LIMIT $1) AND expires_at<=floor(extract(epoch FROM now()))::bigint
+                        ), invites AS (
+                            DELETE FROM erp_vault_invite WHERE (vault,uid) IN (SELECT vault,uid FROM erp_vault_invite WHERE expires_at<=now() LIMIT $1) AND expires_at<=now()
+                        ) DELETE FROM erp_vault_session WHERE (session_id,vault) IN (SELECT session_id,vault FROM erp_vault_session WHERE expires_at<=now() LIMIT $1) AND expires_at<=now()",&[&i64::from(GC_BATCH)]).await?;
+                    }
                     store::end_with(tx, EXPIRED, &[&i64::from(GC_BATCH)], EndReason::Expired).await
                 })
                 .await?

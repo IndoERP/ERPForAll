@@ -129,6 +129,7 @@ object!(/// Authenticated, authorized no-store shell bootstrap.
         #[serde(default)] attachment_limits: Option<AttachmentUploadLimits>,
         #[serde(default)] rpc_body_bytes: Option<u32>,
         #[serde(default)] thread_reconnect_ms: Option<[u32; 2]>,
+        #[serde(default, deserialize_with="present_optional", skip_serializing_if = "Option::is_none")] #[cfg_attr(feature="schema-gen", ts(optional))] vaults: Option<Vec<(String, bool, bool)>>,
         #[serde(default, deserialize_with="present_optional", skip_serializing_if = "Option::is_none")] #[cfg_attr(feature="schema-gen", ts(optional))] portal_actions: Option<Vec<PortalAction>> });
 object!(/// A client action a portal user may open (`Bootstrap.portal_actions`, present only in a portal user's shell,
     /// which then has no menus and opens nothing else), in the shell's tab order.

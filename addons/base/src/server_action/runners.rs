@@ -392,7 +392,7 @@ fn object_write(mut ctx: RunnerCtx<'_>) -> BoxFuture<'_, Result<Option<ActionRes
                 let vals = super::script::checked_values(
                     &targets,
                     &values,
-                    ctx.tx().policy().protection_enabled(),
+                    super::script::governed::guarded(ctx.tx()),
                 )?;
                 targets.write(ctx.tx(), vals).await?;
             }

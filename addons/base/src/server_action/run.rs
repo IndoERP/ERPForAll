@@ -78,6 +78,15 @@ pub async fn run_server_action(
     env: &Env,
     req: &RunRequest<'_>,
 ) -> Result<Option<ActionResult>> {
+    tx.without_vault_keys(async |tx| run_without_keys(tx, env, req).await)
+        .await
+}
+
+async fn run_without_keys(
+    tx: &mut Transaction,
+    env: &Env,
+    req: &RunRequest<'_>,
+) -> Result<Option<ActionResult>> {
     let tree = Tree::fetch(tx, req.action()).await?;
     if tree.nodes.iter().any(|node| {
         node.action.state() == "code"
@@ -97,7 +106,7 @@ pub async fn run_server_action(
     }
     let records = active_records(env, root, req.active_ids())?;
     access::check_can_run(tx, env, root, &records).await?;
-    if tx.policy().protection_enabled() {
+    if super::script::governed::guarded(tx) {
         let registry = env.registry();
         for node in &tree.nodes {
             let action = &node.action;

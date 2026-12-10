@@ -152,7 +152,7 @@ impl Call {
         env: &Env,
         log: &mut String,
     ) -> Result<ScriptValue> {
-        let protection = tx.policy().protection_enabled();
+        let protection = super::governed::guarded(tx);
         match self {
             Self::Search {
                 model,

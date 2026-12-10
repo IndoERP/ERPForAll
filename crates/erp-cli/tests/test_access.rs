@@ -11,7 +11,7 @@ use std::process::{Command, ExitCode, Output};
 use std::sync::Arc;
 
 use clap::Parser;
-use erp_cli::args::{AccessAction, Cli, Commands};
+use erp_cli::args::{AccessAction, Cli, Commands, VaultAction};
 use erp_cli::run;
 use erp_orm::CAPABILITIES;
 use erp_registry::RegistryBuilder;
@@ -45,6 +45,10 @@ fn access_commands_parse() {
         cli.command,
         Commands::Access(cmd) if matches!(cmd.action, AccessAction::Report(_))
     ));
+    let cli = Cli::try_parse_from(["erp", "vault", "status", "-d", "prod"]).unwrap();
+    assert!(
+        matches!(cli.command, Commands::Vault(cmd) if matches!(&cmd.action, VaultAction::Status(db) if db.database.as_str() == "prod"))
+    );
 }
 
 /// A malformed external id is a validation error of the argument (exit code 1), before any
@@ -259,7 +263,10 @@ async fn report_prints_what_the_loader_reads() {
     );
     assert_eq!(
         text(&out.stdout),
-        format!("{}\n", AccessReport::build(&rows, registry).unwrap())
+        format!(
+            "{}Access protection: off\n\n",
+            AccessReport::build(&rows, registry).unwrap()
+        )
     );
     assert!(text(&out.stdout).starts_with(&format!("policy generation {}\n", rows.generation())));
     drop(client);
@@ -301,4 +308,50 @@ fn connection_strings_are_checked_and_never_echoed() {
         Cli::try_parse_from(["erp", "access", "report"]).is_err(),
         "-d is required"
     );
+}
+
+#[tokio::test]
+async fn protection_requires_a_steward_and_pins_the_governed_identifier() {
+    let h = harness().await;
+    let client = connect(&h).await;
+    let mut tx = h.begin().await.unwrap();
+    tx.install_audit_schema().await.unwrap();
+    tx.commit().await.unwrap();
+    client.batch_execute("CREATE TABLE IF NOT EXISTS ir_module_module(name text,state text);
+         INSERT INTO ir_module_module(name,state) VALUES ('hr','installed');
+         INSERT INTO res_groups(id,name) VALUES(701,'Compensation');
+         INSERT INTO ir_model_data(module,name,model,res_id,noupdate) VALUES('hr','group_hr_compensation','res.groups',701,true)").await.unwrap();
+    let refused = erp(&h, &["access", "protect"]);
+    assert!(!refused.status.success());
+    assert!(text(&refused.stderr).contains("active steward"));
+    client.batch_execute("INSERT INTO res_currency(id,name,symbol,rounding,active) VALUES(701,'TST','T',0.01,true);
+          INSERT INTO res_company(id,name,tz,currency_id,active) VALUES(701,'Contoh','UTC',701,true);
+          INSERT INTO res_users(id,name,login,active,company_id,share) VALUES(701,'Steward','steward',true,701,false);
+          INSERT INTO res_groups_users_rel(gid,uid) VALUES(701,701)").await.unwrap();
+    let enabled = erp(&h, &["access", "protect"]);
+    assert!(enabled.status.success(), "{}", text(&enabled.stderr));
+    assert!(text(&enabled.stdout).contains("hr.group_hr_compensation: users [701]"));
+    assert!(
+        client
+            .execute(
+                "DELETE FROM ir_model_data WHERE module='hr' AND name='group_hr_compensation'",
+                &[]
+            )
+            .await
+            .is_err()
+    );
+    let off = erp(&h, &["access", "unprotect"]);
+    assert!(off.status.success(), "{}", text(&off.stderr));
+    assert_eq!(
+        client
+            .execute(
+                "DELETE FROM ir_model_data WHERE module='hr' AND name='group_hr_compensation'",
+                &[]
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    drop(client);
+    h.cleanup().await.unwrap();
 }

@@ -82,6 +82,10 @@ rpc_body_bytes: number | null,
  */
 thread_reconnect_ms: [number, number] | null,
 /**
+ *Wire member `vaults`.
+ */
+vaults?: Array<[string, boolean, boolean]>,
+/**
  *Wire member `portal_actions`.
  */
 portal_actions?: Array<PortalAction>, };

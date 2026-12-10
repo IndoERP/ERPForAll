@@ -293,6 +293,7 @@ mod reporting_export;
 mod session_api_key;
 mod session_secret;
 mod upload;
+mod vault;
 pub use assistant::{ConversationTurn, HistoryEntry, HistoryRole, WebAssistant};
 pub use content::{
     ContentHandoff, ContentHandoffRequest, ContentLookup, ContentOpenFailure, ContentOpener,
@@ -776,7 +777,7 @@ impl WebApp {
         // leaves with the attachment class (threat model §13).
         let path = canonical_path(request.uri().path());
         let content_route = path.starts_with(content::CONTENT_PREFIX);
-        let secret_route = session_secret::target(&path).is_some();
+        let secret_route = path == vault::PATH || session_secret::target(&path).is_some();
         let mut response = Box::pin(self.handle_identified(peer, request)).await;
         if content_route {
             content::apply_attachment_class(&mut response);
@@ -850,7 +851,7 @@ impl WebApp {
         }
         let navigation = !matches!(
             classified_path.as_ref(),
-            routes::THREAD_SOCKET
+            vault::PATH | routes::THREAD_SOCKET
                 | routes::PROVIDER_MODELS
                 | routes::ASSISTANT_STATUS
                 | routes::ASSISTANT_TURN
@@ -1194,6 +1195,9 @@ impl WebApp {
             return self
                 .assistant(&parts, body, &auth, path, services.rpc.as_ref())
                 .await;
+        }
+        if path == vault::PATH {
+            return self.vault(&parts, body, &auth).await;
         }
         if let Some(action) = impex::Action::from_path(path) {
             return self.data_exchange(&parts, body, &auth, action).await;
@@ -2396,13 +2400,36 @@ impl WebApp {
         let thread_reconnect = (self.thread_feed.is_some()
             && env.registry().model("mail.thread").is_some())
         .then(|| [limits.ws_retry_initial_ms(), limits.ws_retry_max_ms()]);
-        let document = serde_json::json!({"thread_reconnect_ms":thread_reconnect,"wire_major":1,"registry_version":env.registry().generation().to_string(),
+        let registry = std::sync::Arc::clone(tx.registry());
+        let mut vaults = Vec::new();
+        for vault in registry.vaults() {
+            let steward = tx
+                .has_group(&env, vault.steward_group)
+                .await
+                .map_err(auth_error)?;
+            if steward
+                || tx
+                    .has_group(&env, vault.member_group)
+                    .await
+                    .map_err(auth_error)?
+            {
+                vaults.push((
+                    vault.name,
+                    steward,
+                    tx.policy().vault_epoch(vault.name).is_some(),
+                ));
+            }
+        }
+        let mut document = serde_json::json!({"thread_reconnect_ms":thread_reconnect,"wire_major":1,"registry_version":env.registry().generation().to_string(),
             "attachment_limits":attachment_limits,"rpc_body_bytes":self.config.startup_limits().rpc_body_bytes(),
             "asset_version":self.assets.version(),"identity":{"uid":env.uid(),"name":name,"internal":true},
             "companies":companies,"current_company_id":current,"allowed_company_ids":ids,"active_company_ids":active,
             "locale":locale,
             "csrf":{"logout":signer.csrf(prefs,now()?).map_err(|_| internal())?},
             "renderers":[{"key":"web.list","schema_major":1},{"key":"web.form","schema_major":1}]});
+        if !vaults.is_empty() {
+            document["vaults"] = serde_json::json!(vaults);
+        }
         serde_json::from_value(document).map_err(|_| internal())
     }
     /// The bootstrap of a portal user's shell ([`portal_shell`]): identity, locale, company ids and the portal
