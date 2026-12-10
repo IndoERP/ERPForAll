@@ -193,7 +193,8 @@ fn recipients(request: &OutgoingRequest<'_>) -> Result<BTreeSet<String>> {
         .collect()
 }
 
-pub(crate) fn single_address(address: &str) -> Result<String> {
+/// Validate one ASCII SMTP mailbox and normalize its domain before queuing.
+pub fn single_address(address: &str) -> Result<String> {
     let (local, domain) = address.rsplit_once('@').ok_or_else(invalid_address)?;
     if local.is_empty()
         || domain.is_empty()

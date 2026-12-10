@@ -37,6 +37,7 @@ pub(crate) struct Message {
     pub reply_to: Option<String>,
     pub subject: String,
     pub text: String,
+    pub html: Option<String>,
     pub message_id: String,
     pub attachments: Vec<Attachment>,
 }
@@ -137,10 +138,25 @@ fn message(relay: &Relay, msg: Message, to: Address) -> Result<Vec<u8>> {
         .header(ContentType::TEXT_PLAIN)
         .header(ContentTransferEncoding::QuotedPrintable)
         .body(msg.text);
+    let alternative = msg.html.map(|html| {
+        SinglePart::builder()
+            .header(ContentType::TEXT_HTML)
+            .header(ContentTransferEncoding::QuotedPrintable)
+            .body(html)
+    });
     let mime = if msg.attachments.is_empty() {
-        builder.singlepart(body)
+        match alternative {
+            Some(html) => {
+                builder.multipart(MultiPart::alternative().singlepart(body).singlepart(html))
+            }
+            None => builder.singlepart(body),
+        }
     } else {
-        let mut multi = MultiPart::mixed().singlepart(body);
+        let mut multi = match alternative {
+            Some(html) => MultiPart::mixed()
+                .multipart(MultiPart::alternative().singlepart(body).singlepart(html)),
+            None => MultiPart::mixed().singlepart(body),
+        };
         for attachment in msg.attachments {
             if attachment.filename.is_empty()
                 || attachment.filename.chars().any(char::is_control)

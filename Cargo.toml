@@ -11,6 +11,8 @@ members = [
     "addons/product_mail",
     "addons/web",
     "addons/approvals",
+    "addons/link_tracker",
+    "addons/mass_mailing",
     "addons/utm",
     "addons/crm",
     "addons/sale_crm",
@@ -166,6 +168,8 @@ erp-addon-product-mail = { path = "addons/product_mail" }
 erp-addon-mail = { path = "addons/mail" }
 erp-addon-web = { path = "addons/web" }
 erp-addon-approvals = { path = "addons/approvals" }
+erp-addon-link-tracker = { path = "addons/link_tracker" }
+erp-addon-mass-mailing = { path = "addons/mass_mailing" }
 erp-addon-utm = { path = "addons/utm" }
 erp-addon-crm = { path = "addons/crm" }
 erp-addon-promotion = { path = "addons/promotion" }

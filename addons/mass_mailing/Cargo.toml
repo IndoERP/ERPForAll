@@ -1,0 +1,20 @@
+[package]
+name = "erp-addon-mass-mailing"
+description = "Consent-aware campaign mailing with the outgoing mail queue"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+erp-sdk.workspace = true
+erp-addon-link-tracker.workspace = true
+erp-addon-mail.workspace = true
+
+[dev-dependencies]
+erp-addon-base.workspace = true
+erp-testkit.workspace = true
+tokio = { workspace = true, features = ["rt","macros"] }
+
+[lints]
+workspace = true

@@ -15,6 +15,7 @@ pub struct Envelope {
     pub reply_to: Option<String>,
     pub subject: String,
     pub body: String,
+    pub html: Option<String>,
     pub message_id: String,
     pub attachments: Vec<OutgoingAttachment>,
 }
@@ -101,17 +102,30 @@ async fn reserve(tx: &mut Transaction, id: i64, job: &str) -> Result<Reservation
                 ));
             }
             refusal = "The source record is unavailable or the sender lost write access.";
-            env.records(&model)?
-                .browse([record])?
-                .check_access(tx, Operation::Write)
-                .await?;
+            let source = env.records(&model)?.browse([record])?;
+            source.check_access(tx, Operation::Write).await?;
+            let html = if tx.has_method(source.model_id(), "_outgoing_email_prepare") {
+                refusal = "The source document no longer permits this delivery.";
+                source
+                    .call::<_, Option<String>>(
+                        tx,
+                        "_outgoing_email_prepare",
+                        (
+                            r.try_get::<_, String>(1).map_err(|_| invalid_row())?,
+                            r.try_get::<_, String>(3).map_err(|_| invalid_row())?,
+                        ),
+                    )
+                    .await?
+            } else {
+                None
+            };
             refusal = "No outbound mail transport is installed on this server.";
             let transport = env.generation_attachment::<TransportService>()?;
             refusal = "Check neutralization, the SMTP profile and the company's sender address.";
-            transport.0.prepare(tx, company).await
+            Ok::<_, Error>((transport.0.prepare(tx, company).await?, html))
         })
         .await;
-    let relay = match relay {
+    let (relay, html) = match relay {
         Ok(relay) => relay,
         Err(e) if e.retries_transaction() || e.kind() == erp_sdk::ErrorKind::Database => {
             return Err(e);
@@ -145,6 +159,7 @@ async fn reserve(tx: &mut Transaction, id: i64, job: &str) -> Result<Reservation
         recipient: r.try_get(1).map_err(|_| invalid_row())?,
         subject: r.try_get(2).map_err(|_| invalid_row())?,
         body: r.try_get(3).map_err(|_| invalid_row())?,
+        html,
         message_id: r.try_get(9).map_err(|_| invalid_row())?,
         attachments,
     };
@@ -157,14 +172,25 @@ async fn record_result(
     state: &str,
     reason: Option<&str>,
 ) -> Result<()> {
-    tx.execute(
+    let rows=tx.query(
         "WITH saved AS (
             UPDATE mail_outgoing SET state=$2::text,last_error=$3::text WHERE id=$1::bigint
-            RETURNING id,job_uuid,attempts
-         ) UPDATE mail_outgoing_attempt a SET outcome=$2::text,detail=$3::text
-             FROM saved m WHERE a.outgoing_id=m.id AND a.job_uuid=m.job_uuid AND a.attempt=m.attempts",
+            RETURNING id,job_uuid,attempts,source_model,source_id
+         ), attempts AS (UPDATE mail_outgoing_attempt a SET outcome=$2::text,detail=$3::text
+             FROM saved m WHERE a.outgoing_id=m.id AND a.job_uuid=m.job_uuid AND a.attempt=m.attempts)
+         SELECT source_model::text,source_id::bigint FROM saved WHERE $2='accepted'",
         &[&id,&state,&reason],
     ).await?;
+    if let Some(row) = rows.first() {
+        let model: String = row.try_get(0).map_err(|_| invalid_row())?;
+        let id: i64 = row.try_get(1).map_err(|_| invalid_row())?;
+        let source = tx.env().records(&model)?.browse([id])?;
+        if tx.has_method(source.model_id(), "_outgoing_email_accepted") {
+            source
+                .call::<_, ()>(tx, "_outgoing_email_accepted", ())
+                .await?;
+        }
+    }
     Ok(())
 }
 

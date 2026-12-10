@@ -26,6 +26,7 @@ impl PreparedSender for smtp::Relay {
                 to: envelope.recipient,
                 reply_to: envelope.reply_to,
                 text: envelope.body,
+                html: envelope.html,
                 subject: envelope.subject,
                 message_id: envelope.message_id,
                 attachments: envelope

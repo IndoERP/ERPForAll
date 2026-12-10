@@ -33,6 +33,8 @@ use tokio::{
     sync::{Mutex, RwLock, Semaphore},
 };
 
+mod mailing;
+pub use mailing::{MailingEvent, MailingPortal};
 mod file_portal;
 pub use file_portal::{DocumentPortal, FilePortal, PortalOperation, PortalReply};
 mod thread_socket;
@@ -451,6 +453,7 @@ pub struct WebApp {
     services: RwLock<Services>,
     lifecycle: Option<Arc<dyn WebLifecycle>>,
     document_portal: Option<Arc<dyn DocumentPortal>>,
+    mailing_portal: Option<Arc<dyn MailingPortal>>,
     attachment_content: Option<Arc<dyn WebAttachmentContent>>,
     attachment_upload: Option<Arc<dyn WebAttachmentUpload>>,
     downloads: content::Downloads,
@@ -523,6 +526,7 @@ impl WebApp {
             }),
             lifecycle: None,
             document_portal: None,
+            mailing_portal: None,
             attachment_content: None,
             attachment_upload: None,
             attachment_policy: None,
@@ -1056,6 +1060,9 @@ impl WebApp {
         let incoming_path = parts.uri.path();
         let canonical = canonical_path(incoming_path);
         let path = canonical.as_ref();
+        if let Some(rest) = incoming_path.strip_prefix(routes::MAILING_PREFIX) {
+            return self.mailing(rest, &parts, &auth).await;
+        }
         for (root, portal) in [
             ("/erp/sign", FilePortal::Sign),
             ("/erp/shared-file", FilePortal::Share),
@@ -1292,6 +1299,20 @@ impl WebApp {
             };
             let principal = request_tx.env().principal().clone();
             request_tx.rollback().await.map_err(auth_error)?;
+            if let Some(scope) = principal.scope().filter(|s| s.intake().is_some()) {
+                let route = erp_rpc::Route::parse_json2(path).map_err(|_| {
+                    response(
+                        StatusCode::FORBIDDEN,
+                        "Form integration requires a create route.",
+                    )
+                })?;
+                if route.method() != "create" || !scope.models().allows(route.model()) {
+                    return Err(response(
+                        StatusCode::FORBIDDEN,
+                        "This route is outside the form integration.",
+                    ));
+                }
+            }
             if bearer.is_some() {
                 // Once per request, after the key verified: the key's own budget, so one busy
                 // device does not spend the address bucket of its neighbours.
@@ -1475,12 +1496,18 @@ impl WebApp {
                     secret_result,
                 }),
             };
+            let origin = if principal.scope().is_some_and(|s| s.intake().is_some()) {
+                one(headers, "origin")?
+            } else {
+                None
+            };
             let mut call = erp_rpc::RpcCall::json2(
                 path,
                 bytes.to_vec(),
                 erp_rpc::Caller::Principal(principal),
             )
             .credential(credential)
+            .origin(origin)
             // the address the proxy gate resolved above: a forwarded one only from a trusted proxy
             .client_address(client);
             if let Some(id) = parts.extensions.get::<erp_rpc::CorrelationId>() {

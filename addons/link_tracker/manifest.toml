@@ -1,0 +1,8 @@
+name = "Link Tracker"
+summary = "Create short links and measure visits to campaign destinations"
+version = "1.0.0"
+license = "MIT OR Apache-2.0"
+author = "ERPForAll"
+category = "Marketing"
+depends = ["base", "utm"]
+data = ["security/groups.xml", "security/ir.access.csv", "views/links.xml"]

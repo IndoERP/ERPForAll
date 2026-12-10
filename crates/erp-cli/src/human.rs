@@ -1261,6 +1261,7 @@ fn server_orm_builder(
         .require_job_kinds(erp_addon_mail::job_kinds())
         .require_job_kinds(erp_addon_hr_payroll::job_kinds())
         .require_job_kinds(erp_addon_membership::job_kinds())
+        .require_job_kinds(erp_addon_mass_mailing::job_kinds())
         .require_job_kinds(erp_addon_account_deferral_scheduler::job_kinds())
         .require_job_kinds(erp_addon_documents::job_kinds())
         .require_job_kinds(erp_addon_sign::job_kinds())
@@ -1517,6 +1518,12 @@ async fn runtime_auth(
     let orm = builder
         .generation_attachment(erp_orm::GenerationAttachment::new(
             Arc::clone(registry),
+            Arc::new(erp_addon_mass_mailing::tracking::MailingOrigin(
+                configuration.config.origin().to_owned(),
+            )),
+        ))
+        .generation_attachment(erp_orm::GenerationAttachment::new(
+            Arc::clone(registry),
             Arc::new(erp_addon_base::attachments::Uploader::new(&upload_orm)),
         ))
         .generation_attachment(erp_orm::GenerationAttachment::new(
@@ -1645,6 +1652,7 @@ pub(crate) fn serve(args: &ServerArgs) -> Result<()> {
                 .with_access_audit(audit_reader)
                 .with_asset_authority(lifecycle.clone())
                 .with_lifecycle(lifecycle)
+                .with_mailing_portal(Arc::new(crate::mailing_portal::CampaignLinks))
                 .with_document_portal(Arc::new(crate::document_portal::BusinessFiles))
                 .with_attachment_content(Arc::new(crate::attachment_content::BaseAttachmentContent))
                 .with_attachment_upload(Arc::new(crate::attachment_content::BaseAttachmentContent))

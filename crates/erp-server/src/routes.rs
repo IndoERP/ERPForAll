@@ -74,6 +74,8 @@ pub const BRAND_LOGIN_CSS_PATH: &str = "/erp/brand/login.css";
 pub const ASSETS_PREFIX: &str = "/erp/assets/";
 /// Prefix of the JSON-2 RPC surface.
 pub const JSON2_PREFIX: &str = "/erp/json/2/";
+/// Public campaign tracking and opt-out links.
+pub const MAILING_PREFIX: &str = "/erp/mailing/";
 /// Prefix of configured provider callback routes.
 pub const CALLBACK_PREFIX: &str = "/erp/callback/";
 /// Prefix of the authenticated attachment content route (`/erp/content/<id>`).
@@ -155,6 +157,7 @@ pub const ROUTES: &[RouteMatch] = &[
     RouteMatch::Prefix("/erp/assets/"),
     RouteMatch::Prefix("/erp/json/2/"),
     RouteMatch::Prefix("/erp/callback/"),
+    RouteMatch::Prefix("/erp/mailing/"),
     RouteMatch::Prefix("/erp/content/"),
     RouteMatch::Prefix("/erp/report/"),
     RouteMatch::Segment("/static/"),

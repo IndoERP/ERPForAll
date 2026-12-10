@@ -1870,6 +1870,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "erp-addon-link-tracker"
+version = "0.1.0"
+dependencies = [
+ "erp-sdk",
+]
+
+[[package]]
 name = "erp-addon-mail"
 version = "0.1.0"
 dependencies = [
@@ -1880,6 +1887,18 @@ dependencies = [
  "tokio",
  "toml 0.8.23",
  "tracing",
+]
+
+[[package]]
+name = "erp-addon-mass-mailing"
+version = "0.1.0"
+dependencies = [
+ "erp-addon-base",
+ "erp-addon-link-tracker",
+ "erp-addon-mail",
+ "erp-sdk",
+ "erp-testkit",
+ "tokio",
 ]
 
 [[package]]
@@ -2635,7 +2654,9 @@ dependencies = [
  "erp-addon-hr-timesheet",
  "erp-addon-l10n-id-hr-payroll",
  "erp-addon-l10n-id-hr-payroll-bank",
+ "erp-addon-link-tracker",
  "erp-addon-mail",
+ "erp-addon-mass-mailing",
  "erp-addon-membership",
  "erp-addon-mrp",
  "erp-addon-mrp-barcode",

@@ -32,6 +32,7 @@ mod impex;
 mod live;
 mod mail_delivery;
 mod mail_outgoing;
+mod mailing_portal;
 pub mod module;
 pub mod native_addons;
 pub mod node;

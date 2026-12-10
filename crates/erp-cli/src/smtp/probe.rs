@@ -78,6 +78,7 @@ impl JobHandler for Probe {
                     send(
                         &relay,
                         Message {
+                            html: None,
                             reply_to: None,
                             to,
                             subject: "ERPForAll outgoing mail test".into(),

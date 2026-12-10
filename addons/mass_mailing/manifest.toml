@@ -1,0 +1,10 @@
+name = "Email Marketing"
+summary = "Mailing lists, consent, scheduled campaigns and results"
+version = "1.0.0"
+license = "MIT OR Apache-2.0"
+author = "ERPForAll"
+category = "Marketing"
+application = true
+icon = "lucide:mail"
+depends = ["base", "mail", "link_tracker", "sales_team", "utm"]
+data = ["security/groups.xml", "security/ir.access.csv", "views/mailing.xml"]

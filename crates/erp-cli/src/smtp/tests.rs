@@ -44,6 +44,7 @@ fn configured_relay(port: u16, security: &str) -> Relay {
 
 fn fixture_message() -> Message {
     Message {
+        html: None,
         reply_to: None,
         to: "reader@example.test".into(),
         subject: "Your quotation".into(),

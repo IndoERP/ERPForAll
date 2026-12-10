@@ -220,6 +220,7 @@ async fn prepare_email(
     Ok(Some((
         relay,
         Envelope {
+            html: None,
             recipient: person.email,
             reply_to: None,
             subject: subject.to_owned(),

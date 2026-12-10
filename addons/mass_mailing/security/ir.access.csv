@@ -1,0 +1,9 @@
+id,name,model_id/id,group_id/id,operation,domain
+marketing_lists,Manage mailing lists,model_mailing_list,mass_mailing.group_marketer,cru,
+marketing_contacts,Manage contacts,model_mailing_contact,mass_mailing.group_marketer,cru,
+marketing_blacklist,Manage blacklist,model_mailing_blacklist,mass_mailing.group_marketer,crud,
+marketing_campaigns,Manage campaigns,model_mailing_mailing,mass_mailing.group_marketer,cru,
+marketing_results,View campaign results,model_mailing_trace,mass_mailing.group_marketer,ru,
+marketing_templates,Manage email templates,mail.model_mail_document_template,mass_mailing.group_marketer,cru,"[('code','=like','mailing.%')]"
+web_signup,Read accepting lists,model_mailing_list,mass_mailing.group_subscribe,r,"[('accept_subscriptions','=',True)]"
+marketing_metrics,Read campaign performance,model_mailing_performance,mass_mailing.group_metrics,r,
