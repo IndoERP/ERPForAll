@@ -500,7 +500,7 @@ async fn full_names(
     mapped(tx, &found, "full_name").await
 }
 
-/// `full_name_domain`; searching the `full_name` field itself waits for field search methods,
+/// `full_name_domain`, and a search on the `full_name` field itself through it,
 #[tokio::test]
 async fn spec_sec_030_full_name_search() {
     let h = harness().await;
@@ -618,6 +618,21 @@ async fn spec_sec_030_full_name_search() {
     assert!(
         !short_names.contains(&"Monkey / Banana".to_owned()),
         "{short_names:?}"
+    );
+    // the field itself is searchable, as the Groups list's default search does
+    let by_field = tx
+        .env()
+        .records("res.groups")
+        .unwrap()
+        .search(
+            &mut tx,
+            &Domain::condition("full_name", Operator::ILike, st("monkey / ban")).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        mapped(&mut tx, &by_field, "full_name").await,
+        ["Monkey / Banana"]
     );
     // a wrong operand shape is an error
     let err = erp_addon_base::res_groups::full_name_domain(Operator::Like, &DomainValue::Int(3))

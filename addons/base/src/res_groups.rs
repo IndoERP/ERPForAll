@@ -116,6 +116,7 @@ pub struct ResGroups {
         compute = "_compute_full_name",
         compute_sudo,
         depends_context = ["short_display_name"],
+        search_method = "_search_full_name",
         string = "Group Name"
     )]
     pub full_name: Option<Arc<str>>,
@@ -415,9 +416,11 @@ pub fn full_name_domain(operator: Operator, operand: &DomainValue) -> Result<Dom
             continue;
         }
         let privilege_filter = name.op(operator, wrap(DomainValue::Str(privilege.to_owned())));
+        // a field search method may not return the internal `any!`: the privilege is matched
+        // under the caller's own rights
         let mut domain = Domain::field("privilege_id")
             .map_err(Error::from)?
-            .op(Operator::AnyBypass, DomainValue::Domain(privilege_filter));
+            .op(Operator::Any, DomainValue::Domain(privilege_filter));
         if let Some(group_name) = group_name.filter(|g| !g.is_empty()) {
             domain = domain & name.op(operator, wrap(DomainValue::Str(group_name.to_owned())));
         }
@@ -665,6 +668,15 @@ impl ResGroups {
             out.set(i, ResGroups::ALL_USER_IDS, rec_ids(users)?)?;
         }
         Ok(())
+    }
+
+    /// A condition on `full_name` is one on the group's name and its privilege's name.
+    #[search_method]
+    fn _search_full_name(
+        req: &FieldSearchRequest<'_>,
+        _cx: &mut FieldSearchContext<'_>,
+    ) -> Result<Domain> {
+        full_name_domain(req.operator(), req.operand())
     }
 
     /// `Privilege / Group`; the group's name alone with `short_display_name` in the context or
