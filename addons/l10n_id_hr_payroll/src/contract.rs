@@ -63,7 +63,8 @@ pub struct IndonesiaContract {
         currency_field = "currency_id",
         groups = "hr_payroll.group_payroll_user",
         string = "JKN local minimum wage",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub id_minimum_wage: Decimal,
     #[field(
@@ -71,28 +72,32 @@ pub struct IndonesiaContract {
         currency_field = "currency_id",
         groups = "hr_payroll.group_payroll_user",
         string = "Fixed monthly allowances for BPJS / THR base",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub id_fixed_allowance: Decimal,
     #[field(
         char,
         groups = "hr_payroll.group_payroll_manager",
         string = "Employee tax identification number",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub id_payroll_tin: Option<Arc<str>>,
     #[field(
         char,
         groups = "hr_payroll.group_payroll_manager",
         string = "BPJS Ketenagakerjaan KPJ",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub id_payroll_kpj: Option<Arc<str>>,
     #[field(
         char,
         groups = "hr_payroll.group_payroll_manager",
         string = "JKN participant number",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub id_payroll_jkn_number: Option<Arc<str>>,
 }

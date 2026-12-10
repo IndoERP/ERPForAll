@@ -457,6 +457,12 @@ The following boundaries apply to clear or node-key-encrypted payroll fields wit
 
 Review locally configurable views, reports, mail templates, attachments and identity providers as separate disclosure paths. Keep the node key and database backups with separate custodians.
 
+### Member-held payroll vault
+
+Founding an optional payroll vault moves the declared fields from node-key envelopes to member-held vault-key envelopes. A dump contains passphrase-wrapped member copies and cookie-bound session copies. Compute tickets temporarily wrap the current vault key with the node key. Pending rotation tickets wrap the old and new keys. Someone holding both a dump containing either ticket and the matching node key can open its captured keys offline, even after expiry or deletion from the live database. For the ordinary member copies, someone with a dump and the node key could try passphrase guesses offline. Keep the node key apart from backups and limit access to dumps taken during payroll jobs. The browser holds a session cookie; the application opens the vault key inside the server process. Direct SQL writers can corrupt data, replace records or replay outstanding work. Root and software installers control the process and can capture keys or passphrases when a member uses the service. Gross journals, downloaded files, attachments and clear row metadata have separate access boundaries.
+
+A restore needs the database (including vault metadata and enrolled members' wrapped copies), the deployment's matching node key and an enrolled member's passphrase or the current recovery code. Restore in isolation, sign in with a new session, unlock the vault and read a known synthetic payroll value before promoting the restore. Store the recovery code separately from the database and node key. [Founding and recovery procedure](payroll.md#payroll-vault)
+
 ### Request throttling (`[auth]`)
 
 Three per-process token buckets screen requests before the database is asked; a value outside its bounds stops

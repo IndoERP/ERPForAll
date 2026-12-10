@@ -168,7 +168,8 @@ pub struct Input {
         monetary,
         currency_field = "currency_id",
         string = "Input amount",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub amount: Decimal,
 }
@@ -230,7 +231,8 @@ pub struct Slip {
         readonly,
         string = "Contract and payroll inputs at computation",
         groups = "hr_payroll.group_payroll_user",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub calculation_context: Option<Arc<str>>,
     #[field(date, required)]
@@ -251,7 +253,8 @@ pub struct Slip {
         monetary,
         currency_field = "currency_id",
         string = "Net pay",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub net_amount: Decimal,
     #[field(one2many, comodel = "hr.payslip.line", inverse_name = "slip_id")]
@@ -304,7 +307,8 @@ pub struct Line {
         monetary,
         currency_field = "currency_id",
         string = "Amount",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub amount: Decimal,
     #[field(boolean, string = "Included in net pay")]
@@ -314,7 +318,8 @@ pub struct Line {
         readonly,
         string = "Calculation snapshot",
         groups = "hr_payroll.group_payroll_user",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub calculation: Option<Arc<str>>,
 }
@@ -344,7 +349,7 @@ pub struct ContractParameter {
     pub contract_id: Option<RecId>,
     #[field(char, required, string = "Code")]
     pub code: Option<Arc<str>>,
-    #[field(float,digits=(28,8),required,string="Contract value",encrypted_if_keyed=true)]
+    #[field(float,digits=(28,8),required,string="Contract value",encrypted_if_keyed = true, vault = "hr_payroll.payroll")]
     pub amount: Decimal,
 }
 
@@ -353,6 +358,9 @@ erp_sdk::model_ref!(pub(crate) Employee = "hr.employee");
 
 #[extend(Contract, addon = "hr_payroll")]
 pub struct ContractPayroll {
+    #[field(monetary, currency_field = "currency_id", vault = "hr_payroll.payroll")]
+    pub wage: Decimal,
+
     #[field(
         many2one,
         comodel = "hr.payroll.structure",
@@ -375,6 +383,11 @@ pub struct ContractPayroll {
 
 #[extend(Employee, addon = "hr_payroll")]
 pub struct EmployeePayroll {
+    #[field(monetary, currency_field = "currency_id", vault = "hr_payroll.payroll")]
+    pub wage: Decimal,
+    #[field(char, vault = "hr_payroll.payroll")]
+    pub bank_account_number: Option<Arc<str>>,
+
     #[field(
         one2many,
         comodel = "hr.payslip",

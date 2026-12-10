@@ -134,50 +134,68 @@ pub struct Slip {
     pub credit_note: bool,
     #[field(boolean, string = "Tax contributions classified")]
     pub tax_totals_verified: bool,
-    #[field(float, digits = 0, string = "Source gross", encrypted_if_keyed = true)]
+    #[field(
+        float,
+        digits = 0,
+        string = "Source gross",
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
+    )]
     pub gross_amount: Decimal,
-    #[field(float, digits = 0, string = "Source net", encrypted_if_keyed = true)]
+    #[field(
+        float,
+        digits = 0,
+        string = "Source net",
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
+    )]
     pub net_amount: Decimal,
     #[field(
         float,
         digits = 0,
         string = "Source income tax",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub source_tax_amount: Decimal,
     #[field(
         float,
         digits = 0,
         string = "Taxable gross for YTD",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub taxable_gross: Decimal,
     #[field(
         float,
         digits = 0,
         string = "Tax withheld for YTD",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub tax_withheld: Decimal,
     #[field(
         float,
         digits = 0,
         string = "Employee pension deduction",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub pension_deduction: Decimal,
     #[field(
         float,
         digits = 0,
         string = "Employment expense deduction",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub job_expense: Decimal,
     #[field(
         float,
         digits = 0,
         string = "Eligible religious contribution",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub religious_deduction: Decimal,
     #[field(
@@ -245,18 +263,37 @@ pub struct Detail {
     pub code: Option<Arc<str>>,
     #[field(integer, string = "Source sequence")]
     pub sequence: i32,
-    #[field(float, digits = 0, string = "Source total", encrypted_if_keyed = true)]
+    #[field(
+        float,
+        digits = 0,
+        string = "Source total",
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
+    )]
     pub amount: Decimal,
     #[field(
         float,
         digits = 0,
         string = "Source unit amount",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pub unit_amount: Decimal,
-    #[field(float, digits = 0, string = "Quantity", encrypted_if_keyed = true)]
+    #[field(
+        float,
+        digits = 0,
+        string = "Quantity",
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
+    )]
     pub quantity: Decimal,
-    #[field(float, digits = 0, string = "Rate", encrypted_if_keyed = true)]
+    #[field(
+        float,
+        digits = 0,
+        string = "Rate",
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
+    )]
     pub rate: Decimal,
     #[field(float, digits = 0, string = "Worked days")]
     pub days: Decimal,

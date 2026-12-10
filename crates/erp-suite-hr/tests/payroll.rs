@@ -10,6 +10,8 @@
     reason = "integration fixtures"
 )]
 
+#[path = "support/payroll_vault.rs"]
+mod payroll_vault;
 #[path = "support/payroll_views.rs"]
 mod payroll_views;
 
@@ -390,6 +392,9 @@ async fn check() {
     verify_rule_versions(&mut tx, company, &structure, &rule, &employee).await;
     verify_nonbank_approval(&mut tx, company, &structure, &employee).await;
     tx.commit().await.unwrap();
+    if sealed {
+        payroll_vault::check(&db, &orm, company).await;
+    }
 }
 
 async fn verify_nonbank_approval(

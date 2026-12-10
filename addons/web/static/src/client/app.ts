@@ -4,6 +4,7 @@ import { showExpiredSession } from "./status-page.js";
 import { readRelationChoice } from "./relation-picker.js";
 import { calendarProjections } from "./calendar-projection.js";
 import { setClientLanguage, t } from "./translate.js";
+import { openVaultDialog } from "./vault.js";
 import { clearProtectedTabState } from "./session-boundary.js";
 import { PanelCompatibilityError, PanelRecoverySafety, attemptPanelRecovery } from "./panel-recovery.js";
 import { loginReturnUrl } from "./login-return.js";
@@ -1221,7 +1222,30 @@ export class HumanApp {
       // The server reads debug at page load. Use the existing leave guard before reloading.
       this.run(() => this.loadPath(routeUrl(route)));
     });
-    userDropdown.append(userInfo, divider(), shortcutsBtn, preferencesBtn, ...(this.approvalsMenu() ? [approvalBtn] : []), customUserMenuContainer, developerToggle, divider(), logoutForm);
+    const vaultButtons: HTMLButtonElement[] = [];
+    const vaults = bootstrap["vaults"];
+    if (Array.isArray(vaults)) {
+      for (const item of vaults) {
+        if (!Array.isArray(item) || typeof item[0] !== "string" || typeof item[1] !== "boolean" || typeof item[2] !== "boolean") continue;
+        const [name, steward, active] = item as [string, boolean, boolean];
+        const domain = name.slice(name.indexOf(".") + 1).replaceAll("_", " ");
+        const label = domain.charAt(0).toUpperCase() + domain.slice(1) + " vault";
+        const entry = el("button", label, "user-menu-row");
+        entry.type = "button";
+        entry.onclick = () => {
+          this.userDropdownOpen = false;
+          userDropdown.classList.remove("open");
+          this.run(async () => {
+            if (await this.canLeave()) openVaultDialog(this.messages.dialogs, name, label, steward, active, token.value, () => {
+              clearProtectedTabState();
+              window.location.reload();
+            });
+          });
+        };
+        vaultButtons.push(entry);
+      }
+    }
+    userDropdown.append(userInfo, divider(), shortcutsBtn, preferencesBtn, ...vaultButtons, ...(this.approvalsMenu() ? [approvalBtn] : []), customUserMenuContainer, developerToggle, divider(), logoutForm);
     for (const row of userDropdown.querySelectorAll<HTMLElement>(".user-menu-row")) row.setAttribute("role", "menuitem");
     userDropdown.setAttribute("role", "menu");
     userDropdown.addEventListener("keydown", (e: KeyboardEvent) => {

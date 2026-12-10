@@ -42,7 +42,12 @@ struct Beneficiary {
     beneficiary_name: Option<Arc<str>>,
     #[field(char, readonly = true)]
     bank_code: Option<Arc<str>>,
-    #[field(char, readonly = true, encrypted_if_keyed = true)]
+    #[field(
+        char,
+        readonly = true,
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
+    )]
     account_number: Option<Arc<str>>,
 }
 

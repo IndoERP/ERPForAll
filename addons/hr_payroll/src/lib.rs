@@ -29,3 +29,12 @@ static ACCESS_PROTECTION: erp_sdk::access::GovernanceDecl = erp_sdk::access::Gov
     ],
     models: true,
 };
+
+#[erp_sdk::__private::linkme::distributed_slice(erp_sdk::access::VAULTS)]
+#[linkme(crate = erp_sdk::__private::linkme)]
+static PAYROLL_VAULT: erp_sdk::access::VaultDecl = erp_sdk::access::VaultDecl {
+    name: "hr_payroll.payroll",
+    steward_group: "hr_payroll.group_payroll_manager",
+    member_group: "hr.group_hr_compensation",
+    suspended_rules: &["hr_payroll.slip_own", "hr_payroll.line_own"],
+};

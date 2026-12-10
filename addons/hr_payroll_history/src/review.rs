@@ -34,7 +34,8 @@ pub struct Review {
         digits = 0,
         required,
         string = "Taxable gross",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     taxable_gross: Decimal,
     #[field(
@@ -42,7 +43,8 @@ pub struct Review {
         digits = 0,
         required,
         string = "Tax withheld",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     tax_withheld: Decimal,
     #[field(
@@ -50,7 +52,8 @@ pub struct Review {
         digits = 0,
         required,
         string = "Employee pension deduction",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     pension_deduction: Decimal,
     #[field(
@@ -58,7 +61,8 @@ pub struct Review {
         digits = 0,
         required,
         string = "Eligible religious contribution",
-        encrypted_if_keyed = true
+        encrypted_if_keyed = true,
+        vault = "hr_payroll.payroll"
     )]
     religious_deduction: Decimal,
     #[field(integer, readonly, required, copy = false, string = "Payroll revision")]

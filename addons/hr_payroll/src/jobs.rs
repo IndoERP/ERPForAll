@@ -18,6 +18,7 @@ erp_sdk::jobs::register_job_kind!(
             method: "_compute_queued"
         }
     )
+    .vault(crate::PAYROLL_VAULT.name)
     .max_attempts(4)
 );
 
