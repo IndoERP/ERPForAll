@@ -7,7 +7,7 @@ use crate::{
 };
 use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     fs::{File, OpenOptions},
     io::Read,
@@ -103,6 +103,8 @@ struct RawConfig {
     startup_limits: RawStartupLimits,
     bind: SocketAddr,
     public_origin: String,
+    #[serde(default)]
+    portal_return_paths: BTreeSet<String>,
     proxy_mode: ProxyMode,
     #[serde(default)]
     trusted_proxies: Vec<String>,
@@ -337,6 +339,7 @@ pub struct ServerConfig {
     startup_limits: StartupLimits,
     bind: SocketAddr,
     origin: String,
+    portal_return_paths: BTreeSet<String>,
     proxy: ProxyGate,
     addons: Vec<PathBuf>,
     assets: PathBuf,
@@ -547,6 +550,22 @@ impl ServerConfig {
         RedirectPolicy::new(&raw.public_origin, &["list", "form"])
             .map_err(|_| ConfigError::Invalid)?;
         let origin = url::Url::parse(&raw.public_origin).map_err(|_| ConfigError::Invalid)?;
+        for path in &raw.portal_return_paths {
+            let Some(route) = path.strip_prefix("/portal/") else {
+                return Err(ConfigError::Invalid);
+            };
+            let route = route.strip_suffix('/').unwrap_or(route);
+            if route.split('/').next() == Some("api")
+                || !route.split('/').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                })
+            {
+                return Err(ConfigError::Invalid);
+            }
+        }
         let proxy = match raw.proxy_mode {
             ProxyMode::Direct => {
                 if !raw.trusted_proxies.is_empty()
@@ -633,6 +652,7 @@ impl ServerConfig {
             startup_limits,
             bind: raw.bind,
             origin: origin.origin().ascii_serialization(),
+            portal_return_paths: raw.portal_return_paths,
             proxy,
             addons: raw.addons_path.iter().map(|path| resolve(path)).collect(),
             assets: resolve(&raw.assets_manifest),
@@ -714,6 +734,11 @@ impl ServerConfig {
     /// Canonical origin, independent of untrusted request headers.
     pub fn origin(&self) -> &str {
         &self.origin
+    }
+    /// Whether a normalized sign-in destination names an exact frontend page configured on this origin.
+    pub(crate) fn portal_return_page(&self, normalized: &str) -> bool {
+        let path = normalized.split(['?', '#']).next().unwrap_or_default();
+        self.portal_return_paths.contains(path)
     }
     /// Required request-level proxy authentication.
     pub fn proxy(&self) -> &ProxyGate {
@@ -851,6 +876,7 @@ impl erp_orm::node::SharedSettings for ServerConfig {
             startup_limits: _,
             bind: _,
             origin,
+            portal_return_paths,
             proxy,
             addons: _,
             assets: _,
@@ -887,6 +913,16 @@ impl erp_orm::node::SharedSettings for ServerConfig {
         }
         out.shared_str("server.database", database)?;
         out.shared_str("server.public_origin", origin)?;
+        if !portal_return_paths.is_empty() {
+            out.shared_str(
+                "server.portal_return_paths",
+                &portal_return_paths
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            )?;
+        }
         out.shared_duration("server.shutdown_deadline", *shutdown_deadline)?;
         out.shared_duration("server.http_header_deadline", connections.header_deadline())?;
         out.shared_duration("server.http_keep_alive_idle", connections.idle())?;

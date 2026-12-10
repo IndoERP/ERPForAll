@@ -349,7 +349,7 @@ fn fixture() -> Fixture {
         fs::write(dir.path().join(file), text).unwrap();
         fs::set_permissions(dir.path().join(file), fs::Permissions::from_mode(0o600)).unwrap();
     }
-    fs::write(dir.path().join("server.toml"), "database='test'\ndatabase_url_file='runtime'\nowner_database_url_file='owner'\nbind='127.0.0.1:0'\npublic_origin='https://erp.example.test'\nproxy_mode='authenticated'\ntrusted_proxies=['127.0.0.1']\nproxy_token_file='proxy'\naddons_path=['addons']\nassets_manifest='manifest.json'\n").unwrap();
+    fs::write(dir.path().join("server.toml"), "database='test'\ndatabase_url_file='runtime'\nowner_database_url_file='owner'\nbind='127.0.0.1:0'\npublic_origin='https://erp.example.test'\nportal_return_paths=['/portal/tickets/']\nproxy_mode='authenticated'\ntrusted_proxies=['127.0.0.1']\nproxy_token_file='proxy'\naddons_path=['addons']\nassets_manifest='manifest.json'\n").unwrap();
     let digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     let entries: Vec<_> = [("js", "text/javascript; charset=utf-8"), ("css", "text/css; charset=utf-8")].into_iter().map(|(ext, mime)| {
         let path = format!("client.{digest}.{ext}");
@@ -2153,6 +2153,14 @@ async fn portal_user_with_a_portal_action_gets_the_portal_shell_and_nothing_else
         shell.second_portal_action
     );
     for (login, password, requested, expected) in [
+        (
+            "pat",
+            "pat-pw",
+            "/portal/tickets/?new=1",
+            "/portal/tickets/?new=1",
+        ),
+        ("pat", "pat-pw", "/portal/tickets-extra/", "/erp"),
+        ("pub", "pub-pw", "/portal/tickets/", "/erp/login_successful"),
         // A link to the second permitted action, with its company choice, lands there.
         (
             "pat",
@@ -2315,6 +2323,12 @@ async fn external_web_login_sends_a_portal_user_to_a_permitted_portal_action() {
             permitted.as_str(),
         ),
         ("portal-two", "two@example.test", internal.as_str(), "/erp"),
+        (
+            "portal-three",
+            "three@example.test",
+            "/portal/tickets/?id=47",
+            "/portal/tickets/?id=47",
+        ),
     ] {
         let post = format!(
             "csrf_token={}&redirect={}",

@@ -89,11 +89,12 @@ pub(super) fn unavailable(error: erp_fields::Error) -> axum::response::Response 
 
 /// Where a fresh sign-in (password or external identity) lands, from the validated `requested` address: an internal
 /// user goes there; a portal user with portal actions goes there when the portal shell may open it (one of their
-/// actions, with its company choice) and to the shell otherwise; any other user goes to the login-success page.
+/// actions, with its company choice) or it is a configured same-origin frontend page, and to the shell otherwise; any other user goes to the login-success page.
 ///
 /// # Errors
 /// The group check's error; a failed portal list as [`refusal`].
 pub(super) async fn sign_in_destination(
+    config: &crate::config::ServerConfig,
     tx: &mut erp_orm::Transaction,
     requested: &str,
 ) -> Result<String, axum::response::Response> {
@@ -108,7 +109,7 @@ pub(super) async fn sign_in_destination(
     let portal = Box::pin(portal_actions(tx)).await.map_err(refusal)?;
     Ok(if portal.is_empty() {
         routes::LOGIN_SUCCESS
-    } else if portal_route(requested, &portal) {
+    } else if config.portal_return_page(requested) || portal_route(requested, &portal) {
         requested
     } else {
         routes::ERP

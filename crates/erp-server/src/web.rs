@@ -1678,8 +1678,12 @@ impl WebApp {
                             .await
                             .map_err(auth_error)?;
                         // One destination policy for every sign-in (`portal_shell::sign_in_destination`).
-                        let destination =
-                            portal_shell::sign_in_destination(&mut begun.tx, &destination).await?;
+                        let destination = portal_shell::sign_in_destination(
+                            &self.config,
+                            &mut begun.tx,
+                            &destination,
+                        )
+                        .await?;
                         begun.tx.rollback().await.map_err(auth_error)?;
                         let mut result = redirect(&destination)?;
                         let value = format!(
