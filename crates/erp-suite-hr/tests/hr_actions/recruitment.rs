@@ -3,6 +3,26 @@ use super::*;
 
 const APP: &str = "hr.applicant";
 const JOB: &str = "hr.job";
+const TASK: &str = "hr.onboarding.task";
+
+async fn recruitment_user(tx: &mut Transaction, login: &str, company: i64, group: i64) -> i64 {
+    create(
+        tx,
+        "res.users",
+        named(login)
+            .set_cell("login", Cell::Str(login.into()))
+            .set_cell("company_id", Cell::Id(company))
+            .set_commands(
+                "company_ids",
+                [Command::Set(vec![RecId::from_real(company).unwrap()])],
+            )
+            .set_commands(
+                "group_ids",
+                [Command::Set(vec![RecId::from_real(group).unwrap()])],
+            ),
+    )
+    .await
+}
 
 async fn stage(tx: &mut Transaction, id: i64, action: &'static str) -> erp_fields::Result<()> {
     records(tx, APP, id).call(tx, action, ()).await
@@ -14,6 +34,18 @@ fn hiring_consumes_one_opening_and_creates_one_employee_and_checklist() {
         let (db, orm) = installed("erp-suite-hr:recruitment:v1", "hr_recruitment").await;
         let company = xid(&db, "base", "main_company").await;
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let currency = cell(&mut tx, "res.company", company, "currency_id").await;
+        let foreign = create(
+            &mut tx,
+            "res.company",
+            named("Second recruitment company").set_cell("currency_id", currency),
+        )
+        .await;
+        let admin = xid(&db, "base", "group_system").await;
+        recruitment_user(&mut tx, "Recruitment administrator", company, admin).await;
+        let group = xid(&db, "hr", "group_hr_user").await;
+        let officer = recruitment_user(&mut tx, "Hiring officer", company, group).await;
+        let outside = recruitment_user(&mut tx, "Second company officer", foreign, group).await;
         let id = create(
             &mut tx,
             JOB,
@@ -56,7 +88,10 @@ fn hiring_consumes_one_opening_and_creates_one_employee_and_checklist() {
             }
         }
         tx.commit().await.unwrap();
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = orm
+            .begin(erp_orm::UserId::new(officer).unwrap())
+            .await
+            .unwrap();
         stage(&mut tx, first, "action_hire").await.unwrap();
         let mut competing = orm.begin(SUPERUSER_ID).await.unwrap();
         assert_eq!(
@@ -68,7 +103,10 @@ fn hiring_consumes_one_opening_and_creates_one_employee_and_checklist() {
         );
         competing.rollback().await.unwrap();
         tx.commit().await.unwrap();
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = orm
+            .begin(erp_orm::UserId::new(officer).unwrap())
+            .await
+            .unwrap();
         stage(&mut tx, first, "action_hire").await.unwrap();
         assert!(stage(&mut tx, second, "action_hire").await.is_err());
         assert_eq!(
@@ -87,6 +125,10 @@ fn hiring_consumes_one_opening_and_creates_one_employee_and_checklist() {
         let employee = first.related(&mut tx, "employee_id").await.unwrap();
         let checklist = first.related(&mut tx, "onboarding_task_ids").await.unwrap();
         assert_eq!(checklist.len(), 1);
+        assert_eq!(
+            checklist.cell(&mut tx, "company_id").await.unwrap(),
+            Cell::Id(company)
+        );
         assert_eq!(
             employee.int().unwrap(),
             checklist
@@ -107,6 +149,52 @@ fn hiring_consumes_one_opening_and_creates_one_employee_and_checklist() {
         assert_eq!(
             checklist.cell(&mut tx, "state").await.unwrap(),
             Cell::Str("done".into())
+        );
+        let task = || {
+            named("Issue work equipment").set_cell("applicant_id", Cell::Id(first.int().unwrap()))
+        };
+        let manual = create(&mut tx, TASK, task()).await;
+        assert_eq!(
+            cell(&mut tx, TASK, manual, "company_id").await,
+            Cell::Id(company)
+        );
+        tx.commit().await.unwrap();
+
+        let mut tx = orm
+            .begin(erp_orm::UserId::new(outside).unwrap())
+            .await
+            .unwrap();
+        let tasks = tx.env().records(TASK).unwrap();
+        assert!(
+            tasks
+                .search(&mut tx, &erp_sdk::prelude::Domain::TRUE)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            records(&tx, TASK, manual)
+                .read(&mut tx, &["name"])
+                .await
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Access
+        );
+        assert_eq!(
+            records(&tx, TASK, manual)
+                .call::<(), ()>(&mut tx, "action_done", ())
+                .await
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Access
+        );
+        assert_eq!(
+            tasks
+                .create(&mut tx, vec![task()])
+                .await
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Access
         );
     });
 }
@@ -161,24 +249,7 @@ fn form_intake_and_assigned_interview_have_distinct_access() {
             ("Interviewer", "hr_recruitment", "group_interviewer"),
         ] {
             let group = xid(&db, module, group).await;
-            users.push(
-                create(
-                    &mut tx,
-                    "res.users",
-                    named(login)
-                        .set_cell("login", Cell::Str(login.into()))
-                        .set_cell("company_id", Cell::Id(company))
-                        .set_commands(
-                            "company_ids",
-                            [Command::Set(vec![RecId::from_real(company).unwrap()])],
-                        )
-                        .set_commands(
-                            "group_ids",
-                            [Command::Set(vec![RecId::from_real(group).unwrap()])],
-                        ),
-                )
-                .await,
-            );
+            users.push(recruitment_user(&mut tx, login, company, group).await);
         }
         // Include a technical administrator who is explicitly authorized to interview this candidate.
         let technical = xid(&db, "base", "group_system").await;

@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 
-#[model(name="hr.onboarding.task", description="Employee Onboarding Task", order="due_date, id", company_access=parent(edge="applicant_id"))]
+#[model(
+    name = "hr.onboarding.task",
+    description = "Employee Onboarding Task",
+    order = "due_date, id",
+    company_access = direct(field = "company_id", branch = "exact", empty = "deny", parent = "applicant_id")
+)]
 pub struct OnboardingTask {
     #[field(char, required)]
     pub name: Option<Arc<str>>,
