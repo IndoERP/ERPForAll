@@ -346,6 +346,7 @@ impl CredentialCheck for KeyCheck<'_> {
         let mut drop_cookie = false;
         if let Some(secret) = self.request.session {
             let check = SessionCheck {
+                vault_grants: false,
                 orm: self.orm,
                 sql: self.session_sql,
                 digest: secret.digest(),

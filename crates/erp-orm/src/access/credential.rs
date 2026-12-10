@@ -30,6 +30,12 @@ pub trait CredentialCheck: Send + Sync {
     /// The check's own (an input it cannot express).
     fn statement(&self) -> Result<ResolverStatement>;
 
+    /// Whether this host credential reads the browser session's vault grants.
+    /// Only the fixed vault expression may take a shared transaction lock on the primary.
+    fn checks_browser_vault_grants(&self) -> bool {
+        false
+    }
+
     /// The verdict from the statement's rows, the resolved principal's groups closed under
     /// `policy` (the snapshot the transaction pinned after its signal read).
     ///

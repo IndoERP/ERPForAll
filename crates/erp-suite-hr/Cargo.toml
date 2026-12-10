@@ -9,6 +9,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
+axum = { version = "=0.8.9", default-features = false }
+tower = { version = "=0.5.3", features = ["util"] }
+tempfile.workspace = true
+erp-server.workspace = true
 erp-addon-l10n-id-hr-payroll.workspace = true
 erp-addon-hr-payroll-history.workspace = true
 erp-addon-product.workspace = true

@@ -18,6 +18,9 @@ use std::{
     sync::Arc,
 };
 
+#[path = "payroll_vault_http.rs"]
+mod http;
+
 #[path = "payroll_vault_jobs.rs"]
 mod jobs;
 
@@ -152,6 +155,28 @@ async fn rpc_denial(auth: &Arc<Auth>, secret: &SessionSecret, slip: i64, kind: &
         "unexpected RPC error class"
     );
 }
+/// A host credential without the native browser-grant classification.
+struct OrdinaryCredential;
+impl erp_orm::CredentialCheck for OrdinaryCredential {
+    type Accepted = ();
+    type Refused = ();
+
+    fn statement(&self) -> erp_fields::Result<erp_orm::ResolverStatement> {
+        let fence = erp_orm::ResolverStatement::VAULT_SESSION_FENCE;
+        Ok(erp_orm::ResolverStatement::new(
+            format!("SELECT {fence} FROM erp_vault_member m LIMIT 1"),
+            Vec::new(),
+        ))
+    }
+    fn finish(
+        &self,
+        _: &[tokio_postgres::Row],
+        _: &dyn erp_orm::AccessPolicy,
+    ) -> erp_fields::Result<erp_orm::CredentialVerdict<(), ()>> {
+        Ok(erp_orm::CredentialVerdict::Refused(()))
+    }
+}
+
 async fn amount(auth: &Auth, secret: &SessionSecret, slip: i64) -> erp_fields::Result<Cell> {
     let mut begun = auth.begin_session(secret, CredentialOptions::new()).await?;
     let result = begun
@@ -347,6 +372,67 @@ pub(super) async fn check(db: &TestDb, orm: &Orm, company: i64) {
         .is_err()
     );
     manage(&a, ms, args("open", json!({"passphrase":PHRASE}))).await;
+    http::check(&a, ms, slip).await;
+    // The authenticated shell opens a read-only credential transaction on the primary.
+    // Its fence prevents concurrent custody changes until that transaction ends.
+    let can_rotate = async || {
+        client.query_one(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended('erpforall.vault:' || $1::text, 0))",
+            &[&NAME],
+        ).await.unwrap().get::<_, bool>(0)
+    };
+    let refusal = a
+        .orm()
+        .begin_credential(
+            CredentialOptions::new().read_only("ordinary.credential"),
+            &OrdinaryCredential,
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(refusal.kind(), erp_fields::ErrorKind::Programming);
+    assert!(
+        refusal
+            .message()
+            .contains("pg_try_advisory_xact_lock_shared")
+    );
+    let mut ordinary = a
+        .begin_session(
+            admin.session().secret(),
+            CredentialOptions::new().read_only("web.bootstrap"),
+        )
+        .await
+        .unwrap()
+        .tx;
+    assert!(can_rotate().await);
+    ordinary.rollback().await.unwrap();
+    for commit in [true, false] {
+        let mut shell = a
+            .begin_session(ms, CredentialOptions::new().read_only("web.bootstrap"))
+            .await
+            .unwrap()
+            .tx;
+        assert_eq!(
+            shell
+                .query("SHOW transaction_read_only", &[])
+                .await
+                .unwrap()[0]
+                .get::<_, String>(0),
+            "on"
+        );
+        assert!(!can_rotate().await);
+        let refused = shell
+            .query("SELECT pg_try_advisory_xact_lock_shared(1::bigint)", &[])
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kind(), erp_fields::ErrorKind::Programming);
+        if commit {
+            shell.commit().await.unwrap()
+        } else {
+            shell.rollback().await.unwrap()
+        }
+        assert!(can_rotate().await);
+    }
     let mut current = a.begin_session(ms, CredentialOptions::new()).await.unwrap();
     current.tx.rollback().await.unwrap();
     let rotated = a.rotate(&current.session, ms).await.unwrap().unwrap();

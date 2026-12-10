@@ -1456,7 +1456,10 @@ impl Orm {
         // made only by `CredentialOptions::new` (credential, primary, REPEATABLE READ): the type
         // carries what the runtime checks used to (type design T4)
         let options = options.0;
-        let statement = check.statement()?;
+        let mut statement = check.statement()?;
+        if matches!(options.intent, TxIntent::Read { .. }) && check.checks_browser_vault_grants() {
+            statement.mark_vault_fence()?;
+        }
         let (tx, _) = self.open_unresolved(options).await?;
         tx.begin_credential_flight(&statement, check).await
     }
@@ -2386,13 +2389,14 @@ const SESSION_STATE_FUNCTIONS: [&str; 15] = [
 /// in another session, outside the read-only transaction.
 const DBLINK: &str = "dblink";
 
-/// Only the engine-owned vault epoch statement may take a shared transaction
-/// lock during a read. The public SQL entry points always use the ordinary guard.
+/// The primary's fixed vault epoch and credential statements may take their
+/// transaction-scoped shared fence. Raw SQL always uses the ordinary guard.
 #[derive(Clone, Copy)]
 enum QuerySource {
     Public,
     Generated,
     VaultEpoch,
+    VaultSession(usize),
 }
 
 /// The first [`SESSION_STATE_FUNCTIONS`] name `sql` calls (in the list's order, lowercase), else
@@ -2403,6 +2407,10 @@ enum QuerySource {
 /// function this does not see. Every name starts with `p`, `s` or `d` and is at least six bytes
 /// long, so most words are passed over on their first byte and length.
 fn session_state_function(sql: &str) -> Option<&str> {
+    session_state_except_fence(sql, None)
+}
+
+fn session_state_except_fence(sql: &str, fence_end: Option<usize>) -> Option<&str> {
     // which of the functions the statement names (bit i: SESSION_STATE_FUNCTIONS[i])
     let mut named = 0u32;
     let mut dblink = None;
@@ -2423,6 +2431,9 @@ fn session_state_function(sql: &str) -> Option<&str> {
             && bytes.get(DBLINK.len()).is_none_or(|b| *b == b'_')
         {
             dblink = Some(w);
+            continue;
+        }
+        if Some(word.end) == fence_end && w == "pg_try_advisory_xact_lock_shared" && !word.quoted {
             continue;
         }
         for (i, f) in SESSION_STATE_FUNCTIONS.iter().enumerate() {
@@ -4047,7 +4058,11 @@ impl Transaction {
                 ))
             });
         }
-        match session_state_function(sql) {
+        let fence_end = match source {
+            QuerySource::VaultSession(end) if self.route == crate::Route::Primary => Some(end),
+            _ => None,
+        };
+        match session_state_except_fence(sql, fence_end) {
             Some("pg_try_advisory_xact_lock_shared")
                 if matches!(source, QuerySource::VaultEpoch) =>
             {
@@ -6962,6 +6977,42 @@ mod follow_delete_scan_tests {
 #[cfg(test)]
 mod isolation_tests {
     use super::needs_isolation;
+
+    #[test]
+    fn credential_fence_exempts_one_fixed_call_only() {
+        use crate::ResolverStatement;
+        let fence = ResolverStatement::VAULT_SESSION_FENCE;
+        assert!(
+            ResolverStatement::new("SELECT 1", vec![])
+                .mark_vault_fence()
+                .is_err()
+        );
+        for (extra, denied) in [
+            ("true", None),
+            (fence, Some("pg_try_advisory_xact_lock_shared")),
+            (
+                "pg_catalog.pg_try_advisory_xact_lock_shared(1)",
+                Some("pg_try_advisory_xact_lock_shared"),
+            ),
+            (
+                "pg_catalog.pg_try_advisory_lock_shared(1)",
+                Some("pg_try_advisory_lock_shared"),
+            ),
+            (
+                "pg_catalog.pg_advisory_unlock_all()",
+                Some("pg_advisory_unlock_all"),
+            ),
+            ("pg_catalog.pg_cancel_backend(1)", Some("pg_cancel_backend")),
+        ] {
+            let mut statement = ResolverStatement::new(format!("SELECT {fence}, {extra}"), vec![]);
+            assert!(super::session_state_function(statement.sql()).is_some());
+            assert!(statement.mark_vault_fence().is_ok());
+            assert_eq!(
+                super::session_state_except_fence(statement.sql(), statement.vault_fence_end),
+                denied
+            );
+        }
+    }
 
     /// Review H1: only read-only statements skip the isolated scope's savepoint; anything else
     /// (DDL, TRUNCATE, COPY, LOCK, CALL, DO, data-modifying WITH, locking SELECT however it is

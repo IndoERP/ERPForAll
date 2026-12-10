@@ -3354,6 +3354,7 @@ dependencies = [
 name = "erp-suite-hr"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "erp-addon-account",
  "erp-addon-analytic",
  "erp-addon-approvals",
@@ -3379,11 +3380,14 @@ dependencies = [
  "erp-rpc",
  "erp-sdk",
  "erp-security",
+ "erp-server",
  "erp-testkit",
  "erp-views",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-postgres",
+ "tower",
 ]
 
 [[package]]

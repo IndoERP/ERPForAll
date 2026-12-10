@@ -550,6 +550,7 @@ pub(crate) struct Cached {
 
 /// The check of one presented secret, run by `Orm::begin_credential`.
 pub(crate) struct SessionCheck<'a> {
+    pub(super) vault_grants: bool,
     pub(crate) orm: &'a Orm,
     pub(crate) sql: &'a str,
     pub(crate) digest: [u8; 32],
@@ -597,7 +598,7 @@ pub(crate) fn check_sql(resolver: &Resolver, plan: &TokenPlan) -> String {
 }
 
 pub(super) fn browser_check_sql(resolver: &Resolver, plan: &TokenPlan) -> String {
-    credential_sql(resolver, plan, super::vault::GRANT_SELECT)
+    credential_sql(resolver, plan, &super::vault::grant_select())
 }
 
 fn credential_sql(resolver: &Resolver, plan: &TokenPlan, grant_select: &str) -> String {
@@ -640,6 +641,10 @@ fn secs(value: f64) -> Duration {
 }
 
 impl CredentialCheck for SessionCheck<'_> {
+    fn checks_browser_vault_grants(&self) -> bool {
+        self.vault_grants
+    }
+
     type Accepted = CheckedSession;
     type Refused = Refused;
 

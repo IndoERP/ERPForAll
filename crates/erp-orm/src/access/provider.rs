@@ -113,14 +113,31 @@ impl IntoPolicyProvider for Arc<dyn PolicyProvider> {
 /// `BEGIN` once lands (DN §3.2), sent right after it until then.
 #[derive(Debug, Clone)]
 pub struct ResolverStatement {
+    pub(crate) vault_fence_end: Option<usize>,
     sql: Cow<'static, str>,
     params: Vec<Param>,
 }
 
 impl ResolverStatement {
+    /// The native session resolver holds this database-local fence until the credential
+    /// transaction ends. PostgreSQL releases the shared lock on commit or rollback.
+    pub const VAULT_SESSION_FENCE: &str = "pg_catalog.pg_try_advisory_xact_lock_shared(pg_catalog.hashtextextended('erpforall.vault:'||m.vault,0))";
+
+    /// Only credential admission can authorize this exact occurrence in the opening query.
+    pub(crate) fn mark_vault_fence(&mut self) -> Result<()> {
+        let start = self.sql.find(Self::VAULT_SESSION_FENCE).ok_or_else(|| {
+            erp_fields::Error::programming(
+                "The browser vault credential is missing its transaction fence.",
+            )
+        })?;
+        self.vault_fence_end = Some(start + "pg_catalog.pg_try_advisory_xact_lock_shared".len());
+        Ok(())
+    }
+
     /// `sql` with its parameters (`$1…$n`, each cast in the text).
     pub fn new(sql: impl Into<Cow<'static, str>>, params: Vec<Param>) -> Self {
         Self {
+            vault_fence_end: None,
             sql: sql.into(),
             params,
         }

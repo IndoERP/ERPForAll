@@ -116,7 +116,10 @@ impl Transaction {
     /// The signal read is not counted in `query_count`; the resolver's statement is.
     pub(super) async fn start(&mut self, resolver: Option<&ResolverStatement>) -> Result<Vec<Row>> {
         if let Some(statement) = resolver {
-            self.require_writable_sql("Orm::begin_with", statement.sql())?;
+            let source = statement
+                .vault_fence_end
+                .map_or(super::QuerySource::Public, super::QuerySource::VaultSession);
+            self.check_sql_effect("Orm::begin_with", statement.sql(), source)?;
             // caller SQL like any other: a resolver should only read, but a `DELETE` it sends on
             // a followed table is forgotten here too (review C4-X1)
             self.follow_sql_deletes(statement.sql());

@@ -137,17 +137,19 @@ pub(super) struct SessionGrant {
 // A correlated index probe makes this empty for accounts that have no member copy. A browser
 // request holds the shared lock through the last use of the key. A non-MVCC xid watermark
 // also detects a writer that finished between taking the repeatable-read snapshot and the lock.
-pub(super) const GRANT_SELECT:&str = ", (SELECT json_agg(json_build_object(
+pub(super) fn grant_select() -> String {
+    format!(", (SELECT json_agg(json_build_object(
  'db',(SELECT value FROM ir_config_parameter WHERE key='database.uuid'),
  'vault',m.vault,'epoch',v.epoch,'wrapped',encode(w.wrapped,'hex'),
  'valid',CASE WHEN w.wrapped IS NULL THEN true
-              WHEN pg_try_advisory_xact_lock_shared(hashtextextended('erpforall.vault:'||m.vault,0))
+              WHEN {fence}
               THEN COALESCE(pg_visible_in_snapshot(pg_sequence_last_value('erp_vault_change')::text::xid8,pg_current_snapshot()),true)
               ELSE false END
  ) ORDER BY m.vault)::text FROM erp_vault_member m JOIN ir_vault v ON v.name=m.vault AND v.active
  LEFT JOIN erp_vault_session w ON w.vault=m.vault AND w.uid=m.uid AND w.session_id=s.id
  AND w.epoch=v.epoch AND w.expires_at>clock_timestamp() AND s.sid_digest=d.digest
- WHERE m.uid=s.user_id) AS vault_grants";
+ WHERE m.uid=s.user_id) AS vault_grants", fence=erp_orm::ResolverStatement::VAULT_SESSION_FENCE)
+}
 
 pub(super) fn session_grants(row: &Row) -> Result<Vec<SessionGrant>> {
     if row

@@ -2527,6 +2527,7 @@ impl Auth {
         for _ in 0..2 {
             let cached = self.settings_current().await?;
             let check = SessionCheck {
+                vault_grants: include_vaults && self.vault_schema,
                 orm: &self.orm,
                 sql,
                 digest,
@@ -2584,6 +2585,7 @@ impl Auth {
             token_plan: Arc::clone(&self.token_plan),
         });
         let check = SessionCheck {
+            vault_grants: false,
             orm: &self.orm,
             sql: &self.vaultless_check_sql,
             digest: secret.digest(),
