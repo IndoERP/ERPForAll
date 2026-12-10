@@ -1,0 +1,36 @@
+# Connect a custom customer portal
+
+Serve the frontend on the ERP site's canonical HTTPS origin. The browser signs in at `/erp/login` and uses its HttpOnly session cookie for portal API calls. ERPForAll associates each ticket operation with the signed-in portal contact and company and checks the operation against that ticket. The frontend never needs the customer's password or a service API key. Keep anonymous website form integration credentials in the website backend.
+
+The supplied Nginx gateway exposes six Helpdesk operations under `/portal/api/v1/tickets/`. Include [routes.conf](nginx/routes.conf) in the existing `http` block and [api.conf](nginx/api.conf) in the canonical ERP `server` block. The server's primary `server_name` must be the exact public DNS name on standard HTTPS port 443. Its existing `/erp/` upstream must already pin the ERP database, overwrite trusted proxy headers and disable response caching. Put your frontend bundle under a separate path on that origin. Preserve the ERP login, external sign-in callback and logout handlers. Run `nginx -t` before reloading the gateway.
+
+Every operation accepts a JSON object via POST. The browser supplies the same-origin Origin header. Send `Content-Type: application/json`; use `credentials: "same-origin"` and `cache: "no-store"`. Keep one client-generated UUID per submission and reuse it as the `Idempotency-Key` when retrying a write. The ERP login returns to the built-in portal at `/erp`. Once signed in, the same browser session works in the custom frontend. Use the ERP logout flow to end it.
+
+| Operation | JSON fields |
+| --- | --- |
+| `list` | `before_id` (use 0 for the first page and the returned cursor for the next) |
+| `detail` | `ticket_id` |
+| `create` | `team_id` from the customer's list response, `subject`, `body` |
+| `reply` | `ticket_id`, `body`, `filename`, `content` (empty strings for a text-only reply, base64 for file content) |
+| `reopen` | `ticket_id` |
+| `rate` | `ticket_id`, `stars` |
+
+```javascript
+const response = await fetch("/portal/api/v1/tickets/list", {
+  method: "POST",
+  credentials: "same-origin",
+  cache: "no-store",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ before_id: 0 }),
+});
+if (response.status === 401) {
+  window.location.assign("/erp/login");
+} else if (response.ok) {
+  const { tickets, teams, before_id } = await response.json();
+  renderTickets(tickets, teams, before_id);
+} else {
+  showError(response.status);
+}
+```
+
+Use the permissions on the ticket detail to decide which controls to show. The ERP rechecks access on each call. Register future customer-facing operations individually with their own contact and company policy before adding a gateway route. Candidate application status requires its own authenticated candidate-to-application relationship and a response restricted to candidate-visible fields.

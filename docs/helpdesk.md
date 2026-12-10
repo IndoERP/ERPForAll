@@ -43,6 +43,8 @@ wizard. Reopening a follow-up takes the agent to the existing document. The port
 published progress and customer references. Install the Inventory and Accounting connectors
 with demo data to inspect the damaged-delivery example.
 
+A custom frontend can use the same portal account and permissions through the [same-origin portal gateway](../integrations/portal/README.md).
+
 ### Invite contacts to one ticket
 
 A Helpdesk manager can open **Portal access** on a ticket and enable **Use named portal contacts**.
