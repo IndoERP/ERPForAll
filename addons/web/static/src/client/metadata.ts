@@ -58,6 +58,8 @@ export interface Field {
   invisible?: boolean; forceSave?: boolean;
   /** List column width from the arch (`width`), content px; absent: the width rule of the field's kind. */
   width?: { min: number; max?: number };
+  /** Initial list-column preference. The chooser can show this field. */
+  defaultHidden?: boolean;
   /** Validated per-occurrence source presentation; no execution semantics. */
   codeMode?: import("./code-editor-types.js").CodeEditorMode;
   /** Admitted selection keys for this header occurrence; current value is always retained. */
@@ -347,7 +349,7 @@ export function describeViews(raw: unknown, model: string, registryVersion: stri
       if (kind === "form") closed(node, ["kind", "record_mode", "children", ...["create", "edit", "delete", "edit_mode"].filter(key => Object.hasOwn(node, key))], "view node");
       else if (kind === "list") closed(node, ["kind", "children", ...(Object.hasOwn(node, "search_panel") ? ["search_panel"] : []), ...(Object.hasOwn(node, "page_limit") ? ["page_limit"] : []), ...(Object.hasOwn(node, "create") ? ["create"] : []), ...(Object.hasOwn(node, "edit") ? ["edit"] : []), ...(Object.hasOwn(node, "delete") ? ["delete"] : [])], "view node");
       else if (kind === "dashboard") closed(node,["kind","version","revision","items"],"dashboard node");
-      else if (kind === "field") closed(node, ["kind", "field", "widget", "options", "modifiers", "label", "force_save", ...(Object.hasOwn(node, "width") ? ["width"] : [])], "view node");
+      else if (kind === "field") closed(node, ["kind", "field", "widget", "options", "modifiers", "label", "force_save", ...(Object.hasOwn(node, "width") ? ["width"] : []), ...(type === "list" && Object.hasOwn(node, "default_hidden") ? ["default_hidden"] : [])], "view node");
       else if (kind === "widget") closed(node, ["kind", "widget", "options", "modifiers"], "view node");
       else if (kind === "button" || kind === "stat_button") closed(node, ["kind", "name", "button_type", "label", "variant", "confirm", "modifiers", ...(Object.hasOwn(node,"details")?["details"]:[]), ...(kind === "stat_button" ? ["children"] : [])], "view node");
       else if (kind === "cancel_button") closed(node, ["kind", "label", "variant", "modifiers",...(Object.hasOwn(node,"details")?["details"]:[])], "view node");
@@ -468,7 +470,8 @@ export function describeViews(raw: unknown, model: string, registryVersion: stri
           modifiers: { readonly: mods["readonly"] === null ? null : decodeAst(parseBoundedJson(JSON.stringify(mods["readonly"]))), required: mods["required"] === null ? null : decodeAst(parseBoundedJson(JSON.stringify(mods["required"]))), invisible: mods["invisible"] === null ? null : decodeAst(parseBoundedJson(JSON.stringify(mods["invisible"]))) },
           ...(widget === "statusbar" ? { statusbarVisible, statusbarFolded, statusbarClickable } : {}),
           ...(widget === "code" ? { codeMode: codeEditorMode(options["mode"]) } : {}),
-          ...(Object.hasOwn(node, "width") ? { width: columnWidth(node["width"]) } : {}) };
+          ...(Object.hasOwn(node, "width") ? { width: columnWidth(node["width"]) } : {}),
+          ...(Object.hasOwn(node, "default_hidden") ? { defaultHidden: boolean(node["default_hidden"], "column default") } : {}) };
         if (statistic && (!occurrence.readonly || occurrence.forceSave)) throw new ClientError("server", "Smart-button statistics must be readonly.");
         // The count provider calls COUNT; loading this O2M into state would materialize ids.
         // An ordinary occurrence of the same relation is still selected by its own node.

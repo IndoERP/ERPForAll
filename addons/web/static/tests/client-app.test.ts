@@ -4,7 +4,9 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { registerClientAction, registerFieldWidget, registerDebugItemProvider, configureClientTemplates, registerCommandCategory, commandCategories, registerCommandProvider, commandProviders, resolveFieldWidget } from "../src/client/registry.js";
 import { RecordForm } from "../src/client/record-form.js";
 import { HumanApp } from "../src/client/app.js";
-import { describeViews } from "../src/client/metadata.js";
+import { describeViews, type Field } from "../src/client/metadata.js";
+import { columnChoices } from "../src/client/column-choices.js";
+import { PopoverService } from "../src/client/popover.js";
 import { ClientError } from "../src/client/transport.js";
 import * as panelRecovery from "../src/client/panel-recovery.js";
 import { getActiveCommandPalette } from "../src/client/command-palette.js";
@@ -898,15 +900,16 @@ test.each(["plain", "grouped"])("a %s list keeps invisible cells empty and opens
   ] };
   const views = { ...description, fields: { "test.note": { ...fields,
     amount: { ...fields.name, type: "integer", label: "Amount" }, visibility: { ...fields.name, label: "Visibility" },
+    source: { ...fields.name, label: "Source" },
   } }, views: description.views.map(view => view.type !== "list" ? view : {
-    ...view, nodes: [{ kind: "list", children: [1, 2] },
+    ...view, nodes: [{ kind: "list", children: [1, 2, 3] },
       { ...view.nodes[1], field: { model: "test.note", name: "amount" }, widget: "integer", label: "Amount", modifiers: { readonly: null, required: null, invisible } },
-      view.nodes[1]],
+      view.nodes[1], { ...view.nodes[1], field: { model: "test.note", name: "source" }, label: "Source", default_hidden: true }],
   }) };
   const action = { wire_major: 1, id: 20, name: "Notes", model: "test.note", target: "current",
     views: [{ id: 2, type: "list" }, { id: 1, type: "form" }], domain: null, context: null };
-  const records = [{ id: 5, name: "Private note", amount: 999, visibility: "private" },
-    { id: 6, name: "Public note", amount: 42, visibility: "public" }];
+  const records = [{ id: 5, name: "Private note", source: "Website", amount: 999, visibility: "private" },
+    { id: 6, name: "Public note", source: "Website", amount: 42, visibility: "public" }];
   const render = vi.spyOn(resolveFieldWidget("integer", "list"), "render");
   const calls: { path: string; body: Record<string, unknown> }[] = [];
   vi.stubGlobal("fetch", vi.fn(async (path: string, init: RequestInit) => {
@@ -938,7 +941,8 @@ test.each(["plain", "grouped"])("a %s list keeps invisible cells empty and opens
 
   root.querySelector<HTMLButtonElement>('[aria-label="Choose columns"]')!.click();
   const options = document.querySelector(".column-choices")!;
-  expect(options.textContent).toBe("Name");
+  expect(options.textContent).toBe("NameSource");
+  expect(options.querySelectorAll("input")[1]!.checked).toBe(false);
   const option = options.querySelector("input")!;
   option.click();
   expect(row(5).querySelector("[data-record-open]")?.getAttribute("aria-label")).toBe("Open record 5");
@@ -946,6 +950,36 @@ test.each(["plain", "grouped"])("a %s list keeps invisible cells empty and opens
   option.click();
   row(5).querySelector<HTMLButtonElement>("[data-record-open]")!.click();
   await vi.waitFor(() => expect(entryUrl().search).toContain("id=5"));
+});
+
+test("optional columns use their view defaults and retain scoped choices across visits", () => {
+  const field = (name: string, extra: Partial<Field> = {}): Field => ({
+    name, kind: "char", label: name, readonly: false, required: false,
+    selection: null, relation: null, relationField: null, ...extra,
+  });
+  const fields = [field("source", { defaultHidden: true }), field("name"), field("region"), field("secret", { invisible: true })];
+  const scope = "optional-columns-test";
+  const key = `erpforall.columns.${scope}`;
+  const report = vi.fn();
+  const popovers = new PopoverService(document.body, report);
+  const makeChoices = () => columnChoices(fields, scope, popovers, () => {}, report);
+  const names = () => makeChoices().visible().map(value => value.name);
+  const cell = document.createElement("th"); document.body.append(cell);
+  try {
+    expect(names()).toEqual(["name", "region"]);
+    localStorage.setItem(key, JSON.stringify(["region", "name", "secret"]));
+    expect(names()).toEqual(["name"]);
+    const choices = makeChoices(); choices.attach(cell);
+    cell.querySelector("button")!.click();
+    const labels = Array.from(document.querySelectorAll(".column-choices label"));
+    expect(labels.map(label => label.textContent)).toEqual(["source", "region"]);
+    labels[0]!.querySelector("input")!.click();
+    choices.dispose();
+    expect(names()).toEqual(["source", "name"]);
+    expect(report).not.toHaveBeenCalled();
+  } finally {
+    popovers.dispose(); cell.remove(); localStorage.removeItem(key);
+  }
 });
 
 test("one Actions menu beside the list title offers wrapping, selection actions and permitted file operations", async () => {

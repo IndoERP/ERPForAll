@@ -838,9 +838,17 @@ fn classify<'a, N: Node<'a>>(
                     "context",
                     "nolabel",
                     "width",
+                    "optional",
                 ],
             )?;
             boolean(node, "nolabel", false)?;
+            if let Some(optional) = node.attr("optional")
+                && (key != "list" || !matches!(optional, "show" | "hide"))
+            {
+                return Err(invalid(
+                    "The 'optional' attribute accepts 'show' or 'hide' on list columns.",
+                ));
+            }
             if node.attr("width").is_some() && key != "list" {
                 return Err(invalid(
                     "The 'width' attribute sets a list column's width; only list views admit it.",
@@ -2282,6 +2290,9 @@ fn build_entry<'a, N: Node<'a>>(
                     object.set("force_save", |value| {
                         value.boolean(boolean(node, "force_save", false)?)
                     })?;
+                    if node.attr("optional") == Some("hide") {
+                        object.set("default_hidden", |value| value.boolean(true))?;
+                    }
                     if let Some((min, max)) = column_width(node)? {
                         object.set("width", |value| {
                             value.object(|object| {
@@ -4538,6 +4549,28 @@ mod tests {
     }
 
     /// views are refused by name)
+    #[test]
+    fn optional_list_columns_emit_a_default_only_for_hide() {
+        let view = fixture(r#"<list><field name="name"/><field name="count" optional="hide"/><field name="state" optional="show"/></list>"#, "list").unwrap();
+        assert!(view["nodes"][1].get("default_hidden").is_none());
+        assert_eq!(view["nodes"][2]["default_hidden"], true);
+        assert!(view["nodes"][3].get("default_hidden").is_none());
+        assert!(
+            fixture(
+                r#"<list><field name="name" optional="false"/></list>"#,
+                "list"
+            )
+            .is_err()
+        );
+        assert!(
+            fixture(
+                r#"<form><field name="name" optional="hide"/></form>"#,
+                "form"
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn builtin_h18_list_column_width_is_admitted_and_validated() {
         let value = fixture(
