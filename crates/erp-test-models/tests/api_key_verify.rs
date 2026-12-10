@@ -1450,3 +1450,45 @@ async fn detached_writers_keep_admission_binding_when_every_auth_is_reconstructe
         1
     );
 }
+
+#[tokio::test]
+async fn form_key_reconstructs_exact_create_fields_and_cannot_authorize_deferred_actions() {
+    let w = world().await;
+    let uid = user_with_password(&w.h, "integration", "pw").await;
+    let def = erp_orm::IntakeDefinition {
+        fields: [("res.partner".into(), vec!["name".into()])].into(),
+        per_minute: Some(2),
+        origin: Some("https://forms.erpforall.example.id".into()),
+    };
+    let policy = erp_orm::IntakeAccess::new(def).unwrap();
+    let (id, key) = issue_with(&w, uid, |req| req.with_intake(policy.clone()).unwrap()).await;
+    let mut begun = w
+        .auth
+        .begin_api_key(request(key.expose()), CredentialOptions::new())
+        .await
+        .unwrap()
+        .tx;
+    let caller = begun.env().principal().clone();
+    let scope = caller.scope().unwrap();
+    assert_eq!(scope.intake(), Some(&policy));
+    assert!(scope.methods().allows("create") && !scope.methods().allows("read"));
+    assert!(
+        erp_security::auth::apikey_manage::background_user_key_for(
+            &caller,
+            "res.partner",
+            "create"
+        )
+        .is_err()
+    );
+    assert!(
+        erp_security::auth::apikey_manage::require_background_user_key_for(
+            &mut begun,
+            id,
+            "res.partner",
+            "create"
+        )
+        .await
+        .is_err()
+    );
+    begun.rollback().await.unwrap();
+}

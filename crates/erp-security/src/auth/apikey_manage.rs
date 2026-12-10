@@ -69,6 +69,7 @@ fn capture_background_key(
             }),
             Some(scope),
         ) if *id == scope.key()
+            && scope.intake().is_none()
             && !scope.read_only()
             && permits_action(scope.models(), scope.methods(), action) =>
         {
@@ -118,7 +119,7 @@ async fn recheck_background_key(
             &format!(
                 "SELECT k.models, k.methods
         FROM res_users_apikeys k
-        WHERE k.id=$1 AND k.user_id=$2 AND ({RPC_USER_AUTHORITY})
+        WHERE k.id=$1 AND k.user_id=$2 AND k.intake_policy IS NULL AND ({RPC_USER_AUTHORITY})
           AND (k.expiration_date IS NULL OR k.expiration_date >= now() AT TIME ZONE 'UTC')
           AND EXISTS (SELECT 1 FROM res_users u WHERE u.id=k.user_id AND u.active IS TRUE)
         FOR SHARE OF k"

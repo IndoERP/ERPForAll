@@ -2,6 +2,7 @@
 //! a transaction of the right kind, the call, the result, the commit, retries and the error body.
 
 mod assistant;
+mod intake;
 #[cfg(test)]
 mod session_secret_tests;
 
@@ -309,6 +310,7 @@ pub struct RpcCall {
     callback: bool,
     route: std::result::Result<Route, RpcFailure>,
     body: Vec<u8>,
+    origin: Option<String>,
     caller: Caller,
     carried: CarriedContext,
     idempotency_key: Option<IdempotencyKey>,
@@ -337,6 +339,7 @@ impl RpcCall {
             assistant_company: None,
             callback: false,
             route: Route::parse_json2(path),
+            origin: None,
             body: body.into(),
             caller,
             carried: CarriedContext::none(),
@@ -437,6 +440,13 @@ impl RpcCall {
     #[must_use]
     pub fn client_address(mut self, address: std::net::IpAddr) -> Self {
         self.request = Some(erp_orm::RequestInfo::new(address));
+        self
+    }
+
+    /// The single Origin header received by the HTTP transport, independent of RPC context.
+    #[must_use]
+    pub fn origin(mut self, origin: Option<&str>) -> Self {
+        self.origin = origin.map(str::to_owned);
         self
     }
 
@@ -637,6 +647,7 @@ struct Plan<'a> {
     principal: Principal,
     // Retries and credential refreshes share the immutable parsed request.
     bound: &'a Bound,
+    origin: Option<&'a str>,
     key: Option<&'a IdempotencyKey>,
     request_digest: Option<[u8; 32]>,
     /// Only for keyed calls (the binding encoding costs an allocation).
@@ -1133,6 +1144,9 @@ impl RpcService {
             &call.carried,
         )
         .map_err(plain)?;
+        if let Some(scope) = principal.scope().filter(|s| s.intake().is_some()) {
+            intake::check(scope, &orm, route, &bound, call.origin.as_deref()).map_err(plain)?;
+        }
         if call.callback
             && (!matches!(&bound.context_json, json::Json::Object(values) if values.is_empty())
                 || bound.html_validation.reports())
@@ -1325,6 +1339,7 @@ impl RpcService {
                 .map(|_| idempotency::binding_digest(&principal.binding_bytes())),
             principal,
             bound: &bound,
+            origin: call.origin.as_deref(),
             key: call.idempotency_key.as_ref(),
             request_digest,
             correlation: call.correlation.as_ref(),
@@ -2029,6 +2044,13 @@ impl RpcService {
         plan: &Plan<'_>,
         attempt_no: u32,
     ) -> std::result::Result<Work, RpcFailure> {
+        let intake = plan
+            .principal
+            .scope()
+            .and_then(|scope| scope.intake().map(|policy| (scope, policy)));
+        let intake_rows = intake
+            .map(|(scope, _)| intake::check(scope, orm, plan.route, plan.bound, plan.origin))
+            .transpose()?;
         let admission = if let Some(gate) = &self.attempt_gate {
             gate.check(
                 tx,
@@ -2130,7 +2152,11 @@ impl RpcService {
         if let Some((hook, call)) = &hook {
             hook.before_body(tx, call).await?;
         }
+        if let (Some((scope, policy)), Some(rows)) = (intake, intake_rows) {
+            intake::charge(tx, scope, policy, rows).await?;
+        }
         let model = tx.env().records(plan.route.model())?;
+        let model_name = model.spec().name;
         let model = if plan.mcp_business.is_some() && plan.route.method() == "formatted_read_group"
         {
             model.with_group_relation_ids()
@@ -2145,6 +2171,9 @@ impl RpcService {
             .call(tx, records, plan.bound.args.clone())
             .await
             .map_err(|e| binding::bind_failure(plan.route, e))?;
+        if let (Some((scope, _)), Some(rows)) = (intake, intake_rows) {
+            intake::audit(tx, scope, model_name, rows, &value)?;
+        }
         // Stored computes can add sanitation reports while flushing. Finish admission
         // before constructing the response whose bytes are stored with COMMIT.
         tx.flush().await?;

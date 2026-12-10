@@ -59,6 +59,7 @@ pub struct IssueRequest {
     name: Box<str>,
     expiry: Expiry,
     access: KeyAccess,
+    intake: Option<erp_orm::IntakeAccess>,
 }
 /// Optional restrictions on a native connection. Absent allowlists permit every otherwise available
 /// model or method. A supplied list must be nonempty and contain exact identifiers.
@@ -222,8 +223,21 @@ impl IssueRequest {
                 "Restricted RPC keys require the RPC audience and an expiry.",
             ));
         }
+        if self.intake.is_some() {
+            return Err(Error::validation(
+                "Create-only authority cannot be widened.",
+            ));
+        }
         self.access = KeyAccess::new(false, Some(models), Some(methods))?;
         Ok(self)
+    }
+
+    /// Issue a create-only form integration using the subject’s own record access.
+    pub fn with_intake(self, intake: erp_orm::IntakeAccess) -> Result<Self> {
+        let models = intake.definition().fields.keys().cloned().collect();
+        let mut request = self.with_rpc_allowlist(models, vec!["create".to_owned()])?;
+        request.intake = Some(intake);
+        Ok(request)
     }
 
     fn validated(
@@ -261,6 +275,7 @@ impl IssueRequest {
             name: name.into(),
             expiry,
             access: KeyAccess::default(),
+            intake: None,
         })
     }
 }
@@ -454,6 +469,19 @@ pub async fn issue(
     let allow_custom_lifetime =
         subject_system && !(request.scope == KeyScope::Rpc && request.access.models.is_some());
     validate_expiry(expiry, now, allow_custom_lifetime, maximum)?;
+    if let Some(intake) = &request.intake {
+        for model in intake.definition().fields.keys() {
+            let spec = tx
+                .registry()
+                .model(model)
+                .ok_or_else(|| Error::validation("An intake model is unavailable."))?;
+            if intake.fields_for(spec).is_none() {
+                return Err(Error::validation(
+                    "Intake fields must be writable scalar fields on the selected model.",
+                ));
+            }
+        }
+    }
     let secret = GeneratedApiKey::generate()?;
     let token = secret.token();
     let prefix: Box<str> = token.display_prefix().into();
@@ -478,6 +506,10 @@ pub async fn issue(
                     .methods
                     .as_ref()
                     .map(|v| serde_json::json!(v)),
+                &request
+                    .intake
+                    .as_ref()
+                    .map(|p| serde_json::json!(p.definition())),
             ],
         )
         .await?;
@@ -605,11 +637,11 @@ const MICROS_PER_SECOND: i64 = 1_000_000;
 
 const INSERT_SQL: &str = "INSERT INTO res_users_apikeys
 (name,user_id,created_by,kind,scope,digest,digest_kid,prefix,models,methods,
- read_only,capabilities,expiration_date,create_date)
+ read_only,capabilities,expiration_date,create_date,intake_policy)
 VALUES($1,$2,$3,CASE WHEN $8::bool THEN 'agent' ELSE 'user' END,
        CASE WHEN $8 THEN 'mcp' ELSE 'rpc' END,$4,$5,$6,$10::jsonb,$11::jsonb,$9::bool,
        CASE WHEN $8 THEN 'none' ELSE 'subject' END,
-       $7::timestamp,now() AT TIME ZONE 'utc') RETURNING id::int8, user_id::int8, created_by::int8, kind, scope, read_only,
+       $7::timestamp,now() AT TIME ZONE 'utc',$12::jsonb) RETURNING id::int8, user_id::int8, created_by::int8, kind, scope, read_only,
  capabilities, expiration_date, jsonb_array_length(models), jsonb_array_length(methods)";
 
 pub(super) const POLICY_SQL: &str = r#"

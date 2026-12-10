@@ -437,6 +437,7 @@ BEGIN
       ('apikey_capabilities', 'CHECK (capabilities IN (''none'', ''subject''))'),
       ('apikey_user', 'CHECK (kind <> ''user'' OR (NOT read_only AND capabilities = ''subject'' AND ((models IS NULL AND methods IS NULL) OR (models IS NOT NULL AND methods IS NOT NULL AND digest IS NOT NULL AND legacy_hash IS NULL AND expiration_date IS NOT NULL))))'),
       ('apikey_mcp', 'CHECK (scope <> ''mcp'' OR (kind = ''agent'' AND capabilities = ''none''))'),
+      ('apikey_intake', 'CHECK (intake_policy IS NULL OR (kind=''user'' AND scope=''rpc'' AND digest IS NOT NULL AND expiration_date IS NOT NULL AND models IS NOT NULL AND methods=''["create"]''::jsonb AND jsonb_typeof(intake_policy)=''object'' AND octet_length(intake_policy::text)<=32768))'),
       ('apikey_prefix', 'CHECK (char_length(prefix) = 8)'),
       ('apikey_name', 'CHECK (octet_length(name) BETWEEN 1 AND 128 AND length(btrim(name)) > 0)'),
       ('apikey_models', 'CHECK (models IS NULL OR jsonb_typeof(models) = ''array'')'),
@@ -492,7 +493,7 @@ END $$;
 "#) };
 }
 const API_KEY_AFTER_MODELS_DDL: &str = api_key_validation_ddl!(
-    "ALTER TABLE res_users_apikeys ADD COLUMN IF NOT EXISTS digest bytea;",
+    "ALTER TABLE res_users_apikeys ADD COLUMN IF NOT EXISTS digest bytea, ADD COLUMN IF NOT EXISTS intake_policy jsonb, ADD COLUMN IF NOT EXISTS intake_minute timestamptz, ADD COLUMN IF NOT EXISTS intake_count integer;",
     "EXECUTE format('ALTER TABLE res_users_apikeys ADD CONSTRAINT %I %s', c.name, c.definition);",
     "EXECUTE format('ALTER TABLE res_users_apikeys DROP CONSTRAINT %I, ADD CONSTRAINT %I %s', c.name, c.name, c.definition);"
 );

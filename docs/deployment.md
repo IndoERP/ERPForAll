@@ -330,6 +330,35 @@ edits and protection switches for one UTC day. Each entry includes the subject, 
 affected IDs or switch state. Use the returned `before` cursor with the same day for the
 next page. The route uses the dedicated audit reader connection configured above.
 
+
+## Create-only form connections
+
+A form backend can request a finite-lived RPC key at `POST /erp/session/api-key` using
+the same `db`, `login`, `password`, and `device_name` parameters as a device connection.
+Set `audience` to `rpc` and include an `intake_access` object. For example:
+
+```json
+{
+  "fields": {"hr.applicant": ["name", "job_id", "email", "phone"]},
+  "origin": "https://forms.erpforall.example.id",
+  "per_minute": 30
+}
+```
+
+The subject needs create permission in the intended company. Registration validates the
+installed fields. The connection accepts named scalar fields, including many2one IDs, on
+`POST /erp/json/2/<model>/create`. Submit one object or an array of up to 256 objects
+in `vals_list`. Each supplied field must appear in that model’s list. The ERP supplies
+ordinary model defaults. Caller-provided context and relational commands are refused.
+
+Keep the bearer on the form backend. The optional `origin` requires one exact HTTP
+Origin header. Signed server-to-server callbacks omit this option because their transport
+rejects Origin. With `per_minute`, every application node shares a database counter of
+successfully created records per UTC minute. Quota exhaustion returns HTTP 429. A
+successful idempotency replay consumes no additional quota. The audit entry for each
+successful create includes a `form/record.created` event per record with the API key ID,
+technical model, and created ID. Revoking the connection prevents further authenticated requests.
+
 ## Encrypted fields
 
 A `char`, `text`, `integer`, `float`, `monetary` or `date` field declared `encrypted = true`

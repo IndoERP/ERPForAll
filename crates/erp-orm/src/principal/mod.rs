@@ -19,7 +19,9 @@ mod capability;
 mod elevation;
 mod error;
 mod ids;
+mod intake;
 mod scope;
+pub use intake::{IntakeAccess, IntakeDefinition};
 pub(crate) mod switch;
 
 use std::num::NonZeroU64;
@@ -647,6 +649,21 @@ impl Principal {
                 put("scope.read_only", if scope.read_only() { "1" } else { "0" });
                 put("scope.models", &scope.models().encode());
                 put("scope.methods", &scope.methods().encode());
+                if let Some(intake) = scope.intake() {
+                    let config = intake.definition();
+                    for (model, fields) in &config.fields {
+                        put("intake.model", model);
+                        for field in fields {
+                            put("intake.field", field);
+                        }
+                    }
+                    if let Some(origin) = &config.origin {
+                        put("intake.origin", origin);
+                    }
+                    if let Some(rate) = config.per_minute {
+                        put("intake.per_minute", &rate.to_string());
+                    }
+                }
             }
         }
         let companies: Vec<String> = self

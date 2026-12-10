@@ -2,8 +2,8 @@
 //! dispatch, and whether it is read-only ORM-wide. The key side (issue, storage, expiry) is
 //! 's; this is the value the principal carries.
 
-use super::error::PrincipalError;
 use super::ids::{ApiKeyId, truncate};
+use super::{IntakeAccess, error::PrincipalError};
 
 /// Most model or method names one scope lists.
 pub const MAX_SCOPE_ENTRIES: usize = 4_096;
@@ -155,6 +155,7 @@ pub struct Scope {
     models: ModelAllow,
     methods: MethodAllow,
     read_only: bool,
+    intake: Option<IntakeAccess>,
 }
 
 impl Scope {
@@ -166,7 +167,13 @@ impl Scope {
             models: None,
             methods: None,
             read_only: false,
+            intake: None,
         }
+    }
+
+    /// Create-only, per-model restrictions when the owner issued a form integration key.
+    pub fn intake(&self) -> Option<&IntakeAccess> {
+        self.intake.as_ref()
     }
 
     /// The key.
@@ -204,6 +211,7 @@ pub struct ScopeBuilder {
     models: Option<ModelAllow>,
     methods: Option<MethodAllow>,
     read_only: bool,
+    intake: Option<IntakeAccess>,
 }
 
 impl ScopeBuilder {
@@ -216,6 +224,12 @@ impl ScopeBuilder {
     /// The method allowlist (required).
     pub fn methods(mut self, methods: MethodAllow) -> Self {
         self.methods = Some(methods);
+        self
+    }
+
+    /// Restrict a user key to creating records using the supplied fields.
+    pub fn intake(mut self, policy: IntakeAccess) -> Self {
+        self.intake = Some(policy);
         self
     }
 
@@ -247,12 +261,22 @@ impl ScopeBuilder {
         let Some(methods) = self.methods else {
             return Err(invalid("the method allowlist is not set".to_owned()));
         };
+        if let Some(policy) = &self.intake
+            && (self.read_only
+                || models != ModelAllow::named(policy.definition().fields.keys())?
+                || methods != MethodAllow::named(["create"])?)
+        {
+            return Err(invalid(
+                "An intake key requires its declared models and only create.".into(),
+            ));
+        }
         Ok(Scope {
             key: self.key,
             name: self.name.into_boxed_str(),
             models,
             methods,
             read_only: self.read_only,
+            intake: self.intake,
         })
     }
 }

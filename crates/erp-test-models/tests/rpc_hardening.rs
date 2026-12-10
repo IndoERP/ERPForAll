@@ -380,3 +380,89 @@ async fn carried_context_is_part_of_the_request_digest() {
     );
     h.cleanup().await.unwrap();
 }
+
+#[tokio::test]
+async fn intake_create_applies_per_model_fields_origin_quota_and_audits_committed_ids() {
+    use erp_orm::{ApiKeyId, IntakeAccess, IntakeDefinition, MethodAllow, Scope};
+    let h = harness().await;
+    // This small dispatch registry carries base_users rather than the credential store.
+    // Credential issuance and resolution use the full base schema in api_key_verify.
+    sql_batch(&h,"CREATE TABLE res_users_apikeys(id bigint PRIMARY KEY,intake_policy jsonb,intake_minute timestamptz,intake_count int); INSERT INTO res_users_apikeys(id,intake_policy) VALUES(8,'{}')").await;
+    let model = "test_rpc.model_b";
+    let origin = "https://forms.erpforall.example.id";
+    let policy = IntakeAccess::new(IntakeDefinition {
+        fields: [(model.into(), vec!["name".into(), "value".into()])].into(),
+        origin: Some(origin.into()),
+        per_minute: Some(2),
+    })
+    .unwrap();
+    let scope = Scope::builder(ApiKeyId::new(8).unwrap(), "test form")
+        .models(ModelAllow::named([model]).unwrap())
+        .methods(MethodAllow::named(["create"]).unwrap())
+        .intake(policy)
+        .build()
+        .unwrap();
+    let request = |body: &str, o: Option<&str>| {
+        RpcCall::json2(
+            "/json/2/test_rpc.model_b/create",
+            body.as_bytes().to_vec(),
+            alice_key(scope.clone()),
+        )
+        .origin(o)
+    };
+    let data = r#"{"vals_list":[{"name":"A","value":1},{"name":"B","value":2}]}"#;
+    assert_eq!(h.service().call(request(data, None)).await.status(), 403);
+    assert_eq!(
+        h.service()
+            .call(request(
+                data,
+                Some("https://elsewhere.erpforall.example.id")
+            ))
+            .await
+            .status(),
+        403
+    );
+    for rejected in [
+        r#"{"vals_list":{"name":"C","value":1,"extra":false}}"#,
+        r#"{"vals_list":{"name":"C","value":1},"context":{"default_name":"C"}}"#,
+        r#"{"vals_list":{"name":[],"value":2}}"#,
+    ] {
+        assert_eq!(
+            h.service()
+                .call(request(rejected, Some(origin)))
+                .await
+                .status(),
+            403
+        );
+    }
+    let idem = erp_rpc::IdempotencyKey::parse("intake-batch").unwrap();
+    let call = || request(data, Some(origin)).idempotency_key(idem.clone());
+    let success = h.service().call(call()).await;
+    assert_eq!(success.status(), 200);
+    let ids: Vec<i64> = serde_json::from_slice(success.body()).unwrap();
+    assert_eq!(ids.len(), 2);
+    assert!(h.service().call(call()).await.replayed());
+    assert_eq!(
+        h.service()
+            .call(request(
+                r#"{"vals_list":{"name":"C","value":1}}"#,
+                Some(origin)
+            ))
+            .await
+            .status(),
+        429
+    );
+    assert_eq!(
+        sql_one(
+            &h,
+            "SELECT intake_count::text FROM res_users_apikeys WHERE id=8"
+        )
+        .await,
+        "2"
+    );
+    for id in ids {
+        let n=sql_one(&h,&format!("SELECT count(*)::text FROM erp_event.ir_audit_entry WHERE actor_id=8 AND events @> '[{{\"type\":\"form\",\"event\":\"record.created\",\"model\":\"test_rpc.model_b\",\"key\":8,\"record\":{id}}}]'::jsonb")).await;
+        assert_eq!(n, "1");
+    }
+    h.cleanup().await.unwrap();
+}

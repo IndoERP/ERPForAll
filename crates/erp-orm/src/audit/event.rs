@@ -536,6 +536,12 @@ impl AttachmentIdentityRebased {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AuthEvent {
+    /// A form key created a record. The event contains only the technical model and identifiers.
+    IntakeCreated {
+        key: ApiKeyId,
+        model: &'static str,
+        record: i64,
+    },
     /// A user's group membership changed.
     MembershipChanged {
         user: i64,
@@ -624,6 +630,9 @@ impl AuthEvent {
     /// The event as the JSON object stored in the `events` array: stable keys, integers only.
     pub(crate) fn to_json(&self) -> Value {
         match self {
+            Self::IntakeCreated { key, model, record } => {
+                json!({"type":"form","event":"record.created","key":key.get(),"model":model,"record":record})
+            }
             Self::VaultChanged {
                 vault,
                 operation,

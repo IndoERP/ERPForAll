@@ -247,12 +247,12 @@ pub use partition::{
 pub use principal::{
     ActiveCompanySet, Actor, ApiKeyId, BindingKey, BlockId, CAPABILITIES, Capability,
     CompanyContext, CompanyId, Elevation, ElevationKey, ElevationScope, FieldAllow, GrantBinding,
-    GroupId, GroupSet, GroupSetId, IdKind, KeyKind, KindClass, LinkId, MAX_CAPABILITY_LEN,
-    MAX_ELEVATION_ITEMS, MAX_ITEM_ENTRIES, MAX_KEY_NAME_LEN, MAX_SCOPE_ENTRIES, MAX_SCOPE_NAME_LEN,
-    MAX_XML_ID_LEN, MethodAllow, ModelAllow, OperationSet, Principal, PrincipalBinding,
-    PrincipalBuilder, PrincipalError, PrincipalHint, PrincipalKind, PrincipalShape, QualifiedXmlId,
-    Resolution, ResolutionEpoch, SUPERUSER_ID, Scope, ScopeBuilder, ScopeItem, SnapshotId,
-    TxSerial, UserId, missing_reset_target, registered_capability,
+    GroupId, GroupSet, GroupSetId, IdKind, IntakeAccess, IntakeDefinition, KeyKind, KindClass,
+    LinkId, MAX_CAPABILITY_LEN, MAX_ELEVATION_ITEMS, MAX_ITEM_ENTRIES, MAX_KEY_NAME_LEN,
+    MAX_SCOPE_ENTRIES, MAX_SCOPE_NAME_LEN, MAX_XML_ID_LEN, MethodAllow, ModelAllow, OperationSet,
+    Principal, PrincipalBinding, PrincipalBuilder, PrincipalError, PrincipalHint, PrincipalKind,
+    PrincipalShape, QualifiedXmlId, Resolution, ResolutionEpoch, SUPERUSER_ID, Scope, ScopeBuilder,
+    ScopeItem, SnapshotId, TxSerial, UserId, missing_reset_target, registered_capability,
 };
 pub use read::{BoundedBinary, ContentBinary, Load, read_value};
 pub use read_group::{Granularity, GroupValue, Groups, ReadGroup, ReadGroupingSets, RecordsAs};

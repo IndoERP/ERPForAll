@@ -41,6 +41,8 @@ struct Exchange {
     device_name: String,
     #[serde(default, deserialize_with = "access_if_present")]
     mcp_access: Option<RequestedAccess>,
+    #[serde(default, deserialize_with = "when_present")]
+    intake_access: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -81,8 +83,12 @@ fn when_present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
     T::deserialize(de).map(Some)
 }
 
+enum ConnectionAuthority {
+    Mcp(McpAccess),
+    Intake(erp_orm::IntakeAccess),
+}
 struct RequestedConnection {
-    access: McpAccess,
+    access: ConnectionAuthority,
     expires: Option<DateTime>,
 }
 impl RequestedAccess {
@@ -112,8 +118,9 @@ impl RequestedAccess {
             })
             .transpose()?;
         Ok(RequestedConnection {
-            access: McpAccess::new(self.read_only, self.models, self.methods)
-                .map_err(issue_refusal)?,
+            access: ConnectionAuthority::Mcp(
+                McpAccess::new(self.read_only, self.models, self.methods).map_err(issue_refusal)?,
+            ),
             expires,
         })
     }
@@ -166,11 +173,27 @@ pub(super) async fn exchange(
         return Err(refuse(StatusCode::BAD_REQUEST, "Database not found."));
     }
     validate_device_name(&request.device_name)?;
-    let restrictions = request
+    let mut restrictions = request
         .mcp_access
         .take()
         .map(|scope| scope.checked(request.audience))
         .transpose()?;
+    if let Some(object) = request.intake_access.take() {
+        if restrictions.is_some() || !matches!(request.audience, Audience::Rpc) {
+            return Err(refuse(
+                StatusCode::BAD_REQUEST,
+                "Form intake requires the RPC audience.",
+            ));
+        }
+        let definition = serde_json::from_value(serde_json::Value::Object(object))
+            .map_err(|_| refuse(StatusCode::BAD_REQUEST, "Invalid form intake definition."))?;
+        let policy = erp_orm::IntakeAccess::new(definition)
+            .map_err(|_| refuse(StatusCode::BAD_REQUEST, "Invalid form intake definition."))?;
+        restrictions = Some(RequestedConnection {
+            access: ConnectionAuthority::Intake(policy),
+            expires: None,
+        });
+    }
     let agent = header(headers, "user-agent")?.map(str::to_owned);
     let correlation = request_id.map(|id| id.as_str().to_owned());
     // Authentication, key issuance and ending the temporary browser session all run inside one
@@ -275,9 +298,11 @@ async fn issue_key(
     }
     .map_err(issue_refusal)?;
     let request = if let Some(restrictions) = restrictions {
-        request
-            .with_mcp_access(restrictions.access)
-            .map_err(issue_refusal)?
+        match restrictions.access {
+            ConnectionAuthority::Mcp(access) => request.with_mcp_access(access),
+            ConnectionAuthority::Intake(access) => request.with_intake(access),
+        }
+        .map_err(issue_refusal)?
     } else {
         request
     };

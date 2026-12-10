@@ -224,7 +224,8 @@ SELECT {},
        (k.last_used_at IS NULL
         OR k.last_used_at < (now() AT TIME ZONE 'utc') - make_interval(secs => {secs})),
        CASE WHEN octet_length(k.models::text)<=16384 THEN k.models END,
-       CASE WHEN octet_length(k.methods::text)<=16384 THEN k.methods END, k.read_only
+       CASE WHEN octet_length(k.methods::text)<=16384 THEN k.methods END, k.read_only,
+       CASE WHEN octet_length(k.intake_policy::text)>32768 THEN 'false'::jsonb ELSE k.intake_policy END
   FROM (SELECT * FROM res_users_apikeys
          WHERE EXISTS(SELECT FROM eligible)
            AND scope=$3::text
@@ -235,12 +236,12 @@ SELECT {},
          LIMIT 2) k
   JOIN res_users u ON u.id=k.user_id
 UNION ALL
-SELECT cookie.*, NULL::int8, NULL::text, NULL::text, NULL::boolean, 1::int4, NULL::int4, NULL::float8, NULL::boolean, NULL::jsonb, NULL::jsonb, NULL::boolean FROM cookie
+SELECT cookie.*, NULL::int8, NULL::text, NULL::text, NULL::boolean, 1::int4, NULL::int4, NULL::float8, NULL::boolean, NULL::jsonb, NULL::jsonb, NULL::boolean, NULL::jsonb FROM cookie
 UNION ALL
 SELECT NULL::int8, NULL::boolean, NULL::int8, NULL::int8[], NULL::int8[],
        NULL::text, NULL::int8, NULL::text, NULL::bytea, NULL::int2,
        NULL::float8, NULL::float8, NULL::float8, NULL::float8, NULL::text, NULL::text{pad},
-       NULL::int8, NULL::text, NULL::text, NULL::boolean, 2::int4, failures, elapsed, NULL::boolean, NULL::jsonb, NULL::jsonb, NULL::boolean
+       NULL::int8, NULL::text, NULL::text, NULL::boolean, 2::int4, failures, elapsed, NULL::boolean, NULL::jsonb, NULL::jsonb, NULL::boolean, NULL::jsonb
   FROM address_throttle"#,
         resolver.subject_columns()
     )
@@ -458,12 +459,19 @@ impl CredentialCheck for KeyCheck<'_> {
         )
         .map_err(|_| stored_authority())?
         .into_authority()?;
-        let scope = Scope::builder(id, name)
+        let mut scope = Scope::builder(id, name)
             .models(models)
             .methods(methods)
-            .read_only(read_only)
-            .build()
-            .map_err(|_| stored_authority())?;
+            .read_only(read_only);
+        if let Some(raw) = col::<Option<serde_json::Value>>(row, first + 11)? {
+            if agent_key {
+                return Err(stored_authority());
+            }
+            let definition = serde_json::from_value(raw).map_err(|_| stored_authority())?;
+            scope = scope
+                .intake(erp_orm::IntakeAccess::new(definition).map_err(|_| stored_authority())?);
+        }
+        let scope = scope.build().map_err(|_| stored_authority())?;
         if cookie_user.is_some_and(|uid| uid != principal.subject()) {
             return denied(
                 Error::access("Session user does not match the used apikey."),
