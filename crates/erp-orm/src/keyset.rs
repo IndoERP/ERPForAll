@@ -313,7 +313,7 @@ impl Records {
         if !self.env().su() {
             tx.prepare_access(self.env()).await?;
         }
-        let mut columns = crate::search::checked_columns(tx, self.env(), spec, &opts.fetch)?;
+        let mut columns = crate::search::checked_columns(tx, self.env(), spec, &opts.fetch).await?;
         let search = SearchOptions {
             offset: 0,
             limit: Some(limit),

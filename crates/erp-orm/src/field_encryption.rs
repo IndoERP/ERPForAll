@@ -47,6 +47,9 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 mod blind;
 mod sync;
+mod vault;
+pub use vault::VaultKey;
+pub(crate) use vault::VaultRing;
 
 pub use blind::BLIND_INDEX_LABEL;
 pub(crate) use blind::{Blind, key_columns};
@@ -451,7 +454,9 @@ fn parse_header(envelope: &[u8]) -> Option<(&str, &[u8])> {
         return None;
     }
     let (id, rest) = rest.split_at(len);
-    let id = std::str::from_utf8(id).ok().filter(|id| valid_key_id(id))?;
+    let id = std::str::from_utf8(id)
+        .ok()
+        .filter(|id| valid_key_id(id) || id.strip_prefix('!').is_some_and(valid_key_id))?;
     Some((id, rest))
 }
 
@@ -470,6 +475,7 @@ fn associated_data(model: &str, field: &str, header: &[u8]) -> Vec<u8> {
 /// The model and field a stored encrypted value belongs to: what its associated data names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Sealed {
+    vault: Option<&'static str>,
     model: &'static str,
     field: &'static str,
     /// How the cache holds the clear value.
@@ -480,20 +486,29 @@ impl Sealed {
     /// `Some` for a field whose column holds envelopes (stored and encrypted).
     pub(crate) fn of(spec: &ModelSpec, field: &FieldSpec) -> Option<Self> {
         (field.encrypted && field.has_column()).then_some(Self {
+            vault: field.vault,
             model: spec.name,
             field: field.name,
             storage: field.storage(),
         })
     }
 
+    fn keys(self, ring: &VaultRing) -> Result<&FieldKeys> {
+        match ring.keys(self.vault)? {
+            Some(keys) => Ok(keys),
+            None => keys_for(self.model, self.field),
+        }
+    }
+
     /// Seal one cache cell for the column.
-    pub(crate) fn seal(self, cell: Cell) -> Result<Cell> {
-        keys_for(self.model, self.field)?.seal_cell(self.model, self.field, self.storage, cell)
+    pub(crate) fn seal(self, ring: &VaultRing, cell: Cell) -> Result<Cell> {
+        self.keys(ring)?
+            .seal_cell(self.model, self.field, self.storage, cell)
     }
 
     /// Seal the cells of one column parameter.
-    pub(crate) fn seal_all(self, cells: Vec<Cell>) -> Result<Vec<Cell>> {
-        let keys = keys_for(self.model, self.field)?;
+    pub(crate) fn seal_all(self, ring: &VaultRing, cells: Vec<Cell>) -> Result<Vec<Cell>> {
+        let keys = self.keys(ring)?;
         cells
             .into_iter()
             .map(|cell| keys.seal_cell(self.model, self.field, self.storage, cell))
@@ -501,8 +516,9 @@ impl Sealed {
     }
 
     /// Open one fetched cell into its cache value.
-    pub(crate) fn open(self, cell: Cell) -> Result<Cell> {
-        keys_for(self.model, self.field)?.open_cell(self.model, self.field, self.storage, cell)
+    pub(crate) fn open_stored_cell(self, ring: &VaultRing, cell: Cell) -> Result<Cell> {
+        self.keys(ring)?
+            .open_cell(self.model, self.field, self.storage, cell)
     }
 
     /// The cache cell of the bytes schema sync left in a column that became encrypted

@@ -49,7 +49,14 @@ fn bypasses_field_groups(env: &Env) -> bool {
 }
 
 impl Transaction {
-    /// Superuser mode (`Full` elevation) is allowed everything.
+    fn check_vault_field(&self, env: &Env, field: &erp_registry::FieldSpec) -> Result<()> {
+        if let Some(name) = field.vault {
+            self.cache.vaults.verify_subject(name, env.principal())?;
+        }
+        Ok(())
+    }
+
+    /// Field access of an environment, including any active vault.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut erp_orm::Transaction) -> erp_fields::Result<()> {
@@ -75,6 +82,9 @@ impl Transaction {
             return Ok(false);
         };
         let (model_id, field_id) = (spec.id, field.id);
+        if self.check_vault_field(env, field).is_err() {
+            return Ok(false);
+        }
         if bypasses_field_groups(env) {
             return Ok(true);
         }
@@ -144,6 +154,7 @@ impl Transaction {
         field: FieldId,
         op: FieldOp,
     ) -> Result<()> {
+        self.check_vault_field(env, self.registry().model_by_id(model).field_by_id(field))?;
         if bypasses_field_groups(env) {
             return Ok(());
         }
@@ -190,17 +201,18 @@ impl Transaction {
         fields: impl IntoIterator<Item = FieldId>,
         op: FieldOp,
     ) -> Result<()> {
-        if bypasses_field_groups(env) {
-            return Ok(());
-        }
+        let spec = self.registry().model_by_id(model);
         let mask = self.field_mask(env, model)?;
-        if mask.is_all() {
+        if mask.is_all() && spec.field_vaults.is_empty() {
             return Ok(());
         }
-        match fields.into_iter().find(|f| !mask.allows(*f, op)) {
-            None => Ok(()),
-            Some(field) => Err(self.field_denied(env, model, field, op)),
+        for field in fields {
+            self.check_vault_field(env, spec.field_by_id(field))?;
+            if !mask.allows(field, op) {
+                return Err(self.field_denied(env, model, field, op));
+            }
         }
+        Ok(())
     }
 
     /// [`Transaction::check_fields`] for field names. A name the model does not have is skipped:

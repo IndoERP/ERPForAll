@@ -18,7 +18,11 @@ mod exclusion;
 pub mod generated;
 mod generated_input;
 pub mod governance;
+mod vault;
 pub use generated_input::{GENERATED_INPUT_ADAPTER_DECLS, GeneratedInputAdapterDecl};
+#[cfg(not(target_family = "wasm"))]
+pub use vault::VAULTS;
+pub use vault::VaultDecl;
 pub mod ident;
 mod keys;
 mod order;

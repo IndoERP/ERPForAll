@@ -398,7 +398,9 @@ impl Transaction {
                                 })?
                                 .to_owned()
                         } else {
-                            match sealed.open(Cell::Bytes(bytes.into()))? {
+                            match sealed
+                                .open_stored_cell(&self.cache.vaults, Cell::Bytes(bytes.into()))?
+                            {
                                 Cell::Str(text) => text.to_string(),
                                 _ => {
                                     return Err(Error::invariant(

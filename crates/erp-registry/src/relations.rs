@@ -109,6 +109,23 @@ pub(crate) fn finish(
     related_groups(models, by_name)?;
     related_secret(models, by_name);
     related_encrypted(models, by_name)?;
+    for model in models.iter_mut() {
+        let mut vaults: Vec<_> = model.fields.iter().filter_map(|f| f.vault).collect();
+        vaults.sort_unstable();
+        vaults.dedup();
+        model.field_vaults = vaults;
+        // Keep a vault field out of an incidental fetch (including related paths).
+        if !model.field_vaults.is_empty() {
+            model
+                .prefetch_fields
+                .retain(|id| model.fields[id.index()].vault.is_none());
+            for f in &mut model.fields {
+                if f.vault.is_some() {
+                    f.prefetch = false;
+                }
+            }
+        }
+    }
     parent_names(models)?;
     parent_store(models)?;
     signal_trigger_rules(models)?;
@@ -814,6 +831,40 @@ fn related_encrypted(
         |f| f.encrypted_if_keyed,
         |f| f.encrypted_if_keyed = true,
     );
+    // Inherit the vault through each hop. An alias may add protection to a
+    // plain target, but it cannot launder a protected value into another vault.
+    loop {
+        let mut updates = Vec::new();
+        for (m, model) in models.iter().enumerate() {
+            for (f, field) in model.fields.iter().enumerate() {
+                let Some((tm, tf)) = field
+                    .related
+                    .and_then(|path| related_endpoint(models, by_name, m, path))
+                else {
+                    continue;
+                };
+                let Some(vault) = models[tm].fields[tf].vault else {
+                    continue;
+                };
+                match field.vault {
+                    None => updates.push((m, f, vault)),
+                    Some(existing) if existing != vault => {
+                        return Err(Error::programming(format!(
+                            "field '{}.{}' is related to a field in another vault",
+                            model.name, field.name
+                        )));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        if updates.is_empty() {
+            break;
+        }
+        for (m, f, vault) in updates {
+            models[m].fields[f].vault = Some(vault);
+        }
+    }
     // a related field of a blind-indexed field is searched like its target (a stored one keeps
     // a companion column of its own)
     propagate_along_related(models, by_name, |f| f.blind_index, |f| f.blind_index = true);
@@ -846,6 +897,25 @@ fn related_encrypted(
     Ok(())
 }
 
+fn related_endpoint(
+    models: &[ModelSpec],
+    by_name: &FxHashMap<&'static str, ModelId>,
+    start: usize,
+    path: &str,
+) -> Option<(usize, usize)> {
+    let mut model = start;
+    let mut segments = path.split('.').peekable();
+    while let Some(name) = segments.next() {
+        let id = models[model].field_id(name)?;
+        if segments.peek().is_none() {
+            return Some((model, id.index()));
+        }
+        let comodel = models[model].fields[id.index()].ty.comodel()?;
+        model = by_name.get(comodel)?.index();
+    }
+    None
+}
+
 /// Turn `set` on for every related field whose path ends at a field with `has`, along chains of
 /// related fields.
 fn propagate_along_related(
@@ -854,24 +924,6 @@ fn propagate_along_related(
     has: fn(&FieldSpec) -> bool,
     set: fn(&mut FieldSpec),
 ) {
-    fn target(
-        models: &[ModelSpec],
-        by_name: &FxHashMap<&'static str, ModelId>,
-        start: usize,
-        path: &str,
-    ) -> Option<(usize, usize)> {
-        let mut model = start;
-        let mut segments = path.split('.').peekable();
-        while let Some(name) = segments.next() {
-            let id = models[model].field_id(name)?;
-            if segments.peek().is_none() {
-                return Some((model, id.index()));
-            }
-            let comodel = models[model].fields[id.index()].ty.comodel()?;
-            model = by_name.get(comodel)?.index();
-        }
-        None
-    }
     // a chain is as long as the number of related fields at most: iterate until nothing changes
     loop {
         let mut updates = Vec::new();
@@ -881,7 +933,7 @@ fn propagate_along_related(
                     continue;
                 }
                 if let Some(path) = field.related
-                    && let Some((tm, tf)) = target(models, by_name, m, path)
+                    && let Some((tm, tf)) = related_endpoint(models, by_name, m, path)
                     && has(&models[tm].fields[tf])
                 {
                     updates.push((m, f));

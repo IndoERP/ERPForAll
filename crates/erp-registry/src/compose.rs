@@ -1077,6 +1077,7 @@ fn compose(
 
     let statement_cache = crate::statement_cache::StatementCache::new(models.len());
     Ok(Registry {
+        vaults: crate::vault::compose(&addons, &models)?,
         governance: crate::governance::Governance::compose(&addons, &models),
         generation: GENERATION.fetch_add(1, Ordering::Relaxed),
         addons,
@@ -1327,6 +1328,7 @@ impl Merged {
             let secret = self.params.secret;
             // and `encrypted`: a type change cannot silently leave sealed values unread
             let encrypted = self.params.encrypted;
+            let vault = self.params.vault;
             let encrypted_if_keyed = self.params.encrypted_if_keyed;
             let blind_index = self.params.blind_index;
             let collation = self.params.collation;
@@ -1349,6 +1351,7 @@ impl Merged {
             };
             self.params.secret = secret;
             self.params.encrypted = encrypted;
+            self.params.vault = vault;
             self.params.encrypted_if_keyed = encrypted_if_keyed;
             self.params.blind_index = blind_index;
             self.params.collation = collation;
@@ -1574,6 +1577,15 @@ impl Merged {
                  '{addon}' cannot switch `{attr}` off",
                 fd.name
             )));
+        }
+        if let Some(vault) = fd.vault {
+            if p.vault.is_some_and(|earlier| earlier != vault) {
+                return Err(Error::programming(format!(
+                    "field '{model}.{}': addon '{addon}' cannot change its vault",
+                    fd.name
+                )));
+            }
+            p.vault = Some(vault);
         }
         if fd.encrypted.is_some() {
             p.encrypted = fd.encrypted;
@@ -2437,6 +2449,7 @@ fn build_model(
         by_name,
         table_objects,
         prefetch_fields,
+        field_vaults: Vec::new(),
         // resolved by `relations::finish`
         inherits: Vec::new(),
         check_company_auto,
@@ -3112,6 +3125,21 @@ fn resolve_field(model: &str, id: FieldId, merged: Merged, keyed: bool) -> Resul
         check_encrypted(model, name, &ty, store, &p, tracking.is_some())?;
     }
     let blind_index = p.blind_index.unwrap_or(false);
+    if let Some(vault) = p.vault {
+        if !vault.split_once('.').is_some_and(|(module, name)| {
+            crate::ident::is_valid_pg_name(module) && crate::ident::is_valid_pg_name(name)
+        }) || vault.len() > 128
+        {
+            return Err(Error::programming(format!(
+                "field '{model}.{name}': vault must be module.name (up to 128 bytes)"
+            )));
+        }
+        if !encrypted_if_keyed || blind_index {
+            return Err(Error::programming(format!(
+                "field '{model}.{name}': a vault requires encrypted_if_keyed and forbids blind_index"
+            )));
+        }
+    }
     if blind_index && p.encrypted != Some(true) {
         return Err(Error::programming(format!(
             "field '{model}.{name}': blind_index is for an encrypted field (declare \
@@ -3184,6 +3212,7 @@ fn resolve_field(model: &str, id: FieldId, merged: Merged, keyed: bool) -> Resul
         secret: p.secret.unwrap_or(false),
         encrypted,
         encrypted_if_keyed,
+        vault: p.vault,
         blind_index,
         db_default,
         tracking,

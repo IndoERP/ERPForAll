@@ -451,6 +451,11 @@ pub(crate) fn concealed_access() -> Error {
 }
 
 fn domain_name(e: &Error) -> &'static str {
+    match e.condition() {
+        Some(erp_fields::Condition::VaultLocked) => return "erp.exceptions.VaultLocked",
+        Some(erp_fields::Condition::NotVaultMember) => return "erp.exceptions.NotVaultMember",
+        _ => {}
+    }
     match e.kind() {
         ErrorKind::UserError => "erp.exceptions.UserError",
         ErrorKind::Validation => "erp.exceptions.ValidationError",

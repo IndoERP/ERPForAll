@@ -1563,6 +1563,9 @@ impl Orm {
             ));
         }
         self.shared.refresh_statements(&conn);
+        let policy = self.shared.policy.current();
+        let mut cache = Cache::default();
+        cache.vaults.policy = Some(Arc::clone(&policy));
         let tx = Transaction {
             search_state: crate::search_method::SearchState::default(),
             env: Env::new(Arc::clone(&self.shared.registry), principal, context)
@@ -1570,7 +1573,7 @@ impl Orm {
                 .with_operation_identity(operation_identity)
                 .with_request(request)
                 .with_generation_attachments(Arc::clone(&self.shared.generation_attachments)),
-            policy: self.shared.policy.current(),
+            policy,
             access: crate::access::AccessState::default(),
             refresh: crate::access::RefreshState::default(),
             private_texts: Mutex::new(FxHashMap::default()),
@@ -1602,7 +1605,7 @@ impl Orm {
             shared: Arc::clone(&self.shared),
             conn: Some(conn),
             state: State::Idle,
-            cache: Cache::default(),
+            cache,
             row_ranges: raw_row::RowRanges::default(),
             queries: 0,
             mutations: 0,
@@ -3710,6 +3713,13 @@ impl Transaction {
     }
 
     pub(crate) fn replace_principal_in_context(&mut self, principal: Principal, context: Context) {
+        let old = self.env.principal();
+        if old.subject() != principal.subject()
+            || old.actor() != principal.actor()
+            || old.kind() != principal.kind()
+        {
+            self.cache.vaults.forget();
+        }
         let identity = self.env.operation_identity().cloned().map(Arc::new);
         let request = self.env.request().cloned().map(Arc::new);
         self.env = Env::new(Arc::clone(&self.shared.registry), principal, context)
@@ -3723,6 +3733,7 @@ impl Transaction {
     /// resolutions read since may rest on undone writes, so the next engine call rebuilds and
     /// re-resolves (one extra rebuild, never a stale decision; design note §3.4).
     fn policy_after_rollback(&mut self) {
+        self.cache.vaults.forget();
         if !self.policy.snapshot().is_shared() {
             self.refresh.policy_dirty = true;
         }
@@ -5427,6 +5438,7 @@ impl Transaction {
         if let Some(poison) = self.poison_error() {
             return Err(refuse_poisoned(poison));
         }
+        self.cache.vaults.forget();
         self.cache.reset();
         self.engine.reset();
         self.engine.ormcache.reset();
@@ -5729,6 +5741,8 @@ impl Transaction {
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
         self.policy = self.shared.policy.current();
+        self.cache.vaults.policy = Some(Arc::clone(&self.policy));
+        self.cache.vaults.forget();
         self.cache.reset();
         self.isolated.clear();
         self.engine.reset();

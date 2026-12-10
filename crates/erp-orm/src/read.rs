@@ -653,6 +653,8 @@ impl Transaction {
         may_load: bool,
     ) -> Result<()> {
         self.check_report_field(records, fid)?;
+        self.prepare_vault_names(records.spec(), [records.spec().field_by_id(fid).name])
+            .await?;
         self.admit_records(records).await?;
         if !records.env().su() {
             // a read served from the cache still decides on the field and record checks, so bring
@@ -1123,6 +1125,7 @@ impl Records {
                 }
             }
         }
+        tx.prepare_vault_names(spec, names.iter().copied()).await?;
         tx.check_field_names(
             self.env(),
             self.model_id(),

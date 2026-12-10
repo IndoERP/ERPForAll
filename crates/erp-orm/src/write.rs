@@ -79,6 +79,14 @@ impl Records {
     pub async fn create(&self, tx: &mut Transaction, vals_list: Vec<RawVals>) -> Result<Records> {
         tx.refuse_adapter_effect()?;
         tx.admit_records(self).await?;
+        tx.prepare_vault_names(
+            self.spec(),
+            vals_list
+                .iter()
+                .flat_map(|v| v.names())
+                .chain(self.env().context().default_field_names()),
+        )
+        .await?;
         tx.check_capture_create(self, &vals_list)?;
         crate::event_namespace::check_create_capture(self, &vals_list)?;
         let before = tx.mutations();
@@ -117,6 +125,7 @@ impl Records {
     pub async fn write(&self, tx: &mut Transaction, vals: RawVals) -> Result<()> {
         tx.refuse_adapter_effect()?;
         tx.admit_records(self).await?;
+        tx.prepare_vault_names(self.spec(), vals.names()).await?;
         tx.check_capture_write(self, &vals)?;
         let before = tx.mutations();
         let result = async {
@@ -172,6 +181,7 @@ impl Records {
         tx.refuse_adapter_effect()?;
         tx.admit_records(self).await?;
         let before = tx.mutations();
+        tx.prepare_vault_names(self.spec(), vals.names()).await?;
         let result =
             match crate::database_generated::check_write_names(tx, self.spec(), vals.names()) {
                 Ok(()) => {
@@ -1044,17 +1054,19 @@ async fn create_records_inner(
                     blind_arrays.push(blind.param(&cells)?);
                 }
                 arrays.push(
-                    column_param(spec, spec.field_by_id(*f), cells).map_err(|error| {
-                        Error::new(
-                            error.kind(),
-                            format!(
-                                "{}.{}: {}",
-                                spec.name,
-                                spec.field_by_id(*f).name,
-                                error.message()
-                            ),
-                        )
-                    })?,
+                    column_param(&tx.cache.vaults, spec, spec.field_by_id(*f), cells).map_err(
+                        |error| {
+                            Error::new(
+                                error.kind(),
+                                format!(
+                                    "{}.{}: {}",
+                                    spec.name,
+                                    spec.field_by_id(*f).name,
+                                    error.message()
+                                ),
+                            )
+                        },
+                    )?,
                 );
             }
             arrays.extend(blind_arrays);
@@ -2322,12 +2334,13 @@ fn blinds_of(spec: &ModelSpec, fields: &[FieldId]) -> usize {
 /// The array parameter of `field`'s column: [`array_param`] of the field's storage or, for an
 /// encrypted field, of the envelopes its values are sealed into (a `bytea` column).
 pub(crate) fn column_param(
+    ring: &crate::field_encryption::VaultRing,
     spec: &ModelSpec,
     field: &FieldSpec,
     cells: Vec<Cell>,
 ) -> Result<Box<dyn ToSql + Sync + Send>> {
     match crate::field_encryption::Sealed::of(spec, field) {
-        Some(sealed) => array_param(Storage::Bytes, sealed.seal_all(cells)?),
+        Some(sealed) => array_param(Storage::Bytes, sealed.seal_all(ring, cells)?),
         None => array_param(field.storage(), cells),
     }
 }
@@ -2801,7 +2814,7 @@ impl Transaction {
                     if let Some((_, blind)) = blinds.iter().find(|(id, _)| id == fid) {
                         blind_arrays.push(blind.param(&cells)?);
                     }
-                    arrays.push(column_param(spec, field, cells)?);
+                    arrays.push(column_param(&self.cache.vaults, spec, field, cells)?);
                 }
             }
             columns.extend(blinds.iter().map(|(_, b)| (b.column(), ColumnType::Text)));
@@ -2996,8 +3009,8 @@ impl Transaction {
                         if let Some(sealed) =
                             crate::field_encryption::Sealed::of(spec, spec.field_by_id(*f))
                         {
-                            old = sealed.open(old)?;
-                            new = sealed.open(new)?;
+                            old = sealed.open_stored_cell(&self.cache.vaults, old)?;
+                            new = sealed.open_stored_cell(&self.cache.vaults, new)?;
                         }
                         values.push((old, new));
                     }

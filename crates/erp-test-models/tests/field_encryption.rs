@@ -881,3 +881,134 @@ async fn measure_reads_and_writes_of_a_sealed_amount() {
         h.cleanup().await.unwrap();
     }
 }
+
+#[erp_sdk::__private::linkme::distributed_slice(erp_registry::VAULTS)]
+#[linkme(crate = erp_sdk::__private::linkme)]
+static TEST_VAULT: erp_registry::VaultDecl = erp_registry::VaultDecl {
+    name: "test_crypt.pay",
+    member_group: "test_crypt.member",
+    steward_group: "test_crypt.steward",
+    suspended_rules: &[],
+};
+
+#[tokio::test]
+async fn owner_cutover_and_rotation_cover_multiple_columns_and_an_empty_value() {
+    use erp_orm::{Elevation, UserId, field_encryption::VaultKey};
+    let vault = TEST_VAULT.name;
+    let user = UserId::new(31).unwrap();
+    let first = || VaultKey::new(vault, 1, [31; 32]).unwrap();
+    let second = || VaultKey::new(vault, 2, [72; 32]).unwrap();
+    keys();
+    let h = harness(false).await;
+    let fields = const {
+        &[
+            FieldDecl::char("name"),
+            FieldDecl::char("rate").vault(TEST_VAULT.name),
+            FieldDecl::char("memo").vault(TEST_VAULT.name),
+        ]
+    };
+    let decl = Box::leak(Box::new(
+        ModelDecl::new("test_crypt", "test_crypt.pay").fields(fields),
+    ));
+    let registry = RegistryBuilder::new([&ADDON])
+        .with_decls([&*decl])
+        .field_keys(true)
+        .build()
+        .unwrap();
+    let orm = h.orm().rebuild(Arc::new(registry)).build().unwrap();
+    let mut owner = orm.begin(SUPERUSER_ID).await.unwrap();
+    owner.batch("CREATE TABLE ir_vault(name text PRIMARY KEY,epoch bigint NOT NULL,active boolean NOT NULL); CREATE SEQUENCE erp_vault_change").await.unwrap();
+    owner.init_models(&[]).await.unwrap();
+    let id = owner
+        .env()
+        .records("test_crypt.pay")
+        .unwrap()
+        .create(
+            &mut owner,
+            vec![
+                RawVals::new()
+                    .set_cell("name", str_cell("Sample"))
+                    .set_cell("rate", str_cell("420.10")),
+            ],
+        )
+        .await
+        .unwrap()
+        .ids()[0];
+    owner.commit().await.unwrap();
+    owner
+        .execute("INSERT INTO ir_vault VALUES($1,1,true)", &[&vault])
+        .await
+        .unwrap();
+    owner.reseal_vault(None, &first()).await.unwrap();
+    owner.commit().await.unwrap();
+
+    let mut member = orm.begin(user).await.unwrap();
+    let pay = member
+        .env()
+        .sudo(true)
+        .records("test_crypt.pay")
+        .unwrap()
+        .browse([id])
+        .unwrap();
+    assert_eq!(
+        member.env().sudo(true).principal().elevation(),
+        &Elevation::Full
+    );
+    let denied = pay.cell(&mut member, "memo").await.unwrap_err();
+    assert_eq!(
+        denied.condition(),
+        Some(erp_fields::Condition::NotVaultMember)
+    );
+    member.bind_vault_key(user, first()).unwrap();
+    assert_eq!(pay.cell(&mut member, "memo").await.unwrap(), Cell::Null);
+    assert_eq!(
+        pay.cell(&mut member, "rate").await.unwrap(),
+        str_cell("420.10")
+    );
+    // A field already filled by sudo remains locked to an untrusted action.
+    let locked = member
+        .without_vault_keys(async |tx| pay.cell(tx, "rate").await)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        locked.condition(),
+        Some(erp_fields::Condition::NotVaultMember | erp_fields::Condition::VaultLocked)
+    ));
+    member.rollback().await.unwrap();
+
+    owner
+        .execute("UPDATE ir_vault SET epoch=2 WHERE name=$1", &[&vault])
+        .await
+        .unwrap();
+    let wrong = VaultKey::new(vault, 1, [81; 32]).unwrap();
+    assert!(owner.reseal_vault(Some(&wrong), &second()).await.is_err());
+    owner.rollback().await.unwrap();
+    owner
+        .execute("UPDATE ir_vault SET epoch=2 WHERE name=$1", &[&vault])
+        .await
+        .unwrap();
+    owner.reseal_vault(Some(&first()), &second()).await.unwrap();
+    owner.commit().await.unwrap();
+    let bytes: Vec<u8> = owner
+        .query("SELECT rate FROM test_crypt_pay", &[])
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert!(
+        FieldKeys::parse(KEYS)
+            .unwrap()
+            .open("test_crypt.pay", "rate", &bytes)
+            .is_err()
+    );
+    assert!(
+        owner
+            .execute("UPDATE test_crypt_pay SET rate=$1", &[&vec![13u8; 64]])
+            .await
+            .is_err()
+    );
+    owner.rollback().await.unwrap();
+    drop(member);
+    drop(owner);
+    drop(orm);
+    h.cleanup().await.unwrap();
+}

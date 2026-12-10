@@ -957,6 +957,38 @@ const ENTRY_POINTS: &[(&str, Class)] = &[
     ("Transaction::signal_bump", Unchecked(SIGNAL)),
     ("Transaction::signal_compact", Unchecked(SIGNAL)),
     ("Transaction::signal_generations", Unchecked(SIGNAL)),
+    (
+        "Transaction::without_vault_keys",
+        Unchecked(
+            "suspends all native vault grants while invoking user-authored code and invalidates clear cached values",
+        ),
+    ),
+    (
+        "Transaction::bind_vault_key",
+        Unchecked(
+            "verified session or job key for the transaction's interactive subject and live epoch; native only",
+        ),
+    ),
+    (
+        "Transaction::bind_locked_vault",
+        Unchecked("verified member, does not grant a key; native only"),
+    ),
+    (
+        "Transaction::reseal_vault",
+        Unchecked(
+            "native owner operation under exclusive lifecycle fence, decrypts only registered vault columns and returns no business values",
+        ),
+    ),
+    (
+        "Transaction::vault_ticket",
+        Unchecked(
+            "wraps a live member grant for the durable scheduler, without returning clear key material",
+        ),
+    ),
+    (
+        "Transaction::bind_vault_ticket",
+        Unchecked("unseals a verified job claim into its matching member and epoch only"),
+    ),
     ("Transaction::init_models", Unchecked(SCHEMA)),
     ("Transaction::init_models_with", Unchecked(SCHEMA)),
     (
@@ -1097,6 +1129,30 @@ const AUDIT_RECORD: &str = "records into the caller's own transaction buffer onl
 /// The two audited elevation entry points: `Env::sudo(true)` is already public to core code, these
 /// add the recording the audit trail needs before the elevated environment exists.
 const AUDIT_ELEVATION: &str = "returns the given environment in superuser mode, as the public `Env::sudo(true)` does, after recording the elevation (reason, cause, original attribution) for the transaction's audit row; an environment of a scoped elevation block is refused before anything is recorded; the recording refuses first when the store is not ready or the transaction is read-only (tests: server_actions.rs flagged_action_runs_as_superuser_and_is_audited; audit_store.rs unscoped_sudo_is_audited_per_call)";
+
+/// Every native opening of an encrypted field goes through the current request's
+/// ring, apart from the explicitly authorized whole-vault re-seal.
+#[test]
+fn stored_value_open_sites_are_listed() {
+    let found = workspace_sites(scan::sealed_value_sites);
+    let expected = [
+        ("erp-orm/field_encryption.rs::open_cell", 1),
+        ("erp-orm/field_encryption.rs::open_stored_cell", 1),
+        ("erp-orm/field_encryption/blind.rs::fill_blind_index", 1),
+        ("erp-orm/field_encryption/sync.rs::reseal_vault_columns", 1),
+        ("erp-orm/field_encryption/vault.rs::bind_vault_ticket", 1),
+        ("erp-orm/search.rs::cache_row", 1),
+        ("erp-orm/upsert.rs::decode_column", 1),
+        ("erp-orm/write.rs::write_dirty_run", 2),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    assert_eq!(
+        found, expected,
+        "review the key authority of each stored-value open"
+    );
+}
 
 /// Every `sudo(true)` call site outside tests (`<crate>/<file>::<function>`, how many): why it may
 /// leave the engine. replaces them with scoped elevation blocks where it can.

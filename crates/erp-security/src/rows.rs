@@ -930,6 +930,8 @@ impl FieldGroupsRow {
 /// equal values whatever order the statements returned them in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PolicyRows {
+    pub(crate) has_vault_catalog: bool,
+    vault_epochs: BTreeMap<String, i64>,
     protection_enabled: bool,
     generation: u64,
     rules: Vec<RuleRow>,
@@ -942,6 +944,10 @@ pub struct PolicyRows {
 }
 
 impl PolicyRows {
+    pub(crate) fn vault_epochs(&self) -> &BTreeMap<String, i64> {
+        &self.vault_epochs
+    }
+
     /// Whether the host activated the declared access protection.
     pub fn protection_enabled(&self) -> bool {
         self.protection_enabled
@@ -952,6 +958,8 @@ impl PolicyRows {
     pub fn builder(generation: u64) -> PolicyRowsBuilder {
         PolicyRowsBuilder {
             rows: PolicyRows {
+                has_vault_catalog: false,
+                vault_epochs: BTreeMap::new(),
                 protection_enabled: false,
                 generation,
                 rules: Vec::new(),
@@ -1029,6 +1037,22 @@ pub struct PolicyRowsBuilder {
 }
 
 impl PolicyRowsBuilder {
+    pub(crate) fn has_vault_catalog(mut self, has: bool) -> Self {
+        self.rows.has_vault_catalog = has;
+        self
+    }
+
+    /// Include an active vault's epoch in the immutable database snapshot.
+    pub fn vault_epoch(mut self, name: String, epoch: i64) -> erp_fields::Result<Self> {
+        QualifiedXmlId::parse(&name)?;
+        if epoch <= 0 || self.rows.vault_epochs.insert(name, epoch).is_some() {
+            return Err(Error::programming(
+                "invalid or duplicate active vault epoch",
+            ));
+        }
+        Ok(self)
+    }
+
     /// Carry the host-operated protection switch into the compiled snapshot.
     pub fn protection_enabled(mut self, enabled: bool) -> Self {
         self.rows.protection_enabled = enabled;

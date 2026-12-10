@@ -536,6 +536,7 @@ impl Transaction {
                 } else {
                     self.policy = shared.policy.current();
                 }
+                self.cache.vaults.policy = Some(std::sync::Arc::clone(&self.policy));
                 Ok(None)
             }
             Err(error) => Err(self.discard_after(error).await),

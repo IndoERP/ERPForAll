@@ -312,6 +312,7 @@ fn parse_field(name: &str, attr: &syn::Attribute) -> syn::Result<FieldOut> {
             | "inverse"
             | "related"
             | "groups"
+            | "vault"
             | "search_method"
             | "collation"
             | "company_default_for") => {

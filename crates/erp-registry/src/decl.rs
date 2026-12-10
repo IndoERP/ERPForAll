@@ -753,6 +753,8 @@ pub struct FieldDecl {
     /// `encrypted_if_keyed`: `encrypted` on a node that has field keys, a clear column on a node
     /// that has none (the deployment decides). Only ever turns on, like `encrypted`.
     pub encrypted_if_keyed: Option<bool>,
+    /// The owner-operated vault used once this database activates it.
+    pub vault: Option<&'static str>,
     /// `blind_index`: an `encrypted` field also keeps a keyed hash (HMAC-SHA256) of its value in a
     /// companion column, so that equality conditions and keys can use it (see
     /// `erp_orm::field_encryption`).
@@ -840,6 +842,7 @@ impl FieldDecl {
             secret: None,
             encrypted: None,
             encrypted_if_keyed: None,
+            vault: None,
             blind_index: None,
             tracking: None,
             translate: None,
@@ -1321,6 +1324,14 @@ impl FieldDecl {
     /// whose column is sealed is refused by a node without keys.
     pub const fn encrypted_if_keyed(mut self, on: bool) -> Self {
         self.encrypted_if_keyed = Some(on);
+        self
+    }
+
+    /// Seal with this vault after its first steward activates it. Until then the
+    /// field follows the deployment's optional node key.
+    pub const fn vault(mut self, name: &'static str) -> Self {
+        self.vault = Some(name);
+        self.encrypted_if_keyed = Some(true);
         self
     }
 

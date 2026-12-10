@@ -487,6 +487,15 @@ impl Records {
     pub async fn upsert(&self, tx: &mut Transaction, call: UpsertCall) -> Result<UpsertResult> {
         tx.refuse_adapter_effect()?;
         tx.admit_records(self).await?;
+        tx.prepare_vault_names(
+            self.spec(),
+            call.rows
+                .iter()
+                .flat_map(|v| v.names())
+                .chain(call.update.iter().map(|n| n.as_ref()))
+                .chain(self.env().context().default_field_names()),
+        )
+        .await?;
         tx.check_capture_create(self, &call.rows)?;
         let before = tx.mutations();
         let guard = tx.guard();
@@ -1435,13 +1444,14 @@ fn logical_property_cell(
 /// opened.
 fn decode_column<R: crate::transaction::raw_row::CellSource + ?Sized>(
     row: &R,
+    tx: &Transaction,
     index: usize,
     spec: &ModelSpec,
     field: FieldId,
 ) -> Result<Cell> {
     let cell = crate::read::decode(row, index, column_type(spec, field)?)?;
     match crate::field_encryption::Sealed::of(spec, spec.field_by_id(field)) {
-        Some(sealed) => sealed.open(cell),
+        Some(sealed) => sealed.open_stored_cell(&tx.cache.vaults, cell),
         None => Ok(cell),
     }
 }
@@ -1790,6 +1800,7 @@ async fn precheck(
         types.push(column_type(spec, *f)?);
         let cells: Vec<Cell> = members.iter().map(|&m| batch.rows[m][c].clone()).collect();
         bound.push(crate::write::column_param(
+            &tx.cache.vaults,
             spec,
             spec.field_by_id(*f),
             cells,
@@ -1919,6 +1930,7 @@ async fn run_statement(
     for (c, f) in batch.columns.iter().enumerate() {
         let cells: Vec<Cell> = members.iter().map(|&m| batch.rows[m][c].clone()).collect();
         params.push(crate::write::column_param(
+            &tx.cache.vaults,
             spec,
             spec.field_by_id(*f),
             cells,
@@ -1999,11 +2011,11 @@ async fn run_statement(
             .enumerate()
             .skip(plan.accumulate.len())
         {
-            stored.push(decode_column(row, first_new + i, spec, *f)?);
+            stored.push(decode_column(row, tx, first_new + i, spec, *f)?);
         }
         let mut old = Vec::with_capacity(shape.old_fields.len());
         for (i, f) in shape.old_fields.iter().enumerate() {
-            old.push(decode_column(row, first_old + i, spec, *f)?);
+            old.push(decode_column(row, tx, first_old + i, spec, *f)?);
         }
         let mut changed = Vec::new();
         for (index, field) in shape.changed_fields.iter().enumerate() {

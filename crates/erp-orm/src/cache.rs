@@ -884,6 +884,7 @@ pub(crate) enum CutRefused {
 /// touched inside the layer are copied.
 #[derive(Debug, Default)]
 pub(crate) struct Cache {
+    pub(crate) vaults: crate::field_encryption::VaultRing,
     models: Vec<ModelCache>,
     /// Open snapshot layers, innermost last.
     layers: Vec<SnapshotLayer>,
@@ -972,6 +973,15 @@ impl Cache {
             }
         }
         self.model_mut(writer.model)
+    }
+
+    /// Disjoint access for an incoming row: decoded fields use this transaction's current keys.
+    pub(crate) fn write_with_vaults(
+        &mut self,
+        writer: ModelWriter,
+    ) -> (&mut ModelCache, &crate::field_encryption::VaultRing) {
+        self.write(writer);
+        (&mut self.models[writer.model.index()], &self.vaults)
     }
 
     /// Save model `i` in every open layer that has not saved it yet (copy on first write).

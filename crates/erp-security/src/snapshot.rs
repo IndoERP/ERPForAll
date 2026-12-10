@@ -265,7 +265,18 @@ impl Compiler {
                 .iter()
                 .chain(self.rule_operators.iter().copied()),
         )?;
+        let suspended: std::collections::BTreeSet<_> = registry
+            .vaults()
+            .filter(|vault| rows.vault_epochs().contains_key(vault.name))
+            .flat_map(|vault| vault.suspended_rules.iter().copied())
+            .collect();
         for row in rows.rules() {
+            if row
+                .xmlid()
+                .is_some_and(|id| suspended.contains(id.as_str()))
+            {
+                continue;
+            }
             let mut rule_ref = rule_ref(row)?;
             let generated = if row.generated() {
                 expected.iter().find(|g| g.model_name() == row.model())
@@ -418,6 +429,8 @@ impl Compiler {
         report.duration = start.elapsed();
         let debug_group = groups.by_xmlid(&QualifiedXmlId::parse(DEBUG_GROUP)?);
         Ok(PolicySnapshot {
+            has_vault_catalog: rows.has_vault_catalog,
+            vault_epochs: rows.vault_epochs().clone(),
             protection_enabled: rows.protection_enabled(),
             id: SnapshotId::next()?,
             origin: self.origin,
@@ -716,6 +729,8 @@ struct MaskKey {
 /// database at one `policy` generation, with bounded memos. Implements
 /// [`AccessPolicy`] (`erp-orm` pins one per transaction).
 pub struct PolicySnapshot {
+    has_vault_catalog: bool,
+    vault_epochs: std::collections::BTreeMap<String, i64>,
     protection_enabled: bool,
     id: SnapshotId,
     origin: SnapshotOrigin,
@@ -1777,6 +1792,13 @@ fn condition(field: &str, operator: Operator, value: Value) -> Result<Domain> {
 }
 
 impl AccessPolicy for PolicySnapshot {
+    fn has_vault_catalog(&self) -> bool {
+        self.has_vault_catalog
+    }
+    fn vault_epoch(&self, name: &str) -> Option<i64> {
+        self.vault_epochs.get(name).copied()
+    }
+
     fn protection_enabled(&self) -> bool {
         self.protection_enabled
     }

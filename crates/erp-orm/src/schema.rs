@@ -2008,6 +2008,7 @@ impl Transaction {
         let (saved, lock_timeout) = self.set_schema_limits(false).await?;
         // Serialize schema changes, then read the catalog under the lock.
         self.take_schema_lock(&lock_timeout).await?;
+        self.schema_vaults(&specs).await?;
         let clear = self.clear_encrypted_columns(&specs).await?;
         let steps = self
             .init_models_locked(
@@ -2051,6 +2052,7 @@ impl Transaction {
             .await?;
         }
         self.seal_clear_columns(&clear).await?;
+        self.sync_vault_guards(&specs).await?;
         self.set_timeouts(&saved.0, &saved.1).await?;
         Ok(SchemaSync { steps })
     }

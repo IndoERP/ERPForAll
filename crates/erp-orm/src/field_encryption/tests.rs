@@ -582,3 +582,57 @@ fn blind_index_needs_an_encrypted_field() {
     );
     assert!(Blind::of(model, field).is_some());
 }
+
+#[linkme::distributed_slice(erp_registry::VAULTS)]
+static CRYPT_TEST_VAULT: erp_registry::VaultDecl = erp_registry::VaultDecl {
+    name: "crypt_test.pay",
+    suspended_rules: &[],
+    member_group: "crypt_test.staff",
+    steward_group: "crypt_test.lead",
+};
+
+#[test]
+fn a_vault_declaration_preserves_optional_storage_until_founding() {
+    let fields = const { &[FieldDecl::float("wage").vault("crypt_test.pay")] };
+    for keyed in [false, true] {
+        let registry = registry_on(fields, keyed).unwrap();
+        let spec = registry.model("crypt_test.person").unwrap();
+        let wage = spec.field("wage").unwrap();
+        assert_eq!(wage.encrypted, keyed);
+        assert_eq!(wage.vault, Some("crypt_test.pay"));
+        assert!(!spec.prefetch_fields.contains(&wage.id));
+        assert_eq!(
+            registry.vault("crypt_test.pay").unwrap().steward_group,
+            "crypt_test.lead"
+        );
+    }
+    let fields = const { &[FieldDecl::float("wage").vault("crypt_test.typo")] };
+    assert!(
+        registry_on(fields, true)
+            .unwrap_err()
+            .message()
+            .contains("undeclared vault")
+    );
+}
+
+#[test]
+fn related_aliases_keep_the_vault_through_each_hop() {
+    let fields = const {
+        &[
+            FieldDecl::many2one("peer", "crypt_test.person"),
+            FieldDecl::char("rate").vault("crypt_test.pay"),
+            FieldDecl::char("copied_rate")
+                .related("peer.rate")
+                .store(true),
+            FieldDecl::char("second_rate").related("peer.copied_rate"),
+        ]
+    };
+    let registry = registry_on(fields, true).unwrap();
+    let model = registry.model("crypt_test.person").unwrap();
+    for name in ["rate", "copied_rate", "second_rate"] {
+        let field = model.field(name).unwrap();
+        assert_eq!(field.vault, Some("crypt_test.pay"));
+        assert!(field.encrypted);
+        assert!(!model.prefetch_fields.contains(&field.id));
+    }
+}

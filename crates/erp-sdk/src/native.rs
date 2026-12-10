@@ -196,6 +196,7 @@ pub mod access {
         PrincipalKind, SourceKind, policy_source,
     };
     pub use erp_registry::governance::{GOVERNANCE, GovernanceDecl};
+    pub use erp_registry::{VAULTS, VaultDecl};
 }
 /// The query AST: a stored, versioned, validated `search_read` or `read_group`, built
 /// or parsed once and run later by whoever holds it, with that person's rights.

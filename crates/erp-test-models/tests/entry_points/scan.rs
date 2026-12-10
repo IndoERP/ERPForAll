@@ -305,6 +305,37 @@ fn takes_transaction(sig: &Signature, on_transaction: bool) -> bool {
     })
 }
 
+/// Every decode of a stored encrypted field, and every direct field-key open in
+/// the encryption module (including the owner's re-seal and job ticket).
+pub fn sealed_value_sites(files: &[SourceFile], crate_name: &str) -> BTreeMap<String, usize> {
+    let engine = calls(
+        files,
+        crate_name,
+        &Matcher {
+            method: |call| {
+                (call.method == "open_stored_cell" || call.method == "open_cell").then_some("")
+            },
+            path: |_| None,
+            tokens: &[("", ".open_stored_cell("), ("", ".open_cell(")],
+        },
+    );
+    let mut result = engine;
+    let raw = calls(
+        files,
+        crate_name,
+        &Matcher {
+            method: |call| (call.method == "open").then_some(""),
+            path: |_| None,
+            tokens: &[("", ".open(")],
+        },
+    );
+    result.extend(
+        raw.into_iter()
+            .filter(|(site, _)| site.starts_with("erp-orm/field_encryption")),
+    );
+    result
+}
+
 /// `sudo(true)` call sites in `files`, outside `#[cfg(test)]` code: `<rel>::<enclosing fn>` →
 /// how many. The engine's own superuser mode, `engine_sudo()` (`erp-orm`,: it keeps an
 /// elevation block's lifetime), counts as a `sudo(true)` site.

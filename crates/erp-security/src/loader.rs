@@ -93,7 +93,7 @@ SELECT (SELECT count(*) FROM ir_access a WHERE a.active OR a.generated IS TRUE):
                       FROM ir_capability c), 0)
         + COALESCE((SELECT sum(octet_length(d.module) + octet_length(d.name)) FROM ir_model_data d
                      WHERE d.model IN ('res.groups', 'ir.access')), 0)
-       )::int8, to_regclass('ir_access_protection') IS NOT NULL";
+       )::int8, to_regclass('ir_access_protection') IS NOT NULL, to_regclass('ir_vault') IS NOT NULL";
 
 /// Statement 2: groups, their XML ids (all of them, oldest first) and the groups they imply.
 pub(crate) const GROUPS_SQL: &str = "\
@@ -149,12 +149,24 @@ SELECT 'override'::text, f.model::text, o.mode::text, f.name::text,
     };
 }
 const LEGACY_MAPPINGS_SQL: &str = mapping_rows!();
-pub(crate) const CAPABILITIES_SQL: &str = concat!(
-    mapping_rows!(),
-    "\nUNION ALL
+macro_rules! protection_rows {
+    () => {
+        "\nUNION ALL
 SELECT 'protection'::text, NULL::text, NULL::text, NULL::text, NULL::int8[]
   FROM ir_access_protection WHERE id = 1 AND enabled"
-);
+    };
+}
+macro_rules! vault_rows {
+    () => {
+        "\nUNION ALL
+SELECT 'vault'::text, name::text, NULL::text, NULL::text, ARRAY[epoch::int8]
+  FROM ir_vault WHERE active"
+    };
+}
+const PROTECTION_MAPPINGS_SQL: &str = concat!(mapping_rows!(), protection_rows!());
+const VAULT_MAPPINGS_SQL: &str = concat!(mapping_rows!(), vault_rows!());
+pub(crate) const CAPABILITIES_SQL: &str =
+    concat!(mapping_rows!(), protection_rows!(), vault_rows!());
 
 /// The statements of one load, in the order they run.
 pub const STATEMENTS: [&str; 5] = [
@@ -228,19 +240,21 @@ pub async fn load_rows<S: RowSource>(source: &mut S) -> Result<PolicyRows> {
     let size = source.rows(SIZE_SQL).await?;
     check_size(&size)?;
     let has_protection: bool = get(&size[0], 7, "policy size")?;
+    let has_vault: bool = get(&size[0], 8, "policy size")?;
     let groups = source.rows(GROUPS_SQL).await?;
     let rules = source.rows(RULES_SQL).await?;
     let privileges = source.rows(PRIVILEGES_SQL).await?;
     let mappings = source
-        .rows(if has_protection {
-            CAPABILITIES_SQL
-        } else {
-            LEGACY_MAPPINGS_SQL
+        .rows(match (has_protection, has_vault) {
+            (true, true) => CAPABILITIES_SQL,
+            (true, false) => PROTECTION_MAPPINGS_SQL,
+            (false, true) => VAULT_MAPPINGS_SQL,
+            (false, false) => LEGACY_MAPPINGS_SQL,
         })
         .await?;
 
     let generation = generation(&rules)?;
-    let mut builder = PolicyRows::builder(generation);
+    let mut builder = PolicyRows::builder(generation).has_vault_catalog(has_vault);
     for row in &groups {
         let (group, implied) = group_row(row)?;
         builder = builder.group(group).implications(implied);
@@ -262,6 +276,14 @@ pub async fn load_rows<S: RowSource>(source: &mut S) -> Result<PolicyRows> {
         builder = match get::<String>(row, 0, "ir_capability")?.as_str() {
             "capability" => builder.capability(capability_row(row)?),
             "protection" => builder.protection_enabled(true),
+            "vault" => {
+                let name = get(row, 1, "ir_vault.name")?;
+                let epochs: Vec<i64> = get(row, 4, "ir_vault.epoch")?;
+                let [epoch] = epochs.as_slice() else {
+                    return Err(Error::programming("invalid active vault epoch"));
+                };
+                builder.vault_epoch(name, *epoch)?
+            }
             "field" => builder.field_group(field_groups_row(row)?),
             "override" => builder.field_group(field_override_row(row)?),
             // `CAPABILITIES_SQL` produces exactly the three kinds above

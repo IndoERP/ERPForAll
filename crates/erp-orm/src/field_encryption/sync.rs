@@ -18,7 +18,7 @@
 use erp_fields::{Error, ErrorKind, Result};
 use erp_registry::ModelSpec;
 
-use super::{HOW_TO_GIVE_KEYS, Sealed, keys_for};
+use super::{HOW_TO_GIVE_KEYS, Sealed};
 use crate::Transaction;
 
 /// Rows read and written per round trip while sealing a converted column.
@@ -42,7 +42,55 @@ fn db_error(what: &'static str) -> impl Fn(tokio_postgres::Error) -> Error {
     move |error| Error::new(ErrorKind::Database, what).with_source(error)
 }
 
+fn vault_trigger(field: &str) -> String {
+    erp_registry::ident::shorten_identifier(&format!("erp_vault_{field}"))
+}
+
 impl Transaction {
+    /// Fence migrations of declared vault columns and read the live epoch even
+    /// under the core's installation principal, whose access policy may be static.
+    pub(crate) async fn schema_vaults(&mut self, specs: &[&ModelSpec]) -> Result<()> {
+        if super::installed().is_none() {
+            return Ok(());
+        }
+        let names: std::collections::BTreeSet<_> = specs
+            .iter()
+            .flat_map(|s| s.field_vaults.iter().copied())
+            .collect();
+        for name in names {
+            self.observe_vault(name).await?;
+        }
+        Ok(())
+    }
+
+    /// Persist the same envelope check for all epochs. A per-column trigger fires
+    /// only for inserts and writes to that column, allowing a multi-column table
+    /// to be rotated in bounded batches under one exclusive lifecycle fence.
+    pub(crate) async fn sync_vault_guards(&mut self, specs: &[&ModelSpec]) -> Result<()> {
+        if super::installed().is_none() || !specs.iter().any(|model| !model.field_vaults.is_empty())
+        {
+            return Ok(());
+        }
+        self.execute(include_str!("vault_header.sql"), &[]).await?;
+        self.execute(include_str!("vault_refusal.sql"), &[]).await?;
+        for model in specs.iter().filter(|model| !model.field_vaults.is_empty()) {
+            for field in &model.fields {
+                let Some(vault) = field.vault else {
+                    continue;
+                };
+                if !field.has_column() || !field.encrypted || field.inherited.is_some() {
+                    continue;
+                }
+                let table = erp_sql::quote(&model.table);
+                let name = erp_sql::quote(&vault_trigger(field.name));
+                let column = erp_sql::quote(field.name);
+                let vault = erp_sql::literal(vault);
+                self.execute(&format!("CREATE OR REPLACE TRIGGER {name} BEFORE INSERT OR UPDATE OF {column} ON {table} FOR EACH ROW WHEN (NOT public.erp_vault_accepts_envelope({vault},NEW.{column})) EXECUTE FUNCTION public.erp_refuse_vault_envelope({vault})"),&[]).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// The encrypted fields of `specs` whose existing column still has a clear type (read from
     /// the catalog before schema sync converts them).
     ///
@@ -87,7 +135,7 @@ impl Transaction {
                     continue;
                 };
                 // refuse before any DDL: converting without a key would strand clear bytes
-                keys_for(spec.name, column)?;
+                sealed.keys(&self.cache.vaults)?;
                 out.push(ClearColumn {
                     table: spec.table.clone(),
                     column,
@@ -196,7 +244,9 @@ impl Transaction {
                     let bytes: Vec<u8> = row
                         .try_get(1)
                         .map_err(db_error("could not read a converted encrypted value"))?;
-                    let sealed = clear.sealed.seal(clear.sealed.converted(&bytes)?)?;
+                    let sealed = clear
+                        .sealed
+                        .seal(&self.cache.vaults, clear.sealed.converted(&bytes)?)?;
                     let erp_fields::Cell::Bytes(envelope) = sealed else {
                         return Err(Error::invariant("sealing a value did not produce bytes"));
                     };
@@ -206,6 +256,140 @@ impl Transaction {
                 self.execute(&update, &[&ids, &envelopes]).await?;
             }
         }
+        Ok(())
+    }
+}
+
+impl Transaction {
+    /// Re-seal every physical column of a declared vault in this transaction.
+    /// Founding opens the node-key envelopes. Rotation opens only the previous
+    /// epoch. The lifecycle caller holds the exclusive lock, authorizes the
+    /// steward, publishes the new membership wraps and bumps the policy signal.
+    pub async fn reseal_vault(
+        &mut self,
+        previous: Option<&super::VaultKey>,
+        next: &super::VaultKey,
+    ) -> Result<()> {
+        let result = self.reseal_vault_columns(previous, next).await;
+        if let Err(error) = &result {
+            self.poison(error);
+        }
+        result
+    }
+
+    async fn reseal_vault_columns(
+        &mut self,
+        previous: Option<&super::VaultKey>,
+        next: &super::VaultKey,
+    ) -> Result<()> {
+        let registry = std::sync::Arc::clone(self.registry());
+        if registry.vault(&next.name).is_none() {
+            return Err(Error::programming(format!(
+                "undeclared vault '{}'",
+                next.name
+            )));
+        }
+        let prior = previous.map(|old| old.epoch);
+        if previous.is_some_and(|old| old.name != next.name)
+            || prior.unwrap_or(0).checked_add(1) != Some(next.epoch)
+        {
+            return Err(Error::programming(
+                "vault re-seal requires consecutive epochs of the same vault",
+            ));
+        }
+        self.query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('erpforall.vault:' || $1::text, 0))",
+            &[&next.name],
+        )
+        .await?;
+        let state = self
+            .query(
+                "SELECT epoch FROM ir_vault WHERE name = $1 AND active FOR UPDATE",
+                &[&next.name],
+            )
+            .await?;
+        let active = state
+            .first()
+            .map(|row| row.try_get::<_, i64>(0))
+            .transpose()
+            .map_err(db_error("invalid current vault epoch"))?;
+        if active != Some(next.epoch) {
+            return Err(Error::access(format!(
+                "Vault '{}' changed before it could be re-sealed.",
+                next.name
+            )));
+        }
+        let mut tables = std::collections::BTreeMap::new();
+        for model in registry.models() {
+            if !model.has_generic_table()
+                || crate::BASE_MODEL_VIEWS
+                    .iter()
+                    .any(|view| view.model == model.name)
+            {
+                continue;
+            }
+            for field in &model.fields {
+                if field.vault != Some(next.name.as_str())
+                    || !field.has_column()
+                    || field.inherited.is_some()
+                {
+                    continue;
+                }
+                let sealed = Sealed::of(model, field).ok_or_else(|| Error::programming(format!(
+                    "{}.{}: configure node field keys and upgrade the addon before founding the vault",model.name,field.name)))?;
+                tables
+                    .entry(model.table.as_str())
+                    .or_insert_with(Vec::new)
+                    .push(sealed);
+            }
+        }
+        if tables.is_empty() {
+            return Err(Error::programming("vault has no stored fields"));
+        }
+        self.flush().await?;
+        for (table, fields) in tables {
+            let table_sql = erp_sql::quote(table);
+            for sealed in fields {
+                let column = erp_sql::quote(sealed.field);
+                let guards = self.query("SELECT FROM pg_trigger WHERE tgrelid=to_regclass($1) AND tgname=$2 AND tgenabled IN ('O','A') AND tgfoid=to_regprocedure('public.erp_refuse_vault_envelope()')", &[&table_sql,&vault_trigger(sealed.field)]).await?;
+                if guards.is_empty() {
+                    return Err(Error::programming(format!(
+                        "{}.{}: upgrade the addon to install its vault envelope guard before founding or rotating",
+                        sealed.model, sealed.field
+                    )));
+                }
+                let old_keys = match previous {
+                    Some(old) => &old.keys,
+                    None => super::keys_for(sealed.model, sealed.field)?,
+                };
+                let select = format!(
+                    "SELECT id,{column} FROM {table_sql} WHERE id > $1 AND {column} IS NOT NULL ORDER BY id LIMIT $2"
+                );
+                let update = format!(
+                    "UPDATE {table_sql} SET {column}=u.v FROM unnest($1::int8[],$2::bytea[]) u(id,v) WHERE {table_sql}.id=u.id"
+                );
+                let mut after = 0i64;
+                loop {
+                    let rows = self.query(&select, &[&after, &SEAL_BATCH]).await?;
+                    if rows.is_empty() {
+                        break;
+                    }
+                    let mut ids = Vec::with_capacity(rows.len());
+                    let mut values = Vec::with_capacity(rows.len());
+                    for row in rows {
+                        after = row
+                            .try_get(0)
+                            .map_err(db_error("invalid id in vault column"))?;
+                        let bytes: &[u8] = row.try_get(1).map_err(db_error("vault requires node-sealed bytea columns; configure field keys and upgrade the declaring addon"))?;
+                        let clear = old_keys.open(sealed.model, sealed.field, bytes)?;
+                        values.push(next.keys.seal(sealed.model, sealed.field, &clear)?);
+                        ids.push(after);
+                    }
+                    self.execute(&update, &[&ids, &values]).await?;
+                }
+            }
+        }
+        self.cache.clear();
         Ok(())
     }
 }

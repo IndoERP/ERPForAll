@@ -1211,8 +1211,8 @@ fn fields_to_fetch(
     Ok(out)
 }
 
-pub(crate) fn checked_columns(
-    tx: &Transaction,
+pub(crate) async fn checked_columns(
+    tx: &mut Transaction,
     env: &Env,
     spec: &ModelSpec,
     fetch: &Fetch,
@@ -1232,6 +1232,8 @@ pub(crate) fn checked_columns(
     match fetch {
         Fetch::Ids => {}
         Fetch::Fields(names) => {
+            tx.prepare_vault_names(spec, names.iter().map(String::as_str))
+                .await?;
             tx.check_field_names(
                 env,
                 spec.id,
@@ -1614,13 +1616,13 @@ impl RowSink<'_> {
         self.seen = self.seen.saturating_add(1);
         let model = self.cacher.model;
         let writer = *self.writer.get_or_insert_with(|| cache.writer(model));
-        let model = cache.write(writer);
+        let (model, vaults) = cache.write_with_vaults(writer);
         let at = model.fetched_slot(id, remaining);
         for (field, index, column, storage, sealed) in &self.cacher.columns {
             model.fill_fetched(at, *field, *storage, || {
                 let cell = crate::read::decode(row, *index, *column)?;
                 match sealed {
-                    Some(sealed) => sealed.open(cell),
+                    Some(sealed) => sealed.open_stored_cell(vaults, cell),
                     None => Ok(cell),
                 }
             })?;
@@ -2684,7 +2686,7 @@ impl Records {
         if !self.env().su() {
             tx.prepare_access(self.env()).await?;
         }
-        let columns = checked_columns(tx, self.env(), self.spec(), &opts.fetch)?;
+        let columns = checked_columns(tx, self.env(), self.spec(), &opts.fetch).await?;
         let mut query = self.search_query(tx, domain, opts).await?;
         if query.order.is_none() {
             query.order =
@@ -2838,6 +2840,7 @@ impl Records {
         match fields {
             // named fields the environment may not read are refused, never skipped
             Some(names) => {
+                tx.prepare_vault_names(spec, names.iter().copied()).await?;
                 tx.check_field_names(&env, model, names.iter().copied(), FieldOp::Read)?;
             }
             // the prefetchable set is cut to the readable fields

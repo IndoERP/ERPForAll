@@ -97,6 +97,10 @@ impl ErrorKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Condition {
+    /// A verified member has no active session or job key for the field's vault.
+    VaultLocked,
+    /// The caller has no verified membership in the field's active vault.
+    NotVaultMember,
     /// The ORM the transaction ran on was replaced by a refresh after a registry change in another
     /// process: retry the request on the current ORM.
     OrmSuperseded,
