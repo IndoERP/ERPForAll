@@ -35,6 +35,7 @@ pub mod dated_parameter;
 pub mod decimal_precision;
 pub mod feature_gate;
 pub mod governance;
+mod governance_vault;
 pub mod group_graph;
 pub mod image_mixin;
 mod image_settings;

@@ -848,7 +848,133 @@ async fn check() {
         .await
         .unwrap();
     tx.rollback().await.unwrap();
+    check_vault_role_revocation(&db, &protected, company).await;
 }
+
+async fn check_vault_role_revocation(db: &TestDb, orm: &Orm, company: i64) {
+    let client = db.client().await.unwrap();
+    let vault = "hr_payroll.payroll";
+    let compensation: i64 = client.query_one(
+        "SELECT res_id FROM ir_model_data WHERE module='hr' AND name='group_hr_compensation' AND model='res.groups'", &[]
+    ).await.unwrap().get(0);
+    let target = RecId::from_real(compensation).unwrap();
+    let mut editor = orm.begin(SUPERUSER_ID).await.unwrap();
+    let group = create(
+        &mut editor,
+        "res.groups",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Contoh delegated payroll".into()))
+            .set_commands("implied_ids", [Command::Link(target)]),
+    )
+    .await
+    .ids()[0];
+    let user = create(
+        &mut editor,
+        "res.users",
+        named("Contoh Vault Roles", company)
+            .set_cell("login", Cell::Str("sample-vault-roles".into()))
+            .set_commands(
+                "group_ids",
+                [Command::Set(vec![RecId::from_real(group).unwrap()])],
+            )
+            .set_commands(
+                "company_ids",
+                [Command::Set(vec![RecId::from_real(company).unwrap()])],
+            ),
+    )
+    .await
+    .ids()[0];
+    editor.commit().await.unwrap();
+    // The control-plane test needs only synthetic metadata and wrapper presence.
+    client
+        .execute(
+            "INSERT INTO ir_vault(name,epoch,active,recovery) VALUES ($1,1,true,'\\x01')",
+            &[&vault],
+        )
+        .await
+        .unwrap();
+    client.execute("INSERT INTO erp_vault_member(vault,uid,salt,wrapped) VALUES($1,$2,decode(repeat('1a',16),'hex'),'\\x02')",&[&vault,&user]).await.unwrap();
+    client.execute("INSERT INTO erp_vault_invite(vault,uid,expires_at,wrapped) VALUES($1,$2,now()+interval '1 hour','\\x03')",&[&vault,&user]).await.unwrap();
+    let unlink = || RawVals::new().set_commands("implied_ids", [Command::Unlink(target)]);
+    let bridge = editor
+        .env()
+        .records("res.groups")
+        .unwrap()
+        .browse([group])
+        .unwrap();
+    let mut in_flight = orm.begin(SUPERUSER_ID).await.unwrap();
+    in_flight
+        .query(
+            "SELECT pg_advisory_xact_lock_shared(hashtextextended('erpforall.vault:'||$1::text,0))",
+            &[&vault],
+        )
+        .await
+        .unwrap();
+    let blocked = bridge.write(&mut editor, unlink()).await.unwrap_err();
+    assert_eq!(blocked.kind(), erp_fields::ErrorKind::Concurrency);
+    editor.rollback().await.unwrap();
+    in_flight.rollback().await.unwrap();
+
+    let person = editor
+        .env()
+        .records("res.users")
+        .unwrap()
+        .browse([user])
+        .unwrap();
+    person
+        .write(
+            &mut editor,
+            RawVals::new().set_commands("group_ids", [Command::Link(target)]),
+        )
+        .await
+        .unwrap();
+    bridge.write(&mut editor, unlink()).await.unwrap();
+    editor.commit().await.unwrap();
+    let invitation_count = async || -> i64 {
+        client
+            .query_one(
+                "SELECT count(*) FROM erp_vault_invite WHERE vault=$1 AND uid=$2",
+                &[&vault, &user],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    };
+    assert_eq!(
+        invitation_count().await,
+        1,
+        "a second effective role still authorizes the same user"
+    );
+    in_flight
+        .query("SELECT pg_current_snapshot()", &[])
+        .await
+        .unwrap();
+    person
+        .write(
+            &mut editor,
+            RawVals::new().set_commands("group_ids", [Command::Unlink(target)]),
+        )
+        .await
+        .unwrap();
+    editor.commit().await.unwrap();
+    assert_eq!(invitation_count().await, 0);
+    assert!(
+        client
+            .query_one(
+                "SELECT 1 FROM erp_vault_member WHERE vault=$1 AND uid=$2",
+                &[&vault, &user]
+            )
+            .await
+            .is_ok()
+    );
+    let fresh:bool = in_flight.query("SELECT pg_visible_in_snapshot(pg_sequence_last_value('erp_vault_change')::text::xid8,pg_current_snapshot())",&[]).await.unwrap()[0].get(0);
+    assert!(
+        !fresh,
+        "a browser snapshot from before the role loss cannot unwrap its old grant"
+    );
+    in_flight.rollback().await.unwrap();
+}
+
 #[test]
 #[allow(clippy::panic, reason = "test failure details")]
 fn employees_read_only_own_approved_slips_and_approvals_reject_stale_tax_bases() {

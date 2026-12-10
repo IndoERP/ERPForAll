@@ -248,6 +248,15 @@ impl Transaction {
         result
     }
 
+    /// Discard this transaction's authority for a vault after its current
+    /// user's role changed. This also prevents a suspended script scope from
+    /// restoring a grant captured before that change.
+    pub fn discard_vault_grant(&mut self, name: &str) {
+        let ring = &mut self.cache.vaults;
+        ring.authority_generation = ring.authority_generation.wrapping_add(1);
+        ring.grants.remove(name);
+    }
+
     /// Install a verified request or job's key. The caller verifies live membership,
     /// session or ticket validity and holds the vault's shared transaction lock.
     pub fn bind_vault_key(&mut self, user: UserId, key: VaultKey) -> Result<()> {

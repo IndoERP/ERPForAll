@@ -958,6 +958,10 @@ const ENTRY_POINTS: &[(&str, Class)] = &[
     ("Transaction::signal_compact", Unchecked(SIGNAL)),
     ("Transaction::signal_generations", Unchecked(SIGNAL)),
     (
+        "Transaction::discard_vault_grant",
+        Unchecked("removes existing authority after role revocation; cannot add authority"),
+    ),
+    (
         "Transaction::without_vault_keys",
         Unchecked(
             "suspends all native vault grants while invoking user-authored code and invalidates clear cached values",

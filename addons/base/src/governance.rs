@@ -75,7 +75,7 @@ pub(crate) enum Side {
     Users,
     Groups,
 }
-type Memberships = BTreeSet<(i64, i64)>;
+pub(crate) type Memberships = BTreeSet<(i64, i64)>;
 
 async fn direct(tx: &mut Transaction, side: Side, ids: &[i64]) -> Result<Memberships> {
     if ids.is_empty() {
@@ -157,6 +157,8 @@ pub(crate) struct Edit {
     governed: Memberships,
     stewards: BTreeMap<i64, i64>,
     permitted: BTreeSet<i64>,
+    roles: Vec<crate::governance_vault::VaultRoles>,
+    effective_groups: Vec<i64>,
 }
 impl Edit {
     pub(crate) async fn begin(
@@ -173,31 +175,43 @@ impl Edit {
             governed: BTreeSet::new(),
             stewards: BTreeMap::new(),
             permitted: BTreeSet::new(),
+            roles: crate::governance_vault::active(tx).await?,
+            effective_groups: Vec::new(),
         };
         let principal = env.principal();
         // An actual System operation can install new governed groups before their ids exist.
-        if !enabled || (principal.kind() == PrincipalKind::System && principal.actor().is_none()) {
-            return Ok(edit);
+        let authorize =
+            enabled && !(principal.kind() == PrincipalKind::System && principal.actor().is_none());
+        if authorize {
+            edit.stewards = group_mapping(tx).await?;
         }
-        edit.stewards = group_mapping(tx).await?;
-        let governed = edit.stewards.keys().copied().collect::<Vec<_>>();
+        let mut groups: BTreeSet<_> = edit.stewards.keys().copied().collect();
+        for role in &edit.roles {
+            groups.extend([role.member, role.steward]);
+        }
+        edit.effective_groups = groups.into_iter().collect();
         edit.governed = effective(
             tx,
-            &governed,
+            &edit.effective_groups,
             match side {
                 Side::Users => Some(ids),
                 Side::Groups => None,
             },
         )
         .await?;
+        if !authorize {
+            return Ok(edit);
+        }
         let mut actors = vec![principal.subject().get()];
         if let Some(Actor::Impersonator(original)) = principal.actor() {
             actors.push(original.subject().get());
         }
         let stewards: Vec<_> = edit.stewards.values().copied().collect();
         let held = effective(tx, &stewards, Some(&actors)).await?;
-        edit.permitted = governed
-            .into_iter()
+        edit.permitted = edit
+            .stewards
+            .keys()
+            .copied()
             .filter(|g| {
                 actors
                     .iter()
@@ -216,11 +230,10 @@ impl Edit {
     }
     async fn check_and_audit(self, tx: &mut Transaction, ids: &[i64]) -> Result<()> {
         let after = direct(tx, self.side, ids).await?;
-        if !self.stewards.is_empty() {
-            let group_ids = self.stewards.keys().copied().collect::<Vec<_>>();
+        if !self.effective_groups.is_empty() {
             let now = effective(
                 tx,
-                &group_ids,
+                &self.effective_groups,
                 match self.side {
                     Side::Users => Some(ids),
                     Side::Groups => None,
@@ -228,15 +241,18 @@ impl Edit {
             )
             .await?;
             for &(_, g) in self.governed.symmetric_difference(&now) {
-                if !self.permitted.contains(&g) {
+                if self.stewards.contains_key(&g) && !self.permitted.contains(&g) {
                     return Err(Error::access(
                         "Only a steward may change membership of this protected group.",
                     ));
                 }
             }
+            crate::governance_vault::revoke(tx, &self.roles, &self.governed, &now).await?;
             // An implication-only change has no direct membership row to audit.
             for &(user, group) in self.governed.symmetric_difference(&now) {
-                if self.direct.contains(&(user, group)) == after.contains(&(user, group)) {
+                if self.stewards.contains_key(&group)
+                    && self.direct.contains(&(user, group)) == after.contains(&(user, group))
+                {
                     audit_change(
                         tx,
                         AuthEvent::MembershipChanged {
