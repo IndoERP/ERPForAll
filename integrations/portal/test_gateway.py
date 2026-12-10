@@ -53,6 +53,10 @@ http {{
 
     def test_read_and_write_preserve_post_and_select_explicit_methods(self):
         self.assertEqual(self.call("list"), (200, "POST /erp/json/2/helpdesk.ticket/portal_index"))
+        for operation, method in [("history", "public_history"), ("file", "portal_file")]:
+            with self.subTest(operation=operation):
+                self.assertEqual(self.call(operation), (200, f"POST /erp/json/2/helpdesk.ticket/{method}"))
+                self.assertEqual(self.call(operation, origin="https://other.example.invalid")[0], 403)
         key = "Idempotency-Key: 6fb792d7-dffc-4605-a9fc-d99e66619574"
         self.assertEqual(self.call("reply", key), (200, "POST /erp/json/2/helpdesk.ticket/portal_reply"))
 

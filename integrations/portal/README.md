@@ -2,7 +2,7 @@
 
 Serve the frontend on the ERP site's canonical HTTPS origin. The browser signs in at `/erp/login` and uses its HttpOnly session cookie for portal API calls. ERPForAll associates each ticket operation with the signed-in portal contact and company and checks the operation against that ticket. The frontend never needs the customer's password or a service API key. Keep anonymous website form integration credentials in the website backend.
 
-The supplied Nginx gateway exposes six Helpdesk operations under `/portal/api/v1/tickets/`. Include [routes.conf](nginx/routes.conf) in the existing `http` block and [api.conf](nginx/api.conf) in the canonical ERP `server` block. The server's primary `server_name` must be the exact public DNS name on standard HTTPS port 443. Its existing `/erp/` upstream must already pin the ERP database, overwrite trusted proxy headers and disable response caching. Put your frontend bundle under a separate path on that origin. Preserve the ERP login, external sign-in callback and logout handlers. Run `nginx -t` before reloading the gateway.
+The supplied Nginx gateway exposes eight Helpdesk operations under `/portal/api/v1/tickets/`. Include [routes.conf](nginx/routes.conf) in the existing `http` block and [api.conf](nginx/api.conf) in the canonical ERP `server` block. The server's primary `server_name` must be the exact public DNS name on standard HTTPS port 443. Its existing `/erp/` upstream must already pin the ERP database, overwrite trusted proxy headers and disable response caching. Put your frontend bundle under a separate path on that origin. Preserve the ERP login, external sign-in callback and logout handlers. Run `nginx -t` before reloading the gateway.
 
 Every operation accepts a JSON object via POST. The browser supplies the same-origin Origin header. Send `Content-Type: application/json`; use `credentials: "same-origin"` and `cache: "no-store"`. Keep one client-generated UUID per submission and reuse it as the `Idempotency-Key` when retrying a write. The ERP login returns to the built-in portal at `/erp`. Once signed in, the same browser session works in the custom frontend. Use the ERP logout flow to end it.
 
@@ -10,6 +10,8 @@ Every operation accepts a JSON object via POST. The browser supplies the same-or
 | --- | --- |
 | `list` | `before_id` (use 0 for the first page and the returned cursor for the next) |
 | `detail` | `ticket_id` |
+| `history` | `ticket_id`, positive `before_id` from the preceding `before_event`. Returns `events` and the next `before_event` (0 ends pagination). |
+| `file` | `ticket_id`, `file_id` from a public update of this ticket. For inline public files (no `attachment_id`), returns the file bytes as a base64 JSON string. |
 | `create` | `team_id` from the customer's list response, `subject`, `body` |
 | `reply` | `ticket_id`, `body`, `filename`, `content` (empty strings for a text-only reply, base64 for file content) |
 | `reopen` | `ticket_id` |
