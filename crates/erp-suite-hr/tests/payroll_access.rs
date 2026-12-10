@@ -205,6 +205,59 @@ async fn check() {
         .unwrap();
     assert!(outcome.post_commit.is_clean());
     let client = db.client().await.unwrap();
+    let company: i64 = client
+        .query_one(
+            "SELECT res_id FROM ir_model_data WHERE module='base' AND name='main_company'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let mut tx = outcome
+        .orm
+        .begin_with(SUPERUSER_ID, Context::new().with_company_id(company))
+        .await
+        .unwrap();
+
+    let user = async |tx: &mut Transaction, name: &str, module: &str, group: &str| {
+        let group: i64 = client
+            .query_one(
+                "SELECT res_id FROM ir_model_data WHERE module=$1 AND name=$2",
+                &[&module, &group],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        create(
+            tx,
+            "res.users",
+            named(name, company)
+                .set_cell("login", Cell::Str(name.into()))
+                .set_cell("password", Cell::Str(PASSWORD.into()))
+                .set_commands(
+                    "group_ids",
+                    [Command::Set(vec![RecId::from_real(group).unwrap()])],
+                )
+                .set_commands(
+                    "company_ids",
+                    [Command::Set(vec![RecId::from_real(company).unwrap()])],
+                ),
+        )
+        .await
+        .ids()[0]
+    };
+    user(&mut tx, "payroll-fixture-admin", "base", "group_system").await;
+    user(&mut tx, "legacy-hr-officer", "hr", "group_hr_user").await;
+    user(&mut tx, "legacy-hr-manager", "hr", "group_hr_manager").await;
+    let own = user(&mut tx, "payroll-owner", "base", "group_user").await;
+    user(
+        &mut tx,
+        "payroll-officer",
+        "hr_payroll",
+        "group_payroll_user",
+    )
+    .await;
+    tx.commit().await.unwrap();
     let implications = async || -> i64 {
         client
             .query_one(
@@ -240,6 +293,17 @@ async fn check() {
         .await
         .unwrap();
     assert_eq!(implications().await, 1);
+    // Prior to HR 1.8 the payroll officers had no explicit implication to Compensation.
+    client
+        .batch_execute(
+            "UPDATE ir_module_module SET latest_version='1.7.0' WHERE name='hr';
+         DELETE FROM res_groups_implied_rel r USING ir_model_data p, ir_model_data c
+         WHERE p.module='hr_payroll' AND p.name='group_payroll_user' AND p.model='res.groups'
+           AND c.module='hr' AND c.name='group_hr_compensation' AND c.model='res.groups'
+           AND r.gid=p.res_id AND r.hid=c.res_id",
+        )
+        .await
+        .unwrap();
     // ... and holds its amounts in clear columns: the upgrade turns them into envelope columns
     client
         .batch_execute(
@@ -262,62 +326,19 @@ async fn check() {
         "{:?}",
         before.post_commit_pending
     );
-    let outcome =
-        Box::pin(system.button_immediate_upgrade(&system.system_env(Context::new()), &payroll))
-            .await
-            .unwrap();
+    let outcome = Box::pin(system.button_immediate_upgrade(
+        &system.system_env(Context::new()),
+        &[ModuleName::new("hr").unwrap()],
+    ))
+    .await
+    .unwrap();
     assert!(outcome.post_commit.is_clean(), "{:?}", outcome.post_commit);
     assert_eq!(implications().await, 0);
     let orm = Box::pin(system.load()).await.unwrap().orm;
-    let company: i64 = client
-        .query_one(
-            "SELECT res_id FROM ir_model_data WHERE module='base' AND name='main_company'",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
     let mut tx = orm
         .begin_with(SUPERUSER_ID, Context::new().with_company_id(company))
         .await
         .unwrap();
-
-    let user = async |tx: &mut Transaction, name: &str, module: &str, group: &str| {
-        let group: i64 = client
-            .query_one(
-                "SELECT res_id FROM ir_model_data WHERE module=$1 AND name=$2",
-                &[&module, &group],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        create(
-            tx,
-            "res.users",
-            named(name, company)
-                .set_cell("login", Cell::Str(name.into()))
-                .set_cell("password", Cell::Str(PASSWORD.into()))
-                .set_commands(
-                    "group_ids",
-                    [Command::Set(vec![RecId::from_real(group).unwrap()])],
-                )
-                .set_commands(
-                    "company_ids",
-                    [Command::Set(vec![RecId::from_real(company).unwrap()])],
-                ),
-        )
-        .await
-        .ids()[0]
-    };
-    user(&mut tx, "payroll-fixture-admin", "base", "group_system").await;
-    let own = user(&mut tx, "payroll-owner", "base", "group_user").await;
-    user(
-        &mut tx,
-        "payroll-officer",
-        "hr_payroll",
-        "group_payroll_user",
-    )
-    .await;
     let first = Cell::Date(Date::from_ymd(2026, 1, 1).unwrap());
     let last = Cell::Date(Date::from_ymd(2026, 1, 31).unwrap());
     seed_company(
@@ -531,6 +552,38 @@ async fn check() {
     let administrator = principal(&auth, "payroll-fixture-admin").await;
     let service = RpcService::new(secured.clone(), Host, RpcConfig::default());
     // a system administrator without a payroll role prepares no batch and reads no rule
+    for (model, fields) in [
+        (
+            "hr.employee",
+            vec!["wage", "bank_name", "bank_account_number"],
+        ),
+        ("hr.employee.version", vec!["wage"]),
+    ] {
+        for login in ["legacy-hr-officer", "legacy-hr-manager", "payroll-officer"] {
+            let entitled = principal(&auth, login).await;
+            let (status, rows) = call(
+                &service,
+                &entitled,
+                model,
+                "search_read",
+                &json!({"domain":[],"fields":fields,"limit":1}),
+            )
+            .await;
+            assert_eq!(status, 200, "{login} on {model}: {rows}");
+            assert_eq!(rows.as_array().unwrap().len(), 1);
+        }
+        for field in fields {
+            let (status, result) = call(
+                &service,
+                &administrator,
+                model,
+                "search_read",
+                &json!({"domain":[],"fields":[field],"limit":1}),
+            )
+            .await;
+            assert_eq!(status, 403, "{model}.{field}: {result}");
+        }
+    }
     for model in ["hr.payslip.run", "hr.salary.rule"] {
         let (status, res) = call(
             &service,

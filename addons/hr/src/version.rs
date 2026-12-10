@@ -87,7 +87,8 @@ pub struct HrEmployeeVersion {
     #[field(
         monetary,
         currency_field = "currency_id",
-        groups = "hr.group_hr_user",
+        groups = "hr.group_hr_compensation",
+        encrypted_if_keyed = true,
         string = "Monthly Wage"
     )]
     pub wage: Decimal,

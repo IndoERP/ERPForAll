@@ -22,4 +22,8 @@
     <field name="implied_ids" eval="[Command.link(ref('hr.group_hr_user'))]"/>
     <field name="implied_by_ids" eval="[Command.link(ref('base.group_system'))]"/>
   </record>
+  <record id="group_hr_compensation" model="res.groups">
+    <field name="name">Compensation</field>
+    <field name="comment">Access employee wages and bank details within the employee records the member may read.</field>
+  </record>
 </erp>

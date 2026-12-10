@@ -127,20 +127,69 @@ async fn check() {
         .await
         .unwrap()
         .get(0);
-    let amount_column: String = client
-        .query_one(
-            "SELECT t.typname::text FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid \
-             WHERE a.attrelid = 'hr_payslip_line'::regclass AND a.attname = 'amount'",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(amount_column, if sealed { "bytea" } else { "numeric" });
+    for (table, column, clear_type, seal) in [
+        ("hr_payslip_line", "amount", "numeric", true),
+        ("hr_employee", "wage", "numeric", true),
+        ("hr_employee_version", "wage", "numeric", true),
+        ("hr_employee", "bank_account_number", "varchar", true),
+        ("hr_employee", "bank_name", "varchar", false),
+    ] {
+        let stored: String = client
+            .query_one(
+                "SELECT udt_name::text FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name::text = $1 AND column_name::text = $2",
+                &[&table, &column],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            stored,
+            if sealed && seal { "bytea" } else { clear_type },
+            "{table}.{column}"
+        );
+    }
     let mut tx = orm
         .begin_with(SUPERUSER_ID, Context::new().with_company_id(company))
         .await
         .unwrap();
+    let graph = erp_addon_base::group_graph::Graph::load(&mut tx)
+        .await
+        .unwrap();
+    let groups = erp_addon_base::group_graph::required_groups(
+        &mut tx,
+        &[
+            "hr.group_hr_compensation",
+            "base.group_system",
+            "base.group_user_regular",
+            "base.default_user_group",
+            "hr.group_hr_user",
+            "hr.group_hr_manager",
+            "hr_payroll.group_payroll_user",
+            "hr_payroll_account.group_payroll_finance",
+        ],
+    )
+    .await
+    .unwrap();
+    let [
+        Some(compensation),
+        Some(admin),
+        Some(regular),
+        Some(defaults),
+        Some(hr_user),
+        Some(hr_manager),
+        Some(payroll),
+        Some(finance),
+    ] = groups.as_slice()
+    else {
+        panic!("installed compensation groups are missing");
+    };
+    for id in [admin, regular, defaults, hr_user, hr_manager] {
+        assert!(!graph.up([*id]).contains(compensation));
+    }
+    for id in [payroll, finance] {
+        assert!(graph.up([*id]).contains(compensation));
+    }
 
     let structure = create(&mut tx, "hr.payroll.structure", named("Monthly", company)).await;
     let rule = create(

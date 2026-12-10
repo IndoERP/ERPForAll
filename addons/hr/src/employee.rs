@@ -294,11 +294,12 @@ pub struct HrEmployee {
         string = "Contract Period"
     )]
     pub contract_period_label: Option<Arc<str>>,
-    /// Current monthly gross wage (HR Officers only).
+    /// Current monthly gross wage, restricted to compensation staff.
     #[field(
         monetary,
         currency_field = "currency_id",
-        groups = "hr.group_hr_user",
+        groups = "hr.group_hr_compensation",
+        encrypted_if_keyed = true,
         string = "Monthly Wage"
     )]
     pub wage: Decimal,
@@ -352,9 +353,14 @@ pub struct HrEmployee {
     pub private_email: Option<Arc<str>>,
     #[field(char, groups = "hr.group_hr_user", string = "Private Phone")]
     pub private_phone: Option<Arc<str>>,
-    #[field(char, groups = "hr.group_hr_user", string = "Bank Name")]
+    #[field(char, groups = "hr.group_hr_compensation", string = "Bank Name")]
     pub bank_name: Option<Arc<str>>,
-    #[field(char, groups = "hr.group_hr_user", string = "Bank Account Number")]
+    #[field(
+        char,
+        groups = "hr.group_hr_compensation",
+        encrypted_if_keyed = true,
+        string = "Bank Account Number"
+    )]
     pub bank_account_number: Option<Arc<str>>,
     #[field(char, groups = "hr.group_hr_user", string = "Legal Name")]
     pub legal_name: Option<Arc<str>>,
