@@ -180,6 +180,18 @@ fn form_intake_and_assigned_interview_have_distinct_access() {
                 .await,
             );
         }
+        // Include a technical administrator who is explicitly authorized to interview this candidate.
+        let technical = xid(&db, "base", "group_system").await;
+        records(&tx, "res.users", users[2])
+            .write(
+                &mut tx,
+                RawVals::new().set_commands(
+                    "group_ids",
+                    [Command::Link(RecId::from_real(technical).unwrap())],
+                ),
+            )
+            .await
+            .unwrap();
         let job = create(
             &mut tx,
             JOB,

@@ -112,22 +112,20 @@ pub(crate) async fn allowed(
                 known
             }
         };
-        if !system {
-            if target.parent().is_none() && target.create_uid != uid {
+        if !system && target.parent().is_none() && target.create_uid != uid {
+            ok[index] = false;
+            continue;
+        }
+        if let Some(field) = &target.res_field {
+            let Some(model) = target.res_model.as_deref().filter(|m| !m.is_empty()) else {
+                ok[index] = system;
+                continue;
+            };
+            if (!system || erp_sdk::attachments::PRIVATE_FIELDS.contains(&(model, field.as_str())))
+                && !tx.has_field_access(env, model, field, field_op).await?
+            {
                 ok[index] = false;
                 continue;
-            }
-            if let Some(field) = &target.res_field {
-                let may = match &target.res_model {
-                    Some(model) if !model.is_empty() => {
-                        tx.has_field_access(env, model, field, field_op).await?
-                    }
-                    _ => false,
-                };
-                if !may {
-                    ok[index] = false;
-                    continue;
-                }
             }
         }
         if let Some((model, id)) = target.parent() {

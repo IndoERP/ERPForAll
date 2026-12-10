@@ -2,6 +2,10 @@
 //! Application intake accepts a bounded PDF for the newly created candidate only.
 use super::{applicant::Applicant, *};
 
+#[erp_sdk::__private::linkme::distributed_slice(erp_sdk::attachments::PRIVATE_FIELDS)]
+#[linkme(crate = erp_sdk::__private::linkme)]
+static PRIVATE_CV: (&str, &str) = ("hr.applicant", "cv_attachment_id");
+
 const MAX_CV_BYTES: usize = 1024 * 1024;
 
 pub(super) fn take_upload(vals: &mut RawVals) -> Result<Option<Blob>> {

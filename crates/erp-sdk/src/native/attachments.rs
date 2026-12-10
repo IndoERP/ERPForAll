@@ -9,6 +9,11 @@ use crate::{BoxFuture, Error, Records, Result, Transaction};
 /// URL attachments, bearer sharing or writes to this hook. It runs on every request.
 pub const PORTAL_ATTACHMENT_READ: &str = "_can_read_portal_attachment";
 
+/// Field-bound attachments for which a signed-in technical administrator also needs
+/// the parent field's access. Existing attachment fields retain their default policy.
+#[linkme::distributed_slice]
+pub static PRIVATE_FIELDS: [(&'static str, &'static str)];
+
 /// Content identity and detected media type after a successful write.
 #[derive(Debug, Clone)]
 pub struct StoredFile {
