@@ -229,13 +229,44 @@ pub(crate) async fn initialize_async(args: &InitArgs) -> Result<String> {
     ))
 }
 
+// The custody header survives key rotation, membership and session rows are upserted,
+// and rotation envelopes and job tickets are inserted, consumed and deleted.
+const VAULT_HEADER: &str = "ir_vault";
+const VAULT_MUTABLE_ROWS: &[&str] = &[
+    "erp_vault_member",
+    "erp_vault_invite",
+    "erp_vault_session",
+    "erp_vault_attempt",
+];
+const VAULT_TRANSIENT_ROWS: &[&str] = &[
+    "erp_vault_rotation",
+    "erp_vault_rotation_invite",
+    "erp_vault_job_ticket",
+];
+
 // Evaluate on the runtime connection, shared with startup publication admission. The UI asset
 // tables are SELECT-only: any table- or column-level write right counts as a defect.
 const MISSING_RUNTIME_GRANTS_SQL: &str = "
-WITH RECURSIVE restricted(oid) AS (SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname=ANY($1::text[]) UNION SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN restricted r ON r.oid=i.inhparent)
+WITH RECURSIVE restricted(oid) AS (SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname=ANY($1::text[]) UNION SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN restricted r ON r.oid=i.inhparent),
+vault_tables(name, may_update, may_delete) AS (
+    SELECT $3::text, true, false
+    UNION ALL SELECT unnest($4::text[]), true, true
+    UNION ALL SELECT unnest($5::text[]), false, true
+)
 SELECT NOT has_schema_privilege('public','USAGE') OR EXISTS (
     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    LEFT JOIN vault_tables v ON v.name=c.relname
     WHERE n.nspname='public' AND CASE
+        WHEN c.relkind IN ('r','p') AND v.name IS NOT NULL
+        THEN NOT has_table_privilege(c.oid,'SELECT') OR NOT has_table_privilege(c.oid,'INSERT')
+            OR has_table_privilege(c.oid,'UPDATE') <> v.may_update
+            OR (NOT v.may_update AND has_any_column_privilege(c.oid,'UPDATE'))
+            OR has_table_privilege(c.oid,'DELETE') <> v.may_delete
+            OR has_table_privilege(c.oid,'TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+            OR has_any_column_privilege(c.oid,'REFERENCES')
+        WHEN c.relkind='S' AND c.relname='erp_vault_change'
+        THEN NOT has_sequence_privilege(c.oid,'SELECT') OR NOT has_sequence_privilege(c.oid,'UPDATE')
+            OR has_sequence_privilege(c.oid,'USAGE')
         WHEN c.relkind='S' AND c.relname=ANY($2::text[]) THEN has_sequence_privilege(c.oid,'USAGE,SELECT,UPDATE')
         WHEN c.relkind='r' AND c.relname='erp_record_protection.owner'
         THEN NOT has_table_privilege(c.oid,'SELECT')
@@ -732,7 +763,13 @@ pub(crate) async fn publish_grants_async(args: &ServerArgs) -> Result<String> {
     let missing: bool = client
         .query_one(
             MISSING_RUNTIME_GRANTS_SQL,
-            &[&restricted_tables, &sequences],
+            &[
+                &restricted_tables,
+                &sequences,
+                &VAULT_HEADER,
+                &VAULT_MUTABLE_ROWS,
+                &VAULT_TRANSIENT_ROWS,
+            ],
         )
         .await
         .map_err(|_| failed("Runtime grants committed but runtime verification query failed"))?
@@ -867,12 +904,25 @@ async fn grant_runtime_with_registry(
     tx.batch(&format!("REVOKE ALL ON erp_module_install_audit FROM {role_sql}; REVOKE ALL ON SEQUENCE erp_module_install_audit_id_seq FROM {role_sql}")).await?;
     // Custody columns and job envelopes never appear in model metadata. Narrow the ordinary
     // role's blanket grants to the statements used by the browser ceremony and the worker.
-    tx.batch(&format!("REVOKE ALL ON public.ir_vault, public.erp_vault_member, public.erp_vault_invite, public.erp_vault_session, public.erp_vault_attempt, public.erp_vault_rotation, public.erp_vault_rotation_invite, public.erp_vault_job_ticket FROM {role_sql};
-        GRANT SELECT, INSERT, UPDATE ON public.ir_vault TO {role_sql};
-        GRANT SELECT, INSERT, UPDATE, DELETE ON public.erp_vault_member, public.erp_vault_invite, public.erp_vault_session, public.erp_vault_attempt TO {role_sql};
-        GRANT SELECT, INSERT, DELETE ON public.erp_vault_rotation, public.erp_vault_rotation_invite, public.erp_vault_job_ticket TO {role_sql};
-        REVOKE ALL ON SEQUENCE public.erp_vault_change FROM {role_sql};
-        GRANT SELECT, UPDATE ON SEQUENCE public.erp_vault_change TO {role_sql}")).await?;
+    let qualify = |tables: &[&str]| {
+        tables
+            .iter()
+            .map(|name| format!("public.{name}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mutable = qualify(VAULT_MUTABLE_ROWS);
+    let transient = qualify(VAULT_TRANSIENT_ROWS);
+    // SELECT reads the watermark and UPDATE permits setval (as well as nextval).
+    tx.batch(&format!(
+        "REVOKE ALL ON public.{VAULT_HEADER}, {mutable}, {transient} FROM {role_sql};
+         GRANT SELECT, INSERT, UPDATE ON public.{VAULT_HEADER} TO {role_sql};
+         GRANT SELECT, INSERT, UPDATE, DELETE ON {mutable} TO {role_sql};
+         GRANT SELECT, INSERT, DELETE ON {transient} TO {role_sql};
+         REVOKE ALL ON SEQUENCE public.erp_vault_change FROM {role_sql};
+         GRANT SELECT, UPDATE ON SEQUENCE public.erp_vault_change TO {role_sql}"
+    ))
+    .await?;
     // Assistant sessions (5): the event log is append-only (SELECT, INSERT, no
     // UPDATE or DELETE) and the session row has no DELETE; the blanket grant above gave both
     // tables full CRUD, so narrow them when the addon is installed. A half-present schema is a
@@ -1882,7 +1932,13 @@ impl NativeLifecycle {
         let missing_grants: bool = client
             .query_one(
                 MISSING_RUNTIME_GRANTS_SQL,
-                &[&restricted_tables, &sequences],
+                &[
+                    &restricted_tables,
+                    &sequences,
+                    &VAULT_HEADER,
+                    &VAULT_MUTABLE_ROWS,
+                    &VAULT_TRANSIENT_ROWS,
+                ],
             )
             .await
             .map_err(|error| {
