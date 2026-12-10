@@ -31,6 +31,21 @@ fn compiled_native_receipts_match_the_admitted_source_bytes() {
         .unwrap()
         .parent()
         .unwrap();
+    let compiled: Vec<_> = LINKED_ADDON_IDENTITIES
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    let served: Vec<_> = erp_cli::native_addons::DESCRIPTORS
+        .iter()
+        .map(|addon| addon.name)
+        .collect();
+    assert_eq!(served, compiled);
+    for addon in ["hr_recruitment", "utm", "link_tracker", "mass_mailing"] {
+        assert!(
+            compiled.contains(&addon),
+            "missing native receipt for {addon}"
+        );
+    }
     for (name, identity) in LINKED_ADDON_IDENTITIES {
         let snapshot = erp_modules::artifact_identity::ArtifactSnapshot::capture(
             name,

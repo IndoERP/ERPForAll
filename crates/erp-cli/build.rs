@@ -12,7 +12,7 @@ use std::{env, fs};
 
 #[path = "../erp-modules/src/artifact_paths.rs"]
 mod artifact_paths;
-// The one list of linked native addons (src/native_addons.rs); only LINKED is read here.
+// Compile the same addon list into the descriptor table and the content receipts.
 #[allow(dead_code, reason = "the build script reads only the linked names")]
 #[path = "src/native_addons/names.rs"]
 mod native_names;
@@ -207,13 +207,22 @@ fn native_identity() -> Result<(), Box<dyn Error>> {
     let mut output = String::from(
         "/// Per-addon content receipts compiled with the CLI's native addons.\npub const LINKED_ADDON_IDENTITIES: &[(&str, &str)] = &[\n",
     );
-    for name in native_names::LINKED {
+    let mut descriptors = String::from("&[\n");
+    for &name in native_names::LINKED {
+        // The report provider is hosted by an integration crate under its own crate name.
+        let crate_name = match name {
+            "mrp_reporting" => "erp_manufacturing_report_provider".to_owned(),
+            _ => format!("erp_addon_{name}"),
+        };
+        descriptors.push_str(&format!("    &{crate_name}::ADDON,\n"));
         let digest = identity(name, &root.join("addons").join(name))?;
         output.push_str(&format!("    ({name:?}, {digest:?}),\n"));
     }
     output.push_str("];\n");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").ok_or_else(|| fail("OUT_DIR is missing"))?);
     fs::write(out.join("linked_addon_identities.rs"), output)?;
+    descriptors.push_str("]\n");
+    fs::write(out.join("linked_addon_descriptors.rs"), descriptors)?;
     Ok(())
 }
 
