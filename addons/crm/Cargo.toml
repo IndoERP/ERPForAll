@@ -13,6 +13,7 @@ erp-sdk.workspace = true
 workspace = true
 
 [dev-dependencies]
+erp-addon-utm.workspace = true
 erp-addon-base.workspace = true
 erp-addon-web.workspace = true
 erp-addon-reporting.workspace = true

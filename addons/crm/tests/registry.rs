@@ -19,6 +19,7 @@ fn registry_composes_crm_with_its_real_sales_and_mail_parents() {
         &CONTACTS,
         &erp_addon_mail::ADDON,
         &erp_addon_sales_team::ADDON,
+        &erp_addon_utm::ADDON,
         &erp_addon_crm::ADDON,
     ])
     .build()
@@ -40,6 +41,9 @@ fn registry_composes_crm_with_its_real_sales_and_mail_parents() {
         "won_amount",
         "next_activity_date",
         "score",
+        "source_id",
+        "medium_id",
+        "campaign_id",
     ] {
         assert!(lead.field(field).is_some(), "missing {field}");
     }

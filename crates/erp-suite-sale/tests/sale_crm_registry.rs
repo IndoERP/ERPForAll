@@ -23,6 +23,7 @@ fn crm_and_sales(with_bridge: bool) -> RegistryBuilder {
         &erp_addon_reporting::ADDON,
         &erp_addon_sales_team::ADDON,
         &erp_addon_sale::ADDON,
+        &erp_addon_utm::ADDON,
         &erp_addon_crm::ADDON,
     ];
     if with_bridge {

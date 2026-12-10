@@ -1,0 +1,8 @@
+name = "Campaign Attribution"
+summary = "Shared UTM sources, media and campaigns"
+category = "Marketing"
+author = "ERPForAll"
+license = "MIT OR Apache-2.0"
+version = "1.0.0"
+depends = ["base"]
+data = ["security/groups.xml", "security/ir.access.csv", "views/catalogs.xml"]

@@ -4,6 +4,9 @@
     <field name="name">CRM Overview</field>
     <field name="tag">crm.overview</field>
   </record>
+  <record id="sales_team.group_sale_manager" model="res.groups">
+    <field name="implied_ids" eval="[Command.link(ref('utm.group_utm_manager'))]"/>
+  </record>
   <menuitem id="menu_crm" name="CRM" groups="sales_team.group_sale_salesman" web_icon="base,static/description/icons/crm.svg" sequence="30">
     <menuitem id="menu_overview" name="Overview" action="overview_action" sequence="0"/>
     <menuitem id="menu_pipeline" name="Pipeline" action="pipeline_window" sequence="10"/>
@@ -16,6 +19,7 @@
       <menuitem id="menu_forecast" name="Sales Forecast" action="forecast_report_window" sequence="10"/>
       <menuitem id="menu_attainment" name="Quota Attainment" action="quota_attainment_window" sequence="12"/>
       <menuitem id="menu_pipeline_analysis" name="Pipeline Analysis" action="pipeline_analysis_window" sequence="15"/>
+      <menuitem id="menu_attribution" name="Campaign Attribution" action="attribution_window" sequence="16"/>
       <menuitem id="menu_conversion" name="Sales Conversion" action="conversion_report_window" sequence="20"/>
       <menuitem id="menu_loss_reasons" name="Lost Opportunities" action="loss_window" sequence="30"/>
       <menuitem id="menu_stage_history" name="Time in Stage" action="stage_history_window" sequence="40"/>
@@ -26,6 +30,9 @@
       <menuitem id="menu_stages" name="Stages" action="stage_window" sequence="20"/>
       <menuitem id="menu_teams" name="Sales Teams" action="sales_team.crm_team_action_config" sequence="30"/>
       <menuitem id="menu_rules" name="Assignment and Scoring Rules" action="rule_window" sequence="40"/>
+      <menuitem id="menu_utm_source" name="Sources" action="utm.source_window" sequence="60"/>
+      <menuitem id="menu_utm_medium" name="Media" action="utm.medium_window" sequence="61"/>
+      <menuitem id="menu_utm_campaign" name="Campaigns" action="utm.campaign_window" sequence="62"/>
       <menuitem id="menu_quotas" name="Sales Quotas" action="quota_window" sequence="50"/>
     </menuitem>
   </menuitem>

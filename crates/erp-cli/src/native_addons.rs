@@ -24,6 +24,7 @@ pub static DESCRIPTORS: &[&AddonDescriptor] = &[
     &erp_addon_product_mail::ADDON,
     &erp_addon_web::ADDON,
     &erp_addon_approvals::ADDON,
+    &erp_addon_utm::ADDON,
     &erp_addon_crm::ADDON,
     &erp_addon_sale_crm::ADDON,
     &erp_addon_trade_history_migration::ADDON,

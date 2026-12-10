@@ -1,0 +1,7 @@
+id,name,model_id/id,group_id/id,operation,domain
+read_source,Read UTM source,model_utm_source,base.group_user,r,
+manage_source,Manage UTM source,model_utm_source,utm.group_utm_manager,crud,
+read_medium,Read UTM medium,model_utm_medium,base.group_user,r,
+manage_medium,Manage UTM medium,model_utm_medium,utm.group_utm_manager,crud,
+read_campaign,Read UTM campaign,model_utm_campaign,base.group_user,r,
+manage_campaign,Manage UTM campaign,model_utm_campaign,utm.group_utm_manager,crud,

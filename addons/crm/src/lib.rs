@@ -3,7 +3,15 @@
 erp_sdk::addon!(
     name = "crm",
     exact_only = true,
-    depends = ["base", "web", "contacts", "mail", "reporting", "sales_team"]
+    depends = [
+        "base",
+        "web",
+        "contacts",
+        "mail",
+        "reporting",
+        "sales_team",
+        "utm"
+    ]
 );
 
 pub mod lead;

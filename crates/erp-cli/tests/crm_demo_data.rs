@@ -83,6 +83,7 @@ fn system(db: &TestDb) -> ModuleSystem {
             &erp_addon_reporting::ADDON,
             &erp_addon_sales_team::ADDON,
             &erp_addon_sale::ADDON,
+            &erp_addon_utm::ADDON,
             &erp_addon_crm::ADDON,
             &erp_addon_sale_crm::ADDON,
         ])

@@ -17,6 +17,7 @@ erp-addon-ai-base.workspace = true
 erp-addon-barcodes = { workspace = true }
 erp-addon-uom = { workspace = true }
 erp-addon-approvals.workspace = true
+erp-addon-utm.workspace = true
 erp-addon-crm.workspace = true
 erp-addon-promotion.workspace = true
 erp-addon-membership.workspace = true

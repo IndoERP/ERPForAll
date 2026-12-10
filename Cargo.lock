@@ -1681,6 +1681,7 @@ dependencies = [
  "erp-addon-mail",
  "erp-addon-reporting",
  "erp-addon-sales_team",
+ "erp-addon-utm",
  "erp-addon-web",
  "erp-sdk",
  "toml 0.8.23",
@@ -2488,6 +2489,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "erp-addon-utm"
+version = "0.1.0"
+dependencies = [
+ "erp-sdk",
+]
+
+[[package]]
 name = "erp-addon-valuation"
 version = "0.1.0"
 dependencies = [
@@ -2664,6 +2672,7 @@ dependencies = [
  "erp-addon-theme-office-blue",
  "erp-addon-trade_history_migration",
  "erp-addon-uom",
+ "erp-addon-utm",
  "erp-addon-valuation",
  "erp-addon-web",
  "erp-addon-web-gantt",
@@ -3502,6 +3511,7 @@ dependencies = [
  "erp-addon-stock_account",
  "erp-addon-trade_history_migration",
  "erp-addon-uom",
+ "erp-addon-utm",
  "erp-addon-valuation",
  "erp-addon-web",
  "erp-data",
