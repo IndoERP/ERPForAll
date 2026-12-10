@@ -14,7 +14,7 @@
         <filter name="overdue" string="Overdue" domain="[('state', '=', 'todo'), ('due_date', '&lt;', 'today')]"/>
         <group>
           <filter name="by_assignee" string="Assignee" context="{'group_by': 'assignee_id'}"/>
-          <filter name="by_employee" string="Employee" context="{'group_by': 'employee_id'}"/>
+          <filter name="by_employee" string="Employee" groups="hr.group_hr_user" context="{'group_by': 'employee_id'}"/>
           <filter name="by_company" string="Company" context="{'group_by': 'company_id'}"/>
         </group>
       </search>

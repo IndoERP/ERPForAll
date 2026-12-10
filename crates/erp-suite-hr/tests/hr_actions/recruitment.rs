@@ -92,6 +92,19 @@ fn hiring_consumes_one_opening_and_creates_one_employee_and_checklist() {
             .begin(erp_orm::UserId::new(officer).unwrap())
             .await
             .unwrap();
+        let search = xid(&db, "hr_recruitment", "task_search").await;
+        let described = erp_addon_web::metadata_test_support::test_get_views(
+            &tx.env(),
+            &mut tx,
+            TASK,
+            vec![Value::list([Value::Int(search), Value::str("search")])],
+            1024 * 1024,
+        )
+        .await
+        .unwrap();
+        assert!(described.views.iter().flat_map(|view| &view.nodes).any(
+            |node| matches!(node, erp_views::wire::ViewNode::SearchFilter { name, .. } if name == "by_employee")
+        ));
         stage(&mut tx, first, "action_hire").await.unwrap();
         let mut competing = orm.begin(SUPERUSER_ID).await.unwrap();
         assert_eq!(
