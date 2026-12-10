@@ -389,7 +389,11 @@ fn object_write(mut ctx: RunnerCtx<'_>) -> BoxFuture<'_, Result<Option<ActionRes
                 };
                 let field_name = field.to_owned();
                 let values: erp_sdk::ValueMap = [(field_name, value)].into_iter().collect();
-                let vals = super::script::checked_values(&targets, &values)?;
+                let vals = super::script::checked_values(
+                    &targets,
+                    &values,
+                    ctx.tx().policy().protection_enabled(),
+                )?;
                 targets.write(ctx.tx(), vals).await?;
             }
             return Ok(None);

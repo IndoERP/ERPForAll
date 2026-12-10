@@ -53,6 +53,56 @@ BEGIN
 END
 $$";
 
+pub(crate) async fn check_governed_credentials(
+    records: &Records,
+    tx: &mut Transaction,
+    vals: &RawVals,
+) -> Result<()> {
+    if records.is_empty() || vals.is_empty() {
+        return Ok(());
+    }
+    let built_in = ["login", "password", "new_password", "email", "partner_id"]
+        .iter()
+        .any(|f| vals.contains(f));
+    // Addons register additional authentication factors in this hook. It contributes field
+    // names only; a new factor is subject to the same control as the password.
+    let factors: SessionTokenFields = records.call(tx, "_get_session_token_fields", ()).await?;
+    if built_in
+        || factors
+            .extra_fields()
+            .any(|f| vals.contains(f) || vals.commands(f).is_some())
+    {
+        let ids = records
+            .ids()
+            .into_iter()
+            .map(UserId::new)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        erp_sdk::require_account_authority(tx, records.env().principal(), &ids).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn check_recovery_addresses(
+    partners: &Records,
+    tx: &mut Transaction,
+) -> Result<()> {
+    if partners.is_empty() || !erp_sdk::lock_access_protection(tx).await? {
+        return Ok(());
+    }
+    let rows = tx
+        .query(
+            "SELECT id FROM res_users WHERE partner_id = ANY($1)",
+            &[&partners.ids()],
+        )
+        .await?;
+    let mut targets = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: i64 = row.try_get(0).map_err(|e| Error::db(e.to_string()))?;
+        targets.push(UserId::new(id)?);
+    }
+    erp_sdk::require_account_authority(tx, partners.env().principal(), &targets).await
+}
+
 /// The superuser's id.
 const SUPERUSER: i64 = 1;
 

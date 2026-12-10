@@ -536,6 +536,20 @@ impl AttachmentIdentityRebased {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AuthEvent {
+    /// A user's group membership changed.
+    MembershipChanged {
+        user: i64,
+        group: i64,
+        granted: bool,
+    },
+    /// An access policy row changed.
+    PolicyRowChanged {
+        field_access: bool,
+        row: i64,
+        change: PolicyRowChange,
+    },
+    /// The host changed the database's protection state.
+    ProtectionSwitched { enabled: bool },
     /// A company lock-date policy changed.
     AccountLockDateChanged(AccountLockDateChanged),
     /// An owner-operated attachment peer probe changed state.
@@ -564,10 +578,38 @@ pub enum AuthEvent {
     EmergencyRevocation(EmergencyRevocation),
 }
 
+/// Operation on an access or field-access rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyRowChange {
+    /// Created rule.
+    Created,
+    /// Changed rule.
+    Updated,
+    /// Deleted rule.
+    Deleted,
+}
 impl AuthEvent {
     /// The event as the JSON object stored in the `events` array: stable keys, integers only.
     pub(crate) fn to_json(&self) -> Value {
         match self {
+            Self::MembershipChanged {
+                user,
+                group,
+                granted,
+            } => json!({
+                "type": "access", "event": "membership.changed", "user": user, "group": group, "granted": granted
+            }),
+            Self::ProtectionSwitched { enabled } => {
+                json!({"type": "access", "event": "protection.switched", "enabled": enabled})
+            }
+            Self::PolicyRowChanged {
+                field_access,
+                row,
+                change,
+            } => json!({
+                "type": "access", "event": "policy.changed", "field_access": field_access, "row": row,
+                "operation": match change { PolicyRowChange::Created => "create", PolicyRowChange::Updated => "write", PolicyRowChange::Deleted => "unlink" }
+            }),
             Self::AccountLockDateChanged(e) => json!({
                 "type":"account", "event":"account.lock_date_changed", "company_id":e.company,
                 "field":e.field.as_str(), "old_days":e.old.map(|d|d.days()), "new_days":e.new.map(|d|d.days())

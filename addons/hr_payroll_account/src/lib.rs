@@ -35,3 +35,14 @@ fn book(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests")]
 mod tests;
+
+#[erp_sdk::__private::linkme::distributed_slice(erp_sdk::access::GOVERNANCE)]
+#[linkme(crate = erp_sdk::__private::linkme)]
+static ACCESS_PROTECTION: erp_sdk::access::GovernanceDecl = erp_sdk::access::GovernanceDecl {
+    addon: "hr_payroll_account",
+    groups: &[(
+        "hr_payroll_account.group_payroll_finance",
+        "hr_payroll.group_payroll_manager",
+    )],
+    models: true,
+};

@@ -1597,7 +1597,7 @@ pub(crate) fn serve(args: &ServerArgs) -> Result<()> {
                 node,
                 system,
                 runtime_pool,
-                audit_reader,
+                audit_reader: audit_reader.clone(),
                 policy_pool: pool_with_size(config.runtime_connection(), 2)?,
                 job_policy_pool: pool_with_size(
                     config.runtime_connection(),
@@ -1634,6 +1634,7 @@ pub(crate) fn serve(args: &ServerArgs) -> Result<()> {
                 .with_thread_feed(Arc::new(NativeThreadFeed))
                 .with_assets(crate::ui_assets::RUNTIME_ABI, assets)
                 .map_err(|error| failed(error.to_string()))?
+                .with_access_audit(audit_reader)
                 .with_asset_authority(lifecycle.clone())
                 .with_lifecycle(lifecycle)
                 .with_document_portal(Arc::new(crate::document_portal::BusinessFiles))

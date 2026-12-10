@@ -930,6 +930,7 @@ impl FieldGroupsRow {
 /// equal values whatever order the statements returned them in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PolicyRows {
+    protection_enabled: bool,
     generation: u64,
     rules: Vec<RuleRow>,
     groups: Vec<GroupRow>,
@@ -941,11 +942,17 @@ pub struct PolicyRows {
 }
 
 impl PolicyRows {
+    /// Whether the host activated the declared access protection.
+    pub fn protection_enabled(&self) -> bool {
+        self.protection_enabled
+    }
+
     /// Start a row set read at the `policy` generation `generation` (the sum of the `policy`
     /// weights of `erp_signal_generation` in the loader's snapshot; 0 when the key has no row).
     pub fn builder(generation: u64) -> PolicyRowsBuilder {
         PolicyRowsBuilder {
             rows: PolicyRows {
+                protection_enabled: false,
                 generation,
                 rules: Vec::new(),
                 groups: Vec::new(),
@@ -1022,6 +1029,12 @@ pub struct PolicyRowsBuilder {
 }
 
 impl PolicyRowsBuilder {
+    /// Carry the host-operated protection switch into the compiled snapshot.
+    pub fn protection_enabled(mut self, enabled: bool) -> Self {
+        self.rows.protection_enabled = enabled;
+        self
+    }
+
     /// Add an `ir.access` row.
     pub fn rule(mut self, rule: RuleRow) -> Self {
         self.rows.rules.push(rule);

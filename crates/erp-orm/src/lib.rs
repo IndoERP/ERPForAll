@@ -88,8 +88,10 @@ pub mod field_chain;
 mod field_check;
 /// Encryption of field values at rest (`encrypted = true`).
 pub mod field_encryption;
+mod governed_account;
 mod grantee;
 mod graph;
+pub use governed_account::{lock_access_protection, require_account_authority};
 mod group_check;
 pub use group_check::GroupMembership;
 mod hierarchy;

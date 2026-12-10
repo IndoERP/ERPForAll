@@ -128,3 +128,11 @@ static HR_RESUME_TIMELINE_WIDGET: erp_sdk::views::WidgetDecl =
 #[linkme(crate = erp_sdk::__private::linkme)]
 static HR_SKILLS_PANEL_WIDGET: erp_sdk::views::WidgetDecl =
     erp_sdk::views::WidgetDecl::new("hr.skills_panel", &["one2many"]);
+
+#[erp_sdk::__private::linkme::distributed_slice(erp_sdk::access::GOVERNANCE)]
+#[linkme(crate = erp_sdk::__private::linkme)]
+static ACCESS_PROTECTION: erp_sdk::access::GovernanceDecl = erp_sdk::access::GovernanceDecl {
+    addon: "hr",
+    groups: &[("hr.group_hr_compensation", "hr.group_hr_compensation")],
+    models: false,
+};

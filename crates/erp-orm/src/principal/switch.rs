@@ -128,10 +128,25 @@ impl Transaction {
             )));
         }
         let binding = PrincipalBinding::bind(policy.as_ref(), switcher, resolution)?;
-        if policy.has_capability(&binding, capability)? {
-            Ok(())
-        } else {
-            Err(impersonation_refusal(switcher.subject(), target))
+        if !policy.has_capability(&binding, capability)? {
+            return Err(impersonation_refusal(switcher.subject(), target));
         }
+        let original = crate::governed_account::original(switcher);
+        if policy.protection_enabled()
+            && target != original.subject()
+            && original.kind() != crate::PrincipalKind::System
+        {
+            let missing =
+                || Error::access("Protected account impersonation requires resolved memberships.");
+            let actor = self.resolved(original.subject()).ok_or_else(missing)?;
+            let target = self.resolved(target).ok_or_else(missing)?;
+            crate::governed_account::check_groups(
+                self.registry(),
+                policy.as_ref(),
+                actor.groups(),
+                target.groups(),
+            )?;
+        }
+        Ok(())
     }
 }

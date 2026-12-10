@@ -12,3 +12,20 @@ mod models;
 mod rules;
 mod workflow;
 pub use jobs::job_kinds;
+
+#[erp_sdk::__private::linkme::distributed_slice(erp_sdk::access::GOVERNANCE)]
+#[linkme(crate = erp_sdk::__private::linkme)]
+static ACCESS_PROTECTION: erp_sdk::access::GovernanceDecl = erp_sdk::access::GovernanceDecl {
+    addon: "hr_payroll",
+    groups: &[
+        (
+            "hr_payroll.group_payroll_user",
+            "hr_payroll.group_payroll_manager",
+        ),
+        (
+            "hr_payroll.group_payroll_manager",
+            "hr_payroll.group_payroll_manager",
+        ),
+    ],
+    models: true,
+};

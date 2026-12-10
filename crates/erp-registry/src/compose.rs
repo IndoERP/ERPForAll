@@ -1077,6 +1077,7 @@ fn compose(
 
     let statement_cache = crate::statement_cache::StatementCache::new(models.len());
     Ok(Registry {
+        governance: crate::governance::Governance::compose(&addons, &models),
         generation: GENERATION.fetch_add(1, Ordering::Relaxed),
         addons,
         models,

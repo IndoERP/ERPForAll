@@ -190,6 +190,7 @@ impl Auth {
         let selected: Vec<i64> = selected.into_iter().collect();
         let mut tx = self.orm.begin_opts(read_committed()).await?;
         let outcome = async {
+            erp_orm::lock_access_protection(&mut tx).await?;
             let users = tx.query("SELECT id FROM res_users WHERE id = ANY($1::int8[]) ORDER BY id FOR UPDATE", &[&selected]).await?;
             if users.len() != selected.len() { return Err(missing_reset_target()); }
             let (session, _, actor_extra) = self.lock_identity(&mut tx, secret, &actor).await?;

@@ -152,12 +152,16 @@ impl Call {
         env: &Env,
         log: &mut String,
     ) -> Result<ScriptValue> {
+        let protection = tx.policy().protection_enabled();
         match self {
             Self::Search {
                 model,
                 domain,
                 limit,
             } => {
+                if protection {
+                    super::governed::search(env.registry(), &model, &domain)?;
+                }
                 let found = env
                     .records(&model)?
                     .search_with(tx, &domain, &SearchOptions::new().limit(limit))
@@ -167,6 +171,12 @@ impl Call {
                 ))
             }
             Self::Read { model, ids, fields } => {
+                if protection {
+                    super::governed::model(env.registry(), &model)?;
+                    for field in &fields {
+                        super::governed::field_path(env.registry(), &model, field)?;
+                    }
+                }
                 let records = env.records(&model)?.browse(ids)?;
                 records.check_access(tx, Operation::Read).await?;
                 let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
@@ -185,13 +195,13 @@ impl Call {
             }
             Self::Write { model, ids, values } => {
                 let r = env.records(&model)?.browse(ids)?;
-                let v = safe_vals(&r, &values)?;
+                let v = safe_vals(&r, &values, protection)?;
                 r.write(tx, v).await?;
                 Ok(ScriptValue::Nil)
             }
             Self::Create { model, values } => {
                 let r = env.records(&model)?;
-                let v = safe_vals(&r, &values)?;
+                let v = safe_vals(&r, &values, protection)?;
                 let found = r.create(tx, vec![v]).await?;
                 let id = *found
                     .ids()
@@ -200,6 +210,9 @@ impl Call {
                 Ok(descriptor(&model, id))
             }
             Self::Unlink { model, ids } => {
+                if protection {
+                    super::governed::writable(env.registry(), &model)?;
+                }
                 env.records(&model)?.browse(ids)?.unlink(tx).await?;
                 Ok(ScriptValue::Nil)
             }
@@ -207,6 +220,9 @@ impl Call {
                 let r = env_ref(tx, env, &xid, true)
                     .await?
                     .ok_or_else(|| Error::missing("External ID has no record"))?;
+                if protection {
+                    super::governed::model(env.registry(), r.model_name())?;
+                }
                 r.check_access(tx, Operation::Read).await?;
                 let id = *r
                     .ids()
@@ -240,10 +256,21 @@ pub(super) fn descriptor(model: &str, id: i64) -> ScriptValue {
     )
 }
 
-pub(super) fn safe_vals(records: &erp_sdk::Records, values: &ValueMap) -> Result<erp_sdk::RawVals> {
+pub(super) fn safe_vals(
+    records: &erp_sdk::Records,
+    values: &ValueMap,
+    protection: bool,
+) -> Result<erp_sdk::RawVals> {
     let raw = records.vals_from_values(values.iter())?;
     let mut work = 0usize;
-    check_commands(records, &raw, 0, records.len().max(1), &mut work)?;
+    check_commands(
+        records,
+        &raw,
+        0,
+        records.len().max(1),
+        &mut work,
+        protection,
+    )?;
     Ok(raw)
 }
 
@@ -254,11 +281,18 @@ fn check_commands(
     depth: usize,
     multiplicity: usize,
     work: &mut usize,
+    protection: bool,
 ) -> Result<()> {
+    if protection {
+        super::governed::writable(records.env().registry(), records.model_name())?;
+    }
     if depth > 32 || raw.len() > MAX_FIELDS {
         return Err(invalid("nested values exceed field/depth limits"));
     }
     for (name, _) in raw.iter() {
+        if protection {
+            super::governed::field_path(records.env().registry(), records.model_name(), name)?;
+        }
         if records
             .spec()
             .field(name)
@@ -275,6 +309,9 @@ fn check_commands(
         }
     }
     for (name, commands) in raw.iter_commands() {
+        if protection {
+            super::governed::field_path(records.env().registry(), records.model_name(), name)?;
+        }
         let field = records
             .spec()
             .field(name)
@@ -283,6 +320,9 @@ fn check_commands(
             .ty
             .comodel()
             .ok_or_else(|| invalid("commands require a relational field"))?;
+        if protection {
+            super::governed::writable(records.env().registry(), model)?;
+        }
         let target = records.env().records(model)?;
         for command in commands {
             let count = match command {
@@ -306,7 +346,7 @@ fn check_commands(
             }
             match command {
                 Command::Create(values) | Command::Update(_, values) => {
-                    check_commands(&target, values, depth + 1, multiplicity, work)?
+                    check_commands(&target, values, depth + 1, multiplicity, work, protection)?
                 }
                 Command::Delete(_)
                 | Command::Unlink(_)

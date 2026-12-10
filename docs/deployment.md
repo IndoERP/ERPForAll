@@ -324,6 +324,12 @@ the delegating user. A
 reviewed approval still executes under the original requester's authority. The receipt links
 to the execution operation, and the decision is a separate call by the eligible reviewer.
 
+The **Auditor** group grants `audit.read`. A signed-in auditor can open
+`/erp/access/audit?day=YYYY-MM-DD` to review committed membership changes, policy-row
+edits and protection switches for one UTC day. Each entry includes the subject, actor and
+affected IDs or switch state. Use the returned `before` cursor with the same day for the
+next page. The route uses the dedicated audit reader connection configured above.
+
 ## Encrypted fields
 
 A `char`, `text`, `integer`, `float`, `monetary` or `date` field declared `encrypted = true`
@@ -437,19 +443,19 @@ static OBJECTS: &[TableObjectDecl] = &[TableObjectDecl {
 
 ### Who can read what
 
-An encrypted field protects its values from whoever reads the database without the key file. It does not decide
-who reads them through the application, and a compiled server changes nothing about who holds the host:
+The following boundaries apply to clear or node-key-encrypted payroll fields with an honest application server. Access protection can be enabled separately for each database. [Payroll setup and recovery](payroll.md#protect-payroll-access)
 
-| Who | Encrypted field values |
+| Who has access | What they can read or change |
 |---|---|
-| A reader of PostgreSQL, a dump, a replica or a backup, without the key file | Not readable. Row counts, sizes, dates and every clear column are. |
-| A user of the application | Readable when the user's access rights and the field's `groups` allow it: the server opens the value for every reader the policy lets through. |
-| A system administrator of the application | Readable. An administrator assigns groups, edits access rows and field overrides, and so can grant themself the access. Superuser mode passes field `groups`. |
-| Root on the application host | Readable: the key file is on that host and the values are clear in the server's memory. Another build of the server can be put in its place. |
+| Application user | Model, company, record and field permissions determine access to payroll in the application. |
+| Application administrator | With protection off, the administrator can grant payroll roles, alter access policy or change accounts. With protection on, governed role changes require a steward and governed access rules require System. A previously assigned payroll role retains its permissions. |
+| Operator of the identity provider | Control of single sign-on can give access as the payroll member. Use an independent second factor or a separate sign-in method for protected accounts. |
+| PostgreSQL, replica or backup reader | Clear values are visible. With a separately held node key, encrypted amounts stay sealed. Counts, lengths, dates and other clear metadata remain visible. |
+| PostgreSQL writer | Direct database writes can change memberships and policy. Governance relies on restricting database write access to trusted operators and the server. |
+| Host root or binary installer | The host controls the binary, the System command, node keys and process memory. |
+| Administrator aided by an authorized steward | The steward can grant access within their remit. Typed audit entries identify the acting principal and affected accounts. |
 
-Keep the key file and the database dumps with different people when the first row is the point. Keeping an
-administrator of the application out of a field needs a key the server does not hold on its own; that is not built
-yet.
+Review locally configurable views, reports, mail templates, attachments and identity providers as separate disclosure paths. Keep the node key and database backups with separate custodians.
 
 ### Request throttling (`[auth]`)
 

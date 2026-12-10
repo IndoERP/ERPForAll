@@ -63,8 +63,8 @@ pub use elevation::{ElevationReason, SuperuserAction};
 pub use event::{
     AccountLockDateChanged, AccountLockField, ApiKeyIssued, ApiKeyRevoked, ApiKeysCollected,
     AttachmentIdentityRebased, AttachmentProbeRecorded, AuthEvent, EmergencyReason,
-    EmergencyRevocation, IdentityLink, KeyRouteScope, LinkedBy, PasswordChanged, ProbeOutcome,
-    RevokeCause, SecretRotated, SessionCause, SessionRevoked, UserSessionsRevoked,
+    EmergencyRevocation, IdentityLink, KeyRouteScope, LinkedBy, PasswordChanged, PolicyRowChange,
+    ProbeOutcome, RevokeCause, SecretRotated, SessionCause, SessionRevoked, UserSessionsRevoked,
 };
 pub use persist::AuditAttempt;
 /// Isolated reader transport; authorization and projection remain separate from raw storage.
@@ -72,8 +72,8 @@ pub use reader_connection::AuditReaderConnection;
 pub use reader_grants::AuditReaderRoles;
 pub use retention::AuditRetention;
 pub(crate) use schema::AUDIT_TABLE;
-pub use store::AuditStoreState;
 pub(crate) use store::StoreCell;
+pub use store::{AuditStoreState, prepare_access_audit};
 
 use std::fmt;
 use std::sync::Arc;

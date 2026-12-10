@@ -441,6 +441,7 @@ fn unrestricted_document_key(scope: Option<&erp_orm::Scope>) -> bool {
 
 /// One database's browser application. Authentication remains owned by `Auth`.
 pub struct WebApp {
+    access_audit: Option<erp_orm::audit::AuditReaderConnection>,
     assets: crate::assets::AssetBundle,
     asset_store: Arc<crate::assets::AssetStore>,
     expected_asset_runtime: Option<String>,
@@ -501,6 +502,7 @@ impl WebApp {
         }
         let assets = crate::assets::AssetBundle::load(config.assets_manifest(), &store)?;
         Ok(Self {
+            access_audit: None,
             assets,
             asset_store: store,
             expected_asset_runtime: None,
@@ -539,6 +541,15 @@ impl WebApp {
             shutdown_at: std::sync::OnceLock::new(),
         })
     }
+    /// Supply this tenant's admitted isolated reader for access-change events.
+    pub fn with_access_audit(
+        mut self,
+        reader: Option<erp_orm::audit::AuditReaderConnection>,
+    ) -> Self {
+        self.access_audit = reader;
+        self
+    }
+
     /// Supply the native RPC service. The service must use this application's same ORM lineage.
     pub fn with_rpc(mut self, rpc: Arc<erp_rpc::RpcService>) -> Self {
         self.services.get_mut().rpc = Some(rpc);
@@ -1525,6 +1536,45 @@ impl WebApp {
             }
             (&Method::POST, routes::EXTERNAL_REVOKE) => {
                 self.external_revoke(headers, body, &auth).await
+            }
+            (&Method::GET, routes::ACCESS_AUDIT) => {
+                let secret = self.session(headers)?.ok_or_else(|| {
+                    response(
+                        StatusCode::UNAUTHORIZED,
+                        "Sign in to view the access audit.",
+                    )
+                })?;
+                let mut begun = auth
+                    .begin_session(&secret, CredentialOptions::new())
+                    .await
+                    .map_err(auth_error)?;
+                let fields = form(parts.uri.query().unwrap_or(""), &["day", "before"])?;
+                let day = fields.get("day").map(String::as_str);
+                let before = fields
+                    .get("before")
+                    .map(|value| {
+                        let (entry, ord) = value
+                            .split_once('.')
+                            .ok_or_else(|| bad("Invalid audit cursor."))?;
+                        Ok::<_, Response>((
+                            entry.parse().map_err(|_| bad("Invalid audit cursor."))?,
+                            ord.parse().map_err(|_| bad("Invalid audit cursor."))?,
+                        ))
+                    })
+                    .transpose()?;
+                let reader = self.access_audit.as_ref().ok_or_else(|| {
+                    response(StatusCode::SERVICE_UNAVAILABLE, "Audit reader unavailable.")
+                })?;
+                let page = reader
+                    .access_changes(&mut begun.tx, day, before)
+                    .await
+                    .map_err(auth_error)?;
+                begun.tx.rollback().await.map_err(auth_error)?;
+                let mut reply = json_response(StatusCode::OK, &page)?;
+                reply
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                Ok(reply)
             }
             (&Method::GET, routes::EXTERNAL_PROVIDER) => {
                 self.external_provider_status(headers, &auth).await

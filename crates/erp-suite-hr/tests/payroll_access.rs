@@ -686,7 +686,7 @@ async fn check() {
         }
     }
     let mut tx = secured
-        .begin_opts(erp_orm::BeginOptions::for_principal(officer))
+        .begin_opts(erp_orm::BeginOptions::for_principal(officer.clone()))
         .await
         .unwrap();
     let err = tx
@@ -699,6 +699,154 @@ async fn check() {
         .await
         .unwrap_err();
     assert_eq!(err.kind(), erp_fields::ErrorKind::Access, "{err}");
+    tx.rollback().await.unwrap();
+
+    // Load a fresh policy after enabling protection, as a serving registry does on its
+    // policy-generation signal. The replacement row predates activation.
+    client
+        .batch_execute(
+            "WITH override_row AS (
+           INSERT INTO ir_field_access(field_id, mode)
+           SELECT id, 'replace' FROM ir_model_fields WHERE model='hr.employee' AND name='wage'
+           RETURNING id
+         ) INSERT INTO ir_field_access_group_rel(access_id,group_id)
+           SELECT o.id,g.res_id FROM override_row o CROSS JOIN ir_model_data g
+           WHERE g.module='base' AND g.model='res.groups' AND g.name='group_system';
+         INSERT INTO ir_access_protection(id,enabled,fence) VALUES(1,true,false)
+           ON CONFLICT(id) DO UPDATE SET enabled=true;",
+        )
+        .await
+        .unwrap();
+    let protected_policy = PolicySource::build(Arc::clone(&registry), db.pool().clone())
+        .await
+        .unwrap();
+    let protected = Orm::builder(Arc::clone(&registry), db.pool().clone())
+        .resolver(Resolver::for_registry(&registry).unwrap())
+        .policy(Arc::new(protected_policy) as Arc<dyn erp_orm::PolicyProvider>)
+        .impersonate_capability(&erp_security::principal::PRINCIPAL_IMPERSONATE)
+        .build()
+        .unwrap();
+    let service = RpcService::new(protected.clone(), Host, RpcConfig::default());
+    // Both sides of membership and a change to the group graph share the same guard.
+    let manager_id: i64 = client.query_one(
+        "SELECT res_id FROM ir_model_data WHERE module='hr_payroll' AND name='group_payroll_manager' AND model='res.groups'",
+        &[],
+    ).await.unwrap().get(0);
+    let system_group: i64 = client.query_one(
+        "SELECT res_id FROM ir_model_data WHERE module='base' AND name='group_system' AND model='res.groups'",
+        &[],
+    ).await.unwrap().get(0);
+    let admin_id = administrator.subject().get();
+    for (model, vals) in [
+        (
+            "res.users",
+            json!({"ids":[admin_id],"vals":{"group_ids":[[4,manager_id,0]]}}),
+        ),
+        (
+            "res.groups",
+            json!({"ids":[manager_id],"vals":{"user_ids":[[4,admin_id,0]]}}),
+        ),
+        (
+            "res.groups",
+            json!({"ids":[system_group],"vals":{"implied_ids":[[4,manager_id,0]]}}),
+        ),
+    ] {
+        let (code, reply) = call(&service, &administrator, model, "write", &vals).await;
+        assert_eq!(code, 403, "{reply}");
+    }
+    let granted: bool = client
+        .query_one(
+            "SELECT EXISTS(SELECT FROM res_groups_users_rel WHERE uid=$1 AND gid=$2)
+            OR EXISTS(SELECT FROM res_groups_implied_rel WHERE gid=$3 AND hid=$2)",
+            &[&admin_id, &manager_id, &system_group],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!granted, "a rejected change must roll back its membership");
+    let (status, reply) = call(&service, &administrator, "res.users", "create",
+        &json!({"vals_list":[{"name":"Access test user","login":"protected-group-test","company_id":company,"group_ids":[[4,manager_id,0]]}]})).await;
+    assert_eq!(status, 403, "{reply}");
+    let (status, metadata) = call(
+        &service,
+        &administrator,
+        "hr.employee",
+        "fields_get",
+        &json!({"allfields":["wage"],"attributes":["type"]}),
+    )
+    .await;
+    assert_eq!(status, 200, "{metadata}");
+    assert!(
+        metadata.get("wage").is_none(),
+        "a stored replacement cannot open a protected field"
+    );
+    let acl: i64 = client.query_one("SELECT a.id FROM ir_access a JOIN ir_model m ON m.id=a.model_id WHERE m.model='hr.payslip' AND NOT coalesce(a.generated,false) ORDER BY a.id LIMIT 1", &[]).await.unwrap().get(0);
+    let (status, msg) = call(
+        &service,
+        &administrator,
+        "ir.access",
+        "write",
+        &json!({"ids":[acl],"vals":{"name":"Updated rule"}}),
+    )
+    .await;
+    assert_eq!(status, 403, "{msg}");
+    let model_id: i64 = client
+        .query_one("SELECT id FROM ir_model WHERE model='res.partner'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let mut script_tx = protected.begin(SUPERUSER_ID).await.unwrap();
+    let action = create(
+        &mut script_tx,
+        "ir.actions.server",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Check payroll policy".into()))
+            .set_cell("model_id", Cell::Id(model_id))
+            .set_cell("state", Cell::Str("code".into()))
+            .set_cell(
+                "code",
+                Cell::Str("env.read('hr.employee', {1}, {'wage'})".into()),
+            ),
+    )
+    .await;
+    let request = erp_addon_base::server_action::RunRequest::new(
+        erp_addon_base::ir_actions::ActionId::new(action.ids()[0]).unwrap(),
+        "res.partner",
+        &[],
+    );
+    let env = script_tx.env();
+    let err = erp_addon_base::server_action::run_server_action(&mut script_tx, &env, &request)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), erp_fields::ErrorKind::Access, "{err}");
+    assert!(err.to_string().contains("hr.employee.wage"), "{err}");
+    script_tx.rollback().await.unwrap();
+    let mut tx = protected
+        .begin_opts(erp_orm::BeginOptions::for_principal(administrator.clone()))
+        .await
+        .unwrap();
+    let elevated = tx.env().sudo(true);
+    let switched = tx.env().with_user(officer.subject().get());
+    for attempted in [&elevated, &switched] {
+        let err = erp_orm::require_account_authority(
+            &mut tx,
+            attempted.principal(),
+            &[officer.subject()],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), erp_fields::ErrorKind::Access);
+    }
+    let err = switched
+        .records("res.partner")
+        .unwrap()
+        .check_access(&mut tx, erp_orm::Operation::Read)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), erp_fields::ErrorKind::Access);
+    erp_orm::require_account_authority(&mut tx, &officer, &[officer.subject()])
+        .await
+        .unwrap();
     tx.rollback().await.unwrap();
 }
 #[test]

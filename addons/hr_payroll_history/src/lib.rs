@@ -314,3 +314,11 @@ frozen!(Slip);
 frozen!(Detail);
 
 frozen!(Review);
+
+#[erp_sdk::__private::linkme::distributed_slice(erp_sdk::access::GOVERNANCE)]
+#[linkme(crate = erp_sdk::__private::linkme)]
+static ACCESS_PROTECTION: erp_sdk::access::GovernanceDecl = erp_sdk::access::GovernanceDecl {
+    addon: "hr_payroll_history",
+    groups: &[],
+    models: true,
+};

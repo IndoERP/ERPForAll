@@ -10,6 +10,9 @@
 //! composed from the addons linked into this binary (`base` and the external-id model); composing
 //! the registry of a given database (its installed modules and overlay) comes with.
 
+#[path = "access_governance.rs"]
+mod governance;
+
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -37,6 +40,8 @@ pub fn execute(action: &AccessAction) -> Result<String> {
         .map_err(|e| CliError::Execution(format!("could not start the async runtime: {e}")))?;
     match action {
         AccessAction::Report(args) => runtime.block_on(report(args)),
+        AccessAction::Protect(args) => runtime.block_on(switch(args, true)),
+        AccessAction::Unprotect(args) => runtime.block_on(switch(args, false)),
         AccessAction::DisableRule(args) => runtime.block_on(disable(&args.db, &args.xmlid)),
     }
 }
@@ -138,7 +143,22 @@ async fn report(args: &AccessArgs) -> Result<String> {
         )))
     })?;
     let rows = load_rows_from(&mut client).await?;
-    Ok(AccessReport::build(&rows, registry)?.to_string())
+    drop(client);
+    let mut report = AccessReport::build(&rows, registry.clone())?.to_string();
+    let orm = Orm::builder(registry, pool).build()?;
+    let mut tx = orm.begin(SUPERUSER_ID).await?;
+    report.push_str(&governance::run(&mut tx, None).await?);
+    tx.rollback().await?;
+    Ok(report)
+}
+
+async fn switch(args: &AccessArgs, enabled: bool) -> Result<String> {
+    let orm = Orm::builder(registry()?, pool(config(args)?)?).build()?;
+    orm.check_audit_store().await?;
+    let mut tx = orm.begin(SUPERUSER_ID).await?;
+    let report = governance::run(&mut tx, Some(enabled)).await?;
+    tx.commit().await?;
+    Ok(report)
 }
 
 async fn disable(args: &AccessArgs, xmlid: &erp_orm::QualifiedXmlId) -> Result<String> {

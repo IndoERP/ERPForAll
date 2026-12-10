@@ -126,6 +126,76 @@ impl AuditReaderConnection {
         admitted.verify().await?;
         Ok(admitted)
     }
+    /// Read a bounded page of typed access changes for a UTC day. The original caller needs
+    /// audit.read on the primary. Only this dedicated reader pool ever touches stored events.
+    ///
+    /// # Errors
+    /// Access when the original caller lacks the capability; an unavailable reader returns
+    /// an error without falling back to another pool.
+    pub async fn access_changes(
+        &self,
+        tx: &mut crate::Transaction,
+        day: Option<&str>,
+        before: Option<(i64, i64)>,
+    ) -> Result<serde_json::Value> {
+        let env = tx.env().audit_reader_caller()?;
+        tx.prepare_access(&env).await?;
+        let capability = crate::CAPABILITIES
+            .iter()
+            .find(|cap| cap.name() == "audit.read")
+            .ok_or_else(refused)?;
+        if !tx.has_capability(&env, capability).await? {
+            return Err(Error::access("Reading access changes requires audit.read."));
+        }
+        let (entry, ordinal) = before.unwrap_or((i64::MAX, i64::MAX));
+        if entry <= 0 || ordinal <= 0 {
+            return Err(Error::validation(
+                "The audit cursor must contain positive identifiers.",
+            ));
+        }
+        let day = match day {
+            Some(value) => value
+                .parse::<jiff::civil::Date>()
+                .map_err(|_| Error::validation("Expected a UTC date in YYYY-MM-DD format."))?,
+            None => jiff::Timestamp::now()
+                .to_zoned(jiff::tz::TimeZone::UTC)
+                .date(),
+        }
+        .to_string();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let lease = AdmissionLease(Some(self.pool.get().await.map_err(|_| refused())?));
+            let client = lease.0.as_ref().ok_or_else(refused)?;
+            let rows = client
+                .query(
+                    include_str!("governance_page.sql"),
+                    &[&day, &entry, &ordinal],
+                )
+                .await
+                .map_err(|_| refused())?;
+            let mut events = Vec::with_capacity(rows.len().min(50));
+            for row in rows.iter().take(50) {
+                events.push(
+                    row.try_get::<_, serde_json::Value>(2)
+                        .map_err(|_| refused())?,
+                );
+            }
+            let next = if rows.len() > 50 {
+                let last = &rows[49];
+                Some(format!(
+                    "{}.{}",
+                    last.try_get::<_, i64>(0).map_err(|_| refused())?,
+                    last.try_get::<_, i64>(1).map_err(|_| refused())?
+                ))
+            } else {
+                None
+            };
+            lease.release();
+            Ok(serde_json::json!({"day":day, "events":events, "before":next}))
+        })
+        .await
+        .map_err(|_| refused())?
+    }
+
     /// Verify current privileges again before publishing a serving generation.
     /// # Errors
     /// A sanitized admission failure. This never substitutes another pool.

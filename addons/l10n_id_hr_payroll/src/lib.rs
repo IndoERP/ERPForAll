@@ -963,3 +963,11 @@ mod contract_tests {
         assert!(months_milli(end, start).is_err());
     }
 }
+
+#[erp_sdk::__private::linkme::distributed_slice(erp_sdk::access::GOVERNANCE)]
+#[linkme(crate = erp_sdk::__private::linkme)]
+static ACCESS_PROTECTION: erp_sdk::access::GovernanceDecl = erp_sdk::access::GovernanceDecl {
+    addon: "l10n_id_hr_payroll",
+    groups: &[],
+    models: true,
+};

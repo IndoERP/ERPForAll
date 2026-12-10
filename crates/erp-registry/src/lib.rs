@@ -17,6 +17,7 @@ mod event;
 mod exclusion;
 pub mod generated;
 mod generated_input;
+pub mod governance;
 pub use generated_input::{GENERATED_INPUT_ADAPTER_DECLS, GeneratedInputAdapterDecl};
 pub mod ident;
 mod keys;

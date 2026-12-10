@@ -173,7 +173,10 @@ async fn replaced_fields(
     for row in rows {
         let model: String = row.try_get(0).map_err(|e| Error::db(e.to_string()))?;
         let field: String = row.try_get(1).map_err(|e| Error::db(e.to_string()))?;
-        replaced.insert((model, field));
+        if !tx.policy().protection_enabled() || !tx.registry().governance().is_field(&model, &field)
+        {
+            replaced.insert((model, field));
+        }
     }
     Ok(replaced)
 }
@@ -320,7 +323,11 @@ async fn with_checked_view_inner<R>(
     let cache_key = OrmCacheKey::new(
         MODEL,
         "get_view",
-        vec![Value::Int(view_id.get()), Value::str(view_type_str)],
+        vec![
+            Value::Int(view_id.get()),
+            Value::str(view_type_str),
+            Value::Bool(tx.policy().protection_enabled()),
+        ],
     );
 
     let model_clone = Arc::clone(&model);

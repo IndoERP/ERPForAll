@@ -728,3 +728,13 @@ async fn fill_privilege_applications(tx: &mut Transaction, _from: &SemverVersion
     .await?;
     Ok(())
 }
+
+/// The external id of the new Auditor group is published after its create method returns.
+/// Recalculate the regular-user marker with that identity present before the upgrade commits.
+#[erp_sdk::migration(addon = "base", version = "1.30", stage = post)]
+async fn refresh_regular_access_groups(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
+    tx.env()
+        .records("res.groups")?
+        .call::<(), ()>(tx, "_apply_group_regular", ())
+        .await
+}

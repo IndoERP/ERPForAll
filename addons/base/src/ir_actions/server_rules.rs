@@ -240,6 +240,22 @@ pub(super) fn sets_flag(vals: &RawVals) -> bool {
     )
 }
 
+/// New and re-bound server actions cannot expose a protected system to contextual actions.
+pub(super) async fn check_protected_bindings(tx: &mut Transaction, ids: &[i64]) -> Result<()> {
+    if ids.is_empty() || !erp_sdk::lock_access_protection(tx).await? {
+        return Ok(());
+    }
+    tx.flush().await?;
+    let table = tables(tx.registry())?.server;
+    for row in tx.query(&format!("SELECT DISTINCT m.model FROM {table} a JOIN ir_model m ON m.id IN (a.binding_model_id, a.model_id) WHERE a.id = ANY($1)"), &[&ids]).await? {
+        let model: String = row.try_get(0).map_err(|e| Error::db(e.to_string()))?;
+        if tx.registry().governance().is_model(&model) {
+            return Err(Error::access(format!("A server action cannot be bound to protected model {model}.")));
+        }
+    }
+    Ok(())
+}
+
 /// After a create or a write of the flag or the groups: the stored flagged actions among `ids`
 /// need an administrator (create: a default or a copy sets the flag too) and at least one group.
 /// One statement.

@@ -916,6 +916,7 @@ impl IrActionsServer {
         if ids.is_empty() {
             return Ok(created);
         }
+        server_rules::check_protected_bindings(tx, &ids).await?;
         server_rules::check_flagged(tx, &created, &ids).await?;
         server_rules::check_tree(tx, &env, &ids, server_rules::Reach::Ancestors).await?;
         // Raw values omit links introduced by context/model defaults. Check stored parents
@@ -937,6 +938,7 @@ impl IrActionsServer {
     ) -> Result<()> {
         let records = this.as_records();
         let env = records.env().clone();
+        let rebind = vals.contains("model_id") || vals.contains("binding_model_id");
         let ids = row_ids(records)?;
         if ids.is_empty() {
             return sup.call(tx, records, (vals,)).await;
@@ -955,6 +957,9 @@ impl IrActionsServer {
         let flag_or_groups = vals.contains("run_as_superuser") || touches(&vals, "group_ids");
         let links = touches_tree(&vals);
         sup.call(tx, records, (vals,)).await?;
+        if rebind {
+            server_rules::check_protected_bindings(tx, &ids).await?;
+        }
         if flag_or_groups {
             server_rules::check_flagged(tx, records, &ids).await?;
         }

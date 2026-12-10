@@ -474,6 +474,11 @@ pub enum AccessAction {
     /// Print what the access policy of the database holds
     Report(AccessArgs),
 
+    /// Enable protection after checking the installed groups and their stewards
+    Protect(AccessArgs),
+    /// Disable host-operated access protection and record the change
+    Unprotect(AccessArgs),
+
     /// Disable (active = false) the access rule with this external id: the recovery path for a
     /// rule that cannot be compiled
     DisableRule(DisableRuleArgs),

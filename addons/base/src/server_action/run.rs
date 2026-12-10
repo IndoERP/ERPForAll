@@ -97,6 +97,39 @@ pub async fn run_server_action(
     }
     let records = active_records(env, root, req.active_ids())?;
     access::check_can_run(tx, env, root, &records).await?;
+    if tx.policy().protection_enabled() {
+        let registry = env.registry();
+        for node in &tree.nodes {
+            let action = &node.action;
+            super::script::governed::model(registry, action.model())?;
+            match action.state() {
+                "object_create" => {
+                    let target = action.crud_model.as_deref().unwrap_or(action.model());
+                    super::script::governed::writable(registry, target)?;
+                    if let Some((model, _)) = &action.link_field {
+                        super::script::governed::writable(registry, model)?;
+                    }
+                }
+                "object_copy" => super::script::governed::writable(registry, action.model())?,
+                "object_write" => {
+                    if let Some(path) = &action.update_path {
+                        let (target, _) = resolve_path(registry, action, path)?;
+                        super::script::governed::writable(registry, target)?;
+                    }
+                }
+                _ => {}
+            }
+            if let Some(model) = &action.crud_model {
+                super::script::governed::model(registry, model)?;
+            }
+            if let Some(path) = &action.update_path {
+                super::script::governed::field_path(registry, action.model(), path)?;
+            }
+            for (model, field) in action.update_field.iter().chain(action.link_field.iter()) {
+                super::script::governed::field_path(registry, model, field)?;
+            }
+        }
+    }
     let runners = check_tree(env.registry(), &tree)?;
     let frame = Frame {
         tree,

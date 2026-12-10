@@ -11,6 +11,7 @@
 //! `for_unlink` (with their inverse) and `note` of the access screen (M4), domain validation at
 //! write time.
 
+use erp_sdk::audit::{AuthEvent, PolicyRowChange};
 use erp_sdk::prelude::*;
 
 /// `ir.access`: one permission or restriction.
@@ -102,7 +103,10 @@ impl IrAccess {
         if vals_list.iter().any(has_generated) {
             return Err(Error::user(GENERATED_INPUT_ERROR));
         }
-        sup.call(tx, this.as_records(), (vals_list,)).await
+        let created: Records = sup.call(tx, this.as_records(), (vals_list,)).await?;
+        refuse_protected(&created, tx).await?;
+        audit_policy_rows(tx, &created.ids(), false, PolicyRowChange::Created).await?;
+        Ok(created)
     }
 
     /// Defaults are resolved inside the create super call; they must not manufacture a marker.
@@ -137,15 +141,72 @@ impl IrAccess {
             return Err(Error::user(GENERATED_INPUT_ERROR));
         }
         refuse_generated(this.as_records(), tx).await?;
-        sup.call(tx, this.as_records(), (vals,)).await
+        refuse_protected(this.as_records(), tx).await?;
+        let moved = vals.contains("model_id");
+        sup.call(tx, this.as_records(), (vals,)).await?;
+        if moved {
+            refuse_protected(this.as_records(), tx).await?;
+        }
+        audit_policy_rows(
+            tx,
+            &this.as_records().ids(),
+            false,
+            PolicyRowChange::Updated,
+        )
+        .await
     }
 
     /// Archived generated rows and mixed recordsets are protected too.
     #[method(override, sealed)]
     async fn unlink(this: &RecordSet<IrAccess>, tx: &mut Transaction, sup: Super) -> Result<()> {
         refuse_generated(this.as_records(), tx).await?;
-        sup.call(tx, this.as_records(), ()).await
+        refuse_protected(this.as_records(), tx).await?;
+        let ids = this.as_records().ids();
+        sup.call(tx, this.as_records(), ()).await?;
+        audit_policy_rows(tx, &ids, false, PolicyRowChange::Deleted).await
     }
+}
+
+pub(crate) async fn audit_policy_rows(
+    tx: &mut Transaction,
+    ids: &[i64],
+    field_access: bool,
+    change: PolicyRowChange,
+) -> Result<()> {
+    for &row in ids {
+        crate::governance::audit_change(
+            tx,
+            AuthEvent::PolicyRowChanged {
+                field_access,
+                row,
+                change,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn refuse_protected(records: &Records, tx: &mut Transaction) -> Result<()> {
+    let principal = records.env().principal();
+    if (principal.kind() == erp_sdk::PrincipalKind::System && principal.actor().is_none())
+        || records.is_empty()
+        || !erp_sdk::lock_access_protection(tx).await?
+    {
+        return Ok(());
+    }
+    // Include a new target selected by defaults or by moving an existing row.
+    tx.flush().await?;
+    for row in tx.query(
+        "SELECT DISTINCT m.model FROM ir_access a JOIN ir_model m ON m.id = a.model_id WHERE a.id = ANY($1)",
+        &[&records.ids()],
+    ).await? {
+        let model: String = row.try_get(0).map_err(|e| Error::db(e.to_string()))?;
+        if tx.registry().governance().is_model(&model) {
+            return Err(Error::access(format!("Only a system module operation may change an access rule for {model}.")));
+        }
+    }
+    Ok(())
 }
 
 fn has_generated(vals: &RawVals) -> bool {

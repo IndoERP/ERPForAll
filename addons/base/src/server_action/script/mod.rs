@@ -1,4 +1,5 @@
 //! The VM never borrows an ORM transaction: it sends typed, capacity-one requests to its owner.
+pub(super) mod governed;
 mod host;
 pub(super) mod value;
 
@@ -57,6 +58,9 @@ pub(super) async fn evaluate(
     source: String,
 ) -> Result<Evaluation> {
     check_active(records)?;
+    if tx.policy().protection_enabled() {
+        governed::model(env.registry(), records.model_name())?;
+    }
     if source.len() > ScriptLimits::MAX_SOURCE_BYTES {
         return Err(Error::validation(
             "Server action script source exceeds 262144 bytes",
@@ -202,8 +206,9 @@ pub(super) fn equation_value(value: ScriptValue) -> Result<Value> {
 pub(super) fn checked_values(
     records: &Records,
     values: &erp_sdk::ValueMap,
+    protection: bool,
 ) -> Result<erp_sdk::RawVals> {
-    host::safe_vals(records, values)
+    host::safe_vals(records, values, protection)
 }
 
 fn acquire_worker(pool: &Arc<Semaphore>) -> Result<tokio::sync::OwnedSemaphorePermit> {

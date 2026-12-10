@@ -36,6 +36,8 @@ pub const EXTERNAL_LOGIN: &str = "/erp/login/external";
 pub const EXTERNAL_CALLBACK: &str = "/erp/login/external/callback";
 /// Revoke the signed-in user's external identity and provider-issued sessions.
 pub const EXTERNAL_REVOKE: &str = "/erp/session/external/revoke";
+/// One UTC day of typed group, policy and protection changes.
+pub const ACCESS_AUDIT: &str = "/erp/access/audit";
 /// Settings administrator enables or disables the external provider.
 pub const EXTERNAL_PROVIDER: &str = "/erp/session/external/provider";
 /// Landing page of a signed-in user without web client access.
@@ -121,6 +123,7 @@ pub const ROUTES: &[RouteMatch] = &[
     RouteMatch::Exact("/erp/login/external/callback"),
     RouteMatch::Exact("/erp/session/external/revoke"),
     RouteMatch::Exact("/erp/session/external/provider"),
+    RouteMatch::Exact(ACCESS_AUDIT),
     RouteMatch::Exact("/erp/login_successful"),
     RouteMatch::Exact("/erp/session/logout"),
     RouteMatch::Exact("/erp/session/api-key"),

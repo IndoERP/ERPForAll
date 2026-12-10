@@ -45,6 +45,7 @@ impl FieldRules {
         registry: &Registry,
         graph: &GroupGraph,
         rows: &[FieldGroupsRow],
+        protection_enabled: bool,
     ) -> (Self, Vec<FieldGroupsIssue>) {
         let mut issues = Vec::new();
         let mut models: FxHashMap<ModelId, Vec<FieldEntry>> = FxHashMap::default();
@@ -129,6 +130,10 @@ impl FieldRules {
                     // a field declared for nobody holds secrets (key digests, encrypted material): no
                     // stored row may open it, whoever wrote the row and however
                     if target_field.groups.is_some_and(|text| text.trim() == NEVER)
+                        || (protection_enabled
+                            && registry
+                                .governance()
+                                .is_field(target_model.name, target_field.name))
                         || (target_field.encrypted && row.groups().is_empty())
                     {
                         issues.push(FieldGroupsIssue::new(

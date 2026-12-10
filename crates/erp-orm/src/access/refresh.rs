@@ -265,6 +265,14 @@ impl Transaction {
         if subjects.is_empty() || !self.policy.needs_resolved_principals() {
             return Ok(());
         }
+        if self.policy.protection_enabled() {
+            for switch in env.switches() {
+                if let crate::principal::switch::Switch::Pending { switcher, target } = switch {
+                    subjects.push(*target);
+                    subjects.push(crate::governed_account::original(switcher).subject());
+                }
+            }
+        }
         let Some(resolver) = self.shared.resolver.clone() else {
             return Ok(());
         };

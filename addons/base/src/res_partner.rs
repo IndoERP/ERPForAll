@@ -1552,6 +1552,9 @@ impl ResPartner {
                 "'res.partner.partner_share' is set by the server and cannot be written",
             ));
         }
+        if vals.contains("email") {
+            crate::res_users_auth::check_recovery_addresses(this.as_records(), tx).await?;
+        }
         // Normalise website if updated
         if let Some(cell) = vals.get("website") {
             let normalised = normalise_website_cell(cell)?;

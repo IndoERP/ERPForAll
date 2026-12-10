@@ -767,6 +767,7 @@ impl ResGroups {
             "base.group_public",
             "base.group_everyone",
             "base.group_no_one",
+            "base.group_auditor",
             "base.group_multi_currency",
             "base.default_user_group",
         ]
@@ -1012,6 +1013,9 @@ impl ResGroups {
         vals_list: Vec<RawVals>,
         sup: Super,
     ) -> Result<Records> {
+        let membership =
+            crate::governance::Edit::begin(tx, this.env(), crate::governance::Side::Groups, &[])
+                .await?;
         let graph_change = vals_list
             .iter()
             .any(|v| touches(v, "implied_ids") || touches(v, "implied_by_ids"));
@@ -1050,6 +1054,7 @@ impl ResGroups {
         if let Some(before) = before {
             recompute_share_if_internal_changed(tx, &before).await?;
         }
+        membership.finish(tx, &created.ids()).await?;
         Ok(created)
     }
 
@@ -1067,6 +1072,28 @@ impl ResGroups {
                 "The name of the group can not start with \"-\"",
             ));
         }
+        let membership = if [
+            "user_ids",
+            "implied_ids",
+            "implied_by_ids",
+            "privilege_id",
+            "sequence",
+        ]
+        .iter()
+        .any(|f| touches(&vals, f))
+        {
+            Some(
+                crate::governance::Edit::begin(
+                    tx,
+                    this.env(),
+                    crate::governance::Side::Groups,
+                    &this.as_records().ids(),
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let graph_change = touches(&vals, "implied_ids") || touches(&vals, "implied_by_ids");
         let running = this
             .as_records()
@@ -1103,12 +1130,18 @@ impl ResGroups {
         if let Some(before) = before {
             recompute_share_if_internal_changed(tx, &before).await?;
         }
+        if let Some(edit) = membership {
+            edit.finish(tx, &this.as_records().ids()).await?;
+        }
         Ok(())
     }
 
     #[method(override, sealed)]
     async fn unlink(this: &RecordSet<ResGroups>, tx: &mut Transaction, sup: Super) -> Result<()> {
         let ids = row_ids(this.as_records())?;
+        let membership =
+            crate::governance::Edit::begin(tx, this.env(), crate::governance::Side::Groups, &ids)
+                .await?;
         if let Some(system) = group_by_xmlid(tx, GROUP_SYSTEM).await?
             && ids.contains(&system)
         {
@@ -1135,7 +1168,8 @@ impl ResGroups {
         sup.call(tx, this.as_records(), ()).await?;
         this._apply_group_regular(tx).await?;
         invalidate_closures(tx).await?;
-        recompute_share_if_internal_changed(tx, &before).await
+        recompute_share_if_internal_changed(tx, &before).await?;
+        membership.finish(tx, &ids).await
     }
 }
 

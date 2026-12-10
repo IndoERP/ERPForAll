@@ -396,8 +396,12 @@ impl Compiler {
             issues.sort_by(|a, b| a.name().cmp(b.name()));
             issues
         };
-        let (field_rules, field_issues) =
-            FieldRules::compile(&registry, &groups, rows.field_groups());
+        let (field_rules, field_issues) = FieldRules::compile(
+            &registry,
+            &groups,
+            rows.field_groups(),
+            rows.protection_enabled(),
+        );
         report.field_group_issues = field_issues;
         let field_chains = FieldAccessTable::build(&registry, &self.field_overrides)?;
         report.group_cycles = groups.cycles().to_vec();
@@ -414,6 +418,7 @@ impl Compiler {
         report.duration = start.elapsed();
         let debug_group = groups.by_xmlid(&QualifiedXmlId::parse(DEBUG_GROUP)?);
         Ok(PolicySnapshot {
+            protection_enabled: rows.protection_enabled(),
             id: SnapshotId::next()?,
             origin: self.origin,
             generation: PolicyGeneration::new(registry.generation(), rows.generation()),
@@ -711,6 +716,7 @@ struct MaskKey {
 /// database at one `policy` generation, with bounded memos. Implements
 /// [`AccessPolicy`] (`erp-orm` pins one per transaction).
 pub struct PolicySnapshot {
+    protection_enabled: bool,
     id: SnapshotId,
     origin: SnapshotOrigin,
     generation: PolicyGeneration,
@@ -1771,6 +1777,10 @@ fn condition(field: &str, operator: Operator, value: Value) -> Result<Domain> {
 }
 
 impl AccessPolicy for PolicySnapshot {
+    fn protection_enabled(&self) -> bool {
+        self.protection_enabled
+    }
+
     /// An immutable snapshot: what it resolves never changes.
     fn group_refs_are_stable(&self) -> bool {
         true

@@ -10,6 +10,11 @@
 use erp_sdk::access::{PolicySourceWrite, SourceKind, policy_source};
 
 policy_source!(
+    /// The host-operated protection switch.
+    IR_ACCESS_PROTECTION = PolicySourceWrite::new("ir.access.protection", SourceKind::Policy)
+);
+
+policy_source!(
     /// Permissions and restrictions.
     IR_ACCESS = PolicySourceWrite::new("ir.access", SourceKind::Policy)
 );

@@ -172,6 +172,11 @@ impl SnapshotRef {
 /// - The engine never asks for a `Full` (superuser) binding: it allows those itself, after the
 ///   `read_only` scope check.
 pub trait AccessPolicy: Send + Sync + 'static {
+    /// Whether host-operated access protection is active for this database.
+    fn protection_enabled(&self) -> bool {
+        false
+    }
+
     /// The generations this snapshot was built for.
     fn generation(&self) -> PolicyGeneration;
 

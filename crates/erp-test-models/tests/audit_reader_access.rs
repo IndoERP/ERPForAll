@@ -553,3 +553,51 @@ async fn audit_reader_impersonation_never_replaces_original_caller() {
     tx.rollback().await.unwrap();
     drop(tx);
 }
+
+#[tokio::test]
+async fn auditor_reads_only_typed_access_changes_without_model_access() {
+    use erp_orm::audit::{AuditReaderConnection, AuditReaderRoles};
+    let f = fixture().await;
+    let config = f.h.read_only_config();
+    let role = erp_sql::quote(config.get_user().unwrap());
+    f.owner.batch_execute(&format!(
+        "REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC; REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM {role};",
+        erp_sql::quote(f.h.db().name())
+    )).await.unwrap();
+    let roles = AuditReaderRoles::new(
+        "fixture_runtime",
+        f.h.db().config().get_user().unwrap(),
+        None,
+    )
+    .unwrap();
+    let reader = AuditReaderConnection::open(config, f.h.db().pool().clone(), roles)
+        .await
+        .unwrap();
+    let events = json!([
+        {"type":"access","event":"membership.changed","user":102,"group":104,"granted":true,"detail":"HIDDEN-DETAIL"},
+        {"type":"auth","event":"unrelated","detail":"HIDDEN-AUTH"}
+    ]).to_string();
+    f.owner.execute("INSERT INTO erp_event.ir_audit_entry(create_date,schema_version,entry_kind,origin,outcome,attempt,operation_id,subject_id,actor_kind,actor_id,company_ids,target_ids,events,encoded_bytes) VALUES ('2026-11-01T10:00:00Z',1,'change','rpc','committed',1,uuidv7(),101,'user',101,'{}','[]',$1::text::jsonb,1)", &[&events]).await.unwrap();
+
+    // User 102 holds only the capability, not the audit model ACL or a protected payroll role.
+    let mut tx = begin(&f, 102).await;
+    let page = reader
+        .access_changes(&mut tx, Some("2026-11-01"), None)
+        .await
+        .unwrap();
+    let rows = page["events"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["actor_id"], 101);
+    assert_eq!(rows[0]["user"], 102);
+    assert_eq!(rows[0]["group"], 104);
+    assert_eq!(rows[0]["granted"], true);
+    assert!(!page.to_string().contains("HIDDEN"));
+    tx.rollback().await.unwrap();
+    let mut tx = begin(&f, 103).await;
+    let err = reader
+        .access_changes(&mut tx, Some("2026-11-01"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Access);
+    tx.rollback().await.unwrap();
+}

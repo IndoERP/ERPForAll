@@ -396,6 +396,7 @@ pub async fn issue(
             "a later release requires res.users.apikeys model",
         ));
     }
+    erp_orm::require_account_authority(tx, env.principal(), &[request.subject]).await?;
     // A real row version write is essential: a waiting RR transaction must fail
     // with 40001 rather than count keys through an older snapshot (D4 amendment).
     let fenced = tx

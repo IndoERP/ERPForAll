@@ -20,6 +20,8 @@
 //! group relation) and, like every mutating call, leaves an audit row. The compiled views are
 //! recaptured, because a `replace` override changes the guard a view node takes from its field.
 
+use crate::ir_access::audit_policy_rows;
+use erp_sdk::audit::PolicyRowChange;
 use erp_sdk::prelude::*;
 
 use crate::ir_ui_view::TEMPLATES;
@@ -127,6 +129,14 @@ impl IrFieldAccess {
                     "An override that also requires groups needs at least one group.",
                 ));
             }
+            if mode.as_deref() == Some("replace")
+                && env.registry().governance().is_field(&model, &name)
+                && erp_sdk::lock_access_protection(tx).await?
+            {
+                return Err(Error::access(format!(
+                    "The declared groups of protected field {model}.{name} cannot be replaced."
+                )));
+            }
             if mode.as_deref() == Some("replace") && state.as_deref() == Some("manual") {
                 return Err(Error::validation(format!(
                     "The custom field '{name}' of {model} cannot use 'replace'; change its \
@@ -152,6 +162,7 @@ impl IrFieldAccess {
     ) -> Result<Records> {
         let created = sup.call(tx, this.as_records(), (vals_list,)).await?;
         tx.invalidate_ormcache(TEMPLATES);
+        audit_policy_rows(tx, &created.ids(), true, PolicyRowChange::Created).await?;
         Ok(created)
     }
 
@@ -164,7 +175,7 @@ impl IrFieldAccess {
     ) -> Result<()> {
         sup.call(tx, this.as_records(), (vals,)).await?;
         tx.invalidate_ormcache(TEMPLATES);
-        Ok(())
+        audit_policy_rows(tx, &this.as_records().ids(), true, PolicyRowChange::Updated).await
     }
 
     #[method(override)]
@@ -173,9 +184,10 @@ impl IrFieldAccess {
         tx: &mut Transaction,
         sup: Super,
     ) -> Result<()> {
+        let ids = this.as_records().ids();
         sup.call(tx, this.as_records(), ()).await?;
         tx.invalidate_ormcache(TEMPLATES);
-        Ok(())
+        audit_policy_rows(tx, &ids, true, PolicyRowChange::Deleted).await
     }
 }
 

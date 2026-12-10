@@ -434,6 +434,7 @@ impl SessionAuthorization {
         if targets.iter().any(|u| !visible.contains(u)) {
             return Err(missing_reset_target());
         }
+        erp_orm::require_account_authority(tx, self.principal(), targets).await?;
         let settings_actor = self.has_groups("base.group_system")?;
         if !settings_actor {
             let ids: Vec<i64> = targets.iter().map(|u| u.get()).collect();

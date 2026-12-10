@@ -95,6 +95,29 @@ impl StoreCell {
     }
 }
 
+/// Prepare an access-change event. Only initial, trusted module data before the audit table
+/// exists can precede recording. An unchecked pool against a running database checks the same
+/// table shape and role grants as startup and then records normally.
+pub async fn prepare_access_audit(tx: &mut crate::Transaction) -> Result<bool> {
+    let state = match tx.audit_store_state() {
+        AuditStoreState::Unchecked => {
+            let checked = Orm::read_audit_store_in(tx).await?;
+            if checked.allows_writes() {
+                tx.shared.audit_store().set(checked.clone());
+            }
+            checked
+        }
+        state => state,
+    };
+    let env = tx.env();
+    let principal = env.principal();
+    let initial_data = tx.base_installing() || tx.env().context().get("install_module").is_some();
+    Ok(!(state == AuditStoreState::NotInstalled
+        && initial_data
+        && principal.kind() == crate::PrincipalKind::System
+        && principal.actor().is_none()))
+}
+
 impl Orm {
     /// Check the audit store as the connected role: the table, its columns and types, today's
     /// partition and the days ahead, and the `INSERT` right on every supplied column. Caches the

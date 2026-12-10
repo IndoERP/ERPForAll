@@ -90,6 +90,31 @@ pub const fn ir_model_data_decl() -> ModelDecl {
 /// The `ir.model.data` declaration (addon [`ADDON`]).
 pub static IR_MODEL_DATA: ModelDecl = ir_model_data_decl();
 
+/// Pin or release the exact external-ID binding of a reviewed governed group together with
+/// its target. Foreign keys also cover mutations through generic ORM and SQL import paths.
+/// The host calls this under the access protection fence as part of its switch transaction.
+///
+/// # Errors
+/// Fails if the group identifier is invalid, its binding changed, or the caller is not System.
+pub async fn protect_group_binding(
+    tx: &mut Transaction,
+    name: &str,
+    id: i64,
+    enabled: bool,
+) -> Result<()> {
+    tx.require_system_full("protecting a governed group identifier")?;
+    let xid =
+        XmlId::parse(name).map_err(|_| Error::programming("Invalid governed group identifier."))?;
+    let env = tx.env();
+    crate::protection::set(
+        tx,
+        &env,
+        &XidBinding::new(xid, "res.groups", id, false),
+        enabled,
+    )
+    .await
+}
+
 /// The quoted table of `ir.model.data` in the environment's registry, or the error telling how to
 /// add the model.
 fn table(env: &Env) -> Result<String> {
@@ -351,6 +376,24 @@ pub async fn update_xmlids_returning(
             }
         }
     }
+    // Qualifying first keeps ordinary XML-ID import and upgrade batches off the access fence.
+    // Pin groups of an addon installed after the host enabled governance in this database.
+    let governed: Vec<_> = rows
+        .iter()
+        .copied()
+        .filter(|b| {
+            b.model == "res.groups"
+                && env.registry().governance().groups().any(|(g, s)| {
+                    [g, s].into_iter().any(|name| {
+                        name.split_once('.') == b.xid.module().map(|m| (m, b.xid.name()))
+                    })
+                })
+        })
+        .collect();
+    let pin = !governed.is_empty() && erp_orm::lock_access_protection(tx).await?;
+    if pin {
+        tx.require_system_full("installing a governed group identifier")?;
+    }
     tx.flush().await?;
     for binding in rows
         .iter()
@@ -389,6 +432,11 @@ pub async fn update_xmlids_returning(
         .filter(|binding| binding.protection == Some(true))
     {
         crate::protection::set(tx, env, binding, true).await?;
+    }
+    if pin {
+        for binding in governed {
+            crate::protection::set(tx, env, binding, true).await?;
+        }
     }
     let by_key: HashMap<(String, String), XmlId> =
         rows.iter().map(|b| (key(&b.xid), b.xid.clone())).collect();

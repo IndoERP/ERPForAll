@@ -2,9 +2,17 @@
 
 Open **Employees → Payroll** to configure a salary structure and assign it to employment contracts. A Payroll Officer prepares batches and inputs. A Payroll Manager maintains rules and approves calculated pay. Assign the separate Payroll Accountant role to the people who map accounts, post payroll journals and prepare bank files. Employees can read their own approved slips under **My Payslips**.
 
-A system administrator has no payroll role unless one is assigned on the user. Before version 1.2 every administrator was a Payroll Manager; the upgrade to 1.2 withdraws that. Give the Payroll Manager role to the people who approve pay before or right after that upgrade, or rules and approvals have nobody to act on them. An administrator can still assign any role, including to themself: this keeps payroll out of an administrator's ordinary screens, it does not keep an administrator out (see [Who can read what](deployment.md#who-can-read-what) in the deployment guide).
+A system administrator has no payroll role unless one is assigned on the user. Before version 1.2 every administrator was a Payroll Manager; the upgrade to 1.2 withdraws that. Give the Payroll Manager role to the people who approve pay before or right after that upgrade, or rules and approvals have nobody to act on them. While access protection is off, an administrator can assign payroll roles to any user, including themself.
 
 **Compensation** gives HR staff access to employee bank details and the monthly wage on employees and their contract history. Assign it alongside the employee access their job requires. Payroll Officer includes Compensation. On upgrade to Employees 1.8, users with a direct HR Officer or HR Administrator assignment retain access. Someone who obtained HR administration solely through Settings Administration requires a separate assignment.
+
+## Protect payroll access
+
+Review the installed Compensation, Payroll Officer, Payroll Manager and Payroll Accountant assignments with the host operator. Compensation members steward their group. Payroll Managers steward all three payroll roles. An existing member keeps their role when protection is enabled, including a payroll manager who is also an administrator.
+
+The operator runs `erp access report -d <database>`, reviews the member IDs, administrator overlaps, local access rules and server actions with HR, then runs `erp access protect -d <database>`. Each installed governed group needs an active steward before the command succeeds. The switch is per database and starts off after installation or upgrade. Once enabled, a change to effective membership, including one made through another group's implied roles, requires that group's steward or System and ordinary permission to edit the users or groups involved.
+
+In protected mode the host installs payroll access rules. A field override may narrow access. Administrator-configured scripts and server actions cannot operate on governed models or fields, or change access policy and credentials. A protected account holder, an eligible steward or System can manage its credentials within their ordinary permissions. If every steward is locked out, the host operator runs `erp access unprotect -d <database>`, repairs the assignments with HR, reviews them and protects the database again. The audit trail records the switches. [Deployment trust boundaries](deployment.md#who-can-read-what)
 
 ## Encrypting stored amounts
 

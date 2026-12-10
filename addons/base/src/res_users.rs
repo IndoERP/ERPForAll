@@ -762,6 +762,9 @@ impl ResUsersAccess {
                 );
             }
         }
+        let membership =
+            crate::governance::Edit::begin(tx, this.env(), crate::governance::Side::Users, &[])
+                .await?;
         let _lifecycle = crate::company_lifecycle::Guard::enter(tx, &[])?;
         crate::company_lifecycle::fence(tx).await?;
         let groups = vals_list
@@ -781,6 +784,7 @@ impl ResUsersAccess {
             tx.invalidate_model("res.groups", Some(&["all_user_ids"]))
                 .await?;
         }
+        membership.finish(tx, &created.ids()).await?;
         Ok(created)
     }
 
@@ -806,7 +810,22 @@ impl ResUsersAccess {
             ));
         }
         crate::res_users_auth::check_write(this.as_records(), &vals)?;
+        crate::res_users_auth::check_governed_credentials(this.as_records(), tx, &vals).await?;
         crate::res_users_preferences::check_preference_values(tx, &vals).await?;
+        let groups = vals.contains("group_ids") || vals.commands("group_ids").is_some();
+        let membership = if groups {
+            Some(
+                crate::governance::Edit::begin(
+                    tx,
+                    this.env(),
+                    crate::governance::Side::Users,
+                    &this.as_records().ids(),
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let lifecycle = vals.contains("active") || vals.contains("company_id");
         let _lifecycle = if lifecycle {
             this.as_records()
@@ -819,7 +838,6 @@ impl ResUsersAccess {
         } else {
             None
         };
-        let groups = vals.contains("group_ids") || vals.commands("group_ids").is_some();
         let active = vals.contains("active");
         let archives = crate::res_users_auth::archives(&vals);
         let renamed = crate::res_users_auth::renamed(this.as_records(), tx, &vals).await?;
@@ -839,6 +857,9 @@ impl ResUsersAccess {
         if active {
             check_user_types(this.as_records(), tx).await?;
             ensure_an_administrator(tx).await?;
+        }
+        if let Some(edit) = membership {
+            edit.finish(tx, &this.as_records().ids()).await?;
         }
         Ok(())
     }
@@ -888,6 +909,14 @@ impl ResUsersAccess {
 
     #[method(override, sealed)]
     async fn unlink(this: &RecordSet<ResUsers>, tx: &mut Transaction, sup: Super) -> Result<()> {
+        let target_ids = this.as_records().ids();
+        let membership = crate::governance::Edit::begin(
+            tx,
+            this.env(),
+            crate::governance::Side::Users,
+            &target_ids,
+        )
+        .await?;
         let any = !this.as_records().is_empty();
         crate::res_users_auth::end_sessions_of(this.as_records(), tx).await?;
         sup.call(tx, this.as_records(), ()).await?;
@@ -896,7 +925,7 @@ impl ResUsersAccess {
                 .await?;
             ensure_an_administrator(tx).await?;
         }
-        Ok(())
+        membership.finish(tx, &target_ids).await
     }
 
     #[method(sealed)]

@@ -95,11 +95,11 @@ pub use erp_fields::{
     RangeBounds, RangeValue, RealId, RecId, Result, TimestampTz, Uuid, Value, ValueMap, Xid8,
     serde_json,
 };
-/// The kind of a principal (user, agent, service, public, link, system).
-pub use erp_orm::PrincipalKind;
 /// Image fields: the database's image limits ([`image::ImagePolicy`]), the system parameter names
 /// and the admission function an `Image` field applies (B6).
 pub use erp_orm::image;
+/// The kind of a principal (user, agent, service, public, link, system).
+pub use erp_orm::{PrincipalKind, lock_access_protection, require_account_authority};
 /// Serialization traits used by the typed SDK wire schemas.
 pub mod serde {
     pub use serde::{Deserialize, Serialize};
@@ -172,8 +172,8 @@ pub mod audit {
         AccountLockDateChanged, AccountLockField, ApiKeyIssued, ApiKeyRevoked, ApiKeysCollected,
         AttachmentIdentityRebased, AttachmentProbeRecorded, AuditError, AuditStoreState, AuthEvent,
         ElevationReason, EmergencyReason, EmergencyRevocation, IdentityLink, KeyRouteScope,
-        LinkedBy, PasswordChanged, ProbeOutcome, RevokeCause, SecretRotated, SessionCause,
-        SessionRevoked, SuperuserAction, UserSessionsRevoked,
+        LinkedBy, PasswordChanged, PolicyRowChange, ProbeOutcome, RevokeCause, SecretRotated,
+        SessionCause, SessionRevoked, SuperuserAction, UserSessionsRevoked, prepare_access_audit,
     };
 }
 
@@ -195,6 +195,7 @@ pub mod access {
         GuardPlanLimits, KindClass, Operation, POLICY_SOURCE_WRITES, PolicySourceWrite,
         PrincipalKind, SourceKind, policy_source,
     };
+    pub use erp_registry::governance::{GOVERNANCE, GovernanceDecl};
 }
 /// The query AST: a stored, versioned, validated `search_read` or `read_group`, built
 /// or parsed once and run later by whoever holds it, with that person's rights.

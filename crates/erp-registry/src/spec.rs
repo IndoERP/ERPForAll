@@ -855,6 +855,7 @@ impl ModelSpec {
 /// The composed metadata of one database: immutable, shared by `Arc`.
 #[derive(Debug)]
 pub struct Registry {
+    pub(crate) governance: crate::governance::Governance,
     pub(crate) generation: u64,
     pub(crate) addons: Vec<&'static AddonDescriptor>,
     pub(crate) models: Vec<ModelSpec>,
@@ -865,6 +866,11 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// Access protection declarations of the installed addons.
+    pub fn governance(&self) -> &crate::governance::Governance {
+        &self.governance
+    }
+
     /// Cached statement texts per model on this registry generation (PERF.SQL-TEXT).
     pub fn statement_cache(&self) -> &crate::statement_cache::StatementCache {
         &self.statement_cache
