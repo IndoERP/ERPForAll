@@ -770,6 +770,99 @@ async fn count(client: &Client, sql: &str) -> i64 {
     client.query_one(sql, &[]).await.unwrap().get(0)
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn administrator_activation_retries_atomically_and_audits_the_bootstrap_membership() {
+    let db = TestDb::create().await.unwrap();
+    let client = db.client().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let runtime = format!("{}_web", db.name());
+    let owner = format!("{}_owner", db.name());
+    let node = format!("{runtime}_node");
+    let config = native_http::config(&dir, &db, 1, &runtime, &addons_source());
+    native_http::private(
+        &dir.join("owner-url"),
+        &native_http::url(&db.config(), Some(&owner)),
+    );
+    let password = "fixture-initial-admin-password";
+    let password_file = dir.join("password");
+    native_http::private(&password_file, password);
+    let owner = erp_sql::quote(&owner);
+    let node = erp_sql::quote(&node);
+    let runtime = erp_sql::quote(&runtime);
+    let login = "LOGIN PASSWORD 'fixture-runtime-password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION";
+    client
+        .batch_execute(&format!(
+            "CREATE ROLE {owner} {login}; CREATE ROLE {node} {login};
+         ALTER DATABASE {} OWNER TO {owner};
+         GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {owner}",
+            erp_sql::quote(db.name()),
+        ))
+        .await
+        .unwrap();
+
+    let initialize = || {
+        erp(
+            &os(&[
+                "db",
+                "init",
+                "--config",
+                config.to_str().unwrap(),
+                "--admin-login",
+                "fixture-admin",
+                "--admin-password-file",
+                password_file.to_str().unwrap(),
+            ]),
+            &[],
+        )
+    };
+    let secrets = [password, "fixture-runtime-password"];
+    // The missing runtime grant recipient fails activation after the user hooks ran.
+    refused(&initialize(), &secrets, &["does not exist"]);
+    assert_eq!(
+        count(&client, "SELECT count(*) FROM res_users WHERE active").await,
+        0
+    );
+    assert!(
+        client
+            .query_one(
+                "SELECT to_regclass('erp_event.ir_audit_entry') IS NULL",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    client
+        .batch_execute(&format!("CREATE ROLE {runtime} {login}"))
+        .await
+        .unwrap();
+    ok(&initialize(), &secrets);
+    refused(&initialize(), &secrets, &["already has active users"]);
+    let events = client.query(
+        "SELECT u.password FROM res_users u
+         JOIN res_groups_users_rel m ON m.uid=u.id
+         JOIN ir_model_data x ON x.module='base' AND x.name='group_system' AND x.model='res.groups' AND x.res_id=m.gid
+         JOIN erp_event.ir_audit_entry a ON a.origin='cli' AND a.method='db.init' AND a.outcome='committed'
+           AND a.principal_kind='system' AND a.subject_id=$1 AND a.operation_id IS NOT NULL
+           AND a.correlation_id IS NOT NULL AND a.target_ids=jsonb_build_array(u.id)
+         CROSS JOIN LATERAL jsonb_array_elements(a.events) e
+         WHERE u.active AND u.login='fixture-admin' AND e=jsonb_build_object(
+           'type','access','event','membership.changed','user',u.id,'group',m.gid,'granted',true)",
+        &[&erp_orm::SUPERUSER_ID.get()],
+    ).await.unwrap();
+    assert_eq!(events.len(), 1);
+    let stored = erp_security::auth::password::StoredHash::parse(events[0].get(0)).unwrap();
+    assert!(stored.verify(password.as_bytes()).unwrap());
+    let admin = connect(&db, "postgres").await;
+    drop(client);
+    db.cleanup().await.unwrap();
+    admin
+        .batch_execute(&format!("DROP ROLE {runtime}, {node}, {owner}"))
+        .await
+        .unwrap();
+}
+
 /// without demo data is not run here)
 /// checked only as "none active")
 /// identity names)

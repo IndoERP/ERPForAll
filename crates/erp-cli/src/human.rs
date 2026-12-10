@@ -146,7 +146,13 @@ pub(crate) async fn initialize_async(args: &InitArgs) -> Result<String> {
         )
         .await?;
     let activation_registry = node.registry_for_publication(&mut activation_guard).await?;
-    let mut tx = loaded.orm.begin(SUPERUSER_ID).await?;
+    let mut tx = loaded
+        .orm
+        .begin_opts(
+            erp_orm::BeginOptions::new(SUPERUSER_ID)
+                .operation_identity(erp_orm::OperationIdentity::generate()?),
+        )
+        .await?;
     // This must be the first operation on this connection: System resolution sends no query,
     // and this bootstrap ORM has no Signal. LOCK is a utility statement, so a waiter takes its
     // RR snapshot only at the count below. The lock stays with the effect transaction even if
@@ -166,6 +172,9 @@ pub(crate) async fn initialize_async(args: &InitArgs) -> Result<String> {
             "Database already has active users; initial administrator creation refuses to replace existing credentials",
         ));
     }
+    // Provision the owner's audit sink before the user hooks record the first membership.
+    // The partition DDL, administrator, audit record and runtime grants commit together.
+    tx.install_audit_schema().await?;
     let rows = tx.query("SELECT res_id FROM ir_model_data WHERE module='base' AND name='main_company' AND model='res.company'", &[]).await?;
     let company: i64 = rows
         .first()
@@ -190,7 +199,7 @@ pub(crate) async fn initialize_async(args: &InitArgs) -> Result<String> {
         )
         .await?;
     let users = tx.env().records("res.users")?;
-    users
+    let administrator = users
         .create(
             &mut tx,
             vec![
@@ -217,6 +226,14 @@ pub(crate) async fn initialize_async(args: &InitArgs) -> Result<String> {
             ],
         )
         .await?;
+    tx.audit_origin(erp_orm::audit::AuditOrigin::Cli)?;
+    tx.audit_call(erp_orm::audit::AuditCall::new(
+        Some("res.users".into()),
+        "db.init".into(),
+        erp_orm::rpc::Effect::Write,
+        erp_orm::audit::TargetIds::from_ids(&[administrator.int()?])?,
+        None,
+    )?)?;
     grant_runtime_with_registry(&mut tx, &config, &activation_registry).await?;
     tx.commit().await?;
     activation_guard.rollback().await?;
