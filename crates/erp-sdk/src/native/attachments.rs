@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Store or read a file with the parent record's access policy and the current transaction.
-use crate::{BoxFuture, Error, Result, Transaction};
+use crate::{BoxFuture, Error, Records, Result, Transaction};
 
 /// Optional private method on the parent of an attachment. Its signature is
 /// `(this: &RecordSet<Parent>, tx: &mut Transaction, attachment_id: i64) -> Result<bool>`.
@@ -45,6 +45,14 @@ pub trait AttachmentService: Sync {
         name: &'a str,
         bytes: Vec<u8>,
     ) -> BoxFuture<'a, Result<StoredFile>>;
+    fn store_field<'a>(
+        &self,
+        tx: &'a mut Transaction,
+        parent: &'a Records,
+        field: &'a str,
+        name: &'a str,
+        bytes: Vec<u8>,
+    ) -> BoxFuture<'a, Result<i64>>;
     fn read<'a>(
         &self,
         tx: &'a mut Transaction,
@@ -86,6 +94,19 @@ pub async fn store(
     bytes: Vec<u8>,
 ) -> Result<StoredFile> {
     service()?.store(tx, model, id, name, bytes).await
+}
+
+/// Store bytes on a single record with its supplied environment and field access.
+/// The upload budget and actor identity come from the transaction. Content reads also require
+/// access to the named field of the parent.
+pub async fn store_field(
+    tx: &mut Transaction,
+    parent: &Records,
+    field: &str,
+    name: &str,
+    bytes: Vec<u8>,
+) -> Result<i64> {
+    service()?.store_field(tx, parent, field, name, bytes).await
 }
 
 /// Read under the current actor's rights. The limit is checked before materializing the bytes.

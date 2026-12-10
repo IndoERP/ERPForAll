@@ -347,10 +347,13 @@ pub async fn create(tx: &mut Transaction, items: Vec<NewAttachment>) -> Result<V
 
 /// Validate `item` (name, parent shape, write access, serving group) before streaming bytes in
 /// [`super::Uploader::create`], so an invalid or unauthorized parent never stages bytes.
-pub(crate) async fn validate_staged_item(tx: &mut Transaction, item: &NewAttachment) -> Result<()> {
-    let env = tx.env();
+pub(crate) async fn validate_staged_item(
+    tx: &mut Transaction,
+    env: &Env,
+    item: &NewAttachment,
+) -> Result<()> {
     let file_limit = super::upload_policy(tx).await?.max_file_bytes();
-    let pending = prepare(&env, item.clone(), file_limit)?;
+    let pending = prepare(env, item.clone(), file_limit)?;
     let target = Target {
         id: None,
         res_model: pending.parent.as_ref().map(|x| x.model.clone()),
@@ -358,25 +361,25 @@ pub(crate) async fn validate_staged_item(tx: &mut Transaction, item: &NewAttachm
         res_field: pending.res_field.clone(),
         create_uid: env.uid(),
     };
-    access::check(tx, &env, &[target], Operation::Create).await?;
+    access::check(tx, env, &[target], Operation::Create).await?;
     let binary_with_url =
         pending.kind == "binary" && pending.url.as_deref().is_some_and(|u| !u.is_empty());
-    check_serving(tx, &env, binary_with_url).await
+    check_serving(tx, env, binary_with_url).await
 }
 
 /// Create one attachment from `item` (no content of its own) with content staged while `tx` was
 /// open ([`super::Uploader::create`]).
 pub(crate) async fn create_staged(
     tx: &mut Transaction,
+    env: &Env,
     item: NewAttachment,
     content: StagedContent,
 ) -> Result<RecId> {
     tx.savepoint(async |tx| {
-        let env = tx.env();
         let file_limit = super::upload_policy(tx).await?.max_file_bytes();
-        let mut pending = prepare(&env, item, file_limit)?;
+        let mut pending = prepare(env, item, file_limit)?;
         pending.source = Source::Staged(content);
-        let ids = insert(tx, &env, vec![pending]).await?;
+        let ids = insert(tx, env, vec![pending]).await?;
         ids.first()
             .copied()
             .ok_or_else(|| Error::internal("the attachment was not created"))

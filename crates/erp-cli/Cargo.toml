@@ -88,6 +88,7 @@ erp-addon-helpdesk-stock.workspace = true
 erp-addon-helpdesk-account.workspace = true
 erp-addon-calendar.workspace = true
 erp-addon-hr-leave.workspace = true
+erp-addon-hr-recruitment.workspace = true
 erp-addon-hr-payroll.workspace = true
 erp-addon-hr-payroll-account.workspace = true
 erp-addon-hr-payroll-history.workspace = true

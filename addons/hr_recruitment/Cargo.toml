@@ -1,0 +1,15 @@
+[package]
+name = "erp-addon-hr-recruitment"
+description = "Open positions, candidate selection and employee onboarding"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+erp-sdk.workspace = true
+
+[lints]
+workspace = true

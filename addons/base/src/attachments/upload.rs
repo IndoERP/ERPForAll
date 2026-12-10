@@ -347,6 +347,18 @@ impl Uploader {
         body: &mut (dyn AsyncRead + Send + Unpin),
         length: Option<u64>,
     ) -> Result<RecId> {
+        let env = tx.env();
+        self.create_as(tx, &env, item, body, length).await
+    }
+
+    pub(super) async fn create_as(
+        &self,
+        tx: &mut Transaction,
+        parent_env: &Env,
+        item: NewAttachment,
+        body: &mut (dyn AsyncRead + Send + Unpin),
+        length: Option<u64>,
+    ) -> Result<RecId> {
         if item.content != AttachmentContent::Empty {
             return Err(Error::programming(
                 "Uploader::create streams the content from its body: give the attachment no \
@@ -354,7 +366,7 @@ impl Uploader {
             ));
         }
         let env = tx.env();
-        super::service::validate_staged_item(tx, &item).await?;
+        super::service::validate_staged_item(tx, parent_env, &item).await?;
         self.require_visible_store(tx, &env).await?;
         let mut request = StageRequest::named(item.name.clone());
         request
@@ -364,7 +376,7 @@ impl Uploader {
             request = request.with_declared_length(bytes);
         }
         let (staged, content) = self.stage_content(&env, body, request).await?;
-        match super::service::create_staged(tx, item, content).await {
+        match super::service::create_staged(tx, parent_env, item, content).await {
             Ok(id) => {
                 // Keep state = 1 while `tx` is open so clean_staging never races uncommitted
                 // `ir_blob` rows; transition to state = 2 after COMMIT or state = 3 after ROLLBACK.

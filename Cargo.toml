@@ -63,6 +63,7 @@ members = [
     "addons/helpdesk_account",
     "addons/calendar",
     "addons/hr_leave",
+    "addons/hr_recruitment",
     "addons/hr_payroll",
     "addons/hr_payroll_account",
     "addons/hr_payroll_history",
@@ -226,6 +227,7 @@ erp-addon-helpdesk-stock = { path = "addons/helpdesk_stock" }
 erp-addon-helpdesk-account = { path = "addons/helpdesk_account" }
 erp-addon-calendar = { path = "addons/calendar" }
 erp-addon-hr-leave = { path = "addons/hr_leave" }
+erp-addon-hr-recruitment = { path = "addons/hr_recruitment" }
 erp-addon-hr-payroll = { path = "addons/hr_payroll" }
 erp-addon-hr-payroll-account = { path = "addons/hr_payroll_account" }
 erp-addon-hr-payroll-history = { path = "addons/hr_payroll_history" }

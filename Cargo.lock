@@ -1841,6 +1841,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "erp-addon-hr-recruitment"
+version = "0.1.0"
+dependencies = [
+ "erp-sdk",
+]
+
+[[package]]
 name = "erp-addon-hr-timesheet"
 version = "0.1.0"
 dependencies = [
@@ -2624,6 +2631,7 @@ dependencies = [
  "erp-addon-hr-payroll",
  "erp-addon-hr-payroll-account",
  "erp-addon-hr-payroll-history",
+ "erp-addon-hr-recruitment",
  "erp-addon-hr-timesheet",
  "erp-addon-l10n-id-hr-payroll",
  "erp-addon-l10n-id-hr-payroll-bank",
@@ -3333,11 +3341,13 @@ dependencies = [
  "erp-addon-hr-payroll",
  "erp-addon-hr-payroll-account",
  "erp-addon-hr-payroll-history",
+ "erp-addon-hr-recruitment",
  "erp-addon-l10n-id-hr-payroll",
  "erp-addon-l10n-id-hr-payroll-bank",
  "erp-addon-mail",
  "erp-addon-product",
  "erp-addon-uom",
+ "erp-addon-utm",
  "erp-addon-web",
  "erp-addon-web-gantt",
  "erp-data",

@@ -31,6 +31,8 @@ fn system_for_pool(pool: erp_testkit::deadpool_postgres::Pool) -> ModuleSystem {
         &erp_addon_hr::ADDON,
         &erp_addon_approvals::ADDON,
         &erp_addon_hr_leave::ADDON,
+        &erp_addon_utm::ADDON,
+        &erp_addon_hr_recruitment::ADDON,
     ];
     for addon in linked {
         index.add_dev_path(addons.join(addon.name));
@@ -61,14 +63,18 @@ fn system_for_pool(pool: erp_testkit::deadpool_postgres::Pool) -> ModuleSystem {
 
 /// A clone of the installed `hr` template and an Orm that enforces access rows and memberships.
 async fn cloned_installed() -> (TestDb, Orm) {
-    let db = TemplateDb::clone_or_init("erp-suite-hr:hr:v6", |pool| async move {
+    installed("erp-suite-hr:hr:v6", "hr").await
+}
+
+async fn installed(key: &str, target: &'static str) -> (TestDb, Orm) {
+    let db = TemplateDb::clone_or_init(key, move |pool| async move {
         let system = system_for_pool(pool);
         let init = Box::pin(system.initialize(InitOptions::new().with_skip_auto_install(true)))
             .await
             .map_err(|e| e.to_string())?;
         let env = init.orm.env(SUPERUSER_ID, Context::new());
         let outcome =
-            Box::pin(system.button_immediate_install(&env, &[ModuleName::new("hr").unwrap()]))
+            Box::pin(system.button_immediate_install(&env, &[ModuleName::new(target).unwrap()]))
                 .await
                 .map_err(|e| e.to_string())?;
         if !outcome.post_commit.is_clean() {
@@ -933,3 +939,6 @@ fn employee_work_contact_preserves_login_and_company_boundaries() {
         tx.rollback().await.unwrap();
     });
 }
+
+#[path = "hr_actions/recruitment.rs"]
+mod recruitment;

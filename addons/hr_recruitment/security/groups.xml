@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp noupdate="1">
+  <record id="interview_privilege" model="res.groups.privilege">
+    <field name="name">Recruitment Interviews</field>
+    <field name="placeholder">No interview access</field>
+    <field name="sequence">32</field>
+  </record>
+  <record id="group_interviewer" model="res.groups">
+    <field name="name">Interviewer</field>
+    <field name="comment">Read applications for interviews assigned to you.</field>
+    <field name="privilege_id" ref="interview_privilege"/>
+  </record>
+  <record id="group_intake" model="res.groups">
+    <field name="name">Recruitment Form Intake</field>
+    <field name="comment">Create applications received from the public application form.</field>
+  </record>
+</erp>

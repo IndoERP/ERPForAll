@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <record id="applicant_search" model="ir.ui.view">
+    <field name="name">hr.applicant.search</field><field name="model">hr.applicant</field>
+    <field name="arch" type="xml">
+      <search string="Applications">
+        <field name="name"/><field name="job_id"/><field name="recruiter_id"/><field name="interviewer_id"/>
+        <filter name="mine" string="My Applications" domain="[('recruiter_id', '=', uid)]"/>
+        <separator/>
+        <filter name="active" string="In Progress" domain="[('state', 'not in', ['hired', 'rejected'])]"/>
+        <filter name="hired" string="Hired" domain="[('state', '=', 'hired')]"/>
+        <filter name="rejected" string="Rejected" domain="[('state', '=', 'rejected')]"/>
+        <separator/>
+        <filter name="overdue" string="Overdue Follow-up" domain="[('next_action_date', '&lt;', 'today'), ('state', 'not in', ['hired', 'rejected'])]"/>
+        <filter name="today" string="Due Today" domain="[('next_action_date', '=', 'today'), ('state', 'not in', ['hired', 'rejected'])]"/>
+        <group>
+          <filter name="by_stage" string="Stage" context="{'group_by': 'state'}"/>
+          <filter name="by_job" string="Position" context="{'group_by': 'job_id'}"/>
+          <filter name="by_recruiter" string="Recruiter" context="{'group_by': 'recruiter_id'}"/>
+          <filter name="by_interviewer" string="Interviewer" context="{'group_by': 'interviewer_id'}"/>
+        </group>
+      </search>
+    </field>
+  </record>
+
+  <record id="applicant_kanban" model="ir.ui.view">
+    <field name="name">hr.applicant.kanban</field><field name="model">hr.applicant</field>
+    <field name="arch" type="xml">
+      <kanban string="Applications" default_group_by="state" records_draggable="0" quick_create="0">
+        <templates>
+          <t t-name="card">
+            <main><field name="name"/><field name="job_id"/><field name="next_action"/></main>
+            <footer><field name="recruiter_id"/><field name="next_action_date"/></footer>
+          </t>
+        </templates>
+      </kanban>
+    </field>
+  </record>
+
+  <record id="applicant_list" model="ir.ui.view">
+    <field name="name">hr.applicant.list</field><field name="model">hr.applicant</field>
+    <field name="arch" type="xml">
+      <list string="Applications">
+        <field name="name"/><field name="job_id"/><field name="state" widget="badge"/>
+        <field name="recruiter_id"/><field name="interviewer_id"/><field name="next_action"/>
+        <field name="next_action_date"/>
+      </list>
+    </field>
+  </record>
+
+  <record id="applicant_form" model="ir.ui.view">
+    <field name="name">hr.applicant.form</field><field name="model">hr.applicant</field>
+    <field name="arch" type="xml">
+      <form string="Application">
+        <header>
+          <button name="action_screen" type="object" string="Start Screening" class="btn-primary"
+                  groups="hr.group_hr_user" invisible="state != 'applied'"/>
+          <button name="action_interview" type="object" string="Move to Interview" class="btn-primary"
+                  groups="hr.group_hr_user" invisible="state != 'screening'"/>
+          <button name="action_offer" type="object" string="Make Offer" class="btn-primary"
+                  groups="hr.group_hr_user" invisible="state != 'interview'"/>
+          <button name="action_hire" type="object" string="Hire" class="btn-primary"
+                  groups="hr.group_hr_user" invisible="state != 'offer'"
+                  confirm="Hire this applicant and start their onboarding?"/>
+          <button name="action_reject" type="object" string="Reject" groups="hr.group_hr_user"
+                  invisible="state in ('hired', 'rejected')" confirm="Reject this application?"/>
+          <field name="state" widget="statusbar" readonly="1"/>
+        </header>
+        <sheet>
+          <div class="oe_title"><h1><field name="name" placeholder="Candidate name"/></h1></div>
+          <group>
+            <group string="Vacancy">
+              <field name="company_id"/><field name="job_id"/><field name="recruiter_id"/>
+              <field name="interviewer_id"/>
+            </group>
+            <group string="Follow-up">
+              <field name="next_action"/><field name="next_action_date"/>
+            </group>
+          </group>
+          <notebook groups="hr.group_hr_user">
+            <page string="Contact and Source">
+              <group>
+                <group string="Contact"><field name="email"/><field name="phone"/>
+                  <field name="cv_attachment_id" invisible="1" groups="hr.group_hr_user"/>
+                  <button name="action_download_cv" type="object" string="Download submitted CV" groups="hr.group_hr_user" invisible="not cv_attachment_id"/>
+                </group>
+                <group string="Application Source">
+                  <field name="source"/><field name="source_id"/><field name="medium_id"/>
+                  <field name="campaign_id"/>
+                </group>
+              </group>
+            </page>
+            <page string="Onboarding" invisible="state != 'hired'">
+              <group><field name="employee_id" readonly="1"/></group>
+              <field name="onboarding_task_ids" readonly="1"
+                     context="{'list_view_ref': 'hr_recruitment.task_list', 'form_view_ref': 'hr_recruitment.task_form'}"/>
+            </page>
+          </notebook>
+        </sheet>
+        <chatter groups="hr.group_hr_user"/>
+      </form>
+    </field>
+  </record>
+
+  <record id="applicants" model="ir.actions.act_window">
+    <field name="name">Applications</field><field name="res_model">hr.applicant</field>
+    <field name="view_mode">kanban,list,form</field><field name="view_id" ref="applicant_kanban"/>
+    <field name="search_view_id" ref="applicant_search"/>
+    <field name="context">{'search_default_active': 1}</field>
+  </record>
+  <record id="my_interviews" model="ir.actions.act_window">
+    <field name="name">My Interviews</field><field name="res_model">hr.applicant</field>
+    <field name="view_mode">list,form</field><field name="view_id" ref="applicant_list"/>
+    <field name="search_view_id" ref="applicant_search"/>
+    <field name="domain">[('interviewer_id', '=', uid)]</field>
+  </record>
+</erp>

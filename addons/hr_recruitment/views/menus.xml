@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <menuitem id="recruitment_menu" name="Recruitment" sequence="71"
+            groups="hr.group_hr_user,hr_recruitment.group_interviewer" web_icon="lucide:briefcase"/>
+  <menuitem id="vacancies_menu" parent="recruitment_menu" name="Vacancies" sequence="10"
+            groups="hr.group_hr_user" action="vacancies"/>
+  <menuitem id="applicants_menu" parent="recruitment_menu" name="Applications" sequence="20"
+            groups="hr.group_hr_user" action="applicants"/>
+  <menuitem id="interviews_menu" parent="recruitment_menu" name="My Interviews" sequence="30"
+            groups="hr_recruitment.group_interviewer,hr.group_hr_user" action="my_interviews"/>
+  <menuitem id="onboarding_menu" parent="recruitment_menu" name="Onboarding" sequence="40"
+            groups="hr.group_hr_user" action="onboarding"/>
+</erp>

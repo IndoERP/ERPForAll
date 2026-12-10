@@ -76,6 +76,7 @@ pub static DESCRIPTORS: &[&AddonDescriptor] = &[
     &erp_addon_helpdesk_account::ADDON,
     &erp_addon_calendar::ADDON,
     &erp_addon_hr_leave::ADDON,
+    &erp_addon_hr_recruitment::ADDON,
     &erp_addon_hr_payroll::ADDON,
     &erp_addon_hr_payroll_account::ADDON,
     &erp_addon_hr_payroll_history::ADDON,

@@ -1,0 +1,7 @@
+id,name,model_id/id,group_id/id,operation,domain
+form_intake,Create applications from forms,model_hr_applicant,hr_recruitment.group_intake,c,
+assigned_interviews,Assigned interviews,model_hr_applicant,hr_recruitment.group_interviewer,r,"[('interviewer_id','=',user.id)]"
+manage_applicants,Manage applicants,model_hr_applicant,hr.group_hr_user,cru,
+remove_applicants,Remove applicants,model_hr_applicant,hr.group_hr_manager,d,
+manage_tasks,Manage onboarding tasks,model_hr_onboarding_task,hr.group_hr_user,cru,
+remove_tasks,Remove onboarding tasks,model_hr_onboarding_task,hr.group_hr_manager,d,

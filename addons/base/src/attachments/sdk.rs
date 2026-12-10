@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::{AttachmentContent, NewAttachment, ParentRef, UploadId, Uploader};
 use erp_sdk::attachments::{AttachmentService, StoredFile};
-use erp_sdk::{BoxFuture, Error, Result, Transaction};
+use erp_sdk::{BoxFuture, Error, Records, Result, Transaction};
 use std::io::Cursor;
 
 struct BaseFiles;
@@ -90,6 +90,34 @@ impl AttachmentService for BaseFiles {
                 .create(tx, item, &mut Cursor::new(bytes), Some(length))
                 .await?;
             descriptor(tx, attachment.get(), name).await
+        })
+    }
+
+    fn store_field<'a>(
+        &self,
+        tx: &'a mut Transaction,
+        parent: &'a Records,
+        field: &'a str,
+        name: &'a str,
+        bytes: Vec<u8>,
+    ) -> BoxFuture<'a, Result<i64>> {
+        Box::pin(async move {
+            let parent_id = parent.ensure_one()?.int()?;
+            let uploader = tx.env().generation_attachment::<Uploader>()?;
+            let item = NewAttachment::new(name, AttachmentContent::Empty)
+                .on(ParentRef::new(parent.model_name(), parent_id))
+                .field(field);
+            let length = bytes.len() as u64;
+            Ok(uploader
+                .create_as(
+                    tx,
+                    parent.env(),
+                    item,
+                    &mut Cursor::new(bytes),
+                    Some(length),
+                )
+                .await?
+                .get())
         })
     }
 

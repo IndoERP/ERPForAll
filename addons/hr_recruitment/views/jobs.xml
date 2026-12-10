@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <record id="vacancy_search" model="ir.ui.view">
+    <field name="name">hr.job.vacancy.search</field>
+    <field name="model">hr.job</field>
+    <field name="priority" eval="40"/>
+    <field name="arch" type="xml">
+      <search string="Vacancies">
+        <field name="name"/><field name="department_id"/><field name="recruiter_id"/>
+        <filter name="open" string="Open" domain="[('recruitment_open', '=', True)]"/>
+        <filter name="closed" string="Closed" domain="[('recruitment_open', '=', False)]"/>
+        <separator/>
+        <filter name="published" string="Published" domain="[('is_published', '=', True)]"/>
+        <separator/>
+        <filter name="mine" string="My Vacancies" domain="[('recruiter_id', '=', uid)]"/>
+        <group>
+          <filter name="by_recruiter" string="Recruiter" context="{'group_by': 'recruiter_id'}"/>
+          <filter name="by_department" string="Department" context="{'group_by': 'department_id'}"/>
+          <filter name="by_company" string="Company" context="{'group_by': 'company_id'}"/>
+        </group>
+      </search>
+    </field>
+  </record>
+
+  <record id="vacancy_list" model="ir.ui.view">
+    <field name="name">hr.job.vacancy.list</field>
+    <field name="model">hr.job</field>
+    <field name="priority" eval="40"/>
+    <field name="arch" type="xml">
+      <list string="Vacancies">
+        <dashboard>
+          <count name="open" string="Open vacancies" filter="open" color="info"/>
+          <count name="my_open" string="My open vacancies" domain="[('recruitment_open', '=', True), ('recruiter_id', '=', uid)]"/>
+          <count name="published" string="Published vacancies" filter="published" color="success"/>
+        </dashboard>
+        <field name="name"/><field name="department_id"/><field name="recruiter_id"/>
+        <field name="no_of_recruitment" string="Openings"/><field name="recruitment_open"/>
+        <field name="is_published"/><field name="company_id"/>
+      </list>
+    </field>
+  </record>
+
+  <record id="job_recruitment_form" model="ir.ui.view">
+    <field name="name">hr.job.form.recruitment</field>
+    <field name="model">hr.job</field>
+    <field name="inherit_id" ref="hr.hr_job_view_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//sheet" position="before">
+        <header>
+          <button name="action_open_recruitment" type="object" string="Open Recruitment" class="btn-primary"
+                  groups="hr.group_hr_user" invisible="recruitment_open"/>
+          <button name="action_publish" type="object" string="Publish Vacancy" class="btn-primary"
+                  groups="hr.group_hr_user" invisible="not recruitment_open or is_published"/>
+          <button name="action_unpublish" type="object" string="Unpublish Vacancy"
+                  groups="hr.group_hr_user" invisible="not is_published"/>
+          <button name="action_close_recruitment" type="object" string="Close Recruitment"
+                  groups="hr.group_hr_user" invisible="not recruitment_open"/>
+        </header>
+      </xpath>
+      <xpath expr="//field[@name='no_of_recruitment']" position="after">
+        <field name="recruitment_open" groups="hr.group_hr_user" readonly="1"/>
+        <field name="is_published" groups="hr.group_hr_user" readonly="1"/>
+      </xpath>
+      <xpath expr="//notebook" position="inside">
+        <page string="Applications" groups="hr.group_hr_user">
+          <field name="application_ids" readonly="1"
+                 context="{'list_view_ref': 'hr_recruitment.applicant_list', 'form_view_ref': 'hr_recruitment.applicant_form'}"/>
+        </page>
+      </xpath>
+    </field>
+  </record>
+
+  <record id="vacancies" model="ir.actions.act_window">
+    <field name="name">Vacancies</field><field name="res_model">hr.job</field>
+    <field name="view_mode">list,form</field><field name="view_id" ref="vacancy_list"/>
+    <field name="search_view_id" ref="vacancy_search"/>
+    <field name="context">{'search_default_open': 1}</field>
+  </record>
+</erp>

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <record id="task_search" model="ir.ui.view">
+    <field name="name">hr.onboarding.task.search</field><field name="model">hr.onboarding.task</field>
+    <field name="arch" type="xml">
+      <search string="Onboarding">
+        <field name="name"/><field name="employee_id"/><field name="assignee_id"/>
+        <filter name="mine" string="Assigned to Me" domain="[('assignee_id', '=', uid)]"/>
+        <separator/>
+        <filter name="todo" string="To Do" domain="[('state', '=', 'todo')]"/>
+        <filter name="done" string="Done" domain="[('state', '=', 'done')]"/>
+        <separator/>
+        <filter name="overdue" string="Overdue" domain="[('state', '=', 'todo'), ('due_date', '&lt;', 'today')]"/>
+        <group>
+          <filter name="by_assignee" string="Assignee" context="{'group_by': 'assignee_id'}"/>
+          <filter name="by_employee" string="Employee" context="{'group_by': 'employee_id'}"/>
+          <filter name="by_company" string="Company" context="{'group_by': 'company_id'}"/>
+        </group>
+      </search>
+    </field>
+  </record>
+
+  <record id="task_list" model="ir.ui.view">
+    <field name="name">hr.onboarding.task.list</field><field name="model">hr.onboarding.task</field>
+    <field name="arch" type="xml">
+      <list string="Onboarding">
+        <field name="name"/><field name="employee_id"/><field name="assignee_id"/>
+        <field name="due_date"/><field name="state" widget="badge"/>
+      </list>
+    </field>
+  </record>
+
+  <record id="task_form" model="ir.ui.view">
+    <field name="name">hr.onboarding.task.form</field><field name="model">hr.onboarding.task</field>
+    <field name="arch" type="xml">
+      <form string="Onboarding Task">
+        <header>
+          <button name="action_done" type="object" string="Mark Done" class="btn-primary" invisible="state != 'todo'"/>
+          <field name="state" widget="statusbar" readonly="1"/>
+        </header>
+        <sheet>
+          <field name="id" invisible="1"/>
+          <div class="oe_title"><h1><field name="name" placeholder="Task name"/></h1></div>
+          <group>
+            <group>
+              <field name="applicant_id" domain="[('state', '=', 'hired')]" readonly="id"/>
+              <field name="employee_id" readonly="1"/><field name="company_id" readonly="1"/>
+            </group>
+            <group><field name="assignee_id"/><field name="due_date"/></group>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+
+  <record id="onboarding" model="ir.actions.act_window">
+    <field name="name">Onboarding</field><field name="res_model">hr.onboarding.task</field>
+    <field name="view_mode">list,form</field><field name="view_id" ref="task_list"/>
+    <field name="search_view_id" ref="task_search"/>
+    <field name="context">{'search_default_todo': 1, 'search_default_by_assignee': 1}</field>
+  </record>
+</erp>

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+name = "Recruitment"
+summary = "Manage vacancies, applicant interviews and hiring, and employee onboarding"
+version = "1.0.0"
+license = "MIT OR Apache-2.0"
+author = "ERPForAll"
+category = "Human Resources"
+application = true
+icon = "lucide:briefcase"
+depends = ["base", "hr", "mail", "utm", "web"]
+data = [
+    "security/groups.xml",
+    "security/ir.access.csv",
+    "views/onboarding.xml",
+    "views/applicants.xml",
+    "views/jobs.xml",
+    "views/menus.xml",
+]
