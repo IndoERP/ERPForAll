@@ -360,7 +360,9 @@ fn qualification_preserves_the_deal_and_enforces_stage_requirements_on_write() {
             .call(&mut tx, "action_win", ("Retry".to_owned(),))
             .await
             .unwrap();
+        assert_eq!(lead.cell(&mut tx, "won_count").await.unwrap(), Cell::Int(1));
         let _: () = lead.call(&mut tx, "action_reopen", ()).await.unwrap();
+        assert_eq!(lead.cell(&mut tx, "won_count").await.unwrap(), Cell::Int(0));
         assert_eq!(
             lead.cell(&mut tx, "state").await.unwrap(),
             Cell::Str("open".into())

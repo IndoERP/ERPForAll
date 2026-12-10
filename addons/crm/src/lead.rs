@@ -208,10 +208,28 @@ pub struct CrmLead {
         ondelete = "restrict"
     )]
     pub won_team_id: Option<RecId>,
+    /// Additive measure for channel and team conversion reports, including zero-value wins.
+    #[field(
+        integer,
+        compute = "_compute_won_count",
+        store = true,
+        readonly = true,
+        string = "Wins"
+    )]
+    pub won_count: i32,
 }
 
 #[methods(CrmLead, addon = "crm")]
 impl CrmLead {
+    #[compute(depends = ["state"])]
+    fn _compute_won_count(batch: &mut Batch<'_, CrmLead>) -> Result<()> {
+        for i in batch.indices() {
+            let won = batch.get(i, Self::STATE)?.as_deref() == Some("won");
+            batch.set(i, Self::WON_COUNT, i32::from(won))?;
+        }
+        Ok(())
+    }
+
     #[compute(depends = ["expected_revenue","probability","state"])]
     fn _compute_weighted_revenue(batch: &mut Batch<'_, CrmLead>) -> Result<()> {
         for i in batch.indices() {

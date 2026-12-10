@@ -55,6 +55,7 @@ fn registry_composes_crm_with_its_real_sales_and_mail_parents() {
         "close_reason",
         "closed_date",
         "won_amount",
+        "won_count",
         "won_user_id",
         "won_team_id",
         "won_currency_id",
