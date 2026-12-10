@@ -351,9 +351,12 @@ installed fields. The connection accepts named scalar fields, including many2one
 in `vals_list`. Each supplied field must appear in that model’s list. The ERP supplies
 ordinary model defaults. Caller-provided context and relational commands are refused.
 
-Keep the bearer on the form backend. The optional `origin` requires one exact HTTP
-Origin header. Signed server-to-server callbacks omit this option because their transport
-rejects Origin. With `per_minute`, every application node shares a database counter of
+Keep the bearer on the form backend. If the key specifies an `origin`, the backend sends
+that exact configured value in one `X-ERP-Intake-Origin` header on each JSON-2 request,
+including retries. Use the website origin from server configuration. Omit `Origin`, cookies
+and all `Sec-Fetch-*` headers on this connection. Requests using the standard browser
+`Origin` header must match the ERP origin and any configured key origin. Signed callbacks
+omit the intake origin option. With `per_minute`, every application node shares a database counter of
 successfully created records per UTC minute. Quota exhaustion returns HTTP 429. A
 successful idempotency replay consumes no additional quota. The audit entry for each
 successful create includes a `form/record.created` event per record with the API key ID,

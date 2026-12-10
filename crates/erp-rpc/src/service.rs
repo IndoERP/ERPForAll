@@ -310,7 +310,7 @@ pub struct RpcCall {
     callback: bool,
     route: std::result::Result<Route, RpcFailure>,
     body: Vec<u8>,
-    origin: Option<String>,
+    origin: Option<intake::Origin>,
     caller: Caller,
     carried: CarriedContext,
     idempotency_key: Option<IdempotencyKey>,
@@ -446,7 +446,15 @@ impl RpcCall {
     /// The single Origin header received by the HTTP transport, independent of RPC context.
     #[must_use]
     pub fn origin(mut self, origin: Option<&str>) -> Self {
-        self.origin = origin.map(str::to_owned);
+        self.origin = origin.map(|site| intake::Origin::Browser(site.to_owned()));
+        self
+    }
+
+    /// The form origin asserted by an authenticated server-to-server HTTP transport.
+    /// Every attempt requires an intake credential bound to this exact origin.
+    #[must_use]
+    pub fn backend_intake_origin(mut self, site: &str) -> Self {
+        self.origin = Some(intake::Origin::Backend(site.to_owned()));
         self
     }
 
@@ -647,7 +655,7 @@ struct Plan<'a> {
     principal: Principal,
     // Retries and credential refreshes share the immutable parsed request.
     bound: &'a Bound,
-    origin: Option<&'a str>,
+    origin: Option<&'a intake::Origin>,
     key: Option<&'a IdempotencyKey>,
     request_digest: Option<[u8; 32]>,
     /// Only for keyed calls (the binding encoding costs an allocation).
@@ -1144,9 +1152,8 @@ impl RpcService {
             &call.carried,
         )
         .map_err(plain)?;
-        if let Some(scope) = principal.scope().filter(|s| s.intake().is_some()) {
-            intake::check(scope, &orm, route, &bound, call.origin.as_deref()).map_err(plain)?;
-        }
+        intake::check(principal.scope(), &orm, route, &bound, call.origin.as_ref())
+            .map_err(plain)?;
         if call.callback
             && (!matches!(&bound.context_json, json::Json::Object(values) if values.is_empty())
                 || bound.html_validation.reports())
@@ -1339,7 +1346,7 @@ impl RpcService {
                 .map(|_| idempotency::binding_digest(&principal.binding_bytes())),
             principal,
             bound: &bound,
-            origin: call.origin.as_deref(),
+            origin: call.origin.as_ref(),
             key: call.idempotency_key.as_ref(),
             request_digest,
             correlation: call.correlation.as_ref(),
@@ -2048,9 +2055,13 @@ impl RpcService {
             .principal
             .scope()
             .and_then(|scope| scope.intake().map(|policy| (scope, policy)));
-        let intake_rows = intake
-            .map(|(scope, _)| intake::check(scope, orm, plan.route, plan.bound, plan.origin))
-            .transpose()?;
+        let intake_rows = intake::check(
+            plan.principal.scope(),
+            orm,
+            plan.route,
+            plan.bound,
+            plan.origin,
+        )?;
         let admission = if let Some(gate) = &self.attempt_gate {
             gate.check(
                 tx,

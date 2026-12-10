@@ -56,6 +56,10 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
+    fixture_with_intake(None).await
+}
+
+async fn fixture_with_intake(intake: Option<erp_orm::IntakeAccess>) -> Fixture {
     let world = support::world().await;
     let uid = support::user_with_password(&world.h, "key-user", "correct-horse").await;
     support::user_with_password(&world.h, "other-user", "other-horse").await;
@@ -100,20 +104,19 @@ async fn fixture() -> Fixture {
         .get(0);
     tx.rollback().await.unwrap();
     let mut tx = world.h.begin_as(world.admin).await.unwrap();
-    let issued = issue(
-        &mut tx,
-        &hasher,
-        &IssueRequest::new(
-            UserId::new(uid).unwrap(),
-            "HTTP integration",
-            KeyKind::User,
-            KeyScope::Rpc,
-            Some(expiry),
-        )
-        .unwrap(),
+    let request = IssueRequest::new(
+        UserId::new(uid).unwrap(),
+        "HTTP integration",
+        KeyKind::User,
+        KeyScope::Rpc,
+        Some(expiry),
     )
-    .await
     .unwrap();
+    let request = match intake {
+        Some(policy) => request.with_intake(policy).unwrap(),
+        None => request,
+    };
+    let issued = issue(&mut tx, &hasher, &request).await.unwrap();
     let key_id = issued.id().get();
     tx.commit().await.unwrap();
     let key = issued.into_secret();
@@ -218,6 +221,66 @@ fn error(response: &Response<Body>, body: &[u8], status: StatusCode, name: &str,
     if status == StatusCode::UNAUTHORIZED {
         assert_eq!(response.headers()["www-authenticate"], "bearer");
     }
+}
+
+#[tokio::test]
+async fn backend_form_origin_is_bound_to_the_verified_key_on_create_and_replay() {
+    const SITE: &str = "https://forms.erpforall.example.id";
+    const HEADER: &str = "x-erp-intake-origin";
+    const CREATE: &str = "/erp/json/2/res.partner/create";
+    const FORM: &str = r#"{"vals_list":[{"name":"Contoh"}]}"#;
+    let policy = erp_orm::IntakeAccess::new(erp_orm::IntakeDefinition {
+        fields: [("res.partner".into(), vec!["name".into()])].into(),
+        origin: Some(SITE.into()),
+        per_minute: Some(1),
+    })
+    .unwrap();
+    let f = fixture_with_intake(Some(policy)).await;
+    let post = || {
+        f.post(CREATE, 91)
+            .header("authorization", format!("Bearer {}", f.key.expose()))
+            .header("idempotency-key", "78dc45bd-e9b8-4131-a543-021969f7813b")
+    };
+    let send = |req: axum::http::request::Builder| f.send(req.body(Body::from(FORM)).unwrap());
+    let (created, body) = send(post().header(HEADER, SITE)).await;
+    assert_eq!(
+        created.status(),
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let (again, replay) = send(post().header(HEADER, SITE)).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(again.headers()["idempotent-replayed"], "true");
+    assert_eq!(replay, body);
+
+    for request in [
+        post(),
+        post().header("origin", SITE),
+        post().header(HEADER, "https://other.erpforall.example.id"),
+        post()
+            .header(HEADER, SITE)
+            .header("origin", "https://erp.example.test"),
+        post().header(HEADER, SITE).header("sec-fetch-mode", "cors"),
+        post().header(HEADER, SITE).header("cookie", &f.session),
+    ] {
+        let (response, _) = send(request).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(!response.headers().contains_key("idempotent-replayed"));
+    }
+    let (duplicate, _) = send(post().header(HEADER, SITE).header(HEADER, SITE)).await;
+    assert_eq!(duplicate.status(), StatusCode::BAD_REQUEST);
+    let ordinary = fixture().await;
+    let (response, _) = ordinary
+        .send(
+            ordinary
+                .bearer(92)
+                .header(HEADER, SITE)
+                .body(Body::from(BODY))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

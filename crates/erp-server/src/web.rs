@@ -1496,7 +1496,21 @@ impl WebApp {
                     secret_result,
                 }),
             };
-            let origin = if principal.scope().is_some_and(|s| s.intake().is_some()) {
+            let intake = principal.scope().and_then(erp_orm::Scope::intake);
+            let backend_origin = one(headers, "x-erp-intake-origin")?;
+            if let Some(site) = backend_origin
+                && (bearer.is_none()
+                    || headers.contains_key(header::ORIGIN)
+                    || headers.contains_key(header::COOKIE)
+                    || headers.keys().any(|h| h.as_str().starts_with("sec-fetch-"))
+                    || intake.and_then(|p| p.definition().origin.as_deref()) != Some(site))
+            {
+                return Err(response(
+                    StatusCode::FORBIDDEN,
+                    "Invalid form backend origin.",
+                ));
+            }
+            let browser_origin = if intake.is_some() {
                 one(headers, "origin")?
             } else {
                 None
@@ -1507,9 +1521,12 @@ impl WebApp {
                 erp_rpc::Caller::Principal(principal),
             )
             .credential(credential)
-            .origin(origin)
+            .origin(browser_origin)
             // the address the proxy gate resolved above: a forwarded one only from a trusted proxy
             .client_address(client);
+            if let Some(site) = backend_origin {
+                call = call.backend_intake_origin(site);
+            }
             if let Some(id) = parts.extensions.get::<erp_rpc::CorrelationId>() {
                 call = call.correlation(id.clone());
             }

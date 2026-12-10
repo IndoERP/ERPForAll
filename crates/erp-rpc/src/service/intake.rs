@@ -2,6 +2,12 @@
 use super::*;
 use erp_orm::{IntakeAccess, Scope, audit::AuthEvent};
 
+#[derive(Clone)]
+pub(super) enum Origin {
+    Browser(String),
+    Backend(String),
+}
+
 fn denied() -> RpcFailure {
     Error::access("The form integration does not admit this request.").into()
 }
@@ -9,21 +15,28 @@ fn denied() -> RpcFailure {
 /// Check the refreshed credential before a replay or an invocation. Request context cannot inject
 /// ORM defaults, company overrides, tracking flags or nested operations.
 pub(super) fn check(
-    scope: &Scope,
+    scope: Option<&Scope>,
     orm: &Orm,
     route: &Route,
     bound: &Bound,
-    origin: Option<&str>,
-) -> std::result::Result<i32, RpcFailure> {
-    let policy = scope.intake().ok_or_else(denied)?;
+    origin: Option<&Origin>,
+) -> std::result::Result<Option<i32>, RpcFailure> {
+    let policy = scope.and_then(Scope::intake);
+    let configured = policy.and_then(|p| p.definition().origin.as_deref());
+    let origin_matches = match origin {
+        Some(Origin::Backend(site)) => configured == Some(site.as_str()),
+        Some(Origin::Browser(site)) => configured.is_none_or(|expected| expected == site),
+        None => configured.is_none(),
+    };
+    if !origin_matches {
+        return Err(denied());
+    }
+    let Some(policy) = policy else {
+        return Ok(None);
+    };
     if route.method() != "create"
         || !bound.ids.is_empty()
         || !matches!(&bound.context_json,Json::Object(m) if m.is_empty())
-        || policy
-            .definition()
-            .origin
-            .as_deref()
-            .is_some_and(|o| Some(o) != origin)
     {
         return Err(denied());
     }
@@ -54,7 +67,7 @@ pub(super) fn check(
             return Err(denied());
         }
     }
-    i32::try_from(rows.len()).map_err(|_| denied())
+    i32::try_from(rows.len()).map(Some).map_err(|_| denied())
 }
 
 pub(super) async fn charge(
