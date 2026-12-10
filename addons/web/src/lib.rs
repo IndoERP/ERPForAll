@@ -95,6 +95,12 @@ pub mod table_xlsx;
 mod view_rights;
 mod view_types;
 
+/// The grouped direct memberships editor on the settings user form.
+#[erp_sdk::__private::linkme::distributed_slice(erp_sdk::views::FIELD_WIDGETS)]
+#[linkme(crate = erp_sdk::__private::linkme)]
+static USER_ACCESS_RIGHTS: erp_sdk::views::WidgetDecl =
+    erp_sdk::views::WidgetDecl::new("web.user_access_rights", &["many2many"]);
+
 /// `web.menu_icon`: the client's icon picker for a menu's `web_icon` text (`lucide:<name>`).
 #[erp_sdk::__private::linkme::distributed_slice(erp_sdk::views::FIELD_WIDGETS)]
 #[linkme(crate = erp_sdk::__private::linkme)]

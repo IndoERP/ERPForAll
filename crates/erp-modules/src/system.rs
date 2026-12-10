@@ -2242,10 +2242,20 @@ impl Parts {
             .map(|a| a.name)
             .chain(["base", "web"])
             .collect();
+        let privilege_category = erp_registry::MODEL_DECLS
+            .iter()
+            .chain(self.decls.iter().copied())
+            .any(|decl| {
+                decl.addon == "base"
+                    && decl.name == "res.groups.privilege"
+                    && !decl.inherit.contains(&decl.name)
+            })
+            .then_some(&base_models::PRIVILEGE_CATEGORY);
         let decls: Vec<&'static ModelDecl> = base_models::DECLS
             .iter()
             .copied()
             .chain([&erp_data::IR_MODEL_DATA])
+            .chain(privilege_category)
             .chain(
                 self.decls
                     .iter()

@@ -704,3 +704,27 @@ pub async fn assign_user_companies(tx: &mut Transaction) -> Result<()> {
         .await?;
     Ok(())
 }
+
+/// Groups in existing installations may come from noupdate data. Use their owning addon's
+/// catalog entry so the upgrade also handles privileges from external addons.
+#[erp_sdk::migration(addon = "base", version = "1.29", stage = post)]
+async fn fill_privilege_applications(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
+    tx.execute(
+        "WITH RECURSIVE categories(id, root) AS (
+             SELECT id, id FROM ir_module_category WHERE parent_id IS NULL
+             UNION ALL
+             SELECT c.id, p.root FROM ir_module_category c JOIN categories p ON c.parent_id = p.id
+         ), owners AS (
+             SELECT d.res_id, min(c.root) AS category_id
+             FROM ir_model_data d JOIN ir_module_module m ON m.name = d.module
+             JOIN categories c ON c.id = m.category_id
+             WHERE d.model = 'res.groups.privilege'
+             GROUP BY d.res_id HAVING count(DISTINCT c.root) = 1
+         )
+         UPDATE res_groups_privilege p SET category_id = o.category_id FROM owners o
+         WHERE p.id = o.res_id AND p.category_id IS NULL",
+        &[],
+    )
+    .await?;
+    Ok(())
+}

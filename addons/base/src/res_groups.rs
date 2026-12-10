@@ -24,8 +24,8 @@
 //!   records restricted to the group, read from their relation tables (read-only; a restriction
 //!   is changed on the restricted record).
 //!
-//! Not yet here: `category_id` of a privilege (`ir.module.category` arrives with),
-//! translated names, the `all_user_ids` inverse.
+//! The module system adds the privilege category when it loads its application catalog.
+//! Translated names and the `all_user_ids` inverse are not implemented.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -64,6 +64,45 @@ pub struct ResGroupsPrivilege {
     /// The groups of this privilege.
     #[field(one2many, comodel = "res.groups", inverse_name = "privilege_id")]
     pub group_ids: Vec<RecId>,
+}
+
+#[methods(ResGroupsPrivilege)]
+impl ResGroupsPrivilege {
+    /// Installed privileges default to the parent application of the module that owns their
+    /// data file. The field is optional on standalone registries without the module catalog.
+    #[method(override, sealed)]
+    async fn create(
+        this: &RecordSet<ResGroupsPrivilege>,
+        tx: &mut Transaction,
+        mut vals_list: Vec<RawVals>,
+        sup: Super,
+    ) -> Result<Records> {
+        if let Some(Value::Str(module)) = this.env().context().get("install_module")
+            && tx.registry().model("ir.module.category").is_some()
+            && vals_list.iter().any(|v| !v.contains("category_id"))
+        {
+            let rows = tx.query(
+                "WITH RECURSIVE parents(id, parent_id) AS (
+                     SELECT c.id, c.parent_id FROM ir_module_category c
+                     JOIN ir_module_module m ON m.category_id = c.id WHERE m.name = $1
+                     UNION
+                     SELECT c.id, c.parent_id FROM ir_module_category c JOIN parents p ON c.id = p.parent_id
+                 ) SELECT id FROM parents WHERE parent_id IS NULL",
+                &[&module.as_ref()],
+            ).await?;
+            if let Some(row) = rows.first() {
+                let id: i64 = row
+                    .try_get(0)
+                    .map_err(|e| Error::db(format!("privilege application: {e}")))?;
+                for vals in &mut vals_list {
+                    if !vals.contains("category_id") {
+                        vals.insert("category_id".into(), Cell::Id(id));
+                    }
+                }
+            }
+        }
+        sup.call(tx, this.as_records(), (vals_list,)).await
+    }
 }
 
 /// `res.groups`: an access group; groups imply other groups (`implied_ids`), and a user's

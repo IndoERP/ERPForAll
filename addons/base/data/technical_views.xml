@@ -718,12 +718,12 @@
   <record id="technical_privilege_list" model="ir.ui.view">
     <field name="name">res.groups.privilege.technical.list</field>
     <field name="model">res.groups.privilege</field>
-    <field name="arch" type="xml"><list><field name="name"/><field name="sequence"/><field name="placeholder"/></list></field>
+    <field name="arch" type="xml"><list><field name="name"/><field name="category_id"/><field name="sequence"/><field name="placeholder"/></list></field>
   </record>
   <record id="technical_privilege_form" model="ir.ui.view">
     <field name="name">res.groups.privilege.technical.form</field>
     <field name="model">res.groups.privilege</field>
-    <field name="arch" type="xml"><form record_mode="record"><field name="name"/><field name="sequence"/><field name="placeholder"/><field name="description"/></form></field>
+    <field name="arch" type="xml"><form record_mode="record"><field name="name"/><field name="category_id"/><field name="sequence"/><field name="placeholder"/><field name="description"/></form></field>
   </record>
   <record id="technical_privilege_search" model="ir.ui.view">
     <field name="name">res.groups.privilege.technical.search</field>
