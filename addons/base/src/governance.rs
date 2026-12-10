@@ -64,6 +64,23 @@ impl IrAccessProtection {
 /// Bootstrap and offline module operations may run before a store is initialized. A user RPC
 /// always needs a writable audit store, including in an elevated environment.
 pub async fn audit_change(tx: &mut Transaction, event: AuthEvent) -> Result<()> {
+    // The module system reloads shipped access rules and memberships in one transaction.
+    // Its operation control is held by the host and cannot be supplied in an RPC context.
+    if tx.is_operation_managed()
+        && matches!(
+            event,
+            AuthEvent::PolicyRowChanged { .. } | AuthEvent::MembershipChanged { .. }
+        )
+    {
+        let env = tx.env();
+        let principal = env.principal();
+        if principal.kind() == PrincipalKind::System
+            && principal.actor().is_none()
+            && principal.elevation().is_full()
+        {
+            return Ok(());
+        }
+    }
     if !prepare_access_audit(tx).await? {
         return Ok(());
     }

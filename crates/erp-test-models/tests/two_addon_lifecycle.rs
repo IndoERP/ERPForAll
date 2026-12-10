@@ -10,6 +10,7 @@
 
 mod support;
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -424,16 +425,12 @@ async fn full_lifecycle() {
     }
 }
 
-#[tokio::test]
-async fn spec_mod_045_data_only_module_lifecycle() {
-    let db = TestDb::builder().pool_size(8).create().await.unwrap();
-    let (_tmp, dev_path) = setup_dev_folder();
-
+fn data_only_system(db: &TestDb, dev_path: &Path) -> ModuleSystem {
     // The module system reads `test_data_only/models/*.toml` from the dev folder itself
     // (data-only addon); passing the same declarations again would define the
     // model twice.
     let mut index = AddonIndex::new(true);
-    index.add_dev_path(&dev_path);
+    index.add_dev_path(dev_path);
 
     // This binary links code for these private fixture artifacts. Bind its provenance to
     // the explicit physical fixture bytes rather than exempting tests from admission.
@@ -450,12 +447,19 @@ async fn spec_mod_045_data_only_module_lifecycle() {
             (name, snapshot.digest().to_owned())
         })
         .collect();
-    let system = ModuleSystem::builder(db.pool().clone(), index)
+    ModuleSystem::builder(db.pool().clone(), index)
         .native_artifact_identities(native_artifact_identities)
         .code([&erp_addon_base::ADDON])
         .build()
-        .unwrap();
+        .unwrap()
+}
 
+#[tokio::test]
+async fn spec_mod_045_data_only_module_lifecycle() {
+    let db = TestDb::builder().pool_size(8).create().await.unwrap();
+    let (_tmp, dev_path) = setup_dev_folder();
+
+    let system = data_only_system(&db, &dev_path);
     let init = system
         .initialize(InitOptions::new().with_skip_auto_install(true))
         .await
@@ -546,4 +550,102 @@ async fn spec_mod_045_data_only_module_lifecycle() {
         assert_eq!(tag_xids_post[0][0].as_deref(), Some("0"));
         tx.commit().await.unwrap();
     }
+}
+
+/// Shipped policy rows are reloaded in one managed transaction, including on an existing
+/// database with a writable audit store. Ordinary policy writes still record their row id.
+#[tokio::test]
+async fn install_and_upgrade_more_than_512_access_rows_with_audit_enabled() {
+    const ROWS: i64 = 513;
+    let db = TestDb::builder().pool_size(8).create().await.unwrap();
+    let (_tmp, dev_path) = setup_dev_folder();
+    let addon = dev_path.join("test_data_only");
+    fs::write(
+        addon.join("manifest.toml"),
+        "name = 'Access fixture'\ndepends = ['base']\ndata = ['data/ir.access.csv']\n",
+    )
+    .unwrap();
+    let mut csv = String::from("id,name,model_id:id,operation\n");
+    for i in 0..ROWS {
+        writeln!(csv, "rule_{i},Fixture rule,base.model_res_users,r").unwrap();
+    }
+    fs::write(addon.join("data/ir.access.csv"), csv).unwrap();
+
+    let system = data_only_system(&db, &dev_path);
+    let init = system
+        .initialize(InitOptions::new().with_skip_auto_install(true))
+        .await
+        .unwrap();
+    let mut tx = init.orm.begin(SUPERUSER_ID).await.unwrap();
+    tx.install_audit_schema().await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        init.orm.check_audit_store().await.unwrap(),
+        erp_orm::audit::AuditStoreState::Ready
+    );
+
+    let modules = [n("test_data_only")];
+    let installed = system
+        .button_immediate_install(&su(&init.orm), &modules)
+        .await
+        .unwrap();
+    let mut tx = installed.orm.begin(SUPERUSER_ID).await.unwrap();
+    assert_eq!(
+        tx.execute(
+            "UPDATE ir_access SET name='Reload me' WHERE name='Fixture rule'",
+            &[]
+        )
+        .await
+        .unwrap(),
+        ROWS as u64
+    );
+    tx.commit().await.unwrap();
+
+    let upgraded = system
+        .button_immediate_upgrade(&su(&installed.orm), &modules)
+        .await
+        .unwrap();
+    let mut tx = upgraded.orm.begin(SUPERUSER_ID).await.unwrap();
+    let rows = tx
+        .query("SELECT id FROM ir_access WHERE name='Fixture rule'", &[])
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), ROWS as usize);
+    let id: i64 = rows[0].get(0);
+    let rules = tx
+        .env()
+        .with_context([
+            ("install_module", erp_sdk::Value::str("test_data_only")),
+            (
+                erp_sdk::load_state::DECLARING_MODULE,
+                erp_sdk::Value::str("test_data_only"),
+            ),
+        ])
+        .records("ir.access")
+        .unwrap()
+        .browse([id])
+        .unwrap();
+    rules
+        .write_values(
+            &mut tx,
+            &support::map(&[("name", erp_sdk::Value::str("Manual edit"))]),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let mut tx = upgraded.orm.begin(SUPERUSER_ID).await.unwrap();
+    let events = tx
+        .query(
+            "SELECT (e->>'row')::bigint, e->>'operation' FROM erp_event.ir_audit_entry
+         CROSS JOIN LATERAL jsonb_array_elements(events) e WHERE e->>'event'='policy.changed'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].get::<_, i64>(0), id);
+    assert_eq!(events[0].get::<_, String>(1), "write");
+    tx.rollback().await.unwrap();
+    db.cleanup().await.unwrap();
 }
