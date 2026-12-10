@@ -1074,6 +1074,14 @@ pub enum ViewNode {
         )]
         #[cfg_attr(feature = "schema-gen", ts(optional))]
         width: Option<ColumnWidth>,
+        /// Initial visibility preference for an optional list column.
+        #[serde(
+            default,
+            deserialize_with = "present_optional",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(feature = "schema-gen", ts(optional))]
+        default_hidden: Option<bool>,
     },
     /// Explicit service widget.
     Widget {

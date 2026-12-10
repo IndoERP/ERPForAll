@@ -1283,7 +1283,11 @@ force_save: boolean,
 /**
  * List column width set by the arch; omitted when it sets none.
  */
-width?: ColumnWidth, } | { "kind": "widget",
+width?: ColumnWidth,
+/**
+ * Initial visibility preference for an optional list column.
+ */
+default_hidden?: boolean, } | { "kind": "widget",
 /**
  * Registered identity.
  */

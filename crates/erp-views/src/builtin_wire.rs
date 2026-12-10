@@ -968,6 +968,9 @@ impl Output {
                     label: self.string(object, "label")?,
                     force_save: boolean(required(object, "force_save")?)?,
                     width: optional(object, "width").map(column_width).transpose()?,
+                    default_hidden: optional(object, "default_hidden")
+                        .map(boolean)
+                        .transpose()?,
                 }
             }
             "button" | "stat_button" => {
@@ -1806,7 +1809,16 @@ fn validate_layout(
         {
             return Err(invalid("Builtin view has an invalid layout hierarchy"));
         }
-        N::Field { widget, .. } => {
+        N::Field {
+            widget,
+            default_hidden,
+            ..
+        } => {
+            if default_hidden.is_some() && !matches!(parent, Some(N::List { .. })) {
+                return Err(invalid(
+                    "A column visibility preference requires a list field",
+                ));
+            }
             let header = matches!(parent, Some(N::Header { .. }));
             let statistic = matches!(parent, Some(N::StatButton { .. }));
             if (widget == "statusbar") != header

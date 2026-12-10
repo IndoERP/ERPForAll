@@ -885,9 +885,10 @@ fn builtin_adapter_form_view_action_attributes() {
     }
 }
 
-fn width_list(
+fn column_list(
     budget: &DescriptionBudget,
     widths: &[Option<(i64, Option<i64>)>],
+    first_default_hidden: Option<bool>,
 ) -> erp_views::DescriptionPayload {
     let count = widths.len() + 1;
     DescriptionBuilder::new(&list_schema().unwrap(), budget)
@@ -916,6 +917,11 @@ fn width_list(
                                 object.set("widget", |value| value.text("char"))?;
                                 object.set("label", |value| value.text("Name"))?;
                                 object.set("force_save", |value| value.boolean(false))?;
+                                if index == 1
+                                    && let Some(hidden) = first_default_hidden
+                                {
+                                    object.set("default_hidden", |value| value.boolean(hidden))?;
+                                }
                                 object.set("modifiers", |value| value.object(|_| Ok(())))?;
                                 object.set("options", |value| value.object(|_| Ok(())))?;
                                 if let Some((min, max)) = width {
@@ -942,7 +948,11 @@ fn width_list(
 #[test]
 fn builtin_adapter_carries_list_column_widths() {
     let budget = DescriptionBudget::new();
-    let payload = width_list(&budget, &[Some((120, Some(300))), Some((90, None)), None]);
+    let payload = column_list(
+        &budget,
+        &[Some((120, Some(300))), Some((90, None)), None],
+        None,
+    );
     let admitted = payload
         .builtin_view(
             wire::ViewIdentity::stored(wire::WireId::try_from(7).unwrap()),
@@ -966,7 +976,7 @@ fn builtin_adapter_carries_list_column_widths() {
         (100, Some(70000)),
     ] {
         let budget = DescriptionBudget::new();
-        let error = width_list(&budget, &[Some(bad)])
+        let error = column_list(&budget, &[Some(bad)], None)
             .builtin_view(
                 wire::ViewIdentity::stored(wire::WireId::try_from(7).unwrap()),
                 wire::ViewType::List,
@@ -980,4 +990,22 @@ fn builtin_adapter_carries_list_column_widths() {
             "{bad:?}"
         );
     }
+}
+
+#[test]
+fn optional_column_default_reaches_the_public_list_view() {
+    let budget = DescriptionBudget::new();
+    let payload = column_list(&budget, &[None, None], Some(true));
+    let admitted = payload
+        .builtin_view(
+            wire::ViewIdentity::stored(wire::WireId::try_from(7).unwrap()),
+            wire::ViewType::List,
+            "web.list",
+            &budget,
+        )
+        .unwrap();
+    let json = serde_json::to_value(admitted.view()).unwrap();
+    assert_eq!(json["nodes"][1]["default_hidden"], true);
+    assert!(json["nodes"][2].get("default_hidden").is_none());
+    let _: wire::View = serde_json::from_value(json).unwrap();
 }

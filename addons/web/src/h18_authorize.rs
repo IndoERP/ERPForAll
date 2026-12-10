@@ -1203,6 +1203,7 @@ mod tests {
                     label: "Name".to_owned(),
                     force_save: false,
                     width: None,
+                    default_hidden: None,
                 },
             ),
             (
@@ -1308,6 +1309,7 @@ mod tests {
                     label: "Count".to_owned(),
                     force_save: false,
                     width: None,
+                    default_hidden: None,
                 },
             ],
         );

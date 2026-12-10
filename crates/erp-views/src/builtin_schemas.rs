@@ -214,6 +214,7 @@ static FIELD_NODE: SchemaNode = SchemaNode::Object(&[
     SchemaProperty::required("label", &LABEL),
     SchemaProperty::required("force_save", &BOOL),
     SchemaProperty::optional("width", &COLUMN_WIDTH),
+    SchemaProperty::optional("default_hidden", &BOOL),
 ]);
 static LIST_NODE: SchemaNode = SchemaNode::Object(&[
     SchemaProperty::required("children", &CHILDREN),
