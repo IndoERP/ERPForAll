@@ -261,3 +261,110 @@ fn monthly_forecast_separates_close_dates_quota_and_frozen_fx() {
         tx.rollback().await.unwrap();
     });
 }
+
+#[test]
+fn upgrading_crm_twice_keeps_bookings_and_checks_existing_custom_expressions() {
+    run(async {
+        let (_db, system, _) = cloned_sale_system().await;
+        let modules = ["crm", "sale_crm"].map(|name| ModuleName::new(name).unwrap());
+        let env = system.system_env(Context::new());
+        let installed = Box::pin(system.button_immediate_install(&env, &modules))
+            .await
+            .unwrap();
+        assert!(
+            installed.post_commit.is_clean(),
+            "{:?}",
+            installed.post_commit
+        );
+        let mut tx = installed.orm.begin(SUPERUSER_ID).await.unwrap();
+        let line = xmlid(&mut tx, "sale_crm", "forecast_bookings").await;
+        let shipped = xmlid(&mut tx, "sale_crm", "forecast_booking_amount").await;
+        // Aggregates on a grouped line must select the same orders.
+        let domain = tx
+            .env()
+            .records("reporting.report.expression")
+            .unwrap()
+            .browse([shipped])
+            .unwrap()
+            .cell(&mut tx, "domain")
+            .await
+            .unwrap();
+        // A saved report designer expression has no module XML ID to reinstall or repair.
+        let custom = tx
+            .env()
+            .records("reporting.report.expression")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("line_id", Cell::Id(line))
+                        .set_cell("domain", domain)
+                        .set_cell("label", Cell::Str("weighted".into()))
+                        .set_cell("model", Cell::Str("sale.order".into()))
+                        .set_cell("date_field", Cell::Str("date_order".into()))
+                        .set_cell("field", Cell::Str("crm_booking_amount".into())),
+                ],
+            )
+            .await
+            .unwrap()
+            .int()
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(installed);
+
+        for _ in 0..2 {
+            let upgraded = Box::pin(system.button_immediate_upgrade(&env, &modules))
+                .await
+                .unwrap();
+            assert!(
+                upgraded.post_commit.is_clean(),
+                "{:?}",
+                upgraded.post_commit
+            );
+            let order = upgraded.orm.registry().model("sale.order").unwrap();
+            assert!(order.field("crm_booking_amount").is_some());
+            let mut tx = upgraded.orm.begin(SUPERUSER_ID).await.unwrap();
+            assert_eq!(xmlid(&mut tx, "sale_crm", "forecast_bookings").await, line);
+            assert_eq!(
+                xmlid(&mut tx, "sale_crm", "forecast_booking_amount").await,
+                shipped
+            );
+            for record in tx
+                .env()
+                .records("reporting.report.expression")
+                .unwrap()
+                .browse([shipped, custom])
+                .unwrap()
+                .iter()
+            {
+                assert_eq!(
+                    record.cell(&mut tx, "line_id").await.unwrap(),
+                    Cell::Id(line)
+                );
+                assert_eq!(
+                    record.cell(&mut tx, "field").await.unwrap(),
+                    Cell::Str("crm_booking_amount".into())
+                );
+            }
+            tx.rollback().await.unwrap();
+        }
+
+        // Simulate a saved definition from a previous release whose field truly disappeared.
+        // Ordinary current-version writes would refuse it before an upgrade could see it.
+        let loaded = system.load().await.unwrap();
+        let mut tx = loaded.orm.begin(SUPERUSER_ID).await.unwrap();
+        tx.execute(
+            "UPDATE reporting_report_expression SET field='retired_booking_amount' WHERE id=$1",
+            &[&custom],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let failure = Box::pin(system.button_immediate_upgrade(&env, &modules))
+            .await
+            .expect_err("a permanently invalid saved field must block the upgrade");
+        let message = failure.to_string();
+        assert!(message.contains("retired_booking_amount"), "{message}");
+    });
+}

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The definition models (design §7) and the RPC methods of `reporting.report` (design §9).
 //!
-//! Every save of a definition record checks the whole report again ([`crate::definition::load`],
-//! not strict: a line or label the next record of a data file adds is not refused yet; the RPC
-//! calls load strictly).
+//! Ordinary saves check the report being edited. Module data writes are checked against the
+//! complete registry once all addons have contributed their fields and definitions.
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{self, Value as Json};
 use erp_sdk::{FieldOp, Load, Operation};
@@ -297,6 +296,17 @@ fn out(answer: Json) -> Value {
 
 #[methods(ReportingReport, addon = "reporting")]
 impl ReportingReport {
+    /// Validate module data when fields and native functions from dependent addons are available.
+    #[method(override, sealed)]
+    async fn _register_hook(
+        this: &RecordSet<ReportingReport>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        Box::pin(runtime::check_pending(this.env(), tx)).await?;
+        sup.call(tx, this.as_records(), ()).await
+    }
+
     /// The whole definition is checked on every save.
     #[constrains(
         "provider",
@@ -460,6 +470,20 @@ async fn version_line_owners(tx: &mut Transaction, reports: &[i64]) -> Result<()
 
 #[methods(ReportingReportLine, addon = "reporting")]
 impl ReportingReportLine {
+    /// A deleted line can leave formulas on surviving lines without their references.
+    #[method(override)]
+    async fn unlink(
+        this: &RecordSet<ReportingReportLine>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        if runtime::loading_module_data(this.env(), tx) {
+            let reports = ids_of(this.as_records(), tx, "report_id").await?;
+            runtime::check_saved(this.env(), tx, &reports).await?;
+        }
+        sup.call(tx, this.as_records(), ()).await
+    }
+
     /// The constraint sees the new owner after a write. Also check every report the lines left.
     #[method(override)]
     async fn write(
@@ -527,8 +551,52 @@ impl ReportingReportColumn {
     }
 }
 
+async fn check_expression_owners(
+    expressions: &Records,
+    tx: &mut Transaction,
+    destination_line: Option<i64>,
+) -> Result<()> {
+    let env = expressions.env();
+    let mut lines = ids_of(expressions, tx, "line_id").await?;
+    lines.retain(|id| Some(*id) != destination_line);
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let lines = env.records("reporting.report.line")?.browse(lines)?;
+    let reports = ids_of(&lines, tx, "report_id").await?;
+    runtime::check_saved(env, tx, &reports).await
+}
+
 #[methods(ReportingReportExpression, addon = "reporting")]
 impl ReportingReportExpression {
+    /// Deleting or transferring a line's last expression may invalidate the old report.
+    #[method(override)]
+    async fn unlink(
+        this: &RecordSet<ReportingReportExpression>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        if runtime::loading_module_data(this.env(), tx) {
+            check_expression_owners(this.as_records(), tx, None).await?;
+        }
+        sup.call(tx, this.as_records(), ()).await
+    }
+
+    #[method(override)]
+    async fn write(
+        this: &RecordSet<ReportingReportExpression>,
+        tx: &mut Transaction,
+        vals: RawVals,
+        sup: Super,
+    ) -> Result<()> {
+        if let Some(Cell::Id(destination)) = vals.get("line_id")
+            && runtime::loading_module_data(this.env(), tx)
+        {
+            check_expression_owners(this.as_records(), tx, Some(*destination)).await?;
+        }
+        sup.call(tx, this.as_records(), (vals,)).await
+    }
+
     /// The report of its line is checked again.
     #[constrains(
         "line_id",
@@ -538,15 +606,15 @@ impl ReportingReportExpression {
         "domain",
         "field",
         "formula",
-        "date_field"
+        "function",
+        "date_field",
+        "date_scope",
+        "zero_division"
     )]
     async fn _check_definition(
         this: &RecordSet<ReportingReportExpression>,
         tx: &mut Transaction,
     ) -> Result<()> {
-        let lines = ids_of(this.as_records(), tx, "line_id").await?;
-        let lines = this.env().records("reporting.report.line")?.browse(lines)?;
-        let reports = ids_of(&lines, tx, "report_id").await?;
-        runtime::check_saved(this.env(), tx, &reports).await
+        check_expression_owners(this.as_records(), tx, None).await
     }
 }

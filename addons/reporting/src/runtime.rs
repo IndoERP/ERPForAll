@@ -282,11 +282,67 @@ pub async fn report_drill(
         .await
 }
 
-/// Check the definition of `reports` as saved (constraint of the four definition models).
+struct PendingReport;
+
+pub(crate) fn loading_module_data(env: &Env, tx: &Transaction) -> bool {
+    if !tx.is_operation_managed()
+        || !matches!(
+            env.context().get(erp_sdk::load_state::DECLARING_MODULE),
+            Some(Value::Str(_))
+        )
+    {
+        return false;
+    }
+    // A host operation is actorless. An authorized Apps operation binds its human actor to the
+    // System principal. A data file can also request a different user for an individual record.
+    let operation = tx.env();
+    let principal = env.principal();
+    operation.principal().kind() == erp_sdk::PrincipalKind::System
+        && operation.principal().elevation().is_full()
+        && principal.kind() == erp_sdk::PrincipalKind::System
+        && principal.elevation().is_full()
+        && principal.actor() == operation.principal().actor()
+}
+
+/// During module data loading, other installed addons may own fields of this report that the
+/// current registry does not have yet. Its final registry hook checks each affected report once.
 pub(crate) async fn check_saved(env: &Env, tx: &mut Transaction, reports: &[i64]) -> Result<()> {
+    if reports.is_empty() {
+        return Ok(());
+    }
+    if loading_module_data(env, tx) {
+        for &id in reports {
+            tx.mark_scoped_id::<PendingReport>(id);
+        }
+        return Ok(());
+    }
     let bounds = settings::read(env, tx).await?;
     for report in reports {
         definition::load(env, tx, *report, false, &bounds).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn check_pending(env: &Env, tx: &mut Transaction) -> Result<()> {
+    let pending = tx.scoped_ids::<PendingReport>();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let existing = env
+        .records("reporting.report")?
+        .browse(pending)?
+        .exists(tx)
+        .await?;
+    let bounds = settings::read(env, tx).await?;
+    for id in existing.ids() {
+        definition::load_for(
+            env,
+            tx,
+            id,
+            definition::DefinitionUse::RegistryCheck,
+            &bounds,
+        )
+        .await?;
     }
     Ok(())
 }

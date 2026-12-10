@@ -291,6 +291,13 @@ fn invalid(report: &str, what: String) -> Error {
     Error::validation(format!("Report '{report}': {what}"))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DefinitionUse {
+    Editing,
+    RegistryCheck,
+    Viewer,
+}
+
 /// Load and check report `id` as the caller.
 ///
 /// # Errors
@@ -303,6 +310,23 @@ pub async fn load(
     strict: bool,
     bounds: &Bounds,
 ) -> Result<ReportDef> {
+    let purpose = if strict {
+        DefinitionUse::Viewer
+    } else {
+        DefinitionUse::Editing
+    };
+    load_for(env, tx, id, purpose, bounds).await
+}
+
+pub(crate) async fn load_for(
+    env: &Env,
+    tx: &mut Transaction,
+    id: i64,
+    purpose: DefinitionUse,
+    bounds: &Bounds,
+) -> Result<ReportDef> {
+    let strict = purpose != DefinitionUse::Editing;
+    let viewer = purpose == DefinitionUse::Viewer;
     let report = env
         .records("reporting.report")?
         .browse([id])?
@@ -368,7 +392,7 @@ pub async fn load(
         other => return Err(fail(format!("hide zero '{other}' is unknown."))),
     };
 
-    let disabled = if strict {
+    let disabled = if viewer {
         erp_addon_base::feature_gate::disabled_records(env, tx, &["reporting.report.column"])
             .await?
     } else {
@@ -406,7 +430,7 @@ pub async fn load(
         let groups = text(&row, "groups")?;
         let column_id = int(&row, "id")?;
         if disabled_columns.is_some_and(|ids| ids.contains(&column_id))
-            || (strict && !groups.is_empty() && !tx.has_groups(env, &groups).await?)
+            || (viewer && !groups.is_empty() && !tx.has_groups(env, &groups).await?)
         {
             absent.push(label);
             continue;
