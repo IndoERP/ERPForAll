@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
 <!--
-The two dynamic reports of Inventory > Reporting, declared as data for the `reporting` addon.
+Dynamic reports of Inventory > Reporting, declared as data for the `reporting` addon.
      The original position definition remains the extension point for the valuation report. 
 -->
 <erp noupdate="1">
@@ -250,5 +250,62 @@ The two dynamic reports of Inventory > Reporting, declared as data for the `repo
         <field name="engine">native</field>
         <field name="field">product_qty</field>
         <field name="function">stock.net_movement</field>
+    </record>
+    <!-- Scheduled cohorts use the same date for every state, independent of the completion date. -->
+    <record id="report_transfer_workload" model="reporting.report">
+        <field name="name">Scheduled Transfers</field>
+        <field name="date_mode">range</field>
+        <field name="date_default">this_month</field>
+        <field name="comparison" eval="True"/>
+        <field name="unfold_all" eval="True"/>
+    </record>
+    <record id="transfer_count" model="reporting.report.column">
+        <field name="report_id" ref="report_transfer_workload"/>
+        <field name="name">Transfers</field>
+        <field name="label">transfers</field>
+        <field name="kind">integer</field>
+        <field name="sortable" eval="True"/>
+    </record>
+    <record id="transfer_open_line" model="reporting.report.line">
+        <field name="report_id" ref="report_transfer_workload"/>
+        <field name="sequence">10</field>
+        <field name="name">Still open</field>
+        <field name="code">OPEN</field>
+        <field name="groupby">picking_type_id,state</field>
+    </record>
+    <record id="transfer_open_count" model="reporting.report.expression">
+        <field name="line_id" ref="transfer_open_line"/>
+        <field name="label">transfers</field>
+        <field name="model">stock.picking</field>
+        <field name="date_field">scheduled_date</field>
+        <field name="domain">[["state","not in",["done","cancel"]]]</field>
+    </record>
+    <record id="transfer_done_line" model="reporting.report.line">
+        <field name="report_id" ref="report_transfer_workload"/>
+        <field name="sequence">20</field>
+        <field name="name">Completed</field>
+        <field name="code">DONE</field>
+        <field name="groupby">picking_type_id,state</field>
+    </record>
+    <record id="transfer_done_count" model="reporting.report.expression">
+        <field name="line_id" ref="transfer_done_line"/>
+        <field name="label">transfers</field>
+        <field name="model">stock.picking</field>
+        <field name="date_field">scheduled_date</field>
+        <field name="domain">[["state","=","done"]]</field>
+    </record>
+    <record id="transfer_cancel_line" model="reporting.report.line">
+        <field name="report_id" ref="report_transfer_workload"/>
+        <field name="sequence">30</field>
+        <field name="name">Cancelled</field>
+        <field name="code">CANCEL</field>
+        <field name="groupby">picking_type_id,state</field>
+    </record>
+    <record id="transfer_cancel_count" model="reporting.report.expression">
+        <field name="line_id" ref="transfer_cancel_line"/>
+        <field name="label">transfers</field>
+        <field name="model">stock.picking</field>
+        <field name="date_field">scheduled_date</field>
+        <field name="domain">[["state","=","cancel"]]</field>
     </record>
 </erp>

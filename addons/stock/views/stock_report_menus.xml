@@ -22,4 +22,12 @@
 
   <record id="menu_report_stock_position" model="ir.ui.menu"><field name="web_icon">lucide:chart-column</field></record>
   <record id="menu_report_moves_analysis" model="ir.ui.menu"><field name="web_icon">lucide:chart-line</field></record>
+    <record id="action_report_transfer_workload" model="ir.actions.client">
+        <field name="name">Scheduled Transfers</field>
+        <field name="tag">reporting.report</field>
+        <field name="params" eval="{'report': ref('report_transfer_workload')}"/>
+    </record>
+    <menuitem id="menu_report_transfer_workload" name="Scheduled Transfers" parent="menu_stock_reporting"
+              action="action_report_transfer_workload" groups="stock.group_stock_user" sequence="35"/>
+    <record id="menu_report_transfer_workload" model="ir.ui.menu"><field name="web_icon">lucide:calendar</field></record>
 </erp>
