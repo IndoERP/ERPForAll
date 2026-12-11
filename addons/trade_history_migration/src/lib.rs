@@ -10,6 +10,7 @@ use std::str::FromStr;
 
 mod acceptance;
 mod completed_receipt;
+mod customer_amendment;
 mod invoiced_sale;
 mod open_delivery;
 mod originals;
@@ -44,6 +45,19 @@ pub struct TradeHistoryReceipt {
     /// Original open transfer evidence, sealed after reconciling its sales-line reservations.
     #[field(char)]
     pub delivery_digest: Option<Arc<str>>,
+    /// Evidence of one source-recorded change of customer before fulfilling or billing this sale.
+    #[field(char)]
+    pub customer_amendment_digest: Option<Arc<str>>,
+    #[field(many2one, comodel = "res.partner", ondelete = "restrict")]
+    pub previous_customer_id: Option<RecId>,
+    #[field(many2one, comodel = "res.partner", ondelete = "restrict")]
+    pub amended_customer_id: Option<RecId>,
+    #[field(datetime)]
+    pub customer_amended_at: Option<DateTime>,
+    #[field(datetime)]
+    pub previous_sale_date: Option<DateTime>,
+    #[field(datetime)]
+    pub amended_sale_date: Option<DateTime>,
     /// Target commercial document model.
     #[field(char, required = true)]
     pub order_model: Option<Arc<str>>,
@@ -131,6 +145,20 @@ impl TradeHistoryReceipt {
         let receipts = this.as_records();
         let data = evidence_map(tx, receipts, evidence).await?;
         tx.savepoint(async |tx| service_progress::advance(tx, receipts, &data).await)
+            .await
+    }
+
+    /// Restore the witnessed change of the sole customer on an unused historical service sale.
+    #[method]
+    #[rpc(effect = write, model)]
+    async fn restore_sale_customer_change(
+        this: &RecordSet<TradeHistoryReceipt>,
+        tx: &mut Transaction,
+        evidence: Value,
+    ) -> Result<i64> {
+        let receipts = this.as_records();
+        let data = evidence_map(tx, receipts, evidence).await?;
+        tx.savepoint(async |tx| customer_amendment::restore(tx, receipts, &data).await)
             .await
     }
 
@@ -399,6 +427,22 @@ async fn restore(
         ("date_order", Cell::DateTime(order_date)),
     ] {
         if order.cell(tx, field).await? != expected {
+            if matches!(field, "partner_id" | "date_order")
+                && route == Route::Service
+                && model == "sale.order"
+                && customer_amendment::matches_original(
+                    tx,
+                    id,
+                    company,
+                    key,
+                    digest,
+                    integer(data, "partner_id")?,
+                    order_date,
+                )
+                .await?
+            {
+                continue;
+            }
             return Err(Error::validation(format!(
                 "Order differs from historical evidence on {field}."
             )));

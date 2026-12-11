@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 
+include!("trade_customer_amendment.rs");
+
 #[test]
 fn restoring_service_orders_keeps_original_dates_and_creates_no_downstream_documents() {
     run(async {
@@ -213,12 +215,19 @@ fn restoring_service_orders_keeps_original_dates_and_creates_no_downstream_docum
                     .unwrap(),
                 receipt
             );
+            if model == "sale.order" && namespace == "__import__" {
+                check_customer_amendment(&mut tx, &import, &order, &data, receipt, f.vendor).await;
+            }
             if model == "sale.order" {
                 check_acceptance(&mut tx, &import, &order, &data, receipt).await;
             }
             assert_eq!(
                 order.cell(&mut tx, "date_order").await.unwrap(),
-                Cell::DateTime(stamp)
+                Cell::DateTime(if model == "sale.order" && namespace == "__import__" {
+                    erp_fields::DateTime::parse_odoo("2020-04-07 10:00:00").unwrap()
+                } else {
+                    stamp
+                })
             );
             assert_eq!(
                 order.cell(&mut tx, "locked").await.unwrap(),
