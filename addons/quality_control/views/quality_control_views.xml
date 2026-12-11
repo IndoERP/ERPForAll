@@ -225,10 +225,30 @@
     </field>
   </record>
 
+  <record id="quality_check_pivot" model="ir.ui.view">
+    <field name="name">quality.check.pivot</field>
+    <field name="model">quality.check</field>
+    <field name="arch" type="xml">
+      <pivot string="Quality Checks" display_quantity="1">
+        <field name="team_id" type="row"/>
+        <field name="quality_state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="quality_check_graph" model="ir.ui.view">
+    <field name="name">quality.check.graph</field>
+    <field name="model">quality.check</field>
+    <field name="arch" type="xml">
+      <graph string="Quality Checks" type="bar">
+        <field name="control_date" interval="month"/>
+        <field name="quality_state"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_quality_check" model="ir.actions.act_window">
     <field name="name">Quality Checks</field>
     <field name="res_model">quality.check</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="target">current</field>
     <field name="search_view_id" ref="view_quality_check_search"/>
   </record>
@@ -315,10 +335,30 @@
     </field>
   </record>
 
+  <record id="quality_alert_pivot" model="ir.ui.view">
+    <field name="name">quality.alert.pivot</field>
+    <field name="model">quality.alert</field>
+    <field name="arch" type="xml">
+      <pivot string="Quality Alerts" display_quantity="1">
+        <field name="team_id" type="row"/>
+        <field name="stage" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="quality_alert_graph" model="ir.ui.view">
+    <field name="name">quality.alert.graph</field>
+    <field name="model">quality.alert</field>
+    <field name="arch" type="xml">
+      <graph string="Quality Alerts" type="bar">
+        <field name="stage"/>
+        <field name="priority"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_quality_alert" model="ir.actions.act_window">
     <field name="name">Quality Alerts</field>
     <field name="res_model">quality.alert</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="target">current</field>
     <field name="search_view_id" ref="view_quality_alert_search"/>
   </record>

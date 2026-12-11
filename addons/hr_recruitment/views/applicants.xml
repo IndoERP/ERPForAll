@@ -104,9 +104,29 @@
     </field>
   </record>
 
+  <record id="hr_applicant_pivot" model="ir.ui.view">
+    <field name="name">hr.applicant.pivot</field>
+    <field name="model">hr.applicant</field>
+    <field name="arch" type="xml">
+      <pivot string="Applications by Position and Stage" display_quantity="1">
+        <field name="job_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="hr_applicant_graph" model="ir.ui.view">
+    <field name="name">hr.applicant.graph</field>
+    <field name="model">hr.applicant</field>
+    <field name="arch" type="xml">
+      <graph string="Applications by Position and Stage" type="bar">
+        <field name="job_id"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="applicants" model="ir.actions.act_window">
     <field name="name">Applications</field><field name="res_model">hr.applicant</field>
-    <field name="view_mode">kanban,list,form</field><field name="view_id" ref="applicant_kanban"/>
+    <field name="view_mode">kanban,list,form,pivot,graph</field><field name="view_id" ref="applicant_kanban"/>
     <field name="search_view_id" ref="applicant_search"/>
     <field name="context">{'search_default_active': 1}</field>
   </record>

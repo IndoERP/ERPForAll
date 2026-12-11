@@ -246,10 +246,30 @@
   </record>
 
   <!-- RFQs initially show active quotations; clearing the filter opens all accessible orders. -->
+  <record id="purchase_order_pivot" model="ir.ui.view">
+    <field name="name">purchase.order.pivot</field>
+    <field name="model">purchase.order</field>
+    <field name="arch" type="xml">
+      <pivot string="Purchase Documents" display_quantity="1">
+        <field name="user_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="purchase_order_graph" model="ir.ui.view">
+    <field name="name">purchase.order.graph</field>
+    <field name="model">purchase.order</field>
+    <field name="arch" type="xml">
+      <graph string="Purchase Documents" type="bar">
+        <field name="date_order" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="purchase_rfq" model="ir.actions.act_window">
     <field name="name">Requests for Quotation</field>
     <field name="res_model">purchase.order</field>
-    <field name="view_mode">list,kanban,calendar,form</field>
+    <field name="view_mode">list,kanban,calendar,form,pivot,graph</field>
     <field name="view_id" ref="purchase_order_list"/>
     <field name="context">{'search_default_open_rfq': 1}</field>
     <field name="search_view_id" ref="purchase_order_search"/>
@@ -270,7 +290,7 @@
   <record id="purchase_form_action" model="ir.actions.act_window">
     <field name="name">Purchase Orders</field>
     <field name="res_model">purchase.order</field>
-    <field name="view_mode">list,kanban,calendar,form</field>
+    <field name="view_mode">list,kanban,calendar,form,pivot,graph</field>
     <field name="view_id" ref="purchase_order_list"/>
     <field name="search_view_id" ref="purchase_order_search"/>
     <field name="domain">[('state', '=', 'purchase')]</field>

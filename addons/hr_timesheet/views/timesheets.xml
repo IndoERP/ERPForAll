@@ -7,7 +7,27 @@
     <field name="arch" type="xml"><form string="Weekly timesheet" create="0" edit="0"><header><button name="action_review" type="object" string="Open week" class="oe_highlight"/><field name="state" widget="statusbar"/></header>
       <sheet><group><field name="employee_id"/><field name="week_start"/><field name="reason"/></group><notebook><page string="Time entries" name="entries"><field name="entry_ids"/></page>
       <page string="Review history" name="reviews"><field name="review_ids"/></page></notebook></sheet></form></field></record>
-  <record id="week_action" model="ir.actions.act_window"><field name="name">Weekly Timesheets</field><field name="res_model">hr.timesheet.week</field><field name="view_mode">list,form</field></record>
+  <record id="hr_timesheet_week_pivot" model="ir.ui.view">
+    <field name="name">hr.timesheet.week.pivot</field>
+    <field name="model">hr.timesheet.week</field>
+    <field name="arch" type="xml">
+      <pivot string="Timesheet Submissions" display_quantity="1">
+        <field name="week_start" type="row" interval="month"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="hr_timesheet_week_graph" model="ir.ui.view">
+    <field name="name">hr.timesheet.week.graph</field>
+    <field name="model">hr.timesheet.week</field>
+    <field name="arch" type="xml">
+      <graph string="Timesheet Submissions" type="bar">
+        <field name="week_start" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
+  <record id="week_action" model="ir.actions.act_window"><field name="name">Weekly Timesheets</field><field name="res_model">hr.timesheet.week</field><field name="view_mode">list,form,pivot,graph</field></record>
   <record id="review_action" model="ir.actions.act_window"><field name="name">Awaiting My Approval</field><field name="res_model">hr.timesheet.week</field><field name="view_mode">list,form</field><field name="domain">[('state','=','submitted'),('employee_id.parent_id.user_id','=',uid)]</field></record>
   <record id="entry_list" model="ir.ui.view"><field name="name">hr.timesheet.entry.list</field><field name="model">hr.timesheet.entry</field>
     <field name="arch" type="xml"><list string="Time entries" create="0"><field name="work_date"/><field name="employee_id"/><field name="project_id"/><field name="task_id"/><field name="name"/><field name="minutes"/><field name="billable"/><field name="state"/></list></field></record>
@@ -19,17 +39,50 @@
     <field name="arch" type="xml"><list string="Review history"><field name="create_date"/><field name="actor_id"/><field name="name"/><field name="reason"/></list></field></record>
   <record id="review_form" model="ir.ui.view"><field name="name">hr.timesheet.review.form</field><field name="model">hr.timesheet.review</field>
     <field name="arch" type="xml"><form string="Review decision"><sheet><group><field name="create_date"/><field name="actor_id"/><field name="name"/><field name="reason"/></group></sheet></form></field></record>
-  <record id="entry_action" model="ir.actions.act_window"><field name="name">Time Entries</field><field name="res_model">hr.timesheet.entry</field><field name="view_mode">list,form</field></record>
+  <record id="hr_timesheet_entry_pivot" model="ir.ui.view">
+    <field name="name">hr.timesheet.entry.pivot</field>
+    <field name="priority" eval="10"/>
+    <field name="model">hr.timesheet.entry</field>
+    <field name="arch" type="xml">
+      <pivot string="Time Entries" display_quantity="1">
+        <field name="project_id" type="row"/>
+        <field name="billable" type="col"/>
+        <field name="minutes" type="measure"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="hr_timesheet_entry_graph" model="ir.ui.view">
+    <field name="name">hr.timesheet.entry.graph</field>
+    <field name="model">hr.timesheet.entry</field>
+    <field name="arch" type="xml">
+      <graph string="Time Entries" type="bar">
+        <field name="work_date" interval="month"/>
+        <field name="billable"/>
+        <field name="minutes" type="measure"/>
+      </graph>
+    </field>
+  </record>
+  <record id="entry_action" model="ir.actions.act_window"><field name="name">Time Entries</field><field name="res_model">hr.timesheet.entry</field><field name="view_mode">list,form,pivot,graph</field></record>
   <record id="entry_cost_pivot" model="ir.ui.view"><field name="name">hr.timesheet.entry.cost</field><field name="model">hr.timesheet.entry</field>
   <field name="arch" type="xml"><pivot string="Labour costs"><field name="project_id" type="row"/><field name="work_date" type="col" interval="month"/><field name="minutes" type="measure"/><field name="labour_cost" type="measure"/></pivot></field></record>
-  <record id="cost_action" model="ir.actions.act_window"><field name="name">Approved Labour Costs</field><field name="res_model">hr.timesheet.entry</field><field name="view_mode">pivot,list,form</field><field name="domain">[('state','=','approved'),('company_id','=',context['allowed_company_ids'][0])]</field></record>
+  <record id="cost_action" model="ir.actions.act_window"><field name="name">Approved Labour Costs</field><field name="res_model">hr.timesheet.entry</field><field name="view_mode">pivot,graph,list,form</field><field name="view_id" ref="entry_cost_pivot"/><field name="domain">[('state','=','approved'),('company_id','=',context['allowed_company_ids'][0])]</field></record>
   <record id="cost_share_pivot" model="ir.ui.view"><field name="name">hr.timesheet.cost.share.pivot</field><field name="model">hr.timesheet.cost.share</field>
     <field name="arch" type="xml"><pivot string="Labour cost by analytic distribution"><field name="dimensions" type="row"/><field name="work_date" type="col" interval="month"/><field name="minutes" type="measure"/><field name="labour_cost" type="measure"/></pivot></field></record>
   <record id="cost_share_list" model="ir.ui.view"><field name="name">hr.timesheet.cost.share.list</field><field name="model">hr.timesheet.cost.share</field>
     <field name="arch" type="xml"><list create="0" edit="0" delete="0"><field name="work_date"/><field name="entry_id"/><field name="project_id"/><field name="dimensions"/><field name="minutes"/><field name="labour_cost"/></list></field></record>
   <record id="cost_share_form" model="ir.ui.view"><field name="name">hr.timesheet.cost.share.form</field><field name="model">hr.timesheet.cost.share</field>
     <field name="arch" type="xml"><form string="Approved cost allocation" create="0" edit="0" delete="0"><sheet><group><field name="work_date"/><field name="entry_id"/><field name="project_id"/><field name="dimensions"/><field name="minutes"/><field name="labour_cost"/></group></sheet></form></field></record>
-  <record id="cost_share_action" model="ir.actions.act_window"><field name="name">Labour Cost by Analytic Distribution</field><field name="res_model">hr.timesheet.cost.share</field><field name="view_mode">pivot,list,form</field><field name="domain">[('company_id','=',context['allowed_company_ids'][0])]</field></record>
+  <record id="hr_timesheet_cost_share_graph" model="ir.ui.view">
+    <field name="name">hr.timesheet.cost.share.graph</field>
+    <field name="model">hr.timesheet.cost.share</field>
+    <field name="arch" type="xml">
+      <graph string="Allocated Minutes" type="bar">
+        <field name="work_date" interval="month"/>
+        <field name="minutes" type="measure"/>
+      </graph>
+    </field>
+  </record>
+  <record id="cost_share_action" model="ir.actions.act_window"><field name="name">Labour Cost by Analytic Distribution</field><field name="res_model">hr.timesheet.cost.share</field><field name="view_mode">pivot,list,form,graph</field><field name="domain">[('company_id','=',context['allowed_company_ids'][0])]</field></record>
   <menuitem id="root" name="Timesheets" sequence="76" web_icon="base,static/description/icons/hr_timesheet.svg" groups="base.group_user"/>
   <menuitem id="mine" name="My Timesheet" parent="root" action="weekly" sequence="10"/>
   <menuitem id="approvals" name="Awaiting My Approval" parent="root" action="review_action" sequence="20"/>

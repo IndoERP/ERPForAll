@@ -147,14 +147,34 @@
   <record id="overview_window" model="ir.actions.act_window">
     <field name="name">Approvals Overview</field>
     <field name="res_model">approval.request.view</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="overview_list"/>
     <field name="search_view_id" ref="request_search"/>
+  </record>
+  <record id="approval_request_view_pivot" model="ir.ui.view">
+    <field name="name">approval.request.view.pivot</field>
+    <field name="model">approval.request.view</field>
+    <field name="arch" type="xml">
+      <pivot string="Approval Workflows" display_quantity="1">
+        <field name="policy_name" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="approval_request_view_graph" model="ir.ui.view">
+    <field name="name">approval.request.view.graph</field>
+    <field name="model">approval.request.view</field>
+    <field name="arch" type="xml">
+      <graph string="Approval Workflows" type="bar">
+        <field name="policy_name"/>
+        <field name="state"/>
+      </graph>
+    </field>
   </record>
   <record id="requests_window" model="ir.actions.act_window">
     <field name="name">Approval requests</field>
     <field name="res_model">approval.request.view</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="request_list"/>
     <field name="search_view_id" ref="request_search"/>
     <field name="context">{'search_default_to_review': 1}</field>

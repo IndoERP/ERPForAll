@@ -151,11 +151,31 @@
       </search>
     </field>
   </record>
+  <record id="account_analytic_line_pivot" model="ir.ui.view">
+    <field name="name">account.analytic.line.pivot</field>
+    <field name="model">account.analytic.line</field>
+    <field name="arch" type="xml">
+      <pivot string="Analytic Entries" display_quantity="1">
+        <field name="plan_id" type="row"/>
+        <field name="cost_kind" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="account_analytic_line_graph" model="ir.ui.view">
+    <field name="name">account.analytic.line.graph</field>
+    <field name="model">account.analytic.line</field>
+    <field name="arch" type="xml">
+      <graph string="Analytic Entries" type="bar">
+        <field name="date" interval="month"/>
+        <field name="cost_kind"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_analytic_line" model="ir.actions.act_window">
     <field name="group_ids" eval="[Command.link(ref('account.group_account_readonly'))]"/>
     <field name="name">Analytic Items</field>
     <field name="res_model">account.analytic.line</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="view_analytic_line_list"/>
     <field name="search_view_id" ref="view_analytic_line_search"/>
   </record>

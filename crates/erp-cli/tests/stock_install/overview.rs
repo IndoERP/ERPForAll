@@ -13,11 +13,13 @@ fn inventory_opens_on_the_overview_and_operations_open_transfers() {
                 &orm,
                 "SELECT d.name || '|' || v.model || '|' || v.type FROM ir_ui_view v \
                  JOIN ir_model_data d ON d.model = 'ir.ui.view' AND d.res_id = v.id \
-                 WHERE d.module = 'stock' AND d.name IN ('stock_picking_type_kanban', \
+                 WHERE d.module = 'stock' AND d.name IN ('stock_picking_graph', 'stock_picking_pivot', 'stock_picking_type_kanban', \
                  'view_picking_list', 'view_picking_form', 'view_picking_search') ORDER BY d.name"
             )
             .await,
             [
+                "stock_picking_graph|stock.picking|graph",
+                "stock_picking_pivot|stock.picking|pivot",
                 "stock_picking_type_kanban|stock.picking.type|kanban",
                 "view_picking_form|stock.picking|form",
                 "view_picking_list|stock.picking|list",
@@ -53,11 +55,11 @@ fn inventory_opens_on_the_overview_and_operations_open_transfers() {
             )
             .await,
             [
-                "menu_stock_all_transfers|menu_stock_operations|action_picking_tree_all|stock.picking|list,form",
-                "menu_stock_deliveries|menu_stock_operations|action_picking_tree_outgoing|stock.picking|list,form",
-                "menu_stock_internal|menu_stock_operations|action_picking_tree_internal|stock.picking|list,form",
+                "menu_stock_all_transfers|menu_stock_operations|action_picking_tree_all|stock.picking|list,form,pivot,graph",
+                "menu_stock_deliveries|menu_stock_operations|action_picking_tree_outgoing|stock.picking|list,form,pivot,graph",
+                "menu_stock_internal|menu_stock_operations|action_picking_tree_internal|stock.picking|list,form,pivot,graph",
                 "menu_stock_overview|menu_stock_root|stock_picking_type_action|stock.picking.type|kanban",
-                "menu_stock_receipts|menu_stock_operations|action_picking_tree_incoming|stock.picking|list,form",
+                "menu_stock_receipts|menu_stock_operations|action_picking_tree_incoming|stock.picking|list,form,pivot,graph",
             ]
         );
         db.cleanup().await.unwrap();

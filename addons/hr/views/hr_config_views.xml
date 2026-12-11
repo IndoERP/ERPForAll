@@ -256,10 +256,39 @@
       </form>
     </field>
   </record>
+  <record id="hr_employee_version_pivot" model="ir.ui.view">
+    <field name="name">hr.employee.version.pivot</field>
+    <field name="model">hr.employee.version</field>
+    <field name="arch" type="xml">
+      <pivot string="Contract History" display_quantity="1">
+        <field name="department_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="hr_employee_version_graph" model="ir.ui.view">
+    <field name="name">hr.employee.version.graph</field>
+    <field name="model">hr.employee.version</field>
+    <field name="arch" type="xml">
+      <graph string="Contract History" type="bar">
+        <field name="date_start" interval="quarter"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
+  <record id="hr_employee_version_gantt" model="ir.ui.view">
+    <field name="name">hr.employee.version.gantt</field>
+    <field name="model">hr.employee.version</field>
+    <field name="arch" type="xml">
+      <gantt string="Contract History" date_start="date_start" date_stop="date_end"
+             default_group_by="employee_id" color="state" label_field="name"
+             default_scale="quarter" create="0"/>
+    </field>
+  </record>
   <record id="hr_employee_version_action" model="ir.actions.act_window">
     <field name="name">Contract History</field>
     <field name="res_model">hr.employee.version</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph,gantt</field>
   </record>
 
   <!-- Resume Sections & Entries -->

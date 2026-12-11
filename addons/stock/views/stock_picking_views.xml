@@ -275,37 +275,57 @@
       </search>
     </field>
   </record>
+  <record id="stock_picking_pivot" model="ir.ui.view">
+    <field name="name">stock.picking.pivot</field>
+    <field name="model">stock.picking</field>
+    <field name="arch" type="xml">
+      <pivot string="Transfers" display_quantity="1">
+        <field name="picking_type_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="stock_picking_graph" model="ir.ui.view">
+    <field name="name">stock.picking.graph</field>
+    <field name="model">stock.picking</field>
+    <field name="arch" type="xml">
+      <graph string="Transfers" type="bar">
+        <field name="scheduled_date" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_picking_tree_all" model="ir.actions.act_window">
     <field name="name">Transfers</field>
     <field name="res_model">stock.picking</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="search_view_id" ref="view_picking_search"/>
   </record>
   <record id="action_picking_tree_incoming" model="ir.actions.act_window">
     <field name="name">Receipts</field>
     <field name="res_model">stock.picking</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="domain">[('picking_type_id.code', '=', 'incoming')]</field>
     <field name="search_view_id" ref="view_picking_search"/>
   </record>
   <record id="action_picking_tree_outgoing" model="ir.actions.act_window">
     <field name="name">Deliveries</field>
     <field name="res_model">stock.picking</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="domain">[('picking_type_id.code', '=', 'outgoing')]</field>
     <field name="search_view_id" ref="view_picking_search"/>
   </record>
   <record id="action_picking_tree_internal" model="ir.actions.act_window">
     <field name="name">Internal Transfers</field>
     <field name="res_model">stock.picking</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="domain">[('picking_type_id.code', '=', 'internal')]</field>
     <field name="search_view_id" ref="view_picking_search"/>
   </record>
   <record id="action_picking_tree_returns" model="ir.actions.act_window">
     <field name="name">Returns</field>
     <field name="res_model">stock.picking</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="domain">[('return_id', '!=', False)]</field>
     <field name="search_view_id" ref="view_picking_search"/>
   </record>
@@ -330,10 +350,29 @@
       </search>
     </field>
   </record>
+  <record id="stock_move_line_pivot" model="ir.ui.view">
+    <field name="name">stock.move.line.pivot</field>
+    <field name="model">stock.move.line</field>
+    <field name="arch" type="xml">
+      <pivot string="Completed Move Lines" display_quantity="1">
+        <field name="product_id" type="row"/>
+        <field name="done_at" type="col" interval="month"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="stock_move_line_graph" model="ir.ui.view">
+    <field name="name">stock.move.line.graph</field>
+    <field name="model">stock.move.line</field>
+    <field name="arch" type="xml">
+      <graph string="Completed Move Lines" type="line">
+        <field name="done_at" interval="month"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_stock_move_line_history" model="ir.actions.act_window">
     <field name="name">Moves History</field>
     <field name="res_model">stock.move.line</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="domain">[('membership', '=', 'done')]</field>
     <field name="search_view_id" ref="view_stock_move_line_search"/>
   </record>

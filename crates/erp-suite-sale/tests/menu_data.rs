@@ -102,7 +102,7 @@ fn purchase_request_and_budget_source_views_render_with_the_native_contract()
                 include_str!("../../../addons/purchase/views/purchase_request_views.xml"),
             ),
         ],
-        22,
+        28,
     )
 }
 
@@ -127,6 +127,8 @@ fn purchase_order_views_with_payment_status_render_with_the_native_contract()
     let views = [
         "purchase.purchase_order_list",
         "purchase.purchase_order_form",
+        "purchase.purchase_order_pivot",
+        "purchase.purchase_order_graph",
         "purchase_payment_status.purchase_order_payment_status_list",
         "purchase_payment_status.purchase_order_payment_status_form",
     ];

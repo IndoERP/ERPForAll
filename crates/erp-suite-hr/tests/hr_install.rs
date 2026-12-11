@@ -117,7 +117,9 @@ fn employee(name: &str, company: i64, user: Option<i64>) -> RawVals {
 async fn employees(orm: &erp_orm::Orm, client: &tokio_postgres::Client) -> i64 {
     let company = base_xid(client, "main_company").await;
     let admin_group = base_xid(client, "group_system").await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let currency = tx
         .env()
         .records("res.company")
@@ -259,7 +261,9 @@ async fn install() {
             "attendance_changes_list",
             "attendance_correction_form",
             "attendance_form",
+            "attendance_graph",
             "attendance_list",
+            "attendance_pivot",
             "attendance_search",
             "employee_overview_list",
             "hr_department_view_form",
@@ -279,6 +283,9 @@ async fn install() {
             "hr_employee_skill_view_search",
             "hr_employee_type_view_form",
             "hr_employee_type_view_list",
+            "hr_employee_version_gantt",
+            "hr_employee_version_graph",
+            "hr_employee_version_pivot",
             "hr_employee_version_view_form",
             "hr_employee_version_view_list",
             "hr_employee_view_activity",
@@ -521,6 +528,10 @@ async fn install() {
             "hr.department",
             &["kanban", "list", "hierarchy", "form", "search"][..],
         ),
+        (
+            "hr.attendance",
+            &["list", "form", "pivot", "graph", "search"][..],
+        ),
         ("hr.job", &["list", "kanban", "form", "search"][..]),
         ("hr.employee.type", &["list", "form"][..]),
         ("hr.work.location", &["list", "form"][..]),
@@ -531,7 +542,10 @@ async fn install() {
         ),
         ("hr.departure.reason", &["list", "form"][..]),
         ("hr.employee.category", &["list", "form"][..]),
-        ("hr.employee.version", &["list", "form"][..]),
+        (
+            "hr.employee.version",
+            &["list", "form", "gantt", "pivot", "graph"][..],
+        ),
         ("hr.resume.line.type", &["list", "form"][..]),
         ("hr.resume.line", &["list", "form"][..]),
         ("hr.skill.type", &["list", "form"][..]),

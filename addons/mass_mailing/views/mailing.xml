@@ -38,12 +38,56 @@
   <record id="trace_list" model="ir.ui.view"><field name="name">mailing.trace.list</field><field name="model">mailing.trace</field><field name="arch" type="xml"><list create="0" edit="0" delete="0"><field name="contact_id"/><field name="mailing_id"/><field name="sent_at"/><field name="opened_at"/><field name="open_count"/><field name="clicked_at"/><field name="click_count"/><field name="unsubscribed_at"/></list></field></record>
   <record id="metrics_list" model="ir.ui.view"><field name="name">mailing.performance.list</field><field name="model">mailing.performance</field><field name="arch" type="xml"><list create="0" edit="0" delete="0"><field name="date"/><field name="name"/><field name="company_id"/><field name="team_id"/><field name="campaign_id"/><field name="sent_count"/><field name="opened_count"/><field name="clicked_count"/><field name="unsubscribed_count"/></list></field></record>
 
-  <record id="campaigns" model="ir.actions.act_window"><field name="name">Email Campaigns</field><field name="res_model">mailing.mailing</field><field name="view_mode">list,form</field></record>
+  <record id="mailing_mailing_pivot" model="ir.ui.view">
+    <field name="name">mailing.mailing.pivot</field>
+    <field name="model">mailing.mailing</field>
+    <field name="arch" type="xml">
+      <pivot string="Campaign Delivery" display_quantity="1">
+        <field name="company_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="mailing_mailing_graph" model="ir.ui.view">
+    <field name="name">mailing.mailing.graph</field>
+    <field name="model">mailing.mailing</field>
+    <field name="arch" type="xml">
+      <graph string="Campaign Delivery" type="bar">
+        <field name="scheduled_at" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
+  <record id="campaigns" model="ir.actions.act_window"><field name="name">Email Campaigns</field><field name="res_model">mailing.mailing</field><field name="view_mode">list,form,pivot,graph</field></record>
   <record id="lists" model="ir.actions.act_window"><field name="name">Mailing Lists</field><field name="res_model">mailing.list</field><field name="view_mode">list,form</field></record>
   <record id="contacts" model="ir.actions.act_window"><field name="name">Mailing Contacts</field><field name="res_model">mailing.contact</field><field name="view_mode">list,form</field></record>
   <record id="blocked" model="ir.actions.act_window"><field name="name">Blocked Addresses</field><field name="res_model">mailing.blacklist</field><field name="view_mode">list,form</field></record>
   <record id="templates" model="ir.actions.act_window"><field name="name">Campaign Templates</field><field name="res_model">mail.document.template</field><field name="view_mode">list,form</field><field name="domain">[('code','=like','mailing.%')]</field><field name="context">{'default_code':'mailing.'}</field></record>
-  <record id="metrics" model="ir.actions.act_window"><field name="name">Daily Campaign Performance</field><field name="res_model">mailing.performance</field><field name="view_mode">list</field><field name="view_id" ref="metrics_list"/></record>
+  <record id="mailing_performance_pivot" model="ir.ui.view">
+    <field name="name">mailing.performance.pivot</field>
+    <field name="model">mailing.performance</field>
+    <field name="arch" type="xml">
+      <pivot string="Email Engagement" display_quantity="1">
+        <field name="mailing_id" type="row"/>
+        <field name="date" type="col" interval="month"/>
+        <field name="sent_count" type="measure"/>
+        <field name="opened_count" type="measure"/>
+        <field name="clicked_count" type="measure"/>
+        <field name="unsubscribed_count" type="measure"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="mailing_performance_graph" model="ir.ui.view">
+    <field name="name">mailing.performance.graph</field>
+    <field name="model">mailing.performance</field>
+    <field name="arch" type="xml">
+      <graph string="Email Engagement" type="line">
+        <field name="date" interval="month"/>
+        <field name="clicked_count" type="measure"/>
+      </graph>
+    </field>
+  </record>
+  <record id="metrics" model="ir.actions.act_window"><field name="name">Daily Campaign Performance</field><field name="res_model">mailing.performance</field><field name="view_mode">list,pivot,graph</field><field name="view_id" ref="metrics_list"/></record>
   <menuitem id="mailings_menu" name="Email Marketing" groups="mass_mailing.group_metrics" web_icon="lucide:mail" sequence="65"/>
   <menuitem id="campaigns_menu" name="Campaigns" parent="mailings_menu" action="campaigns" groups="mass_mailing.group_marketer" sequence="10"/>
   <menuitem id="lists_menu" name="Mailing Lists" parent="mailings_menu" action="lists" groups="mass_mailing.group_marketer" sequence="20"/>

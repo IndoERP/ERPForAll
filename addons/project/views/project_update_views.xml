@@ -107,10 +107,20 @@
     </field>
   </record>
 
+  <record id="project_update_pivot" model="ir.ui.view">
+    <field name="name">project.update.pivot</field>
+    <field name="model">project.update</field>
+    <field name="arch" type="xml">
+      <pivot string="Project Updates" display_quantity="1">
+        <field name="project_id" type="row"/>
+        <field name="status" type="col"/>
+      </pivot>
+    </field>
+  </record>
   <record id="project_update_action" model="ir.actions.act_window">
     <field name="name">Project Updates</field>
     <field name="res_model">project.update</field>
-    <field name="view_mode">kanban,list,form,graph</field>
+    <field name="view_mode">kanban,list,form,graph,pivot</field>
     <field name="view_id" ref="project_update_view_kanban"/>
     <field name="search_view_id" ref="project_update_view_search"/>
   </record>

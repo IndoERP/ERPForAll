@@ -127,10 +127,32 @@
     </field>
   </record>
 
+  <record id="account_batch_payment_pivot" model="ir.ui.view">
+    <field name="name">account.batch.payment.pivot</field>
+    <field name="model">account.batch.payment</field>
+    <field name="arch" type="xml">
+      <pivot string="Payments per Batch" display_quantity="1">
+        <field name="journal_id" type="row"/>
+        <field name="state" type="col"/>
+        <field name="payment_count" type="measure"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="account_batch_payment_graph" model="ir.ui.view">
+    <field name="name">account.batch.payment.graph</field>
+    <field name="model">account.batch.payment</field>
+    <field name="arch" type="xml">
+      <graph string="Payments per Batch" type="bar">
+        <field name="date" interval="month"/>
+        <field name="state"/>
+        <field name="payment_count" type="measure"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_batch_payment_in" model="ir.actions.act_window">
     <field name="name">Batch Payments</field>
     <field name="res_model">account.batch.payment</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="view_account_batch_payment_list"/>
     <field name="search_view_id" ref="view_account_batch_payment_search"/>
     <field name="domain">[('batch_type', '=', 'inbound')]</field>
@@ -140,7 +162,7 @@
   <record id="action_batch_payment_out" model="ir.actions.act_window">
     <field name="name">Batch Payments</field>
     <field name="res_model">account.batch.payment</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="view_account_batch_payment_list"/>
     <field name="search_view_id" ref="view_account_batch_payment_search"/>
     <field name="domain">[('batch_type', '=', 'outbound')]</field>

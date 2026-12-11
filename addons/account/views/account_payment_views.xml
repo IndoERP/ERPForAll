@@ -107,10 +107,30 @@
     </field>
   </record>
 
+  <record id="account_payment_pivot" model="ir.ui.view">
+    <field name="name">account.payment.pivot</field>
+    <field name="model">account.payment</field>
+    <field name="arch" type="xml">
+      <pivot string="Payment Activity" display_quantity="1">
+        <field name="journal_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="account_payment_graph" model="ir.ui.view">
+    <field name="name">account.payment.graph</field>
+    <field name="model">account.payment</field>
+    <field name="arch" type="xml">
+      <graph string="Payment Activity" type="bar">
+        <field name="date" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_account_payments" model="ir.actions.act_window">
     <field name="name">Customer Payments</field>
     <field name="res_model">account.payment</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="view_account_payment_list"/>
     <field name="search_view_id" ref="view_account_payment_search"/>
     <field name="domain">[('partner_type', '=', 'customer')]</field>
@@ -119,7 +139,7 @@
   <record id="action_account_payments_payable" model="ir.actions.act_window">
     <field name="name">Vendor Payments</field>
     <field name="res_model">account.payment</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="view_account_payment_list"/>
     <field name="search_view_id" ref="view_account_payment_search"/>
     <field name="domain">[('partner_type', '=', 'supplier')]</field>

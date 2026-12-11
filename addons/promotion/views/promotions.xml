@@ -71,12 +71,22 @@
       <field name="qty" type="measure"/>
     </pivot></field>
   </record>
+  <record id="promotion_usage_graph" model="ir.ui.view">
+    <field name="name">promotion.usage.graph</field>
+    <field name="model">promotion.usage</field>
+    <field name="arch" type="xml">
+      <graph string="Promotion Redemptions" type="bar">
+        <field name="date" interval="month"/>
+        <field name="reversed"/>
+      </graph>
+    </field>
+  </record>
   <record id="usage_report_window" model="ir.actions.act_window">
     <field name="name">Promotion Usage</field><field name="res_model">promotion.usage</field>
-    <field name="view_mode">pivot,list,form</field><field name="view_id" ref="usage_pivot"/>
+    <field name="view_mode">pivot,list,form,graph</field><field name="view_id" ref="usage_pivot"/>
     <field name="search_view_id" ref="usage_search"/><field name="domain">[('reversed','=',False)]</field>
   </record>
-  <record id="usage_window" model="ir.actions.act_window"><field name="name">Promotion Redemptions</field><field name="res_model">promotion.usage</field><field name="view_mode">list,form</field></record>
+  <record id="usage_window" model="ir.actions.act_window"><field name="name">Promotion Redemptions</field><field name="res_model">promotion.usage</field><field name="view_mode">list,form,pivot,graph</field></record>
   <record id="usage_form" model="ir.ui.view">
     <field name="name">promotion.usage.form</field><field name="model">promotion.usage</field>
     <field name="arch" type="xml"><form string="Promotion Redemption" create="0" edit="0" delete="0"><sheet>

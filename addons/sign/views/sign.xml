@@ -219,10 +219,30 @@
       </form>
     </field>
   </record>
+  <record id="sign_request_pivot" model="ir.ui.view">
+    <field name="name">sign.request.pivot</field>
+    <field name="model">sign.request</field>
+    <field name="arch" type="xml">
+      <pivot string="Signature Requests" display_quantity="1">
+        <field name="template_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="sign_request_graph" model="ir.ui.view">
+    <field name="name">sign.request.graph</field>
+    <field name="model">sign.request</field>
+    <field name="arch" type="xml">
+      <graph string="Signature Requests" type="bar">
+        <field name="create_date" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="request_action" model="ir.actions.act_window">
     <field name="name">Signing Requests</field>
     <field name="res_model">sign.request</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="search_view_id" ref="request_search"/>
   </record>
   <record id="template_action" model="ir.actions.act_window">

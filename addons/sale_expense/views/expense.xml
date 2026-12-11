@@ -31,7 +31,27 @@
   <record id="charge_list" model="ir.ui.view"><field name="name">sale.expense.charge.list</field><field name="model">sale.expense.charge</field><field name="arch" type="xml">
     <list string="Billable project expenses" create="0"><field name="name"/><field name="customer_id"/><field name="project_id"/><field name="cost"/><field name="currency_id"/><field name="order_id"/><field name="sale_line_id"/></list>
   </field></record>
-  <record id="charge_action" model="ir.actions.act_window"><field name="name">Billable project expenses</field><field name="res_model">sale.expense.charge</field><field name="view_mode">list,form</field></record>
+  <record id="charge_action_analysis_pivot" model="ir.ui.view">
+    <field name="name">sale.expense.charge.pivot.charge_action</field>
+    <field name="model">sale.expense.charge</field>
+    <field name="arch" type="xml">
+      <pivot string="Billable Charges" display_quantity="1">
+        <field name="project_id" type="row"/>
+        <field name="customer_id" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="charge_action_analysis_graph" model="ir.ui.view">
+    <field name="name">sale.expense.charge.graph.charge_action</field>
+    <field name="model">sale.expense.charge</field>
+    <field name="arch" type="xml">
+      <graph string="Billable Charges" type="bar">
+        <field name="create_date" interval="month"/>
+        <field name="project_id"/>
+      </graph>
+    </field>
+  </record>
+  <record id="charge_action" model="ir.actions.act_window"><field name="name">Billable project expenses</field><field name="res_model">sale.expense.charge</field><field name="view_mode">list,form,pivot,graph</field></record>
   <menuitem id="charges_sale" name="Billable project expenses" parent="sale.sale_order_menu" action="charge_action" groups="sales_team.group_sale_salesman" sequence="35"/>
   <menuitem id="charges_expense" name="Released to Sales" parent="hr_expense.menu_analyse" action="charge_action" groups="account.group_account_user" sequence="40"/>
 

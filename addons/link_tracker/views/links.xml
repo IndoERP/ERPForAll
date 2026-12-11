@@ -2,6 +2,27 @@
 <erp>
   <record id="links_list" model="ir.ui.view"><field name="name">link.tracker.list</field><field name="model">link.tracker</field><field name="arch" type="xml"><list string="Tracked Links"><field name="name"/><field name="destination"/><field name="short_url"/><field name="campaign_id"/><field name="click_count"/><field name="company_id"/></list></field></record>
   <record id="links_form" model="ir.ui.view"><field name="name">link.tracker.form</field><field name="model">link.tracker</field><field name="arch" type="xml"><form string="Tracked Link"><sheet><group><group><field name="name"/><field name="company_id"/><field name="destination" widget="url"/><field name="short_url" readonly="1"/><field name="click_count" readonly="1"/><field name="active"/></group><group string="Attribution"><field name="campaign_id"/><field name="medium_id"/><field name="source_id"/></group></group></sheet></form></field></record>
-  <record id="links_window" model="ir.actions.act_window"><field name="name">Tracked Links</field><field name="res_model">link.tracker</field><field name="view_mode">list,form</field></record>
+  <record id="link_tracker_pivot" model="ir.ui.view">
+    <field name="name">link.tracker.pivot</field>
+    <field name="model">link.tracker</field>
+    <field name="arch" type="xml">
+      <pivot string="Clicks by Campaign" display_quantity="1">
+        <field name="campaign_id" type="row"/>
+        <field name="medium_id" type="col"/>
+        <field name="click_count" type="measure"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="link_tracker_graph" model="ir.ui.view">
+    <field name="name">link.tracker.graph</field>
+    <field name="model">link.tracker</field>
+    <field name="arch" type="xml">
+      <graph string="Clicks by Campaign" type="bar">
+        <field name="medium_id"/>
+        <field name="click_count" type="measure"/>
+      </graph>
+    </field>
+  </record>
+  <record id="links_window" model="ir.actions.act_window"><field name="name">Tracked Links</field><field name="res_model">link.tracker</field><field name="view_mode">list,form,pivot,graph</field></record>
   <menuitem id="links_menu" name="Link Tracker" action="links_window" groups="link_tracker.group_link_manager" web_icon="lucide:external-link" sequence="66"/>
 </erp>

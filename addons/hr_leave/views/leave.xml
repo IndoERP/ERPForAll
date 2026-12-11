@@ -32,9 +32,46 @@
     <field name="name">request_search</field><field name="model">hr.leave.request</field>
     <field name="arch" type="xml"><search string="Leave requests"><field name="employee_id"/><field name="type_id"/><filter name="pending" string="Waiting for approval" domain="[('state','in',['submitted','hr'])]"/><filter name="approved" string="Approved" domain="[('state','=','approved')]"/></search></field>
   </record>
+  <record id="hr_leave_request_pivot" model="ir.ui.view">
+    <field name="name">hr.leave.request.pivot</field>
+    <field name="model">hr.leave.request</field>
+    <field name="arch" type="xml">
+      <pivot string="Leave Requests" display_quantity="1">
+        <field name="type_id" type="row"/>
+        <field name="state" type="col"/>
+        <field name="minutes" type="measure"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="hr_leave_request_graph" model="ir.ui.view">
+    <field name="name">hr.leave.request.graph</field>
+    <field name="model">hr.leave.request</field>
+    <field name="arch" type="xml">
+      <graph string="Leave Requests" type="bar">
+        <field name="start_on" interval="month"/>
+        <field name="state"/>
+        <field name="minutes" type="measure"/>
+      </graph>
+    </field>
+  </record>
+  <record id="hr_leave_request_gantt" model="ir.ui.view">
+    <field name="name">hr.leave.request.gantt</field>
+    <field name="model">hr.leave.request</field>
+    <field name="arch" type="xml">
+      <gantt string="Leave Schedule" date_start="start_on" date_stop="end_on"
+             default_group_by="employee_id" color="state" label_field="name"
+             default_scale="month" create="0"/>
+    </field>
+  </record>
+  <record id="leave_analysis" model="ir.actions.act_window">
+    <field name="name">Leave Analysis</field>
+    <field name="res_model">hr.leave.request</field>
+    <field name="view_mode">pivot,graph,list,form,gantt</field>
+    <field name="group_ids" eval="[(4, ref('hr.group_hr_user'), 0)]"/>
+  </record>
   <record id="my_requests" model="ir.actions.act_window">
     <field name="name">My requests</field><field name="res_model">hr.leave.request</field>
-    <field name="view_mode">list,form</field><field name="domain">[('employee_id.user_id','=',uid)]</field>
+    <field name="view_mode">list,form,pivot,graph,gantt</field><field name="domain">[('employee_id.user_id','=',uid)]</field>
   </record>
   <record id="approval_queue" model="ir.actions.act_window">
     <field name="name">Leave approvals</field>
@@ -81,9 +118,31 @@
     <field name="name">allocation_form</field><field name="model">hr.leave.allocation</field>
     <field name="arch" type="xml"><form string="Allocations and accruals"><sheet><group><field name="name"/><field name="employee_id"/><field name="type_id"/><field name="start_on"/><field name="end_on"/><field name="minutes"/><field name="frequency"/><field name="company_id"/><field name="carry_minutes"/></group></sheet></form></field>
   </record>
+  <record id="hr_leave_allocation_pivot" model="ir.ui.view">
+    <field name="name">hr.leave.allocation.pivot</field>
+    <field name="model">hr.leave.allocation</field>
+    <field name="arch" type="xml">
+      <pivot string="Leave Entitlements" display_quantity="1">
+        <field name="type_id" type="row"/>
+        <field name="frequency" type="col"/>
+        <field name="minutes" type="measure"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="hr_leave_allocation_graph" model="ir.ui.view">
+    <field name="name">hr.leave.allocation.graph</field>
+    <field name="model">hr.leave.allocation</field>
+    <field name="arch" type="xml">
+      <graph string="Leave Entitlements" type="bar">
+        <field name="start_on" interval="quarter"/>
+        <field name="type_id"/>
+        <field name="minutes" type="measure"/>
+      </graph>
+    </field>
+  </record>
   <record id="allocation_action" model="ir.actions.act_window">
     <field name="name">Allocations and accruals</field><field name="res_model">hr.leave.allocation</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
   </record>
   <record id="interval_list" model="ir.ui.view">
     <field name="name">interval_list</field><field name="model">hr.leave.interval</field>
@@ -110,6 +169,7 @@
   <menuitem id="menu_dashboard_action" name="My leave" parent="menu_root" action="dashboard_action" sequence="1" groups="base.group_user"/>
   <menuitem id="menu_my_requests" name="My requests" parent="menu_root" action="my_requests" sequence="2" groups="base.group_user"/>
   <menuitem id="menu_approval_queue" name="Approvals" parent="menu_root" action="approval_queue" sequence="3" groups="base.group_user"/>
+  <menuitem id="menu_leave_analysis" name="Leave Analysis" parent="menu_root" action="leave_analysis" sequence="9" groups="hr.group_hr_user" web_icon="lucide:chart-column"/>
   <menuitem id="menu_holiday_action" name="Company holidays" parent="menu_root" action="holiday_action" sequence="4" groups="base.group_user"/>
   <menuitem id="menu_allocation_action" name="Allocations and accruals" parent="menu_root" action="allocation_action" sequence="5" groups="hr.group_hr_user"/>
   <menuitem id="menu_type_action" name="Leave types" parent="menu_root" action="type_action" sequence="6" groups="hr.group_hr_manager"/>

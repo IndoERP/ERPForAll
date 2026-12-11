@@ -69,7 +69,27 @@
     <field name="payroll_parameter_ids" groups="hr_payroll.group_payroll_user" context="{'default_company_id':company_id,'list_view_ref':'hr_payroll.contract_parameter_list','form_view_ref':'hr_payroll.contract_parameter_form'}"/></xpath></field></record>
   <record id="employee_payroll_form" model="ir.ui.view"><field name="name">hr.employee.payroll</field><field name="model">hr.employee</field><field name="inherit_id" ref="hr.hr_employee_view_form"/><field name="arch" type="xml"><xpath expr="//header" position="inside"><button type="object" name="action_open_payslips" string="Open payslips" groups="hr_payroll.group_payroll_user"/></xpath><xpath expr="//notebook" position="inside"><page string="Payslips" groups="hr_payroll.group_payroll_user"><field name="payslip_ids" readonly="1" context="{'list_view_ref':'hr_payroll.payslip_ids_sublist'}"/></page></xpath></field></record>
   <record id="action_runs" model="ir.actions.act_window"><field name="name">Payroll batches</field><field name="res_model">hr.payslip.run</field><field name="view_mode">list,form</field></record>
-  <record id="action_payslips" model="ir.actions.act_window"><field name="name">Payslips</field><field name="res_model">hr.payslip</field><field name="view_mode">list,form</field></record>
+  <record id="hr_payslip_pivot" model="ir.ui.view">
+    <field name="name">hr.payslip.pivot</field>
+    <field name="model">hr.payslip</field>
+    <field name="arch" type="xml">
+      <pivot string="Payslip Processing" display_quantity="1">
+        <field name="pay_kind" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="hr_payslip_graph" model="ir.ui.view">
+    <field name="name">hr.payslip.graph</field>
+    <field name="model">hr.payslip</field>
+    <field name="arch" type="xml">
+      <graph string="Payslip Processing" type="bar">
+        <field name="date_from" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
+  <record id="action_payslips" model="ir.actions.act_window"><field name="name">Payslips</field><field name="res_model">hr.payslip</field><field name="view_mode">list,form,pivot,graph</field></record>
   <record id="action_structures" model="ir.actions.act_window"><field name="name">Salary structures</field><field name="res_model">hr.payroll.structure</field><field name="view_mode">list,form</field></record>
   <record id="action_rules" model="ir.actions.act_window"><field name="name">Salary rules</field><field name="res_model">hr.salary.rule</field><field name="view_mode">list,form</field></record>
   <menuitem id="menu_payroll" name="Payroll" parent="hr.hr_menu_root" sequence="45" groups="hr_payroll.group_payroll_user"/>

@@ -74,10 +74,30 @@
     </field>
   </record>
 
+  <record id="project_milestone_pivot" model="ir.ui.view">
+    <field name="name">project.milestone.pivot</field>
+    <field name="model">project.milestone</field>
+    <field name="arch" type="xml">
+      <pivot string="Milestone Completion" display_quantity="1">
+        <field name="project_id" type="row"/>
+        <field name="is_reached" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="project_milestone_graph" model="ir.ui.view">
+    <field name="name">project.milestone.graph</field>
+    <field name="model">project.milestone</field>
+    <field name="arch" type="xml">
+      <graph string="Milestone Completion" type="bar">
+        <field name="deadline" interval="month"/>
+        <field name="is_reached"/>
+      </graph>
+    </field>
+  </record>
   <record id="project_milestone_action" model="ir.actions.act_window">
     <field name="name">Milestones</field>
     <field name="res_model">project.milestone</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="project_milestone_view_list"/>
     <field name="search_view_id" ref="project_milestone_view_search"/>
   </record>

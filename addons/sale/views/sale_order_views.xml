@@ -280,10 +280,30 @@ The total with taxes and
     </field>
   </record>
 
+  <record id="sale_order_pivot" model="ir.ui.view">
+    <field name="name">sale.order.pivot</field>
+    <field name="model">sale.order</field>
+    <field name="arch" type="xml">
+      <pivot string="Sales Documents" display_quantity="1">
+        <field name="user_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="sale_order_graph" model="ir.ui.view">
+    <field name="name">sale.order.graph</field>
+    <field name="model">sale.order</field>
+    <field name="arch" type="xml">
+      <graph string="Sales Documents" type="bar">
+        <field name="date_order" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_quotations" model="ir.actions.act_window">
     <field name="name">Quotations</field>
     <field name="res_model">sale.order</field>
-    <field name="view_mode">list,kanban,calendar,form</field>
+    <field name="view_mode">list,kanban,calendar,form,pivot,graph</field>
     <field name="view_id" ref="view_quotation_tree"/>
     <field name="search_view_id" ref="view_sales_order_filter"/>
     <field name="context">{'search_default_draft': 1}</field>
@@ -304,7 +324,7 @@ The total with taxes and
   <record id="action_orders" model="ir.actions.act_window">
     <field name="name">Sales Orders</field>
     <field name="res_model">sale.order</field>
-    <field name="view_mode">list,kanban,calendar,form</field>
+    <field name="view_mode">list,kanban,calendar,form,pivot,graph</field>
     <field name="view_id" ref="view_order_tree"/>
     <field name="search_view_id" ref="view_sales_order_filter"/>
     <field name="context">{'search_default_sales': 1}</field>

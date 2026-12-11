@@ -5,10 +5,29 @@
     <field name="name">Documents Workspace</field>
     <field name="tag">documents.workspace</field>
   </record>
+  <record id="documents_document_pivot" model="ir.ui.view">
+    <field name="name">documents.document.pivot</field>
+    <field name="model">documents.document</field>
+    <field name="arch" type="xml">
+      <pivot string="Documents by Folder" display_quantity="1">
+        <field name="folder_id" type="row"/>
+        <field name="create_date" type="col" interval="month"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="documents_document_graph" model="ir.ui.view">
+    <field name="name">documents.document.graph</field>
+    <field name="model">documents.document</field>
+    <field name="arch" type="xml">
+      <graph string="Documents by Folder" type="bar">
+        <field name="create_date" interval="month"/>
+      </graph>
+    </field>
+  </record>
   <record id="document_action" model="ir.actions.act_window">
     <field name="name">Documents</field>
     <field name="res_model">documents.document</field>
-    <field name="view_mode">list,kanban,form</field>
+    <field name="view_mode">list,kanban,form,pivot,graph</field>
     <field name="view_id" ref="document_list"/>
     <field name="search_view_id" ref="document_search"/>
   </record>
@@ -28,10 +47,30 @@
     <field name="res_model">documents.tag</field>
     <field name="view_mode">list,form</field>
   </record>
+  <record id="documents_request_pivot" model="ir.ui.view">
+    <field name="name">documents.request.pivot</field>
+    <field name="model">documents.request</field>
+    <field name="arch" type="xml">
+      <pivot string="File Requests" display_quantity="1">
+        <field name="folder_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="documents_request_graph" model="ir.ui.view">
+    <field name="name">documents.request.graph</field>
+    <field name="model">documents.request</field>
+    <field name="arch" type="xml">
+      <graph string="File Requests" type="bar">
+        <field name="deadline" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="request_action" model="ir.actions.act_window">
     <field name="name">File Requests</field>
     <field name="res_model">documents.request</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
   </record>
   <record id="rule_action" model="ir.actions.act_window">
     <field name="name">Upload Rules</field>

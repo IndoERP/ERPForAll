@@ -54,9 +54,29 @@
     </field>
   </record>
 
+  <record id="hr_onboarding_task_pivot" model="ir.ui.view">
+    <field name="name">hr.onboarding.task.pivot</field>
+    <field name="model">hr.onboarding.task</field>
+    <field name="arch" type="xml">
+      <pivot string="Onboarding Workload" display_quantity="1">
+        <field name="assignee_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="hr_onboarding_task_graph" model="ir.ui.view">
+    <field name="name">hr.onboarding.task.graph</field>
+    <field name="model">hr.onboarding.task</field>
+    <field name="arch" type="xml">
+      <graph string="Onboarding Workload" type="bar">
+        <field name="due_date" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="onboarding" model="ir.actions.act_window">
     <field name="name">Onboarding</field><field name="res_model">hr.onboarding.task</field>
-    <field name="view_mode">list,form</field><field name="view_id" ref="task_list"/>
+    <field name="view_mode">list,form,pivot,graph</field><field name="view_id" ref="task_list"/>
     <field name="search_view_id" ref="task_search"/>
     <field name="context">{'search_default_todo': 1, 'search_default_by_assignee': 1}</field>
   </record>

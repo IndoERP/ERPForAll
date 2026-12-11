@@ -204,11 +204,31 @@
       </form>
     </field>
   </record>
+  <record id="account_budget_pivot" model="ir.ui.view">
+    <field name="name">account.budget.pivot</field>
+    <field name="model">account.budget</field>
+    <field name="arch" type="xml">
+      <pivot string="Budgets by Stage" display_quantity="1">
+        <field name="budget_type" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="account_budget_graph" model="ir.ui.view">
+    <field name="name">account.budget.graph</field>
+    <field name="model">account.budget</field>
+    <field name="arch" type="xml">
+      <graph string="Budgets by Stage" type="bar">
+        <field name="date_from" interval="quarter"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_account_budget" model="ir.actions.act_window">
     <field name="group_ids" eval="[Command.link(ref('account.group_account_readonly'))]"/>
     <field name="name">Budgets</field>
     <field name="res_model">account.budget</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="view_account_budget_list"/>
   </record>
 
@@ -384,11 +404,31 @@
       </form>
     </field>
   </record>
+  <record id="account_budget_commitment_pivot" model="ir.ui.view">
+    <field name="name">account.budget.commitment.pivot</field>
+    <field name="model">account.budget.commitment</field>
+    <field name="arch" type="xml">
+      <pivot string="Budget Commitments" display_quantity="1">
+        <field name="source_model" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="account_budget_commitment_graph" model="ir.ui.view">
+    <field name="name">account.budget.commitment.graph</field>
+    <field name="model">account.budget.commitment</field>
+    <field name="arch" type="xml">
+      <graph string="Budget Commitments" type="bar">
+        <field name="date" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_account_budget_commitment" model="ir.actions.act_window">
     <field name="group_ids" eval="[Command.link(ref('account.group_account_readonly'))]"/>
     <field name="name">Budget Commitments (PO)</field>
     <field name="res_model">account.budget.commitment</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="view_account_budget_commitment_list"/>
   </record>
 

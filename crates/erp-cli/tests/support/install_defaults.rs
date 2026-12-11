@@ -32,6 +32,7 @@ pub const ACCOUNT: &[(&str, &[&str])] = &[
             "menu_account_cash_rounding",
             "menu_account_customer",
             "menu_account_deferral_analysis",
+            "menu_account_deferral_run",
             "menu_account_fiscal_period",
             "menu_account_followup_level",
             "menu_account_followup_report",

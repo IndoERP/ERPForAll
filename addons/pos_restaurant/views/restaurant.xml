@@ -248,10 +248,30 @@
       </form>
     </field>
   </record>
+  <record id="pos_restaurant_ticket_pivot" model="ir.ui.view">
+    <field name="name">pos.restaurant.ticket.pivot</field>
+    <field name="model">pos.restaurant.ticket</field>
+    <field name="arch" type="xml">
+      <pivot string="Kitchen Tickets" display_quantity="1">
+        <field name="station_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="pos_restaurant_ticket_graph" model="ir.ui.view">
+    <field name="name">pos.restaurant.ticket.graph</field>
+    <field name="model">pos.restaurant.ticket</field>
+    <field name="arch" type="xml">
+      <graph string="Kitchen Tickets" type="bar">
+        <field name="station_id"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="ticket_window" model="ir.actions.act_window">
     <field name="name">Kitchen Tickets</field>
     <field name="res_model">pos.restaurant.ticket</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="ticket_list"/>
   </record>
   <record id="bill_list" model="ir.ui.view">

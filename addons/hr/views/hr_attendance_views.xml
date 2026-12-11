@@ -26,8 +26,27 @@
       <filter name="by_employee" string="Employee" context="{'group_by': 'employee_id'}"/>
     </search></field>
   </record>
+  <record id="attendance_pivot" model="ir.ui.view">
+    <field name="name">attendance.pivot</field>
+    <field name="model">hr.attendance</field>
+    <field name="arch" type="xml">
+      <pivot string="Check-ins" display_quantity="1">
+        <field name="employee_id" type="row"/>
+        <field name="check_in" type="col" interval="month"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="attendance_graph" model="ir.ui.view">
+    <field name="name">attendance.graph</field>
+    <field name="model">hr.attendance</field>
+    <field name="arch" type="xml">
+      <graph string="Check-ins" type="line">
+        <field name="check_in" interval="week"/>
+      </graph>
+    </field>
+  </record>
   <record id="attendance_records" model="ir.actions.act_window">
-    <field name="name">Attendance Records</field><field name="res_model">hr.attendance</field><field name="view_mode">list,form</field>
+    <field name="name">Attendance Records</field><field name="res_model">hr.attendance</field><field name="view_mode">list,form,pivot,graph</field>
   </record>
   <record id="attendance_correction_form" model="ir.ui.view">
     <field name="name">hr.attendance.correction.form</field><field name="model">hr.attendance.correction</field>

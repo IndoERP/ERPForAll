@@ -181,10 +181,30 @@
     </field>
   </record>
 
+  <record id="action_stock_landed_cost_analysis_pivot" model="ir.ui.view">
+    <field name="name">stock.landed.cost.pivot.action_stock_landed_cost</field>
+    <field name="model">stock.landed.cost</field>
+    <field name="arch" type="xml">
+      <pivot string="Landed Cost Documents" display_quantity="1">
+        <field name="target_model" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="action_stock_landed_cost_analysis_graph" model="ir.ui.view">
+    <field name="name">stock.landed.cost.graph.action_stock_landed_cost</field>
+    <field name="model">stock.landed.cost</field>
+    <field name="arch" type="xml">
+      <graph string="Landed Cost Documents" type="bar">
+        <field name="date" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_stock_landed_cost" model="ir.actions.act_window">
     <field name="name">Landed Costs</field>
     <field name="res_model">stock.landed.cost</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="target">current</field>
     <field name="search_view_id" ref="view_stock_landed_cost_search"/>
   </record>

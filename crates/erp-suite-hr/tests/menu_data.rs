@@ -36,6 +36,6 @@ fn attendance_views_render_with_the_native_contract() -> Result<(), Box<dyn std:
                 include_str!("../../../addons/hr/views/hr_attendance_views.xml"),
             ),
         ],
-        5,
+        7,
     )
 }

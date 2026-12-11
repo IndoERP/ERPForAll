@@ -523,10 +523,20 @@
       </pivot>
     </field>
   </record>
+  <record id="pos_order_graph" model="ir.ui.view">
+    <field name="name">pos.order.graph</field>
+    <field name="model">pos.order</field>
+    <field name="arch" type="xml">
+      <graph string="Receipts by Month" type="bar">
+        <field name="business_date" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="receipt_analysis" model="ir.actions.act_window">
     <field name="name">Retail Sales</field>
     <field name="res_model">pos.order</field>
-    <field name="view_mode">pivot,list,form</field>
+    <field name="view_mode">pivot,list,form,graph</field>
     <field name="view_id" ref="receipt_pivot" />
     <field name="domain">[('state','!=','review')]</field>
   </record>
@@ -544,10 +554,19 @@
       </pivot>
     </field>
   </record>
+  <record id="pos_order_line_graph" model="ir.ui.view">
+    <field name="name">pos.order.line.graph</field>
+    <field name="model">pos.order.line</field>
+    <field name="arch" type="xml">
+      <graph string="Receipt Lines by Supplier" type="bar">
+        <field name="supplier_id"/>
+      </graph>
+    </field>
+  </record>
   <record id="sellout_analysis" model="ir.actions.act_window">
     <field name="name">Supplier Sell-out</field>
     <field name="res_model">pos.order.line</field>
-    <field name="view_mode">pivot,list,form</field>
+    <field name="view_mode">pivot,list,form,graph</field>
     <field name="view_id" ref="sellout_pivot" />
     <field name="domain">[('order_id.state','!=','review')]</field>
   </record>
@@ -562,10 +581,19 @@
       </pivot>
     </field>
   </record>
+  <record id="pos_payment_graph" model="ir.ui.view">
+    <field name="name">pos.payment.graph</field>
+    <field name="model">pos.payment</field>
+    <field name="arch" type="xml">
+      <graph string="Payments by Tender" type="bar">
+        <field name="method_id"/>
+      </graph>
+    </field>
+  </record>
   <record id="tender_analysis" model="ir.actions.act_window">
     <field name="name">Tender Analysis</field>
     <field name="res_model">pos.payment</field>
-    <field name="view_mode">pivot,list,form</field>
+    <field name="view_mode">pivot,list,form,graph</field>
     <field name="view_id" ref="tender_pivot" />
   </record>
   <record id="closing_pivot" model="ir.ui.view">
@@ -582,16 +610,26 @@
       </pivot>
     </field>
   </record>
+  <record id="pos_session_graph" model="ir.ui.view">
+    <field name="name">pos.session.graph</field>
+    <field name="model">pos.session</field>
+    <field name="arch" type="xml">
+      <graph string="Closed Sessions" type="bar">
+        <field name="starts_at" interval="month"/>
+        <field name="config_id"/>
+      </graph>
+    </field>
+  </record>
   <record id="closing_analysis" model="ir.actions.act_window">
     <field name="name">Cash Variances</field>
     <field name="res_model">pos.session</field>
-    <field name="view_mode">pivot,list,form</field>
+    <field name="view_mode">pivot,list,form,graph</field>
     <field name="view_id" ref="closing_pivot" />
     <field name="domain">[('state','=','closed')]</field>
   </record>
   <record id="return_window" model="ir.actions.act_window">
     <field name="name">Returns and Refunds</field><field name="res_model">pos.order</field>
-    <field name="view_mode">list,form,pivot</field><field name="view_id" ref="order_list"/>
+    <field name="view_mode">list,form,pivot,graph</field><field name="view_id" ref="order_list"/>
     <field name="domain">[('state','=','refund')]</field>
   </record>
   <record id="review_window" model="ir.actions.act_window">

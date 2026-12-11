@@ -110,13 +110,35 @@
       </form>
     </field>
   </record>
+  <record id="ticket_volume_pivot" model="ir.ui.view">
+    <field name="name">ticket.volume.pivot</field>
+    <field name="priority" eval="10"/>
+    <field name="model">helpdesk.ticket</field>
+    <field name="arch" type="xml">
+      <pivot string="Ticket Volume" display_quantity="1">
+        <field name="team_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="ticket_volume_graph" model="ir.ui.view">
+    <field name="name">ticket.volume.graph</field>
+    <field name="priority" eval="10"/>
+    <field name="model">helpdesk.ticket</field>
+    <field name="arch" type="xml">
+      <graph string="Ticket Volume" type="bar">
+        <field name="opened_at" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_tickets" model="ir.actions.act_window">
     <field name="name">Support tickets</field><field name="res_model">helpdesk.ticket</field>
-    <field name="view_mode">list,kanban,form</field><field name="view_id" ref="view_ticket_list"/><field name="search_view_id" ref="view_ticket_search"/>
+    <field name="view_mode">list,kanban,form,pivot,graph</field><field name="view_id" ref="view_ticket_list"/><field name="search_view_id" ref="view_ticket_search"/>
   </record>
   <record id="action_board" model="ir.actions.act_window">
     <field name="name">Ticket board</field><field name="res_model">helpdesk.ticket</field>
-    <field name="view_mode">kanban,list,form</field><field name="view_id" ref="view_ticket_board"/><field name="search_view_id" ref="view_ticket_search"/>
+    <field name="view_mode">kanban,list,form,pivot,graph</field><field name="view_id" ref="view_ticket_board"/><field name="search_view_id" ref="view_ticket_search"/>
   </record>
   <record id="view_backlog_pivot" model="ir.ui.view">
     <field name="name">view_backlog_pivot</field>
@@ -125,12 +147,34 @@
       <pivot string="Backlog by team" display_quantity="1"><field name="team_id" type="row"/><field name="state" type="col"/></pivot>
     </field>
   </record>
+  <record id="view_backlog_graph" model="ir.ui.view">
+    <field name="name">view.backlog.graph</field>
+    <field name="model">helpdesk.ticket</field>
+    <field name="arch" type="xml">
+      <graph string="Open Tickets by Team" type="bar">
+        <field name="team_id"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_backlog" model="ir.actions.act_window">
     <field name="name">Backlog by team</field>
     <field name="res_model">helpdesk.ticket</field>
-    <field name="view_mode">pivot,list,form</field>
+    <field name="view_mode">pivot,list,form,graph</field>
     <field name="view_id" ref="view_backlog_pivot"/>
     <field name="domain">[('state','!=','resolved')]</field>
+  </record>
+  <record id="action_backlog_pivot" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="action_backlog"/>
+    <field name="sequence" eval="10"/>
+    <field name="view_mode">pivot</field>
+    <field name="view_id" ref="view_backlog_pivot"/>
+  </record>
+  <record id="action_backlog_graph" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="action_backlog"/>
+    <field name="sequence" eval="20"/>
+    <field name="view_mode">graph</field>
+    <field name="view_id" ref="view_backlog_graph"/>
   </record>
   <record id="view_response_pivot" model="ir.ui.view">
     <field name="name">view_response_pivot</field>
@@ -139,12 +183,34 @@
       <pivot string="First response time" display_quantity="1"><field name="team_id" type="row"/><field name="response_met" type="col"/><field name="first_response_minutes" type="measure"/></pivot>
     </field>
   </record>
+  <record id="view_response_graph" model="ir.ui.view">
+    <field name="name">view.response.graph</field>
+    <field name="model">helpdesk.ticket</field>
+    <field name="arch" type="xml">
+      <graph string="First Response SLA" type="bar">
+        <field name="team_id"/>
+        <field name="response_met"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_response" model="ir.actions.act_window">
     <field name="name">First response time</field>
     <field name="res_model">helpdesk.ticket</field>
-    <field name="view_mode">pivot,list,form</field>
+    <field name="view_mode">pivot,list,form,graph</field>
     <field name="view_id" ref="view_response_pivot"/>
     <field name="domain">[('first_response_at','!=',False)]</field>
+  </record>
+  <record id="action_response_pivot" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="action_response"/>
+    <field name="sequence" eval="10"/>
+    <field name="view_mode">pivot</field>
+    <field name="view_id" ref="view_response_pivot"/>
+  </record>
+  <record id="action_response_graph" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="action_response"/>
+    <field name="sequence" eval="20"/>
+    <field name="view_mode">graph</field>
+    <field name="view_id" ref="view_response_graph"/>
   </record>
   <record id="view_resolution_pivot" model="ir.ui.view">
     <field name="name">view_resolution_pivot</field>
@@ -153,12 +219,34 @@
       <pivot string="Resolution time" display_quantity="1"><field name="team_id" type="row"/><field name="resolution_met" type="col"/><field name="resolution_work_minutes" type="measure"/></pivot>
     </field>
   </record>
+  <record id="view_resolution_graph" model="ir.ui.view">
+    <field name="name">view.resolution.graph</field>
+    <field name="model">helpdesk.ticket</field>
+    <field name="arch" type="xml">
+      <graph string="Resolution SLA" type="bar">
+        <field name="team_id"/>
+        <field name="resolution_met"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_resolution" model="ir.actions.act_window">
     <field name="name">Resolution time</field>
     <field name="res_model">helpdesk.ticket</field>
-    <field name="view_mode">pivot,list,form</field>
+    <field name="view_mode">pivot,list,form,graph</field>
     <field name="view_id" ref="view_resolution_pivot"/>
     <field name="domain">[('state','=','resolved')]</field>
+  </record>
+  <record id="action_resolution_pivot" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="action_resolution"/>
+    <field name="sequence" eval="10"/>
+    <field name="view_mode">pivot</field>
+    <field name="view_id" ref="view_resolution_pivot"/>
+  </record>
+  <record id="action_resolution_graph" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="action_resolution"/>
+    <field name="sequence" eval="20"/>
+    <field name="view_mode">graph</field>
+    <field name="view_id" ref="view_resolution_graph"/>
   </record>
   <record id="view_rating_pivot" model="ir.ui.view">
     <field name="name">view_rating_pivot</field>
@@ -167,12 +255,34 @@
       <pivot string="Customer ratings" display_quantity="1"><field name="team_id" type="row"/><field name="rating" type="col"/></pivot>
     </field>
   </record>
+  <record id="view_rating_graph" model="ir.ui.view">
+    <field name="name">view.rating.graph</field>
+    <field name="model">helpdesk.ticket</field>
+    <field name="arch" type="xml">
+      <graph string="Customer Ratings" type="bar">
+        <field name="team_id"/>
+        <field name="rating"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_rating" model="ir.actions.act_window">
     <field name="name">Customer ratings</field>
     <field name="res_model">helpdesk.ticket</field>
-    <field name="view_mode">pivot,list,form</field>
+    <field name="view_mode">pivot,list,form,graph</field>
     <field name="view_id" ref="view_rating_pivot"/>
     <field name="domain">[('rating','&gt;',0)]</field>
+  </record>
+  <record id="action_rating_pivot" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="action_rating"/>
+    <field name="sequence" eval="10"/>
+    <field name="view_mode">pivot</field>
+    <field name="view_id" ref="view_rating_pivot"/>
+  </record>
+  <record id="action_rating_graph" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="action_rating"/>
+    <field name="sequence" eval="20"/>
+    <field name="view_mode">graph</field>
+    <field name="view_id" ref="view_rating_graph"/>
   </record>
   <record id="view_cycle_list" model="ir.ui.view">
     <field name="name">helpdesk.sla.cycle.list</field><field name="model">helpdesk.sla.cycle</field>
@@ -197,8 +307,18 @@
       <field name="working_minutes" type="measure"/>
     </pivot></field>
   </record>
+  <record id="helpdesk_sla_cycle_graph" model="ir.ui.view">
+    <field name="name">helpdesk.sla.cycle.graph</field>
+    <field name="model">helpdesk.sla.cycle</field>
+    <field name="arch" type="xml">
+      <graph string="Completed SLA Cycles" type="bar">
+        <field name="ended_at" interval="month"/>
+        <field name="met"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_cycle_history" model="ir.actions.act_window">
     <field name="name">Resolution history</field><field name="res_model">helpdesk.sla.cycle</field>
-    <field name="view_mode">pivot,list,form</field><field name="view_id" ref="view_cycle_pivot"/>
+    <field name="view_mode">pivot,list,form,graph</field><field name="view_id" ref="view_cycle_pivot"/>
   </record>
 </erp>

@@ -3,7 +3,7 @@
 use erp_sdk::Url;
 use erp_sdk::prelude::*;
 
-erp_sdk::addon!(name = "link_tracker", depends = ["base", "utm"]);
+erp_sdk::addon!(name = "link_tracker", depends = ["base", "utm", "web"]);
 erp_sdk::model_ref!(Attribution = "utm.mixin");
 
 #[model(name="link.tracker",description="Tracked Link",inherit=[Attribution],order="id desc",

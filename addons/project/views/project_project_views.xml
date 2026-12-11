@@ -137,10 +137,38 @@
     </field>
   </record>
 
+  <record id="project_project_pivot" model="ir.ui.view">
+    <field name="name">project.project.pivot</field>
+    <field name="model">project.project</field>
+    <field name="arch" type="xml">
+      <pivot string="Project Portfolio" display_quantity="1">
+        <field name="user_id" type="row"/>
+        <field name="last_update_status" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="project_project_graph" model="ir.ui.view">
+    <field name="name">project.project.graph</field>
+    <field name="model">project.project</field>
+    <field name="arch" type="xml">
+      <graph string="Project Portfolio" type="bar">
+        <field name="last_update_status"/>
+      </graph>
+    </field>
+  </record>
+  <record id="project_project_gantt" model="ir.ui.view">
+    <field name="name">project.project.gantt</field>
+    <field name="model">project.project</field>
+    <field name="arch" type="xml">
+      <gantt string="Project Timeline" date_start="date_start" date_stop="date"
+             default_group_by="user_id" color="last_update_status" label_field="name"
+             default_scale="quarter" create="0"/>
+    </field>
+  </record>
   <record id="project_project_action" model="ir.actions.act_window">
     <field name="name">Projects</field>
     <field name="res_model">project.project</field>
-    <field name="view_mode">kanban,list,form</field>
+    <field name="view_mode">kanban,list,form,pivot,graph,gantt</field>
     <field name="view_id" ref="project_project_view_kanban"/>
     <field name="search_view_id" ref="project_project_view_search"/>
   </record>

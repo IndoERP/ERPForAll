@@ -366,10 +366,30 @@
       </search>
     </field>
   </record>
+  <record id="hr_expense_pivot" model="ir.ui.view">
+    <field name="name">hr.expense.pivot</field>
+    <field name="model">hr.expense</field>
+    <field name="arch" type="xml">
+      <pivot string="Expense Claims" display_quantity="1">
+        <field name="category_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="hr_expense_graph" model="ir.ui.view">
+    <field name="name">hr.expense.graph</field>
+    <field name="model">hr.expense</field>
+    <field name="arch" type="xml">
+      <graph string="Expense Claims" type="bar">
+        <field name="date" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_claims" model="ir.actions.act_window">
     <field name="name">My expenses</field>
     <field name="res_model">hr.expense</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="domain">[('employee_id.user_id','=',uid)]</field>
     <field name="search_view_id" ref="claim_search" />
   </record>
@@ -385,13 +405,13 @@
   <record id="action_review" model="ir.actions.act_window">
     <field name="name">Finance review</field>
     <field name="res_model">hr.expense</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="search_view_id" ref="claim_search" />
   </record>
   <record id="action_rebillable" model="ir.actions.act_window">
     <field name="name">Billable expenses</field>
     <field name="res_model">hr.expense</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="domain">[('billable','=',True),('state','=','posted')]</field>
     <field name="search_view_id" ref="claim_search" />
   </record>
@@ -408,7 +428,7 @@
   <record id="action_unpaid" model="ir.actions.act_window">
     <field name="name">Reimbursements due</field>
     <field name="res_model">hr.expense</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="domain">[('state','=','posted'),('payable_line_id','!=',False),('payable_line_id.full_reconcile_id','=',False)]</field>
     <field name="search_view_id" ref="claim_search"/>
   </record>

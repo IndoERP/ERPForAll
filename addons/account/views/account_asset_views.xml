@@ -443,11 +443,31 @@
       </form>
     </field>
   </record>
+  <record id="account_asset_pivot" model="ir.ui.view">
+    <field name="name">account.asset.pivot</field>
+    <field name="model">account.asset</field>
+    <field name="arch" type="xml">
+      <pivot string="Asset Acquisitions" display_quantity="1">
+        <field name="category_id" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="account_asset_graph" model="ir.ui.view">
+    <field name="name">account.asset.graph</field>
+    <field name="model">account.asset</field>
+    <field name="arch" type="xml">
+      <graph string="Asset Acquisitions" type="bar">
+        <field name="acquisition_date" interval="quarter"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_account_asset" model="ir.actions.act_window">
     <field name="group_ids" eval="[Command.link(ref('account.group_account_readonly'))]"/>
     <field name="name">Assets &amp; CIP</field>
     <field name="res_model">account.asset</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="view_account_asset_list"/>
     <field name="search_view_id" ref="view_account_asset_search"/>
   </record>

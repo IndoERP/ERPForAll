@@ -326,16 +326,36 @@
       </form>
     </field>
   </record>
+  <record id="membership_entry_pivot" model="ir.ui.view">
+    <field name="name">membership.entry.pivot</field>
+    <field name="model">membership.entry</field>
+    <field name="arch" type="xml">
+      <pivot string="Membership Activity" display_quantity="1">
+        <field name="program_id" type="row"/>
+        <field name="kind" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="membership_entry_graph" model="ir.ui.view">
+    <field name="name">membership.entry.graph</field>
+    <field name="model">membership.entry</field>
+    <field name="arch" type="xml">
+      <graph string="Membership Activity" type="bar">
+        <field name="date" interval="month"/>
+        <field name="kind"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_ledger" model="ir.actions.act_window">
     <field name="name">Member Ledger</field>
     <field name="res_model">membership.entry</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="ledger_list" />
   </record>
   <record id="action_redemptions" model="ir.actions.act_window">
     <field name="name">Redemptions</field>
     <field name="res_model">membership.entry</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="ledger_list" />
     <field name="domain">[('kind','in',['reward','point_voucher'])]</field>
   </record>
@@ -398,10 +418,29 @@
       </search>
     </field>
   </record>
+  <record id="membership_settlement_pivot" model="ir.ui.view">
+    <field name="name">membership.settlement.pivot</field>
+    <field name="model">membership.settlement</field>
+    <field name="arch" type="xml">
+      <pivot string="Membership Settlements" display_quantity="1">
+        <field name="program_id" type="row"/>
+        <field name="date" type="col" interval="quarter"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="membership_settlement_graph" model="ir.ui.view">
+    <field name="name">membership.settlement.graph</field>
+    <field name="model">membership.settlement</field>
+    <field name="arch" type="xml">
+      <graph string="Membership Settlements" type="line">
+        <field name="date" interval="month"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_settlements" model="ir.actions.act_window">
     <field name="name">Network Settlement</field>
     <field name="res_model">membership.settlement</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="view_id" ref="settlements_list" />
     <field name="search_view_id" ref="settlements_search" />
   </record>

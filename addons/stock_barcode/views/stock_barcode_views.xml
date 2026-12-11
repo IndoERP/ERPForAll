@@ -135,10 +135,30 @@
     </field>
   </record>
 
+  <record id="action_stock_barcode_session_analysis_pivot" model="ir.ui.view">
+    <field name="name">stock.barcode.session.pivot.action_stock_barcode_session</field>
+    <field name="model">stock.barcode.session</field>
+    <field name="arch" type="xml">
+      <pivot string="Scanning Sessions" display_quantity="1">
+        <field name="mode" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="action_stock_barcode_session_analysis_graph" model="ir.ui.view">
+    <field name="name">stock.barcode.session.graph.action_stock_barcode_session</field>
+    <field name="model">stock.barcode.session</field>
+    <field name="arch" type="xml">
+      <graph string="Scanning Sessions" type="bar">
+        <field name="create_date" interval="month"/>
+        <field name="mode"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_stock_barcode_session" model="ir.actions.act_window">
     <field name="name">Barcode Scanning</field>
     <field name="res_model">stock.barcode.session</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="target">current</field>
     <field name="search_view_id" ref="view_stock_barcode_session_search"/>
   </record>

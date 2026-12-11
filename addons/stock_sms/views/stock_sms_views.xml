@@ -61,10 +61,30 @@
     </field>
   </record>
 
+  <record id="action_stock_delivery_notification_analysis_pivot" model="ir.ui.view">
+    <field name="name">stock.delivery.notification.pivot.action_stock_delivery_notification</field>
+    <field name="model">stock.delivery.notification</field>
+    <field name="arch" type="xml">
+      <pivot string="Delivery Notifications" display_quantity="1">
+        <field name="channel" type="row"/>
+        <field name="state" type="col"/>
+      </pivot>
+    </field>
+  </record>
+  <record id="action_stock_delivery_notification_analysis_graph" model="ir.ui.view">
+    <field name="name">stock.delivery.notification.graph.action_stock_delivery_notification</field>
+    <field name="model">stock.delivery.notification</field>
+    <field name="arch" type="xml">
+      <graph string="Delivery Notifications" type="bar">
+        <field name="sent_at" interval="month"/>
+        <field name="state"/>
+      </graph>
+    </field>
+  </record>
   <record id="action_stock_delivery_notification" model="ir.actions.act_window">
     <field name="name">Delivery Notifications</field>
     <field name="res_model">stock.delivery.notification</field>
-    <field name="view_mode">list,form</field>
+    <field name="view_mode">list,form,pivot,graph</field>
     <field name="target">current</field>
     <field name="search_view_id" ref="view_stock_delivery_notification_search"/>
   </record>
