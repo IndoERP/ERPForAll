@@ -86,6 +86,7 @@ class DebugCacheTests(unittest.TestCase):
         scripts.mkdir(parents=True)
         shutil.copy2(script, scripts)
         shutil.copy2(script.with_name("install.sh"), scripts)
+        shutil.copy2(script.with_name("install-profile.sh"), scripts)
         (root / ".cargo").mkdir()
         (root / "src").mkdir()
         (root / "src/lib.rs").touch()

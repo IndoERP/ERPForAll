@@ -1,15 +1,43 @@
 # Installing ERPForAll
 
-This guide takes you from a fresh checkout to a running server with the web client, on one machine.
+| Path | Artifact | Database |
+| --- | --- | --- |
+| [Linux binary](#linux-binary) | Published Linux amd64 bundle with matching addons and browser assets | Local PostgreSQL 18 or a PostgreSQL container |
+| [Docker](docker-image.md) | Public `ghcr.io/indoerp/erpforall` runtime image | PostgreSQL 18 in the same Compose project |
+| [Source installation](#source-installation) | Build the checkout with Cargo and the project's web toolchain | Local PostgreSQL 18 or a PostgreSQL container |
 
-**The short way.** On Linux x86_64 or macOS arm64, `scripts/install.sh` runs every step below for you and starts a
-server with demo data:
+All three installers create a single-node demo with a generated administrator password. Open <http://127.0.0.1:8069/erp> after the readiness check passes.
+
+## Linux binary
+
+Use Linux x86_64 with Bash, Python 3.8 or newer and curl. The RC1 native binary requires glibc 2.35 and a libstdc++ runtime exporting `GLIBCXX_3.4.29`, as provided by Ubuntu 22.04. Supply an existing PostgreSQL 18 server and its `psql` client, or let the installer start PostgreSQL through Docker. For macOS, use the Docker image with amd64 support or the native source build on Apple Silicon.
+
+From a checkout, run the following command. For an installation without a checkout, download the two scripts as shown in the [quick start](../README.md#linux-binary).
 
 ```sh
-scripts/install.sh            # build, PostgreSQL 18 (a local server you name, or a Docker container), database,
-                              # web client, demo data, server on http://127.0.0.1:8069/erp
-scripts/install.sh --help     # flags: --state-dir, --port, --db-name, --pg-user, --modules, --dry-run, ...
-scripts/install.sh --reset --yes   # remove only what it created
+scripts/install.sh --binary
+```
+
+The downloader verifies the native archive against the published SHA-256 checksum before installing it under `~/.erpforall/binary/release/`. The application, addons and web assets stay together. A subsequent run reuses the installed release. To pin the first install, pass `--tag` with a public release tag such as `v1.0.0-rc.1`. For an existing installation, follow the [upgrade procedure](deployment.md#upgrades) before changing application versions.
+
+| Common option | Example |
+| --- | --- |
+| Inspect the steps without writing files | `scripts/install.sh --binary --dry-run` |
+| Use an existing PostgreSQL administrator | `scripts/install.sh --binary --pg-user postgres --pg-host 127.0.0.1 --pg-port 5432` |
+| Choose the demo modules or HTTP port | `scripts/install.sh --binary --modules contacts,purchase --port 8070` |
+| Keep state in a specific directory | `scripts/install.sh --binary --state-dir /absolute/path/to/demo` |
+
+The RC1 bundle was verified on Ubuntu 22.04 with PostgreSQL 18. The default demo modules installed, an administrator signed in and a second installer run reused the same database.
+
+The administrator password is in `private/admin-password` under the chosen state directory. Run the installer again with the same state directory to restart. To remove a disposable installation and its database, first review `scripts/install.sh --binary --reset --dry-run`, then use `--reset --yes` with the same state and PostgreSQL connection options.
+
+## Source installation
+
+From a full checkout on Linux x86_64 or macOS arm64, use the source installer:
+
+```sh
+scripts/install.sh --source
+scripts/install.sh --source --help
 ```
 
 Three flags help while you work on the checkout:
@@ -39,7 +67,7 @@ ERPForAll is in early development. Every command in this guide was checked again
 `erp --help`; the sequence from "Create the roles and the database" to "Start the server" was also run end to end on a
 Linux x86_64 machine with PostgreSQL 18. Where a step was not run, the text says so.
 
-## Prerequisites
+## Source prerequisites
 
 - A Unix-like system. The server checks Unix file permissions on its secret files, so Windows is not supported.
   The web toolchain script supports Linux x86_64 and macOS arm64.

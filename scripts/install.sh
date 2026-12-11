@@ -6,7 +6,8 @@
 # Run `scripts/install.sh --help` for the flags.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(dirname "$SCRIPT_DIR")"
 
 # Business modules installed with demo data after the base. Chosen from the applications the README lists as
 # working: accounting (account, account_reporting), inventory (stock), sales (sale, sale_management),
@@ -15,9 +16,21 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEFAULT_MODULES="contacts approvals hr account account_reporting stock sale sale_management purchase sale_stock purchase_stock account_mail purchase_mail stock_mail product_mail"
 
 STATE="${ERPFORALL_LOCAL_STATE:-$HOME/.erpforall/local}"
+INSTALL_MODE=source
+RELEASE_TAG=""
 PORT=8069
 DB_NAME=erpforall_local
 CONTAINER=erpforall-local-postgres
+case "${1:-}" in
+  --docker) shift; exec bash "$SCRIPT_DIR/install-docker.sh" "$@" ;;
+  --source) shift ;;
+  --binary)
+    shift
+    INSTALL_MODE=binary
+    STATE="${ERPFORALL_LOCAL_STATE:-$HOME/.erpforall/binary}"
+    DB_NAME=erpforall_binary
+    CONTAINER=erpforall-binary-postgres ;;
+esac
 MODULES="$DEFAULT_MODULES"
 PROFILE=""
 ARG_PROFILE=""
@@ -37,10 +50,15 @@ CURRENT_STEP="start"
 
 usage() {
   cat <<'EOF'
-Usage: scripts/install.sh [flags]
+Usage: scripts/install.sh [--binary | --docker | --source] [flags]
 
-Builds ERPForAll, creates a PostgreSQL 18 database with demo data, builds the web client and starts the
-server on http://127.0.0.1:8069 . Run it from a checkout. Supported: Linux x86_64 and macOS arm64.
+  --binary  Download and verify the Linux x86_64 release with its addons and web UI.
+            Use --tag TAG to pin a release. Default state: ~/.erpforall/binary.
+  --docker  Run the published image and PostgreSQL with Docker. See --docker --help.
+  --source  Build from the checkout (the default when no mode is given).
+
+The binary and source installers create a PostgreSQL 18 demo database and serve the UI
+at http://127.0.0.1:8069/erp. The source build supports Linux x86_64 and macOS arm64.
 A second run reuses the state and only starts what is not running.
 
 PostgreSQL 18 is taken from, in this order:
@@ -52,16 +70,17 @@ PostgreSQL 18 is taken from, in this order:
 It never touches a database, role or container it did not create.
 
 Flags:
-  --state-dir DIR     where everything it owns lives (default ~/.erpforall/local, or ERPFORALL_LOCAL_STATE)
+  --state-dir DIR     private state (source: ~/.erpforall/local; binary: ~/.erpforall/binary)
   --port N            server port on 127.0.0.1 (default 8069)
   --db-name NAME      database name; the roles are NAME_owner, NAME_web, NAME_node, NAME_maint
-                      (default erpforall_local)
+                      (source: erpforall_local; binary: erpforall_binary)
   --pg-user USER      superuser of an existing PostgreSQL 18 (selects option 1; also PGUSER)
   --pg-host HOST      its TCP host (also PGHOST); a socket directory is not accepted
   --pg-port PORT      its port (also PGPORT)
-  --pg-container NAME name of the container of option 2 (default erpforall-local-postgres)
+  --pg-container NAME PostgreSQL container name (source: erpforall-local-postgres;
+                      binary: erpforall-binary-postgres)
   --modules LIST      comma- or space-separated modules to install with demo data
-                      (default: contacts hr account account_reporting stock sale sale_management purchase
+                      (default: contacts approvals hr account account_reporting stock sale sale_management purchase
                       sale_stock purchase_stock account_mail purchase_mail stock_mail product_mail)
   --fast              build with Cargo's incremental `local` profile (the default for a new install:
                       faster rebuilds, smaller cache, slower server)
@@ -94,6 +113,7 @@ trap on_exit EXIT
 need_value() { [ "$#" -ge 2 ] && [ -n "$2" ] || { printf 'install: %s needs a value (try --help)\n' "$1" >&2; exit 2; }; }
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --tag) need_value "$@"; RELEASE_TAG="$2"; shift 2 ;;
     --state-dir) need_value "$@"; STATE="$2"; shift 2 ;;
     --port) need_value "$@"; ARG_PORT="$2"; shift 2 ;;
     --db-name) need_value "$@"; ARG_DB="$2"; shift 2 ;;
@@ -113,6 +133,11 @@ while [ "$#" -gt 0 ]; do
     *) printf 'install: unknown flag %s (try --help)\n' "$1" >&2; exit 2 ;;
   esac
 done
+if [ "$INSTALL_MODE" = binary ]; then
+  [ -z "$ARG_PROFILE" ] && [ "$REBUILD" = 0 ] && [ "$CLEAN_CACHE" = 0 ] || die "build flags require --source"
+elif [ -n "$RELEASE_TAG" ]; then
+  die "--tag requires --binary; select a Git revision to build from source"
+fi
 [ -z "$ARG_PORT" ] || PORT="$ARG_PORT"
 [ -z "$ARG_DB" ] || DB_NAME="$ARG_DB"
 [ -z "$ARG_CONTAINER" ] || CONTAINER="$ARG_CONTAINER"
@@ -123,7 +148,9 @@ printf '%s' "$DB_NAME" | grep -Eq '^[a-z][a-z0-9_]{0,40}$' \
 printf '%s' "$CONTAINER" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]{0,60}$' || die "--pg-container '$CONTAINER' is not a valid container name"
 for m in $MODULES; do printf '%s' "$m" | grep -Eq '^[a-z][a-z0-9_]*$' || die "--modules: '$m' is not a module name"; done
 case "$STATE$ROOT" in *"'"*|*[[:space:]]*) die "the state directory and the checkout path must not contain spaces or quotes (server.toml quotes paths); got state '$STATE', checkout '$ROOT'" ;; esac
-case "$STATE" in /*) ;; *) die "--state-dir must be an absolute path, got '$STATE'" ;; esac
+while [[ "$STATE" == */ && "$STATE" != / ]]; do STATE="${STATE%/}"; done
+case "$STATE" in /|*/../*|*/..|*/./*|*/.) die "use a dedicated absolute state directory without relative components" ;;
+  /*) ;; *) die "--state-dir must be an absolute path, got '$STATE'" ;; esac
 
 # ---- state --------------------------------------------------------------------------------------
 PRIV="$STATE/private"
@@ -145,22 +172,26 @@ secret_write() { ( umask 077; cat > "$1" ); chmod 600 "$1"; }
 rand_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
 PG_MODE=""; PG_HOST=""; PG_PORT=""; PG_VOLUME=""; PG_CREATED=""; DATABASE_PHASE=""; BUILD_SECONDS=""; BUILD_PROFILE=""
+SAVED_INSTALL_MODE=source
 if [ -f "$STATE_FILE" ]; then
   prev_db="$DB_NAME"; prev_port="$PORT"
   # shellcheck disable=SC1090
   . "$STATE_FILE"
+  [ "$SAVED_INSTALL_MODE" = "$INSTALL_MODE" ] || die "$STATE belongs to a $SAVED_INSTALL_MODE installation; use --$SAVED_INSTALL_MODE or another --state-dir"
   [ -z "$ARG_DB" ] || [ "$ARG_DB" = "$DB_NAME" ] || die "$STATE was installed with database $DB_NAME; use --reset first to change it (asked for $ARG_DB)"
   [ -z "$ARG_PORT" ] || [ "$ARG_PORT" = "$PORT" ] || die "$STATE was installed with port $PORT; use --reset first to change it (asked for $ARG_PORT)"
   : "$prev_db$prev_port"
 fi
 ROLE_OWNER="${DB_NAME}_owner"; ROLE_WEB="${DB_NAME}_web"; ROLE_NODE="${DB_NAME}_node"; ROLE_MAINT="${DB_NAME}_maint"
 CFG="$PRIV/server.toml"
-# shellcheck source=scripts/install-profile.sh
-. "$ROOT/scripts/install-profile.sh"
 # Reset does not need a binary, including on an ambiguous legacy install.
-if [ "$RESET" = 1 ]; then
+if [ "$INSTALL_MODE" = binary ]; then
+  PROFILE=binary
+elif [ "$RESET" = 1 ]; then
   PROFILE=release
 else
+  # shellcheck source=scripts/install-profile.sh
+  . "$ROOT/scripts/install-profile.sh"
   PROFILE="$(select_install_profile "$ARG_PROFILE" "$BUILD_PROFILE" "$DATABASE_PHASE" "$ROOT")" \
     || die "Cannot identify the previous build profile; use --rebuild --fast or --rebuild --release."
 fi
@@ -171,10 +202,21 @@ fi
 CARGO_PROFILE_DIR="$PROFILE"
 ERP="$ROOT/target/$CARGO_PROFILE_DIR/erp"
 ERP_UI_COMPILER_BIN="$ROOT/target/$CARGO_PROFILE_DIR/erp-ui-compile"
+ADDONS_DIR="$STATE/addons"
+ASSETS_MANIFEST="$ROOT/web/dist/human-ui/manifest.json"
+if [ "$INSTALL_MODE" = binary ]; then
+  BUNDLE="$STATE/release"
+  ERP="$BUNDLE/bin/erp"
+  ADDONS_DIR="$BUNDLE/addons"
+  ASSETS_MANIFEST="$BUNDLE/assets/manifest.json"
+fi
 
 # ---- platform and helpers -----------------------------------------------------------------------
 OS="${ERPFORALL_INSTALL_UNAME_S:-$(uname -s)}"   # the two overrides let a test name another platform
 ARCH="${ERPFORALL_INSTALL_UNAME_M:-$(uname -m)}"
+if [ "$INSTALL_MODE" = binary ] && [ "$OS/$ARCH" != Linux/x86_64 ]; then
+  die "the native bundle requires Linux x86_64; use --docker with linux/amd64 support, or --source on macOS arm64"
+fi
 case "$OS/$ARCH" in
   Linux/x86_64|Darwin/arm64) ;;
   *) die "unsupported platform $OS/$ARCH. Supported: Linux x86_64 and macOS arm64 (Windows is not supported)." ;;
@@ -182,7 +224,7 @@ esac
 
 host_ram_bytes() {
   if [ "$OS" = Darwin ]; then sysctl -n hw.memsize
-  else awk '/^MemTotal:/ { print $2 * 1024 }' /proc/meminfo; fi
+  else awk '/^MemTotal:/ { printf "%.0f\n", $2 * 1024 }' /proc/meminfo; fi
 }
 port_in_use() { ( exec 3<>"/dev/tcp/127.0.0.1/$1" ) 2>/dev/null; }
 free_port() { local p="$1"; while port_in_use "$p"; do p=$((p + 1)); done; printf '%s' "$p"; }
@@ -211,6 +253,11 @@ need() { # command, how to get it
 }
 check_prereqs() {
   step "1/8 Checking the platform ($OS $ARCH) and the tools"
+  if [ "$INSTALL_MODE" = binary ]; then
+    need python3 "Install Python 3 to download and verify the release."
+    need curl "Install curl for readiness and sign-in checks."
+    return 0
+  fi
   if [ -d "$HOME/.cargo/bin" ]; then PATH="$HOME/.cargo/bin:$PATH"; fi
   need git "Install git (for example: apt-get install git, or xcode-select --install)."
   need rsync "Install rsync (for example: apt-get install rsync)."
@@ -279,6 +326,15 @@ build_binaries() {
   say "  build time: ${BUILD_SECONDS}s ($first)"
 }
 
+prepare_binary_release() {
+  step "3/8 Verifying the Linux release and its web assets"
+  dry "verify SHA-256 and install the binary, addons and web assets in $BUNDLE" && return 0
+  local args=(--dest "$BUNDLE")
+  [ -z "$RELEASE_TAG" ] || args+=(--tag "$RELEASE_TAG")
+  python3 "$SCRIPT_DIR/fetch-release.py" "${args[@]}"
+  "$ERP" --help >/dev/null || die "the release binary cannot run on this host; see docs/install.md"
+}
+
 # ---- 4. web client ------------------------------------------------------------------------------
 build_web() {
   local client_addons=all   # every addon with client code; the build script owns the list
@@ -295,10 +351,11 @@ build_web() {
 # ---- 5. state directory, secrets, addons, configuration -----------------------------------------
 prepare_state() {
   step "5/8 Writing the state directory $STATE"
-  dry "mkdir $PRIV (700); generate role passwords and the admin password (mode 600); copy addons/ without node_modules and target; write server.toml" && return 0
+  dry "generate private role and admin credentials, write server.toml and use addons from $ADDONS_DIR" && return 0
   mkdir -p "$STATE"; chmod 700 "$STATE"
   mkdir -p "$PRIV"; chmod 700 "$PRIV"
   set_state DB_NAME "$DB_NAME"; set_state PORT "$PORT"; set_state PG_MODE "$PG_MODE"
+  set_state SAVED_INSTALL_MODE "$INSTALL_MODE"
   set_state PG_HOST "$PG_HOST"; set_state CONTAINER "$CONTAINER"; set_state PG_VOLUME "$PG_VOLUME"
   set_state BUILD_PROFILE "$PROFILE"
   chmod 600 "$STATE_FILE"
@@ -312,9 +369,9 @@ prepare_state() {
   [ -f "$PRIV/admin-password" ] || rand_hex 24 | secret_write "$PRIV/admin-password"
   [ "$PG_MODE" != docker ] || [ -f "$PRIV/pg.env" ] || printf 'POSTGRES_PASSWORD=%s\n' "$(rand_hex 24)" | secret_write "$PRIV/pg.env"
   # The server refuses a tree with symbolic links; pnpm links under addons/web/static/node_modules.
-  sync_addons
-  if [ -n "$(find "$STATE/addons" -type l | head -1)" ]; then
-    die "the copy of addons/ in $STATE/addons still holds symbolic links ($(find "$STATE/addons" -type l | head -3 | tr '\n' ' ')); the server refuses them. Remove the links from addons/ in the checkout and run again."
+  if [ "$INSTALL_MODE" = source ]; then
+    sync_addons
+    [ -z "$(find "$ADDONS_DIR" -type l -print -quit)" ] || die "the copy in $ADDONS_DIR contains a symbolic link; the server requires an addon tree without links"
   fi
   local ram soft=""
   ram="$(host_ram_bytes)"
@@ -326,9 +383,9 @@ prepare_state() {
   fi
   { printf "database = '%s'\ndatabase_url_file = 'request-url'\nowner_database_url_file = 'owner-url'\nnode_database_url_file = 'node-url'\n" "$DB_NAME"
     printf "bind = '127.0.0.1:%s'\npublic_origin = 'http://127.0.0.1:%s'\nproxy_mode = 'direct'\n" "$PORT" "$PORT"
-    printf "addons_path = ['%s']\nassets_manifest = '%s'\n" "$STATE/addons" "$ROOT/web/dist/human-ui/manifest.json"
+    printf "addons_path = ['%s']\nassets_manifest = '%s'\n" "$ADDONS_DIR" "$ASSETS_MANIFEST"
     [ -z "$soft" ] || printf '\n[startup_limits]\n"process.memory_soft_bytes" = %s\n' "$soft"; } | secret_write "$CFG"
-  say "  wrote $PRIV (mode 600 files), $STATE/addons, $CFG"
+  say "  wrote $PRIV (mode 600 files) and $CFG; addons: $ADDONS_DIR"
 }
 
 # ---- 6. PostgreSQL: start it, create the roles and the database ---------------------------------
@@ -392,9 +449,9 @@ init_database() {
   "$ERP" db init --config "$CFG" --admin-login admin --admin-password-file "$PRIV/admin-password" --with-demo
   ( export DATABASE_URL; DATABASE_URL="$(cat "$PRIV/owner-url")"
     # shellcheck disable=SC2086
-    "$ERP" module install -d "$DB_NAME" $MODULES --addons-path "$STATE/addons" --dry-run
+    "$ERP" module install -d "$DB_NAME" $MODULES --addons-path "$ADDONS_DIR" --dry-run
     # shellcheck disable=SC2086
-    "$ERP" module install -d "$DB_NAME" $MODULES --addons-path "$STATE/addons"
+    "$ERP" module install -d "$DB_NAME" $MODULES --addons-path "$ADDONS_DIR"
     "$ERP" db publish-grants --config "$CFG"
     "$ERP" cluster login-selection publish -d "$DB_NAME" --maintenance-role "$ROLE_MAINT" --request-role "$ROLE_WEB"
     "$ERP" db publish-grants --config "$CFG" )
@@ -443,8 +500,8 @@ start_server() {
 }
 
 finish() {
-  printf '\nERPForAll is running.\n  URL:       http://127.0.0.1:%s/erp\n  Login:     admin\n  Password:  in %s (mode 600, not printed)\n  Log:       %s\n  Stop:      kill "$(cat %s)"\n  Start:     scripts/install.sh   (again, from this checkout)\n  Remove:    scripts/install.sh --reset --yes\n' \
-    "$PORT" "$PRIV/admin-password" "$STATE/server.log" "$STATE/server.pid"
+  printf '\nERPForAll is running.\n  URL:       http://127.0.0.1:%s/erp\n  Login:     admin\n  Password:  in %s (mode 600, not printed)\n  Log:       %s\n  Stop:      kill "$(cat %q)"\n  Start:     bash %q --%s --state-dir %q\n' \
+    "$PORT" "$PRIV/admin-password" "$STATE/server.log" "$STATE/server.pid" "$SCRIPT_DIR/install.sh" "$INSTALL_MODE" "$STATE"
   [ -z "$BUILD_SECONDS" ] || printf '  Build:     %ss\n' "$BUILD_SECONDS"
 }
 
@@ -458,8 +515,9 @@ do_reset() {
     if [ "$PG_MODE" = docker ]; then say "  the container $CONTAINER and the volume $PG_VOLUME (all its data)"
     else say "  from the PostgreSQL server at $PG_HOST:$PG_PORT: the database $DB_NAME and the roles $ROLE_OWNER $ROLE_WEB $ROLE_NODE $ROLE_MAINT"; fi
   fi
-  say "  in $STATE: private/ addons/ server.log server.pid state.env"
-  say "  left alone: the build outputs in the checkout (target/, web/node_modules, web/dist) and the pinned Node and pnpm under ~/.erpforall/toolchain"
+  say "  in $STATE: private/ server.log server.pid state.env"
+  if [ "$INSTALL_MODE" = binary ]; then say "  the installed binary release at $BUNDLE"
+  else say "  the installed addons in $ADDONS_DIR"; fi
   [ "$DRY" = 0 ] || { say "(dry run: nothing removed)"; return 0; }
   [ "$YES" = 1 ] || die "add --yes to remove the items above"
   if [ -n "$pid" ]; then
@@ -482,7 +540,9 @@ DROP ROLE IF EXISTS "$ROLE_OWNER";
 DROP ROLE IF EXISTS "$ROLE_MAINT";
 SQL
   fi
-  rm -rf "$PRIV" "$STATE/addons" "$STATE/server.log" "$STATE/server.pid" "$STATE_FILE"
+  rm -rf "$PRIV" "$STATE/server.log" "$STATE/server.pid" "$STATE_FILE"
+  if [ "$INSTALL_MODE" = binary ]; then rm -rf "$BUNDLE"
+  else rm -rf "$ADDONS_DIR"; fi
   rmdir "$STATE" 2>/dev/null || true
   say "removed."
 }
@@ -555,6 +615,10 @@ if [ "$DATABASE_PHASE" = done ]; then
   step "Reusing the installation in $STATE"
   need curl "Install curl (for example: apt-get install curl ca-certificates)."
   if [ "$DRY" = 1 ]; then say "  [dry-run] start PostgreSQL ($PG_MODE) if stopped; start the server if stopped"; exit 0; fi
+  if [ "$INSTALL_MODE" = binary ]; then
+    [ -d "$BUNDLE" ] || die "the installed release is missing at $BUNDLE; restore its matching bundle before starting this database"
+    prepare_binary_release
+  fi
   [ -x "$ERP" ] || die "$ERP is missing (the checkout was cleaned?). Run scripts/install.sh --reset --yes and install again."
   start_postgres
   start_server
@@ -564,9 +628,16 @@ if [ "$DATABASE_PHASE" = done ]; then
 fi
 DATABASE_FRESH=1
 check_prereqs
+if [ "$DRY" = 0 ] && port_in_use "$PORT"; then
+  die "port $PORT on 127.0.0.1 is in use; choose another --port before installing"
+fi
 choose_postgres
-build_binaries
-build_web
+if [ "$INSTALL_MODE" = binary ]; then
+  prepare_binary_release
+else
+  build_binaries
+  build_web
+fi
 prepare_state
 setup_postgres
 init_database
