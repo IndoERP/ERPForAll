@@ -4,7 +4,7 @@ use erp_fields::Decimal;
 
 use super::*;
 
-async fn product(tx: &mut Transaction, name: &str, kind: &str, policy: &str) -> i64 {
+pub(super) async fn product(tx: &mut Transaction, name: &str, kind: &str, policy: &str) -> i64 {
     tx.env()
         .records("product.product")
         .unwrap()
@@ -35,7 +35,12 @@ async fn line(tx: &mut Transaction, order: &Records, vals: RawVals) -> erp_field
     .await
 }
 
-async fn product_line(tx: &mut Transaction, order: &Records, product: i64, qty: i32) -> Records {
+pub(super) async fn product_line(
+    tx: &mut Transaction,
+    order: &Records,
+    product: i64,
+    qty: i32,
+) -> Records {
     line(
         tx,
         order,

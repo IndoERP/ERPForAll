@@ -44,6 +44,10 @@ pub use erp_fields::html::{
     SanitizePolicy as HtmlSanitizePolicy,
 };
 
+/// Canonical origin supplied by the serving configuration for links in outgoing documents.
+#[cfg(not(target_family = "wasm"))]
+pub struct PublicOrigin(pub String);
+
 mod descriptor;
 
 pub use descriptor::{DESCRIBE_SCHEMA, describe};

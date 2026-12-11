@@ -153,7 +153,18 @@ impl GenerationAttachments {
         Ok(())
     }
     pub(crate) fn get<T: Any + Send + Sync>(&self) -> Result<Arc<T>> {
-        self.values.get(&TypeId::of::<T>()).cloned().ok_or_else(|| Error::programming("required generation attachment is unavailable; compose this registry before serving requests"))?
-            .downcast::<T>().map_err(|_| Error::programming("generation attachment type invariant violated"))
+        self.optional::<T>()?.ok_or_else(|| Error::programming("required generation attachment is unavailable; compose this registry before serving requests"))
+    }
+
+    pub(crate) fn optional<T: Any + Send + Sync>(&self) -> Result<Option<Arc<T>>> {
+        self.values
+            .get(&TypeId::of::<T>())
+            .cloned()
+            .map(|value| {
+                value.downcast::<T>().map_err(|_| {
+                    Error::programming("generation attachment type invariant violated")
+                })
+            })
+            .transpose()
     }
 }

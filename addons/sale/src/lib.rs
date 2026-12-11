@@ -37,6 +37,7 @@ pub mod order;
 pub mod order_ops;
 pub mod order_status;
 mod partner_product_buttons;
+mod portal;
 pub mod product;
 pub mod report;
 pub mod res_groups;

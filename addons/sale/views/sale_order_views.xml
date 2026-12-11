@@ -388,4 +388,8 @@ The total with taxes and
       </form>
     </field>
   </record>
+  <record id="portal_quotations_action" model="ir.actions.client">
+    <field name="name">My Quotations</field>
+    <field name="tag">sale.my_quotations</field>
+  </record>
 </erp>

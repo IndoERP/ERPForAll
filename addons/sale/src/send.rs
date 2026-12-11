@@ -137,7 +137,7 @@ impl SaleQuotationSend {
             }
             if names.iter().any(|n| n == "subject" || n == "body") {
                 let lang = external_compose::partner_language(tx, partner_id).await?;
-                let (subject, body) = external_compose::document_text(
+                let (subject, mut body) = external_compose::document_text(
                     tx,
                     "quotation",
                     lang.as_deref(),
@@ -145,6 +145,25 @@ impl SaleQuotationSend {
                     &total,
                 )
                 .await?;
+                if names.iter().any(|key| key == "body")
+                    && !values.contains_key("body")
+                    && !matches!(
+                        this.env().context().get("default_is_proforma"),
+                        Some(Value::Bool(true))
+                    )
+                    && matches!(order.cell(tx, "state").await?, Cell::Str(ref state) if matches!(state.as_ref(), "draft" | "sent"))
+                    && order.cell(tx, "require_signature").await? == Cell::Bool(true)
+                    && crate::settings::read_bool(tx, crate::settings::PORTAL_CONFIRMATION_SIGN)
+                        .await?
+                {
+                    if let Some(link) = crate::portal::quotation_link(tx, &order).await? {
+                        body.push_str(&format!(
+                            "\n\nReview your quotation and sign in to accept it:\n{link}"
+                        ));
+                    } else {
+                        body.push_str("\n\nSign in to your customer portal and open My Quotations to review this offer.");
+                    }
+                }
                 for (key, text) in [("subject", subject), ("body", body)] {
                     if names.iter().any(|n| n == key) {
                         values
@@ -403,30 +422,7 @@ impl SaleOrderSignWizard {
         tx.savepoint(async |tx| {
             tx.flush().await?;
             order.lock_for_update(tx, true).await?;
-            let state = order.cell(tx, "state").await?;
-            if !matches!(state, Cell::Str(ref s) if matches!(s.as_ref(), "draft" | "sent")) {
-                return Err(Error::user(
-                    "Only draft or sent quotations can be signed and confirmed.",
-                ));
-            }
-            if order.cell(tx, "locked").await? == Cell::Bool(true) {
-                return Err(Error::user("Locked sales orders cannot be re-signed."));
-            }
-            let now = DateTime::now();
-            let mut vals = RawVals::new();
-            vals.insert("signed_by".into(), Cell::Str(signer.into()));
-            vals.insert("signed_on".into(), Cell::DateTime(now));
-            order.write_base(tx, vals).await?;
-
-            let _: () = order.call(tx, "action_confirm", ()).await?;
-            let pay_note = pay_ref
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .map(|r| format!(" (Payment ref: {r})"))
-                .unwrap_or_default();
-            let msg = format!("Quotation digitally signed and accepted by {signer}{pay_note}.");
-            let req = PostRequest::new(Body::Text(msg));
-            let _: Posted = order.call(tx, "message_post", (req,)).await?;
+            sign_locked_order(tx, &order, signer, pay_ref.as_deref()).await?;
             wizard.as_records().unlink(tx).await
         })
         .await?;
@@ -440,6 +436,40 @@ impl SaleOrderSignWizard {
             },
         }))))
     }
+}
+
+/// Persist acceptance, run all installed confirmation hooks and post the customer-visible result.
+/// Both callers authorize and lock the exact quotation in the surrounding savepoint.
+pub(super) async fn sign_locked_order(
+    tx: &mut Transaction,
+    order: &Records,
+    signer: &str,
+    pay_ref: Option<&str>,
+) -> Result<()> {
+    let state = order.cell(tx, "state").await?;
+    if !matches!(state, Cell::Str(ref s) if matches!(s.as_ref(), "draft" | "sent")) {
+        return Err(Error::user(
+            "Only draft or sent quotations can be signed and confirmed.",
+        ));
+    }
+    if order.cell(tx, "locked").await? == Cell::Bool(true) {
+        return Err(Error::user("Locked sales orders cannot be re-signed."));
+    }
+    let now = tx.now().unwrap_or_else(DateTime::now);
+    let mut vals = RawVals::new();
+    vals.insert("signed_by".into(), Cell::Str(signer.into()));
+    vals.insert("signed_on".into(), Cell::DateTime(now));
+    order.write_base(tx, vals).await?;
+
+    let _: () = order.call(tx, "action_confirm", ()).await?;
+    let pay_note = pay_ref
+        .filter(|s| !s.trim().is_empty())
+        .map(|r| format!(" (Payment ref: {r})"))
+        .unwrap_or_default();
+    let msg = format!("Quotation digitally signed and accepted by {signer}{pay_note}.");
+    let req = PostRequest::new(Body::Text(msg));
+    let _: Posted = order.call(tx, "message_post", (req,)).await?;
+    Ok(())
 }
 
 #[methods(SaleOrder, addon = "sale")]

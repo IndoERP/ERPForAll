@@ -173,6 +173,13 @@ impl Env {
         self.generation_attachments.get::<T>()
     }
 
+    /// Look up a serving capability that can be absent in a standalone ORM.
+    pub fn optional_generation_attachment<T: std::any::Any + Send + Sync>(
+        &self,
+    ) -> Result<Option<Arc<T>>> {
+        self.generation_attachments.optional::<T>()
+    }
+
     pub(crate) fn with_generation_attachments(
         mut self,
         attachments: Arc<crate::generation::GenerationAttachments>,

@@ -1,0 +1,10 @@
+.sale-portal { max-width: 56rem; margin: 1.5rem auto; padding: 0 1rem; }
+.sale-portal table { width: 100%; border-collapse: collapse; }
+.sale-portal th, .sale-portal td { padding: .65rem; border-bottom: 1px solid var(--erp-border, #b8c4ce); text-align: start; }
+.sale-portal td:last-child, .sale-portal th:last-child { text-align: end; }
+.sale-portal dl { display: grid; grid-template-columns: auto max-content; margin-inline-start: auto; max-width: 24rem; gap: .35rem; }
+.sale-portal dd { text-align: end; }
+.sale-portal form { display: grid; gap: .75rem; justify-items: start; margin-block: 1rem; }
+.sale-portal-terms { white-space: pre-line; }
+.sale-portal-list { padding: 0; list-style: none; }
+.sale-portal-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; padding-block: .5rem; }

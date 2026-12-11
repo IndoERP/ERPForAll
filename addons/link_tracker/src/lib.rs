@@ -54,7 +54,7 @@ pub fn destination(value: &str) -> Result<Url> {
 }
 
 /// Canonical public origin of the current serving generation.
-pub struct MailingOrigin(pub String);
+pub use erp_sdk::PublicOrigin as MailingOrigin;
 
 pub fn origin(tx: &Transaction) -> Result<String> {
     let base = tx.env().generation_attachment::<MailingOrigin>()?;

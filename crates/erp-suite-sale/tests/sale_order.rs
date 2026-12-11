@@ -42,6 +42,9 @@ mod report_frame;
 #[path = "sale_order/reports.rs"]
 mod reports;
 
+#[path = "sale_order/portal.rs"]
+mod portal;
+
 #[path = "sale_order/screens.rs"]
 mod screens;
 
@@ -245,6 +248,10 @@ async fn policy_orm(db: &TestDb, installed: &Orm) -> Orm {
             .env(SUPERUSER_ID, Context::new())
             .generation_attachment::<erp_views::PublishedViewTypes>()
             .unwrap(),
+    ))
+    .generation_attachment(erp_orm::GenerationAttachment::new(
+        std::sync::Arc::clone(installed.registry()),
+        std::sync::Arc::new(erp_sdk::PublicOrigin("https://erp.example.test".into())),
     ))
     .require_core_tables(erp_security::auth::core_tables())
     .require_core_tables(erp_addon_base::partner_hierarchy::core_tables())
