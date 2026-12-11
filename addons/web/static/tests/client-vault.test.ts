@@ -1,7 +1,17 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { DialogService } from "../src/client/dialog-service.js";
 import { openVaultDialog } from "../src/client/vault.js";
+
+// jsdom does not implement the native dialog methods used by DialogService.
+beforeAll(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true, value(this: HTMLDialogElement) { this.open = true; },
+  });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", {
+    configurable: true, value(this: HTMLDialogElement) { this.open = false; },
+  });
+});
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
 
