@@ -313,18 +313,20 @@ describe("application", () => {
     customer.click();
     expect(search).toHaveBeenCalledOnce();
     expect(customer.getAttribute("aria-expanded")).toBe("true");
+    const choices = () => document.getElementById(customer.getAttribute("aria-controls")!);
+    expect(choices()?.getAttribute("role")).toBe("listbox");
     if (action === "Save") root.querySelector<HTMLButtonElement>(".status-btn-save")!.click();
     else shortcut(action === "Confirm shortcut" ? "q" : "s", customer);
     await vi.waitFor(() => expect(customer.getAttribute("aria-invalid")).toBe("true"));
     finishSearch(Response.json([partner]));
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(customer.getAttribute("aria-expanded")).toBe("false");
-    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    expect(choices()).toBeNull();
     expect(calls.filter(call => /\/(?:web_save|create|action_confirm)$/.test(call.path))).toHaveLength(0);
     search.mockImplementationOnce(async () => Response.json([partner]));
     customer.click();
-    await vi.waitFor(() => expect(document.querySelector('[role="option"]')?.textContent).toBe("Demo Customer"));
-    document.querySelector<HTMLElement>('[role="option"]')!.click();
+    await vi.waitFor(() => expect(choices()?.querySelector('[role="option"]')?.textContent).toBe("Demo Customer"));
+    choices()!.querySelector<HTMLElement>('[role="option"]')!.click();
     await vi.waitFor(() => expect(root.querySelector<HTMLInputElement>("input[name=partner_id]")?.value).toBe("Demo Customer"));
   });
 
