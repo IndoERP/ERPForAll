@@ -34,9 +34,22 @@ For a digest pin use `--image ghcr.io/indoerp/erpforall@sha256:<digest>`.
 The release's `RELEASE.json` contains the digest. See the
 [release guide](release-v1.md).
 
+The default database is PostgreSQL 18. To select another published PostgreSQL
+major (18 or later) for a new installation, pass its number independently of
+the ERP tag or digest:
+
+```sh
+scripts/install.sh --docker --pg-version 19 --tag 1.0.0-rc.1 --state-dir "$HOME/.erpforall/pg19" --port 8071
+```
+
+On startup the installer checks the major reported by the database. A rerun
+without `--pg-version` uses the saved major and volume. Earlier installations
+use the `postgres:18` image recorded in their Compose file. Changing the major
+requires a separate installation and a PostgreSQL data migration.
+
 ## State, credentials and restart
 
-Each installation owns a Compose project, bridge network, PostgreSQL 18
+Each installation owns a Compose project, bridge network, PostgreSQL
 data volume, configuration volume and runtime volume. PostgreSQL uses separate
 owner, request, node and maintenance roles. The ERP runs as the image's
 unprivileged `erp` user. A non-root Nginx TCP relay shares its network
@@ -71,4 +84,5 @@ The image contains the matching native addons at `/srv/erp/addons` and
 the client asset manifest at `/srv/erp/assets/manifest.json`. For a
 disposable configured database, `scripts/smoke-docker-image.sh` checks
 readiness. To run the complete local-install smoke against a released
-image, use `scripts/tests/install-docker.sh`.
+image, use `scripts/tests/install-docker.sh`. Set `ERP_DOCKER_TEST_PG_VERSION=19`
+to exercise an explicit PostgreSQL major, a conflicting rerun and a persistent restart.

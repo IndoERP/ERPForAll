@@ -5,30 +5,32 @@ umask 077
 
 usage() {
   cat <<'EOF'
-Usage: scripts/install.sh --docker [--state-dir DIR] [--port N] [--tag TAG | --image REFERENCE]
+Usage: scripts/install.sh --docker [--state-dir DIR] [--port N] [--pg-version MAJOR] [--tag TAG | --image REFERENCE]
        bash scripts/install-docker.sh [the same options]
 
 Run ERPForAll locally using Docker Engine, Docker Compose v2 and curl.
-  --state-dir DIR  Installation settings and private credentials (default ~/.erpforall/docker)
-  --port N         Port on 127.0.0.1 (default 8069)
-  --tag TAG        Public ghcr.io/indoerp/erpforall tag (default rc on first install)
-  --image REF      Full pullable image, including a tag or @sha256 digest
-  -h, --help       Show this help
+  --state-dir DIR      Installation settings and private credentials (default ~/.erpforall/docker)
+  --port N             Port on 127.0.0.1 (default 8069)
+  --pg-version MAJOR   PostgreSQL major (18 or later, default 18 on first install)
+  --tag TAG            Public ghcr.io/indoerp/erpforall tag (default rc on first install)
+  --image REF          Full pullable image, including a tag or @sha256 digest
+  -h, --help           Show this help
 
-A rerun reuses the same database, credentials, image digest and port.
+A rerun reuses the same database, PostgreSQL major, credentials, image digest and port.
 EOF
 }
 die() { printf 'install-docker: %s\n' "$*" >&2; exit 1; }
 state="${HOME}/.erpforall/docker"
-requested_image= requested_port=
+requested_image= requested_port= requested_pg_version=
 while (($#)); do
   case "$1" in
     -h|--help) usage; exit 0 ;;
-    --state-dir|--port|--tag|--image)
+    --state-dir|--port|--pg-version|--tag|--image)
       [[ $# -ge 2 && -n $2 && $2 != --* ]] || die "missing value for $1"
       case "$1" in
         --state-dir) state=$2 ;;
         --port) requested_port=$2 ;;
+        --pg-version) requested_pg_version=$2 ;;
         --tag|--image)
           [[ -z $requested_image ]] || die 'choose one of --tag and --image'
           if [[ $1 == --tag ]]; then
@@ -44,6 +46,27 @@ while (($#)); do
   esac
 done
 [[ -z $requested_port || ( $requested_port =~ ^[1-9][0-9]{0,4}$ && $requested_port -ge 1024 && $requested_port -le 65535 ) ]] || die '--port must be between 1024 and 65535'
+valid_pg_major() { [[ $1 =~ ^(1[89]|[2-9][0-9]|[1-9][0-9]{2,})$ ]]; }
+[[ -z $requested_pg_version ]] || valid_pg_major "$requested_pg_version" || die '--pg-version must be a whole PostgreSQL major of 18 or later'
+select_pg_version() {
+  local saved= image= configured=
+  if [[ -f $state/pg-version ]]; then
+    saved=$(cat "$state/pg-version")
+    valid_pg_major "$saved" || die 'invalid saved PostgreSQL major in pg-version'
+  fi
+  # Earlier installers recorded postgres:18 only in their generated Compose file.
+  if [[ -f $state/compose.yaml ]]; then
+    image=$(awk '/^  db:$/ { db=1; next } /^  [^ ]/ { db=0 } db && $1=="image:" { print $2; exit }' "$state/compose.yaml")
+    configured=${image#postgres:}
+    [[ $image == postgres:* ]] && valid_pg_major "$configured" || die 'cannot identify the database image in compose.yaml'
+    [[ -z $saved || $saved == "$configured" ]] || die 'pg-version and the database image in compose.yaml disagree'
+  elif [[ -f $state/db-identity && -z $saved ]]; then
+    die 'missing PostgreSQL version for the existing database; restore the state directory'
+  fi
+  pg_version=${saved:-${configured:-${requested_pg_version:-18}}}
+  [[ -z $requested_pg_version || $requested_pg_version == "$pg_version" ]] || die "this installation uses PostgreSQL $pg_version; use a separate state directory for PostgreSQL $requested_pg_version"
+}
+select_pg_version
 command -v curl >/dev/null || die 'curl is required'
 docker compose version >/dev/null || die 'Docker Compose v2 is required'
 docker info >/dev/null || die 'start Docker and check access to its daemon'
@@ -57,6 +80,8 @@ if [[ ! -e project && -n $(ls -A) ]]; then die "choose an empty state directory 
 chmod 700 .
 mkdir .installing 2>/dev/null || die "another installer holds $state/.installing; if interrupted, check it has stopped before removing that empty directory"
 trap 'rmdir .installing' EXIT
+# Another installer can finish between the preflight and lock acquisition.
+select_pg_version
 if [[ ! -f project ]]; then record project "erpforall-$(random_hex 8)"; fi
 project=$(cat project)
 [[ $project =~ ^erpforall-[0-9a-f]{16}$ ]] || die 'invalid project marker'
@@ -70,6 +95,8 @@ port=$(cat port)
 if [[ ! -f image-source ]]; then record image-source "${requested_image:-ghcr.io/indoerp/erpforall:rc}"; fi
 source_image=$(cat image-source)
 [[ ! $requested_image || $source_image == "$requested_image" ]] || die "this installation uses $source_image; use a separate state directory for another image"
+
+[[ -f pg-version ]] || record pg-version "$pg_version"
 
 # Save the content-addressed distribution reference so future starts use the same application.
 if [[ ! -s image ]]; then
@@ -134,10 +161,10 @@ stream {
 }
 EOF
 chmod 644 relay.conf
-cat > compose.yaml <<'YAML'
+cat > compose.yaml <<YAML
 services:
   db:
-    image: postgres:18
+    image: postgres:$pg_version
     environment:
       POSTGRES_PASSWORD_FILE: /run/pg-secret/password
     volumes:
@@ -149,11 +176,11 @@ services:
       timeout: 3s
       retries: 45
   app:
-    image: ${ERP_DOCKER_IMAGE:?}
+    image: \${ERP_DOCKER_IMAGE:?}
     platform: linux/amd64
     user: erp
     ports:
-      - "127.0.0.1:${ERP_DOCKER_PORT:?}:8080"
+      - "127.0.0.1:\${ERP_DOCKER_PORT:?}:8080"
     volumes:
       - config:/etc/erp:ro
       - runtime:/var/lib/erp
@@ -195,6 +222,8 @@ sql() {
     compose exec -T db psql -XqwAt -v ON_ERROR_STOP=1 -U postgres -d "$@" < /dev/null
   fi
 }
+server_major=$(sql postgres -c "SELECT current_setting('server_version_num')::integer / 10000")
+[[ $server_major == "$pg_version" ]] || die "expected PostgreSQL $pg_version, server reports $server_major"
 db_identity=$(sql postgres -c 'SELECT system_identifier FROM pg_control_system()')
 if [[ -f db-identity ]]; then
   [[ $db_identity == "$(cat db-identity)" ]] || die 'unexpected PostgreSQL cluster; check the database volume'
