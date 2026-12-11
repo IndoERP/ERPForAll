@@ -497,6 +497,24 @@ async fn pages_and_rules() {
     assert_eq!(more["kind"], "more");
     assert_eq!(more["remaining"], 2);
     assert_eq!(more["next_offset"], 10);
+    // The bulk lookup pages within each partner, even when the rows are
+    // interleaved in due-date order. Another partner must not consume this page.
+    let mut all = opts.clone();
+    all["unfold_all"] = json!(true);
+    let tree = rows(&runtime::report_lines(&env, &mut tx, &all).await.unwrap());
+    let children: Vec<_> = tree
+        .iter()
+        .filter(|row| row["parent"] == id_of(&line) && row["kind"] != "total")
+        .cloned()
+        .collect();
+    assert_eq!(children, first);
+    let other = partner_row(&top, f.books.customer);
+    let other_items: Vec<_> = tree
+        .iter()
+        .filter(|row| row["parent"] == id_of(&other) && row["kind"] == "detail")
+        .collect();
+    assert_eq!(other_items.len(), 1);
+    assert_eq!(amount(other_items[0], total), num("20"));
     let second = rows(
         &runtime::report_expand(&env, &mut tx, &opts, id_of(&line), 10)
             .await

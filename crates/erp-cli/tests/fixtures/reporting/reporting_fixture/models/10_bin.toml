@@ -8,3 +8,8 @@ order = "name, id"
 name = "name"
 type = "char"
 required = true
+
+[[model.field]]
+name = "restricted"
+type = "boolean"
+default = false

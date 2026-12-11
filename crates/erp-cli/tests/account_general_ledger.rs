@@ -269,6 +269,25 @@ async fn oracle() {
         .await
         .unwrap();
     let rows = items["lines"].as_array().unwrap();
+    let mut expanded = options.clone();
+    expanded["unfold_all"] = json!(true);
+    let tree = runtime::report_lines(&env, &mut tx, &expanded)
+        .await
+        .unwrap();
+    let all = tree["lines"].as_array().unwrap();
+    assert!(accounts.len() > 1);
+    for account in accounts {
+        let key = line_id(account);
+        let single = runtime::report_expand(&env, &mut tx, &options, key, 0)
+            .await
+            .unwrap();
+        let actual: Vec<_> = all
+            .iter()
+            .filter(|line| line["parent"] == key && line["kind"] != "total")
+            .cloned()
+            .collect();
+        assert_eq!(actual, *single["lines"].as_array().unwrap());
+    }
     // Initial balance (January's 1000), then the two February bank items with their running balance.
     assert_eq!(rows.len(), 3);
     assert_eq!(line_id(&rows[0]), opening_id(report, b.bank));

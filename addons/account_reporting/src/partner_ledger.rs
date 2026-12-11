@@ -18,7 +18,7 @@ use erp_addon_reporting::{
 };
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{Value as Json, json};
-use erp_sdk::{BoxFuture, FieldOp, Load, Operation, SearchOptions};
+use erp_sdk::{BoxFuture, FieldOp, Load, Operation, SearchOptions, StreamOptions};
 
 pub(crate) struct PartnerLedger;
 const SPEC: ProviderSpec = ProviderSpec::new("account_reporting.partner_ledger", 2);
@@ -263,6 +263,105 @@ fn partner_domain(base: Domain, partner_id: i64) -> Result<Domain> {
     } else {
         Ok(base & cond(json!([["partner_id", "=", false]]))?)
     }
+}
+
+/// Select a set of partners, treating items without a partner as their own group.
+pub(super) fn partner_filter(partners: &[i64]) -> Result<Domain> {
+    let ids: Vec<_> = partners.iter().copied().filter(|id| *id > 0).collect();
+    let selected = cond(json!([["partner_id", "in", ids]]))?;
+    if partners.contains(&0) {
+        Ok(selected | cond(json!([["partner_id", "=", false]]))?)
+    } else {
+        Ok(selected)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ItemPage {
+    pub(super) count: u64,
+    pub(super) rows: Vec<Value>,
+}
+
+/// One detail page per selected ledger group, in the order of `keys`. The caller
+/// restricts the domain to those keys. For multiple groups, count and page a
+/// narrow ORM cursor, then read only the selected rows with the same caller.
+pub(super) async fn item_pages(
+    cx: &mut ReportCx<'_>,
+    domain: &Domain,
+    group: &str,
+    keys: &[i64],
+    order: &str,
+    page: ExpandPage,
+    fields: &[&str],
+) -> Result<Vec<ItemPage>> {
+    let records = cx.env().records("account.move.line")?;
+    if keys.len() == 1 {
+        let count = records.search_count(cx.tx(), domain, None).await?;
+        let found = records
+            .search_with(
+                cx.tx(),
+                domain,
+                &SearchOptions::new()
+                    .order(order)
+                    .offset(page.offset)
+                    .limit(page.limit),
+            )
+            .await?;
+        let rows = found.read_rows(cx.tx(), fields, Load::Raw).await?;
+        return Ok(vec![ItemPage {
+            count,
+            rows: rows.iter().map(Value::Row).collect(),
+        }]);
+    }
+    let indices: BTreeMap<_, _> = keys
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, key)| (key, i))
+        .collect();
+    let mut pages: Vec<ItemPage> = keys.iter().map(|_| ItemPage::default()).collect();
+    let mut cursor = records
+        .stream(
+            cx.tx(),
+            domain,
+            &["id", group],
+            &StreamOptions::new().order(order).load(Load::Raw),
+        )
+        .await?;
+    let mut selected = Vec::new();
+    let end = page.offset.saturating_add(page.limit);
+    while let Some(rows) = cursor.next(cx.tx()).await? {
+        for row in rows.iter().map(Value::Row) {
+            let key = opt_int_field(&row, group)?.unwrap_or(0);
+            let index = *indices
+                .get(&key)
+                .ok_or_else(|| Error::internal("Unexpected journal item group."))?;
+            let count = &mut pages[index].count;
+            if (page.offset..end).contains(count) {
+                selected.push((int_field(&row, "id")?, index));
+            }
+            *count += 1;
+        }
+    }
+    let mut fields = fields.to_vec();
+    if !fields.contains(&group) {
+        fields.push(group);
+    }
+    let rows = records
+        .browse(selected.iter().map(|(id, _)| *id))?
+        .read_rows(cx.tx(), &fields, Load::Raw)
+        .await?;
+    let changed = || invalid("The journal item scope changed. Refresh the report.");
+    if rows.len() != selected.len() {
+        return Err(changed());
+    }
+    for (row, (id, index)) in rows.iter().map(Value::Row).zip(selected) {
+        if int_field(&row, "id")? != id || opt_int_field(&row, group)?.unwrap_or(0) != keys[index] {
+            return Err(changed());
+        }
+        pages[index].rows.push(row);
+    }
+    Ok(pages)
 }
 
 struct CurrencyCtx {
@@ -591,16 +690,20 @@ async fn top_lines(
     Ok(Expansion::new(lines))
 }
 
-async fn expand_partner(
+async fn expand_partners(
     cx: &mut ReportCx<'_>,
     report: &ReportDef,
     options: &Options,
-    id: &LineId,
+    ids: &[LineId],
     page: ExpandPage,
-) -> Result<Expansion> {
-    let Located::Partner(pid) = locate(report, id)? else {
-        return Err(invalid("This Partner Ledger line has no children."));
-    };
+) -> Result<Vec<Expansion>> {
+    let partners = ids
+        .iter()
+        .map(|id| match locate(report, id)? {
+            Located::Partner(pid) => Ok(pid),
+            _ => Err(invalid("This Partner Ledger line has no children.")),
+        })
+        .collect::<Result<Vec<_>>>()?;
     let (company, from, _to) = require_scope(options)?;
     // The same page bound as the General Ledger: a client cannot ask for an offset past what a screen may hold.
     page.offset
@@ -611,78 +714,59 @@ async fn expand_partner(
         })?;
     let today = cx.env().context_today()?;
     let ctx = load_currency_ctx(cx, company).await?;
-    let base = eligible_base(cx, options, Some(pid)).await?;
+    let env = cx.env().clone();
+    let base = match partners.as_slice() {
+        [pid] => eligible_base(cx, options, Some(*pid)).await?,
+        _ => eligible_base(cx, options, None).await? & partner_filter(&partners)?,
+    };
     let opening_domain = base.clone() & cond(json!([["date", "<", day(from)]]))?;
     let period_domain = base.clone() & cond(json!([["date", ">=", day(from)]]))?;
-
-    let opening = sum_balance(cx, opening_domain).await?;
-    let mut lines = Vec::new();
-    if page.offset == 0 && !opening.is_zero() {
-        lines.push(Line::new(
-            id.child(Segment::line("INITIAL")),
-            "Initial balance",
-            LineKind::Detail,
-            build_cells(
-                report,
-                &ctx,
-                &RowData {
-                    journal: "",
-                    account: "",
-                    date: None,
-                    due_date: None,
-                    due_danger: false,
-                    matching: "",
-                    opening: Some(opening),
-                    debit: None,
-                    credit: None,
-                    balance: Some(opening),
-                    drillable: true,
-                },
-            ),
-        ));
+    let mut openings = BTreeMap::new();
+    if page.offset == 0 {
+        let groups = env
+            .records("account.move.line")?
+            ._read_group(
+                cx.tx(),
+                ReadGroup::new(opening_domain)
+                    .groupby(["partner_id"])
+                    .aggregates(["balance:sum"]),
+            )
+            .await?;
+        for row in groups.rows() {
+            openings.insert(partner_key(row.first())?, num(row.get(1))?);
+        }
     }
-
-    let env = cx.env().clone();
-    let records = env.records("account.move.line")?;
-    let count = records.search_count(cx.tx(), &period_domain, None).await?;
-    let found = records
-        .search_with(
-            cx.tx(),
-            &period_domain,
-            &SearchOptions::new()
-                .order("date, id")
-                .offset(page.offset)
-                .limit(page.limit),
-        )
-        .await?;
-    let rows = found
-        .read_rows(
-            cx.tx(),
-            &[
-                "id",
-                "move_name",
-                "name",
-                "journal_id",
-                "account_id",
-                "date",
-                "date_maturity",
-                "matching_number",
-                "full_reconcile_id",
-                "debit",
-                "credit",
-                "balance",
-            ],
-            Load::Raw,
-        )
-        .await?;
+    let pages = item_pages(
+        cx,
+        &period_domain,
+        "partner_id",
+        &partners,
+        "date, id",
+        page,
+        &[
+            "id",
+            "move_name",
+            "name",
+            "journal_id",
+            "account_id",
+            "date",
+            "date_maturity",
+            "matching_number",
+            "full_reconcile_id",
+            "debit",
+            "credit",
+            "balance",
+        ],
+    )
+    .await?;
 
     let mut journal_ids = BTreeSet::new();
     let mut account_ids = BTreeSet::new();
-    for row in rows.iter().map(Value::Row) {
-        if let Some(jid) = opt_int_field(&row, "journal_id")? {
+    for row in pages.iter().flat_map(|items| &items.rows) {
+        if let Some(jid) = opt_int_field(row, "journal_id")? {
             journal_ids.insert(jid);
         }
-        if let Some(aid) = opt_int_field(&row, "account_id")? {
+        if let Some(aid) = opt_int_field(row, "account_id")? {
             account_ids.insert(aid);
         }
     }
@@ -701,116 +785,147 @@ async fn expand_partner(
     let account_id_vec: Vec<i64> = account_ids.into_iter().collect();
     let account_codes = codes_by_account(cx.tx(), &env, &account_id_vec, ctx.root_company).await?;
 
-    let mut running = match rows.iter().next().map(Value::Row) {
-        Some(first) if page.offset > 0 => {
-            let first_date = opt_date_field(&first, "date")?
-                .ok_or_else(|| Error::internal("Partner Ledger item has no date."))?;
-            let first_id = int_field(&first, "id")?;
-            let before = base.clone()
-                & cond(json!([
-                    "|",
-                    ["date", "<", day(first_date)],
-                    "&",
-                    ["date", "=", day(first_date)],
-                    ["id", "<", first_id]
-                ]))?;
-            sum_balance(cx, before).await?
+    let mut result = Vec::with_capacity(ids.len());
+    for ((id, pid), ItemPage { count, rows }) in ids.iter().zip(partners).zip(pages) {
+        let opening = openings.get(&pid).copied().unwrap_or_default();
+        let mut lines = Vec::new();
+        if page.offset == 0 && !opening.is_zero() {
+            lines.push(Line::new(
+                id.child(Segment::line("INITIAL")),
+                "Initial balance",
+                LineKind::Detail,
+                build_cells(
+                    report,
+                    &ctx,
+                    &RowData {
+                        journal: "",
+                        account: "",
+                        date: None,
+                        due_date: None,
+                        due_danger: false,
+                        matching: "",
+                        opening: Some(opening),
+                        debit: None,
+                        credit: None,
+                        balance: Some(opening),
+                        drillable: true,
+                    },
+                ),
+            ));
         }
-        _ => opening,
-    };
 
-    for row in rows.iter().map(Value::Row) {
-        let item_id = int_field(&row, "id")?;
-        let move_name = text_field(&row, "move_name")?;
-        let desc = text_field(&row, "name")?;
-        let label = if !move_name.is_empty() && move_name != "/" {
-            move_name
-        } else if !desc.is_empty() {
-            desc
-        } else {
-            format!("Item #{item_id}")
+        let mut running = match rows.first() {
+            Some(first) if page.offset > 0 => {
+                let first_date = opt_date_field(first, "date")?
+                    .ok_or_else(|| Error::internal("Partner Ledger item has no date."))?;
+                let first_id = int_field(first, "id")?;
+                let before = partner_domain(base.clone(), pid)?
+                    & cond(json!([
+                        "|",
+                        ["date", "<", day(first_date)],
+                        "&",
+                        ["date", "=", day(first_date)],
+                        ["id", "<", first_id]
+                    ]))?;
+                sum_balance(cx, before).await?
+            }
+            _ => opening,
         };
-        let jcode = opt_int_field(&row, "journal_id")?
-            .and_then(|jid| journal_codes.get(&jid))
-            .map(String::as_str)
-            .unwrap_or("");
-        let acode = opt_int_field(&row, "account_id")?
-            .and_then(|aid| account_codes.get(&aid))
-            .map(String::as_str)
-            .unwrap_or("");
-        let item_date = opt_date_field(&row, "date")?;
-        // The due date is shown as recorded: an item without one has none, and is never painted overdue.
-        let due_date = opt_date_field(&row, "date_maturity")?;
-        let matching = text_field(&row, "matching_number")?;
-        let reconciled = opt_int_field(&row, "full_reconcile_id")?.is_some();
-        let debit = dec_field(&row, "debit")?;
-        let credit = dec_field(&row, "credit")?;
-        let bal = dec_field(&row, "balance")?;
-        running = running
-            .checked_add(bal)
-            .ok_or_else(|| invalid("Partner Ledger running balance is too large."))?;
-        let due_danger = due_date.is_some_and(|d| d < today) && !reconciled && !bal.is_zero();
 
-        let mut detail = Line::new(
-            id.child(Segment::group(
-                "id",
-                "account.move.line",
-                &item_id.to_string(),
-            )),
-            label,
-            LineKind::Detail,
-            build_cells(
-                report,
-                &ctx,
-                &RowData {
-                    journal: jcode,
-                    account: acode,
-                    date: item_date,
-                    due_date,
-                    due_danger,
-                    matching: &matching,
-                    opening: None,
-                    debit: Some(debit),
-                    credit: Some(credit),
-                    balance: Some(running),
-                    drillable: true,
-                },
-            ),
-        );
-        detail.caret = vec!["entry"];
-        lines.push(detail);
+        for row in rows {
+            let item_id = int_field(&row, "id")?;
+            let move_name = text_field(&row, "move_name")?;
+            let desc = text_field(&row, "name")?;
+            let label = if !move_name.is_empty() && move_name != "/" {
+                move_name
+            } else if !desc.is_empty() {
+                desc
+            } else {
+                format!("Item #{item_id}")
+            };
+            let jcode = opt_int_field(&row, "journal_id")?
+                .and_then(|jid| journal_codes.get(&jid))
+                .map(String::as_str)
+                .unwrap_or("");
+            let acode = opt_int_field(&row, "account_id")?
+                .and_then(|aid| account_codes.get(&aid))
+                .map(String::as_str)
+                .unwrap_or("");
+            let item_date = opt_date_field(&row, "date")?;
+            // The due date is shown as recorded: an item without one has none, and is never painted overdue.
+            let due_date = opt_date_field(&row, "date_maturity")?;
+            let matching = text_field(&row, "matching_number")?;
+            let reconciled = opt_int_field(&row, "full_reconcile_id")?.is_some();
+            let debit = dec_field(&row, "debit")?;
+            let credit = dec_field(&row, "credit")?;
+            let bal = dec_field(&row, "balance")?;
+            running = running
+                .checked_add(bal)
+                .ok_or_else(|| invalid("Partner Ledger running balance is too large."))?;
+            let due_danger = due_date.is_some_and(|d| d < today) && !reconciled && !bal.is_zero();
+
+            let mut detail = Line::new(
+                id.child(Segment::group(
+                    "id",
+                    "account.move.line",
+                    &item_id.to_string(),
+                )),
+                label,
+                LineKind::Detail,
+                build_cells(
+                    report,
+                    &ctx,
+                    &RowData {
+                        journal: jcode,
+                        account: acode,
+                        date: item_date,
+                        due_date,
+                        due_danger,
+                        matching: &matching,
+                        opening: None,
+                        debit: Some(debit),
+                        credit: Some(credit),
+                        balance: Some(running),
+                        drillable: true,
+                    },
+                ),
+            );
+            detail.caret = vec!["entry"];
+            lines.push(detail);
+        }
+
+        let end = page.offset.saturating_add(page.limit);
+        if count > end {
+            let mut more = Line::new(
+                id.child(Segment::more()),
+                "",
+                LineKind::More,
+                build_cells(
+                    report,
+                    &ctx,
+                    &RowData {
+                        journal: "",
+                        account: "",
+                        date: None,
+                        due_date: None,
+                        due_danger: false,
+                        matching: "",
+                        opening: None,
+                        debit: None,
+                        credit: None,
+                        balance: None,
+                        drillable: false,
+                    },
+                ),
+            );
+            more.remaining = Some(count - end);
+            more.next_offset = Some(end);
+            lines.push(more);
+        }
+
+        result.push(Expansion::new(lines));
     }
-
-    let end = page.offset.saturating_add(page.limit);
-    if count > end {
-        let mut more = Line::new(
-            id.child(Segment::more()),
-            "",
-            LineKind::More,
-            build_cells(
-                report,
-                &ctx,
-                &RowData {
-                    journal: "",
-                    account: "",
-                    date: None,
-                    due_date: None,
-                    due_danger: false,
-                    matching: "",
-                    opening: None,
-                    debit: None,
-                    credit: None,
-                    balance: None,
-                    drillable: false,
-                },
-            ),
-        );
-        more.remaining = Some(count - end);
-        more.next_offset = Some(end);
-        lines.push(more);
-    }
-
-    Ok(Expansion::new(lines))
+    Ok(result)
 }
 
 async fn drill_line(
@@ -992,7 +1107,26 @@ impl ReportProvider for PartnerLedger {
         line: &'a LineId,
         page: ExpandPage,
     ) -> BoxFuture<'a, Result<Expansion>> {
-        Box::pin(expand_partner(cx, report, options, line, page))
+        Box::pin(async move {
+            expand_partners(cx, report, options, std::slice::from_ref(line), page)
+                .await?
+                .pop()
+                .ok_or_else(|| Error::internal("Missing Partner Ledger page."))
+        })
+    }
+    fn expand_many<'a>(
+        &'a self,
+        cx: &'a mut ReportCx<'_>,
+        report: &'a ReportDef,
+        options: &'a Options,
+        lines: &'a [LineId],
+        page: ExpandPage,
+    ) -> BoxFuture<'a, Result<Option<Vec<Expansion>>>> {
+        Box::pin(async move {
+            expand_partners(cx, report, options, lines, page)
+                .await
+                .map(Some)
+        })
     }
     fn drill<'a>(
         &'a self,

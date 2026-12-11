@@ -1219,6 +1219,39 @@ async fn partner_ledger() {
         assert_eq!(rows[0]["cells"][account]["value"], code.as_str());
         assert_eq!(cell_values(&rows[0])[balance], cell_values(line)[balance]);
     }
+    // Expanding the unknown partner alongside the two named partners adds no
+    // per-partner query chain. Keep the same detail order, openings and running balances.
+    let mut pair = options.clone();
+    pair["unfolded"] = json!([partner_line(p), partner_line(q)]);
+    let mut all = options.clone();
+    all["unfold_all"] = json!(true);
+    let mut counts = Vec::new();
+    for request in [&pair, &all] {
+        tx.invalidate_all().await.unwrap();
+        let before = tx.query_count();
+        let tree = runtime::report_lines(&env, &mut tx, request).await.unwrap();
+        counts.push(tx.query_count() - before);
+        let lines = tree["lines"].as_array().unwrap();
+        for parent in partners {
+            let children: Vec<_> = lines
+                .iter()
+                .filter(|row| row["parent"] == line_id(parent) && row["kind"] != "total")
+                .cloned()
+                .collect();
+            if request == &pair && line_id(parent) == partner_line(0) {
+                assert!(children.is_empty());
+                continue;
+            }
+            let single = runtime::report_expand(&env, &mut tx, &options, line_id(parent), 0)
+                .await
+                .unwrap();
+            assert_eq!(children, *single["lines"].as_array().unwrap());
+        }
+    }
+    assert!(
+        counts[1] <= counts[0] + 1,
+        "queries for two and three partners: {counts:?}"
+    );
     let mut expected = expected;
     expected.sort_unstable();
     assert_eq!(

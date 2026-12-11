@@ -104,10 +104,13 @@ fn performance_reports_hierarchies_intersections_and_unique_open_sources() {
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
         let company = external(&mut tx, "base", "main_company").await;
         drop(tx);
-        let mut tx = orm
-            .begin_with(SUPERUSER_ID, Context::new().with_company_id(company))
-            .await
-            .unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture_with(
+            &orm,
+            erp_orm::BeginOptions::new(SUPERUSER_ID)
+                .context(Context::new().with_company_id(company)),
+        )
+        .await
+        .unwrap();
         let env = tx.env();
         for group in [
             erp_addon_account::COST_CENTER_GROUP,
@@ -253,6 +256,69 @@ fn performance_reports_hierarchies_intersections_and_unique_open_sources() {
             .await
             .unwrap();
         assert_eq!(ids.len(), 1);
+
+        // The same item belongs to its leaf, the parent and an independent project.
+        // Force a second page, with entry order different from date order.
+        env.records("reporting.report")
+            .unwrap()
+            .browse([report])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("load_more_limit", Cell::Int(10)),
+            )
+            .await
+            .unwrap();
+        for day in (1..=11).rev() {
+            create(
+                &mut tx,
+                "account.analytic.line",
+                RawVals::new()
+                    .set_cell("name", Cell::Str(format!("November {day}").into()))
+                    .set_cell("date", Cell::Date(Date::from_ymd(2026, 11, day).unwrap()))
+                    .set_cell("company_id", Cell::Id(company))
+                    .set_cell("account_id", Cell::Id(a))
+                    .set_cell("amount", Cell::Decimal(Decimal::from(-1)))
+                    .set_cell(
+                        "analytic_distribution",
+                        Cell::Json(json!({format!("{a},{p}"):100}).into()),
+                    ),
+            )
+            .await;
+        }
+        let all_options = json!({
+            "report":report, "companies":[company], "unfold_all":true,
+            "date":{"preset":"custom","from":"2026-10-01","to":"2026-11-30"}
+        });
+        let all = runtime::report_lines(&env, &mut tx, &all_options)
+            .await
+            .unwrap();
+        let rows = all["lines"].as_array().unwrap();
+        for center in [parent, a, b, p] {
+            let id = format!(
+                "root~reporting.report~{report}|group:account_id~account.analytic.account~{center}"
+            );
+            let page = runtime::report_expand(&env, &mut tx, &all_options, &id, 0)
+                .await
+                .unwrap();
+            let batch: Vec<_> = rows
+                .iter()
+                .filter(|r| r["parent"] == id && r["kind"] != "total")
+                .collect();
+            assert_eq!(json!(batch), page["lines"]);
+            if center == b {
+                assert_eq!(batch.len(), 1);
+                continue;
+            }
+            assert_eq!(batch.len(), 11);
+            assert_eq!(batch[10]["next_offset"], 10);
+            let rest = runtime::report_expand(&env, &mut tx, &all_options, &id, 10)
+                .await
+                .unwrap();
+            let remaining = rest["lines"].as_array().unwrap();
+            assert_eq!(batch[10]["remaining"], remaining.len());
+            assert_eq!(remaining.last().unwrap()["name"], "November 11");
+        }
         ensure_admin(&mut tx, company).await;
         let actors = ExpenseActors::create(&mut tx, company).await;
         tx.commit().await.unwrap();

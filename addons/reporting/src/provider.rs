@@ -133,6 +133,19 @@ pub trait ReportProvider: Send + Sync + 'static {
         page: ExpandPage,
     ) -> BoxFuture<'a, Result<Expansion>>;
 
+    /// First pages for a set of parents from the current report, in request order.
+    /// Providers may share reads across parents. Returning None uses individual expansions.
+    fn expand_many<'a>(
+        &'a self,
+        _cx: &'a mut ReportCx<'_>,
+        _report: &'a ReportDef,
+        _options: &'a Options,
+        _lines: &'a [LineId],
+        _page: ExpandPage,
+    ) -> BoxFuture<'a, Result<Option<Vec<Expansion>>>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// The action behind a caret item or a cell, as an action result.
     fn drill<'a>(
         &'a self,

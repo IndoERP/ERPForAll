@@ -122,19 +122,65 @@ fn targets(catalog: &Catalog, values: &[i64]) -> Result<BTreeSet<i64>> {
     }
     Ok(all)
 }
-pub(super) fn descendants(catalog: &Catalog, center: i64) -> Result<Vec<i64>> {
-    if !catalog.contains_key(&center) {
+/// Map each dimension value to the requested centers it rolls up to.
+pub(super) fn detail_targets(
+    catalog: &Catalog,
+    centers: &[i64],
+) -> Result<BTreeMap<i64, Vec<usize>>> {
+    if centers.iter().any(|id| !catalog.contains_key(id)) {
         return Err(Error::access(
             "This analytic value is unavailable in this company.",
         ));
     }
-    let mut out = Vec::new();
-    for id in catalog.keys() {
-        if targets(catalog, &[*id])?.contains(&center) {
-            out.push(*id);
+    let positions: BTreeMap<_, _> = centers
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, id)| (id, i))
+        .collect();
+    let mut out = BTreeMap::new();
+    for &id in catalog.keys() {
+        let indices: Vec<_> = targets(catalog, &[id])?
+            .into_iter()
+            .filter_map(|center| positions.get(&center).copied())
+            .collect();
+        if !indices.is_empty() {
+            out.insert(id, indices);
         }
     }
     Ok(out)
+}
+
+pub(super) fn descendants(catalog: &Catalog, center: i64) -> Result<Vec<i64>> {
+    Ok(detail_targets(catalog, &[center])?.into_keys().collect())
+}
+
+pub(super) async fn item_targets(
+    cx: &mut ReportCx<'_>,
+    targets: &BTreeMap<i64, Vec<usize>>,
+    ids: &[i64],
+) -> Result<BTreeMap<i64, BTreeSet<usize>>> {
+    let fields = ["line_id", "account_id"];
+    let members = cx
+        .env()
+        .records("account.analytic.line.dimension")?
+        .search_with(
+            cx.tx(),
+            &cond(json!([["line_id", "in", ids]]))?,
+            &SearchOptions::new().order("id").fetch_fields(fields),
+        )
+        .await?;
+    let rows = members.read_rows(cx.tx(), &fields, Load::Raw).await?;
+    let mut by_item = BTreeMap::<i64, BTreeSet<usize>>::new();
+    for row in rows.iter().map(Value::Row) {
+        if let Some(indices) = targets.get(&int_field(&row, "account_id")?) {
+            by_item
+                .entry(int_field(&row, "line_id")?)
+                .or_default()
+                .extend(indices);
+        }
+    }
+    Ok(by_item)
 }
 
 #[derive(Default)]

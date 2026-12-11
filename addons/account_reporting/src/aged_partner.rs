@@ -19,7 +19,9 @@ use erp_addon_reporting::{
 };
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{Value as Json, json};
-use erp_sdk::{BoxFuture, Load, Operation, SearchOptions, StreamOptions};
+use erp_sdk::{BoxFuture, Load, Operation, StreamOptions};
+
+use crate::partner_ledger::{ItemPage, item_pages, partner_filter};
 
 /// The bucket column labels, oldest last, then the total.
 const BUCKETS: [&str; 7] = [
@@ -333,34 +335,27 @@ impl Scope<'_> {
         amounts
     }
 
-    /// The items of `found`, in their order.
-    async fn items(&self, cx: &mut ReportCx<'_>, found: &Records) -> Result<Vec<Item>> {
+    fn item(&self, row: &Value) -> Result<Item> {
         let what = format!("{} journal items", self.report.name);
-        let rows = found.read_rows(cx.tx(), &ITEM_FIELDS, Load::Raw).await?;
-        rows.iter()
-            .map(Value::Row)
-            .map(|row| {
-                let id = int_of(&row, "id", &what)?;
-                let move_name = text_of(&row, "move_name", &what)?;
-                let desc = text_of(&row, "name", &what)?;
-                let label = if !move_name.is_empty() && move_name != "/" {
-                    move_name
-                } else if !desc.is_empty() {
-                    desc
-                } else {
-                    format!("Item #{id}")
-                };
-                let date = opt_date_of(&row, "date", &what)?
-                    .ok_or_else(|| Error::internal(format!("Reading {what}: {id} has no date.")))?;
-                let residual = dec_of(&row, "amount_residual", &what)?;
-                Ok(Item {
-                    id,
-                    label,
-                    due: opt_date_of(&row, "date_maturity", &what)?.unwrap_or(date),
-                    amount: if self.negate { -residual } else { residual },
-                })
-            })
-            .collect()
+        let id = int_of(row, "id", &what)?;
+        let move_name = text_of(row, "move_name", &what)?;
+        let desc = text_of(row, "name", &what)?;
+        let label = if !move_name.is_empty() && move_name != "/" {
+            move_name
+        } else if !desc.is_empty() {
+            desc
+        } else {
+            format!("Item #{id}")
+        };
+        let date = opt_date_of(row, "date", &what)?
+            .ok_or_else(|| Error::internal(format!("Reading {what}: {id} has no date.")))?;
+        let residual = dec_of(row, "amount_residual", &what)?;
+        Ok(Item {
+            id,
+            label,
+            due: opt_date_of(row, "date_maturity", &what)?.unwrap_or(date),
+            amount: if self.negate { -residual } else { residual },
+        })
     }
 
     fn act_window(&self, domain: Domain) -> Result<Json> {
@@ -539,66 +534,72 @@ async fn top_lines(scope: &Scope<'_>, cx: &mut ReportCx<'_>) -> Result<Expansion
     Ok(Expansion::new(lines))
 }
 
-async fn expand_partner(
+async fn expand_partners(
     scope: &Scope<'_>,
     cx: &mut ReportCx<'_>,
-    id: &LineId,
+    ids: &[LineId],
     page: ExpandPage,
-) -> Result<Expansion> {
-    let Located::Partner(pid) = locate(scope.report, id)? else {
-        return Err(invalid(format!(
-            "This {} line has no children.",
-            scope.report.name
-        )));
-    };
-    let domain = scope.base.clone() & partner_domain(pid)?;
-    let env = cx.env().clone();
-    let records = env.records("account.move.line")?;
-    let count = records.search_count(cx.tx(), &domain, None).await?;
-    let found = records
-        .search_with(
-            cx.tx(),
-            &domain,
-            &SearchOptions::new()
-                .order("date_maturity, date, id")
-                .offset(page.offset)
-                .limit(page.limit),
-        )
-        .await?;
-    let mut lines = Vec::new();
-    for item in scope.items(cx, &found).await? {
-        let amounts = scope.amounts(&item);
-        let mut line = Line::new(
-            id.child(Segment::group(
-                "id",
-                "account.move.line",
-                &item.id.to_string(),
-            )),
-            item.label,
-            LineKind::Detail,
-            scope.cells(Some(item.due), &amounts, true),
-        );
-        line.caret = vec!["entry"];
-        lines.push(line);
+) -> Result<Vec<Expansion>> {
+    let partners = ids
+        .iter()
+        .map(|id| match locate(scope.report, id)? {
+            Located::Partner(pid) => Ok(pid),
+            _ => Err(invalid(format!(
+                "This {} line has no children.",
+                scope.report.name
+            ))),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let domain = scope.base.clone() & partner_filter(&partners)?;
+    let pages = item_pages(
+        cx,
+        &domain,
+        "partner_id",
+        &partners,
+        "date_maturity, date, id",
+        page,
+        &ITEM_FIELDS,
+    )
+    .await?;
+    let mut result = Vec::with_capacity(ids.len());
+    for (id, ItemPage { count, rows }) in ids.iter().zip(pages) {
+        let mut lines = Vec::with_capacity(rows.len());
+        for row in rows {
+            let item = scope.item(&row)?;
+            let amounts = scope.amounts(&item);
+            let mut line = Line::new(
+                id.child(Segment::group(
+                    "id",
+                    "account.move.line",
+                    &item.id.to_string(),
+                )),
+                item.label,
+                LineKind::Detail,
+                scope.cells(Some(item.due), &amounts, true),
+            );
+            line.caret = vec!["entry"];
+            lines.push(line);
+        }
+        let end = page.offset.saturating_add(page.limit);
+        if count > end {
+            let mut more = Line::new(
+                id.child(Segment::more()),
+                "",
+                LineKind::More,
+                scope
+                    .report
+                    .columns
+                    .iter()
+                    .map(|_| ReportCell::empty())
+                    .collect(),
+            );
+            more.remaining = Some(count - end);
+            more.next_offset = Some(end);
+            lines.push(more);
+        }
+        result.push(Expansion::new(lines));
     }
-    let end = page.offset.saturating_add(page.limit);
-    if count > end {
-        let mut more = Line::new(
-            id.child(Segment::more()),
-            "",
-            LineKind::More,
-            scope
-                .report
-                .columns
-                .iter()
-                .map(|_| ReportCell::empty())
-                .collect(),
-        );
-        more.remaining = Some(count - end);
-        more.next_offset = Some(end);
-        lines.push(more);
-    }
-    Ok(Expansion::new(lines))
+    Ok(result)
 }
 
 async fn drill_line(
@@ -703,7 +704,26 @@ impl ReportProvider for Aged {
         Box::pin(async move {
             locate(report, line)?;
             let scope = self.scope(cx, report, options).await?;
-            expand_partner(&scope, cx, line, page).await
+            expand_partners(&scope, cx, std::slice::from_ref(line), page)
+                .await?
+                .pop()
+                .ok_or_else(|| Error::internal("Missing aged report page."))
+        })
+    }
+    fn expand_many<'a>(
+        &'a self,
+        cx: &'a mut ReportCx<'_>,
+        report: &'a ReportDef,
+        options: &'a Options,
+        lines: &'a [LineId],
+        page: ExpandPage,
+    ) -> BoxFuture<'a, Result<Option<Vec<Expansion>>>> {
+        Box::pin(async move {
+            for line in lines {
+                locate(report, line)?;
+            }
+            let scope = self.scope(cx, report, options).await?;
+            expand_partners(&scope, cx, lines, page).await.map(Some)
         })
     }
     fn drill<'a>(

@@ -16,7 +16,7 @@ use erp_addon_reporting::{
 };
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{Value as Json, json};
-use erp_sdk::{BoxFuture, Load};
+use erp_sdk::{BoxFuture, Load, StreamOptions};
 
 mod metrics;
 pub(crate) struct CostCenterReport;
@@ -176,6 +176,139 @@ fn locate(report: &ReportDef, id: &LineId) -> Result<i64> {
     }
 }
 
+fn detail_line(
+    parent: &LineId,
+    row: &Value,
+    report: &ReportDef,
+    currency: i64,
+    scale: u32,
+) -> Result<Line> {
+    let cost = -dec_field(row, "amount")?;
+    let mut m = CenterMetrics::default();
+    if text_field(row, "cost_kind")? == "primary" {
+        m.primary = cost;
+    } else {
+        m.secondary = cost;
+    }
+    Ok(Line::new(
+        parent.child(Segment::group(
+            "line_id",
+            "account.analytic.line",
+            &int_field(row, "id")?.to_string(),
+        )),
+        text_field(row, "name")?,
+        LineKind::Detail,
+        build_cells(report, currency, scale, m, false)?,
+    ))
+}
+
+async fn detail_pages(
+    cx: &mut ReportCx<'_>,
+    report: &ReportDef,
+    options: &Options,
+    lines: &[LineId],
+    page: ExpandPage,
+) -> Result<Vec<Expansion>> {
+    let centers = lines
+        .iter()
+        .map(|line| locate(report, line))
+        .collect::<Result<Vec<_>>>()?;
+    let max_page = cx.bounds().max_screen_lines as u64;
+    if page.limit == 0 || page.limit > max_page {
+        return Err(invalid(format!(
+            "Page limit must be between 1 and {max_page}."
+        )));
+    }
+    let company = options.companies[0];
+    let from = options
+        .period
+        .from
+        .ok_or_else(|| invalid("Cost Center Report requires a date range."))?;
+    let (currency, scale, _) = company_currency(cx, company).await?;
+    let catalog = metrics::catalog(cx, company).await?;
+    let targets = metrics::detail_targets(&catalog, &centers)?;
+    let values: Vec<_> = targets.keys().copied().collect();
+    let domain = cond(json!([
+        ["company_id", "=", company],
+        ["active", "=", true],
+        ["dimension_ids", "any", [["account_id", "in", values]]],
+        ["date", ">=", day(from)],
+        ["date", "<=", day(options.period.to)]
+    ]))?;
+    let items = cx.env().records("account.analytic.line")?;
+    let fields = ["id", "name", "cost_kind", "amount"];
+    let mut counts = vec![0_u64; lines.len()];
+    let mut pages = vec![Expansion::new(Vec::new()); lines.len()];
+    if let [parent] = lines {
+        counts[0] = items.search_count(cx.tx(), &domain, None).await?;
+        let found = items
+            .search_with(
+                cx.tx(),
+                &domain,
+                &SearchOptions::new()
+                    .order("date, id")
+                    .offset(page.offset)
+                    .limit(page.limit)
+                    .fetch_fields(fields),
+            )
+            .await?;
+        let rows = found.read_rows(cx.tx(), &fields, Load::Raw).await?;
+        for row in rows.iter().map(Value::Row) {
+            pages[0]
+                .lines
+                .push(detail_line(parent, &row, report, currency, scale)?);
+        }
+    } else {
+        // One ordered scan for all centers. Resolve memberships as the caller in
+        // each window so a hidden dimension cannot contribute to a second axis.
+        let mut cursor = items
+            .stream(
+                cx.tx(),
+                &domain,
+                &fields,
+                &StreamOptions::new().order("date, id").load(Load::Raw),
+            )
+            .await?;
+        let range = page.offset..page.offset.saturating_add(page.limit);
+        while let Some(rows) = cursor.next(cx.tx()).await? {
+            let ids = rows
+                .iter()
+                .map(|r| int_field(&Value::Row(r), "id"))
+                .collect::<Result<Vec<_>>>()?;
+            let by_item = metrics::item_targets(cx, &targets, &ids).await?;
+            for (row, id) in rows.iter().map(Value::Row).zip(ids) {
+                let Some(indices) = by_item.get(&id) else {
+                    continue;
+                };
+                for &i in indices {
+                    if range.contains(&counts[i]) {
+                        pages[i]
+                            .lines
+                            .push(detail_line(&lines[i], &row, report, currency, scale)?);
+                    }
+                    counts[i] += 1;
+                }
+            }
+        }
+    }
+
+    for ((parent, result), total) in lines.iter().zip(&mut pages).zip(counts) {
+        let end = page.offset.saturating_add(result.lines.len() as u64);
+        if end < total {
+            let mut more = Line::new(
+                parent.child(Segment::more()),
+                "",
+                LineKind::More,
+                vec![ReportCell::empty(); report.columns.len()],
+            );
+            more.remaining = Some(total - end);
+            more.next_offset = Some(end);
+            result.lines.push(more);
+        }
+    }
+    Ok(pages)
+}
+
 impl ReportProvider for CostCenterReport {
     fn spec(&self) -> &ProviderSpec {
         &SPEC
@@ -300,87 +433,25 @@ impl ReportProvider for CostCenterReport {
         page: ExpandPage,
     ) -> BoxFuture<'a, Result<Expansion>> {
         Box::pin(async move {
-            let center_id = locate(report, line)?;
-            let max_page = cx.bounds().max_screen_lines as u64;
-            if page.limit == 0 || page.limit > max_page {
-                return Err(invalid(format!(
-                    "Page limit must be between 1 and {max_page}."
-                )));
-            }
-            let company = options.companies[0];
-            let (currency, scale, _) = company_currency(cx, company).await?;
-            let from = options
-                .period
-                .from
-                .ok_or_else(|| invalid("Cost Center Report requires a date range."))?;
-            let to = options.period.to;
+            detail_pages(cx, report, options, std::slice::from_ref(line), page)
+                .await?
+                .pop()
+                .ok_or_else(|| Error::invariant("Cost Center Report lost its detail page."))
+        })
+    }
 
-            let catalog = metrics::catalog(cx, company).await?;
-            let values = metrics::descendants(&catalog, center_id)?;
-            let domain = cond(json!([
-                ["company_id", "=", company],
-                ["active", "=", true],
-                ["dimension_ids", "any", [["account_id", "in", values]]],
-                ["date", ">=", day(from)],
-                ["date", "<=", day(to)]
-            ]))?;
-            let rec = cx.env().records("account.analytic.line")?;
-            let total_count = rec.search_count(cx.tx(), &domain, None).await?;
-            let found = rec
-                .search_with(
-                    cx.tx(),
-                    &domain,
-                    &SearchOptions::new()
-                        .order("date, id")
-                        .offset(page.offset)
-                        .limit(page.limit),
-                )
-                .await?;
-            let rows = found
-                .read_rows(
-                    cx.tx(),
-                    &["id", "date", "name", "cost_kind", "amount"],
-                    Load::Raw,
-                )
-                .await?;
-
-            let mut out = Vec::new();
-            for row in rows.iter().map(Value::Row) {
-                let lid_num = int_field(&row, "id")?;
-                let name = text_field(&row, "name")?;
-                let kind = text_field(&row, "cost_kind")?;
-                let cost = -dec_field(&row, "amount")?;
-                let mut m = CenterMetrics::default();
-                if kind == "primary" {
-                    m.primary = cost;
-                } else {
-                    m.secondary = cost;
-                }
-                let child_id = line.child(Segment::group(
-                    "line_id",
-                    "account.analytic.line",
-                    &lid_num.to_string(),
-                ));
-                out.push(Line::new(
-                    child_id,
-                    name,
-                    LineKind::Detail,
-                    build_cells(report, currency, scale, m, false)?,
-                ));
-            }
-            let end = page.offset + out.len() as u64;
-            if end < total_count {
-                let mut more = Line::new(
-                    line.child(Segment::more()),
-                    "",
-                    LineKind::More,
-                    vec![ReportCell::empty(); report.columns.len()],
-                );
-                more.remaining = Some(total_count - end);
-                more.next_offset = Some(end);
-                out.push(more);
-            }
-            Ok(Expansion::new(out))
+    fn expand_many<'a>(
+        &'a self,
+        cx: &'a mut ReportCx<'_>,
+        report: &'a ReportDef,
+        options: &'a Options,
+        lines: &'a [LineId],
+        page: ExpandPage,
+    ) -> BoxFuture<'a, Result<Option<Vec<Expansion>>>> {
+        Box::pin(async move {
+            detail_pages(cx, report, options, lines, page)
+                .await
+                .map(Some)
         })
     }
 

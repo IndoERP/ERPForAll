@@ -938,6 +938,69 @@ fn every_read_runs_as_the_caller() {
     });
 }
 
+#[test]
+fn unfolded_groups_keep_source_totals_without_disclosing_restricted_relations() {
+    run(async {
+        let f = fixture().await;
+        let mut tx = f.orm.begin(SUPERUSER_ID).await.unwrap();
+        tx.env()
+            .records("reporting_fixture.bin")
+            .unwrap()
+            .browse([f.bins[0], f.bins[10]])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("restricted", Cell::Bool(true)),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let section = format!("root~reporting.report~{}|line:ON_HAND~~", f.stock);
+        let opts = with(november(f.stock), "unfold_all", json!(true));
+        let all = lines(&f.orm, f.clerk, &opts).await.unwrap();
+        assert_eq!(cells(line(&all, &section))[0], "87.00");
+        assert!(names(&all).contains(&"B02".to_owned()));
+        let page = expand(&f.orm, f.clerk, &opts, &section, 10).await.unwrap();
+        let admin = lines(&f.orm, f.admin, &opts).await.unwrap();
+        assert!(names(&admin).contains(&"B01".to_owned()));
+        assert!(names(&admin).contains(&"PX".to_owned()));
+
+        for (answer, index, qty) in [(&all, 0, "3.00"), (&page, 10, "11.00")] {
+            let prefix = format!("{section}|group:bin_id~reporting_fixture.bin~");
+            let masked = format!("{prefix}restricted-{index}");
+            let record = format!("{prefix}{}", f.bins[index]);
+            let row = line(answer, &masked);
+            assert_eq!(row["name"], "Restricted record");
+            assert_eq!(row["unfoldable"], false);
+            assert_eq!(row["caret"], json!([]));
+            assert_eq!(row["cells"][0]["drillable"], false);
+            assert_eq!(cells(row)[0], qty);
+            assert!(
+                !answer["lines"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|line| { line["id"] == record || line["parent"] == record })
+            );
+            assert!(!names(answer).contains(&format!("B{:02}", index + 1)));
+            refused(
+                expand(&f.orm, f.clerk, &opts, &record, 0).await,
+                ErrorKind::Access,
+                "",
+            );
+            let mut tx = f.orm.begin(f.clerk).await.unwrap();
+            let env = tx.env().clone();
+            refused(
+                runtime::report_drill(&env, &mut tx, &opts, &record, &json!({"cell": 0})).await,
+                ErrorKind::Access,
+                "",
+            );
+        }
+    });
+}
+
 /// One part of an xlsx archive as text.
 fn part(book: &[u8], name: &str) -> String {
     let mut archive = zip::ZipArchive::new(Cursor::new(book)).unwrap();
@@ -1460,6 +1523,91 @@ fn mixed_company_currencies_refuse_monetary_lines_and_exports() {
             assert_eq!(error.kind(), ErrorKind::Validation);
             assert_eq!(error.message(), refusal);
         }
+    });
+}
+
+#[test]
+fn unfold_all_shares_the_screen_and_keeps_each_group_pageable() {
+    run(async {
+        use erp_addon_base::ir_config_setting::{read_values, write_values};
+        use erp_sdk::views::wire::SettingsScope;
+        let f = fixture().await;
+        let mut tx = f.orm.begin(SUPERUSER_ID).await.unwrap();
+        let env = tx.env();
+        let key = "reporting.max_screen_lines".to_owned();
+        let scope = SettingsScope::Global {};
+        let revision = serde_json::to_value(
+            read_values(&env, &mut tx, scope.clone(), vec![key.clone()])
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        write_values(
+            &env,
+            &mut tx,
+            scope,
+            revision["revision"].as_str().unwrap().to_owned(),
+            vec![(key, Value::Int(500))],
+        )
+        .await
+        .unwrap();
+        env.records("reporting.report")
+            .unwrap()
+            .browse([f.stock])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("load_more_limit", Cell::Int(100)),
+            )
+            .await
+            .unwrap();
+        // Each bin fits a single ordinary page. Together they exceed the screen limit.
+        let items = f
+            .bins
+            .iter()
+            .flat_map(|&bin| {
+                (1..=45).map(move |i| {
+                    RawVals::new()
+                        .set_cell("name", Cell::Str(format!("Item{i:02}").into()))
+                        .set_cell("bin_id", Cell::Id(bin))
+                        .set_cell("kind", Cell::Str("in".into()))
+                        .set_cell("qty", Cell::Float(1.0))
+                        .set_cell("day", day(11, 12))
+                        .set_cell("restricted", Cell::Bool(false))
+                })
+            })
+            .collect();
+        env.records("reporting_fixture.item")
+            .unwrap()
+            .create(&mut tx, items)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let opts = with(november(f.stock), "unfold_all", json!(true));
+        let tree = lines(&f.orm, f.clerk, &opts).await.unwrap();
+        let rows = tree["lines"].as_array().unwrap();
+        assert!(rows.len() <= 500);
+        let section = format!("root~reporting.report~{}|line:ON_HAND~~", f.stock);
+        assert_eq!(cells(line(&tree, &section))[0], "627.00");
+        for bin in &f.bins {
+            let id = format!("{section}|group:bin_id~reporting_fixture.bin~{bin}");
+            let more = line(&tree, &format!("{id}|more~~"));
+            let offset = more["next_offset"].as_u64().unwrap();
+            assert!(offset > 0 && offset < 45);
+            assert_eq!(line(&tree, &id)["unfolded"], true);
+        }
+        let first = format!("{section}|group:bin_id~reporting_fixture.bin~{}", f.bins[0]);
+        let saved = with(opts, "loaded_pages", json!({(&first):1}));
+        let next = lines(&f.orm, f.clerk, &saved).await.unwrap();
+        let children = next["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["parent"] == first && r["kind"] != "total")
+            .collect::<Vec<_>>();
+        assert_eq!(children.len(), 47);
+        assert!(children.iter().all(|r| r["kind"] != "more"));
+        assert_eq!(cells(line(&next, &section)), cells(line(&tree, &section)));
     });
 }
 

@@ -82,7 +82,17 @@ pub async fn report_options(
     Ok(json!({"name": p.def.name, "options": p.options.to_json(&p.def), "filters": filters}))
 }
 
-/// Unfold, in place, every line of `lines` the options ask for, then add the totals.
+/// Share the screen among the parents of this level. Leave room for opening
+/// balances, continuation markers, subtotals and another page on demand.
+/// Exports replay the same pages as the screen, even with a larger export limit.
+fn initial_page_size(configured: u64, available: usize, parents: usize, totals: bool) -> u64 {
+    let reserve = (configured as usize).min(available / 4);
+    let share = (available - reserve) / parents;
+    configured.min(share.saturating_sub(2 + usize::from(totals)).max(1) as u64)
+}
+
+/// Expand one level at a time, preserving the original display order and the
+/// provider's paging markers. A provider can read sibling details in one batch.
 async fn unfold(
     cx: &mut ReportCx<'_>,
     p: &Prepared,
@@ -94,26 +104,72 @@ async fn unfold(
             "The report has more than {limit} lines; fold lines or narrow the options (setting {setting})."
         ))
     };
-    let mut i = 0;
-    while i < lines.len() {
-        if lines.len() > limit {
-            return Err(too_many());
-        }
-        let line = &lines[i];
-        if line.unfoldable
+    let totals = p.def.totals_below();
+    let requested = |line: &Line| {
+        line.unfoldable
             && !line.unfolded
             && (p.options.unfold_all || p.options.unfolded.contains(&line.id))
-        {
-            let page = ExpandPage {
-                offset: 0,
-                limit: p.def.load_more_limit,
-            };
-            let mut children = p
+    };
+    loop {
+        let existing_totals = if totals {
+            lines.iter().filter(|l| l.unfolded).count()
+        } else {
+            0
+        };
+        let occupied = lines.len() + existing_totals;
+        if occupied > limit {
+            return Err(too_many());
+        }
+        let parents: Vec<_> = lines
+            .iter()
+            .filter(|l| requested(l))
+            .map(|l| l.id.clone())
+            .collect();
+        if parents.is_empty() {
+            break;
+        }
+        let mut page = ExpandPage {
+            offset: 0,
+            limit: p.def.load_more_limit,
+        };
+        if parents.len() > 1 {
+            page.limit = initial_page_size(
+                page.limit,
+                p.bounds.max_screen_lines.saturating_sub(occupied),
+                parents.len(),
+                totals,
+            );
+        }
+        let mut batch = None;
+        if parents.len() > 1
+            && let Some(pages) = p
                 .provider
-                .expand(cx, &p.def, &p.options, &line.id, page)
+                .expand_many(cx, &p.def, &p.options, &parents, page)
                 .await?
-                .lines;
-            let room = limit - lines.len();
+        {
+            if pages.len() != parents.len() {
+                return Err(Error::internal(
+                    "reporting: missing or extra expansion pages",
+                ));
+            }
+            batch = Some(pages.into_iter());
+        }
+        let mut room = limit - occupied;
+        let mut next = Vec::with_capacity(lines.len());
+        for mut line in lines {
+            if !requested(&line) {
+                next.push(line);
+                continue;
+            }
+            let expansion = match batch.as_mut().and_then(Iterator::next) {
+                Some(page) => page,
+                None => {
+                    p.provider
+                        .expand(cx, &p.def, &p.options, &line.id, page)
+                        .await?
+                }
+            };
+            let mut children = expansion.lines;
             let extra = p
                 .options
                 .loaded_pages
@@ -128,68 +184,71 @@ async fn unfold(
                 let Some(marker) = children.last().filter(|l| l.kind == LineKind::More) else {
                     break;
                 };
-                let next = marker
+                offset = marker
                     .next_offset
                     .filter(|next| *next > offset && marker.id == line.id.child(Segment::more()))
                     .ok_or_else(|| {
                         Error::internal("reporting: invalid provider page continuation")
                     })?;
                 children.pop();
-                let page = ExpandPage {
-                    offset: next,
-                    limit: p.def.load_more_limit,
-                };
                 let more = p
                     .provider
-                    .expand(cx, &p.def, &p.options, &line.id, page)
+                    .expand(
+                        cx,
+                        &p.def,
+                        &p.options,
+                        &line.id,
+                        ExpandPage {
+                            offset,
+                            limit: p.def.load_more_limit,
+                        },
+                    )
                     .await?;
-                if more.lines.len() > room - children.len() {
-                    return Err(too_many());
-                }
                 children.extend(more.lines);
-                offset = next;
             }
-            if children.len() > room {
-                return Err(too_many());
-            }
-            lines[i].unfolded = true;
-            lines.splice(i + 1..i + 1, children);
+            room = room
+                .checked_sub(children.len() + usize::from(totals))
+                .ok_or_else(too_many)?;
+            line.unfolded = true;
+            next.push(line);
+            next.extend(children);
         }
-        i += 1;
+        lines = next;
     }
-    if p.def.totals_below() {
-        let mut j = lines.len();
-        while j > 0 {
-            j -= 1;
-            if !lines[j].unfolded {
-                continue;
-            }
-            let level = lines[j].id.level();
-            let end = (j + 1..lines.len())
-                .find(|k| lines[*k].id.level() <= level)
-                .unwrap_or(lines.len());
-            let mut cells = lines[j].cells.clone();
+    if totals {
+        lines = with_subtotals(lines);
+    }
+    Ok(lines)
+}
+
+fn with_subtotals(lines: Vec<Line>) -> Vec<Line> {
+    let mut output = Vec::with_capacity(lines.len());
+    let mut pending = Vec::<Line>::new();
+    for line in lines {
+        while let Some(total) = pending.pop_if(|total| total.id.level() > line.id.level()) {
+            output.push(total);
+        }
+        if line.unfolded {
+            let mut cells = line.cells.clone();
             for cell in &mut cells {
                 cell.suppress_declared_drill();
             }
-            let total_name = if lines[j].name.starts_with("Total ") {
-                lines[j].name.clone()
+            let name = if line.name.starts_with("Total ") {
+                line.name.clone()
             } else {
-                format!("Total {}", lines[j].name)
+                format!("Total {}", line.name)
             };
-            let total = Line::new(
-                lines[j].id.child(Segment::total()),
-                total_name,
+            pending.push(Line::new(
+                line.id.child(Segment::total()),
+                name,
                 LineKind::Total,
                 cells,
-            );
-            lines.insert(end, total);
+            ));
         }
+        output.push(line);
     }
-    if lines.len() > limit {
-        return Err(too_many());
-    }
-    Ok(lines)
+    output.extend(pending.into_iter().rev());
+    output
 }
 
 fn screen(p: &Prepared) -> (usize, &'static str) {
@@ -345,4 +404,47 @@ pub(crate) async fn check_pending(env: &Env, tx: &mut Transaction) -> Result<()>
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_pages_leave_room_for_continuations_and_totals() {
+        assert_eq!(initial_page_size(500, 9_990, 10, true), 500);
+        for parents in [136, 429, 858] {
+            let available = 10_000 - parents - 1;
+            let size = initial_page_size(500, available, parents, true);
+            assert!(size > 0);
+            assert!((size as usize + 3) * parents + 500 <= available);
+        }
+    }
+
+    #[test]
+    fn subtotals_close_nested_groups_before_the_next_sibling() {
+        let root = LineId::root(7);
+        let a = root.child(Segment::line("A"));
+        let b = a.child(Segment::line("B"));
+        let mut parent = Line::new(a.clone(), "A", LineKind::Group, vec![]);
+        let mut child = Line::new(b.clone(), "Total B", LineKind::Group, vec![]);
+        parent.unfolded = true;
+        child.unfolded = true;
+        let detail = Line::new(b.child(Segment::line("C")), "C", LineKind::Detail, vec![]);
+        let sibling = Line::new(
+            root.child(Segment::line("D")),
+            "D",
+            LineKind::Section,
+            vec![],
+        );
+        let rows = with_subtotals(vec![parent, child, detail, sibling]);
+        assert_eq!(
+            rows.iter()
+                .map(|line| line.name.as_str())
+                .collect::<Vec<_>>(),
+            ["A", "Total B", "C", "Total B", "Total A", "D"]
+        );
+        assert_eq!(rows[3].id, b.child(Segment::total()));
+        assert_eq!(rows[4].id, a.child(Segment::total()));
+    }
 }

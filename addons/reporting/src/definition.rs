@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{self, Value as Json, json};
-use erp_sdk::{BoxFuture, ErrorKind, Load};
+use erp_sdk::{BoxFuture, ErrorKind, Load, Operation};
 
 use crate::formula::{self, EvalError, Ref, Term};
 use crate::functions::{NativeRequest, NativeValues};
@@ -1061,6 +1061,22 @@ fn locate(def: &ReportDef, id: &LineId, bounds: &Bounds) -> Result<Located> {
     })
 }
 
+/// A caller may replay a previously visible path or supply a record id directly.
+/// Check every relational ancestor before using its key in a drill or expansion.
+async fn readable_path(cx: &mut ReportCx<'_>, def: &ReportDef, id: &LineId) -> Result<Located> {
+    let located = locate(def, id, cx.bounds())?;
+    let (env, tx) = cx.parts();
+    for (group, (_, key)) in def.lines[located.line].group.iter().zip(&located.keys) {
+        if let (Some(model), Key::Id(Some(record))) = (&group.comodel, key) {
+            env.records(model)?
+                .browse([*record])?
+                .check_access(tx, Operation::Read)
+                .await?;
+        }
+    }
+    Ok(located)
+}
+
 /// Validate a saved page parent for a provider delegating to [`DefinitionProvider`].
 /// A parent must have grouped children and an unfolded ancestor path; section children are not paged.
 ///
@@ -1566,7 +1582,7 @@ async fn expand(
     page: ExpandPage,
 ) -> Result<Expansion> {
     let bounds = *cx.bounds();
-    let located = locate(def, id, &bounds)?;
+    let located = readable_path(cx, def, id).await?;
     let line = &def.lines[located.line];
     let depth = located.keys.len();
     if depth == 0 && line.group.is_empty() {
@@ -1615,9 +1631,18 @@ async fn expand(
     // present only in a comparison period must both survive paging.
     let union = Domain::or(domains.iter().flatten().cloned());
     let records = env.records(&first.model)?;
+    // When all expressions share one scope, discovery already reads the
+    // values required for this page. Multi-period comparisons still need
+    // individual aggregates so that every period retains its own domain.
+    let reuse_page =
+        domains.len() == 1 && found.iter().all(|(_, a)| a.date_scope == first.date_scope);
     let mut paging = ReadGroup::new(union)
         .groupby([group.name.clone()])
-        .aggregates([specs[0].clone()])
+        .aggregates(if reuse_page {
+            specs.clone()
+        } else {
+            vec![specs[0].clone()]
+        })
         .limit(end)
         .count_groups(true);
     // shortcut: with comparison periods the order is by the column summed over all periods;
@@ -1657,6 +1682,10 @@ async fn expand(
 
     let mut per_group: Vec<BTreeMap<String, Values>> = Vec::with_capacity(domains.len());
     for scopes in &domains {
+        if reuse_page {
+            per_group.push(rows_by_key(&paged, &labels, group)?);
+            continue;
+        }
         let mut values = BTreeMap::<String, Values>::new();
         for batch in scope_batches(&found) {
             let domain = scopes[batch[0]].clone() & in_domain(&group.name, keys)?;
@@ -1708,23 +1737,26 @@ async fn expand(
                 _ => None,
             })
             .collect();
-        let shown = env
+        let visible = env
             .records(comodel)?
-            .browse(ids.iter().copied())?
-            .values(cx.tx(), "display_name")
+            .browse(ids)?
+            .filtered_access(cx.tx(), Operation::Read)
             .await?;
-        for (n, value) in ids.iter().zip(shown) {
-            let Value::Str(name) = value else {
-                return Err(Error::internal(format!(
-                    "reporting: {comodel} {n} has no display name"
-                )));
-            };
-            names.insert(*n, name.to_string());
+        if !visible.is_empty() {
+            let shown = visible.values(cx.tx(), "display_name").await?;
+            for (n, value) in visible.ids().into_iter().zip(shown) {
+                let Value::Str(name) = value else {
+                    return Err(Error::internal(format!(
+                        "reporting: {comodel} {n} has no display name"
+                    )));
+                };
+                names.insert(n, name.to_string());
+            }
         }
     }
     let last = depth + 1 >= line.group.len();
     let mut lines = Vec::with_capacity(keys.len() + 1);
-    for key in keys {
+    for (index, key) in keys.iter().enumerate() {
         let mut values: Vec<Values> = per_group
             .iter()
             .map(|g| {
@@ -1739,16 +1771,24 @@ async fn expand(
             }
             same_line(def, located.line, v)?;
         }
+        // Values belong to the readable source rows. A related record can still be
+        // restricted. Use its position across pages, never its id, for that leaf.
+        let restricted = matches!(key, Key::Id(Some(n)) if !names.contains_key(n));
+        let segment = if restricted {
+            format!("restricted-{}", offset + index)
+        } else {
+            key.segment()
+        };
         let child = id.child(Segment::group(
             &group.name,
             group.comodel.as_deref().unwrap_or(""),
-            &key.segment(),
+            &segment,
         ));
         let name = match key {
             Key::Id(Some(n)) => names
                 .get(n)
                 .cloned()
-                .ok_or_else(|| Error::internal(format!("reporting: no display name for {n}")))?,
+                .unwrap_or_else(|| "Restricted record".to_owned()),
             Key::Text(Some(s)) => s.clone(),
             Key::Int(Some(n)) => n.to_string(),
             Key::Id(None) | Key::Text(None) | Key::Int(None) => "None".to_owned(),
@@ -1757,15 +1797,19 @@ async fn expand(
         let mut shown = Line::new(
             child.clone(),
             name,
-            if last {
+            if last || restricted {
                 LineKind::Detail
             } else {
                 LineKind::Group
             },
             cells(def, Some(line), &child, &refs, money),
         );
-        shown.unfoldable = !last;
-        if matches!(key, Key::Id(Some(_))) {
+        shown.unfoldable = !last && !restricted;
+        if restricted {
+            for cell in &mut shown.cells {
+                cell.suppress_declared_drill();
+            }
+        } else if matches!(key, Key::Id(Some(_))) {
             shown.caret = vec!["open"];
         }
         lines.push(shown);
@@ -1846,8 +1890,7 @@ async fn drill(
     id: &LineId,
     target: &DrillTarget,
 ) -> Result<Json> {
-    let bounds = *cx.bounds();
-    let located = locate(def, id, &bounds)?;
+    let located = readable_path(cx, def, id).await?;
     let line = &def.lines[located.line];
     let (env, tx) = cx.parts();
     match target {

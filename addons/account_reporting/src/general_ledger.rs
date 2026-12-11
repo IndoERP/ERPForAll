@@ -19,7 +19,7 @@ use erp_addon_reporting::{
 };
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{Value as Json, json};
-use erp_sdk::{BoxFuture, ErrorKind, Load, SearchOptions};
+use erp_sdk::{BoxFuture, ErrorKind, Load};
 use sha2::{Digest, Sha256};
 
 pub(crate) struct GeneralLedger;
@@ -631,16 +631,20 @@ async fn top(cx: &mut ReportCx<'_>, report: &ReportDef, options: &Options) -> Re
     Ok(Expansion::new(lines))
 }
 
-async fn expand(
+async fn account_pages(
     cx: &mut ReportCx<'_>,
     report: &ReportDef,
     options: &Options,
-    id: &LineId,
+    ids: &[LineId],
     page: ExpandPage,
-) -> Result<Expansion> {
-    let Located::Account(account_id) = locate(report, id)? else {
-        return Err(invalid("This General Ledger line has no children."));
-    };
+) -> Result<Vec<Expansion>> {
+    let accounts = ids
+        .iter()
+        .map(|id| match locate(report, id)? {
+            Located::Account(account) => Ok(account),
+            _ => Err(invalid("This General Ledger line has no children.")),
+        })
+        .collect::<Result<Vec<_>>>()?;
     let end = page
         .offset
         .checked_add(page.limit)
@@ -653,67 +657,68 @@ async fn expand(
     let env = cx.env().clone();
     let records = env.records("account.move.line")?;
 
-    ensure_account(cx, options, account_id).await?;
+    // Direct expansion accepts a caller-supplied id. Batches come from the
+    // authorized account groups that top() just produced in this transaction.
+    if let [account] = accounts.as_slice() {
+        ensure_account(cx, options, *account).await?;
+    }
+    let scope = condition(json!([["account_id", "in", accounts]]))?;
     let from = options
         .period
         .from
         .ok_or_else(|| invalid("General Ledger needs a start date."))?;
-    let opening = sums(
-        cx,
-        account_dom(history(options)?, account_id)? & condition(json!([["date", "<", day(from)]]))?,
-    )
-    .await?[2];
-
-    let mut lines = Vec::new();
-    if page.offset == 0 && !opening.is_zero() {
-        lines.push(Line::new(
-            id.child(Segment::line("OPENING")),
-            "Initial balance",
-            LineKind::Detail,
-            layout.cells(report, None, "", "", [None, None, Some(opening)], true)?,
-        ));
+    let mut openings = BTreeMap::new();
+    if page.offset == 0 {
+        let domain =
+            history(options)? & scope.clone() & condition(json!([["date", "<", day(from)]]))?;
+        let groups = records
+            ._read_group(
+                cx.tx(),
+                ReadGroup::new(domain)
+                    .groupby(["account_id"])
+                    .aggregates(["balance:sum"]),
+            )
+            .await?;
+        for row in groups.rows() {
+            let account = row
+                .first()
+                .and_then(GroupValue::record_id)
+                .ok_or_else(|| Error::internal("General Ledger opening group has no account."))?;
+            openings.insert(account.get(), num(row.get(1))?);
+        }
     }
-
-    let domain = account_dom(period(options)?, account_id)?;
-    let count = records.search_count(cx.tx(), &domain, None).await?;
-    let found = records
-        .search_with(
-            cx.tx(),
-            &domain,
-            &SearchOptions::new()
-                .order("date, id")
-                .offset(page.offset)
-                .limit(page.limit),
-        )
-        .await?;
-    let rows = found
-        .read_rows(
-            cx.tx(),
-            &[
-                "id",
-                "date",
-                "move_name",
-                "name",
-                "partner_id",
-                "debit",
-                "credit",
-                "balance",
-            ],
-            Load::Raw,
-        )
-        .await?;
-
+    let items = super::partner_ledger::item_pages(
+        cx,
+        &(period(options)? & scope),
+        "account_id",
+        &accounts,
+        "date, id",
+        page,
+        &[
+            "id",
+            "date",
+            "move_name",
+            "name",
+            "partner_id",
+            "debit",
+            "credit",
+            "balance",
+        ],
+    )
+    .await?;
     let mut partner_ids = BTreeSet::new();
-    for row in rows.iter().map(Value::Row) {
-        if let Some(pid) = opt_integer(&row, "partner_id")? {
+    for row in items.iter().flat_map(|p| &p.rows) {
+        if let Some(pid) = opt_integer(row, "partner_id")? {
             partner_ids.insert(pid);
         }
     }
-    let mut partner_names: BTreeMap<i64, String> = BTreeMap::new();
+    let mut partner_names = BTreeMap::new();
     if !partner_ids.is_empty() {
         let prows = env
             .records("res.partner")?
-            .browse(partner_ids.iter().copied())?
+            .browse(partner_ids)?
+            .filtered_access(cx.tx(), erp_sdk::Operation::Read)
+            .await?
             .read_rows(cx.tx(), &["id", "name"], Load::Raw)
             .await?;
         for r in prows.iter().map(Value::Row) {
@@ -721,74 +726,90 @@ async fn expand(
         }
     }
 
-    let mut running = match rows.iter().next().map(Value::Row) {
-        Some(row) => {
-            sums(
+    let mut pages = Vec::with_capacity(ids.len());
+    for ((id, account_id), items) in ids.iter().zip(accounts).zip(items) {
+        let count = items.count;
+        let rows = items.rows;
+        let opening = openings.get(&account_id).copied().unwrap_or(Decimal::ZERO);
+        let mut running = opening;
+        if page.offset != 0
+            && let Some(row) = rows.first()
+        {
+            running = sums(
                 cx,
                 before_key(
                     options,
                     account_id,
-                    date_of(&row)?,
-                    integer(&row, "id")?,
+                    date_of(row)?,
+                    integer(row, "id")?,
                     false,
                 )?,
             )
-            .await?[2]
+            .await?[2];
         }
-        None => opening,
-    };
+        let mut lines = Vec::new();
+        if page.offset == 0 && !opening.is_zero() {
+            lines.push(Line::new(
+                id.child(Segment::line("OPENING")),
+                "Initial balance",
+                LineKind::Detail,
+                layout.cells(report, None, "", "", [None, None, Some(opening)], true)?,
+            ));
+        }
 
-    for row in rows.iter().map(Value::Row) {
-        let item_id = integer(&row, "id")?;
-        running = running
-            .checked_add(number(&row, "balance")?)
-            .ok_or_else(|| invalid("General Ledger running balance is too large."))?;
-        let entry = text_of(&row, "move_name")?;
-        let description = text_of(&row, "name")?;
-        let name = if description.is_empty() || description == "/" {
-            entry.clone()
-        } else {
-            description
-        };
-        let partner = opt_integer(&row, "partner_id")?
-            .and_then(|pid| partner_names.get(&pid))
-            .map(String::as_str)
-            .unwrap_or("");
-        let mut line = Line::new(
-            id.child(Segment::group(
-                "id",
-                "account.move.line",
-                &item_id.to_string(),
-            )),
-            name,
-            LineKind::Detail,
-            layout.cells(
-                report,
-                Some(date_of(&row)?),
-                &entry,
-                partner,
-                money([number(&row, "debit")?, number(&row, "credit")?, running]),
-                true,
-            )?,
-        );
-        line.caret = vec!["entry", "open"];
-        lines.push(line);
+        for row in rows {
+            let item_id = integer(&row, "id")?;
+            running = running
+                .checked_add(number(&row, "balance")?)
+                .ok_or_else(|| invalid("General Ledger running balance is too large."))?;
+            let entry = text_of(&row, "move_name")?;
+            let description = text_of(&row, "name")?;
+            let name = if description.is_empty() || description == "/" {
+                entry.clone()
+            } else {
+                description
+            };
+            let partner = opt_integer(&row, "partner_id")?
+                .and_then(|pid| partner_names.get(&pid))
+                .map(String::as_str)
+                .unwrap_or("");
+            let mut line = Line::new(
+                id.child(Segment::group(
+                    "id",
+                    "account.move.line",
+                    &item_id.to_string(),
+                )),
+                name,
+                LineKind::Detail,
+                layout.cells(
+                    report,
+                    Some(date_of(&row)?),
+                    &entry,
+                    partner,
+                    money([number(&row, "debit")?, number(&row, "credit")?, running]),
+                    true,
+                )?,
+            );
+            line.caret = vec!["entry", "open"];
+            lines.push(line);
+        }
+
+        if count > end {
+            let mut more = Line::new(
+                id.child(Segment::more()),
+                "",
+                LineKind::More,
+                layout.cells(report, None, "", "", [None; 3], false)?,
+            );
+            more.remaining = Some(count - end);
+            more.next_offset = Some(end);
+            lines.push(more);
+        }
+
+        pages.push(Expansion::new(lines));
     }
-
-    if count > end {
-        let mut more = Line::new(
-            id.child(Segment::more()),
-            "",
-            LineKind::More,
-            layout.cells(report, None, "", "", [None; 3], false)?,
-        );
-        more.remaining = Some(count - end);
-        more.next_offset = Some(end);
-        lines.push(more);
-    }
-
     fresh(cx, options).await?;
-    Ok(Expansion::new(lines))
+    Ok(pages)
 }
 
 async fn drill(
@@ -1042,7 +1063,26 @@ impl ReportProvider for GeneralLedger {
         line: &'a LineId,
         page: ExpandPage,
     ) -> BoxFuture<'a, Result<Expansion>> {
-        Box::pin(expand(cx, report, options, line, page))
+        Box::pin(async move {
+            account_pages(cx, report, options, std::slice::from_ref(line), page)
+                .await?
+                .pop()
+                .ok_or_else(|| Error::internal("Missing General Ledger page."))
+        })
+    }
+    fn expand_many<'a>(
+        &'a self,
+        cx: &'a mut ReportCx<'_>,
+        report: &'a ReportDef,
+        options: &'a Options,
+        lines: &'a [LineId],
+        page: ExpandPage,
+    ) -> BoxFuture<'a, Result<Option<Vec<Expansion>>>> {
+        Box::pin(async move {
+            account_pages(cx, report, options, lines, page)
+                .await
+                .map(Some)
+        })
     }
     fn drill<'a>(
         &'a self,
