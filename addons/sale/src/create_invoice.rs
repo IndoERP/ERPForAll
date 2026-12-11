@@ -178,6 +178,8 @@ async fn invoice_items(
             "display_type",
             "analytic_account_id",
             "analytic_distribution",
+            "service_start_date",
+            "service_end_date",
         ],
     )
     .await?;
@@ -260,6 +262,8 @@ async fn invoice_items(
     let discounts = source.cells(tx, "discount").await?;
     let analytics = source.cells(tx, "analytic_account_id").await?;
     let distributions = source.cells(tx, "analytic_distribution").await?;
+    let service_starts = source.cells(tx, "service_start_date").await?;
+    let service_ends = source.cells(tx, "service_end_date").await?;
     let mut rows = Vec::new();
     let mut headings = BTreeMap::new();
     for (index, (id, qty)) in eligible.into_iter().enumerate() {
@@ -268,7 +272,9 @@ async fn invoice_items(
             .set_cell("sale_line_id", Cell::Id(id))
             .set_cell("sequence", sequences[index].clone())
             .set_cell("analytic_account_id", analytics[index].clone())
-            .set_cell("analytic_distribution", distributions[index].clone());
+            .set_cell("analytic_distribution", distributions[index].clone())
+            .set_cell("service_start_date", service_starts[index].clone())
+            .set_cell("service_end_date", service_ends[index].clone());
         let price = crate::amounts::number(&prices[index], "price_unit")?;
         let discount = crate::amounts::number(&discounts[index], "discount")?;
         let snap = crate::bundle::snapshot(&line.cell(tx, "bundle_snapshot").await?)?;

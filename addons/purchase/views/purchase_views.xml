@@ -14,6 +14,8 @@
         <field name="product_id" domain="[('purchase_ok', '=', True)]"/>
         <field name="name"/>
         <field name="analytic_account_id" groups="account.group_cost_center_controlling" feature_group="account.group_cost_center_controlling"/><field name="company_id" invisible="1" readonly="1"/><field name="analytic_distribution" widget="analytic_distribution" groups="account.group_cost_center_controlling" feature_group="account.group_cost_center_controlling"/>
+        <field name="service_start_date" feature_company_field="deferral_from_lines"/>
+        <field name="service_end_date" feature_company_field="deferral_from_lines"/>
         <field name="asset_id" groups="account.group_asset_cip" feature_group="account.group_asset_cip"/>
         <field name="product_qty"/>
         <field name="uom_id"/>
@@ -55,6 +57,8 @@
               <field name="qty_invoiced" invisible="display_type" readonly="1"/>
               <field name="qty_to_invoice" invisible="display_type" readonly="1"/>
               <field name="analytic_account_id" invisible="display_type" groups="account.group_cost_center_controlling" feature_group="account.group_cost_center_controlling"/><field name="company_id" invisible="1" readonly="1"/><field name="analytic_distribution" invisible="display_type" widget="analytic_distribution" groups="account.group_cost_center_controlling" feature_group="account.group_cost_center_controlling"/>
+              <field name="service_start_date" feature_company_field="deferral_from_lines" invisible="display_type"/>
+              <field name="service_end_date" feature_company_field="deferral_from_lines" invisible="display_type"/>
               <field name="asset_id" invisible="display_type" groups="account.group_asset_cip" feature_group="account.group_asset_cip"/>
             </group>
             <group string="Pricing">

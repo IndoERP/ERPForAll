@@ -885,3 +885,6 @@ mod received_purchase;
 
 #[path = "invoice_salesperson/sales_dashboard.rs"]
 mod sales_dashboard;
+
+#[path = "invoice_salesperson/service_period.rs"]
+mod service_period;

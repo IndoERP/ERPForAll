@@ -26,6 +26,8 @@ The total with taxes and
         <field name="discount" feature_setting="sale.group_discount_per_so_line" string="Disc. %"/>
         <field name="tax_ids" widget="many2many_tags"/>
         <field name="company_id" invisible="1" readonly="1"/><field name="analytic_distribution" widget="analytic_distribution" groups="account.group_cost_center_controlling" feature_group="account.group_cost_center_controlling"/>
+        <field name="service_start_date" feature_company_field="deferral_from_lines"/>
+        <field name="service_end_date" feature_company_field="deferral_from_lines"/>
         <field name="currency_id" invisible="1"/>
         <field name="price_subtotal"/>
         <field name="price_total" invisible="1"/>
@@ -51,6 +53,8 @@ The total with taxes and
               <field name="product_id" domain="[('sale_ok', '=', True)]" invisible="display_type" readonly="bundle_confirmed or qty_delivered &gt; 0 or qty_invoiced &gt; 0"/>
               <field name="name" required="0"/>
               <field name="analytic_account_id" invisible="display_type" groups="account.group_cost_center_controlling" feature_group="account.group_cost_center_controlling"/><field name="company_id" invisible="1" readonly="1"/><field name="analytic_distribution" widget="analytic_distribution" invisible="display_type" groups="account.group_cost_center_controlling" feature_group="account.group_cost_center_controlling"/>
+              <field name="service_start_date" feature_company_field="deferral_from_lines" invisible="display_type"/>
+              <field name="service_end_date" feature_company_field="deferral_from_lines" invisible="display_type"/>
             </group>
             <group>
               <field name="product_uom_qty" invisible="display_type" readonly="bundle_confirmed"/>

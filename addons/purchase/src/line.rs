@@ -171,6 +171,11 @@ pub struct PurchaseOrderLine {
     /// Percentages keyed by combinations of analytic accounts from distinct plans.
     #[field(json, string = "Analytic distribution")]
     pub analytic_distribution: Option<erp_sdk::serde_json::Value>,
+    /// Service period carried to the resulting accounting line.
+    #[field(date, copy = false, string = "Service Start")]
+    pub service_start_date: Option<Date>,
+    #[field(date, copy = false, string = "Service End")]
+    pub service_end_date: Option<Date>,
     /// Optional Construction in Progress (CIP) asset accumulating costs from this purchase line.
     #[field(
         many2one,

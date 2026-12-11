@@ -309,6 +309,8 @@ async fn billable_items(
             "tax_ids",
             "analytic_account_id",
             "analytic_distribution",
+            "service_start_date",
+            "service_end_date",
             "asset_id",
         ],
     )
@@ -353,6 +355,8 @@ async fn billable_items(
         ("discount", "discount"),
         ("analytic_account_id", "analytic_account_id"),
         ("analytic_distribution", "analytic_distribution"),
+        ("service_start_date", "service_start_date"),
+        ("service_end_date", "service_end_date"),
         ("asset_id", "asset_id"),
     ];
     let mut columns = Vec::with_capacity(mappings.len());
