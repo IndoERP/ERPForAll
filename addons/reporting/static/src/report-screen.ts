@@ -13,7 +13,7 @@ const MODEL = "reporting.report";
 const KEPT = ["companies", "date", "comparison", "unfold_all", "unfolded", "loaded_pages", "hide_zero", "search", "order", "provider"] as const;
 
 /** What a line's menu calls each action the server offers; a name this client does not know is shown as sent. */
-const CARET_LABELS: Readonly<Record<string, string>> = { open: "Open", journal_items: "Journal items", partner: "Open partner", entry: "View journal entry" };
+const CARET_LABELS: Readonly<Record<string, string>> = { open: "Open", journal_items: "Journal items", partner: "Open partner", entry: "View journal entry", schedule: "Open schedule", entries: "View journal entries" };
 
 function canDrill(cell: Cell): boolean {
   // Unless the server says otherwise, only a number has records behind it: a date or a text names a line, it does not sum one.

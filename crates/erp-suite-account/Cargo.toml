@@ -11,9 +11,11 @@ publish.workspace = true
 [dev-dependencies]
 erp-addon-account.workspace = true
 erp-addon-account-deferral-scheduler.workspace = true
+erp-addon-account-reporting.workspace = true
 erp-addon-analytic.workspace = true
 erp-addon-base.workspace = true
 erp-addon-product.workspace = true
+erp-addon-reporting.workspace = true
 erp-addon-uom.workspace = true
 erp-addon-web = { workspace = true, features = ["test-support"] }
 erp-data.workspace = true

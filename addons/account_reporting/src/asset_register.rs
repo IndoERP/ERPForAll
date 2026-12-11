@@ -109,7 +109,7 @@ fn text_field(row: &Value, field: &str) -> Result<String> {
     }
 }
 
-async fn company_currency(cx: &mut ReportCx<'_>, company: i64) -> Result<(i64, u32)> {
+pub(super) async fn company_currency(cx: &mut ReportCx<'_>, company: i64) -> Result<(i64, u32)> {
     let env = cx.env().clone();
     let crows = env
         .records("res.company")?

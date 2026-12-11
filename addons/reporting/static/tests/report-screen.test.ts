@@ -537,6 +537,21 @@ test("Enter and the caret menu drill into the record behind a line", async () =>
   expect(r.calls.at(-1)?.args["target"]).toEqual({ cell: 0 });
 });
 
+test("a deferral schedule offers its own record and its journal entries", async () => {
+  const item = top({ caret: ["schedule", "entries"], cells: [{ ...cell("100"), drillable: false }] });
+  const r = mount(standard({
+    erp_report_lines: () => linesAnswer([item]),
+    erp_report_drill: () => ({ type: "ir.actions.act_window", res_model: "account.move" })
+  }));
+  await settle();
+  click(rows(r)[0]?.querySelector(".report-caret"));
+  const actions = r.env.host.querySelectorAll<HTMLElement>("[role=menuitem]");
+  expect([...actions].map(action => action.textContent)).toEqual(["Open schedule", "View journal entries"]);
+  click(actions[1]);
+  await settle();
+  expect(r.calls.at(-1)?.args["target"]).toEqual({ item: "entries" });
+});
+
 /// (partial: a click on a cell drills with the column's index)
 test("clicking a number drills into the records behind that cell", async () => {
   const r = mount(standard({ erp_report_drill: () => ({ type: "ir.actions.act_window", res_model: "res.partner" }) }));

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <data noupdate="1">
+    <record id="report_deferrals" model="reporting.report">
+      <field name="name">Deferral Balances</field>
+      <field name="provider">account_reporting.deferrals</field>
+      <field name="date_mode">single</field>
+      <field name="date_default">today</field>
+      <field name="comparison" eval="False"/>
+      <field name="multi_company" eval="False"/>
+      <field name="search_bar" eval="True"/>
+      <field name="unfold_all" eval="True"/>
+    </record>
+    <record id="deferrals_col_total" model="reporting.report.column">
+      <field name="report_id" ref="report_deferrals"/>
+      <field name="sequence">10</field>
+      <field name="name">Total</field>
+      <field name="label">total</field>
+      <field name="kind">monetary</field>
+    </record>
+    <record id="deferrals_col_recognized" model="reporting.report.column">
+      <field name="report_id" ref="report_deferrals"/>
+      <field name="sequence">20</field>
+      <field name="name">Recognized to Date</field>
+      <field name="label">recognized</field>
+      <field name="kind">monetary</field>
+    </record>
+    <record id="deferrals_col_remaining" model="reporting.report.column">
+      <field name="report_id" ref="report_deferrals"/>
+      <field name="sequence">30</field>
+      <field name="name">Remaining</field>
+      <field name="label">remaining</field>
+      <field name="kind">monetary</field>
+    </record>
+  </data>
+  <record id="action_deferrals" model="ir.actions.client">
+    <field name="name">Deferral Balances</field>
+    <field name="tag">reporting.report</field>
+    <field name="params" eval="{'report': ref('report_deferrals')}"/>
+  </record>
+  <menuitem id="menu_deferrals" name="Deferral Balances" parent="menu_account_reporting" action="action_deferrals" groups="account.group_account_readonly" sequence="65"/>
+</erp>
