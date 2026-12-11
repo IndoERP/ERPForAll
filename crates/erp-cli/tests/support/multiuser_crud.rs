@@ -1016,6 +1016,14 @@ pub const MANIFEST: &[ModelCase] = &[
         &[],
     ),
     base(
+        "ir.module.category",
+        "Application",
+        GRANT_BASIS,
+        ADMIN_READS,
+        Rows::Shipped,
+        &[],
+    ),
+    base(
         "ir.module.module",
         "Module",
         MODULE_BASIS,
@@ -1091,11 +1099,11 @@ pub const MANIFEST: &[ModelCase] = &[
     mail("mail.message.subtype"),
     mail("mail.scheduled.message"),
     // models without an access row, and transients
+    service("ir.access.protection", "base"),
     service("ir.capability", "base"),
     service("ir.config.setting.scope", "base"),
     service("ir.config.setting.value", "base"),
     service("ir.cron.trigger", "base"),
-    service("ir.module.category", "base"),
     service("ir.module.module.dependency", "base"),
     service("ir.module.module.exclusion", "base"),
     service("ir.module.post_commit", "base"),
@@ -1673,6 +1681,7 @@ impl Marker {
             "ir.actions.act_window.view"
             | "ir.actions.server"
             | "ir.model.fields.selection"
+            | "ir.module.category"
             | "ir.module.module"
             | "ir.ui.menu" => Marker::Int("sequence"),
             "product.category"
@@ -2371,6 +2380,7 @@ impl<'a, 'f> Crud<'a, 'f> {
             "ir.model.relation" => json!({
                 "name": "crud_matrix_rel", "model_id": self.model_id("res.partner")
             }),
+            "ir.module.category" => json!({"name": tag}),
             "ir.module.module" => json!({"name": "crud_matrix_module"}),
             // no sequence exists to point at; the access check comes before the reference
             "ir.sequence.date_range" => json!({
