@@ -2,15 +2,15 @@
 
 | Path | Artifact | Database |
 | --- | --- | --- |
-| [Linux binary](#linux-binary) | Published Linux amd64 bundle with matching addons and browser assets | Local PostgreSQL 18 or a PostgreSQL container |
+| [Linux binary](#linux-binary) | Published Linux amd64 bundle with matching addons and browser assets | Local PostgreSQL 18+ or a PostgreSQL container |
 | [Docker](docker-image.md) | Public `ghcr.io/indoerp/erpforall` runtime image | PostgreSQL 18 in the same Compose project |
-| [Source installation](#source-installation) | Build the checkout with Cargo and the project's web toolchain | Local PostgreSQL 18 or a PostgreSQL container |
+| [Source installation](#source-installation) | Build the checkout with Cargo and the project's web toolchain | Local PostgreSQL 18+ or a PostgreSQL container |
 
 All three installers create a single-node demo with a generated administrator password. Open <http://127.0.0.1:8069/erp> after the readiness check passes.
 
 ## Linux binary
 
-Use Linux x86_64 with Bash, Python 3.8 or newer and curl. The RC1 native binary requires glibc 2.35 and a libstdc++ runtime exporting `GLIBCXX_3.4.29`, as provided by Ubuntu 22.04. Supply an existing PostgreSQL 18 server and its `psql` client, or let the installer start PostgreSQL through Docker. For macOS, use the Docker image with amd64 support or the native source build on Apple Silicon.
+Use Linux x86_64 with Bash, Python 3.8 or newer and curl. The RC1 native binary requires glibc 2.35 and a libstdc++ runtime exporting `GLIBCXX_3.4.29`, as provided by Ubuntu 22.04. Supply an existing PostgreSQL 18 or later server and its `psql` client, or let the installer start PostgreSQL through Docker. For macOS, use the Docker image with amd64 support or the native source build on Apple Silicon.
 
 From a checkout, run the following command. For an installation without a checkout, download the two scripts as shown in the [quick start](../README.md#linux-binary).
 
@@ -23,11 +23,14 @@ The downloader verifies the native archive against the published SHA-256 checksu
 | Common option | Example |
 | --- | --- |
 | Inspect the steps without writing files | `scripts/install.sh --binary --dry-run` |
+| Provision a PostgreSQL 19 container | `scripts/install.sh --binary --pg-version 19` |
 | Use an existing PostgreSQL administrator | `scripts/install.sh --binary --pg-user postgres --pg-host 127.0.0.1 --pg-port 5432` |
 | Choose the demo modules or HTTP port | `scripts/install.sh --binary --modules contacts,purchase --port 8070` |
 | Keep state in a specific directory | `scripts/install.sh --binary --state-dir /absolute/path/to/demo` |
 
-The RC1 bundle was verified on Ubuntu 22.04 with PostgreSQL 18. The default demo modules installed, an administrator signed in and a second installer run reused the same database.
+For both `--binary` and `--source`, a new installer-managed PostgreSQL container defaults to 18. Use `--pg-version 19` to provision `postgres:19`. With `--pg-user`, the installer detects the running server and accepts major 18 or later. Adding `--pg-version` requires that exact major. The state directory records the selected major for restarts. States created by older installers keep PostgreSQL 18. To move data to another major, follow the [PostgreSQL upgrade procedure](https://www.postgresql.org/docs/current/upgrading.html) using a separate installation state.
+
+The RC1 binary was verified on Ubuntu 22.04 with a local PostgreSQL 18 server and an installer-managed PostgreSQL 19 container. Both installed the default demo modules, served an authenticated administrator session and reused the database on restart. An existing PostgreSQL 19 server also passed automatic detection, installation with the contacts demo, sign-in and restart.
 
 The administrator password is in `private/admin-password` under the chosen state directory. Run the installer again with the same state directory to restart. To remove a disposable installation and its database, first review `scripts/install.sh --binary --reset --dry-run`, then use `--reset --yes` with the same state and PostgreSQL connection options.
 
@@ -73,7 +76,7 @@ Linux x86_64 machine with PostgreSQL 18. Where a step was not run, the text says
   The web toolchain script supports Linux x86_64 and macOS arm64.
 - **Rust**, through [rustup](https://rustup.rs/). The exact version is pinned in `rust-toolchain.toml`; rustup
   installs it (with the WebAssembly targets listed there) the first time you run `cargo` in the checkout.
-- **PostgreSQL 18**, with the matching `psql` and `pg_dump` clients. ERPForAll connects directly or through a
+- **PostgreSQL 18 or later**, with the matching `psql` and `pg_dump` clients. ERPForAll connects directly or through a
   pooler in *session* mode; a pooler in transaction mode is not supported.
 - **Node and pnpm**, at the versions pinned by `scripts/web-toolchain.sh`. The script installs them for this project
   only (under `~/.erpforall/toolchain`, or the directory in `ERPFORALL_TOOLCHAIN`):

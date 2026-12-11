@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# One-command local install of ERPForAll with demo data: build, PostgreSQL 18, database, web client, server.
+# One-command local install of ERPForAll with demo data: build, PostgreSQL, database, web client, server.
 # It automates the manual steps and changes nothing outside the state directory, the
 # checkout's build outputs, and the PostgreSQL objects it creates (and records, so --reset can remove them).
 # Run `scripts/install.sh --help` for the flags.
@@ -44,6 +44,7 @@ ARG_PORT=""
 ARG_PG_USER=""
 ARG_PG_HOST=""
 ARG_PG_PORT=""
+ARG_PG_VERSION=""
 ARG_CONTAINER=""
 HEALTH_WAIT_SECS=180
 CURRENT_STEP="start"
@@ -57,14 +58,14 @@ Usage: scripts/install.sh [--binary | --docker | --source] [flags]
   --docker  Run the published image and PostgreSQL with Docker. See --docker --help.
   --source  Build from the checkout (the default when no mode is given).
 
-The binary and source installers create a PostgreSQL 18 demo database and serve the UI
+The binary and source installers create a PostgreSQL 18+ demo database and serve the UI
 at http://127.0.0.1:8069/erp. The source build supports Linux x86_64 and macOS arm64.
 A second run reuses the state and only starts what is not running.
 
-PostgreSQL 18 is taken from, in this order:
-  1. a server you name with --pg-user (or PGUSER): a superuser of an existing local PostgreSQL 18, reached by
+PostgreSQL is taken from, in this order:
+  1. a server you name with --pg-user (or PGUSER): a superuser of an existing local PostgreSQL 18 or later, reached by
      psql (PGHOST default 127.0.0.1, PGPORT default 5432, PGPASSWORD from the environment);
-  2. otherwise a container of postgres:18 that this script starts on a free loopback port, with a volume of
+  2. otherwise a container (postgres:18 by default) that this script starts on a free loopback port, with a volume of
      its own (needs Docker);
   3. otherwise it stops and says what to install.
 It never touches a database, role or container it did not create.
@@ -74,7 +75,9 @@ Flags:
   --port N            server port on 127.0.0.1 (default 8069)
   --db-name NAME      database name; the roles are NAME_owner, NAME_web, NAME_node, NAME_maint
                       (source: erpforall_local; binary: erpforall_binary)
-  --pg-user USER      superuser of an existing PostgreSQL 18 (selects option 1; also PGUSER)
+  --pg-version MAJOR  require PostgreSQL MAJOR (18 or later); new containers default to 18,
+                      existing servers are detected automatically
+  --pg-user USER      superuser of an existing PostgreSQL server (selects option 1; also PGUSER)
   --pg-host HOST      its TCP host (also PGHOST); a socket directory is not accepted
   --pg-port PORT      its port (also PGPORT)
   --pg-container NAME PostgreSQL container name (source: erpforall-local-postgres;
@@ -117,6 +120,7 @@ while [ "$#" -gt 0 ]; do
     --state-dir) need_value "$@"; STATE="$2"; shift 2 ;;
     --port) need_value "$@"; ARG_PORT="$2"; shift 2 ;;
     --db-name) need_value "$@"; ARG_DB="$2"; shift 2 ;;
+    --pg-version) need_value "$@"; ARG_PG_VERSION="$2"; shift 2 ;;
     --pg-user) need_value "$@"; ARG_PG_USER="$2"; shift 2 ;;
     --pg-host) need_value "$@"; ARG_PG_HOST="$2"; shift 2 ;;
     --pg-port) need_value "$@"; ARG_PG_PORT="$2"; shift 2 ;;
@@ -141,6 +145,10 @@ fi
 [ -z "$ARG_PORT" ] || PORT="$ARG_PORT"
 [ -z "$ARG_DB" ] || DB_NAME="$ARG_DB"
 [ -z "$ARG_CONTAINER" ] || CONTAINER="$ARG_CONTAINER"
+supported_pg_major() { [[ "$1" =~ ^[1-9][0-9]*$ ]] && [ "$1" -ge 18 ] 2>/dev/null; }
+if [ -n "$ARG_PG_VERSION" ]; then
+  supported_pg_major "$ARG_PG_VERSION" || die "--pg-version must be a major version of 18 or later (for example, 18 or 19)"
+fi
 case "$PORT" in ''|*[!0-9]*) die "--port must be a number, got '$PORT'" ;; esac
 { [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ]; } || die "--port must be between 1024 and 65535, got $PORT"
 printf '%s' "$DB_NAME" | grep -Eq '^[a-z][a-z0-9_]{0,40}$' \
@@ -171,7 +179,7 @@ sync_addons() {
 secret_write() { ( umask 077; cat > "$1" ); chmod 600 "$1"; }
 rand_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
-PG_MODE=""; PG_HOST=""; PG_PORT=""; PG_VOLUME=""; PG_CREATED=""; DATABASE_PHASE=""; BUILD_SECONDS=""; BUILD_PROFILE=""
+PG_MODE=""; PG_MAJOR=""; PG_HOST=""; PG_PORT=""; PG_VOLUME=""; PG_CREATED=""; DATABASE_PHASE=""; BUILD_SECONDS=""; BUILD_PROFILE=""
 SAVED_INSTALL_MODE=source
 if [ -f "$STATE_FILE" ]; then
   prev_db="$DB_NAME"; prev_port="$PORT"
@@ -180,6 +188,11 @@ if [ -f "$STATE_FILE" ]; then
   [ "$SAVED_INSTALL_MODE" = "$INSTALL_MODE" ] || die "$STATE belongs to a $SAVED_INSTALL_MODE installation; use --$SAVED_INSTALL_MODE or another --state-dir"
   [ -z "$ARG_DB" ] || [ "$ARG_DB" = "$DB_NAME" ] || die "$STATE was installed with database $DB_NAME; use --reset first to change it (asked for $ARG_DB)"
   [ -z "$ARG_PORT" ] || [ "$ARG_PORT" = "$PORT" ] || die "$STATE was installed with port $PORT; use --reset first to change it (asked for $ARG_PORT)"
+  if [ -n "$PG_MODE" ]; then
+    PG_MAJOR="${PG_MAJOR:-18}" # Earlier installers only accepted 18.
+    supported_pg_major "$PG_MAJOR" || die "$STATE_FILE contains an unsupported PostgreSQL major"
+    [ -z "$ARG_PG_VERSION" ] || [ "$ARG_PG_VERSION" = "$PG_MAJOR" ] || die "$STATE uses PostgreSQL $PG_MAJOR; changing to $ARG_PG_VERSION needs a database upgrade and a new installation state"
+  fi
   : "$prev_db$prev_port"
 fi
 ROLE_OWNER="${DB_NAME}_owner"; ROLE_WEB="${DB_NAME}_web"; ROLE_NODE="${DB_NAME}_node"; ROLE_MAINT="${DB_NAME}_maint"
@@ -271,29 +284,58 @@ check_prereqs() {
 }
 
 # ---- 2. PostgreSQL choice -----------------------------------------------------------------------
+PG_VERSION_SQL="SELECT current_setting('server_version_num')::int / 10000"
+accept_pg_major() {
+  local actual="$1" expected="${PG_MAJOR:-$ARG_PG_VERSION}"
+  supported_pg_major "$actual" || { refuse "ERPForAll requires PostgreSQL 18 or later; server reports major '$actual'"; return 1; }
+  if [ -n "$expected" ] && [ "$actual" != "$expected" ]; then
+    refuse "PostgreSQL server reports $actual, expected $expected; check the server address and the installation's recorded major"
+    return 1
+  fi
+  PG_MAJOR="$actual"
+}
+
+verify_installed_pg() {
+  local actual credentials
+  if [ "$PG_MODE" = local ] && [ "$DATABASE_PHASE" = done ] && [ "$RESET" = 0 ]; then
+    # A restart needs only the installation's request role. Keep its generated password out of argv.
+    credentials="$(cat "$PRIV/request-url")"; credentials="${credentials#postgres://}"; credentials="${credentials%%@*}"
+    actual="$(PGUSER="${credentials%%:*}" PGPASSWORD="${credentials#*:}" PGHOST="$PG_HOST" PGPORT="$PG_PORT" \
+      psql -X -wAt -d "$DB_NAME" -c "$PG_VERSION_SQL")" || die "could not verify the PostgreSQL major at $PG_HOST:$PG_PORT"
+  else
+    actual="$(pg_sql -wAt -c "$PG_VERSION_SQL")" || die "could not verify the PostgreSQL major at $PG_HOST:$PG_PORT"
+  fi
+  accept_pg_major "$actual" || return 0
+  if [ "$DRY" = 0 ] && [ "$RESET" = 0 ] && ! grep -q '^PG_MAJOR=' "$STATE_FILE"; then set_state PG_MAJOR "$PG_MAJOR"; fi
+}
+
 choose_postgres() {
-  step "2/8 Choosing PostgreSQL 18"
+  step "2/8 Choosing PostgreSQL"
+  local named="${ARG_PG_USER:-${PGUSER:-}}" probe
   if [ -n "$PG_MODE" ]; then
-    say "  state says: $PG_MODE (reused)"
-    if [ "$PG_MODE" = local ]; then export PGHOST="$PG_HOST" PGPORT="$PG_PORT"; [ -z "${ARG_PG_USER:-${PGUSER:-}}" ] || export PGUSER="${ARG_PG_USER:-$PGUSER}"; fi
+    say "  state says: $PG_MODE, PostgreSQL $PG_MAJOR (reused)"
+    if [ "$PG_MODE" = local ]; then
+      export PGHOST="$PG_HOST" PGPORT="$PG_PORT"
+      [ -z "$named" ] || export PGUSER="$named"
+    fi
     return 0
   fi
-  local named="${ARG_PG_USER:-${PGUSER:-}}" probe
   if [ -n "$named" ]; then
     export PGUSER="$named"
     [ -z "$ARG_PG_HOST" ] || export PGHOST="$ARG_PG_HOST"
     [ -z "$ARG_PG_PORT" ] || export PGPORT="$ARG_PG_PORT"
     export PGHOST="${PGHOST:-127.0.0.1}" PGPORT="${PGPORT:-5432}"
     case "$PGHOST" in /*) refuse "PGHOST is a socket directory ($PGHOST); name a TCP host, because the server connects by URL." ;; esac
-    command -v psql >/dev/null 2>&1 || { refuse "you named the PostgreSQL superuser $named but psql is missing. Install the PostgreSQL 18 client tools."; return 0; }
-    probe="$(psql -X -At -d postgres -c "select current_setting('server_version_num')::int/10000 || '|' || (select rolsuper::text from pg_roles where rolname = current_user)" 2>&1)" \
-      || { refuse "psql could not reach PostgreSQL at $PGHOST:$PGPORT as $named: $probe. Fix PGHOST/PGPORT/PGUSER/PGPASSWORD or drop --pg-user to use Docker."; return 0; }
-    [ "$probe" = "18|true" ] || { refuse "the server at $PGHOST:$PGPORT answered '$probe' (expected version 18 and a superuser $named). ERPForAll needs PostgreSQL 18; use another server or drop --pg-user to use Docker."; return 0; }
+    command -v psql >/dev/null 2>&1 || { refuse "you named the PostgreSQL superuser $named but psql is missing. Install the PostgreSQL client tools."; return 0; }
+    probe="$(psql -X -wAt -d postgres -c "$PG_VERSION_SQL || '|' || (select rolsuper::text from pg_roles where rolname = current_user)" 2>&1)" \
+      || { refuse "psql could not reach PostgreSQL at $PGHOST:$PGPORT as $named: $probe. Check PGHOST/PGPORT/PGUSER/PGPASSWORD or drop --pg-user to use Docker."; return 0; }
+    accept_pg_major "${probe%%|*}" || return 0
+    [ "${probe#*|}" = true ] || { refuse "$named needs superuser privileges to install the database"; return 0; }
     PG_MODE=local; PG_HOST="$PGHOST"; PG_PORT="$PGPORT"
-    say "  using the local PostgreSQL 18 at $PG_HOST:$PG_PORT as superuser $named"
+    say "  using the local PostgreSQL $PG_MAJOR at $PG_HOST:$PG_PORT as superuser $named"
   elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-    PG_MODE=docker; PG_HOST=127.0.0.1; PG_VOLUME="${CONTAINER}-data"
-    say "  no superuser named: a postgres:18 container '$CONTAINER' (volume '$PG_VOLUME') will be started on a free loopback port"
+    PG_MODE=docker; PG_MAJOR="${ARG_PG_VERSION:-18}"; PG_HOST=127.0.0.1; PG_VOLUME="${CONTAINER}-data"
+    say "  no superuser named: a postgres:$PG_MAJOR container '$CONTAINER' (volume '$PG_VOLUME') will be started on a free loopback port"
     if has_line "$(docker ps -a --format '{{.Names}}')" "$CONTAINER"; then
       refuse "a container named $CONTAINER already exists and was not created by this script. Pick another name with --pg-container."; return 0
     fi
@@ -301,7 +343,7 @@ choose_postgres() {
       refuse "a Docker volume named $PG_VOLUME already exists and was not created by this script. Pick another name with --pg-container."; return 0
     fi
   else
-    refuse "no PostgreSQL 18 available. Either install PostgreSQL 18 and name a superuser (--pg-user USER, PGHOST/PGPORT/PGPASSWORD), or install Docker and start it, then run again."
+    refuse "no PostgreSQL server available. Either install PostgreSQL 18 or later and name a superuser (--pg-user USER, PGHOST/PGPORT/PGPASSWORD), or install Docker and start it, then run again."
     PG_MODE=none
   fi
   return 0
@@ -354,8 +396,8 @@ prepare_state() {
   dry "generate private role and admin credentials, write server.toml and use addons from $ADDONS_DIR" && return 0
   mkdir -p "$STATE"; chmod 700 "$STATE"
   mkdir -p "$PRIV"; chmod 700 "$PRIV"
-  set_state DB_NAME "$DB_NAME"; set_state PORT "$PORT"; set_state PG_MODE "$PG_MODE"
-  set_state SAVED_INSTALL_MODE "$INSTALL_MODE"
+  set_state DB_NAME "$DB_NAME"; set_state PORT "$PORT"
+  set_state PG_MAJOR "$PG_MAJOR"; set_state PG_MODE "$PG_MODE"; set_state SAVED_INSTALL_MODE "$INSTALL_MODE"
   set_state PG_HOST "$PG_HOST"; set_state CONTAINER "$CONTAINER"; set_state PG_VOLUME "$PG_VOLUME"
   set_state BUILD_PROFILE "$PROFILE"
   chmod 600 "$STATE_FILE"
@@ -390,22 +432,24 @@ prepare_state() {
 
 # ---- 6. PostgreSQL: start it, create the roles and the database ---------------------------------
 start_postgres() {
+  [ "$DRY" = 0 ] || return 0
   if [ "$PG_MODE" = docker ]; then
-    if has_line "$(docker ps --format '{{.Names}}')" "$CONTAINER"; then return 0; fi
-    if has_line "$(docker ps -a --format '{{.Names}}')" "$CONTAINER"; then docker start "$CONTAINER" >/dev/null
-    else
-      docker volume create "$PG_VOLUME" >/dev/null
-      docker run -d --name "$CONTAINER" --env-file "$PRIV/pg.env" -v "$PG_VOLUME:/var/lib/postgresql" \
-        -p "127.0.0.1:$PG_PORT:5432" postgres:18 >/dev/null
+    if ! has_line "$(docker ps --format '{{.Names}}')" "$CONTAINER"; then
+      if has_line "$(docker ps -a --format '{{.Names}}')" "$CONTAINER"; then docker start "$CONTAINER" >/dev/null
+      else
+        docker volume create "$PG_VOLUME" >/dev/null
+        docker run -d --name "$CONTAINER" --env-file "$PRIV/pg.env" -v "$PG_VOLUME:/var/lib/postgresql" \
+          -p "127.0.0.1:$PG_PORT:5432" "postgres:$PG_MAJOR" >/dev/null
+      fi
     fi
     local i=0
     until docker exec "$CONTAINER" pg_isready -q -h 127.0.0.1 -p 5432 >/dev/null 2>&1; do
       i=$((i + 1)); [ "$i" -le 90 ] || die "the container $CONTAINER did not become ready in 90 s; see: docker logs $CONTAINER"
       sleep 1
     done
-  else
-    ( exec 3<>"/dev/tcp/$PG_HOST/$PG_PORT" ) 2>/dev/null || die "cannot reach the PostgreSQL server at $PG_HOST:$PG_PORT; start it and run again"
   fi
+  # Completed local installations were checked before any build or restart.
+  if [ "$PG_MODE" = docker ] || [ "$DATABASE_PHASE" != done ]; then verify_installed_pg; fi
 }
 
 create_roles_and_database() {
@@ -434,7 +478,7 @@ SQL
 
 setup_postgres() {
   step "6/8 Starting PostgreSQL and creating the roles and the database"
-  dry "mode $PG_MODE: $([ "$PG_MODE" = docker ] && echo "docker run postgres:18 as $CONTAINER; ")create roles $ROLE_OWNER $ROLE_WEB $ROLE_NODE $ROLE_MAINT and database $DB_NAME (fails if any exists)" && return 0
+  dry "mode $PG_MODE: $([ "$PG_MODE" = docker ] && echo "docker run postgres:$PG_MAJOR as $CONTAINER; ")create roles $ROLE_OWNER $ROLE_WEB $ROLE_NODE $ROLE_MAINT and database $DB_NAME (fails if any exists)" && return 0
   start_postgres
   create_roles_and_database
 }
@@ -520,6 +564,11 @@ do_reset() {
   else say "  the installed addons in $ADDONS_DIR"; fi
   [ "$DRY" = 0 ] || { say "(dry run: nothing removed)"; return 0; }
   [ "$YES" = 1 ] || die "add --yes to remove the items above"
+  if [ "$PG_MODE" = local ] && [ "${PG_CREATED:-}" = 1 ]; then
+    [ -n "${ARG_PG_USER:-${PGUSER:-}}" ] || die "name the PostgreSQL superuser (--pg-user USER, PGPASSWORD in the environment) so the roles and the database can be dropped"
+    export PGUSER="${ARG_PG_USER:-$PGUSER}" PGHOST="$PG_HOST" PGPORT="$PG_PORT"
+    verify_installed_pg
+  fi
   if [ -n "$pid" ]; then
     kill "$pid"; local i=0
     while [ -n "$(server_pid)" ] && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
@@ -529,8 +578,6 @@ do_reset() {
     docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
     docker volume rm "$PG_VOLUME" >/dev/null 2>&1 || true
   elif [ "${PG_CREATED:-}" = 1 ]; then
-    [ -n "${ARG_PG_USER:-${PGUSER:-}}" ] || die "name the PostgreSQL superuser (--pg-user USER, PGPASSWORD in the environment) so the roles and the database can be dropped"
-    export PGUSER="${ARG_PG_USER:-$PGUSER}" PGHOST="$PG_HOST" PGPORT="$PG_PORT"
     pg_sql <<SQL
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$DB_NAME';
 DROP DATABASE IF EXISTS "$DB_NAME";
@@ -588,6 +635,7 @@ fi
 [ "$DRY" = 0 ] || say "Dry run: nothing is created or started."
 DATABASE_FRESH=0
 if [ "$DATABASE_PHASE" = done ]; then
+  if [ "$PG_MODE" = local ]; then verify_installed_pg; fi
   if [ "$REBUILD" = 1 ]; then
     step "Rebuilding incrementally for $STATE ($PROFILE)"
     check_prereqs
