@@ -52,12 +52,12 @@ pub(super) async fn restore(
     let parties = ["partner_id", "partner_invoice_id", "partner_shipping_id"];
     let recorded = receipt.cell(tx, "customer_amendment_digest").await?;
     let current = if recorded == Cell::Null { old } else { new };
-    let expected_date = if recorded == Cell::Null {
-        previous_date
-    } else {
-        amended_date
-    };
-    if order.cell(tx, "date_order").await? != Cell::DateTime(expected_date) {
+    // Another verified import can have synchronized just the confirmation date.
+    // Keep the earlier timestamp for replay of the original receipt in both cases.
+    let live_date = order.cell(tx, "date_order").await?;
+    if live_date != Cell::DateTime(amended_date)
+        && (recorded != Cell::Null || live_date != Cell::DateTime(previous_date))
+    {
         return Err(Error::validation(
             "The original confirmation date differs from the recorded change.",
         ));

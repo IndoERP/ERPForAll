@@ -51,6 +51,36 @@ async fn check_customer_amendment(
             Cell::Id(replacement)
         );
     }
+    order
+        .write_base(
+            tx,
+            RawVals::new().set_cell(
+                "date_order",
+                Cell::DateTime(erp_fields::DateTime::parse_odoo("2020-04-07 09:59:59").unwrap()),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(
+        import
+            .call::<_, i64>(tx, "restore_sale_customer_change", packet(&data))
+            .await
+            .is_err()
+    );
+    assert_ne!(
+        order.cell(tx, "partner_id").await.unwrap(),
+        Cell::Id(replacement)
+    );
+    order
+        .write_base(
+            tx,
+            RawVals::new().set_cell(
+                "date_order",
+                Cell::DateTime(erp_fields::DateTime::parse_odoo("2020-04-07 10:00:00").unwrap()),
+            ),
+        )
+        .await
+        .unwrap();
     for _ in 0..2 {
         assert_eq!(
             import
