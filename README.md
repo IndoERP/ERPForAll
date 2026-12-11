@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h3 align="center">A self-hosted ERP framework built with Rust and PostgreSQL 18</h3>
+<h3 align="center">A self-hosted ERP framework built with Rust and PostgreSQL</h3>
 
 <p align="center">Follow a sale from the first opportunity to the payment, receive goods against a purchase order, or close a retail shift and trace its journal entry. Teams share the same documents through role- and company-scoped views.</p>
 
@@ -22,9 +22,11 @@ Choose how you want to run the local demo. Each path opens the staff workspace a
 
 | Install with | Choose this when | What you need |
 | --- | --- | --- |
-| [Linux binary](#linux-binary) | You want to run the published release on the host. The bundle includes the ERP server, addons and web client. | Linux x86_64 (Ubuntu 22.04 or compatible), Bash, Python 3, curl, and PostgreSQL 18 or Docker |
+| [Linux binary](#linux-binary) | You want to run the published release on the host. The bundle includes the ERP server, addons and web client. | Linux x86_64 (Ubuntu 22.04 or compatible), Bash, Python 3, curl, and PostgreSQL 18+ or Docker |
 | [Docker](#docker) | You want the application and its database in containers. The public image is ready to pull. | Bash, curl and Docker with Compose v2 and `linux/amd64` support |
-| [Source](#source) | You want to change an addon, work on the framework or build a specific commit. | Linux x86_64 or Apple Silicon macOS, Rust via rustup, a C toolchain, and PostgreSQL 18 or Docker |
+| [Source](#source) | You want to change an addon, work on the framework or build a specific commit. | Linux x86_64 or Apple Silicon macOS, Rust via rustup, a C toolchain, and PostgreSQL 18+ or Docker |
+
+PostgreSQL 18 is the default for a new managed database. Choose PostgreSQL 19 with `--pg-version 19` on any installer. When connecting the native installer to an existing server, it detects the installed major. Each installation retains its database version on restart.
 
 ### Linux binary
 
@@ -37,11 +39,11 @@ curl -fsSLO "$scripts_url/install.sh" && curl -fsSLO "$scripts_url/fetch-release
   bash install.sh --binary
 ```
 
-To install a particular candidate, add `--tag TAG` using a tag from [GitHub Releases](https://github.com/IndoERP/ERPForAll/releases). With an existing PostgreSQL 18 instance, pass `--pg-user USER` and its connection settings. [Binary installation and database options](docs/install.md#linux-binary)
+To install a particular candidate, add `--tag TAG` using a tag from [GitHub Releases](https://github.com/IndoERP/ERPForAll/releases). With an existing PostgreSQL 18+ instance, pass `--pg-user USER` and its connection settings. [Binary installation and database options](docs/install.md#linux-binary)
 
 ### Docker
 
-The installer pulls the ERPForAll image from GHCR and starts it alongside PostgreSQL 18. The demo opens with Contacts. Add more applications from **Apps**. The database and configuration persist across restarts.
+The installer pulls the ERPForAll image from GHCR and starts it alongside your selected PostgreSQL version (18 by default). The demo opens with Contacts. Add more applications from **Apps**. The database and configuration persist across restarts.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/IndoERP/ERPForAll/main/scripts/install-docker.sh &&
@@ -111,7 +113,7 @@ An addon declares dependencies in `manifest.toml` and contributes models, views,
 
 | Area | Implementation |
 | --- | --- |
-| Data and access | Typed ORM over PostgreSQL 18, decimal quantities and money, relational fields, SQL domains, record rules and multi-company access. |
+| Data and access | Typed ORM over PostgreSQL 18+, decimal quantities and money, relational fields, SQL domains, record rules and multi-company access. |
 | Application platform | Addon dependency resolution, versioned migrations, XML and CSV data, a TypeScript web client, JSON-2 model calls and the `erp` CLI. |
 | Reporting and background work | Interactive financial reports with drill-down, PDF and spreadsheet exports, and durable jobs for work that can be processed asynchronously. |
 

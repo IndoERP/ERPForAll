@@ -3,7 +3,7 @@
 | Path | Artifact | Database |
 | --- | --- | --- |
 | [Linux binary](#linux-binary) | Published Linux amd64 bundle with matching addons and browser assets | Local PostgreSQL 18+ or a PostgreSQL container |
-| [Docker](docker-image.md) | Public `ghcr.io/indoerp/erpforall` runtime image | PostgreSQL 18 in the same Compose project |
+| [Docker](docker-image.md) | Public `ghcr.io/indoerp/erpforall` runtime image | PostgreSQL 18 by default, or another major from 18 onward via `--pg-version` |
 | [Source installation](#source-installation) | Build the checkout with Cargo and the project's web toolchain | Local PostgreSQL 18+ or a PostgreSQL container |
 
 All three installers create a single-node demo with a generated administrator password. Open <http://127.0.0.1:8069/erp> after the readiness check passes.
