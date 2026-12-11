@@ -169,7 +169,7 @@
   <menuitem id="menu_dashboard_action" name="My leave" parent="menu_root" action="dashboard_action" sequence="1" groups="base.group_user"/>
   <menuitem id="menu_my_requests" name="My requests" parent="menu_root" action="my_requests" sequence="2" groups="base.group_user"/>
   <menuitem id="menu_approval_queue" name="Approvals" parent="menu_root" action="approval_queue" sequence="3" groups="base.group_user"/>
-  <menuitem id="menu_leave_analysis" name="Leave Analysis" parent="menu_root" action="leave_analysis" sequence="9" groups="hr.group_hr_user" web_icon="lucide:chart-column"/>
+  <menuitem id="menu_leave_analysis" name="Leave Analysis" parent="menu_root" action="leave_analysis" sequence="9" groups="hr.group_hr_user"/>
   <menuitem id="menu_holiday_action" name="Company holidays" parent="menu_root" action="holiday_action" sequence="4" groups="base.group_user"/>
   <menuitem id="menu_allocation_action" name="Allocations and accruals" parent="menu_root" action="allocation_action" sequence="5" groups="hr.group_hr_user"/>
   <menuitem id="menu_type_action" name="Leave types" parent="menu_root" action="type_action" sequence="6" groups="hr.group_hr_manager"/>
@@ -179,6 +179,7 @@
   <record id="menu_dashboard_action" model="ir.ui.menu"><field name="web_icon">lucide:calendar</field></record>
   <record id="menu_my_requests" model="ir.ui.menu"><field name="web_icon">lucide:clipboard-list</field></record>
   <record id="menu_approval_queue" model="ir.ui.menu"><field name="web_icon">lucide:clipboard-check</field></record>
+  <record id="menu_leave_analysis" model="ir.ui.menu"><field name="web_icon">lucide:chart-column</field></record>
   <record id="menu_holiday_action" model="ir.ui.menu"><field name="web_icon">lucide:calendar-days</field></record>
   <record id="menu_allocation_action" model="ir.ui.menu"><field name="web_icon">lucide:layers</field></record>
   <record id="menu_type_action" model="ir.ui.menu"><field name="web_icon">lucide:tags</field></record>

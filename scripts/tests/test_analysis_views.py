@@ -68,6 +68,16 @@ def field(record, name):
 
 
 class AnalysisViews(unittest.TestCase):
+    def test_child_menus_keep_icons_out_of_the_menuitem_shorthand(self):
+        for filename in ACTIONS:
+            for menu in ET.parse(ADDONS / filename).iter("menuitem"):
+                if menu.get("parent"):
+                    self.assertNotIn("web_icon", menu.attrib, (filename, menu.get("id")))
+        leave = ET.parse(ADDONS / "hr_leave/views/leave.xml")
+        self.assertEqual(leave.find("menuitem[@action='leave_analysis']").get("groups"), "hr.group_hr_user")
+        icon = leave.find("record[@id='menu_leave_analysis'][@model='ir.ui.menu']")
+        self.assertEqual(field(icon, "web_icon").text, "lucide:chart-column")
+
     def test_schedules_keep_existing_entry_points_and_business_dates(self):
         for filename, actions, start, stop in [
             ("project/views/project_project_views.xml", ["project_project_action"], "date_start", "date"),
