@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<erp>
+  <!-- Group creation runs before the loader publishes every external ID used to identify light groups. -->
+  <function model="res.groups" name="_apply_group_regular"/>
+</erp>

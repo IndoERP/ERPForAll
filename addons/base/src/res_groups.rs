@@ -886,6 +886,7 @@ impl ResGroups {
     }
 
     #[method(sealed)]
+    #[data_callable(model)]
     async fn _apply_group_regular(this: &RecordSet<ResGroups>, tx: &mut Transaction) -> Result<()> {
         let (found, _) = lookup_groups(tx, &[GROUP_USER_REGULAR], &[]).await?;
         let Some(regular) = found[0] else {

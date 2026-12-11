@@ -111,6 +111,18 @@ async fn groups_company_and_explicit_acl_only() {
     assert_eq!(before.len(), group_names.len());
     let identities: Vec<(String, i64)> =
         before.iter().map(|row| (row.get(0), row.get(1))).collect();
+    let auditor = base_xmlid(&client, "res.groups", "group_auditor").await;
+    let regular = base_xmlid(&client, "res.groups", "group_user_regular").await;
+    let inherited_regular =
+        "SELECT EXISTS (SELECT 1 FROM res_groups_implied_rel WHERE gid=$1 AND hid=$2)";
+    assert!(
+        !client
+            .query_one(inherited_regular, &[&auditor, &regular])
+            .await
+            .unwrap()
+            .get::<_, bool>(0),
+        "a freshly installed Auditor must remain a light group"
+    );
     let company = client
         .query_one(
             "SELECT c.id, c.name, r.name FROM res_company c JOIN ir_model_data d ON d.res_id=c.id \
@@ -424,6 +436,14 @@ async fn groups_company_and_explicit_acl_only() {
         .await
         .unwrap();
 
+    // Reproduce the persisted group classification in installations created before base 1.32.
+    client
+        .execute(
+            "INSERT INTO res_groups_implied_rel (gid,hid) VALUES ($1,$2)",
+            &[&auditor, &regular],
+        )
+        .await
+        .unwrap();
     let upgraded = system
         .button_immediate_upgrade(
             &system.system_env(Context::new()),
@@ -432,6 +452,14 @@ async fn groups_company_and_explicit_acl_only() {
         .await
         .unwrap();
     assert!(upgraded.post_commit.failed.is_empty());
+    assert!(
+        !client
+            .query_one(inherited_regular, &[&auditor, &regular])
+            .await
+            .unwrap()
+            .get::<_, bool>(0),
+        "upgrading base must repair the old Auditor classification"
+    );
     let after = client.query(
         "SELECT name, res_id FROM ir_model_data WHERE module = 'base' AND name = ANY($1) ORDER BY name",
         &[&group_names.as_slice()]).await.unwrap();

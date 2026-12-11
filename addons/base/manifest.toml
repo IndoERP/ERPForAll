@@ -5,13 +5,14 @@ summary = "The kernel of ERPForAll, needed for every installation"
 category = "Hidden"
 author = "ERPForAll"
 license = "MIT OR Apache-2.0"
-version = "1.31.0"
+version = "1.32.0"
 auto_install = true
 depends = []
 # Loaded by the data loader. ir.capability: which groups hold the core capabilities.
 # res.currency: ISO 4217 currencies. res.lang: base languages (en_US).
 data = [
     "data/bootstrap_groups.xml",
+    "data/group_classification.xml",
     "data/ir.capability.csv",
     "data/res.currency.csv",
     "data/res_currency_rate_type_data.xml",
