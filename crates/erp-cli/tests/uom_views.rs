@@ -314,7 +314,9 @@ async fn uom_016_body() {
     let db = TestDb::create().await.unwrap();
     let (_system, installed_orm) = installed(&db).await;
 
-    let mut setup = installed_orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(&installed_orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let company: i64 = setup
         .query(
             "SELECT res_id FROM ir_model_data WHERE module='base' AND name='main_company'",

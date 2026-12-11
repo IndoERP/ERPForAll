@@ -573,8 +573,9 @@ fn a_salesperson_prints_own_quotations_only() {
             .get(0);
         assert_eq!(unassigned, None);
         tx.commit().await.unwrap();
-        let mut tx = orm
-            .begin_with(SUPERUSER_ID, Context::new().with_company_id(world.company))
+        let options = erp_orm::BeginOptions::new(SUPERUSER_ID)
+            .context(Context::new().with_company_id(world.company));
+        let mut tx = erp_testkit::begin_audited_fixture_with(&orm, options)
             .await
             .unwrap();
         report_access::admin(&mut tx, world.company).await;
@@ -637,7 +638,9 @@ fn a_salesperson_prints_own_quotations_only() {
 fn disabling_sales_margins_removes_the_columns_from_both_report_definitions() {
     run(async {
         let (db, installed) = cloned_sale().await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         admin(&mut tx).await;
         let seller = user(&mut tx, "report-feature-seller", "group_sale_salesman").await;

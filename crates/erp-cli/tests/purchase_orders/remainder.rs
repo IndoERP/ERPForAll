@@ -38,7 +38,9 @@ fn short_receipt(always: bool) {
     run(async move {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install_modules(&db, &["purchase_stock", "purchase_three_way_match"]).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         user(&mut tx, "remaining-admin", &[system], &[company]).await;
@@ -570,7 +572,9 @@ fn only_purchase_users_see_match_evidence_and_manual_items_stay_unlinked() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install_module(&db, "purchase_three_way_match").await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = bill_books::main_company(&mut tx).await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         user(&mut tx, "match-admin", &[system], &[company]).await;

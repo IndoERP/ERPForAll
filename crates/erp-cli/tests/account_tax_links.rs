@@ -752,7 +752,9 @@ fn product_tax_links_enforce_caller_and_product_company_on_both_fields() {
 }
 async fn product_admission() {
     let (db, orm) = install().await;
-    let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let (taxes, a) = fixture(&mut setup).await;
     let env = taxes.env().clone();
     let own_sale = tax(&taxes, &mut setup, "Own sale", "sale").await;
@@ -957,7 +959,9 @@ fn company_change_refuses_hidden_taxes_of_another_company() {
 }
 async fn company_change() {
     let (db, orm) = install().await;
-    let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let (taxes, a) = fixture(&mut setup).await;
     let env = taxes.env().clone();
     let own_sale = tax(&taxes, &mut setup, "Own sale", "sale").await;
@@ -1220,7 +1224,9 @@ fn shared_product_links_follow_selected_companies_and_switched_users() {
 }
 async fn shared_selection() {
     let (db, orm) = install().await;
-    let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let (taxes, a) = fixture(&mut setup).await;
     let env = taxes.env().clone();
     let own_sale = tax(&taxes, &mut setup, "Own sale", "sale").await;
@@ -1402,7 +1408,9 @@ fn branch_defaults_use_stored_effective_fields_and_omit_unreadable_tax() {
 }
 async fn branch_defaults() {
     let (db, orm) = install().await;
-    let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let (taxes, root) = fixture(&mut setup).await;
     let env = taxes.env().clone();
     let sale = tax(&taxes, &mut setup, "Branch root sale", "sale").await;
@@ -1509,7 +1517,9 @@ fn tax_link_views_are_served_from_installed_extensions() {
 }
 async fn served_link_views() {
     let (db, orm) = install().await;
-    let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let root = main_company(&mut setup).await;
     let setup_env = setup.env().with_company(root).unwrap();
     let editor = user(&mut setup, &setup_env, "tax-view-editor", &[root]).await;
@@ -1782,7 +1792,9 @@ fn effective_defaults_recompute_outside_administrators_company_membership() {
 }
 async fn effective_admin() {
     let (db, orm) = install().await;
-    let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let (taxes, root) = fixture(&mut setup).await;
     let env = taxes.env().clone();
     let first = tax(&taxes, &mut setup, "Admin first sale", "sale").await;
@@ -1905,7 +1917,9 @@ fn account_delete_refusal_counts_unreadable_accounts_without_labels() {
 }
 async fn delete_count() {
     let (db, orm) = install().await;
-    let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let (taxes, root) = fixture(&mut setup).await;
     let env = taxes.env().clone();
     let t = tax(&taxes, &mut setup, "Protected distribution tax", "sale").await;

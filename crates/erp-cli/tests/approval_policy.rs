@@ -160,7 +160,9 @@ fn ids(ids: &[i64]) -> Vec<RecId> {
 impl Fixture {
     /// An internal user in `companies` (the first is its default) holding `groups`.
     async fn user(&self, login: &str, companies: &[i64], groups: &[i64]) -> i64 {
-        let mut tx = self.setup.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&self.setup, SUPERUSER_ID)
+            .await
+            .unwrap();
         let created = tx
             .env()
             .records("res.users")

@@ -511,7 +511,9 @@ fn stock_warning_hides_a_contact_of_another_company_from_a_narrow_caller() {
         let warning_group = super::security::xid(&installed, "stock", "group_warning_stock").await;
         let narrow = UserId::new(actors[2]).unwrap();
 
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let currency: i64 = tx
             .query(
                 "SELECT currency_id FROM res_company WHERE id=$1",

@@ -2208,7 +2208,9 @@ async fn entry_guards_access_body() {
     tx.commit().await.unwrap();
     periods(&orm, main).await;
     periods(&orm, second).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let own = ledger(&mut tx, main).await;
     let foreign = ledger(&mut tx, second).await;
     let posted = moves(&tx, second)

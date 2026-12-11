@@ -193,7 +193,9 @@ async fn preferences_end_to_end() {
     )
     .await
     .unwrap();
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let mut user_ids = Vec::new();
     // the base rules want an administrator; the two users under test are ordinary internal users
     for (login, group) in [

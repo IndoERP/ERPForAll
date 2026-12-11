@@ -294,7 +294,9 @@ fn stock_partner_fallbacks_keep_contact_and_company_creates_working() {
             orm = Some(installed.orm);
         }
         let orm = orm.unwrap();
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let customers = xid(&mut tx, "stock_location_customers").await;
         let main: i64 = tx
             .query("SELECT id::int8 FROM res_company ORDER BY id LIMIT 1", &[])
@@ -589,7 +591,9 @@ struct InstalledLinks {
 async fn installed_links() -> InstalledLinks {
     let db = TestDb::builder().pool_size(8).create().await.unwrap();
     let orm = install(&db).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let a: i64 = tx
         .query("SELECT id::int8 FROM res_company ORDER BY id LIMIT 1", &[])
         .await

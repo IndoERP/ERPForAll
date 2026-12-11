@@ -145,7 +145,9 @@ async fn installed() -> (TestDb, Orm, erp_sdk::UserId) {
     let loaded = Box::pin(system_for_pool(db.pool().clone()).load())
         .await
         .unwrap();
-    let mut setup = loaded.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(&loaded.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let id = |row: &erp_testkit::tokio_postgres::Row| RecId::from_real(row.get(0)).unwrap();
     let groups: Vec<RecId> = setup
         .query(

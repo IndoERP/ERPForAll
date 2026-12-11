@@ -133,7 +133,9 @@ fn internal_user_reads_quant_projections_but_cannot_manage_tracking() {
             .unlink_hook(erp_data::model_data::UNLINK_HOOK)
             .build()
             .unwrap();
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let mut ids = Vec::new();
         for name in ["main_company", "group_system", "group_user"] {
             let rows = tx

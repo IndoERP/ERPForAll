@@ -312,7 +312,9 @@ fn company_and_branch_scoping_for_a_real_user() {
         let main = xid(&orm, "base", "main_company").await;
         let manager_group = xid(&orm, "product", "group_product_manager").await;
 
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let companies = tx.env().records("res.company").unwrap();
         let main_rec = companies.browse([main]).unwrap();
         let currency = main_rec.cell(&mut tx, "currency_id").await.unwrap();
@@ -883,7 +885,9 @@ fn every_product_view_is_served_to_a_product_manager() {
         let main = xid(&orm, "base", "main_company").await;
         let system_group = xid(&orm, "base", "group_system").await;
         let manager_group = xid(&orm, "product", "group_product_manager").await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let users = tx.env().records("res.users").unwrap();
         for (login, group) in [
             ("views-admin", system_group),
@@ -1465,7 +1469,9 @@ fn installed_product_labels_respect_supplier_acl_on_rpc_and_relations() {
         let main = xid(&installed, "base", "main_company").await;
         let group = xid(&installed, "base", "group_user").await;
         let unit = xid(&installed, "uom", "product_uom_unit").await;
-        let mut seed = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut seed = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let env = seed.env().with_company(main).unwrap();
         let currency = env
             .records("res.company")
@@ -1714,7 +1720,9 @@ fn installed_access_error_lists_a_product_by_the_label_its_reader_may_see() {
         let (_system, installed) = install(&db).await;
         let main = xid(&installed, "base", "main_company").await;
         let internal = xid(&installed, "base", "group_user").await;
-        let mut seed = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut seed = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let env = seed.env().with_company(main).unwrap();
         // the install does not seed `base.group_no_one`: name a group so before the policy compiles
         let no_one = env
@@ -1959,7 +1967,9 @@ fn custom_attribute_access_case(check_count: bool) {
         let system_group = xid(&orm, "base", "group_system").await;
         let user_group = xid(&orm, "base", "group_user").await;
         let manager_group = xid(&orm, "product", "group_product_manager").await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let env = tx.env().clone();
         let mut user_ids = Vec::new();
         for (name, group) in [

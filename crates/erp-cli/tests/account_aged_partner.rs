@@ -47,7 +47,9 @@ async fn setup() -> Fixture {
     let company = main_company(&mut tx).await;
     tx.commit().await.unwrap();
     periods(&orm, company).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let books = books(&mut tx, company).await;
     // the first user created must be an administrator
     let admin = xml_id(&mut tx, "base", "group_system").await;
@@ -522,7 +524,9 @@ async fn pages_and_rules() {
     tx.commit().await.unwrap();
 
     // a read rule on the journal items: the reader sees only the customer's
-    let mut tx = f.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&f.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let model = xml_id(&mut tx, "account", "model_account_move_line").await;
     tx.env()
         .records("ir.access")

@@ -137,7 +137,9 @@ fn legacy_product_upgrade_links_privilege_once_and_preserves_customization() {
             let db = TestDb::create().await.unwrap();
             let (system, orm) = install(&db).await;
             let manager = xid(&orm, "product", "group_product_manager").await;
-            let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+            let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+                .await
+                .unwrap();
             let custom_privilege = if custom {
                 Some(
                     tx.env()
@@ -210,7 +212,9 @@ fn legacy_product_upgrade_links_privilege_once_and_preserves_customization() {
             );
             let privilege = xid(&upgraded.orm, "product", "res_groups_privilege_product").await;
             let expected = custom_privilege.unwrap_or(privilege);
-            let mut tx = upgraded.orm.begin(SUPERUSER_ID).await.unwrap();
+            let mut tx = erp_testkit::begin_audited_fixture(&upgraded.orm, SUPERUSER_ID)
+                .await
+                .unwrap();
             let group = tx
                 .env()
                 .records("res.groups")
@@ -626,7 +630,9 @@ fn product_model_permissions_are_enforced_for_real_users() {
         let portal = xid(&installed, "base", "group_portal").await;
         let feature = xid(&installed, "product", "group_product_variant").await;
         let pricelist_feature = xid(&installed, "product", "group_product_pricelist").await;
-        let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         user(&mut setup, "access-bootstrap", main, &[system]).await;
         let reader = user(
             &mut setup,
@@ -822,7 +828,9 @@ fn company_rules_cover_every_catalog_owner_as_real_users() {
         let system = xid(&installed, "base", "group_system").await;
         let manager = xid(&installed, "product", "group_product_manager").await;
         let internal = xid(&installed, "base", "group_user").await;
-        let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         user(&mut setup, "scope-bootstrap", a, &[system]).await;
         let company_model = setup.env().records("res.company").unwrap();
         let currency = company_model
@@ -1283,7 +1291,9 @@ fn settings_administrator_keeps_product_management_across_install_order() {
         let init = system.initialize(InitOptions::new()).await.unwrap();
         let main = xid(&init.orm, "base", "main_company").await;
         let system_group = xid(&init.orm, "base", "group_system").await;
-        let mut tx = init.orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&init.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         user(&mut tx, "order-bootstrap", main, &[system_group]).await;
         let before = user(&mut tx, "admin-before-product", main, &[system_group]).await;
         tx.commit().await.unwrap();
@@ -1300,7 +1310,9 @@ fn settings_administrator_keeps_product_management_across_install_order() {
             "{:?}",
             installed.post_commit
         );
-        let mut tx = installed.orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let after = user(&mut tx, "admin-after-product", main, &[system_group]).await;
         tx.commit().await.unwrap();
         drop(tx);
@@ -1393,7 +1405,9 @@ fn product_permissions_and_company_boundaries_hold_over_json2() {
         let manager = xid(&installed, "product", "group_product_manager").await;
         let internal = xid(&installed, "base", "group_user").await;
         let portal = xid(&installed, "base", "group_portal").await;
-        let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         user(&mut setup, "rpc-access-bootstrap", main, &[system]).await;
         for (login, group) in [
             ("rpc-access-reader", internal),
@@ -1586,7 +1600,9 @@ fn barcode_refusal_does_not_tell_how_many_hidden_holders_exist() {
         let manager = xid(&installed, "product", "group_product_manager").await;
         let system = xid(&installed, "base", "group_system").await;
         let unit = xid(&installed, "uom", "product_uom_unit").await;
-        let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         user(&mut setup, "barcode-probe-bootstrap", a, &[system]).await;
         let company_model = setup.env().records("res.company").unwrap();
         let currency = company_model

@@ -1757,7 +1757,9 @@ async fn technical_menu_and_views() {
     )
     .await
     .unwrap();
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     for (login, group) in [
         ("technical-admin", system_group),
         ("technical-user", user_group),

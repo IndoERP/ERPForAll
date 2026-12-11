@@ -85,7 +85,9 @@ async fn install_modules(db: &TestDb, modules: &[&str]) -> Orm {
         .await
         .unwrap();
     // `erp db init` creates the administrator that some addons' data (membership) expects
-    let mut tx = init.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&init.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let company: i64 = tx
         .query(
             "SELECT res_id::int8 FROM ir_model_data WHERE module = 'base' AND name = 'main_company'",

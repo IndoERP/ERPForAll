@@ -618,7 +618,9 @@ async fn setup() -> Fixture {
     )
     .await;
 
-    let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
     ensure_admin(&mut tx, company).await;
     let clerk = user(
         &mut tx,

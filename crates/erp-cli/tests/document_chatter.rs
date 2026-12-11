@@ -181,7 +181,9 @@ async fn documents(tx: &mut Transaction) -> Documents {
 
 /// A user with the settings and access-rights groups, for the served view path.
 async fn admin_user(orm: &Orm) -> i64 {
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let groups: Vec<RecId> = tx
         .query(
             "SELECT res_id::int8 FROM ir_model_data WHERE module = 'base' \
@@ -514,7 +516,9 @@ async fn found_about(orm: &Orm, uid: i64, model: &str, doc_model: &str, id: i64)
 /// applications' groups, and a user of another company with them, get nothing of any of the three
 /// documents: no thread (so no follower panel), no message, no history line, and no post.
 async fn bridge_access(orm: &Orm, db: &TestDb, docs: &Documents) {
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let main = one_id(
         &mut tx,
         "SELECT res_id::int8 FROM ir_model_data WHERE module = 'base' AND name = 'main_company'",
@@ -1023,7 +1027,9 @@ fn mail_on_a_populated_database_gives_entries_orders_and_transfers_their_chatter
         assert!(third.post_commit.is_clean(), "{:?}", third.post_commit);
         // the installed sales order is a threaded model: the next schema names it, under a new
         // generation, and its thread loads against it
-        let mut tx = third.orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&third.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let order = create(
             &mut tx,
             "sale.order",

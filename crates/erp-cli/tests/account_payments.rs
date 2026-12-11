@@ -596,7 +596,9 @@ async fn access_body() {
     tx.commit().await.unwrap();
     periods(&orm, company).await;
     periods(&orm, second).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let b = books(&mut tx, company).await;
     let (bank, _) = bank_journal(&mut tx, company, "BNK6").await;
     let inbound = method_line(&mut tx, bank, "inbound").await;
@@ -744,7 +746,9 @@ async fn partner_invoices_body() {
     let company = main_company(&mut tx).await;
     tx.commit().await.unwrap();
     periods(&orm, company).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let b = books(&mut tx, company).await;
     let day = d(2024, 3, 10);
     posted_invoice(&mut tx, &b, "out_invoice", b.customer, "10", day).await;

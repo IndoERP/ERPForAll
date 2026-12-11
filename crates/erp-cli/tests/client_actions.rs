@@ -198,7 +198,9 @@ async fn run() {
         .unwrap();
     let loaded = system.initialize(InitOptions::new()).await.unwrap();
     assert!(loaded.post_commit.is_clean());
-    let mut tx = loaded.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&loaded.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     internal_user(&mut tx, "board-admin", &["group_system"]).await;
     let user = internal_user(&mut tx, "board-user", &[]).await;
     let portal = portal_user(&mut tx, "board-portal").await;

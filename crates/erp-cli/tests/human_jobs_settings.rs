@@ -88,7 +88,9 @@ async fn walk() {
 
     let scope = SettingsScope::Global {};
     // Exercise an ordinary Settings administrator as well as direct internal-user refusal.
-    let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let company: i64 = setup
         .query("SELECT id::int8 FROM res_company ORDER BY id LIMIT 1", &[])
         .await

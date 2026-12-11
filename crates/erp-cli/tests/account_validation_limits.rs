@@ -22,7 +22,9 @@ fn installed_validation_limits_move_atomically_to_system_parameters() {
 
 async fn upgrade() {
     let (db, installed) = install().await;
-    let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
     for key in [CODE_MAX_LENGTH, TAX_LIMIT] {
         let unavailable = read_values(
             &tx.env(),

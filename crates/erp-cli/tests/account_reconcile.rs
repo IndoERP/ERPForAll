@@ -817,7 +817,9 @@ async fn access_body() {
     // the root's periods cover its branch
     periods(&orm, company).await;
     periods(&orm, second).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let b = books(&mut tx, company).await;
     // an item of the company settled by an entry of a branch the accountant below cannot open
     journal(&mut tx, branch, "BMISC", "general", None).await;

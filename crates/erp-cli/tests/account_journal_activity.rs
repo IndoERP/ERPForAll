@@ -193,7 +193,9 @@ async fn fixture() -> Fixture {
     tx.commit().await.unwrap();
     periods(&orm, company).await;
     periods(&orm, other).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let b = books(&mut tx, company).await;
     let system_group = xml_id(&mut tx, "base", "group_system").await;
     user(&mut tx, "journal.activity.admin", company, &[system_group]).await;
@@ -448,7 +450,9 @@ async fn profit_loss() {
     let company = main_company(&mut tx).await;
     tx.commit().await.unwrap();
     periods(orm, company).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let b = books(&mut tx, company).await;
     let equity = account(&mut tx, b.company, "310015", "equity").await;
     posted_entry(&mut tx, &b, b.bank, equity, None, "1000", d(2024, 1, 10)).await;
@@ -866,7 +870,9 @@ async fn trial_balance() {
     drop(tx);
 
     // A source-row restriction can make visible books unbalanced; never bypass it to force totals.
-    let mut tx = f.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&f.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let model = xml_id(&mut tx, "account", "model_account_move_line").await;
     tx.env()
         .records("ir.access")
@@ -1738,7 +1744,9 @@ fn account_movements_preserve_source_rules_and_company_selection() {
 
 async fn source_rules() {
     let f = fixture().await;
-    let mut setup = f.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(&f.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let env = setup.env();
     env.records("res.users")
         .unwrap()

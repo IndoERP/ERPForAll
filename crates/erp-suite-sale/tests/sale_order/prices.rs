@@ -1029,7 +1029,9 @@ fn a_quotation_does_not_reopen_its_invoicing() {
 fn a_new_quotation_starts_with_the_company_and_create_checks_access_first() {
     run(async {
         let (db, orm) = cloned_sale().await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let world = world(&mut tx).await;
         let defaults: erp_sdk::ValueMap = tx
             .env()

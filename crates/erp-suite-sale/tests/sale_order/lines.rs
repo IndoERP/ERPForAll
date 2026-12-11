@@ -249,7 +249,9 @@ fn the_delivery_status_follows_the_goods_lines() {
 fn a_line_offers_the_units_of_its_product() {
     run(async {
         let (_db, orm) = cloned_sale().await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let world = world(&mut tx).await;
         // the shipped Dozens unit is archived; an archived unit is never offered
         let unit = xmlid(&mut tx, "uom", "product_uom_unit").await;
@@ -803,7 +805,9 @@ fn lines_of_cancelled_and_locked_orders_do_not_change() {
 fn customer_invoice_and_credit_line_quantities_follow_the_document() {
     run(async {
         let (db, orm) = cloned_sale().await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let world = world(&mut tx).await;
         admin(&mut tx).await;
         let clerk = user(&mut tx, "billing-source-clerk", "group_sale_salesman").await;
@@ -1037,7 +1041,9 @@ pub(super) async fn invoice_chart(
 fn confirmed_order_creates_a_single_draft_customer_invoice_at_its_terms() {
     run(async {
         let (db, orm) = cloned_sale().await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let world = world(&mut tx).await;
         let env = tx.env().with_company(world.company).unwrap();
         let (_income, _journal) = invoice_chart(&mut tx, &env, world.company).await;

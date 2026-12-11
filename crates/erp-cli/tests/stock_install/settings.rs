@@ -247,7 +247,9 @@ fn delivery_policy_save_updates_only_changed_active_types_in_the_selected_compan
         // A customized record rule must refuse an incomplete update instead of silently
         // retaining the previous policy on the hidden row.
         let model = super::security::xid(&installed, "stock", "model_stock_picking_type").await;
-        let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let access = setup.env().records("ir.access").unwrap();
         let restriction = access
             .create(
@@ -281,7 +283,9 @@ fn delivery_policy_save_updates_only_changed_active_types_in_the_selected_compan
         assert_eq!(policies(&mut tx, company).await, before);
         tx.commit().await.unwrap();
         drop(tx);
-        let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         setup
             .env()
             .records("ir.access")
@@ -1267,7 +1271,9 @@ fn inventory_group_toggle_turns_a_feature_on_and_off_for_every_internal_user() {
             super::security::xid(&installed, "stock", "group_stock_multi_locations").await;
         const PACKAGES: &str = "stock.group_stock_tracking_lot";
         const LOCATIONS: &str = "stock.group_stock_multi_locations";
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         tx.env()
             .records("res.users")
             .unwrap()
@@ -1410,7 +1416,9 @@ fn inventory_group_toggle_turns_a_feature_on_and_off_for_every_internal_user() {
         );
 
         // Each change wrote one Settings audit row in the global scope, by the administrator.
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let audit = tx
             .query(
                 "SELECT a.old_value || '>' || a.new_value || '@' || a.actor FROM ir_config_setting_audit a \
@@ -1482,7 +1490,9 @@ fn inventory_group_toggle_made_heavy_in_the_groups_form_is_unavailable_on_its_ro
         const PACKAGES: &str = "stock.group_stock_tracking_lot";
         const RULE: &str = "Setting item stock.group_stock_tracking_lot cannot toggle the group \
                             stock.group_tracking_lot: it is or implies a group that is not a light feature group.";
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         tx.env()
             .records("res.groups")
             .unwrap()
@@ -1630,7 +1640,9 @@ fn inventory_group_toggle_that_is_on_and_made_heavy_can_still_be_switched_off() 
             result
         };
         assert_eq!(switch(true).await.unwrap(), GroupToggleState::Enabled);
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         tx.env()
             .records("res.groups")
             .unwrap()
@@ -1730,7 +1742,9 @@ fn inventory_group_toggle_off_refusal_names_an_implying_group_without_external_i
         let packages = super::security::xid(&installed, "stock", "group_tracking_lot").await;
         let locations =
             super::security::xid(&installed, "stock", "group_stock_multi_locations").await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         tx.env()
             .records("res.groups")
             .unwrap()

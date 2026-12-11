@@ -473,7 +473,9 @@ fn order_lifecycle_as_purchase_user_and_administrator() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         let employee = xmlid(&mut tx, "base", "group_user").await;
@@ -760,7 +762,9 @@ fn each_order_follows_its_company_settings() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let currency: i64 = tx
             .query(
@@ -940,7 +944,9 @@ fn order_lines_price_taxes_and_totals() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let unit = xmlid(&mut tx, "uom", "product_uom_unit").await;
         let dozen = xmlid(&mut tx, "uom", "product_uom_dozen").await;
@@ -1485,7 +1491,9 @@ fn lines_through_order_commands_and_a_copy() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         let buyer_group = xmlid(&mut tx, "purchase", "group_purchase_user").await;
@@ -1615,7 +1623,9 @@ fn state_amounts_and_received_quantity_refused_by_every_path() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         let buyer_group = xmlid(&mut tx, "purchase", "group_purchase_user").await;
@@ -1740,7 +1750,9 @@ fn purchase_access_for_users_of_two_companies() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let currency: i64 = tx
             .query(
@@ -1869,7 +1881,9 @@ fn a_company_change_converts_the_approval_total() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let unit = xmlid(&mut tx, "uom", "product_uom_unit").await;
         let usd = xmlid(&mut tx, "base", "USD").await;
@@ -2077,7 +2091,9 @@ fn a_caller_without_the_right_is_refused_before_an_order_is_read() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         let employee = xmlid(&mut tx, "base", "group_user").await;
@@ -2143,7 +2159,9 @@ fn a_line_never_writes_the_copies_of_its_order() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         let buyer_group = xmlid(&mut tx, "purchase", "group_purchase_user").await;
@@ -2244,7 +2262,9 @@ fn lines_of_an_approved_order_keep_the_approval_limit() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         let buyer_group = xmlid(&mut tx, "purchase", "group_purchase_user").await;
@@ -2389,7 +2409,9 @@ fn a_new_product_or_vendor_prices_the_line_again() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         let buyer_group = xmlid(&mut tx, "purchase", "group_purchase_user").await;
@@ -2519,7 +2541,9 @@ fn an_approved_order_in_a_foreign_currency_keeps_its_limit() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let unit = xmlid(&mut tx, "uom", "product_uom_unit").await;
         let usd = xmlid(&mut tx, "base", "USD").await;
@@ -2702,7 +2726,9 @@ fn context_defaults_empty_tax_sets_and_a_tax_without_a_sequence() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         let buyer_group = xmlid(&mut tx, "purchase", "group_purchase_user").await;
@@ -2827,7 +2853,9 @@ fn a_hand_priced_line_loses_the_row_and_discount_of_the_former_product_or_vendor
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         let buyer_group = xmlid(&mut tx, "purchase", "group_purchase_user").await;
@@ -2912,7 +2940,9 @@ fn approving_a_purchase_order_creates_one_direct_receipt() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install_module(&db, "purchase_stock").await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let k = catalog(&mut tx, main).await;
         let system_group = xmlid(&mut tx, "base", "group_system").await;
@@ -3159,7 +3189,9 @@ fn direct_receipt_source_obeys_purchase_access_even_after_an_elevated_read() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install_module(&db, "purchase_stock").await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let catalog = catalog(&mut tx, main).await;
         let group = xmlid(&mut tx, "stock", "group_stock_user").await;
@@ -3220,7 +3252,9 @@ fn direct_receipt_requires_readable_demand_and_matching_stock_parents() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install_module(&db, "purchase_stock").await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let catalog = catalog(&mut tx, main).await;
         let admin_group = xmlid(&mut tx, "base", "group_system").await;
@@ -3508,7 +3542,9 @@ fn the_vendor_and_product_buttons_count_readable_confirmed_orders() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         user(&mut tx, "purchase-count-admin", &[system], &[company]).await;

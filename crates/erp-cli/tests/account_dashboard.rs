@@ -525,7 +525,9 @@ fn cards_follow_the_reader_company_and_access() {
 
 async fn cards_follow_the_reader_company_and_access_body() {
     let (db, orm) = install().await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let main = xml_id(&mut tx, "base", "main_company").await;
     let second = company(&mut tx, main, "Second Company").await;
     let a = books(&mut tx, main).await;

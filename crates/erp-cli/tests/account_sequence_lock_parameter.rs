@@ -44,7 +44,9 @@ fn installed_sequence_wait_moves_atomically_to_system_parameters() {
 
 async fn upgrade_body() {
     let (db, installed) = install().await;
-    let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
     assert_eq!(
         LockWait::from_settings(&mut tx).await.unwrap().millis(),
         5000

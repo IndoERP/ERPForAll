@@ -275,10 +275,12 @@ async fn barcode_printer_body() {
     use erp_sdk::views::wire::SettingsScope;
     const KEY: &str = "base.report_barcode_dpi";
     let (db, orm) = install().await;
-    let mut tx = orm
-        .begin_with(SUPERUSER_ID, Context::new().with_company_id(1))
-        .await
-        .unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture_with(
+        &orm,
+        erp_orm::BeginOptions::new(SUPERUSER_ID).context(Context::new().with_company_id(1)),
+    )
+    .await
+    .unwrap();
     let admin = report_access::admin(&mut tx, 1).await;
     let clerk = report_access::user(
         &mut tx,
@@ -503,10 +505,12 @@ async fn body() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let mut tx = orm
-        .begin_with(SUPERUSER_ID, Context::new().with_company_id(company))
-        .await
-        .unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture_with(
+        &orm,
+        erp_orm::BeginOptions::new(SUPERUSER_ID).context(Context::new().with_company_id(company)),
+    )
+    .await
+    .unwrap();
 
     // The three reports are in the Print menu of transfers.
     let listed = erp_addon_base::report_print::printable(&mut tx, "stock.picking")

@@ -44,7 +44,9 @@ async fn setup() -> Fixture {
     let company = main_company(&mut tx).await;
     tx.commit().await.unwrap();
     periods(&orm, company).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let books = books(&mut tx, company).await;
     let journal = journal(&mut tx, company, "OFFCHK", "general", None).await;
     let group = xml_id(&mut tx, "base", "group_system").await;
@@ -360,7 +362,9 @@ async fn historical() {
     tx.commit().await.unwrap();
 
     // Hidden counterpart lines must not be inspected through a bypassing relation predicate.
-    let mut tx = f.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&f.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let model = xml_id(&mut tx, "account", "model_account_move_line").await;
     tx.env()
         .records("ir.access")
@@ -513,7 +517,9 @@ async fn upgrade(version: &str) {
     let company = main_company(&mut tx).await;
     tx.commit().await.unwrap();
     periods(orm, company).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let b = books(&mut tx, company).await;
     posted_entry(&mut tx, &b, b.bank, b.income, None, "40", d(2024, 2, 1)).await;
     posted_entry(&mut tx, &b, b.income, b.bank, None, "10", d(2024, 2, 2)).await;

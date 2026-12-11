@@ -260,7 +260,9 @@ async fn install() {
 
 /// The main company, a product, an inventory manager and an inventory user.
 async fn actors(orm: &Orm) -> (i64, i64, UserId, UserId) {
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let company: i64 = tx
         .query(
             "SELECT res_id FROM ir_model_data WHERE module='base' AND name='main_company'",

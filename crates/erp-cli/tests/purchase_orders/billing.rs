@@ -67,7 +67,9 @@ fn bill_control_drives_billed_quantities_the_status_and_the_bill_buttons() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install_modules(&db, &["purchase_stock"]).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         user(&mut tx, "billing-admin", &[system], &[company]).await;
@@ -482,7 +484,9 @@ fn the_setting_decides_new_products_and_an_upgrade_fills_existing_orders() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         let admin = user(&mut tx, "bill-control-admin", &[system], &[company]).await;
@@ -810,7 +814,9 @@ fn cancelled_purchases_take_their_draft_bills_along_and_keep_the_billed_floor() 
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install_modules(&db, &["purchase"]).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         user(&mut tx, "cancel-bills-admin", &[system], &[company]).await;
@@ -986,7 +992,9 @@ fn service_po_bills_ordered_qty_second_receipt_creates_second_bill_and_reversal_
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         let _admin = user(&mut tx, "cycle-billing-admin", &[system], &[company]).await;

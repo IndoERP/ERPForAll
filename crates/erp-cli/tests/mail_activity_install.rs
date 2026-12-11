@@ -314,7 +314,9 @@ async fn make_user(tx: &mut erp_sdk::Transaction, name: &str, company: i64, grou
 #[tokio::test]
 async fn activity_rows_or_assignee_creator_and_record_access() {
     let (db, system, orm) = Box::pin(installed()).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let user_group = xmlid(&mut tx, "base", "group_user", "res.groups").await;
     let admin_group = xmlid(&mut tx, "base", "group_system", "res.groups").await;
     let company = xmlid(&mut tx, "base", "main_company", "res.company").await;
@@ -478,7 +480,9 @@ async fn call_menu(service: &RpcService, principal: erp_orm::Principal) -> erp_r
 #[tokio::test]
 async fn only_an_internal_user_gets_the_activity_menu() {
     let (db, system, orm) = Box::pin(installed()).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let user_group = xmlid(&mut tx, "base", "group_user", "res.groups").await;
     let admin_group = xmlid(&mut tx, "base", "group_system", "res.groups").await;
     let portal_group = xmlid(&mut tx, "base", "group_portal", "res.groups").await;
@@ -561,7 +565,9 @@ async fn only_an_internal_user_gets_the_activity_menu() {
 #[tokio::test]
 async fn json2_answers_the_menu_for_an_internal_user() {
     let (db, system, orm) = Box::pin(installed()).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let user_group = xmlid(&mut tx, "base", "group_user", "res.groups").await;
     let admin_group = xmlid(&mut tx, "base", "group_system", "res.groups").await;
     let company = xmlid(&mut tx, "base", "main_company", "res.company").await;
@@ -688,7 +694,9 @@ async fn call_open(
 #[tokio::test]
 async fn only_an_internal_user_opens_an_activity_group() {
     let (db, system, orm) = Box::pin(installed()).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let portal_group = xmlid(&mut tx, "base", "group_portal", "res.groups").await;
     let public_group = xmlid(&mut tx, "base", "group_public", "res.groups").await;
     let company = xmlid(&mut tx, "base", "main_company", "res.company").await;
@@ -750,7 +758,9 @@ async fn only_an_internal_user_opens_an_activity_group() {
 #[tokio::test]
 async fn json2_answers_the_open_action_for_an_internal_user() {
     let (db, system, orm) = Box::pin(installed()).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let user_group = xmlid(&mut tx, "base", "group_user", "res.groups").await;
     let company = xmlid(&mut tx, "base", "main_company", "res.company").await;
     let admin_group = xmlid(&mut tx, "base", "group_system", "res.groups").await;
@@ -849,7 +859,9 @@ async fn json2_answers_the_open_action_for_an_internal_user() {
 #[tokio::test]
 async fn my_activities_action_ships_with_mail_and_loads_for_an_internal_user() {
     let (db, system, orm) = Box::pin(installed_with(true)).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let user_group = xmlid(&mut tx, "base", "group_user", "res.groups").await;
     let company = xmlid(&mut tx, "base", "main_company", "res.company").await;
     let admin_group = xmlid(&mut tx, "base", "group_system", "res.groups").await;

@@ -77,7 +77,9 @@ fn big_stack(body: impl std::future::Future<Output = ()> + Send + 'static) {
 }
 
 async fn ensure_admin_user(orm: &Orm) -> i64 {
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let existing = tx
         .query(
             "SELECT id FROM res_users WHERE login = 'test_admin' LIMIT 1",

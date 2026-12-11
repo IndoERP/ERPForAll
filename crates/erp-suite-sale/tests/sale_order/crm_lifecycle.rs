@@ -105,7 +105,9 @@ async fn qualify_business_twice(tx: &mut Transaction, env: &erp_sdk::Env) {
 fn qualification_preserves_the_deal_and_enforces_stage_requirements_on_write() {
     run(async {
         let (_db, orm) = install_crm().await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let world = world(&mut tx).await;
         let env = tx.env().with_company(world.company).unwrap();
         let leads = env.records("crm.lead").unwrap();
@@ -408,7 +410,9 @@ fn qualification_preserves_the_deal_and_enforces_stage_requirements_on_write() {
 fn a_second_claim_cannot_steal_a_locked_or_already_owned_lead() {
     run(async {
         let (db, installed) = install_crm().await;
-        let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let w = world(&mut setup).await;
         admin(&mut setup).await;
         let first = user(&mut setup, "crm.claim.one", "group_sale_salesman").await;
@@ -518,7 +522,9 @@ fn a_second_claim_cannot_steal_a_locked_or_already_owned_lead() {
 fn routing_uses_the_matching_team_and_never_exposes_another_companys_pipeline() {
     run(async {
         let (db, installed) = install_crm().await;
-        let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let w = world(&mut setup).await;
         admin(&mut setup).await;
         let first = user(&mut setup, "route.first", "group_sale_salesman_all_leads").await;

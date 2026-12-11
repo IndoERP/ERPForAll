@@ -65,7 +65,9 @@ fn monthly_forecast_separates_close_dates_quota_and_frozen_fx() {
         ))
         .await
         .unwrap();
-        let mut tx = installed.orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let world = world(&mut tx).await;
         admin(&mut tx).await;
         let seller = user(&mut tx, "forecast-owner", "group_sale_salesman").await;

@@ -45,7 +45,9 @@ fn confirming_and_cancelling_multiple_linked_orders_updates_the_deal_once() {
         .unwrap();
         assert!(install.post_commit.is_clean());
         let orm = install.orm;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let forecast = xmlid(&mut tx, "crm", "forecast_report").await;
         let booking_line = xmlid(&mut tx, "sale_crm", "forecast_bookings").await;
         let booking_expr = xmlid(&mut tx, "sale_crm", "forecast_booking_amount").await;
@@ -316,7 +318,9 @@ fn a_sales_manager_uses_the_team_directory_for_quotas_under_private_account_rule
         .await
         .unwrap();
         let orm = install.orm;
-        let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let world = world(&mut setup).await;
         admin(&mut setup).await;
         let manager = user(&mut setup, "crm-quota-manager", "group_sale_manager").await;

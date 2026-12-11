@@ -27,7 +27,9 @@ fn installed_packaging_helpers_use_global_feature_state() {
         let manager_group = xid(&orm, "product", "group_product_manager").await;
         let feature = xid(&orm, "uom", "group_uom").await;
         let system_group = xid(&orm, "base", "group_system").await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let env = tx.env().with_company(main).unwrap();
         let units = env.records("uom.uom").unwrap();
         let mut extras = Vec::new();
@@ -189,7 +191,9 @@ fn installed_packaging_helpers_use_global_feature_state() {
         assert!(envelope["result"]["context"].get("active_ids").is_none());
         tx.rollback().await.unwrap();
         drop(tx);
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         tx.env()
             .records("res.users")
             .unwrap()

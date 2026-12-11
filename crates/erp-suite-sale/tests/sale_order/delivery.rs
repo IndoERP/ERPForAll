@@ -160,7 +160,9 @@ async fn transfers(tx: &mut Transaction, origin: &str) -> i64 {
 fn direct_delivery_confirms_saved_order_as_salesperson() {
     run(async {
         let (db, installed) = cloned_sales_with_pool(8, true).await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let salesperson = user(&mut tx, "delivery-sales", "group_sale_salesman").await;
         let stocker = stock_user(&mut tx, "delivery-stocker").await;
@@ -417,7 +419,9 @@ fn direct_delivery_confirms_saved_order_as_salesperson() {
 fn direct_delivery_rolls_back_after_the_final_sales_step_refuses() {
     run(async {
         let (db, installed) = cloned_sales(true).await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let manager = user(&mut tx, "delivery-manager", "group_sale_manager").await;
         let world = world(&mut tx).await;
@@ -469,7 +473,9 @@ fn direct_delivery_rolls_back_after_the_final_sales_step_refuses() {
 fn direct_delivery_refuses_hidden_demand_and_a_foreign_warehouse() {
     run(async {
         let (db, installed) = cloned_sales(true).await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let salesperson = user(&mut tx, "restricted-delivery-sales", "group_sale_salesman").await;
         let world = world(&mut tx).await;
@@ -569,7 +575,9 @@ fn service_only_and_sales_without_stock_bridge_keep_base_confirmation() {
     run(async {
         for (stock, kind) in [(false, "consu"), (true, "service"), (true, "consu")] {
             let (db, installed) = cloned_sales(stock).await;
-            let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+            let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+                .await
+                .unwrap();
             admin(&mut tx).await;
             let salesperson = user(&mut tx, "plain-order-sales", "group_sale_salesman").await;
             let world = world(&mut tx).await;
@@ -729,7 +737,9 @@ fn upgrading_installed_sales_and_stock_leaves_bridge_for_explicit_install() {
 fn salesperson_selects_the_warehouse_when_configured_routes_are_ambiguous() {
     run(async {
         let (db, installed) = cloned_sales(true).await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let salesperson = user(&mut tx, "delivery-warehouse-sales", "group_sale_salesman").await;
         let world = world(&mut tx).await;
@@ -830,7 +840,9 @@ fn salesperson_selects_the_warehouse_when_configured_routes_are_ambiguous() {
 fn generated_shipments_ignore_saved_inventory_defaults() {
     run(async {
         let (db, installed) = cloned_sales(true).await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let env = tx.env();
         for group in [
@@ -1066,7 +1078,9 @@ fn ask_can_close_the_remainder_without_a_backorder() {
 fn short_sales_delivery(always: bool, ask: bool) {
     run(async move {
         let (db, orm) = cloned_sales_with_pool(8, true).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let world = world(&mut tx).await;
         let env = tx.env().with_company(world.company).unwrap();
@@ -1544,7 +1558,9 @@ async fn cancel_blocked(tx: &mut Transaction, order: &Records) -> bool {
 fn delivered_and_invoiced_sales_keep_what_happened_downstream() {
     run(async move {
         let (db, orm) = cloned_sales_with_pool(8, true).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let world = world(&mut tx).await;
         let env = tx.env().with_company(world.company).unwrap();
@@ -1808,7 +1824,9 @@ async fn move_state(tx: &mut Transaction, invoice: i64) -> String {
 fn an_order_cancels_once_its_open_transfer_is_cancelled() {
     run(async move {
         let (db, orm) = cloned_sales_with_pool(8, true).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let world = world(&mut tx).await;
         let env = tx.env().with_company(world.company).unwrap();
@@ -1858,7 +1876,9 @@ fn an_order_cancels_once_its_open_transfer_is_cancelled() {
 fn cancelled_sales_take_their_draft_invoices_along_and_keep_the_line_floor() {
     run(async move {
         let (db, installed) = cloned_sales_with_pool(8, true).await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let world = world(&mut tx).await;
         let env = tx.env().with_company(world.company).unwrap();
@@ -2034,7 +2054,9 @@ fn cancelled_sales_take_their_draft_invoices_along_and_keep_the_line_floor() {
 fn invoice_and_transfer_forms_describe_with_the_sales_count_buttons() {
     run(async {
         let (db, orm) = cloned_sales(true).await;
-        let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut setup).await;
         let manager = user(&mut setup, "button-box-manager", "group_sale_manager").await;
         let mut groups = Vec::new();
@@ -2104,7 +2126,9 @@ fn invoice_and_transfer_forms_describe_with_the_sales_count_buttons() {
 fn cancelling_one_order_cancels_a_draft_shared_with_another_order() {
     run(async move {
         let (db, installed) = cloned_sales_with_pool(8, true).await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let world = world(&mut tx).await;
         let env = tx.env().with_company(world.company).unwrap();
@@ -2197,7 +2221,9 @@ fn cancelling_one_order_cancels_a_draft_shared_with_another_order() {
 fn picked_bundle_has_one_sale_and_delivers_and_bills_each_accepted_slot_once() {
     run(async {
         let (db, orm) = cloned_sales(true).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let world = world(&mut tx).await;
         let env = tx.env().with_company(world.company).unwrap();

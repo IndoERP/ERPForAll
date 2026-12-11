@@ -44,7 +44,9 @@ async fn statement() {
     tx.commit().await.unwrap();
     drop(tx);
     periods(orm, company).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let books = books(&mut tx, company).await;
     let cash = account(&mut tx, company, "100801", "asset_cash").await;
     let till = account(&mut tx, company, "100802", "asset_cash").await;

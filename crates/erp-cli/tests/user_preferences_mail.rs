@@ -169,7 +169,9 @@ async fn create_user(
 
 /// An administrator, so group changes of other users pass the last-administrator rule.
 async fn ensure_administrator(orm: &Orm) -> i64 {
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let system_group = base_id(&mut tx, "res.groups", "group_system").await;
     let created = create_user(&mut tx, "prefs_mail_admin", &[system_group], None)
         .await
@@ -384,7 +386,9 @@ fn the_notification_choice_is_stored_and_refused_for_share_users() {
         };
 
         // an internal user: the default, both values, and the selection field's own refusal
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let user = create_user(&mut tx, "prefs_mail_internal", &[internal], None)
             .await
             .unwrap();
@@ -410,7 +414,9 @@ fn the_notification_choice_is_stored_and_refused_for_share_users() {
         drop(tx);
 
         // clearing the choice is refused (a rule of this addon: the column itself is not required)
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let user = create_user(&mut tx, "prefs_mail_clear", &[internal], None)
             .await
             .unwrap();
@@ -425,7 +431,9 @@ fn the_notification_choice_is_stored_and_refused_for_share_users() {
 
         // a share user: the default is accepted, the in-application value is refused on create
         // and on write
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let portal_user = create_user(&mut tx, "prefs_mail_portal", &[portal], None)
             .await
             .unwrap();
@@ -439,7 +447,9 @@ fn the_notification_choice_is_stored_and_refused_for_share_users() {
         tx.rollback().await.unwrap();
         drop(tx);
 
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let err = create_user(&mut tx, "prefs_mail_portal_inbox", &[portal], Some("inbox"))
             .await
             .unwrap_err();
@@ -448,7 +458,9 @@ fn the_notification_choice_is_stored_and_refused_for_share_users() {
         tx.rollback().await.unwrap();
         drop(tx);
 
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let user = create_user(&mut tx, "prefs_mail_demoted", &[internal], Some("inbox"))
             .await
             .unwrap();
@@ -463,7 +475,9 @@ fn the_notification_choice_is_stored_and_refused_for_share_users() {
 
         // a row that holds no value (inserted by raw SQL) counts as e-mail: it may become a share
         // user, and the choice is read as no value until written
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let raw: i64 = tx
             .query(
                 "INSERT INTO res_users (name, login, active, share) \
@@ -557,7 +571,9 @@ fn an_internal_user_saves_their_own_notification_choice_and_nothing_else() {
         }
         ensure_administrator(&installed).await;
         let (me, other) = {
-            let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+            let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+                .await
+                .unwrap();
             let internal = base_id(&mut tx, "res.groups", "group_user").await;
             let me = create_user(&mut tx, "prefs_mail_me", &[internal], None)
                 .await

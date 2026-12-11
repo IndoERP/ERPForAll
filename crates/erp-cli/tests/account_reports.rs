@@ -470,10 +470,12 @@ async fn accounting_documents_body() {
         .await
         .unwrap();
     }
-    let mut tx = orm
-        .begin_with(SUPERUSER_ID, Context::new().with_company_id(company))
-        .await
-        .unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture_with(
+        &orm,
+        erp_orm::BeginOptions::new(SUPERUSER_ID).context(Context::new().with_company_id(company)),
+    )
+    .await
+    .unwrap();
     tx.env()
         .records("res.company")
         .unwrap()

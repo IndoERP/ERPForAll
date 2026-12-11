@@ -626,7 +626,9 @@ async fn valuation_account_body() {
 
     const FIELD: &str = "account_stock_valuation_id";
     let (db, orm, _system) = install().await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let main = main_company(&mut tx).await;
     let branch = company(&mut tx, main, "Valuation branch", Some(main)).await;
     let foreign = company(&mut tx, main, "Unrelated chart", None).await;
@@ -1075,7 +1077,9 @@ fn company_stock_valuation_account_refuses_hidden_target() {
 async fn valuation_hidden_target_body() {
     const FIELD: &str = "account_stock_valuation_id";
     let (db, orm, _system) = install().await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let main = main_company(&mut tx).await;
     let account = create(
         &records(&tx, main, "account.account"),
@@ -1215,7 +1219,9 @@ fn settings_links_to_selected_company_without_granting_company_writes() {
 }
 async fn settings_body() {
     let (db, orm, _system) = install().await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let main = main_company(&mut tx).await;
     let second = company(&mut tx, main, "Second settings company", None).await;
     let unheld = company(&mut tx, main, "Unheld company", None).await;

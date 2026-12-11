@@ -404,7 +404,9 @@ fn posting_an_invoice_and_a_bill_ranks_customer_and_vendor() {
 fn a_sales_only_user_finds_customers_and_vendors_by_rank() {
     run(async {
         let f = ranked().await;
-        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&f.installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         // the base rule refuses a change of users while the database has no administrator
         let system = xmlid(&mut tx, "base", "group_system").await;
         let internal = xmlid(&mut tx, "base", "group_user").await;

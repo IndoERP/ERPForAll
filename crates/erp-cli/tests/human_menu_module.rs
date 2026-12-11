@@ -190,7 +190,9 @@ async fn run() {
         .unwrap();
     let loaded = system.initialize(InitOptions::new()).await.unwrap();
     assert!(loaded.post_commit.is_clean());
-    let mut tx = loaded.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&loaded.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
 
     let internal = xid(&mut tx, "group_user", "res.groups").await;
     let regular = xid(&mut tx, "group_user_regular", "res.groups").await;

@@ -64,6 +64,7 @@ pub use db::{
 };
 pub use error::{Result, TestkitError, error_chain};
 pub use field_policy::FieldPolicy;
+pub use fixtures::{begin_audited_fixture, begin_audited_fixture_with};
 pub use harness::{Harness, HarnessBuilder, HarnessError};
 pub use policy::{DomainPolicy, DomainPolicyBuilder, Otherwise, RulesPolicy, TestRules};
 pub use rpc::{RpcHarness, RpcHarnessBuilder};

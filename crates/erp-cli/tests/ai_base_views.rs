@@ -112,7 +112,7 @@ fn ai_base_window_actions_compile_and_open_cleanly() {
                     assert!(installed.post_commit.is_clean(), "{:?}", installed.post_commit);
                     assert!(installed.data_notices.is_empty(), "{:?}", installed.data_notices);
 
-                    let mut setup = installed.orm.begin(SUPERUSER_ID).await.unwrap();
+                    let mut setup = erp_testkit::begin_audited_fixture(&installed.orm, SUPERUSER_ID).await.unwrap();
                     let xid = |row: &erp_orm::Row| -> i64 { row.get(0) };
                     let company = xid(
                         &setup

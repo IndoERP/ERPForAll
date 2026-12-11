@@ -149,7 +149,9 @@ async fn fixture() -> Fixture {
         .unlink_hook(erp_data::model_data::UNLINK_HOOK)
         .build()
         .unwrap();
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let company = xmlid(&mut tx, "base", "main_company").await;
     let mut users = Vec::new();
     for (login, group) in [

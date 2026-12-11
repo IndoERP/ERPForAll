@@ -94,7 +94,9 @@ fn installed_fiscal_position_models_defaults_and_permissions() {
 }
 async fn installed() {
     let (db, orm) = install().await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let company = xid(&mut tx, "base", "main_company").await;
     let country = xid(&mut tx, "base", "fr").await;
     assert!(orm.registry().model_id("account.fiscal.position").is_some());

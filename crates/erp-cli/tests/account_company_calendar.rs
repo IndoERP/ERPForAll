@@ -423,7 +423,9 @@ fn ancestor_journal_calendar_preserves_branch_reader_access() {
 }
 async fn ancestor_body() {
     let (db, orm) = install().await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let root = main_company(&mut tx).await;
     let currency = tx
         .env()

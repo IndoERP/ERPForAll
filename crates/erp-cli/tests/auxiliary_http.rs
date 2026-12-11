@@ -174,7 +174,9 @@ async fn run_test() {
         audit_tx.commit().await.unwrap();
     }
 
-    let mut tx = loaded.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&loaded.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
 
     let internal = xid(&mut tx, "base", "group_user", "res.groups").await;
     let regular = xid(&mut tx, "base", "group_user_regular", "res.groups").await;

@@ -361,7 +361,9 @@ async fn walk() {
 async fn reader_policy(orm: &erp_orm::Orm, db: &erp_testkit::TestDb) {
     use erp_sdk::{Cell, Command, RawVals, RecId};
     use std::sync::Arc;
-    let mut tx = orm.begin(erp_sdk::SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, erp_sdk::SUPERUSER_ID)
+        .await
+        .unwrap();
     let company: i64 = tx
         .query("SELECT id::int8 FROM res_company ORDER BY id LIMIT 1", &[])
         .await

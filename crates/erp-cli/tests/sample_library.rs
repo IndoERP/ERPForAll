@@ -1175,7 +1175,9 @@ fn sample_library_dashboard_reads_installed_declaration_and_scoped_records() {
         );
         tx.rollback().await.unwrap();
         drop(tx);
-        let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company: i64 = setup
             .query("SELECT id FROM res_company ORDER BY id LIMIT 1", &[])
             .await

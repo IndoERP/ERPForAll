@@ -205,7 +205,9 @@ async fn observe_admission(
     drop(previous_tx);
     eprintln!("receipt-fixture phase=authorization-and-receipt");
     let registry = installed.orm.registry().clone();
-    let mut tx = installed.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&installed.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     assert_eq!(
         tx.query("SELECT current_user::text", &[]).await.unwrap()[0].get::<_, String>(0),
         owner
@@ -667,7 +669,9 @@ async fn observe_admission(
             clerk.commit().await.unwrap();
             drop(clerk);
 
-            let mut config = installed.orm.begin(SUPERUSER_ID).await.unwrap();
+            let mut config = erp_testkit::begin_audited_fixture(&installed.orm, SUPERUSER_ID)
+                .await
+                .unwrap();
             let model = config
                 .query("SELECT id FROM ir_model WHERE model='stock.move'", &[])
                 .await
@@ -697,7 +701,9 @@ async fn observe_admission(
             assert_eq!(denied.kind(), ErrorKind::Access, "{denied}");
             restricted.commit().await.unwrap();
             drop(restricted);
-            let mut config = installed.orm.begin(SUPERUSER_ID).await.unwrap();
+            let mut config = erp_testkit::begin_audited_fixture(&installed.orm, SUPERUSER_ID)
+                .await
+                .unwrap();
             config
                 .env()
                 .records("ir.access")

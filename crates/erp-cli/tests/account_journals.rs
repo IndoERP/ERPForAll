@@ -1170,7 +1170,9 @@ fn journals_follow_the_company_rule_of_real_users() {
 
 async fn journals_follow_the_company_rule_of_real_users_body() {
     let (db, orm) = install().await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let main = main_company(&mut tx).await;
     let second = company(&mut tx, main, "Second Company", None).await;
     let branch = company(&mut tx, main, "Main Branch", Some(main)).await;
@@ -1321,7 +1323,9 @@ fn refusals_name_only_records_the_caller_may_read() {
 
 async fn refusals_name_only_records_the_caller_may_read_body() {
     let (db, orm) = install().await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let main = main_company(&mut tx).await;
     let second = company(&mut tx, main, "Second Company", None).await;
     let (eur, gbp) = (
@@ -1531,7 +1535,9 @@ fn an_unreadable_default_account_gets_one_refusal_on_every_journal_type() {
 
 async fn an_unreadable_default_account_gets_one_refusal_on_every_journal_type_body() {
     let (db, orm) = install().await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let main = main_company(&mut tx).await;
     let second = company(&mut tx, main, "Second Company", None).await;
     // accounts of the main company, one per type a journal type allows or refuses

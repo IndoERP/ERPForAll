@@ -155,7 +155,9 @@ async fn every_route_body() {
     let company = main_company(&mut tx).await;
     tx.commit().await.unwrap();
     periods(&orm, company).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let b = books(&mut tx, company).await;
     let locked_entry = posted_entry(
         &mut tx,

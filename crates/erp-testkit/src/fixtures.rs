@@ -1,10 +1,11 @@
 //! Explicit database fixtures for tests that install the `base` addon's schema.
 //!
-//! These helpers do not load production defaults or install addon data. Each call inserts a
-//! fresh test row and fails on a conflict, so test setup cannot silently reuse another row.
+//! Currency fixtures insert a fresh row. Access fixtures open a transaction against a writable
+//! audit store and record changes under its own operation identity.
 
 use erp_fields::{Error, Result};
-use erp_orm::Transaction;
+use erp_orm::audit::AuditStoreState;
+use erp_orm::{BeginOptions, OperationIdentity, Orm, SUPERUSER_ID, Transaction, UserId};
 use tokio_postgres::Client;
 
 const CURRENCY_SQL: &str = "INSERT INTO res_currency (name, symbol, rounding, active) \
@@ -57,4 +58,39 @@ pub async fn seed_currency_in(tx: &mut Transaction) -> Result<i64> {
     };
     row.try_get(0)
         .map_err(|source| Error::db("cannot decode currency fixture id").with_source(source))
+}
+
+/// Start a fixture transaction that creates or changes access rules or group membership.
+/// Installed-addon suites use owner pools, like a freshly installed server after it publishes
+/// its grants. The audit table is committed separately so a fixture rollback cannot remove it.
+///
+/// # Errors
+/// Returns the schema, readiness, identity or transaction error.
+pub async fn begin_audited_fixture(orm: &Orm, user: UserId) -> Result<Transaction> {
+    begin_audited_fixture_with(orm, BeginOptions::new(user)).await
+}
+
+/// Open an audited fixture transaction with explicit company, context or other begin options.
+///
+/// # Errors
+/// Returns the schema, readiness, identity or transaction error.
+pub async fn begin_audited_fixture_with(orm: &Orm, options: BeginOptions) -> Result<Transaction> {
+    if !orm.audit_store_state().allows_writes() {
+        let mut state = orm.check_audit_store().await?;
+        if state == AuditStoreState::NotInstalled {
+            let mut setup = orm.begin(SUPERUSER_ID).await?;
+            setup.install_audit_schema().await?;
+            setup.commit().await?;
+            drop(setup);
+            state = orm.check_audit_store().await?;
+        }
+        if !state.allows_writes() {
+            return Err(Error::programming(format!(
+                "Access fixture needs a writable audit store: {}",
+                state.describe()
+            )));
+        }
+    }
+    orm.begin_opts(options.operation_identity(OperationIdentity::generate()?))
+        .await
 }

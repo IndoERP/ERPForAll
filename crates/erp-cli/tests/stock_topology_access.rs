@@ -112,7 +112,9 @@ fn internal_user_reads_topology_but_cannot_manage_it() {
         }
         features.commit().await.unwrap();
         drop(features);
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let mut ids = Vec::new();
         for name in ["main_company", "group_system", "group_user"] {
             let rows = tx

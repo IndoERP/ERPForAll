@@ -183,7 +183,9 @@ fn shared_destination_keeps_buy_rules_local_and_requires_complete_local_access()
     run_body(|| async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install_module(&db, "purchase_stock").await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
         let env = tx.env().with_company(main).unwrap();
         let route = xmlid(&mut tx, "purchase_stock", "route_buy").await;
@@ -419,7 +421,9 @@ fn shared_destination_keeps_buy_rules_local_and_requires_complete_local_access()
         assert_eq!(action["res_model"], "purchase.order");
         tx.rollback().await.unwrap();
 
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let env = tx.env().with_company(main).unwrap();
         let hidden = env
             .records("stock.rule")

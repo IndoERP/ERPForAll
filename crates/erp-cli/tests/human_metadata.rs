@@ -198,7 +198,9 @@ async fn assert_readonly_access_floors(
     ordinary: erp_orm::Principal,
     form_view: i64,
 ) {
-    let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let original: String = setup
         .query("SELECT arch_db FROM ir_ui_view WHERE id=$1", &[&form_view])
         .await
@@ -425,7 +427,9 @@ async fn assert_readonly_access_floors(
         false
     );
     capture_h18_description("readonly-model-host.json", &body);
-    let mut restore = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut restore = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     restore
         .env()
         .records("ir.access")
@@ -1826,7 +1830,9 @@ async fn assert_field_access_overrides(orm: &Orm, db: &TestDb, ordinary: erp_orm
     assert!(fields.contains(&"body".to_owned()), "{fields:?}");
     assert!(!fields.contains(&"internal_memo".to_owned()), "{fields:?}");
 
-    let mut admin = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut admin = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let user_group = relation_id(&mut admin, "group_user", "res.groups").await;
     let system_group = relation_id(&mut admin, "group_system", "res.groups").await;
     let memo = ir_field_id(&mut admin, "acceptance_notes.note", "internal_memo").await;
@@ -1849,7 +1855,9 @@ async fn assert_field_access_overrides(orm: &Orm, db: &TestDb, ordinary: erp_orm
     drop(admin);
 
     // one override per field
-    let mut refused = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut refused = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let twice = refused
         .env()
         .records("ir.field.access")
@@ -1863,7 +1871,9 @@ async fn assert_field_access_overrides(orm: &Orm, db: &TestDb, ordinary: erp_orm
     assert_eq!(twice.kind(), erp_sdk::ErrorKind::Validation, "{twice}");
     refused.rollback().await.unwrap();
     // a field declared for nobody cannot be overridden, and `extend` needs a group
-    let mut refused = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut refused = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let secret = ir_field_id(&mut refused, "res.users.apikeys", "legacy_hash").await;
     let error = refused
         .env()
@@ -1875,7 +1885,9 @@ async fn assert_field_access_overrides(orm: &Orm, db: &TestDb, ordinary: erp_orm
     assert_eq!(error.kind(), erp_sdk::ErrorKind::Validation, "{error}");
     assert!(error.message().contains("cannot be overridden"), "{error}");
     refused.rollback().await.unwrap();
-    let mut refused = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut refused = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let name = ir_field_id(&mut refused, "acceptance_notes.note", "name").await;
     let error = refused
         .env()
@@ -1933,7 +1945,9 @@ async fn assert_field_access_overrides(orm: &Orm, db: &TestDb, ordinary: erp_orm
     assert!(!fields.contains(&"body".to_owned()), "{fields:?}");
 
     // removing the overrides restores the declared groups
-    let mut cleanup = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut cleanup = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     cleanup
         .env()
         .records("ir.field.access")
@@ -3494,7 +3508,9 @@ async fn assert_export_follows_the_base_export_group(
     ordinary: erp_orm::Principal,
     company: i64,
 ) {
-    let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let user_group = relation_id(&mut setup, "group_user", "res.groups").await;
     let export_group = relation_id(&mut setup, "group_allow_export", "res.groups").await;
     create_user(
@@ -4340,7 +4356,9 @@ async fn installed_metadata_rpc_uses_authenticated_acl_and_field_groups_async() 
     )
     .await
     .unwrap();
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let company = relation_id(&mut tx, "main_company", "res.company").await;
     let system_group = relation_id(&mut tx, "group_system", "res.groups").await;
     let user_group = relation_id(&mut tx, "group_user", "res.groups").await;

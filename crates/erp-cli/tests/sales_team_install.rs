@@ -95,7 +95,9 @@ async fn install() {
         .await
         .unwrap();
     // the first administrator, created as `erp db init` does before any application is installed
-    let mut tx = init.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&init.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let company = identity(&mut tx, "main_company", "res.company").await;
     let system_group = identity(&mut tx, "group_system", "res.groups").await;
     let partner = tx

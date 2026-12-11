@@ -121,10 +121,13 @@ fn a_print_uses_the_users_language_formats_and_timezone() {
         let db = TestDb::create().await.unwrap();
         let system = system(&db);
         let orm = system.initialize(InitOptions::new()).await.unwrap().orm;
-        let mut tx = orm
-            .begin_with(SUPERUSER_ID, erp_orm::Context::new().with_company_id(1))
-            .await
-            .unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture_with(
+            &orm,
+            erp_orm::BeginOptions::new(SUPERUSER_ID)
+                .context(erp_orm::Context::new().with_company_id(1)),
+        )
+        .await
+        .unwrap();
         tx.execute(
             "UPDATE res_lang SET active = true WHERE code = 'id_ID'",
             &[],

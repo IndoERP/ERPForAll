@@ -801,7 +801,9 @@ fn tax_company_access_and_hidden_duplicate() {
 }
 async fn access() {
     let (db, orm) = install().await;
-    let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let (taxes, root) = fixture(&mut setup).await;
     let env = taxes.env().clone();
     let branch = env

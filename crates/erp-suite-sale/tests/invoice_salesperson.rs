@@ -329,7 +329,9 @@ struct Fixture {
 
 async fn setup() -> Fixture {
     let (db, installed) = installed().await;
-    let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
     let company = xmlid(&mut tx, "base", "main_company").await;
     // the base rule refuses a change of users while the database has no administrator
     let system = xmlid(&mut tx, "base", "group_system").await;

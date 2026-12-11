@@ -254,7 +254,9 @@ async fn theme_lifecycle() {
 }
 
 async fn assert_internal_reader_cannot_save(installed: &Orm, db: &erp_testkit::TestDb) {
-    let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(installed, SUPERUSER_ID)
+        .await
+        .unwrap();
     let group: i64 = tx
         .query(
             "SELECT res_id::int8 FROM ir_model_data WHERE module='base' AND name='group_user'",

@@ -81,7 +81,9 @@ fn big_stack(body: impl std::future::Future<Output = ()> + Send + 'static) {
 }
 
 async fn seed_internal_reader(orm: &Orm) -> i64 {
-    let mut setup_tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup_tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let admin_group_rows = setup_tx
             .query(
                 "SELECT res_id FROM ir_model_data WHERE module = 'base' AND name = 'group_system' AND model = 'res.groups'",

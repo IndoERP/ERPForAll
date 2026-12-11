@@ -158,7 +158,9 @@ async fn acceptance() {
     let partner = xid(&db, "main_partner").await;
     let admin_group = xid(&db, "group_system").await;
     let user_group = xid(&db, "group_user").await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let main_company = tx
         .env()
         .records("res.company")

@@ -76,7 +76,9 @@ fn product_upgrade_from_the_1_1_release_with_rows_and_base_in_one_run() {
         let manager = xid(&installed, "product", "group_product_manager").await;
         let privilege = xid(&installed, "product", "res_groups_privilege_product").await;
         let main_company = xid(&installed, "base", "main_company").await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let name = |s: &str| RawVals::new().set_cell("name", Cell::Str(s.into()));
         let unit = one(&mut tx, "uom.uom", name("Main release unit")).await;
         let vendor = one(&mut tx, "res.partner", name("Main release vendor")).await;

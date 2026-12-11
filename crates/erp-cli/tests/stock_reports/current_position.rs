@@ -29,10 +29,12 @@ async fn stock_id(tx: &mut Transaction, name: &str) -> i64 {
 
 async fn verify_current_position() {
     let (db, orm) = install().await;
-    let mut tx = orm
-        .begin_with(SUPERUSER_ID, Context::new().with_company_id(1))
-        .await
-        .unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture_with(
+        &orm,
+        erp_orm::BeginOptions::new(SUPERUSER_ID).context(Context::new().with_company_id(1)),
+    )
+    .await
+    .unwrap();
     let company = one(&mut tx, "SELECT min(id)::int8 FROM res_company").await;
     report_access::admin(&mut tx, company).await;
     let clerk = report_access::user(

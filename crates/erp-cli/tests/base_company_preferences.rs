@@ -522,7 +522,9 @@ async fn installed() {
         .unwrap();
     let loaded = system.initialize(InitOptions::new()).await.unwrap();
     assert!(loaded.post_commit.is_clean());
-    let mut tx = loaded.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&loaded.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let internal = xid(&mut tx, "base", "group_user", "res.groups").await;
     let system_group = xid(&mut tx, "base", "group_system", "res.groups").await;
     let company = xid(&mut tx, "base", "main_company", "res.company").await;

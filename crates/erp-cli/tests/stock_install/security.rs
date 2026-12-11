@@ -166,7 +166,9 @@ pub(super) async fn roles(orm: &Orm) -> Vec<i64> {
     ] {
         groups.push(xid(orm, module, name).await);
     }
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let mut users = Vec::new();
     for (i, group) in groups.into_iter().enumerate() {
         let id = user(&mut tx, &format!("stock-security-{i}"), company, group).await;
@@ -368,7 +370,9 @@ fn stock_batch_flow_and_group_run_under_the_compiled_policy() {
         let group_id = |id: i64| RecId::from_real(id).unwrap();
 
         // setup as the system: a receipt type, two ready receipts and a user with the batch group
-        let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let template = create(
             &mut setup,
             "product.template",
@@ -1021,7 +1025,9 @@ fn stock_security_route_changes_never_skip_records_of_hidden_companies() {
         let users = roles(&installed).await;
         let a = xid(&installed, "base", "main_company").await;
         let manager = xid(&installed, "stock", "group_stock_manager").await;
-        let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let companies = setup
             .env()
             .with_company(a)

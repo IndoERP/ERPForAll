@@ -15,8 +15,9 @@ pub(super) async fn install(db: &TestDb) -> Retail {
     )
     .await;
     erp_cli::module::bind_settings_catalogue(system).unwrap();
-    let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
-    setup.install_audit_schema().await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
     let company: i64 = setup
         .query(
             "SELECT res_id FROM ir_model_data WHERE module='base' AND name='main_company'",

@@ -24,7 +24,9 @@ fn purchase_settings_describe_module_toggles_and_states() {
         assert!(installed.post_commit.is_clean());
         let orm = purchase_policy_orm(&db, &installed.orm, &[]).await;
 
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         let system_group = xmlid(&mut tx, "base", "group_system").await;
         let manager_group = xmlid(&mut tx, "purchase", "group_purchase_manager").await;

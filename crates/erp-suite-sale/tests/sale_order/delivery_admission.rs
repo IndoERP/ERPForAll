@@ -10,7 +10,9 @@ const ROUTE_ERROR: &str = "Check the warehouse's delivery operation, locations a
 fn hidden_unit_ancestor_refuses_before_elevated_stock_creation() {
     run(async {
         let (db, installed) = cloned_sales(true).await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let salesperson = user(&mut tx, "ancestor-admission", "group_sale_salesman").await;
         let world = world(&mut tx).await;
@@ -149,7 +151,9 @@ fn hidden_product_unit_and_shipping_contact_refuse_the_complete_confirmation() {
         // accidentally decide the product/contact cases before their own checks run.
         for hidden_model in ["product.product", "uom.uom", "res.partner"] {
             let (db, installed) = cloned_sales(true).await;
-            let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+            let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+                .await
+                .unwrap();
             admin(&mut tx).await;
             let salesperson = user(&mut tx, "source-admission", "group_sale_salesman").await;
             let world = world(&mut tx).await;
@@ -235,7 +239,9 @@ fn hidden_product_unit_and_shipping_contact_refuse_the_complete_confirmation() {
 fn unsupported_route_configuration_refuses_without_stock_side_effects() {
     run(async {
         let (db, installed) = cloned_sales(true).await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let salesperson = user(&mut tx, "route-admission", "group_sale_salesman").await;
         let world = world(&mut tx).await;
@@ -296,7 +302,9 @@ fn unsupported_route_configuration_refuses_without_stock_side_effects() {
 fn source_row_limit_counts_descriptive_lines_and_admits_the_exact_boundary() {
     run(async {
         let (db, installed) = cloned_sales(true).await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let salesperson = user(&mut tx, "bounded-delivery", "group_sale_salesman").await;
         let world = world(&mut tx).await;
@@ -423,7 +431,9 @@ pub(super) async fn archived_route_prevents_split(tx: &mut Transaction, picking:
 fn pick_pack_ship_short_pick_limits_native_downstream_transfers_and_delivery_quantity() {
     run(async {
         let (db, orm) = cloned_sales(true).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let world = world(&mut tx).await;
         let env = tx.env().with_company(world.company).unwrap();

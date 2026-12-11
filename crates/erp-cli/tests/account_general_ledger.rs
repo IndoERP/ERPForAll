@@ -66,7 +66,9 @@ async fn setup_with_calendar(june_close: bool) -> Fixture {
     } else {
         periods(&orm, company).await;
     }
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let b = books(&mut tx, company).await;
     let equity = account(&mut tx, company, "900000", "equity").await;
     let admin = xml_id(&mut tx, "base", "group_system").await;
@@ -1009,7 +1011,9 @@ async fn rights() {
     let other = other_company(&mut tx, f.company).await;
     tx.commit().await.unwrap();
     periods(&f.orm, other).await;
-    let mut tx = f.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&f.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let b2 = books(&mut tx, other).await;
     let foreign = posted_entry(
         &mut tx,

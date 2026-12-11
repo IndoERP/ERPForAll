@@ -369,7 +369,9 @@ fn operator_writes_and_company_visibility_follow_real_access_policy() {
         let installed = install(&db).await;
         let provider = xid(&installed, "provider_local").await;
         let route = xid(&installed, "route_assistant_main").await;
-        let mut seed = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut seed = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main: i64 = seed
             .query(
                 "SELECT res_id FROM ir_model_data WHERE module='base' AND name='main_company'",

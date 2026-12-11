@@ -12,7 +12,9 @@ fn actual_vendor_receipt_returns_only_its_own_completed_quantity() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install_module(&db, "purchase_stock").await;
-        let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xmlid(&mut setup, "base", "main_company").await;
         let catalog = catalog(&mut setup, company).await;
         let product = setup
@@ -294,7 +296,9 @@ fn return_route_refuses_unreadable_configuration_field() {
 async fn check_hidden_route(hidden: HiddenRoute) {
     let db = TestDb::builder().pool_size(8).create().await.unwrap();
     let installed = install_module(&db, "purchase_stock").await;
-    let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
     let company = xmlid(&mut tx, "base", "main_company").await;
     let catalog = catalog(&mut tx, company).await;
     let env = tx.env();
@@ -667,7 +671,9 @@ fn a_short_direct_receipt_counts_completed_goods_in_the_purchase_unit() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install_module(&db, "purchase_stock").await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         let catalog = catalog(&mut tx, company).await;
         let admin_group = xmlid(&mut tx, "base", "group_system").await;
@@ -837,7 +843,9 @@ fn a_direct_vendor_bill_traces_the_received_purchase_line() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install_module(&db, "purchase_stock").await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         user(&mut tx, "bill-admin", &[system], &[company]).await;

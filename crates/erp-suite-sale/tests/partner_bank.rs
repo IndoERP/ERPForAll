@@ -575,7 +575,9 @@ async fn readable_banks(tx: &mut Transaction, env: &Env) -> Vec<i64> {
 fn bank_accounts_follow_the_access_rows() {
     run(async {
         let (db, installed) = installed().await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let b = books(&mut tx).await;
         // the base rule refuses a change of users while the database has no administrator
         let admin = user(
@@ -692,7 +694,9 @@ fn bank_accounts_follow_the_access_rows() {
 fn a_bank_account_of_another_company_is_hidden() {
     run(async {
         let (db, installed) = installed().await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let b = books(&mut tx).await;
         let currency: i64 = tx
             .query(

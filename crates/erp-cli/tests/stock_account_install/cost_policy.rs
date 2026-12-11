@@ -35,7 +35,9 @@ async fn verify_cost_policy() {
     .unwrap();
     assert!(installed.post_commit.is_clean());
     let orm = installed.orm;
-    let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let ids = setup
         .query(
             "SELECT c.id,c.currency_id,

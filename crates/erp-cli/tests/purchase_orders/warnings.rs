@@ -44,7 +44,9 @@ fn purchase_warnings_group_gating_validation_computation_and_settings_toggle() {
         );
         let orm = purchase_policy_orm(&db, &installed.orm, &[]).await;
 
-        let mut tx = installed.orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         let system_group = xmlid(&mut tx, "base", "group_system").await;
         let buyer_group = xmlid(&mut tx, "purchase", "group_purchase_user").await;
@@ -744,7 +746,9 @@ fn purchase_warnings_follow_the_callers_own_rights_and_current_notes() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         let currency: i64 = tx
             .query(
@@ -1077,7 +1081,9 @@ fn purchase_notice_length_follows_the_system_parameter() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install(&db).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         seed_warnings_enabled(&mut tx, true).await;
         let vendor = create_one(
@@ -1164,7 +1170,9 @@ fn purchase_uninstall_with_the_notice_switch_on() {
             installed.post_commit
         );
 
-        let mut tx = installed.orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let user_group = xmlid(&mut tx, "base", "group_user").await;
         let warning_group = xmlid(&mut tx, "purchase", "group_warning_purchase").await;
         tx.env()

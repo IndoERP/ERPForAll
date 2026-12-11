@@ -48,7 +48,9 @@ fn stale_purchase_snapshot_cannot_generate_duplicate_first_or_followup_bills() {
     run(async {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let orm = install_module(&db, "purchase_stock").await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = bill_books::main_company(&mut tx).await;
         let system = xmlid(&mut tx, "base", "group_system").await;
         user(&mut tx, "snapshot-admin", &[system], &[company]).await;

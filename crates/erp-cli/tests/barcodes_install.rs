@@ -372,7 +372,9 @@ fn barcode_permissions_and_every_view_served_to_manager() {
             .unlink_hook(erp_data::model_data::UNLINK_HOOK)
             .build()
             .unwrap();
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company: i64 = tx
             .query(
                 "SELECT res_id FROM ir_model_data WHERE module='base' AND name='main_company'",

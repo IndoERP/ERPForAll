@@ -583,7 +583,9 @@ fn product_image_reads_as_a_size_with_bin_size_over_json2() {
         let main = xid(&installed, "base", "main_company").await;
         let system = xid(&installed, "base", "group_system").await;
         let manager = xid(&installed, "product", "group_product_manager").await;
-        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         // the calls below run as a product manager, a real user: JSON-2 refuses the system principal
         access::user(&mut tx, "picture-bootstrap", main, &[system]).await;
         access::user(&mut tx, "picture-manager", main, &[manager]).await;
@@ -949,7 +951,9 @@ fn product_image_access_holds_for_restricted_users() {
         let main = xid(&installed, "base", "main_company").await;
         let system = xid(&installed, "base", "group_system").await;
         let internal = xid(&installed, "base", "group_user").await;
-        let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         access::user(&mut setup, "picture-access-bootstrap", main, &[system]).await;
         let companies = setup.env().records("res.company").unwrap();
         let currency = companies

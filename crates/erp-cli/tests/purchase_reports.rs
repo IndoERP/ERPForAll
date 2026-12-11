@@ -507,7 +507,9 @@ fn rfq_and_purchase_order_print() {
 
         // A purchase user of the main company prints both documents; a user without a purchase
         // role and an order of another company are refused.
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let currency: i64 = tx
             .query(
                 "SELECT currency_id::int8 FROM res_company WHERE id = $1",

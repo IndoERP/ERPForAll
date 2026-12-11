@@ -463,7 +463,9 @@ async fn installed_native() {
     )
     .await
     .unwrap();
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let company = tx
         .query(
             "SELECT res_id FROM ir_model_data WHERE module='base' AND name='main_company' AND model='res.company'",

@@ -428,7 +428,9 @@ async fn access_body() {
     let second = other_company(&mut tx, company).await;
     tx.commit().await.unwrap();
     periods(&orm, company).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let b = books(&mut tx, company).await;
     bank_journal(&mut tx, company, "BNK5").await;
     let invoice = posted_invoice(
@@ -1170,7 +1172,9 @@ async fn client_body() {
     let company = main_company(&mut tx).await;
     tx.commit().await.unwrap();
     periods(&orm, company).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let b = books(&mut tx, company).await;
     let bank = bank_journal(&mut tx, company, "BNK6").await;
     let cash = money_journal(&mut tx, company, "CSH6", "cash").await;
@@ -1333,7 +1337,9 @@ async fn foreign_body() {
     tx.commit().await.unwrap();
     periods(&orm, company).await;
     periods(&orm, second).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     bank_journal(&mut tx, company, "BNK1").await;
     let theirs = books(&mut tx, second).await;
     let foreign = posted_invoice(

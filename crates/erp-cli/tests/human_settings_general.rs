@@ -435,7 +435,9 @@ async fn general_section() {
     const INTERNAL_USERS: &str = "SELECT count(*)::int8 FROM res_users WHERE active AND NOT share";
     let mut labels_seen = Vec::new();
 
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let env = tx.env();
     let users_action = xmlid(&mut tx, "settings_users_action", "ir.actions.act_window").await;
     let languages_action = xmlid(

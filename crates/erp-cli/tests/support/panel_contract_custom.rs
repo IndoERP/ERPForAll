@@ -274,7 +274,9 @@ pub(super) async fn run(
     admin: erp_orm::Principal,
     view: i64,
 ) {
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let model: i64 = tx
         .query("SELECT id FROM ir_model WHERE model=$1", &[&"res.users"])
         .await
@@ -312,7 +314,9 @@ pub(super) async fn run(
     tx.commit().await.unwrap();
     pruning(orm, db, principal.clone(), admin, view).await;
     validation(orm, db, principal, view).await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     tx.env()
         .records("ir.access")
         .unwrap()
