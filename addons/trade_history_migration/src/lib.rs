@@ -14,6 +14,7 @@ mod invoiced_sale;
 mod open_delivery;
 mod originals;
 mod received_purchase;
+mod service_progress;
 mod verified_sale;
 
 erp_sdk::addon!(
@@ -63,6 +64,15 @@ pub struct TradeHistoryReceipt {
     /// Number of purchase lines with a source-proven manual service receipt.
     #[field(integer, required = true, default = 0)]
     pub manual_received_count: i32,
+    /// Subsequent source-issued advances in manual purchase receipts.
+    #[field(
+        one2many,
+        comodel = "trade.service.receipt.change",
+        inverse_name = "receipt_id",
+        readonly = true,
+        copy = false
+    )]
+    pub service_change_ids: Vec<RecId>,
     /// Owning legal entity.
     #[field(many2one, comodel = "res.company", required = true, index = true)]
     pub company_id: Option<RecId>,
@@ -108,6 +118,20 @@ impl TradeHistoryReceipt {
         evidence: Value,
     ) -> Result<i64> {
         admit(tx, this.as_records(), evidence, Route::Service).await
+    }
+
+    /// Apply a later, source-identified manual service receipt on a restored purchase line.
+    #[method]
+    #[rpc(effect = write, model)]
+    async fn advance_service_receipt(
+        this: &RecordSet<TradeHistoryReceipt>,
+        tx: &mut Transaction,
+        evidence: Value,
+    ) -> Result<i64> {
+        let receipts = this.as_records();
+        let data = evidence_map(tx, receipts, evidence).await?;
+        tx.savepoint(async |tx| service_progress::advance(tx, receipts, &data).await)
+            .await
     }
 
     /// Preserve the original customer acceptance on an already receipted sale.
@@ -439,9 +463,27 @@ async fn restore(
             ));
         }
         if model == "purchase.order" {
+            let mut expected_quantities = manual;
+            let advances = tx.query(
+                "SELECT line_id::bigint, previous_quantity, received_quantity FROM trade_service_receipt_change WHERE receipt_id=$1 ORDER BY id",
+                &[&receipt.ensure_one()?.int()?],
+            ).await?;
+            for change in advances {
+                let line: i64 = change.get(0);
+                let expected = expected_quantities.entry(line).or_default();
+                if *expected != change.get::<_, Decimal>(1) {
+                    return Err(Error::validation(
+                        "The original manual receipt differs from its later evidence.",
+                    ));
+                }
+                *expected = change.get(2);
+            }
             let quantities = lines.cells(tx, "qty_received").await?;
             for (id, quantity) in lines.ids().into_iter().zip(quantities) {
-                let expected = manual.get(&id).copied().unwrap_or(Decimal::ZERO);
+                let expected = expected_quantities
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(Decimal::ZERO);
                 if quantity != Cell::Decimal(expected) {
                     return Err(Error::validation(
                         "Previously restored service receipts differ from this evidence.",

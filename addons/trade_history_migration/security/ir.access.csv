@@ -1,2 +1,3 @@
 id,name,model_id/id,group_id/id,operation,domain
 trade_history_receipt_reader,Read trade migration receipts,model_trade_history_receipt,trade_history_migration.group_trade_history_import,r,
+trade_service_change_reader,Read original service receipt progress,model_trade_service_receipt_change,trade_history_migration.group_trade_history_import,r,

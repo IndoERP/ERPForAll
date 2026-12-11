@@ -229,6 +229,78 @@ fn restoring_service_orders_keeps_original_dates_and_creates_no_downstream_docum
                     order_lines.cell(&mut tx, "qty_received").await.unwrap(),
                     Cell::Decimal(Decimal::new(75, 2))
                 );
+                if state == "purchase" {
+                    tx.execute("INSERT INTO ir_model_data(module,name,model,res_id,noupdate) VALUES('__export__','original_service_line','purchase.order.line',$1,true)", &[&line_id]).await.unwrap();
+                    let mut update = erp_sdk::ValueMap::from([
+                        ("company_id".into(), Value::Int(f.company)),
+                        ("receipt_id".into(), Value::Int(receipt)),
+                        ("order_ref".into(), Value::str(format!("{namespace}.{key}"))),
+                        (
+                            "line_ref".into(),
+                            Value::str("__export__.original_service_line"),
+                        ),
+                        ("previous_digest".into(), Value::str("a".repeat(64))),
+                        ("source_digest".into(), Value::str("b".repeat(64))),
+                        (
+                            "source_updated_at".into(),
+                            Value::str("2020-05-01 00:00:00"),
+                        ),
+                        ("previous_quantity".into(), Value::str("0.5")),
+                        ("received_quantity".into(), Value::str("1")),
+                    ]);
+                    let packet =
+                        |m: &erp_sdk::ValueMap| (Value::Map(std::sync::Arc::new(m.clone())),);
+                    assert!(
+                        import
+                            .call::<_, i64>(&mut tx, "advance_service_receipt", packet(&update))
+                            .await
+                            .is_err()
+                    );
+                    assert_eq!(
+                        order_lines.cell(&mut tx, "qty_received").await.unwrap(),
+                        Cell::Decimal(Decimal::new(75, 2))
+                    );
+                    update.insert("previous_quantity".into(), Value::str("0.75"));
+                    let changed = import
+                        .call::<_, i64>(&mut tx, "advance_service_receipt", packet(&update))
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        import
+                            .call::<_, i64>(&mut tx, "advance_service_receipt", packet(&update))
+                            .await
+                            .unwrap(),
+                        changed
+                    );
+                    assert_eq!(
+                        import
+                            .call::<_, i64>(&mut tx, "restore_service_order", packet(&data))
+                            .await
+                            .unwrap(),
+                        receipt
+                    );
+                    assert_eq!(
+                        order_lines.cell(&mut tx, "qty_received").await.unwrap(),
+                        Cell::Decimal(Decimal::ONE)
+                    );
+                    update.insert("previous_quantity".into(), Value::str("0.7"));
+                    assert!(
+                        import
+                            .call::<_, i64>(&mut tx, "advance_service_receipt", packet(&update))
+                            .await
+                            .is_err()
+                    );
+                    assert_eq!(
+                        import
+                            .browse([receipt])
+                            .unwrap()
+                            .related(&mut tx, "service_change_ids")
+                            .await
+                            .unwrap()
+                            .len(),
+                        1
+                    );
+                }
                 let mut changed_quantity = data.clone();
                 changed_quantity.insert(
                     "manual_receipts".into(),
@@ -290,6 +362,18 @@ fn restoring_service_orders_keeps_original_dates_and_creates_no_downstream_docum
                 .call::<_, i64>(
                     &mut denied,
                     "restore_sale_acceptance",
+                    (Value::Bool(false),)
+                )
+                .await
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Access
+        );
+        assert_eq!(
+            model
+                .call::<_, i64>(
+                    &mut denied,
+                    "advance_service_receipt",
                     (Value::Bool(false),)
                 )
                 .await
