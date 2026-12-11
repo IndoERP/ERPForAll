@@ -186,6 +186,7 @@ pub struct Client {
     socket_config: Option<SocketConfig>,
     ssl_mode: SslMode,
     ssl_negotiation: SslNegotiation,
+    server_major: Option<u32>,
     process_id: i32,
     secret_key: i32,
     counters: Arc<Counters>,
@@ -196,6 +197,7 @@ impl Client {
         sender: mpsc::UnboundedSender<Request>,
         ssl_mode: SslMode,
         ssl_negotiation: SslNegotiation,
+        server_major: Option<u32>,
         process_id: i32,
         secret_key: i32,
         counters: Arc<Counters>,
@@ -210,10 +212,16 @@ impl Client {
             socket_config: None,
             ssl_mode,
             ssl_negotiation,
+            server_major,
             process_id,
             secret_key,
             counters,
         }
+    }
+
+    /// The major version reported in the server's startup parameters, when available.
+    pub fn server_major(&self) -> Option<u32> {
+        self.server_major
     }
 
     /// The number of times the server reported a new value of `client_encoding` or

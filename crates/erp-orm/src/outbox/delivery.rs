@@ -129,8 +129,7 @@ impl Orm {
             if !consumer_lock(&mut tx, consumer).await? {
                 return Ok(OutboxReplay::Busy);
             }
-            register(&mut tx, consumer).await?;
-            let cursor = current(&mut tx, consumer).await?;
+            let cursor = register_and_lock_cursor(&mut tx, consumer).await?;
             let (events, next) = read(&mut tx, cursor, limit).await?;
             if events.is_empty() {
                 return Ok(OutboxReplay::Idle);
@@ -322,15 +321,35 @@ async fn require_installed(tx: &mut Transaction) -> Result<()> {
     Ok(())
 }
 
-async fn register(tx: &mut Transaction, name: &str) -> Result<()> {
-    tx.execute(
-        "INSERT INTO erp_event.ir_outbox_consumer (name,last_xid,last_id)
-        SELECT $1,floor_xid,floor_id FROM erp_event.ir_outbox_retention WHERE singleton
-        ON CONFLICT (name) DO NOTHING",
-        &[&name],
-    )
-    .await?;
-    Ok(())
+async fn register_and_lock_cursor(tx: &mut Transaction, name: &str) -> Result<OutboxCursor> {
+    macro_rules! register_sql {
+        ($on_conflict:literal) => {
+            concat!(
+                "INSERT INTO erp_event.ir_outbox_consumer (name,last_xid,last_id)
+                 SELECT $1,floor_xid,floor_id FROM erp_event.ir_outbox_retention WHERE singleton
+                 ON CONFLICT (name) ",
+                $on_conflict
+            )
+        };
+    }
+    if tx.supports_conflict_select() {
+        // Return the retained floor for a new consumer or its existing acknowledgement.
+        // FOR UPDATE preserves the cursor lock until the replay and its callback commit.
+        let rows = tx
+            .query(
+                register_sql!("DO SELECT FOR UPDATE RETURNING last_xid::text,last_id"),
+                &[&name],
+            )
+            .await?;
+        if let Some(row) = rows.first() {
+            return decode_cursor(row);
+        }
+    } else {
+        tx.execute(register_sql!("DO NOTHING"), &[&name]).await?;
+    }
+    // PG18 reads the cursor separately. Also handle an already-registered consumer if
+    // the INSERT's SELECT found no retention singleton.
+    current(tx, name).await
 }
 
 async fn current(tx: &mut Transaction, name: &str) -> Result<OutboxCursor> {

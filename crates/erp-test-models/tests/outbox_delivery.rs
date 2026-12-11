@@ -177,6 +177,18 @@ async fn late_commit_is_delivered_once_and_failed_effects_are_retried() {
         .unwrap()
     });
     fenced.await.unwrap();
+    // The per-consumer advisory lock protects other workers. Direct writers also have
+    // to wait for this callback: replay must hold the existing cursor's row lock.
+    let peer = harness.db().pool().get().await.unwrap();
+    let conflict = peer
+        .query_one(
+            "SELECT last_id FROM erp_event.ir_outbox_consumer WHERE name=$1 FOR UPDATE NOWAIT",
+            &[&CONSUMER],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code().unwrap().code(), "55P03");
+    drop(peer);
     assert_eq!(
         orm.replay_outbox(CONSUMER, 1, receive).await.unwrap(),
         OutboxReplay::Busy

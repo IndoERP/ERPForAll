@@ -496,8 +496,8 @@ debug = "line-tables-only"
 hyper = { path = "vendor/hyper" }
 # tokio-postgres 0.7.18, vendored for the opt-in raw-row read: rows handed over as their
 # `DataRow` body so the ORM decodes them without the driver's per-row range vector. It replaces
-# tokio-postgres for the whole graph (deadpool-postgres included); without `RowStream::poll_next_body`
-# it behaves as released. Provenance and the patch: vendor/README.md.
+# tokio-postgres for the whole graph (deadpool-postgres included). The client also exposes
+# the negotiated server major for SQL feature selection. Provenance: vendor/README.md.
 tokio-postgres = { path = "vendor/tokio-postgres" }
 # html5ever 0.39.0, vendored so a parse budget can be added inside the tokenizer and tree builder.
 # The copy is patched; with the `budget` feature off it behaves as

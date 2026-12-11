@@ -5,7 +5,7 @@
 //! as a deadpool `post_create` connection hook on every pool constructor we ship.
 //! Connections to servers below PostgreSQL 18 (`server_version_num < 180000`) are refused
 //! with a typed error naming and the found version. PostgreSQL 19 and later are
-//! accepted and logged once per pool via `tracing::warn!` as "untested until CI.PG19".
+//! accepted with a once-per-pool notice about the PostgreSQL 18 release gate.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -406,7 +406,7 @@ pub(crate) fn check_version_and_warn(
     if version_num >= 190_000 && !warned_pg19.swap(true, Ordering::Relaxed) {
         tracing::warn!(
             target: "erp::orm",
-            "PostgreSQL {found_version} (server_version_num {version_num}) is 19+; untested until CI.PG19"
+            "Connected to PostgreSQL {found_version} (server_version_num {version_num}); the release validation suite runs on PostgreSQL 18"
         );
         return Ok(true);
     }
@@ -417,7 +417,7 @@ pub(crate) fn check_version_and_warn(
 ///
 /// Refuses connections below PostgreSQL 18 (`server_version_num < 180000`) with an error
 /// naming and the found version. PostgreSQL 19 and later are accepted and logged once
-/// per pool via `tracing::warn!` as "untested until CI.PG19". The same query reads
+/// per pool via `tracing::warn!` because the release validation suite uses PostgreSQL 18. The same query reads
 /// `standard_conforming_strings` and `client_encoding`; a connection with other values than `on`
 /// and `UTF8` is refused ([`UnsupportedSessionSetting`], no extra round trip).
 pub fn pg_version_hook() -> Hook {

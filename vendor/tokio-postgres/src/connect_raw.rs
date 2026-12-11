@@ -121,6 +121,10 @@ where
         sender,
         config.ssl_mode,
         config.ssl_negotiation,
+        parameters
+            .get("server_version")
+            .and_then(|v| v.split_once('.'))
+            .and_then(|(major, _)| major.parse().ok()),
         process_id,
         secret_key,
         Arc::clone(&counters),

@@ -94,6 +94,8 @@ pub enum SetAction {
 pub enum ConflictAction<'a> {
     /// Get-or-create: `DO NOTHING`; existing rows come back unchanged.
     Nothing,
+    /// PostgreSQL 19+ get-or-create: return conflicting rows directly from the unique index check.
+    Select,
     /// `DO UPDATE SET …` for these columns, plus the audit columns copied from `EXCLUDED`, `WHERE`
     /// at least one of them changes.
     Update {
@@ -270,6 +272,9 @@ impl<'a> Upsert<'a> {
 /// With [`Upsert::insert_filter`] set, a last result column `existed` (`bool`) says whether the
 /// key was present in the statement's snapshot (always TRUE in the second branch); without it the
 /// columns above are unchanged.
+///
+/// PostgreSQL 19's [`ConflictAction::Select`] returns existing rows alongside inserts.
+/// An unfiltered get-or-create can therefore omit the second table lookup and the anti-join.
 pub fn upsert(s: &Upsert<'_>) -> String {
     let t = quote(s.table);
     let alias = quote("__t");
@@ -294,8 +299,11 @@ pub fn upsert(s: &Upsert<'_>) -> String {
         targets.push(quote(c));
         values.push((*e).to_owned());
     }
+    // Filtered input can omit existing rows that the second branch must recover.
+    let select_existing = matches!(s.action, ConflictAction::Select) && s.insert_filter.is_none();
     let conflict = match s.action {
-        ConflictAction::Nothing => "DO NOTHING".to_owned(),
+        ConflictAction::Select if select_existing => "DO SELECT".to_owned(),
+        ConflictAction::Nothing | ConflictAction::Select => "DO NOTHING".to_owned(),
         ConflictAction::Update { sets, audit } => {
             let mut assigns: Vec<String> = Vec::new();
             let mut changed: Vec<String> = Vec::new();
@@ -387,7 +395,12 @@ pub fn upsert(s: &Upsert<'_>) -> String {
         "\"__i\".\"__ord\"".to_owned(),
         "\"__u\".\"__id\"".to_owned(),
         "\"__u\".\"__inserted\"".to_owned(),
-        "TRUE".to_owned(),
+        if select_existing {
+            "\"__u\".\"__inserted\""
+        } else {
+            "TRUE"
+        }
+        .to_owned(),
     ];
     let mut second: Vec<String> = vec![
         "\"__i\".\"__ord\"".to_owned(),
@@ -409,7 +422,11 @@ pub fn upsert(s: &Upsert<'_>) -> String {
         second.push(format!("{alias}.{}", quote(c)));
     }
     for (i, (_, ty)) in s.returning_old.iter().enumerate() {
-        first.push(format!("\"__u\".\"__ro{i}\""));
+        first.push(if select_existing {
+            format!("NULL::{}", ty.udt_name())
+        } else {
+            format!("\"__u\".\"__ro{i}\"")
+        });
         second.push(format!("NULL::{}", ty.udt_name()));
     }
     first.push(crate::NOW_UTC.to_owned());
@@ -426,6 +443,12 @@ pub fn upsert(s: &Upsert<'_>) -> String {
             key_match(s.key, "__i", "__x", &in_keys)
         ));
         second.push("TRUE".to_owned());
+    }
+    if select_existing {
+        return format!(
+            "WITH {input}, {up} SELECT {} FROM \"__up\" AS \"__u\" JOIN \"__in\" AS \"__i\" ON {up_match}",
+            first.join(", ")
+        );
     }
     format!(
         "WITH {input}, {up} SELECT {first} FROM \"__up\" AS \"__u\" JOIN \"__in\" AS \"__i\" ON \
@@ -568,6 +591,16 @@ mod tests {
         );
         assert!(sql.contains("DO NOTHING RETURNING WITH"));
         assert!(sql.contains("FALSE FROM \"__in\""));
+        let select = Upsert::new("t", "t_key", &columns, &key, ConflictAction::Select)
+            .returning_changed(&["key"]);
+        let sql = upsert(&select);
+        assert!(sql.contains("DO SELECT RETURNING WITH"));
+        assert!(!sql.contains("UNION ALL"));
+        assert!(sql.contains("\"__u\".\"__inserted\", \"__u\".\"__inserted\""));
+        // Filtered-out inputs still need the baseline lookup.
+        let filtered = upsert(&select.insert_filter(Some("FILTER_SQL")));
+        assert!(filtered.contains("DO NOTHING RETURNING WITH"));
+        assert!(filtered.contains("UNION ALL"));
     }
 
     #[test]

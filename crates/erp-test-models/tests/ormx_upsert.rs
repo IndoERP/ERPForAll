@@ -327,10 +327,24 @@ async fn spec_ormx_002_existing_keys_update_only_what_differs() {
     let rows: Vec<Vals<ScaleQuant>> = (0..3)
         .map(|i| key_row(w.products[i], w.locations[0], None))
         .collect();
+    let server_version = count(&mut tx, "SELECT current_setting('server_version_num')").await;
+    tx.capture_statements(true);
     let out = quants(&tx)
         .upsert(&mut tx, Upsert::on(ScaleQuant::QUANT_KEY).rows(rows))
         .await
         .unwrap();
+    let sql = tx
+        .captured()
+        .iter()
+        .find(|sql| sql.contains("ON CONFLICT ON CONSTRAINT"))
+        .unwrap();
+    assert_eq!(
+        sql.contains("DO SELECT"),
+        server_version >= 190_000,
+        "{sql}"
+    );
+    assert_eq!(sql.contains("UNION ALL"), server_version < 190_000, "{sql}");
+    tx.capture_statements(false);
     assert!(
         out.rows()
             .iter()
@@ -345,6 +359,32 @@ async fn spec_ormx_002_existing_keys_update_only_what_differs() {
         v
     };
     assert_eq!(versions, vec![2, 1, 1]);
+    // A single batch can contain both a new lot and existing nullable keys.
+    let mixed = quants(&tx)
+        .upsert(
+            &mut tx,
+            Upsert::on(ScaleQuant::QUANT_KEY).rows([
+                key_row(w.products[2], w.locations[0], None),
+                key_row(w.products[0], w.locations[0], Some(w.lots[1])),
+                key_row(w.products[0], w.locations[0], None),
+            ]),
+        )
+        .await
+        .unwrap();
+    let rows = mixed.rows();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].id(), ids[2]);
+    assert_eq!(rows[2].id(), ids[0]);
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.outcome(), r.previous_version(), r.version()))
+            .collect::<Vec<_>>(),
+        [
+            (UpsertOutcome::Unchanged, Some(1), Some(1)),
+            (UpsertOutcome::Inserted, None, Some(1)),
+            (UpsertOutcome::Unchanged, Some(2), Some(2)),
+        ]
+    );
     tx.commit().await.unwrap();
     drop(tx);
     h.cleanup().await.unwrap();

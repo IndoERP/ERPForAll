@@ -270,7 +270,8 @@ where
 ///     .await?;
 /// ```
 ///
-/// Without `update` and `accumulate` the call is get-or-create.
+/// Without `update` and `accumulate` the call is get-or-create. On PostgreSQL 19 and later,
+/// an unfiltered get-or-create returns existing rows directly from `ON CONFLICT DO SELECT`.
 #[must_use = "an upsert does nothing until it is passed to RecordSet::upsert"]
 pub struct Upsert<M> {
     call: UpsertCall,
@@ -1551,6 +1552,8 @@ fn shape(
             sets: &sets,
             audit: &audit,
         }
+    } else if tx.supports_conflict_select() {
+        ConflictAction::Select
     } else {
         ConflictAction::Nothing
     };

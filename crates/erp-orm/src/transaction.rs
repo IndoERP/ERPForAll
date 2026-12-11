@@ -4445,6 +4445,15 @@ impl Transaction {
         self.notices.clear();
     }
 
+    /// Consult the active physical connection, including after a reroute. Peers that omit
+    /// the startup parameter use the baseline SQL. No version probe runs on the query path.
+    pub(crate) fn supports_conflict_select(&self) -> bool {
+        self.conn
+            .as_ref()
+            .and_then(|conn| conn.server_major())
+            .is_some_and(|major| major >= 19)
+    }
+
     /// The transaction timestamp, once a statement returned it.
     pub fn now(&self) -> Option<DateTime> {
         self.now

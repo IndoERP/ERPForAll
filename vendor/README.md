@@ -10,3 +10,5 @@ the history of the crate's directory.
 | `vendor/hyper` | `hyper` |
 | `vendor/tokio-postgres` | `tokio-postgres` |
 | `vendor/html5ever-bounded` | a bounded-input fork of `html5ever` |
+
+The local `tokio-postgres` client also exposes the major version received during the startup handshake. The ORM uses it to select PostgreSQL 19 or baseline SQL on the current connection without a separate database query.
