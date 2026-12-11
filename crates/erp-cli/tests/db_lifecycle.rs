@@ -818,7 +818,7 @@ async fn administrator_activation_retries_atomically_and_audits_the_bootstrap_me
     };
     let secrets = [password, "fixture-runtime-password"];
     // The missing runtime grant recipient fails activation after the user hooks ran.
-    refused(&initialize(), &secrets, &["does not exist"]);
+    failed_with(&initialize(), 2, &secrets, &["does not exist"]);
     assert_eq!(
         count(&client, "SELECT count(*) FROM res_users WHERE active").await,
         0
@@ -838,7 +838,7 @@ async fn administrator_activation_retries_atomically_and_audits_the_bootstrap_me
         .await
         .unwrap();
     ok(&initialize(), &secrets);
-    refused(&initialize(), &secrets, &["already has active users"]);
+    failed_with(&initialize(), 2, &secrets, &["already has active users"]);
     let events = client.query(
         "SELECT u.password FROM res_users u
          JOIN res_groups_users_rel m ON m.uid=u.id
