@@ -1,10 +1,12 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { expect, test } from "vitest";
-import clientCss from "../src/client/client.css?raw";
 import { menuSearchResults } from "../src/client/header-search.js";
 import { indexMenus, searchMenus } from "../src/client/menu-search.js";
 
 test("drawer and header results use the same leading edge for icons and text", () => {
+  const clientCss = readFileSync(resolve(process.cwd(), "../addons/web/static/src/client/client.css"), "utf8");
   const rule = clientCss.match(/\.home-menu-result,\s*\.office-menu-option\s*\{([^}]+)\}/)?.[1];
   expect(rule).toMatch(/justify-content:\s*flex-start\s*;/);
   expect(rule).toMatch(/text-align:\s*start\s*;/);
