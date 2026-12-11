@@ -366,7 +366,7 @@ fn upgrading_crm_twice_keeps_bookings_and_checks_existing_custom_expressions() {
         let failure = Box::pin(system.button_immediate_upgrade(&env, &modules))
             .await
             .expect_err("a permanently invalid saved field must block the upgrade");
-        let message = failure.to_string();
+        let message = erp_testkit::error_chain(&failure);
         assert!(message.contains("retired_booking_amount"), "{message}");
     });
 }
