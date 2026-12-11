@@ -313,10 +313,14 @@ async fn restore(
     let key = text(data, "external_id")?;
     let digest = text(data, "digest")?;
     let open_purchase = model == "purchase.order" && matches!(source_state, "draft" | "cancel");
+    let exported_service_sale =
+        route == Route::Service && model == "sale.order" && source_state == "done";
     let (namespace, alias) = key
         .split_once('.')
         .filter(|(ns, name)| {
-            !name.is_empty() && (*ns == "__import__" || (open_purchase && *ns == "__export__"))
+            !name.is_empty()
+                && (*ns == "__import__"
+                    || ((open_purchase || exported_service_sale) && *ns == "__export__"))
         })
         .ok_or_else(|| {
             Error::validation("This historical order requires an eligible external ID.")

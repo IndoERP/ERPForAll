@@ -19,11 +19,42 @@ fn restoring_service_orders_keeps_original_dates_and_creates_no_downstream_docum
         let import = env.records("trade.history.receipt").unwrap();
         let date = "2020-04-06 12:20:30";
         let stamp = erp_fields::DateTime::parse_odoo(date).unwrap();
-        for (model, state, partner, qty) in [
-            ("sale.order", "done", f.customer, "product_uom_qty"),
-            ("purchase.order", "purchase", f.vendor, "product_qty"),
-            ("purchase.order", "draft", f.vendor, "product_qty"),
-            ("purchase.order", "cancel", f.vendor, "product_qty"),
+        for (model, state, partner, qty, namespace) in [
+            (
+                "sale.order",
+                "done",
+                f.customer,
+                "product_uom_qty",
+                "__import__",
+            ),
+            (
+                "sale.order",
+                "done",
+                f.customer,
+                "product_uom_qty",
+                "__export__",
+            ),
+            (
+                "purchase.order",
+                "purchase",
+                f.vendor,
+                "product_qty",
+                "__import__",
+            ),
+            (
+                "purchase.order",
+                "draft",
+                f.vendor,
+                "product_qty",
+                "__import__",
+            ),
+            (
+                "purchase.order",
+                "cancel",
+                f.vendor,
+                "product_qty",
+                "__export__",
+            ),
         ] {
             let ids = create(
                 &mut tx,
@@ -53,11 +84,6 @@ fn restoring_service_orders_keeps_original_dates_and_creates_no_downstream_docum
                     .unwrap();
             }
             let key = format!("archived_{}_{}", model.replace('.', "_"), state);
-            let namespace = if state == "cancel" {
-                "__export__"
-            } else {
-                "__import__"
-            };
             tx.execute("INSERT INTO ir_model_data(module,name,model,res_id,noupdate) VALUES($1,$2,$3,$4,true)",
                 &[&namespace,&key,&model,&ids]).await.unwrap();
             let Cell::Str(number) = order.cell(&mut tx, "name").await.unwrap() else {
