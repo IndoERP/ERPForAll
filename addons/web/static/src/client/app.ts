@@ -26,7 +26,7 @@ import { ErrorDialog } from "./error-dialog.js";
 import { ClientErrorReporter, type ReportKind } from "./client-report.js";
 import { MobileDrawer } from "./mobile-drawer.js";
 import { documentScroller, lockDocumentScroll } from "./scroll-lock.js";
-import { headerMenuSearch, menuSearchResults } from "./header-search.js";
+import { headerMenuSearch, menuSearchResults, typeIntoMenuSearch } from "./header-search.js";
 import { indexMenus, searchMenus, type MenuDestination } from "./menu-search.js";
 import { columnChoices } from "./column-choices.js";
 import { resizeColumns } from "./columns.js";
@@ -587,6 +587,19 @@ export class HumanApp {
       }
       return list;
     } });
+    const launcherTyping = (event: KeyboardEvent): void => {
+      if (this.expired || this.mobileDrawer?.isOpen || this.userDropdownOpen ||
+          (this.current.action && !this.homeMenuOpen) || event.key.length > 2) return;
+      const panel = this.homeMenuOpen ? this.navigation.querySelector(".home-menu-overlay:not(.hidden) .home-menu-container")
+        : this.content.querySelector(".home-menu-container");
+      if (!panel || !(event.target instanceof Element)) return;
+      if (!(panel.contains(event.target) || event.target === this.content || event.target === document.body) ||
+          event.target.closest('.home-menu-backdrop-panel, [role="dialog"], dialog')) return;
+      const search = this.homeSearchInput(panel);
+      if (search) typeIntoMenuSearch(event, search);
+    };
+    document.addEventListener("keydown", launcherTyping);
+    this.disposeListeners.push(() => document.removeEventListener("keydown", launcherTyping));
     const scriptError = (event: ErrorEvent): void => {
       if (event.error instanceof Error) this.reportError(event.error, "error");
     };
@@ -1800,6 +1813,8 @@ export class HumanApp {
 
   /** Load what a menu entry's navigation would load first, so the click waits only for its data. */
   private async prefetchMenu(menuId: number): Promise<void> {
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (!navigator.onLine || connection?.saveData || connection?.effectiveType === "slow-2g" || connection?.effectiveType === "2g") return;
     const target = this.defaultActionForMenu(menuId);
     if (!target || this.expired || this.menus.get(target.menu)?.kind === "client") return;
     const action = await this.windowAction(target.action, { background: true });
@@ -1859,11 +1874,16 @@ export class HumanApp {
     return undefined;
   }
 
+  private homeSearchInput(panel: Element): HTMLInputElement | null {
+    const home = panel.querySelector<HTMLInputElement>(".home-menu-search");
+    // Office Blue uses the header combobox when the home page's inline field is hidden.
+    return home && home.offsetParent === null && !this.homeMenuOpen
+      ? this.header.querySelector<HTMLInputElement>(".office-header-search input") ?? home : home;
+  }
+
   private toggleHomeMenu(): void {
     if (!this.current.action) {
-      // Office Blue hides the home screen's search box where its header search is shown; focus the one on screen.
-      const home = this.content.querySelector<HTMLInputElement>(".home-menu-search");
-      (home && home.offsetParent !== null ? home : this.header.querySelector<HTMLInputElement>(".office-header-search input") ?? home)?.focus();
+      this.homeSearchInput(this.content)?.focus();
       return;
     }
     this.homeMenuOpen = !this.homeMenuOpen;
@@ -2562,7 +2582,21 @@ export class HumanApp {
         drawerApps.append(item);
       }
       drawerContent.append(drawerApps);
-      mobileDrawer.append(drawerContent);
+      const drawerInput = el("input", undefined, "drawer-menu-search");
+      const drawerSearch = menuSearchResults(drawerInput, {
+        find: query => searchMenus(this.menuDestinations, query),
+        href: entry => routeUrl(this.menuDestinationRoute(entry)),
+        choose: entry => {
+          this.closeMobileDrawer();
+          this.run(() => this.navigate(this.menuDestinationRoute(entry)));
+        },
+      }, true);
+      drawerInput.addEventListener("input", () => {
+        drawerContent.hidden = !!drawerInput.value.trim();
+        drawerSearch.render();
+      });
+      mobileDrawer.addEventListener("keydown", event => typeIntoMenuSearch(event, drawerInput));
+      mobileDrawer.append(drawerInput, drawerSearch.results, drawerContent);
 
       this.navigation.append(burgerBtn, appSwitcher, sections, homeOverlay, backdrop, mobileDrawer, this.buildOfficeNavigation(route));
       // The row is fitted now, again once the web font has its real widths, and on every resize.

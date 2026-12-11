@@ -1,5 +1,6 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 import { expect, test } from "vitest";
+import { menuSearchResults } from "../src/client/header-search.js";
 import { indexMenus, searchMenus } from "../src/client/menu-search.js";
 
 test("all reachable destinations are searchable by leaf or path, across aliases, categories and accents", () => {
@@ -15,4 +16,25 @@ test("all reachable destinations are searchable by leaf or path, across aliases,
   expect(searchMenus(entries, "bill 72", new Set([4])).map(e => e.id)).toEqual([5]);
   expect(searchMenus(entries, "accounting")[0]?.menu).toBe(100);
   expect(searchMenus(entries, "unused")).toEqual([]);
+});
+
+test("long result lists mount on demand and keep every destination reachable", () => {
+  const nodes = Array.from({ length: 101 }, (_, i) => ({ id: i + 1, label: "Entry " + i, action: i + 1, children: [], icon: null }));
+  const entries = indexMenus(nodes.map(n => n.id), new Map(nodes.map(n => [n.id, n])));
+  const input = document.createElement("input");
+  const chosen: number[] = [];
+  const search = menuSearchResults(input, {
+    find: query => searchMenus(entries, query), href: e => "/erp?menu=" + e.id, choose: e => chosen.push(e.id),
+  }, true);
+  input.value = "entry";
+  expect(search.render()).toBe(101);
+  expect(search.results.childElementCount).toBeLessThan(101);
+  expect(search.results.firstElementChild?.getAttribute("aria-setsize")).toBe("101");
+  const initial = search.results.childElementCount;
+  search.results.dispatchEvent(new Event("scroll"));
+  expect(search.results.childElementCount).toBeGreaterThan(initial);
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp" }));
+  expect(search.results.lastElementChild?.getAttribute("aria-selected")).toBe("true");
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  expect(chosen).toEqual([101]);
 });

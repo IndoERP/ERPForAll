@@ -37,6 +37,8 @@ export class MobileDrawer {
     if (this.open) { this.close(); return; }
     this.open = true;
     this.suppressClick = false;
+    const search = this.panel.querySelector<HTMLInputElement>(".drawer-menu-search");
+    if (search?.value) { search.value = ""; search.dispatchEvent(new Event("input")); }
     this.panel.classList.remove("hidden");
     this.backdrop.classList.remove("hidden");
     this.toggle.setAttribute("aria-expanded", "true");
@@ -103,7 +105,7 @@ export class MobileDrawer {
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     if (!this.open || event.key !== "Tab") return;
-    const targets = [...this.panel.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+    const targets = [...this.panel.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)")].filter(target => !target.closest("[hidden]"));
     const first = targets[0], last = targets[targets.length - 1];
     if (!first || !last) return;
     if (event.shiftKey && (document.activeElement === first || !this.panel.contains(document.activeElement))) {

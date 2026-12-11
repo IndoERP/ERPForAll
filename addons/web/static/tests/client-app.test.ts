@@ -2140,6 +2140,14 @@ test("root /erp navigation reuses buildHomeContent with app search input and til
 
   const notesTile = content.querySelector<HTMLElement>('.app-tile[data-menu-id="10"]')!;
   const settingsTile = content.querySelector<HTMLElement>('.app-tile[data-menu-id="11"]')!;
+  settingsTile.focus();
+  settingsTile.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true }));
+  expect(searchInput.value).toBe("");
+  settingsTile.dispatchEvent(new KeyboardEvent("keydown", { key: "S", shiftKey: true, bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(searchInput);
+  expect(searchInput.value).toBe("S");
+  expect(content.querySelector(".menu-result-label")?.textContent).toBe("Settings");
+  expect(content.querySelector('[aria-label="Settings / Technical / Notes"] .menu-result-context')?.textContent).toBe("Settings / Technical");
   expect(notesTile).not.toBeNull();
   expect(settingsTile).not.toBeNull();
 
@@ -2154,12 +2162,13 @@ test("root /erp navigation reuses buildHomeContent with app search input and til
   const search = (query: string) => { searchInput.value = query; searchInput.dispatchEvent(new Event("input")); };
   search("/set");
   expect(grid.hidden).toBe(true);
-  expect([...results.querySelectorAll('[role="option"]')].map(option => option.textContent)).toEqual([
+  expect([...results.querySelectorAll('[role="option"]')].map(option => option.getAttribute("aria-label"))).toEqual([
     "Settings", "Settings / Technical", "Settings / Technical / Notes"
   ]);
   search("technical notes");
   const destination = results.querySelector<HTMLAnchorElement>('[role="option"]')!;
-  expect(destination.textContent).toBe("Settings / Technical / Notes");
+  expect(destination.querySelector(".menu-result-label")?.textContent).toBe("Notes");
+  expect(destination.querySelector(".menu-result-context")?.textContent).toBe("Settings / Technical");
   expect(new URL(destination.href).searchParams.get("menu")).toBe("13");
   expect(searchInput.getAttribute("aria-activedescendant")).toBe(destination.id);
   search("no match");
@@ -2636,6 +2645,26 @@ test("mobile drawer exposes modal focus, toggle state and backdrop dismissal wit
   document.body.style.overflow = "";
 });
 
+test("typing in the open mobile drawer finds a nested menu and starts clean when reopened", async () => {
+  const root = await mobileNavigationFixture();
+  const drawer = root.querySelector<HTMLElement>(".mobile-drawer")!;
+  const input = drawer.querySelector<HTMLInputElement>(".drawer-menu-search")!;
+  const close = drawer.querySelector<HTMLButtonElement>(".drawer-close-btn")!;
+  close.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true }));
+  expect(input.value).toBe("a");
+  expect(document.activeElement).toBe(input);
+  const option = drawer.querySelector('[role="option"]')!;
+  expect(option.getAttribute("aria-label")).toBe("Notes / Archive");
+  expect(input.getAttribute("aria-activedescendant")).toBe(option.id);
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  expect(drawer.classList.contains("hidden")).toBe(true);
+  await vi.waitFor(() => expect(entryUrl().searchParams.get("menu")).toBe("11"));
+  root.querySelector<HTMLButtonElement>("[data-burger-menu]")!.click();
+  const reopened = root.querySelector<HTMLElement>(".mobile-drawer")!;
+  expect(reopened.querySelector<HTMLInputElement>(".drawer-menu-search")!.value).toBe("");
+  expect(reopened.querySelector<HTMLElement>(".mobile-drawer-content")!.hidden).toBe(false);
+});
+
 test("mobile drawer left swipe tracks drag, closes, and suppresses accidental menu activation", async () => {
   const root = await mobileNavigationFixture();
   const drawer = root.querySelector<HTMLElement>(".mobile-drawer")!;
@@ -2902,6 +2931,30 @@ test("resting on a menu entry loads its metadata in the background, so the click
     expect(count(calls, "web_search_read")).toBe(1);
   } finally {
     vi.useRealTimers();
+  }
+});
+
+test("data saver skips speculative menu requests and still loads the selected action", async () => {
+  const original = Object.getOwnPropertyDescriptor(navigator, "connection");
+  Object.defineProperty(navigator, "connection", { configurable: true, value: { saveData: true } });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    history.replaceState(null, "", "/erp");
+    const calls = metadataServer();
+    const root = host();
+    app = new HumanApp(root, bootstrap);
+    await app.start();
+    const tile = root.querySelector<HTMLElement>('.app-tile[data-menu-id="10"]')!;
+    tile.dispatchEvent(new Event("pointerover", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(count(calls, "erp_load_web_action_views")).toBe(0);
+    tile.click();
+    await vi.waitFor(() => expect(root.querySelector("tbody tr")).not.toBeNull());
+    expect(count(calls, "erp_load_web_action_views")).toBe(1);
+  } finally {
+    vi.useRealTimers();
+    if (original) Object.defineProperty(navigator, "connection", original);
+    else Reflect.deleteProperty(navigator, "connection");
   }
 });
 

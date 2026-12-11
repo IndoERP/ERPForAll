@@ -1,6 +1,7 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 import { getActiveBottomSheetCount } from "./bottom-sheet.js";
 
+import { typeIntoMenuSearch } from "./header-search.js";
 import { menuIcon } from "./icons.js";
 
 export interface HomeMenuApp {
@@ -365,17 +366,8 @@ export class HomeMenu {
       return;
     }
 
-    // Key typing outside input or textarea shifts focus to search input
-    if (
-      event.key.length === 1 &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      !event.metaKey &&
-      document.activeElement !== this.searchInput &&
-      !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName ?? "") &&
-      !(document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable)
-    ) {
-      this.searchInput.focus();
+    if (!getActiveBottomSheetCount() && (document.activeElement === document.body || this.overlay.contains(document.activeElement))) {
+      typeIntoMenuSearch(event, this.searchInput);
     }
   };
 

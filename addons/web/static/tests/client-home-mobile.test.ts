@@ -180,6 +180,8 @@ describe("M4 Shell Base: Home and Mobile", () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "s" }));
     expect(document.activeElement).toBe(searchInput);
 
+    expect(searchInput.value).toBe("s");
+
     // Typing inside another input does NOT steal focus
     const otherInput = document.createElement("input");
     host.append(otherInput);
