@@ -66,18 +66,36 @@ The installer builds the CLI and browser assets. It uses the Rust version pinned
 
 ## What works today
 
-| Workflow | What to try |
+Open **Apps** to install the workflows your team needs. For example, start with Purchase to compare quotations. Add Purchase Stock to receive an order, then Purchase Bill Matching to compare the order, receipt and vendor bill. [Business addons](addons/)
+
+### Sales, marketing and customer service
+
+| Workflow | What a team can do |
 | --- | --- |
-| CRM and Sales | Open a won opportunity, follow its quotation into a sales order, then trace delivery, invoicing and payment. |
-| Purchase and Inventory | Compare RFQs, confirm an order and match received quantities with the vendor bill. Use barcode, quality and valuation addons for warehouse workflows. |
-| Accounting | Reconcile a bank statement with an invoice, drill into financial reports, track budget availability before confirming a PO, and post a vendor bill across multiple cost centers. |
-| Point of Sale | Open a register shift, apply a promotion and membership points, inspect the paid receipt, then compare counted cash with the closing journal. |
-| Employees, Leave and Timesheets | Find a colleague through the directory or org chart, plan shifts in calendar and timeline views, and review attendance, leave approvals and project time. |
-| Project and Helpdesk | Plan tasks on a Gantt timeline, manage support tickets on a kanban board and follow related project work. |
-| Recruitment and onboarding | Open and publish a position, review applications, and assign owners and due dates to onboarding tasks after a hire. |
-| Customer and careers portal | Customers can open tickets, attach files to replies and read agent updates. Candidates can browse published positions and submit a CV through the separately deployable [ERPForAll Portal](https://github.com/IndoERP/erpforall-portal). |
-| AI Assistant | Analyze ERP records with the permissions of the signed-in user. Explore charts and tables in Canvas, save an insight and drill back to its source records. |
-| Documents and collaboration | Attach documents to business records, route signature and approval requests, and follow conversations and activities in Discuss and Chatter. |
+| CRM and Sales | Qualify a lead, move the opportunity through its stages and create a quotation. Follow the confirmed order through delivery, invoicing and payment with the Sales connectors. [CRM](addons/crm/) · [Sales and CRM](addons/sale_crm/) |
+| Email marketing | Collect opt-ins, choose an audience and schedule a mailing through the company's SMTP relay. Review sends, opens, tracked clicks and unsubscribes by campaign. [Email marketing guide](docs/email-marketing.md) |
+| Helpdesk and customer portal | Route tickets by team and specialty, track service deadlines, and keep customer replies separate from internal notes. Customers can open a ticket, send attachments and read agent replies in the separately deployed portal. [Helpdesk guide](docs/helpdesk.md) · [Customer portal](https://github.com/IndoERP/erpforall-portal) |
+| Point of Sale | Open a shift, apply a promotion or membership reward, issue the receipt and reconcile counted cash at closing. The Restaurant addon adds table orders, kitchen preparation and split bills. [Point of Sale](addons/point_of_sale/) · [Restaurant](addons/pos_restaurant/) |
+
+### Supply, manufacturing and finance
+
+| Workflow | What a team can do |
+| --- | --- |
+| Purchasing | Approve a purchase request to reserve budget, compare supplier quotations and confirm an order. Match billed quantities against the order and receipts, then check the vendor bill's payment status from the order. [Budget reservations](docs/purchase-budget-reservations.md) · [Three-Way Match](addons/purchase_three_way_match/) · [Payment status](docs/purchase-payment-status.md) |
+| Inventory | Receive, transfer and deliver stock. Use Stock Barcode to scan receipts or count inventory, and Stock Card to trace a product's opening balance, movements and closing quantity for a warehouse. [Stock Barcode](addons/stock_barcode/) · [Stock Card](addons/stock_card/) |
+| Manufacturing | Choose an effective bill of materials or recipe, release the order and record component consumption and finished output. The Manufacturing Suite adds capacity planning, shop-floor barcode entry, inspection, subcontracting and lot traceability. [Manufacturing guide](docs/manufacturing.md) |
+| Accounting and reporting | Allocate a vendor bill across cost centers and projects, post it, and match its payment on a bank statement. Review aged receivables, aged payables and the trial balance, then drill into the underlying entries. [Analytic dimensions](docs/analytic-dimensions.md) · [Financial reports](addons/account_reporting/) |
+
+### People, projects and shared records
+
+| Workflow | What a team can do |
+| --- | --- |
+| Recruitment and onboarding | Publish a position on the careers portal, accept a CV, move the applicant to interview and record the hire. Assign onboarding tasks with owners and due dates. [Recruitment](addons/hr_recruitment/) · [Careers portal](https://github.com/IndoERP/erpforall-portal) |
+| Employees, attendance and leave | Find an employee in the org chart and plan their shifts. Employees check in and out, including overnight shifts. HR can correct an interval with a reason and review its history. Leave requests go to the approver. [Attendance](docs/hr-attendance.md) · [Workforce guide](docs/workforce.md) |
+| Payroll | Assign a salary structure to employment contracts, calculate a batch, review payslips and approve pay. Payroll Accounting posts the approved batch to a journal. Indonesian payroll rules and bank exports are separate addons. [Payroll guide](docs/payroll.md) |
+| Projects, timesheets and expenses | Plan project tasks, submit a weekly timesheet and review it as the employee's manager. With Billable Timesheets, approved service time can be billed. Employees can submit expense claims with receipts for approval and reimbursement. [Timesheets](docs/timesheets.md) · [Expenses](docs/expenses.md) |
+| Documents, signatures and approvals | Organize files in workspaces and link them to business records. Assign PDF fields to signers and retain the completed document and evidence. Route business changes for approval and use Chatter for conversations on the record. [Documents and Sign](docs/documents-and-sign.md) · [Approvals](addons/approvals/) |
+| AI Assistant | Explore ERP data within the signed-in user's permissions, chart the results in Canvas and save an insight that can be reopened against its source records. [AI Assistant](addons/ai_base/) |
 
 ## Screenshot gallery
 
