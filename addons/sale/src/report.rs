@@ -74,7 +74,9 @@ fn dec_field(row: &Value, field: &str) -> Result<Decimal> {
     match get(row, field)? {
         Value::Decimal(n) => Ok(n),
         Value::Int(n) => Ok(Decimal::from(n)),
-        Value::False => Ok(Decimal::ZERO),
+        // The ORM projects a NULL monetary or fixed-precision field as Float(0.0).
+        // Nonzero amounts must still come from exact storage.
+        Value::False | Value::Float(0.0) => Ok(Decimal::ZERO),
         other => Err(Error::internal(format!(
             "Sales Report {field} is not decimal: {other:?}"
         ))),

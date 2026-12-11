@@ -564,6 +564,40 @@ fn the_own_documents_salesman_reads_own_and_unassigned_orders_only() {
     });
 }
 
+#[test]
+fn unfolding_a_legacy_order_without_margin_agrees_with_the_customer_total() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        tx.execute(
+            "UPDATE sale_order SET margin = NULL WHERE id = $1",
+            &[&f.o_own],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let (mut tx, env) = as_user(&f, f.seller).await;
+        let opts = options(&f, &env, &mut tx, f.sales).await;
+        let rows = lines(&runtime::report_lines(&env, &mut tx, &opts).await.unwrap());
+        let customer = ends_with(&rows, &partner_suffix(f.azure)).unwrap();
+        let margin = column(&opts, "margin");
+        let missing = ends_with(&rows, &order_suffix("sale.order", f.o_own)).unwrap();
+        let priced = ends_with(&rows, &order_suffix("sale.order", f.o_none)).unwrap();
+        assert_eq!(amount(&missing, margin), Decimal::ZERO);
+        assert!(amount(&priced, margin) > Decimal::ZERO);
+        assert_eq!(amount(&customer, margin), amount(&priced, margin));
+        assert_eq!(
+            amount(rows.last().unwrap(), margin),
+            amount(&priced, margin)
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+        f.db.cleanup().await.unwrap();
+    });
+}
+
 /// A margin column of a group the caller is not in does not exist for him: no header, no values.
 #[test]
 fn margin_columns_follow_their_group() {
