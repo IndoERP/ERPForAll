@@ -79,6 +79,62 @@ class GateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gate.verify_artifacts(root, REV)
 
+    def test_recovery_requires_the_exact_trusted_run_and_successful_build(self):
+        repo = {"full_name": "IndoERP/ERPForAll"}
+        run = dict(id=17, path=".github/workflows/ci.yml", event="push", head_branch="release/v1.0-rc",
+                   head_sha=REV, status="completed", conclusion="failure", repository=repo,
+                   head_repository=repo, run_attempt=1)
+        names = ["plan", "web", "rust-static", "rust-self-hosted", "publish-rc"]
+        rows = [dict(name=n, conclusion="failure" if n == "publish-rc" else "success",
+                     head_sha=REV, run_id=17, run_attempt=1, status="completed") for n in names]
+        rows[3]["steps"] = [dict(name=s, conclusion="success") for s in (
+            "Package tested release candidate on the dedicated runner", "Upload release candidate artifacts")]
+        jobs = {"total_count": len(rows), "jobs": rows}
+        self.assertEqual(gate.recovery_run(run, jobs, REV, 17), 1)
+        for change in ({"event": "pull_request"}, {"head_sha": "d" * 40}, {"head_branch": "main"},
+                       {"path": ".github/workflows/other.yml"}, {"head_repository": {"full_name": "other/project"}}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                gate.recovery_run(run | change, jobs, REV, 17)
+        for index, change in ((2, {"conclusion": "failure"}), (3, {"steps": []}),
+                              (3, {"run_id": 18}), (4, {"conclusion": "success"})):
+            changed = rows.copy()
+            changed[index] = rows[index] | change
+            with self.assertRaises(ValueError):
+                gate.recovery_run(run, jobs | {"jobs": changed}, REV, 17)
+
+    def test_recovery_authenticates_the_draft_assets_and_version(self):
+        tag = "v1.0.0-rc.2"
+        refs = f"{REV} refs/tags/{tag}\n"
+        _, names = gate.file_names(REV)
+        files = {n for n in names if not n.endswith(".docker.tar.gz")}
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            def assets(names):
+                result = []
+                for name in sorted(names):
+                    path = root / name
+                    path.write_bytes(name.encode())
+                    result.append(dict(name=name, size=path.stat().st_size, digest="sha256:" + gate.digest(path),
+                                       state="uploaded"))
+                return result
+            draft = dict(tag_name=tag, draft=True, prerelease=True, assets=assets(files))
+            gate.recovery_draft(draft, refs, root, REV, tag, "initial")
+            wrong = draft["assets"][0] | {"digest": "sha256:" + "0" * 64}
+            for release in (draft | {"draft": False}, draft | {"immutable": True}, draft | {"tag_name": "other"},
+                            draft | {"assets": [wrong, *draft["assets"][1:]]}, draft | {"assets": []}):
+                with self.assertRaises(ValueError):
+                    gate.recovery_draft(release, refs, root, REV, tag, "initial")
+            for tags in (refs + f"{REV} refs/tags/v1.0.0\n", refs + f"{REV} refs/tags/v1.0.0-rc.3\n",
+                         refs.replace(REV, "d" * 40)):
+                with self.assertRaises(ValueError):
+                    gate.recovery_draft(draft, tags, root, REV, tag, "initial")
+            with self.assertRaises(ValueError):
+                gate.recovery_draft(draft, refs, root, REV, tag, "complete")
+            complete = draft | {"assets": assets(files | {"RELEASE.json", "SHA256SUMS"})}
+            gate.recovery_draft(complete, refs, root, REV, tag, "complete")
+            with self.assertRaises(ValueError):
+                gate.recovery_draft(complete, refs, root, REV, tag, "initial")
+
     def test_image_id_is_the_config_digest_of_a_saved_image(self):
         def saved(manifest):
             data = json.dumps(manifest).encode()

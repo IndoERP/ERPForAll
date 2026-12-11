@@ -1,0 +1,39 @@
+name: Recover draft RC
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Failed CI run that built the release candidate
+        required: true
+        type: string
+      tag:
+        description: Existing draft RC tag
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  recover:
+    if: github.repository == 'IndoERP/ERPForAll' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    concurrency:
+      group: erpforall-v1-rc-publication
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the original run and finish its draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RC_RECOVERY_RUN: ${{ inputs.run_id }}
+          RC_RECOVERY_TAG: ${{ inputs.tag }}
+        run: bash scripts/publish-release-candidate.sh "$RUNNER_TEMP/erpforall-publisher-candidate"

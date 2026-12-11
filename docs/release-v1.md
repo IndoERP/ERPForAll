@@ -75,6 +75,13 @@ rolling rc alias advances only after the pre-release is published.
 If publication fails after reserving a tag, the draft release or tag
 may remain. Inspect the failed job and recover that incomplete release
 explicitly; the pipeline never overwrites an existing RC on retry.
+When the publisher stops before the versioned image reaches GHCR, correct the
+package's Actions write permission if needed. In Actions, run **Recover draft RC**
+from `main` with the failed CI run ID and its existing draft tag. The release
+branch must still point to the tested commit and the candidate artifact must
+still be available. Recovery checks the exact tag, the draft's four initial
+assets, and the original build and validation evidence before publishing the
+image and completing that draft. Existing versioned images are preserved.
 If publication succeeds but rolling alias update fails, the versioned
 release and image remain valid; inspect and repair the alias separately.
 The image is built against Debian bookworm; check native runtime library
