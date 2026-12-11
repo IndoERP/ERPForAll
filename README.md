@@ -9,9 +9,9 @@
 
 <p align="center">Follow a sale from the first opportunity to the payment, receive goods against a purchase order, or close a retail shift and trace its journal entry. Teams share the same documents through role- and company-scoped views.</p>
 
-<p align="center"><a href="https://indoerp.github.io/ERPForAll/">Documentation</a> · <a href="#get-started">Install the demo</a> · <a href="docs/showcase/README.md">Screenshot gallery</a> · <a href="CONTRIBUTING.md">Contribute</a></p>
+<p align="center"><a href="https://indoerp.github.io/ERPForAll/">Documentation</a> · <a href="#get-started">Install the demo</a> · <a href="docs/showcase/README.md">Screenshot gallery</a> · <a href="https://github.com/IndoERP/erpforall-portal">Customer portal</a> · <a href="CONTRIBUTING.md">Contribute</a></p>
 
-[![ERPForAll app launcher with search and business area filters](docs/showcase/current/launcher.jpg)](docs/showcase/current/launcher.jpg)
+[![ERPForAll app launcher in dark mode](docs/showcase/current/workspace-dark.jpg)](docs/showcase/current/workspace-dark.jpg)
 
 ERPForAll is in early development. Use the demo to explore workflows and evaluate addons. The project is available under your choice of the MIT or Apache 2.0 license.
 
@@ -25,36 +25,38 @@ ERPForAll is in early development. Use the demo to explore workflows and evaluat
 | Point of Sale | Open a register shift, apply a promotion and membership points, inspect the paid receipt, then compare counted cash with the closing journal. |
 | Employees, Leave and Timesheets | Find a colleague through the directory or org chart, plan shifts in calendar and timeline views, and review attendance, leave approvals and project time. |
 | Project and Helpdesk | Plan tasks on a Gantt timeline, manage support tickets on a kanban board and follow related project work. |
+| Recruitment and onboarding | Open and publish a position, review applications, and assign owners and due dates to onboarding tasks after a hire. |
+| Customer and careers portal | Customers can open tickets, attach files to replies and read agent updates. Candidates can browse published positions and submit a CV through the separately deployable [ERPForAll Portal](https://github.com/IndoERP/erpforall-portal). |
 | AI Assistant | Analyze ERP records with the permissions of the signed-in user. Explore charts and tables in Canvas, save an insight and drill back to its source records. |
 | Documents and collaboration | Attach documents to business records, route signature and approval requests, and follow conversations and activities in Discuss and Chatter. |
 
 ## Screenshot gallery
 
-Captured on 2 December 2026 from a dev instance using demo data. Select an image to inspect the original detail.
+The staff workspace below uses dark mode and the bundled demo records. The public support center is the separate Next.js and Svelte portal. Select an image to view it at full resolution.
 
-**Purchase order.** Open the receipt and vendor bill from the same purchase order.
+### Sales pipeline
 
-[![Open the receipt and vendor bill from the same purchase order.](docs/showcase/current/purchase.jpg)](docs/showcase/current/purchase.jpg)
+Follow demo opportunities across CRM stages, then open a card to inspect the deal.
 
-**Project planning.** Review a task on the quarter timeline, drill into the week and open its record.
+[![Opportunity cards grouped by sales stage in the dark CRM workspace](docs/showcase/current/pipeline-dark.jpg)](docs/showcase/current/pipeline-dark.jpg)
 
-[![Review a task on the quarter timeline, drill into the week and open its record.](docs/showcase/current/project-gantt.jpg)](docs/showcase/current/project-gantt.jpg)
+### Purchasing
 
-**POS shift reconciliation.** Compare expected and counted cash and follow the closing journal entry.
+Review product quantities and unit prices on a request for quotation before confirming the purchase order.
 
-[![Compare expected and counted cash and follow the closing journal entry.](docs/showcase/current/pos-close.jpg)](docs/showcase/current/pos-close.jpg)
+[![A demo request for quotation with two product lines in dark mode](docs/showcase/current/purchase-dark.jpg)](docs/showcase/current/purchase-dark.jpg)
 
-**Vendor bill dimensions.** Inspect how one expense is posted across two cost centers in the journal.
+### Customer support portal
 
-[![Inspect how one expense is posted across two cost centers in the journal.](docs/showcase/current/bill-dimensions.jpg)](docs/showcase/current/bill-dimensions.jpg)
+Customers can search the public support guide before signing in to open a ticket or follow its replies. The portal repository includes instructions for connecting Helpdesk sessions, recruitment and the same-origin gateway. [Portal integration guide](https://github.com/IndoERP/erpforall-portal/blob/main/docs/integrasi.md)
 
-**Saved Insights.** Reopen the monthly sales chart and select a month to inspect the orders behind it.
+[![The public support center with ticket links, guide search and an expanded customer question](docs/showcase/current/customer-portal.jpg)](docs/showcase/current/customer-portal.jpg)
 
-[![Reopen the monthly sales chart and select a month to inspect the orders behind it.](docs/showcase/current/saved-insight.jpg)](docs/showcase/current/saved-insight.jpg)
-
-The full gallery also includes the shift calendar, organization chart, helpdesk board and contact map. [Browse all screenshots](docs/showcase/README.md)
+[Browse all screenshots, including the shift calendar, organization chart and financial reports](docs/showcase/README.md)
 
 ## Get started
+
+For a packaged build, choose a [release candidate](https://github.com/IndoERP/ERPForAll/releases) and follow the instructions for its tag. To build and run the demo from source, use the installer below.
 
 The installer supports Linux x86_64 and macOS on Apple Silicon. Install Rust with rustup and have Docker or PostgreSQL 18 available. The install guide lists the remaining prerequisites and options for selecting additional modules. [Installation guide](docs/install.md)
 
