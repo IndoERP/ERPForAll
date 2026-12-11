@@ -31,6 +31,9 @@
   <record id="group_auditor" model="res.groups">
     <field name="name">Auditor</field>
   </record>
+  <record id="group_private_party_custodian" model="res.groups">
+    <field name="name">Private Archived Party Custodian</field>
+  </record>
   <record id="group_allow_export" model="res.groups">
     <field name="name">Export Records</field>
   </record>

@@ -19,7 +19,7 @@ use erp_addon_reporting::{
 };
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{Value as Json, json};
-use erp_sdk::{BoxFuture, Load, SearchOptions, StreamOptions};
+use erp_sdk::{BoxFuture, Load, Operation, SearchOptions, StreamOptions};
 
 /// The bucket column labels, oldest last, then the total.
 const BUCKETS: [&str; 7] = [
@@ -477,6 +477,8 @@ async fn top_lines(scope: &Scope<'_>, cx: &mut ReportCx<'_>) -> Result<Expansion
         let rows = env
             .records("res.partner")?
             .browse(real)?
+            .filtered_access(cx.tx(), Operation::Read)
+            .await?
             .read_rows(cx.tx(), &["id", "display_name"], Load::Raw)
             .await?;
         for row in rows.iter().map(Value::Row) {
@@ -492,7 +494,7 @@ async fn top_lines(scope: &Scope<'_>, cx: &mut ReportCx<'_>) -> Result<Expansion
             let label = match names.get(&pid) {
                 _ if pid == 0 => "Unknown Partner".to_owned(),
                 Some(n) if !n.is_empty() => n.clone(),
-                _ => format!("Partner #{pid}"),
+                _ => "Restricted partner".to_owned(),
             };
             (pid == 0, label, pid, sums)
         })
@@ -521,7 +523,7 @@ async fn top_lines(scope: &Scope<'_>, cx: &mut ReportCx<'_>) -> Result<Expansion
             scope.cells(None, &sums, true),
         );
         line.unfoldable = true;
-        line.caret = if pid > 0 {
+        line.caret = if names.contains_key(&pid) {
             vec!["journal_items", "partner"]
         } else {
             vec!["journal_items"]

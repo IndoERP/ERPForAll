@@ -616,6 +616,119 @@ fn internal_user_reads_tags_and_industries_and_is_refused_on_partner_create() {
     });
 }
 
+#[test]
+fn private_archived_party_preserves_its_fk_and_stays_out_of_contact_search() {
+    big_stack(async {
+        let (db, orm) = with_contacts(false).await;
+        let custodian = seed_internal_reader(&orm).await;
+        let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let row = setup.query(
+            "SELECT (SELECT res_id FROM ir_model_data WHERE module='base' AND name='group_private_party_custodian'), (SELECT id FROM res_users WHERE login='test_admin')",
+            &[],
+        ).await.unwrap();
+        let group: i64 = row[0].get(0);
+        let admin: i64 = row[0].get(1);
+        setup
+            .env()
+            .records("res.users")
+            .unwrap()
+            .browse([custodian])
+            .unwrap()
+            .write(
+                &mut setup,
+                RawVals::new().set_commands(
+                    "group_ids",
+                    [Command::Link(RecId::from_real(group).unwrap())],
+                ),
+            )
+            .await
+            .unwrap();
+        setup.commit().await.unwrap();
+        let live = reader_orm(&db, &orm).await;
+        let mut tx = live
+            .begin(erp_orm::UserId::new(custodian).unwrap())
+            .await
+            .unwrap();
+        let env = tx.env().clone();
+        let partners = env.records("res.partner").unwrap();
+        let values = RawVals::new()
+            .set_cell("name", Cell::Str("Private archived party".into()))
+            .set_cell("type", Cell::Str("archived_private".into()))
+            .set_cell("active", Cell::Bool(false))
+            .set_cell("company_id", Cell::Id(env.company_id().unwrap().unwrap()));
+        let created = partners
+            .create(&mut tx, vec![values.clone()])
+            .await
+            .unwrap();
+        let id = created.ids()[0];
+        assert_eq!(
+            created.cell(&mut tx, "type").await.unwrap(),
+            Cell::Str("archived_private".into())
+        );
+        tx.commit().await.unwrap();
+
+        let mut tx = live
+            .begin(erp_orm::UserId::new(admin).unwrap())
+            .await
+            .unwrap();
+        let partners = tx
+            .env()
+            .records("res.partner")
+            .unwrap()
+            .with_context([("active_test", Value::Bool(false))]);
+        assert!(
+            partners
+                .search(
+                    &mut tx,
+                    &erp_sdk::Domain::condition("id", erp_sdk::Operator::Eq, id).unwrap()
+                )
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let record = partners.browse([id]).unwrap();
+        assert_eq!(
+            record.read(&mut tx, &["name"]).await.unwrap_err().kind(),
+            erp_fields::ErrorKind::Access
+        );
+        assert_eq!(
+            partners
+                .create(&mut tx, vec![values.clone()])
+                .await
+                .unwrap_err()
+                .kind(),
+            erp_fields::ErrorKind::Access
+        );
+        tx.rollback().await.unwrap();
+
+        let mut tx = live
+            .begin(erp_orm::UserId::new(custodian).unwrap())
+            .await
+            .unwrap();
+        let partners = tx.env().records("res.partner").unwrap();
+        assert!(
+            partners
+                .create(
+                    &mut tx,
+                    vec![values.set_cell("email", Cell::Str("sample@example.test".into()))]
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            partners
+                .browse([id])
+                .unwrap()
+                .write(&mut tx, RawVals::new().set_cell("active", Cell::Bool(true)))
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+    });
+}
+
 /// A database initialized at base 1.6 picks up `partner_views.xml` and the four access rows
 /// for contact tags and industries upon upgrading base.
 #[test]

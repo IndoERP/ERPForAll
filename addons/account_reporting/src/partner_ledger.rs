@@ -18,7 +18,7 @@ use erp_addon_reporting::{
 };
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{Value as Json, json};
-use erp_sdk::{BoxFuture, FieldOp, Load, SearchOptions};
+use erp_sdk::{BoxFuture, FieldOp, Load, Operation, SearchOptions};
 
 pub(crate) struct PartnerLedger;
 const SPEC: ProviderSpec = ProviderSpec::new("account_reporting.partner_ledger", 2);
@@ -477,6 +477,8 @@ async fn top_lines(
         let found = env
             .records("res.partner")?
             .browse(real_ids.iter().copied())?
+            .filtered_access(cx.tx(), Operation::Read)
+            .await?
             .read_rows(cx.tx(), &["id", "display_name", "name"], Load::Raw)
             .await?;
         for row in found.iter().map(Value::Row) {
@@ -510,7 +512,7 @@ async fn top_lines(
             names
                 .get(&pid)
                 .cloned()
-                .unwrap_or_else(|| format!("Partner #{pid}"))
+                .unwrap_or_else(|| "Restricted partner".to_owned())
         };
         grand_opening += opening;
         grand_debit += debit;
@@ -555,7 +557,7 @@ async fn top_lines(
             ),
         );
         line.unfoldable = true;
-        line.caret = if pid > 0 {
+        line.caret = if names.contains_key(&pid) {
             vec!["journal_items", "partner"]
         } else {
             vec!["journal_items"]

@@ -1,6 +1,7 @@
 id,name,model_id:id,group_id:id,operation,domain
 access_users_system,Manage users,base.model_res_users,base.group_system,crud,
 access_partner_system,Manage contacts,base.model_res_partner,base.group_system,crud,
+access_archived_party,Restore and verify private historical counterparties,base.model_res_partner,base.group_private_party_custodian,cr,"[('type','=','archived_private'),('company_id','in',company_ids)]"
 access_company_system,Manage companies,base.model_res_company,base.group_system,crud,
 access_groups_system,Manage groups,base.model_res_groups,base.group_system,crud,
 access_privilege_categories,Read privilege applications,base.model_ir_module_category,base.group_system,r,
