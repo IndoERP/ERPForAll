@@ -1,5 +1,7 @@
 # ERPForAll documentation
 
+[Everyday operating procedures](operating-procedures.md) covers common administration, sales, purchasing, inventory and accounting tasks with examples and result checks.
+
 The full documentation is the website [indoerp.github.io/ERPForAll](https://indoerp.github.io/ERPForAll/): the addon
 guide, installation and operation pages, and a search. The three short guides here cover installing, developing and
 deploying ERPForAll from this repository.
