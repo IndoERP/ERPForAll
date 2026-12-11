@@ -177,6 +177,13 @@ async fn installed_admin_reset_uses_actor_identity_and_never_target_old_password
     for row in flags.as_array().unwrap() {
         assert_eq!(row["password_is_own"], row["id"] == own_uid);
     }
+    let draft = ok(call(
+        &f,
+        "res.users",
+        "onchange",
+        json!({"ids": [], "values": {}, "field_names": [], "fields_spec": {"password_is_own": {}}}),
+    ));
+    assert_eq!(draft["value"]["password_is_own"], false);
 
     let action = ok(call(
         &f,

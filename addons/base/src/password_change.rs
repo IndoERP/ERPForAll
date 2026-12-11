@@ -110,11 +110,12 @@ impl ResUsersPassword {
         _tx: &mut Transaction,
         out: &mut Assign<'_, ResUsers>,
     ) -> Result<()> {
-        for (index, id) in this.as_records().ids().iter().enumerate() {
+        for (index, record) in this.as_records().rec_ids().iter().enumerate() {
+            let saved = record.as_real().or(record.origin());
             out.set(
                 index,
                 ResUsersPassword::PASSWORD_IS_OWN,
-                *id == this.env().uid(),
+                saved.is_some_and(|id| id.get() == this.env().uid()),
             )?;
         }
         Ok(())
