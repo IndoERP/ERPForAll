@@ -27,6 +27,7 @@ async fn original_bill(
     tx: &mut Transaction,
     f: &Fixture,
     quantity: Decimal,
+    invoice_date: &str,
 ) -> (Records, String, String) {
     let line = RawVals::new()
         .set_cell("product_id", Cell::Id(f.desk))
@@ -48,7 +49,7 @@ async fn original_bill(
                     .set_cell("partner_id", Cell::Id(f.vendor))
                     .set_cell(
                         "invoice_date",
-                        Cell::Date(erp_fields::Date::parse_odoo("2020-02-02").unwrap()),
+                        Cell::Date(erp_fields::Date::parse_odoo(invoice_date).unwrap()),
                     )
                     .set_commands("invoice_line_ids", [Command::create(line)]),
             ],
@@ -219,12 +220,22 @@ fn adopts_completed_goods_and_manual_service_without_repeating_receiving_or_bill
                 .call::<_, i64>(&mut tx, "restore_completed_receipt", (map(stock),))
                 .await
                 .unwrap();
-            let amount = if repeated {
-                Decimal::new(5, 1)
+            let mut bills = Vec::new();
+            let periods = if repeated {
+                vec![
+                    ("2020-02-02", Decimal::new(2, 1)),
+                    ("2020-03-02", Decimal::new(3, 1)),
+                ]
             } else {
-                Decimal::new(2, 1)
+                vec![("2020-02-02", Decimal::new(2, 1))]
             };
-            let (bill, bill_ref, item_ref) = original_bill(&mut tx, &f, amount).await;
+            for (period, amount) in periods {
+                bills.push((
+                    period,
+                    amount,
+                    original_bill(&mut tx, &f, amount, period).await,
+                ));
+            }
             assert!(
                 import
                     .with_user(f.clerk)
@@ -301,20 +312,75 @@ fn adopts_completed_goods_and_manual_service_without_repeating_receiving_or_bill
             assert_eq!(before, stock_outputs(&mut tx).await);
             assert_eq!(cursors, sequence_cursors(&mut tx).await);
             assert_eq!(ledger, balances(&mut tx).await);
-            let bill_args = (
-                bill_ref,
-                vec![item_ref],
-                vec![goods[0].clone()],
-                vec![amount.to_string()],
+            for (period, amount, (bill, bill_ref, item_ref)) in &bills {
+                let bill_args = (
+                    bill_ref.clone(),
+                    vec![item_ref.clone()],
+                    vec![goods[0].clone()],
+                    vec![amount.to_string()],
+                );
+                for _ in 0..2 {
+                    bill.call::<_, ()>(
+                        &mut tx,
+                        "action_adopt_issued_purchase_items",
+                        bill_args.clone(),
+                    )
+                    .await
+                    .unwrap();
+                }
+                assert_eq!(
+                    bill.cell(&mut tx, "invoice_date").await.unwrap(),
+                    Cell::Date(erp_fields::Date::parse_odoo(period).unwrap())
+                );
+            }
+            assert_eq!(
+                order.cell(&mut tx, "date_order").await.unwrap(),
+                Cell::DateTime(date)
             );
-            for _ in 0..2 {
-                bill.call::<_, ()>(
-                    &mut tx,
-                    "action_adopt_issued_purchase_items",
-                    bill_args.clone(),
-                )
-                .await
-                .unwrap();
+            assert_eq!(
+                order.cell(&mut tx, "state").await.unwrap(),
+                text("purchase")
+            );
+            for line in lines.iter() {
+                let Cell::Str(name) = line.cell(&mut tx, "name").await.unwrap() else {
+                    panic!("missing purchase line name");
+                };
+                let expected = match name.as_ref() {
+                    "Goods A" if repeated => Decimal::new(5, 1),
+                    "Goods A" => Decimal::new(2, 1),
+                    "Goods B" => Decimal::new(3, 1),
+                    "Service" => Decimal::new(75, 2),
+                    "Schedule" => Decimal::ZERO,
+                    _ => unreachable!("unexpected fixture line"),
+                };
+                if name.as_ref() == "Schedule" {
+                    continue;
+                }
+                assert_eq!(
+                    line.cell(&mut tx, "product_qty").await.unwrap(),
+                    Cell::Decimal(Decimal::ONE)
+                );
+                assert_eq!(
+                    line.cell(&mut tx, "qty_received").await.unwrap(),
+                    Cell::Decimal(expected)
+                );
+                assert_eq!(
+                    line.cell(&mut tx, "qty_invoiced").await.unwrap(),
+                    Cell::Decimal(if name.as_ref() == "Goods A" {
+                        expected
+                    } else {
+                        Decimal::ZERO
+                    })
+                );
+                let origins = line.related(&mut tx, "direct_bill_line_ids").await.unwrap();
+                assert_eq!(
+                    origins.len(),
+                    if name.as_ref() == "Goods A" {
+                        bills.len()
+                    } else {
+                        0
+                    }
+                );
             }
             assert_eq!(
                 rec,
