@@ -1,7 +1,14 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 import { expect, test } from "vitest";
+import clientCss from "../src/client/client.css?raw";
 import { menuSearchResults } from "../src/client/header-search.js";
 import { indexMenus, searchMenus } from "../src/client/menu-search.js";
+
+test("drawer and header results use the same leading edge for icons and text", () => {
+  const rule = clientCss.match(/\.home-menu-result,\s*\.office-menu-option\s*\{([^}]+)\}/)?.[1];
+  expect(rule).toMatch(/justify-content:\s*flex-start\s*;/);
+  expect(rule).toMatch(/text-align:\s*start\s*;/);
+});
 
 test("all reachable destinations are searchable by leaf or path, across aliases, categories and accents", () => {
   const node = (id: number, label: string, action: number | null, children: number[] = []) => ({ id, label, action, children, icon: null });
