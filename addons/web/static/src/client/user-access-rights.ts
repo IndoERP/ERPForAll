@@ -2,7 +2,13 @@
 import { el } from "./dom.js";
 import { array, integer, object, text } from "./metadata.js";
 import { registerFieldWidget, type WidgetEnvironment, type WidgetHandle } from "./registry.js";
-import { t } from "./translate.js";
+import { registerTranslations, t } from "./translate.js";
+
+registerTranslations("id", {
+  "Select a company to view access rights.": "Pilih perusahaan untuk melihat hak akses.",
+  "Loading access rights…": "Memuat hak akses…",
+  "Access rights could not be loaded.": "Hak akses gagal dimuat.",
+});
 
 interface Application { id: number; name: string; sequence: number }
 interface Privilege extends Application { placeholder: string; application?: Application }
@@ -46,7 +52,7 @@ async function accessChoices(env: WidgetEnvironment, signal: AbortSignal): Promi
     const page = object(await env.rpc.call("res.groups", "web_search_read", {
       domain: [], order: "id", limit: 200, offset, context: env.context,
       specification: { name: {}, sequence: {}, privilege_id: privilege, all_implied_ids: {}, disjoint_ids: {} },
-    }, { signal }));
+    }, { signal, background: true }));
     const rows = array(page["records"], "groups");
     result.push(...rows.map(group));
     if (rows.length < 200) return result;
@@ -54,15 +60,26 @@ async function accessChoices(env: WidgetEnvironment, signal: AbortSignal): Promi
 }
 
 function renderRights(env: WidgetEnvironment): WidgetHandle {
-  const node = el("div");
+  const node = el("div", undefined, "user-access-rights");
+  if (!env.values?.["company_id"]) {
+    node.append(el("p", t("Select a company to view access rights."), "access-rights-status"));
+    return { node, dispose() {} };
+  }
   const controller = new AbortController();
+  const signal = env.signal ? AbortSignal.any([env.signal, controller.signal]) : controller.signal;
   const values = env.value ? array(env.value, "direct groups") : [];
   const direct = new Map(values.map(value => [relationId(value), value] as const));
   const readonly = env.field.readonly || env.mode === "read";
 
-  env.run(async () => {
-    const groups = await accessChoices(env, controller.signal);
-    if (controller.signal.aborted) return;
+  node.setAttribute("aria-busy", "true");
+  const status = el("p", t("Loading access rights…"), "access-rights-status");
+  status.setAttribute("role", "status");
+  node.append(status);
+
+  async function load(): Promise<void> {
+    if (signal.aborted) return;
+    const groups = await accessChoices(env, signal);
+    if (signal.aborted) return;
     const effective = new Set(direct.keys());
     for (const g of groups) if (direct.has(g.id)) for (const id of g.implied) effective.add(id);
     if (groups.some(g => effective.has(g.id) && [...g.disjoint].some(id => effective.has(id)))) {
@@ -88,14 +105,16 @@ function renderRights(env: WidgetEnvironment): WidgetHandle {
       env.change([...direct.values()]);
     }
     for (const { app, privileges } of [...sections.values()].sort((a, b) => order(a.app, b.app))) {
-      const section = el("fieldset");
+      const section = el("fieldset", undefined, "access-rights-section");
+      if (app === other) section.classList.add("access-rights-other");
       section.append(el("legend", app.name));
       const families = [...privileges.values()].sort((a, b) => order(a[0]!.privilege ?? other, b[0]!.privilege ?? other));
       for (const siblings of families) {
         const privilege = siblings[0]!.privilege;
         siblings.sort(order);
         if (privilege && isAccessLadder(siblings)) {
-          const label = el("label", privilege.name, "field-label");
+          const label = el("label", undefined, "access-rights-level");
+          label.append(el("span", privilege.name));
           const select = el("select");
           select.disabled = readonly;
           const levels = siblings.toSorted((a, b) => a.id === b.id ? 0 : a.implied.has(b.id) ? 1 : -1);
@@ -109,7 +128,7 @@ function renderRights(env: WidgetEnvironment): WidgetHandle {
           if (inherited.length) label.append(el("small", t("Inherited: {groups}", { groups: inherited.map(g => g.name).join(", ") })));
           section.append(label);
         } else {
-          const holder = el("fieldset");
+          const holder = el("fieldset", undefined, "access-rights-options");
           if (privilege) holder.append(el("legend", privilege.name));
           for (const g of siblings) {
             const label = el("label");
@@ -119,7 +138,7 @@ function renderRights(env: WidgetEnvironment): WidgetHandle {
             input.disabled = readonly;
             input.addEventListener("change", () => change([g], input.checked ? g : undefined));
             const inherited = !input.checked && effective.has(g.id);
-            label.append(input, document.createTextNode(inherited ? t("{name} (inherited)", { name: g.name }) : g.name));
+            label.append(input, el("span", inherited ? t("{name} (inherited)", { name: g.name }) : g.name));
             holder.append(label);
           }
           section.append(holder);
@@ -127,6 +146,15 @@ function renderRights(env: WidgetEnvironment): WidgetHandle {
       }
       node.append(section);
     }
+    status.remove();
+    node.removeAttribute("aria-busy");
+  }
+  // Initial reads must also run while the form is navigating or applying a company onchange.
+  void load().catch(error => {
+    if (signal.aborted) return;
+    node.removeAttribute("aria-busy");
+    status.textContent = t("Access rights could not be loaded.");
+    env.report(error);
   });
   return { node, dispose: () => controller.abort() };
 }

@@ -11055,3 +11055,39 @@ select.styled-select::picker-icon { display: none; }
 .drawer-menu-search { margin: 10px 12px; padding: 9px 12px; min-height: 40px; color: var(--text); background: var(--surface); border: 1px solid var(--input-line); border-radius: var(--radius-control); }
 .mobile-drawer .home-menu-results { min-height: 0; max-height: none; padding-inline: 8px; }
 .mobile-drawer-content[hidden] { display: none; }
+
+/* The access editor is a full form section, including when the parent pairs labels and values in a subgrid. */
+.user-access-rights {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  align-items: start;
+  gap: 1rem;
+  min-width: 0;
+}
+.user-access-rights > :is(p, .access-rights-other) { grid-column: 1 / -1; }
+.access-rights-status { margin: 0; color: var(--muted); }
+.access-rights-section, .access-rights-options { min-inline-size: 0; margin: 0; }
+.access-rights-section { padding: .75rem 1rem 1rem; border: 1px solid var(--line); border-radius: var(--radius-panel); }
+.access-rights-section > legend { padding-inline: .375rem; font-weight: 650; }
+.access-rights-section > :is(label, fieldset) + :is(label, fieldset) { margin-block-start: .75rem; }
+.access-rights-level { display: grid; gap: .25rem; min-width: 0; }
+.access-rights-level select { width: 100%; min-width: 0; }
+.access-rights-level small { color: var(--muted); }
+.access-rights-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: .375rem 1rem;
+  border: 0;
+  padding: 0;
+}
+.access-rights-options > legend { padding: 0; margin-block-end: .375rem; font-weight: 600; }
+.access-rights-options > label {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: .5rem;
+  padding-block: .25rem;
+  overflow-wrap: anywhere;
+}
+.access-rights-options input[type="checkbox"] { margin: 0; justify-self: start; }
