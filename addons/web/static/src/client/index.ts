@@ -100,6 +100,14 @@ export async function boot(documentRoot: Document = document): Promise<void> {
     } else {
       registerBuiltinSystrayItems(systrayItems);
       await mount(Shell, host, { templates, props: { host, bootstrap: value }, dev: false, onError: fail });
+      const browser = documentRoot.defaultView;
+      if (browser?.isSecureContext) {
+        // Some browser policies reject access to serviceWorker itself. Keep startup independent.
+        void Promise.resolve().then(() => browser.navigator.serviceWorker?.register(
+          "/erp/service-worker.js", { scope: "/erp", updateViaCache: "none" },
+        ))
+          .catch(() => console.warn("Workspace offline support is unavailable in this browser."));
+      }
     }
   } catch (error) { fail(error); }
 }

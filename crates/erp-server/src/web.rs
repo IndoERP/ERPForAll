@@ -34,6 +34,7 @@ use tokio::{
 };
 
 mod mailing;
+mod pwa;
 pub use mailing::{MailingEvent, MailingPortal};
 mod file_portal;
 pub use file_portal::{DocumentPortal, FilePortal, PortalOperation, PortalReply};
@@ -1570,6 +1571,27 @@ impl WebApp {
             *result.body_mut() = Body::from(reply.into_body());
             return Ok(result);
         }
+        if parts.method == Method::GET && path == routes::APP_MANIFEST {
+            let admission = self.current_asset_admission().await?;
+            let assets = match admission.as_ref() {
+                Some(AssetAdmission::Published(assets)) => Some(assets.as_ref()),
+                _ => None,
+            };
+            let name = assets
+                .and_then(crate::assets::PublishedAssets::product_name)
+                .unwrap_or(page_brand::DEFAULT_PRODUCT_NAME);
+            return pwa::manifest(
+                name,
+                assets.is_some_and(|a| a.brand_image("icon.svg").is_some()),
+                parts.uri.query(),
+            )
+            .ok_or_else(|| bad("Invalid application manifest"));
+        }
+        if parts.method == Method::GET
+            && let Some(resource) = pwa::static_resource(path)
+        {
+            return Ok(resource);
+        }
         if let Some(image) = brand_image(&parts.method, path) {
             return self.brand(image, headers).await;
         }
@@ -2385,7 +2407,7 @@ impl WebApp {
         .map_err(|_| internal())?;
         let html = std::str::from_utf8(&body)
             .map_err(|_| internal())?
-            .replacen("</head>", &format!("{}</head>", shell.import_map_html()), 1);
+            .replacen("<!--erp-import-map-->", shell.import_map_html(), 1);
         *result.body_mut() = Body::from(html);
         class_headers(result, shell.csp(), class)
     }
@@ -2857,10 +2879,10 @@ fn client_page_html(brand: &PageBrand, class: PageClass, page: ClientPage<'_>) -
     let head = brand.head(None);
     let theme = match class {
         PageClass::Login => brand.login_stylesheet_link(),
-        PageClass::Shell => String::new(),
+        PageClass::Shell => format!(r#"<link rel="manifest" href="{}">"#, routes::APP_MANIFEST),
     };
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">{head}<link rel=\"icon\" type=\"image/svg+xml\" href=\"/erp/brand/icon.svg\"><link rel=\"stylesheet\" href=\"/erp/assets/{css}\">{theme}</head><body><main id=\"erp-root\"></main><script type=\"application/json\" id=\"{id}\">{json}</script><script type=\"module\" src=\"/erp/assets/{js}\"></script></body></html>"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">{head}<!--erp-import-map--><link rel=\"icon\" type=\"image/svg+xml\" href=\"/erp/brand/icon.svg\"><link rel=\"stylesheet\" href=\"/erp/assets/{css}\"><link rel=\"modulepreload\" href=\"/erp/assets/{js}\">{theme}</head><body><main id=\"erp-root\"></main><script type=\"application/json\" id=\"{id}\">{json}</script><script type=\"module\" src=\"/erp/assets/{js}\"></script></body></html>"
     )
 }
 
@@ -2870,7 +2892,7 @@ fn login_success_html(brand: &PageBrand, client_css: &str) -> String {
     let head = brand.head(Some("Login successful"));
     let theme = brand.login_stylesheet_link();
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">{head}<link rel=\"icon\" type=\"image/svg+xml\" href=\"/erp/brand/icon.svg\"><link rel=\"stylesheet\" href=\"/erp/assets/{client_css}\">{theme}</head><body><main class=\"login-screen\"><section class=\"login-card\"><h1>Login successful.</h1></section></main></body></html>"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">{head}<!--erp-import-map--><link rel=\"icon\" type=\"image/svg+xml\" href=\"/erp/brand/icon.svg\"><link rel=\"stylesheet\" href=\"/erp/assets/{client_css}\">{theme}</head><body><main class=\"login-screen\"><section class=\"login-card\"><h1>Login successful.</h1></section></main></body></html>"
     )
 }
 
@@ -4414,6 +4436,19 @@ mod tests {
                 js: "c.js",
             },
         )
+    }
+
+    #[test]
+    fn shell_declares_its_install_target_and_preloads_its_module_after_the_import_map() {
+        let html = client_page(&page_brand(None), PageClass::Shell);
+        let position = |text: &str| html.find(text).unwrap();
+        assert!(position("<!--erp-import-map-->") < position(r#"rel="modulepreload""#));
+        assert!(
+            position(r#"rel="modulepreload" href="/erp/assets/c.js""#)
+                < position(r#"type="module" src="/erp/assets/c.js""#)
+        );
+        assert!(html.contains(r#"rel="manifest" href="/erp/manifest.webmanifest""#));
+        assert!(!client_page(&page_brand(None), PageClass::Login).contains(r#"rel="manifest""#));
     }
 
     /// Without a brand addon the pages keep the built-in name and link no brand stylesheet.

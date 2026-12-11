@@ -60,6 +60,8 @@ pub const MODULE_UNINSTALL: &str = "/erp/module/uninstall";
 pub const MODULE_UNINSTALL_PREVIEW: &str = "/erp/json/2/ir.module.module/erp_preview_uninstall";
 /// Module lifecycle: force demo data.
 pub const MODULE_FORCE_DEMO: &str = "/erp/module/force-demo";
+/// Install metadata for the workspace or the active point-of-sale terminal.
+pub const APP_MANIFEST: &str = "/erp/manifest.webmanifest";
 /// Favicon probed by browsers.
 pub const FAVICON: &str = "/favicon.ico";
 /// Brand icon.
@@ -149,6 +151,10 @@ pub const ROUTES: &[RouteMatch] = &[
     RouteMatch::Exact("/erp/module/upgrade"),
     RouteMatch::Exact("/erp/module/uninstall"),
     RouteMatch::Exact("/erp/module/force-demo"),
+    RouteMatch::Exact("/erp/manifest.webmanifest"),
+    RouteMatch::Exact("/erp/service-worker.js"),
+    RouteMatch::Exact("/erp/app-icon-192.png"),
+    RouteMatch::Exact("/erp/app-icon-512.png"),
     RouteMatch::Exact("/favicon.ico"),
     RouteMatch::Exact("/erp/brand/icon.svg"),
     RouteMatch::Exact("/erp/brand/logo.svg"),

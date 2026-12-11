@@ -581,6 +581,18 @@ The `erp` binary must be built for the image's libc (for example in a matching b
 the address the container sees the proxy as; the container's memory limit is not read by the server, whose startup
 memory check looks at the host's RAM, so set the limits in `[startup_limits]` explicitly if the container is small.
 
+## Installing the workspace in a browser
+
+Open the workspace over HTTPS, sign in, and use the browser’s install or Add to Home Screen command.
+The icon opens `/erp`. Installing from an active POS or Restaurant terminal opens that terminal’s action
+and keeps its own app identity. The workspace requires a network connection for records and sign-in.
+A disconnected workspace navigation offers a retry. The service worker stores no session pages, RPC
+responses or attachments. Release assets use the browser’s private HTTP cache under their versioned URLs.
+
+Proxy `/erp/service-worker.js` and `/erp/manifest.webmanifest` to the ERP server. Preserve
+`Service-Worker-Allowed: /erp` on the worker and its cache revalidation headers so the browser can pick
+up a deployment. Open tabs finish with their current worker before a new version takes over.
+
 ## HTTPS behind a reverse proxy
 
 Never expose the `direct` listener to a network. Put a reverse proxy in front that terminates TLS, and configure:

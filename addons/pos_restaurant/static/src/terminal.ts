@@ -209,6 +209,7 @@ export async function restaurantTerminal(
   const bridge = overrides.bridge ?? new BrowserDeviceBridge();
   const standalone = createPosStandaloneController({
     appName: "ERPForAll POS Restaurant",
+    surface: "restaurant",
     shortName: "POS Resto",
     onChange: () => { if (!disposed) render(); },
   });

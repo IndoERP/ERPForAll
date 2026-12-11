@@ -37,13 +37,13 @@ function syncStandaloneDom(): void {
 
 export function createPosStandaloneController(options: {
   readonly appName: string;
+  readonly surface?: "pos" | "restaurant";
   readonly shortName: string;
   readonly onChange?: () => void;
 }): PosStandaloneController {
   const ownerId = Symbol(options.shortName);
   let standalone = false;
   let deferredInstall: BeforeInstallPromptEvent | null = null;
-  let manifestUrl: string | null = null;
   let manifestLink: HTMLLinkElement | null = null;
   const injectedMetas: HTMLMetaElement[] = [];
 
@@ -52,34 +52,19 @@ export function createPosStandaloneController(options: {
   if (canUseDom) {
     // Inject PWA manifest + mobile standalone metadata while POS is active
     try {
-      const startUrl = typeof location !== "undefined" && location.href ? location.href : "/erp";
-      const manifest = {
-        name: options.appName,
-        short_name: options.shortName,
-        start_url: startUrl,
-        scope: "/erp",
-        display: "standalone",
-        background_color: "#0f172a",
-        theme_color: "#0f172a",
-        icons: [
-          {
-            src: "/erp/brand/icon.svg",
-            sizes: "any",
-            type: "image/svg+xml",
-            purpose: "any",
-          },
-        ],
-      };
-      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
-        manifestUrl = URL.createObjectURL(
-          new Blob([JSON.stringify(manifest)], { type: "application/manifest+json" }),
-        );
-        manifestLink = document.createElement("link");
-        manifestLink.rel = "manifest";
-        manifestLink.href = manifestUrl;
-        manifestLink.dataset["posPwa"] = "true";
-        document.head.append(manifestLink);
-      }
+      // Keep the terminal's install identity separate from the workspace. Only the
+      // action address is a launch target; current record, company and query stay in this tab.
+      const action = window.location.pathname.split("/")[2] ?? "";
+      const start = window.location.pathname.startsWith("/erp/") && /^(?:[a-z0-9]+-)+[0-9]+$/.test(action)
+        ? "/erp/" + action : "/erp";
+      const query = new URLSearchParams({ surface: options.surface ?? "pos", start });
+      manifestLink = document.createElement("link");
+      manifestLink.rel = "manifest";
+      manifestLink.href = "/erp/manifest.webmanifest?" + query.toString();
+      manifestLink.title = options.appName;
+      manifestLink.dataset["posPwa"] = "true";
+      // Browsers use the first manifest. Removing it on dispose restores the shell's manifest.
+      document.head.prepend(manifestLink);
 
       const addMeta = (name: string, content: string) => {
         const meta = document.createElement("meta");
@@ -174,14 +159,10 @@ export function createPosStandaloneController(options: {
         }
         manifestLink?.remove();
         for (const meta of injectedMetas) meta.remove();
-        if (manifestUrl && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
-          URL.revokeObjectURL(manifestUrl);
-        }
       }
       standalone = false;
       deferredInstall = null;
       manifestLink = null;
-      manifestUrl = null;
     },
   };
 }
