@@ -201,15 +201,19 @@ export function nextOrder(options: Options, label: string): { column: string; di
   return current["direction"] === "desc" ? { column: label, direction: "asc" } : null;
 }
 
+// Keep only the active locale. A ledger may contain tens of thousands of cells.
+let numberSymbols: { lang: string; group: string; decimal: string } | undefined;
 const separators = (lang: string): { group: string; decimal: string } => {
+  if (numberSymbols?.lang === lang) return numberSymbols;
   let parts: Intl.NumberFormatPart[];
   try { parts = new Intl.NumberFormat(lang.replace("_", "-")).formatToParts(1234567.5); } catch { parts = new Intl.NumberFormat("en").formatToParts(1234567.5); }
-  return { group: parts.find(p => p.type === "group")?.value ?? ",", decimal: parts.find(p => p.type === "decimal")?.value ?? "." };
+  numberSymbols = { lang, group: parts.find(p => p.type === "group")?.value ?? ",", decimal: parts.find(p => p.type === "decimal")?.value ?? "." };
+  return numberSymbols;
 };
 /** A decimal string shown in the user's locale without passing through a binary float (design §6: exact numbers). */
 export function formatCell(c: Cell, lang: string, currencies?: ReadonlyMap<number, Currency>): string {
   if (c.value === null || c.kind === "empty") return "";
-  if (c.kind === "date") return formatDate(c.value, lang, { year: "numeric", month: "2-digit", day: "2-digit" });
+  if (c.kind === "date") return formatDate(c.value, lang, "cell");
   if (c.kind !== "monetary" && c.kind !== "decimal" && c.kind !== "integer" && c.kind !== "percent") return c.value;
   const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(c.value);
   if (!match) return c.value;
@@ -237,10 +241,17 @@ export function decodeCurrencies(raw: unknown): Map<number, Currency> {
   }
   return out;
 }
-export function formatDate(iso: string, lang: string, style: Intl.DateTimeFormatOptions = { dateStyle: "medium" }): string {
+let dates: { lang: string; cell?: Intl.DateTimeFormat; heading?: Intl.DateTimeFormat } | undefined;
+export function formatDate(iso: string, lang: string, style: "cell" | "heading" = "heading"): string {
   const date = new Date(`${iso}T00:00:00Z`);
   if (Number.isNaN(date.getTime())) return iso;
-  try { return new Intl.DateTimeFormat(lang.replace("_", "-"), { ...style, timeZone: "UTC" }).format(date); } catch { return iso; }
+  if (dates?.lang !== lang) dates = { lang };
+  try {
+    dates[style] ??= new Intl.DateTimeFormat(lang.replace("_", "-"), style === "cell"
+      ? { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "UTC" }
+      : { dateStyle: "medium", timeZone: "UTC" });
+    return dates[style].format(date);
+  } catch { return iso; }
 }
 /** The server's UTC computation time (`YYYY-MM-DD HH:MM:SS`) in the user's language and time zone; an unreadable value is shown as sent. */
 export function formatStamp(utc: string, lang: string, tz: string): string {

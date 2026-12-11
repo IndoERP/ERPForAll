@@ -433,6 +433,7 @@ test("with totals below, unfolding reloads the tree with the line unfolded", asy
   await settle();
   click(rows(r)[0]?.querySelector(".report-toggle"));
   await settle();
+  expect(r.calls.some(call => call.method === "erp_report_expand")).toBe(false);
   expect(r.calls.at(-1)).toEqual({ method: "erp_report_lines", args: { options: wireOptions({ unfolded: [root] }) } });
 });
 

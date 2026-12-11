@@ -73,7 +73,9 @@ test("dates are written in the user's locale and an unreadable one is left as se
   expect(data.formatDate("not-a-date", "en_US")).toBe("not-a-date");
   const [date, broken] = decoded([wireLine(root, "Item", { cells: [cell("2026-11-05", "date"), cell("soon", "date")] })])[0]!.cells;
   expect(data.formatCell(date!, "en_US")).toBe("11/05/2026");
+  expect(data.formatDate("2026-11-05", "en_US")).toBe("Nov 5, 2026");
   expect(data.formatCell(date!, "de_DE")).toBe("05.11.2026");
+  expect(data.formatCell(date!, "en_US")).toBe("11/05/2026");
   expect(data.formatCell(broken!, "en_US")).toBe("soon");
   expect(data.formatStamp("2026-11-19 10:00:00", "en_US", "Asia/Jakarta")).toContain("5:00");
   expect(data.formatStamp("later", "en_US", "UTC")).toBe("later");

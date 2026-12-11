@@ -424,7 +424,8 @@ export class ReportScreen implements ClientActionHandle {
       }
       this.shown = { ...s, lines: folded.lines, options }; this.renderTable(); return;
     }
-    if (data.loadedPages(s.options)) {
+    // A subtotal needs the whole tree. Fetch it directly instead of reading the children twice.
+    if (s.filters.totalsBelow || data.loadedPages(s.options)) {
       this.reload({ ...s.options, unfolded: [...new Set([...data.unfolded(s.options), id])] });
       return;
     }
@@ -437,8 +438,7 @@ export class ReportScreen implements ClientActionHandle {
         this.busy.delete(id);
         const next = data.unfold(this.shown.lines, data.unfolded(this.shown.options), id, children);
         this.shown = { ...this.shown, lines: next.lines, options: { ...this.shown.options, unfolded: next.unfolded } };
-        // A total row follows the children of an unfolded line (`totals_below`): the server adds it, so reload the tree.
-        if (this.shown.filters.totalsBelow) this.reload(this.shown.options); else this.renderTable();
+        this.renderTable();
       } catch (error) {
         if (gen === this.generation && !this.disposed) { this.busy.delete(id); this.renderTable(); }
         throw error;
