@@ -13,7 +13,9 @@ fn saved_definitions_follow_group_membership_and_source_rights_on_every_open() {
             company,
             users,
         } = retail::install(&db).await;
-        let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let group: i64 = setup.query("SELECT res_id FROM ir_model_data WHERE module='purchase' AND name='group_purchase_user'", &[]).await.unwrap()[0].get(0);
         let admin = UserId::new(
             setup

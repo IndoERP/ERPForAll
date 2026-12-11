@@ -147,7 +147,9 @@ fn posted_dimension_sets_keep_partial_billing_and_budget_commitments_once() {
 fn finance_reader_opens_the_operational_and_capital_analytic_forms() {
     run(async {
         let (db, orm, reader) = installed().await;
-        let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let env = setup.env();
         let company = setup.query("SELECT res_id::int8 FROM ir_model_data WHERE module='base' AND name='main_company'", &[]).await.unwrap()[0].get::<_, i64>(0);
         let internal = setup
@@ -192,10 +194,12 @@ fn finance_reader_opens_the_operational_and_capital_analytic_forms() {
             ("account.asset.settlement", "component_ids"),
         ];
         for enabled in [false, true, false] {
-            let mut settings = orm
-                .begin_with(reader, Context::new().with_company_id(company))
-                .await
-                .unwrap();
+            let mut settings = erp_testkit::begin_audited_fixture_with(
+                &orm,
+                erp_orm::BeginOptions::new(reader).context(Context::new().with_company_id(company)),
+            )
+            .await
+            .unwrap();
             set_finance_features(&mut settings, enabled).await;
             settings.commit().await.unwrap();
             drop(settings);
