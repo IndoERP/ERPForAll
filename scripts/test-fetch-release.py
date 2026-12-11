@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Offline contract tests for the native release downloader."""
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("fetch_release", Path(__file__).with_name("fetch-release.py"))
+fetch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fetch)
+
+TAG = "v1.0.0-rc.1"
+REV = "a" * 40
+VERSION = "1.0.0-rc.g" + REV[:12]
+PREFIX = f"erpforall-{VERSION}-linux-amd64"
+NATIVE = PREFIX + ".tar.gz"
+FILES = {"bin/erp": b"fixture", "addons/base/manifest.toml": b"name='base'", "assets/manifest.json": b"{}",
+         "SOURCE_REVISION": REV.encode(), "RELEASE_CANDIDATE": VERSION.encode()}
+
+
+def bundle(files=FILES, extra=None, executable=True):
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as archive:
+        for key, data in files.items():
+            entry = tarfile.TarInfo(PREFIX + "/" + key)
+            entry.size = len(data)
+            entry.mode = 0o755 if executable and key == "bin/erp" else 0o644
+            archive.addfile(entry, io.BytesIO(data))
+        if extra:
+            archive.addfile(extra, io.BytesIO(b""))
+    return out.getvalue()
+
+
+def asset(name, data):
+    return {"name": name, "size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dest = Path(tmp.name) / "package"
+
+    def remote(self, blob, sums=None, corrupt_digest=None):
+        if sums is None:
+            sums = (hashlib.sha256(blob).hexdigest() + "  " + NATIVE + "\n").encode()
+        assets = [asset(NATIVE, blob), asset("SHA256SUMS", sums)]
+        for item in assets:
+            if item["name"] == corrupt_digest:
+                item["digest"] = "sha256:" + "0" * 64
+        release = {"draft": False, "tag_name": TAG, "prerelease": True, "assets": assets,
+                   "published_at": "2026-01-02T00:00:00Z"}
+        base = "https://github.com/" + fetch.REPO + "/releases/download/" + TAG + "/"
+        responses = {fetch.API + "/tags/" + TAG: json.dumps(release).encode(), base + "SHA256SUMS": sums,
+                     base + NATIVE: blob}
+        return patch.object(fetch, "urlopen", side_effect=lambda request, timeout: io.BytesIO(responses[request.full_url]))
+
+    def test_install_and_offline_reuse(self):
+        self.dest.mkdir()
+        with self.remote(bundle()) as remote:
+            result = fetch.install(self.dest, TAG)
+            self.assertEqual(remote.call_count, 3)
+            self.assertEqual(result["source_revision"], REV)
+            self.assertTrue((self.dest / "bin/erp").stat().st_mode & 0o111)
+        with patch.object(fetch, "urlopen", side_effect=AssertionError("unexpected network")):
+            self.assertEqual(fetch.install(self.dest, None), result)
+            self.assertEqual(fetch.install(self.dest, TAG), result)
+            with self.assertRaisesRegex(ValueError, "requested"):
+                fetch.install(self.dest, "v1.0.0-rc.2")
+            (self.dest / "assets/manifest.json").unlink()
+            with self.assertRaisesRegex(ValueError, "manifest"):
+                fetch.install(self.dest, TAG)
+
+    def test_latest_public_native_includes_prereleases_across_pages(self):
+        def release(date, filename=NATIVE, draft=False, prerelease=False):
+            return {"published_at": date, "assets": [{"name": filename}], "draft": draft, "prerelease": prerelease}
+        old = release("2026-01-01")
+        newest = release("2026-01-10", prerelease=True)
+        pages = [[old] * 100, [release("2026-01-14", draft=True), release("2026-01-13", "source.tar.gz"), newest]]
+        with patch.object(fetch, "public_json", side_effect=pages):
+            self.assertEqual(fetch.select_release(None), newest)
+
+    def test_integrity_and_checksum_filename(self):
+        blob = bundle()
+        checksum = hashlib.sha256(blob).hexdigest().encode()
+        for options in ({"corrupt_digest": NATIVE}, {"corrupt_digest": "SHA256SUMS"},
+                        {"sums": b"0" * 64 + b"  " + NATIVE.encode()},
+                        {"sums": checksum + b"  renamed.tar.gz"},
+                        {"sums": (checksum + b"  " + NATIVE.encode() + b"\n") * 2}):
+            with self.subTest(options=list(options)), self.remote(blob, **options), self.assertRaises(ValueError):
+                fetch.install(self.dest, TAG)
+            self.assertFalse(self.dest.exists())
+
+    def test_reject_unsafe_archive_members(self):
+        link = tarfile.TarInfo(PREFIX + "/link")
+        link.type, link.linkname = tarfile.SYMTYPE, "bin/erp"
+        hardlink = tarfile.TarInfo(PREFIX + "/another")
+        hardlink.type, hardlink.linkname = tarfile.LNKTYPE, PREFIX + "/bin/erp"
+        for member in (link, hardlink, tarfile.TarInfo(PREFIX + "/../unexpected"), tarfile.TarInfo("/foreign"),
+                       tarfile.TarInfo("other-root/file"), tarfile.TarInfo(PREFIX + "/bin/erp")):
+            with self.subTest(member=member.name), self.remote(bundle(extra=member)), self.assertRaises((ValueError, OSError)):
+                fetch.install(self.dest, TAG)
+            self.assertEqual(list(self.dest.parent.iterdir()), [])
+
+    def test_incomplete_or_mismatched_packages_are_not_activated(self):
+        without_manifest = dict(FILES)
+        del without_manifest["assets/manifest.json"]
+        for blob in (bundle(without_manifest), bundle(dict(FILES, SOURCE_REVISION=b"b" * 40)),
+                     bundle(dict(FILES, RELEASE_CANDIDATE=b"wrong")), bundle(executable=False)):
+            with self.remote(blob), self.assertRaises(ValueError):
+                fetch.install(self.dest, TAG)
+            self.assertFalse(self.dest.exists())
+
+    def test_unmanaged_destination_and_symlinks_are_preserved(self):
+        self.dest.mkdir()
+        (self.dest / "keep").write_text("untouched")
+        link = self.dest.parent / "alias"
+        link.symlink_to(self.dest)
+        with patch.object(fetch, "urlopen", side_effect=AssertionError("unexpected network")):
+            for path in (link, self.dest, Path("relative")):
+                with self.assertRaises(ValueError):
+                    fetch.install(path, TAG)
+        self.assertEqual((self.dest / "keep").read_text(), "untouched")
+
+
+if __name__ == "__main__":
+    unittest.main()
