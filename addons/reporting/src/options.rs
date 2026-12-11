@@ -17,7 +17,7 @@ use crate::settings::{self, Bounds};
 /// Characters of the search text: a protocol bound of the filter bar.
 pub const MAX_SEARCH_CHARS: usize = 256;
 
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 14] = [
     "report",
     "companies",
     "date",
@@ -25,6 +25,7 @@ const KEYS: [&str; 13] = [
     "unfold_all",
     "unfolded",
     "loaded_pages",
+    "indexed_cells",
     "hide_zero",
     "search",
     "provider",
@@ -490,6 +491,8 @@ pub(crate) async fn resolve(
         other => object(other, "options")?,
     };
     closed(input, "options", &KEYS)?;
+    // This wire preference is per request and is never saved as a filter.
+    flag(input, "indexed_cells")?;
     let refuse =
         |message: String| -> Result<()> { if strict { Err(bad(message)) } else { Ok(()) } };
 

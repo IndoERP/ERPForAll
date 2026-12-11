@@ -48,7 +48,7 @@
 .report-toggle, .report-caret { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; min-height: 0; padding: 0; background: transparent; border: 0; border-radius: var(--radius-control); color: var(--muted); }
 .report-toggle:hover:not(:disabled), .report-caret:hover { background: var(--hover); color: var(--text); }
 .report-toggle:focus-visible, .report-caret:focus-visible, .report-sort:focus-visible, .report-more:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
-.report-toggle[hidden] { display: inline-flex; visibility: hidden; }
+.report-label:first-child { margin-inline-start: 28px; }
 .report-toggle:disabled { opacity: .55; }
 .report-caret { opacity: 0; }
 .report-name-inner > .report-toggle { flex-shrink: 0; }
@@ -147,6 +147,7 @@
   .report-table .report-name { padding-inline-end: 4px; }
   .report-table tbody :is(th, td) { height: 32px; padding-block: 1px; }
   .report-table .report-line-section:not(:first-child) > :is(th, td) { height: 36px; padding-bottom: 2px; }
+  .report-label:first-child { margin-inline-start: 36px; }
   .report-table :is(.report-toggle, .report-caret) {
     flex: none;
     width: 32px;

@@ -76,6 +76,7 @@ pub async fn report_options(
 ) -> Result<Json> {
     let p = prepare(env, tx, report, previous, false).await?;
     let mut filters = p.def.filters();
+    filters["indexed_cells"] = Json::Bool(true);
     if p.searches_on_server() {
         filters["server_search"] = Json::Bool(true);
     }
@@ -270,8 +271,14 @@ pub(crate) async fn export_lines(
     Ok((p, lines, hidden))
 }
 
-fn answer(lines: &[Line]) -> Vec<Json> {
-    lines.iter().map(Line::to_json).collect()
+fn answer(input: &Json, lines: &[Line]) -> Json {
+    let mut result = json!({"computed_at": DateTime::now().to_string()});
+    crate::line::write_lines(
+        &mut result,
+        lines,
+        input.get("indexed_cells") == Some(&Json::Bool(true)),
+    );
+    result
 }
 
 /// `erp_report_lines`: the lines for `input` (strict options).
@@ -284,10 +291,10 @@ pub async fn report_lines(env: &Env, tx: &mut Transaction, input: &Json) -> Resu
     let mut cx = ReportCx::new(env.clone(), tx, p.bounds);
     let top = p.provider.lines(&mut cx, &p.def, &p.options).await?;
     let lines = unfold(&mut cx, &p, top.lines, screen(&p)).await?;
-    Ok(
-        json!({"options": p.options.to_json(&p.def), "lines": answer(&lines),
-              "computed_at": DateTime::now().to_string(), "hidden_lines": top.hidden}),
-    )
+    let mut result = answer(input, &lines);
+    result["options"] = p.options.to_json(&p.def);
+    result["hidden_lines"] = json!(top.hidden);
+    Ok(result)
 }
 
 /// `erp_report_expand`: the children of `line` from `offset`, one page of the report's
@@ -317,7 +324,7 @@ pub async fn report_expand(
         .await?
         .lines;
     let lines = unfold(&mut cx, &p, children, screen(&p)).await?;
-    Ok(json!({"lines": answer(&lines), "computed_at": DateTime::now().to_string()}))
+    Ok(answer(input, &lines))
 }
 
 /// `erp_report_drill`: the action behind a caret item (`{"item": "open"}`) or a cell

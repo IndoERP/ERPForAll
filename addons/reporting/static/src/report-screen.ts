@@ -81,12 +81,16 @@ export class ReportScreen implements ClientActionHandle {
 
   // ---- calls ----
   private call(method: string, args: Record<string, unknown>): Promise<unknown> { return this.env.rpc.call(MODEL, method, { ...args, ...this.rpcContext }); }
+  private readLines(options: Options, filters: data.Filters, page?: { line_id: string; offset: number }): Promise<unknown> {
+    const wire = filters.indexedCells ? { ...options, indexed_cells: true } : options;
+    return this.call(page ? "erp_report_expand" : "erp_report_lines", { options: wire, ...page });
+  }
   private async open(previous: Options | false): Promise<void> {
     const gen = ++this.generation;
     const resolved = data.decodeOptions(await this.call("erp_report_options", { report: this.report, previous }));
     if (gen !== this.generation || this.disposed) return;
     this.initialOptions = resolved;
-    const loaded = data.decodeLines(await this.call("erp_report_lines", { options: this.requestOptions(resolved.options, resolved.filters.currentOnly) }));
+    const loaded = data.decodeLines(await this.readLines(this.requestOptions(resolved.options, resolved.filters.currentOnly), resolved.filters));
     if (gen !== this.generation || this.disposed) return;
     this.commit({ name: resolved.name, filters: resolved.filters, ...loaded });
   }
@@ -128,7 +132,7 @@ export class ReportScreen implements ClientActionHandle {
         if (gen !== this.generation || this.disposed) return;
         requested = this.requestOptions(resolved.options, resolved.filters.currentOnly);
       }
-      const raw = await this.call("erp_report_lines", { options: requested });
+      const raw = await this.readLines(requested, (resolved ?? base).filters);
       if (gen !== this.generation || this.disposed) return;
       this.commit({ ...base, ...resolved, ...data.decodeLines(raw) });
     };
@@ -337,13 +341,15 @@ export class ReportScreen implements ClientActionHandle {
     }
     if (line.unfoldable) tr.setAttribute("aria-expanded", String(line.unfolded));
     const name = make("th", "report-name"); name.scope = "row"; name.setAttribute("role", "rowheader");
-    const toggle = make("button", "report-toggle"); toggle.type = "button"; toggle.tabIndex = -1; toggle.dataset["action"] = "toggle";
+    const inner = make("div", "report-name-inner");
     if (line.unfoldable) {
+      const toggle = make("button", "report-toggle"); toggle.type = "button"; toggle.tabIndex = -1; toggle.dataset["action"] = "toggle";
       toggle.append(icon(line.unfolded ? "chevron-down" : "chevron-right"));
       toggle.setAttribute("aria-label", `${line.unfolded ? "Fold" : "Unfold"} ${line.name}`);
       if (this.busy.has(line.id)) { toggle.disabled = true; tr.setAttribute("aria-busy", "true"); }
-    } else toggle.hidden = true;
-    const inner = make("div", "report-name-inner"); inner.append(toggle, make("span", "report-label", line.name));
+      inner.append(toggle);
+    }
+    inner.append(make("span", "report-label", line.name));
     const hasCellAction = line.cells.some((cell, index) => columns[index]?.group === mainGroup && canDrill(cell));
     if (line.kind !== "total" && (line.caret.length > 0 || hasCellAction)) {
       const caret = make("button", "report-caret"); caret.type = "button"; caret.tabIndex = -1; caret.dataset["action"] = "caret";
@@ -382,23 +388,44 @@ export class ReportScreen implements ClientActionHandle {
   private onKey(event: KeyboardEvent): void {
     const tr = (event.target as Element).closest<HTMLElement>("tr[data-id]");
     if (!tr || event.target !== tr || event.altKey && event.key !== "ArrowDown" || event.ctrlKey || event.metaKey) return;
-    const id = tr.dataset["id"] ?? "", line = this.line(id);
-    if (!line) return;
-    const rows = [...this.scroller.querySelectorAll<HTMLElement>("tr[data-id]")], at = rows.indexOf(tr);
-    const go = (row: HTMLElement | undefined): void => { if (!row) return; this.activeId = row.dataset["id"]; for (const r of rows) r.tabIndex = r === row ? 0 : -1; row.focus(); };
+    const id = tr.dataset["id"] ?? "";
+    // The DOM already contains the visible order, including search, zero filters and paging.
+    const go = (row: Element | null | undefined): void => {
+      if (!(row instanceof HTMLElement) || row === tr) return;
+      const previous = tr.tabIndex === 0 ? tr : tr.parentElement?.querySelector<HTMLElement>('tr[tabindex="0"]');
+      if (previous) previous.tabIndex = -1;
+      this.activeId = row.dataset["id"];
+      row.tabIndex = 0;
+      row.focus();
+    };
     const handled = ((): boolean => {
       switch (event.key) {
-        case "ArrowDown": if (event.altKey) { this.openCaret(id, tr.querySelector<HTMLElement>(".report-caret")); return true; } go(rows[at + 1]); return true;
-        case "ArrowUp": go(rows[at - 1]); return true;
-        case "Home": go(rows[0]); return true;
-        case "End": go(rows[rows.length - 1]); return true;
-        case "ArrowRight": if (line.unfoldable && !line.unfolded) this.toggle(id); else if (line.unfolded) go(rows[at + 1]); return true;
-        case "ArrowLeft": if (line.unfolded) this.toggle(id); else go(rows.find(r => r.dataset["id"] === line.parent)); return true;
-        case "Enter":
+        case "ArrowDown": if (event.altKey) { this.openCaret(id, tr.querySelector<HTMLElement>(".report-caret")); return true; } go(tr.nextElementSibling); return true;
+        case "ArrowUp": go(tr.previousElementSibling); return true;
+        case "Home": go(tr.parentElement?.firstElementChild); return true;
+        case "End": go(tr.parentElement?.lastElementChild); return true;
+        case "ArrowRight":
+          if (tr.getAttribute("aria-expanded") === "false") this.toggle(id);
+          else if (tr.hasAttribute("aria-expanded")) go(tr.nextElementSibling);
+          return true;
+        case "ArrowLeft": {
+          if (tr.getAttribute("aria-expanded") === "true") { this.toggle(id); return true; }
+          const parent = this.line(id)?.parent;
+          if (parent) {
+            let row = tr.previousElementSibling;
+            while (row && row.getAttribute("data-id") !== parent) row = row.previousElementSibling;
+            go(row);
+          }
+          return true;
+        }
+        case "Enter": {
+          const line = this.line(id);
+          if (!line) return false;
           if (line.kind === "more") this.loadMore(id);
           else if (line.caret[0]) this.drill(id, { item: line.caret[0] });
           else if (line.unfoldable) this.toggle(id);
           return true;
+        }
         case "ContextMenu": this.openCaret(id, tr.querySelector<HTMLElement>(".report-caret")); return true;
         case "F10": if (!event.shiftKey) return false; this.openCaret(id, tr.querySelector<HTMLElement>(".report-caret")); return true;
         default: return false;
@@ -433,7 +460,7 @@ export class ReportScreen implements ClientActionHandle {
     this.env.run(async () => {
       this.busy.add(id); this.renderTable();
       try {
-        const children = data.decodeExpand(await this.call("erp_report_expand", { options: this.requestOptions(s.options), line_id: id, offset: 0 }));
+        const children = data.decodeExpand(await this.readLines(this.requestOptions(s.options), s.filters, { line_id: id, offset: 0 }));
         if (gen !== this.generation || this.disposed || !this.shown) return;
         this.busy.delete(id);
         const next = data.unfold(this.shown.lines, data.unfolded(this.shown.options), id, children);
@@ -459,7 +486,7 @@ export class ReportScreen implements ClientActionHandle {
     this.env.run(async () => {
       this.busy.add(id); this.renderTable();
       try {
-        const page = data.decodeExpand(await this.call("erp_report_expand", { options: this.requestOptions(s.options), line_id: parent, offset }));
+        const page = data.decodeExpand(await this.readLines(this.requestOptions(s.options), s.filters, { line_id: parent, offset }));
         if (gen !== this.generation || this.disposed || !this.shown) return;
         this.busy.delete(id);
         if (this.line(id) !== line) return; // folded or replaced while the page was in flight

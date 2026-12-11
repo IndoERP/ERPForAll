@@ -14,6 +14,7 @@ export interface Line {
 export interface Column { readonly group: number; readonly name: string; readonly label: string; readonly kind: CellKind; readonly sortable: boolean }
 export interface Period { readonly from: string | null; readonly to: string }
 export interface Filters {
+  readonly indexedCells: boolean;
   readonly partnerLedger: boolean;
   readonly generalLedger: boolean;
   readonly serverSearch: boolean;
@@ -90,13 +91,28 @@ function cell(raw: unknown): Cell {
     kind: kind as CellKind, value, scale: num(c["scale"], "a cell scale"), currency: orNull(c["currency"], v => num(v, "a cell currency")), zero: bool(c["zero"], "a cell")
   };
 }
-export function line(raw: unknown): Line {
+// In an indexed response each row has one flat array, [format index, exact value, ...].
+// Validate the shared metadata once, and never resolve an index against a previous response.
+function cells(raw: unknown, formats?: readonly Cell[]): Cell[] {
+  const items = arr(raw, "line cells");
+  if (!formats) return items.map(cell);
+  if (items.length % 2 !== 0) throw new Error("The server sent an incomplete indexed cell.");
+  const result = new Array<Cell>(items.length / 2);
+  for (let i = 0; i < items.length; i += 2) {
+    const format = formats[num(items[i], "a cell format index")];
+    if (!format) throw new Error("The server sent an unknown cell format index.");
+    const value = items[i + 1];
+    result[i / 2] = value === null ? format : { ...format, value: str(value, "a cell value") };
+  }
+  return result;
+}
+export function line(raw: unknown, formats?: readonly Cell[]): Line {
   const l = obj(raw, "a line"), kind = str(l["kind"], "a line kind");
   if (!LINE_KINDS.includes(kind)) throw new Error(`The server sent a line of unknown kind '${kind}'.`);
   return {
     id: str(l["id"], "a line id"), parent: orNull(l["parent"], v => str(v, "a line parent")), name: str(l["name"], "a line name"),
     level: num(l["level"], "a line level"), kind: kind as LineKind, unfoldable: bool(l["unfoldable"], "a line"), unfolded: bool(l["unfolded"], "a line"),
-    cells: arr(l["cells"], "line cells").map(cell), caret: arr(l["caret"], "line caret items").map(item => str(item, "a caret item")),
+    cells: cells(l["cells"], formats), caret: arr(l["caret"], "line caret items").map(item => str(item, "a caret item")),
     remaining: orNull(l["remaining"], v => num(v, "a remaining count")), nextOffset: orNull(l["next_offset"], v => num(v, "a next offset"))
   };
 }
@@ -108,7 +124,8 @@ export function filters(raw: unknown): Filters {
   const maxSearchChars = f["max_search_chars"] === undefined ? 256 : num(f["max_search_chars"], "the search limit");
   if (!Number.isSafeInteger(maxSearchChars) || maxSearchChars < 1) throw new Error("The report search limit is invalid.");
   const provider = f["provider"] === undefined ? undefined : str(f["provider"], "the report provider");
-  return { dateMode: mode, partnerLedger: provider === "account_reporting.partner_ledger", generalLedger: provider === "account_reporting.general_ledger", serverSearch: f["server_search"] === undefined ? false : bool(f["server_search"], "the provider search option"), currentOnly, maxSearchChars, hideZero: hide, comparison: bool(f["comparison"], "the filters"), multiCompany: bool(f["multi_company"], "the filters"),
+  const indexedCells = f["indexed_cells"] === undefined ? false : bool(f["indexed_cells"], "the cell encoding");
+  return { indexedCells, dateMode: mode, partnerLedger: provider === "account_reporting.partner_ledger", generalLedger: provider === "account_reporting.general_ledger", serverSearch: f["server_search"] === undefined ? false : bool(f["server_search"], "the provider search option"), currentOnly, maxSearchChars, hideZero: hide, comparison: bool(f["comparison"], "the filters"), multiCompany: bool(f["multi_company"], "the filters"),
     unfoldAll: bool(f["unfold_all"], "the filters"), searchBar: bool(f["search_bar"], "the filters"), totalsBelow: bool(f["totals_below"], "the filters") };
 }
 /** Only the accounting Partner Ledger owns the reconciliation control. */
@@ -127,12 +144,20 @@ export function decodeOptions(raw: unknown): { name: string; options: Options; f
   validateProviderOptions(options, controls);
   return { name: str(a["name"], "the report name"), options, filters: controls };
 }
+function rows(a: Record<string, unknown>): Line[] {
+  const formats = a["cell_formats"] === undefined ? undefined : arr(a["cell_formats"], "the cell formats").map(raw => {
+    const format = cell(raw);
+    if (format.value !== null) throw new Error("The server sent a value in a shared cell format.");
+    return format;
+  });
+  return arr(a["lines"], "the lines").map(raw => line(raw, formats));
+}
 export function decodeLines(raw: unknown): Loaded {
   const a = obj(raw, "the report lines");
-  return { options: obj(a["options"], "the options"), lines: arr(a["lines"], "the lines").map(line), computedAt: str(a["computed_at"], "the computation time"),
+  return { options: obj(a["options"], "the options"), lines: rows(a), computedAt: str(a["computed_at"], "the computation time"),
     hidden: arr(a["hidden_lines"], "the hidden lines").map(name => str(name, "a hidden line name")) };
 }
-export function decodeExpand(raw: unknown): Line[] { return arr(obj(raw, "an unfold")["lines"], "the lines").map(line); }
+export function decodeExpand(raw: unknown): Line[] { return rows(obj(raw, "an unfold")); }
 
 export function mainGroup(options: Options): number {
   const comparison = options["comparison"];

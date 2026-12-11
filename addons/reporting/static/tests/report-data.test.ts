@@ -93,3 +93,17 @@ test("a monetary cell shows the symbol of its currency on the side the currency 
   expect(() => decoded([wireLine(root, "Item", { cells: [{ ...cell("1", "integer"), tone: "loud" }] })])).toThrow("unknown tone 'loud'");
   expect(() => decoded([wireLine(root, "Item", { cells: [{ ...cell("1", "integer"), currency: "USD" }] })])).toThrow("a cell currency in an unknown form");
 });
+
+test("indexed cells decode like ordinary cells and reject stale or broken format references", () => {
+  const format = { ...cell(null, "monetary", 2), currency: 42, drillable: false, tone: "danger" };
+  const amount = "12345678901234567.89";
+  const answer = (cells: unknown[]) => ({ ...linesAnswer([wireLine(root, "Sales", { cells })]), cell_formats: [format] });
+  const expected = decoded([wireLine(root, "Sales", { cells: [{ ...format, value: amount }, format] })]);
+  expect(data.decodeLines(answer([0, amount, 0, null])).lines).toEqual(expected);
+  expect(data.decodeExpand(answer([0, amount, 0, null]))).toEqual(expected);
+  expect(() => data.decodeExpand(answer([0]))).toThrow("incomplete indexed cell");
+  expect(() => data.decodeExpand(answer([1, null]))).toThrow("unknown cell format");
+  expect(() => data.decodeExpand(answer([0, 42]))).toThrow("cell value");
+  expect(() => data.decodeExpand({ ...answer([0, null]), cell_formats: [] })).toThrow("unknown cell format");
+  expect(() => data.decodeExpand({ ...answer([0, null]), cell_formats: [cell("1")] })).toThrow("shared cell format");
+});

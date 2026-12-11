@@ -756,3 +756,36 @@ test("General Ledger can switch fiscal opening and restores the raw opening", as
     } } });
   }
 });
+
+test("only opt into indexed cells on capable servers and keep the preference out of saved filters", async () => {
+  const r = mount(standard({
+    erp_report_options: () => optionsAnswer(wireOptions(), wireFilters({ indexed_cells: true })),
+    erp_report_lines: () => ({ ...linesAnswer([top({ cells: [0, "9"] })]), cell_formats: [cell(null)] }),
+    erp_report_expand: () => ({ lines: [wireLine(belgium, "Belgium", { cells: [0, "4"] })], cell_formats: [cell(null)] })
+  }));
+  await settle();
+  expect(r.calls[1]?.args["options"]).toMatchObject({ indexed_cells: true });
+  click(rows(r)[0]?.querySelector(".report-toggle"));
+  await settle();
+  expect(r.calls.at(-1)?.args["options"]).toMatchObject({ indexed_cells: true });
+  expect(rows(r)[1]?.querySelector(".report-cell")?.textContent).toBe("4");
+  expect(JSON.stringify(screen?.captureState())).not.toContain("indexed_cells");
+});
+
+test("keyboard navigation touches only the two tab stops and detail rows have no toggle controls", async () => {
+  const r = mount(standard({ erp_report_lines: () => linesAnswer([top(), country(belgium, "Belgium", "4"), country(france, "France", "5")]) }));
+  await settle();
+  const [first, middle, last] = rows(r);
+  expect(middle!.querySelector(".report-toggle")).toBeNull();
+  first!.focus();
+  const observer = new MutationObserver(() => {});
+  observer.observe(r.env.host, { subtree: true, attributes: true, attributeFilter: ["tabindex"] });
+  first!.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+  expect(document.activeElement).toBe(last);
+  expect(observer.takeRecords().map(item => item.target)).toEqual([first, last]);
+  observer.disconnect();
+  last!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+  expect(document.activeElement).toBe(middle);
+  middle!.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+  expect(rows(r).map(row => row.tabIndex)).toEqual([0, -1, -1]);
+});

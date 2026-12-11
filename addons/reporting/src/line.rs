@@ -8,6 +8,7 @@
 //!
 //! `|`, `~` and `%` inside a value are percent-escaped. [`LineId::parse`] checks the syntax only; the
 //! provider checks an id against its report (group-by chain, comodels, depth) before any query.
+use std::collections::BTreeMap;
 use std::fmt;
 
 use erp_sdk::prelude::*;
@@ -188,7 +189,12 @@ impl fmt::Display for LineId {
                 SegmentKind::Total => f.write_str("total")?,
                 SegmentKind::More => f.write_str("more")?,
             }
-            write!(f, "~{}~{}", segment.model, escape(&segment.value))?;
+            write!(f, "~{}~", segment.model)?;
+            if segment.value.contains(['%', '|', '~']) {
+                f.write_str(&escape(&segment.value))?;
+            } else {
+                f.write_str(&segment.value)?;
+            }
         }
         Ok(())
     }
@@ -429,26 +435,79 @@ impl Cell {
             *supported = false;
         }
     }
-    fn to_json(&self) -> Json {
-        let value = match (&self.number, &self.text) {
-            (Some(n), _) => json!(format!(
-                "{:.*}",
-                self.scale as usize,
-                n.round_dp(self.scale)
-            )),
-            (None, Some(text)) => json!(text),
-            (None, None) => Json::Null,
+    fn parts(&self) -> (CellFormat, Json) {
+        let rounded = self.number.map(|n| n.round_dp(self.scale));
+        let format = CellFormat {
+            kind: self.kind.as_str(),
+            scale: self.scale,
+            currency: self.currency,
+            zero: rounded.is_none_or(|n| n.is_zero()),
+            drillable: self.drillable,
+            tone: self.tone.map(CellTone::as_str),
         };
-        let mut cell = json!({"kind": self.kind.as_str(), "value": value, "scale": self.scale,
-                              "currency": self.currency, "zero": self.is_zero()});
+        let value = match rounded {
+            Some(n) => Json::String(format!("{:.*}", self.scale as usize, n)),
+            None => self.text.clone().map_or(Json::Null, Json::String),
+        };
+        (format, value)
+    }
+    fn to_json(&self) -> Json {
+        let (format, value) = self.parts();
+        let mut cell = format.to_json();
+        cell["value"] = value;
+        cell
+    }
+}
+
+// Only output metadata is interned. Never share cell values or format indices between requests.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct CellFormat {
+    kind: &'static str,
+    scale: u32,
+    currency: Option<i64>,
+    zero: bool,
+    drillable: Option<bool>,
+    tone: Option<&'static str>,
+}
+
+impl CellFormat {
+    fn to_json(self) -> Json {
+        let mut cell = json!({"kind": self.kind, "scale": self.scale, "currency": self.currency, "zero": self.zero});
         if let Some(supported) = self.drillable {
             cell["drillable"] = Json::Bool(supported);
         }
         if let Some(tone) = self.tone {
-            cell["tone"] = Json::String(tone.as_str().to_owned());
+            cell["tone"] = Json::String(tone.to_owned());
         }
         cell
     }
+}
+
+/// Each indexed row is one contiguous array of alternating format indices and exact values.
+/// The default RPC representation stays self-contained for callers without this decoder.
+pub(crate) fn write_lines(answer: &mut Json, lines: &[Line], indexed: bool) {
+    if !indexed {
+        answer["lines"] = Json::Array(lines.iter().map(Line::to_json).collect());
+        return;
+    }
+    let mut indices = BTreeMap::new();
+    let mut formats = Vec::new();
+    let mut rows = Vec::with_capacity(lines.len());
+    for line in lines {
+        let mut cells = Vec::with_capacity(line.cells.len() * 2);
+        for cell in &line.cells {
+            let (format, value) = cell.parts();
+            let index = indices.entry(format).or_insert_with(|| {
+                formats.push(format.to_json());
+                formats.len() - 1
+            });
+            cells.push(Json::from(*index));
+            cells.push(value);
+        }
+        rows.push(line.with_cells(cells));
+    }
+    answer["cell_formats"] = Json::Array(formats);
+    answer["lines"] = Json::Array(rows);
 }
 
 /// What a line is.
@@ -524,19 +583,31 @@ impl Line {
     }
     /// The line as the screen gets it.
     pub fn to_json(&self) -> Json {
-        json!({
-            "id": self.id.to_string(),
-            "parent": self.id.parent().filter(|p| p.segments().len() > 1).map(|p| p.to_string()),
+        self.with_cells(self.cells.iter().map(Cell::to_json).collect())
+    }
+
+    fn with_cells(&self, cells: Vec<Json>) -> Json {
+        let id = self.id.to_string();
+        // Segment separators inside values are escaped, so the prefix is already the wire parent.
+        let parent = if self.id.level() > 0 {
+            id.rsplit_once('|').map(|(parent, _)| parent)
+        } else {
+            None
+        };
+        let mut line = json!({
+            "parent": parent,
             "name": self.name,
             "level": self.id.level(),
             "kind": self.kind.as_str(),
             "unfoldable": self.unfoldable,
             "unfolded": self.unfolded,
-            "cells": self.cells.iter().map(Cell::to_json).collect::<Vec<_>>(),
             "caret": self.caret,
             "remaining": self.remaining,
             "next_offset": self.next_offset,
-        })
+        });
+        line["id"] = Json::String(id);
+        line["cells"] = Json::Array(cells);
+        line
     }
 }
 

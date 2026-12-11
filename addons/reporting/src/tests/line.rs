@@ -152,3 +152,61 @@ fn drill_targets_are_an_item_or_a_cell() {
         assert!(DrillTarget::parse(&bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn indexed_rows_preserve_the_public_wire_values_and_drill_permissions() {
+    let parent = LineId::root(7).child(Segment::line("SALES"));
+    let id = parent.child(Segment::group("name", "", "a|b~c%d"));
+    let amount = Cell::monetary(Some(Decimal::new(1234567890123456789, 2)), 2, Some(1));
+    let row = Line::new(
+        id,
+        "Sales",
+        LineKind::Detail,
+        vec![
+            amount.clone(),
+            amount.clone().with_drillable(true),
+            amount.clone().with_drillable(false),
+            amount.with_danger(true),
+            Cell::monetary(Some(Decimal::new(4, 3)), 2, Some(1)),
+            Cell::monetary(None, 2, Some(2)),
+            Cell::text("a|~%"),
+            Cell::empty(),
+        ],
+    );
+    let lines = vec![row; 32];
+    let mut classic = json!({});
+    let mut indexed = json!({});
+    write_lines(&mut classic, &lines, false);
+    write_lines(&mut indexed, &lines, true);
+    assert!(classic.get("cell_formats").is_none());
+    assert_eq!(classic["lines"][0]["parent"], parent.to_string());
+    assert_eq!(
+        classic["lines"][0]["cells"][0]["value"],
+        "12345678901234567.89"
+    );
+    assert_eq!(classic["lines"][0]["cells"][4]["zero"], true);
+    assert_eq!(indexed["cell_formats"].as_array().unwrap().len(), 8);
+    assert!(indexed.to_string().len() < classic.to_string().len());
+    let formats = indexed
+        .as_object_mut()
+        .unwrap()
+        .remove("cell_formats")
+        .unwrap();
+    for line in indexed["lines"].as_array_mut().unwrap() {
+        let cells = line["cells"]
+            .as_array()
+            .unwrap()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                let mut cell = formats[pair[0].as_u64().unwrap() as usize].clone();
+                cell["value"] = pair[1].clone();
+                cell
+            })
+            .collect();
+        line["cells"] = Json::Array(cells);
+    }
+    assert_eq!(classic, indexed);
+    assert!(Line::new(parent, "Top", LineKind::Group, vec![]).to_json()["parent"].is_null());
+}
