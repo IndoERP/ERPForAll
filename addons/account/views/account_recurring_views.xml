@@ -135,6 +135,47 @@
   <record id="menu_account_recurring_entry" model="ir.ui.menu"><field name="web_icon">lucide:refresh-cw</field></record>
 
   <!-- Deferral Analysis: the planned and posted periods of the deferral schedules -->
+  <record id="view_account_deferral_run_list" model="ir.ui.view">
+    <field name="name">account.deferral.run.list</field>
+    <field name="model">account.deferral.run</field>
+    <field name="arch" type="xml">
+      <list>
+        <field name="name"/><field name="company_id"/><field name="cutoff_date"/>
+        <field name="posted_count"/><field name="failed_count"/><field name="state" widget="badge"/>
+      </list>
+    </field>
+  </record>
+  <record id="view_account_deferral_run_form" model="ir.ui.view">
+    <field name="name">account.deferral.run.form</field>
+    <field name="model">account.deferral.run</field>
+    <field name="arch" type="xml">
+      <form string="Deferral Run">
+        <header>
+          <button name="action_post_due" type="object" string="Post Due Periods" class="btn-primary" groups="account.group_account_user" invisible="state != 'draft'"/>
+          <field name="state" widget="statusbar" statusbar_visible="draft,done"/>
+        </header>
+        <sheet>
+          <div class="oe_title"><h1><field name="name" readonly="state != 'draft'"/></h1></div>
+          <group>
+            <field name="company_id" readonly="state != 'draft'"/>
+            <field name="cutoff_date" readonly="state != 'draft'"/>
+            <field name="due_count" readonly="1" invisible="state != 'draft'"/>
+            <field name="posted_count" readonly="1" invisible="state == 'draft'"/>
+            <field name="failed_count" readonly="1" invisible="state == 'draft'"/>
+            <field name="failure_details" readonly="1" invisible="state == 'draft'"/>
+          </group>
+        </sheet>
+      </form>
+    </field>
+  </record>
+  <record id="action_account_deferral_run" model="ir.actions.act_window">
+    <field name="group_ids" eval="[Command.link(ref('account.group_account_readonly'))]"/>
+    <field name="name">Deferral Runs</field><field name="res_model">account.deferral.run</field>
+    <field name="view_mode">list,form</field><field name="view_id" ref="view_account_deferral_run_list"/>
+  </record>
+  <menuitem id="menu_account_deferral_run" name="Deferral Runs" parent="menu_finance_entries" action="action_account_deferral_run" groups="account.group_account_readonly" sequence="56"/>
+  <record id="menu_account_deferral_run" model="ir.ui.menu"><field name="web_icon">lucide:calendar-days</field></record>
+
   <record id="view_recurring_period_analysis_pivot" model="ir.ui.view">
     <field name="name">account.recurring.period.analysis.pivot</field>
     <field name="model">account.recurring.period</field>
@@ -221,6 +262,6 @@
     <field name="sequence" eval="30"/>
   </record>
 
-  <menuitem id="menu_account_deferral_analysis" name="Deferral Analysis" parent="menu_finance_entries" action="action_account_deferral_analysis" groups="account.group_account_readonly" sequence="56"/>
+  <menuitem id="menu_account_deferral_analysis" name="Deferral Analysis" parent="menu_finance_entries" action="action_account_deferral_analysis" groups="account.group_account_readonly" sequence="57"/>
   <record id="menu_account_deferral_analysis" model="ir.ui.menu"><field name="web_icon">lucide:chart-column</field></record>
 </erp>

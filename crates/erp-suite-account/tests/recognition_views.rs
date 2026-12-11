@@ -4,7 +4,8 @@
 mod native_view_layouts;
 
 #[test]
-fn recurring_and_issued_period_views_render() -> Result<(), Box<dyn std::error::Error>> {
+fn recurring_period_and_manual_deferral_run_views_render() -> Result<(), Box<dyn std::error::Error>>
+{
     let registry = erp_sdk::RegistryBuilder::new([
         &erp_addon_base::ADDON,
         &erp_addon_web::ADDON,
@@ -17,12 +18,19 @@ fn recurring_and_issued_period_views_render() -> Result<(), Box<dyn std::error::
     .build()?;
     native_view_layouts::check(
         registry,
-        &[(
-            "account",
-            "views/account_recurring_views.xml",
-            include_str!("../../../addons/account/views/account_recurring_views.xml"),
-        )],
-        9,
+        &[
+            (
+                "account",
+                "security/account_security.xml",
+                include_str!("../../../addons/account/security/account_security.xml"),
+            ),
+            (
+                "account",
+                "views/account_recurring_views.xml",
+                include_str!("../../../addons/account/views/account_recurring_views.xml"),
+            ),
+        ],
+        11,
     )
 }
 

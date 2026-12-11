@@ -422,3 +422,6 @@ async fn terms_a_schedule_cannot_run_with_are_refused() {
     drop(tx);
     h.cleanup().await.unwrap();
 }
+
+#[path = "deferral_run.rs"]
+mod deferral_run;

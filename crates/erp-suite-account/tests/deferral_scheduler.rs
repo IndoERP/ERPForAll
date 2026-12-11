@@ -102,7 +102,9 @@ fn rec(id: i64) -> RecId {
 /// A database bootstrap creates its administrator before an addon that ships a service account
 /// installs, and no user can be created while there is none. The template needs the same order.
 async fn bootstrap_administrator(orm: &Orm) {
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let company = xml_id(&mut tx, "base", "main_company").await;
     let administrators = xml_id(&mut tx, "base", "group_system").await;
     let name = "Accounting fixture administrator";

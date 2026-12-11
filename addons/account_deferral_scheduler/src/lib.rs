@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use erp_addon_account::recurring::AccountRecurringEntry;
+use erp_addon_account::recurring::{AccountRecurringEntry, is_posting_refusal};
 use erp_addon_base::ResCompany;
 use erp_sdk::ErrorKind;
 use erp_sdk::jobs::{HandlerRef, JobKindDecl, JobKindRequirement, Schedule, StepArgs, StepOutcome};
@@ -65,22 +65,6 @@ erp_sdk::system_parameters!(parameters);
 
 fn db(err: impl std::fmt::Display) -> Error {
     Error::db(format!("Deferral scheduler query failed: {err}"))
-}
-
-/// A refusal an accountant can act on stays with its schedule. Anything else (a concurrency or
-/// database failure, a programming error) fails the step, which the queue retries or reports.
-fn is_refusal(error: &Error) -> bool {
-    !error.retries_transaction()
-        && matches!(
-            error.kind(),
-            ErrorKind::UserError
-                | ErrorKind::Validation
-                | ErrorKind::Access
-                | ErrorKind::AccessDenied
-                | ErrorKind::Missing
-                | ErrorKind::Lock
-                | ErrorKind::Conflict
-        )
 }
 
 /// Stored by SQL: the reason is a diagnostic that `create` and `write` accept from no caller.
@@ -233,7 +217,7 @@ impl ScheduledPosting {
                         })
                         .await;
                     if let Err(error) = attempt {
-                        if !is_refusal(&error) {
+                        if !is_posting_refusal(&error) {
                             return Err(error);
                         }
                         failed += 1;

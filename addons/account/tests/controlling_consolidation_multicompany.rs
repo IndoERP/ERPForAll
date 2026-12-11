@@ -23,6 +23,10 @@ use erp_testkit::Harness;
 mod external_ids;
 
 async fn harness() -> Harness {
+    accounting_harness().build().await.unwrap()
+}
+
+fn accounting_harness() -> erp_testkit::HarnessBuilder {
     Harness::builder([
         &erp_addon_base::ADDON,
         &erp_addon_web::ADDON,
@@ -34,9 +38,6 @@ async fn harness() -> Harness {
     ])
     .require_sql_objects([&erp_addon_account::reconcile::history_guard::MANIFEST])
     .schema_sync_options(erp_testkit::SchemaSyncOptions::inline().lifecycle(true))
-    .build()
-    .await
-    .unwrap()
 }
 
 async fn seed_security_groups(tx: &mut Transaction) {

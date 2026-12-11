@@ -5,6 +5,7 @@
 pub(crate) mod history;
 pub(crate) mod origin;
 pub(crate) mod plan;
+mod run;
 pub(crate) mod settings;
 pub mod upgrade;
 
@@ -58,6 +59,22 @@ pub fn compute_deferred_period_amount_inc(
 
 fn db(err: impl std::fmt::Display) -> Error {
     Error::db(format!("Recurring entry query failed: {err}"))
+}
+
+/// A posting refusal can be reported for one period. Transaction retries and system failures
+/// belong to the whole operation.
+pub fn is_posting_refusal(error: &Error) -> bool {
+    !error.retries_transaction()
+        && matches!(
+            error.kind(),
+            erp_sdk::ErrorKind::UserError
+                | erp_sdk::ErrorKind::Validation
+                | erp_sdk::ErrorKind::Access
+                | erp_sdk::ErrorKind::AccessDenied
+                | erp_sdk::ErrorKind::Missing
+                | erp_sdk::ErrorKind::Lock
+                | erp_sdk::ErrorKind::Conflict
+        )
 }
 
 async fn resolve_default_today(tx: &mut Transaction, env: &Env) -> Result<Date> {
