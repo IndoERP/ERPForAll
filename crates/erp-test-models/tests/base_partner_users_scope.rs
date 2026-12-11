@@ -29,7 +29,7 @@ use erp_orm::{
     AccessPolicy, BeginOptions, BoxFuture, CompanyHint, CompanyId, GroupId, PolicyProvider,
     Principal, PrincipalBuilder, QualifiedXmlId, Resolution, Transaction, UserId,
 };
-use erp_sdk::{Command, Domain, ErrorKind, RawVals, RecId, Value};
+use erp_sdk::{Cell, Command, Domain, ErrorKind, RawVals, RecId, Value};
 use erp_security::company_access::generate;
 use erp_security::rows::{GroupRow, Implication, PolicyRows, RuleId, RuleRow};
 use erp_security::snapshot::Compiler;
@@ -398,6 +398,11 @@ fn policy_rows(registry: &erp_registry::Registry) -> PolicyRows {
         .group(group(4, "Technical Features", "base.group_no_one"))
         .group(group(5, "Administrator", "base.group_system"))
         .group(group(6, "Public", "base.group_public").with_share(true))
+        .group(group(
+            7,
+            "Private party custodian",
+            "base.group_private_party_custodian",
+        ))
         .implication(Implication::new(gid(GROUP), gid(2)))
         .implication(Implication::new(gid(3), gid(2)))
         .implication(Implication::new(gid(5), gid(GROUP)));
@@ -556,7 +561,9 @@ async fn contact(tx: &mut Transaction, name: &str, company: Option<i64>) -> i64 
 }
 
 async fn seed(h: &Harness) -> Scope {
-    let mut tx = h.begin().await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(h.orm(), erp_orm::SUPERUSER_ID)
+        .await
+        .unwrap();
     let currency: i64 = tx
         .query(
             "INSERT INTO res_currency (name, symbol, rounding, active) \
@@ -724,6 +731,20 @@ fn denied(h: &Harness, reader: i64, op: &str, model: &str) -> String {
 async fn contacts_are_scoped_by_company_unless_internal() {
     let (h, policy) = policy_harness().await;
     let scope = seed(&h).await;
+    let mut setup = h.begin().await.unwrap();
+    setup
+        .env()
+        .records("res.partner")
+        .unwrap()
+        .browse([scope.p_share_f, scope.p_share_b])
+        .unwrap()
+        .write(
+            &mut setup,
+            RawVals::new().set_cell("is_company", Cell::Bool(true)),
+        )
+        .await
+        .unwrap();
+    setup.commit().await.unwrap();
     let (want, _) = expected(&h, &scope).await;
     // not vacuous: admitted by the escape alone, by having no company, by an ancestor; refused
     // for a foreign company and for a branch of the active company
@@ -750,6 +771,27 @@ async fn contacts_are_scoped_by_company_unless_internal() {
         .await
         .unwrap();
     assert_eq!(search(&mut tx, "res.partner").await, want);
+    let partners = tx.env().records("res.partner").unwrap();
+    let organizations = partners
+        .search(&mut tx, &Domain::field("is_company").unwrap().eq(true))
+        .await
+        .unwrap()
+        .ids();
+    assert!(organizations.contains(&scope.p_share_b));
+    assert!(!organizations.contains(&scope.p_share_f));
+    assert_eq!(
+        partners
+            .browse([scope.p_share_f])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("is_company", Cell::Bool(false))
+            )
+            .await
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Access
+    );
     let err = tx
         .env()
         .records("res.partner")

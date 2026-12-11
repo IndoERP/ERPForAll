@@ -339,7 +339,9 @@ impl ResCompany {
             let Some(name) = name.filter(|_| !has_partner) else {
                 continue;
             };
-            let mut partner = RawVals::new().set_cell("name", Cell::Str(name));
+            let mut partner = RawVals::new()
+                .set_cell("name", Cell::Str(name))
+                .set_cell("is_company", Cell::Bool(true));
             for field in PARTNER_MIRRORED {
                 if let Some(cell) = vals.get(field)
                     && !matches!(cell, Cell::Null | Cell::Bool(false))

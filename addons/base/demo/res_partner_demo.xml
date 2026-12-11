@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
 Demo partners with invented names, example.com-style addresses and fictional phone numbers.
-     A company is a root partner with a tax ID (is_company is computed from it); its people
-     are child contacts. Mitra Kayu, Baja Sentosa, Kopi Gunung and Cipta Digital are vendors the product demo prices
+     Mitra Kayu, Baja Sentosa, Kopi Gunung and Cipta Digital are vendors the product demo prices
      (product.supplierinfo); Toko Maju and Griya Persada are customers. No demo users are created: a demo user would need a password, and demo
      data never ships credentials. 
 -->
 <erp>
   <record id="partner_demo_mitra_kayu" model="res.partner">
     <field name="name">Mitra Kayu Nusantara</field>
+    <field name="is_company" eval="True"/>
     <field name="vat">DEMO-MK-0101</field>
     <field name="email">kontak@mitra-kayu.example</field>
     <field name="phone">+62 21 555 0201</field>
@@ -29,6 +29,7 @@ Demo partners with invented names, example.com-style addresses and fictional pho
   </record>
   <record id="partner_demo_baja_sentosa" model="res.partner">
     <field name="name">Baja Sentosa Abadi</field>
+    <field name="is_company" eval="True"/>
     <field name="vat">DEMO-BS-0102</field>
     <field name="email">penjualan@baja-sentosa.example</field>
     <field name="phone">+62 24 555 0202</field>
@@ -44,6 +45,7 @@ Demo partners with invented names, example.com-style addresses and fictional pho
   </record>
   <record id="partner_demo_kopi_gunung" model="res.partner">
     <field name="name">Kopi Gunung Lestari</field>
+    <field name="is_company" eval="True"/>
     <field name="vat">DEMO-KG-0103</field>
     <field name="email">halo@kopi-gunung.example</field>
     <field name="phone">+62 22 555 0203</field>
@@ -64,6 +66,7 @@ Demo partners with invented names, example.com-style addresses and fictional pho
   </record>
   <record id="partner_demo_toko_maju" model="res.partner">
     <field name="name">Toko Maju Bersama</field>
+    <field name="is_company" eval="True"/>
     <field name="vat">DEMO-TM-0104</field>
     <field name="email">admin@toko-maju.example</field>
     <field name="phone">+62 274 555 0204</field>
@@ -79,6 +82,7 @@ Demo partners with invented names, example.com-style addresses and fictional pho
   </record>
   <record id="partner_demo_griya_persada" model="res.partner">
     <field name="name">Griya Interior Persada</field>
+    <field name="is_company" eval="True"/>
     <field name="vat">DEMO-GP-0105</field>
     <field name="email">studio@griya-persada.example</field>
     <field name="phone">+62 361 555 0205</field>
@@ -94,6 +98,7 @@ Demo partners with invented names, example.com-style addresses and fictional pho
   </record>
   <record id="partner_demo_cipta_digital" model="res.partner">
     <field name="name">Cipta Digital Mandiri</field>
+    <field name="is_company" eval="True"/>
     <field name="vat">DEMO-CD-0106</field>
     <field name="email">info@cipta-digital.example</field>
     <field name="phone">+62 31 555 0206</field>

@@ -2,6 +2,7 @@
 <erp noupdate="1">
   <record id="main_partner" model="res.partner">
     <field name="name">My Company</field>
+    <field name="is_company" eval="True"/>
   </record>
 
   <record id="main_company" model="res.company">

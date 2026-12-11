@@ -34,8 +34,8 @@ Contact views (partner part).
           </div>
           <group>
             <group string="Contact">
-              <field name="is_company" string="Company" readonly="1"/>
-              <field name="parent_id" invisible="is_company"/>
+              <field name="is_company"/>
+              <field name="parent_id"/>
               <field name="type"/>
               <field name="vat"/>
               <field name="ref"/>

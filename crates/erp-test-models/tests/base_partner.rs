@@ -100,7 +100,7 @@ async fn spec_partner_001_base_field_set() {
     );
 
     let is_company = &fields["is_company"];
-    assert_eq!(is_company.get("readonly"), Some(&Value::Bool(true)));
+    assert_eq!(is_company.get("readonly"), Some(&Value::Bool(false)));
 
     let complete_name = &fields["complete_name"];
     assert_eq!(complete_name.get("store"), Some(&Value::Bool(true)));
@@ -892,7 +892,7 @@ async fn spec_partner_018_has_vat_and_is_company() {
 
     // Roots with vat BE0477472701, /, na, NA, empty, none
     let vat_samples = [
-        ("Root Real", Some("BE0477472701"), true, true),
+        ("Root Real", Some("BE0477472701"), true, false),
         ("Root Slash", Some("/"), false, false),
         ("Root na", Some("na"), false, false),
         ("Root NA", Some("NA"), false, false),
@@ -954,8 +954,8 @@ async fn spec_partner_018_has_vat_and_is_company() {
         .unwrap();
     assert_eq!(
         co.value(&mut tx, "is_company").await.unwrap(),
-        Value::Bool(false),
-        "is_company without vat must recompute to false"
+        Value::Bool(true),
+        "the declared organization does not need a tax registration"
     );
 
     // Searching has_vat = True returns only partners with real tax ID
@@ -969,6 +969,182 @@ async fn spec_partner_018_has_vat_and_is_company() {
     assert!(ids.contains(&real_id));
     assert!(ids.contains(&child.ids()[0]));
     assert_eq!(ids.len(), 2);
+}
+
+/// Base 1.33 persisted the computed flag in the same column as the declaration.
+#[tokio::test]
+async fn existing_partner_kinds_survive_schema_sync_and_later_tax_updates() {
+    let h = partner_harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let rows=tx.query(
+        "INSERT INTO res_partner(name, type, active, partner_share, is_company, vat)
+         VALUES ('Registered company','contact',true,true,true,'OLD-REG'),('Unregistered individual','contact',true,true,false,NULL)
+         RETURNING id,is_company", &[]).await.unwrap();
+    let old = rows
+        .iter()
+        .map(|r| (r.get::<_, i64>(0), r.get::<_, bool>(1)))
+        .collect::<Vec<_>>();
+    let ids: Vec<_> = old.iter().map(|(id, _)| *id).collect();
+    tx.execute(
+        "UPDATE res_partner SET commercial_partner_id=id WHERE id=ANY($1)",
+        &[&ids],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(h.orm().sync_schema().await.unwrap().is_empty());
+    let mut tx = h.begin().await.unwrap();
+    let partners = p_rec(&tx, "res.partner");
+    for (id, company) in old {
+        let record = partners.browse([id]).unwrap();
+        assert_eq!(
+            record.cell(&mut tx, "is_company").await.unwrap(),
+            Cell::Bool(company)
+        );
+        record
+            .write(
+                &mut tx,
+                RawVals::new().set_cell(
+                    "vat",
+                    if company {
+                        Cell::Null
+                    } else {
+                        Cell::Str("NEW-REG".into())
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            record.cell(&mut tx, "is_company").await.unwrap(),
+            Cell::Bool(company)
+        );
+    }
+}
+
+/// Contacts uses the same stored field for the form, Companies filter and CSV round trips.
+#[tokio::test]
+async fn partner_organization_kind_is_independent_of_registration_on_import_and_write() {
+    use erp_data::{ImpexExt, SuperuserOnly};
+
+    let h = Harness::builder([
+        &base_users::ADDON,
+        &erp_addon_base::ADDON,
+        &erp_data::model_data::ADDON,
+    ])
+    .with_decls([erp_data::ir_model_data_decl()])
+    .build()
+    .await
+    .unwrap();
+    let mut tx = h.begin().await.unwrap();
+    let partners = p_rec(&tx, "res.partner").with_context([("import_file", Value::Bool(true))]);
+    let columns = ["id", "name", "is_company"];
+    let original = ["__import__.org_without_registration", "Contoh", "True"]
+        .map(str::to_owned)
+        .to_vec();
+    let imported = partners.load(&mut tx, &columns, &[original]).await.unwrap();
+    assert!(!imported.has_errors(), "{:?}", imported.messages);
+    let ids = imported.ids.unwrap();
+    let organization = partners.browse(ids.clone()).unwrap();
+    assert_eq!(organization.cell(&mut tx, "vat").await.unwrap(), Cell::Null);
+    assert_eq!(
+        organization
+            .cell(&mut tx, "commercial_partner_id")
+            .await
+            .unwrap(),
+        Cell::Id(ids[0])
+    );
+    let exported = organization
+        .export_data(&mut tx, &columns, &SuperuserOnly)
+        .await
+        .unwrap();
+    let [Value::Str(xid), Value::Str(name), Value::Bool(kind)] = exported.datas[0].as_slice()
+    else {
+        panic!("Expected an exportable external ID, name and entity kind");
+    };
+    assert_eq!(xid.as_ref(), "__import__.org_without_registration");
+    assert!(*kind);
+    let replay = vec![xid.to_string(), name.to_string(), kind.to_string()];
+    let loaded = partners.load(&mut tx, &columns, &[replay]).await.unwrap();
+    assert_eq!(loaded.ids, Some(ids.clone()), "{:?}", loaded.messages);
+    // The ordinary write used by the contact form can explicitly reclassify a record.
+    let contact = partners
+        .create(
+            &mut tx,
+            vec![RawVals::new().set_cell("name", Cell::Str("Individual".into()))],
+        )
+        .await
+        .unwrap();
+    contact
+        .write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("is_company", Cell::Bool(false))
+                .set_cell("vat", Cell::Str("REG-100".into())),
+        )
+        .await
+        .unwrap();
+    let address = partners
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("parent_id", Cell::Id(ids[0]))
+                    .set_cell("type", Cell::Str("delivery".into())),
+            ],
+        )
+        .await
+        .unwrap();
+    organization
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("vat", Cell::Str("REG-200".into())),
+        )
+        .await
+        .unwrap();
+    organization
+        .write(&mut tx, RawVals::new().set_cell("vat", Cell::Null))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = h.begin().await.unwrap();
+    let all = p_rec(&tx, "res.partner");
+    let company = Domain::condition("is_company", Operator::Eq, true).unwrap();
+    let person = Domain::condition("is_company", Operator::Eq, false).unwrap();
+    assert_eq!(all.search(&mut tx, &company).await.unwrap().ids(), ids);
+    let individuals = all.search(&mut tx, &person).await.unwrap().ids();
+    assert!(individuals.contains(&contact.ids()[0]) && individuals.contains(&address.ids()[0]));
+    assert_eq!(
+        all.browse(address.ids())
+            .unwrap()
+            .cell(&mut tx, "commercial_partner_id")
+            .await
+            .unwrap(),
+        Cell::Id(ids[0])
+    );
+    assert_eq!(
+        all.browse(contact.ids())
+            .unwrap()
+            .cell(&mut tx, "has_vat")
+            .await
+            .unwrap(),
+        Cell::Bool(true)
+    );
+    let organization = all.browse(ids.clone()).unwrap();
+    organization
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("is_company", Cell::Bool(false)),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !all.search(&mut tx, &company)
+            .await
+            .unwrap()
+            .ids()
+            .contains(&ids[0])
+    );
 }
 
 #[tokio::test]

@@ -617,13 +617,8 @@ pub struct ResPartner {
     /// Contact phone.
     #[field(char)]
     pub phone: Option<Arc<str>>,
-    /// True if commercial partner and has VAT.
-    #[field(
-        boolean,
-        compute = "_compute_is_company",
-        store = true,
-        readonly = true
-    )]
+    /// Declared organization or individual, independent of tax registration.
+    #[field(boolean, default = false, string = "Organization")]
     pub is_company: bool,
     /// Industry classification.
     #[field(many2one, comodel = "res.partner.industry")]
@@ -983,17 +978,6 @@ impl ResPartner {
                 None => Some(batch.ids()[i]),
             };
             batch.set(i, ResPartner::COMMERCIAL_PARTNER_ID, comm_id)?;
-        }
-        Ok(())
-    }
-
-    #[compute(depends = ["has_vat", "commercial_partner_id"])]
-    fn _compute_is_company(batch: &mut Batch<'_, ResPartner>) -> Result<()> {
-        for i in batch.indices() {
-            let has_vat = batch.get(i, ResPartner::HAS_VAT)?;
-            let comm = batch.get(i, ResPartner::COMMERCIAL_PARTNER_ID)?;
-            let is_self = comm == Some(batch.ids()[i]);
-            batch.set(i, ResPartner::IS_COMPANY, is_self && has_vat)?;
         }
         Ok(())
     }

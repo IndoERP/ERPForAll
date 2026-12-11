@@ -477,16 +477,13 @@ async fn company_children_and_their_subtrees_keep_their_commercial_values() {
         Some(i1),
     )
     .await;
-    // In base a child is never a company; simulate a
-    // localisation-refined stored compute, as the address_get boundary test does.
-    tx.flush().await.unwrap();
-    tx.execute(
-        "UPDATE res_partner SET is_company = true WHERE id = $1",
-        &[&subsidiary.ids()[0]],
-    )
-    .await
-    .unwrap();
-    tx.invalidate_all().await.unwrap();
+    subsidiary
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("is_company", Cell::Bool(true)),
+        )
+        .await
+        .unwrap();
     root.write(
         &mut tx,
         RawVals::new()

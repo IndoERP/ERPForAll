@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
 Demo contacts with invented names. The Contacts app defines no model of its own, so it has no default
-     records beyond these demo partners and tags. A company here is a root partner with a tax ID
-     (base computes is_company that way); its people are child contacts.
+     records beyond these demo partners and tags.
 -->
 <erp>
   <record id="tag_demo_customer" model="res.partner.category">
@@ -14,6 +13,7 @@ Demo contacts with invented names. The Contacts app defines no model of its own,
 
   <record id="partner_demo_lumbung" model="res.partner">
     <field name="name">Lumbung Teknik</field>
+    <field name="is_company" eval="True"/>
     <field name="vat">DEMO-LT-0001</field>
     <field name="email">info@lumbung-teknik.example</field>
     <field name="phone">+62 21 555 0101</field>
@@ -37,6 +37,7 @@ Demo contacts with invented names. The Contacts app defines no model of its own,
 
   <record id="partner_demo_tirta" model="res.partner">
     <field name="name">Tirta Logistik</field>
+    <field name="is_company" eval="True"/>
     <field name="vat">DEMO-TL-0002</field>
     <field name="email">halo@tirta-logistik.example</field>
     <field name="phone">+62 31 555 0120</field>
