@@ -16,7 +16,7 @@ mod governance;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use erp_orm::{Orm, SUPERUSER_ID};
+use erp_orm::{BeginOptions, OperationIdentity, Orm, SUPERUSER_ID, Transaction};
 // the report checks the capabilities the server declares: link the crates that declare them
 use erp_registry::{Registry, RegistryBuilder};
 use erp_rpc as _;
@@ -155,7 +155,7 @@ async fn report(args: &AccessArgs) -> Result<String> {
 async fn switch(args: &AccessArgs, enabled: bool) -> Result<String> {
     let orm = Orm::builder(registry()?, pool(config(args)?)?).build()?;
     orm.check_audit_store().await?;
-    let mut tx = orm.begin(SUPERUSER_ID).await?;
+    let mut tx = begin_access_change(&orm).await?;
     let report = governance::run(&mut tx, Some(enabled)).await?;
     tx.commit().await?;
     Ok(report)
@@ -164,10 +164,18 @@ async fn switch(args: &AccessArgs, enabled: bool) -> Result<String> {
 async fn disable(args: &AccessArgs, xmlid: &erp_orm::QualifiedXmlId) -> Result<String> {
     let config = config(args)?;
     let orm = Orm::builder(registry()?, pool(config)?).build()?;
-    let mut tx = orm.begin(SUPERUSER_ID).await?;
+    let mut tx = begin_access_change(&orm).await?;
     let rule = disable_rule(&mut tx, xmlid).await?;
     tx.commit().await?;
     Ok(rule.to_string())
+}
+
+async fn begin_access_change(orm: &Orm) -> Result<Transaction> {
+    let options =
+        BeginOptions::new(SUPERUSER_ID).operation_identity(OperationIdentity::generate()?);
+    let mut tx = orm.begin_opts(options).await?;
+    tx.audit_origin(erp_orm::audit::AuditOrigin::Cli)?;
+    Ok(tx)
 }
 
 #[cfg(test)]

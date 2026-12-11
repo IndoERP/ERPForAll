@@ -207,6 +207,20 @@ async fn disable_rule_switches_a_rule_off_once() {
         format!("access rule {rule} 'readers read things' on x_thing was already disabled\n")
     );
     assert_eq!(policy_rows(&client).await, bumps + 1, "nothing written");
+    let entries: i64 = client
+        .query_one(
+            "SELECT count(*)::int8 FROM erp_event.ir_audit_entry a
+             CROSS JOIN LATERAL jsonb_array_elements(a.events) e
+             WHERE a.origin='cli' AND a.principal_kind='system' AND a.outcome='committed'
+               AND a.operation_id IS NOT NULL AND a.correlation_id IS NOT NULL
+               AND e->>'event'='policy.changed' AND e->>'operation'='write'
+               AND (e->>'row')::int8=$1",
+            &[&rule],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(entries, 1, "only the effective change is audited");
     drop(client);
     h.cleanup().await.unwrap();
 }

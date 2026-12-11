@@ -1765,7 +1765,11 @@ async fn begin_operation_with_catalog_preflight(
     // fenced out by the lock, per-statement snapshots are consistent and current. Such an
     // operation uses raw statements only (the record API refuses ReadCommitted loudly).
     let mut tx = root
-        .begin_opts(erp_orm::BeginOptions::new(SUPERUSER_ID).isolation(isolation))
+        .begin_opts(
+            erp_orm::BeginOptions::new(SUPERUSER_ID)
+                .isolation(isolation)
+                .operation_identity(erp_orm::OperationIdentity::generate()?),
+        )
         .await?;
     if native_source_preflight {
         tx.preflight_native_catalog_sources().await?;
