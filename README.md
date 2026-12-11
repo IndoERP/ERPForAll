@@ -66,7 +66,7 @@ The installer builds the CLI and browser assets. It uses the Rust version pinned
 
 ## What works today
 
-Open **Apps** to install the workflows your team needs. For example, start with Purchase to compare quotations. Add Purchase Stock to receive an order, then Purchase Bill Matching to compare the order, receipt and vendor bill. [Business addons](addons/)
+The repository ships 100 addons, including business applications, integrations and developer examples. Open **Apps** to install the workflows your team needs. For example, start with Purchase to compare quotations. Add Purchase Stock to receive an order, then Purchase Bill Matching to compare the order, receipt and vendor bill. [Business addons](addons/)
 
 ### Sales, marketing and customer service
 
@@ -84,7 +84,7 @@ Open **Apps** to install the workflows your team needs. For example, start with 
 | Purchasing | Approve a purchase request to reserve budget, compare supplier quotations and confirm an order. Match billed quantities against the order and receipts, then check the vendor bill's payment status from the order. [Budget reservations](docs/purchase-budget-reservations.md) · [Three-Way Match](addons/purchase_three_way_match/) · [Payment status](docs/purchase-payment-status.md) |
 | Inventory | Receive, transfer and deliver stock. Use Stock Barcode to scan receipts or count inventory, and Stock Card to trace a product's opening balance, movements and closing quantity for a warehouse. [Stock Barcode](addons/stock_barcode/) · [Stock Card](addons/stock_card/) |
 | Manufacturing | Choose an effective bill of materials or recipe, release the order and record component consumption and finished output. The Manufacturing Suite adds capacity planning, shop-floor barcode entry, inspection, subcontracting and lot traceability. [Manufacturing guide](docs/manufacturing.md) |
-| Accounting and reporting | Allocate a vendor bill across cost centers and projects, post it, and match its payment on a bank statement. Review aged receivables, aged payables and the trial balance, then drill into the underlying entries. [Analytic dimensions](docs/analytic-dimensions.md) · [Financial reports](addons/account_reporting/) |
+| Accounting and reporting | Allocate a vendor bill across cost centers and projects, post it, and match its payment on a bank statement. Review aged receivables and the trial balance. At period close, post due deferrals in a batch and reconcile remaining balances to journal entries as of a chosen date. [Deferrals](docs/feature-settings.md#deferrals) · [Analytic dimensions](docs/analytic-dimensions.md) · [Financial reports](addons/account_reporting/) |
 
 ### People, projects and shared records
 
