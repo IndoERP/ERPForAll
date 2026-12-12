@@ -50,6 +50,7 @@ members = [
     "addons/purchase_three_way_match",
     "addons/sales_team",
     "addons/sale",
+    "addons/report_designer",
     "addons/reporting",
     "addons/account_reporting",
     "addons/hr",
@@ -220,6 +221,7 @@ erp-addon-purchase-payment-status = { path = "addons/purchase_payment_status" }
 erp-addon-purchase-three-way-match = { path = "addons/purchase_three_way_match" }
 erp-addon-sales_team = { path = "addons/sales_team" }
 erp-addon-sale = { path = "addons/sale" }
+erp-addon-report_designer = { path = "addons/report_designer" }
 erp-addon-reporting = { path = "addons/reporting" }
 erp-addon-account-reporting = { path = "addons/account_reporting" }
 erp-addon-hr = { path = "addons/hr" }

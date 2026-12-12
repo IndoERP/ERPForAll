@@ -2099,6 +2099,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "erp-addon-report_designer"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "erp-addon-base",
+ "erp-sdk",
+ "roxmltree 0.21.1",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "erp-addon-reporting"
 version = "0.1.0"
 dependencies = [
@@ -2677,6 +2688,7 @@ dependencies = [
  "erp-addon-purchase-three-way-match",
  "erp-addon-purchase_stock",
  "erp-addon-quality_control",
+ "erp-addon-report_designer",
  "erp-addon-reporting",
  "erp-addon-sale",
  "erp-addon-sale-expense",
@@ -3455,6 +3467,7 @@ dependencies = [
  "erp-addon-promotion",
  "erp-addon-purchase",
  "erp-addon-purchase_stock",
+ "erp-addon-report_designer",
  "erp-addon-reporting",
  "erp-addon-stock",
  "erp-addon-stock_account",

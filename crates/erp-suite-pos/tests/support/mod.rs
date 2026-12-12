@@ -23,6 +23,7 @@ fn system(pool: Pool) -> ModuleSystem {
         &erp_addon_hr::ADDON,
         &erp_addon_product::ADDON,
         &erp_addon_analytic::ADDON,
+        &erp_addon_report_designer::ADDON,
         &erp_addon_reporting::ADDON,
         &erp_addon_account::ADDON,
         &erp_addon_barcodes::ADDON,
@@ -143,7 +144,7 @@ fn installation_failure(error: impl std::error::Error) -> String {
     message
 }
 pub async fn demo() -> (TestDb, Orm) {
-    let db = TemplateDb::builder("erp-suite-pos:retail-demo:v5")
+    let db = TemplateDb::builder("erp-suite-pos:retail-demo:v6")
         .pool_size(8) // Parallel cashier, stock, policy resolver and durable worker transactions.
         .clone_or_init(|pool| async move {
             let system = system(pool);
@@ -174,7 +175,10 @@ pub async fn demo() -> (TestDb, Orm) {
             }
             let installed = Box::pin(system.button_immediate_install(
                 &system.system_env(Context::new()),
-                &[ModuleName::new("pos_restaurant").unwrap()],
+                &[
+                    ModuleName::new("pos_restaurant").unwrap(),
+                    ModuleName::new("report_designer").unwrap(),
+                ],
             ))
             .await
             .map_err(installation_failure)?;

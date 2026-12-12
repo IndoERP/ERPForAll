@@ -10,6 +10,7 @@
  * - Sync queue inspector, lost-ACK recovery, and manager late-receipt acceptance (`accept_late_v1`)
  * - Devices panel (test print / test scan / job status) & Diagnostics / Register Event Feed (`events_v1`)
  */
+import { printLayouts, type ReceiptDecorator } from "@erpforall/client";
 import {
   button,
   ClientError,
@@ -213,6 +214,7 @@ export async function terminal(
   let latestLine = "";
   let revealLine = false;
   let mobilePane: "catalog" | "cart" = "catalog";
+  let decorate: ReceiptDecorator | undefined;
   let paperWidth: PaperWidthMm = 80;
   function setPaperWidth(width: PaperWidthMm): void {
     if (!activeRegister) return;
@@ -760,6 +762,10 @@ export async function terminal(
     queueCoordinator?.dispose();
     queueCoordinator = null;
 
+    decorate = await printLayouts()?.receipt(env.rpc, reg.company_id[0]).catch(() => {
+      env.notice(t("Custom receipt unavailable. Using the standard layout."));
+      return undefined;
+    });
     activeRegister = reg;
     catalogPage.reset();
     paperWidth = restored.configId === reg.id && restored.paperWidth
@@ -971,6 +977,7 @@ export async function terminal(
         try {
           const official = await api.readReceipt(settled.orderId, activeRegister.company_id[0]);
           activeReceiptDoc = buildReceiptDocument({
+            decorate,
             storeName: activeRegister.name,
             registerCode: activeRegister.code,
             cashierName: activeSession.cashier_id[1],
@@ -2543,6 +2550,7 @@ export async function terminal(
         activeReceiptOrderId = res.order_id;
         activeReceiptQueueId = null;
         activeReceiptDoc = buildReceiptDocument({
+          decorate,
           storeName: activeRegister.name,
           registerCode: activeRegister.code,
           cashierName: activeSession.cashier_id[1],
@@ -2782,6 +2790,7 @@ export async function terminal(
             activeReceiptOrderId = item.orderId;
             activeReceiptQueueId = item.id;
             activeReceiptDoc = buildReceiptDocument({
+              decorate,
               storeName: activeRegister.name,
               registerCode: activeRegister.code,
               cashierName: activeSession.cashier_id[1],
@@ -2873,7 +2882,7 @@ export async function terminal(
     const testRow = el("div", undefined, "pos-row");
     const testPrintBtn = button(t("Test Print"), () => env.run(async () => {
       if (!activeRegister || !activeSession) return;
-      const doc = buildTestReceiptDocument(activeRegister.name, activeRegister.code, activeSession.cashier_id[1]);
+      const doc = buildTestReceiptDocument(activeRegister.name, activeRegister.code, activeSession.cashier_id[1], decorate);
       const printer = bridgeCaps?.printers.find(p => p.role === "receipt")?.id ?? "browser-default";
       const job = buildReceiptPrintJob({
         registerId: activeRegister.id,

@@ -14,6 +14,8 @@ Search the full catalogue by name or barcode. The grid prices and renders up to 
 
 ### Set up thermal printing
 
+Use the optional [Report Designer](../report_designer/README.md#design-a-pos-receipt) to publish company-specific headers and footers for 58 mm and 80 mm browser receipts. Reopen the terminal after publication.
+
 1. Enable the printer in the tablet's system print settings. For an iMin device check the [manufacturer's printing guide](https://oss-sg.imin.sg/docs/en/Printer.html) for the model and Android version. Install the compatible print service if required.
 2. In the retail terminal open **Devices**. Choose **58 mm** or **80 mm** and select **Test Print**. Match the manufacturer's paper setting in the print dialog, disable headers and footers, and check the last line on paper. The width preference is local to this browser, company and register.
 3. In **Restaurant**, use the width control on the floor plan before sending the first kitchen ticket. Browser printing uses the system dialog for tickets and receipts. A configured device bridge can route kitchen jobs by station.

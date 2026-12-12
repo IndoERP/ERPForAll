@@ -4,6 +4,7 @@
  * Reuses retail catalog, decimal arithmetic, receipt renderer, and device bridge port
  * while keeping `point_of_sale` completely independent of `pos_restaurant`.
  */
+import { printLayouts, type ReceiptDecorator } from "@erpforall/client";
 import {
   button,
   ClientError,
@@ -253,6 +254,7 @@ export async function restaurantTerminal(
   let disposed = false;
   let alertMsg: { kind: "error" | "warn"; text: string } | null = null;
   let soundEnabled = false;
+  let decorate: ReceiptDecorator | undefined;
   let paperWidth: PaperWidthMm = 80;
   function setPaperWidth(width: PaperWidthMm): void {
     if (!register) return;
@@ -403,6 +405,10 @@ export async function restaurantTerminal(
       return;
     }
     const paramSession = readOptionalParamId(env.action.params, "session_id");
+    decorate = await printLayouts()?.receipt(env.rpc, register.company_id[0]).catch(() => {
+      env.notice(t("Custom receipt unavailable. Using the standard layout."));
+      return undefined;
+    });
     currency = await posApi.readCurrencySymbol(register.currency_id[0], register.company_id[0]);
     const sessions = await posApi.listTerminalSessions(register.id, register.company_id[0]);
     session = (paramSession ? sessions.find(s => s.id === paramSession) : sessions.find(s => s.state === "open")) ?? null;
@@ -1638,6 +1644,7 @@ export async function restaurantTerminal(
           lastReceiptPrint = null;
           const official = await posApi.readReceipt(res.order_id, register!.company_id[0]);
           settledReceiptDoc = buildReceiptDocument({
+            decorate,
             storeName: register!.name,
             registerCode: register!.code,
             cashierName: session!.cashier_id[1],

@@ -78,6 +78,7 @@ import "./services.js";
 import { type ServiceController } from "./services.js";
 import { clientActionRedirects, clientActions, listHeaderExtensions, serviceControllers, type ClientActionHandle, type ListHeaderHandle } from "./registry.js";
 import { mountControlPanel } from "./control-panel.js";
+import { printLayouts } from "./print-layouts.js";
 import { loadPrintReports, printDropdown, printRecords, type PrintableReport } from "./report-print.js";
 import { boundActionsDropdown, loadBoundActions, runBoundAction, type BoundAction } from "./bound-actions.js";
 import { listDataMenu, MAX_EXPORT_RECORDS } from "./list-data-menu.js";
@@ -475,6 +476,7 @@ export class HumanApp {
     this.lifetime.signal.addEventListener("abort", () => appBarObserver?.disconnect(), { once: true });
     this.loading = requestLoading(host);
     this.rpc = new RpcClient(window.fetch.bind(window), () => this.expire(), () => this.loading.begin(), model => {
+      if (model === printLayouts()?.source) this.printReports.clear();
       if (invalidatesMetadata(model)) { this.metadata.clear(); this.methodActions.clear(); }
       if (model === "res.company" && !this.lifetime.signal.aborted) this.run(() => this.refreshFeatureNavigation());
       if (model === "approval.request.view") document.dispatchEvent(new Event("erp:activities-changed"));
@@ -1710,7 +1712,15 @@ export class HumanApp {
   private reportsOf(model: string): Promise<PrintableReport[]> {
     const known = this.printReports.get(model);
     if (known) return known;
-    const loading = loadPrintReports(this.rpc, model, { background: true });
+    const builtin = loadPrintReports(this.rpc, model, { background: true });
+    const provider = printLayouts();
+    const loading: Promise<PrintableReport[]> = provider
+      ? Promise.all([builtin, provider.reports(this.rpc, this.currentCompanyId, model).catch(error => {
+        this.reportError(error);
+        if (this.printReports.get(model) === loading) this.printReports.delete(model);
+        return [];
+      })]).then(([standard, custom]) => standard.concat(custom))
+      : builtin;
     this.printReports.set(model, loading);
     loading.catch(() => { if (this.printReports.get(model) === loading) this.printReports.delete(model); });
     return loading;

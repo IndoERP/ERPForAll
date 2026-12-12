@@ -132,3 +132,4 @@ export { createFolderPanel, workspacePage, relatedId } from "./record-workspace.
 export type { FolderEntry, FolderPanelOptions, WorkspaceQuery, WorkspaceRecord } from "./record-workspace.js";
 export { createPageFieldLayer, loadPdfRenderer, openWorkspacePdf } from "./page-field-layer.js";
 export type { PageFieldBox } from "./page-field-layer.js";
+export { registerPrintLayouts, printLayouts, type LayoutPrint, type ReceiptDecorator } from "./print-layouts.js";
