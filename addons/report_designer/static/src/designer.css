@@ -949,3 +949,55 @@
   outline: 2px solid var(--accent);
   background: var(--rd-soft);
 }
+.rd-studio .rd-top .rd-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.rd-studio .rd-top .rd-status.rd-changed {
+  background: color-mix(in srgb, var(--warning) 10%, var(--surface));
+  color: var(--text);
+}
+.rd-studio[aria-busy] .rd-top .rd-status {
+  color: var(--accent);
+  background: var(--rd-soft);
+}
+.rd-studio :is(.rd-left, .rd-right, .rd-viewport) {
+  scrollbar-width: thin;
+}
+.rd-studio .rd-mount .rd-block:focus-visible {
+  outline: 2px solid var(--focus);
+}
+@media (max-width: 850px) {
+  .rd-studio .rd-top .rd-status {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rd-dialog[open],
+  .rd-preview[open] {
+    animation: rd-enter 0.16s ease-out;
+  }
+  .rd-studio[aria-busy] .rd-status::before {
+    animation: rd-saving 0.8s ease-in-out infinite alternate;
+  }
+  @keyframes rd-enter {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+  @keyframes rd-saving {
+    from {
+      opacity: 0.3;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.rd-studio, .rd-dialog, .rd-preview) button {
+    transition: none;
+  }
+}

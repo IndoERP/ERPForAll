@@ -330,6 +330,7 @@ export class Studio implements ClientActionHandle {
     const old = this.content.querySelector(".ve-desk"),
       tree = this.content.querySelector(".ve-tree"),
       side = this.content.querySelector(".ve-right");
+    const tableOffset = old?.querySelector(".ve-table")?.scrollLeft ?? 0;
     const scroll = [old?.scrollTop ?? 0, old?.scrollLeft ?? 0, tree?.scrollTop ?? 0, side?.scrollTop ?? 0] as const;
     const exit = () =>
       layout.dirty
@@ -412,6 +413,11 @@ export class Studio implements ClientActionHandle {
       ),
     );
     modes.classList.add("ve-modes");
+    modes.firstElementChild!.setAttribute("aria-pressed", String(!this.mobile));
+    modes.lastElementChild!.setAttribute("aria-pressed", String(this.mobile));
+    undo.title = "Undo (Ctrl/Cmd + Z)";
+    redo.title = "Redo (Ctrl/Cmd + Shift + Z)";
+    save.title = "Save draft (Ctrl/Cmd + S)";
     const preview = action(
       this.preview ? "Edit layout" : "Preview",
       this.preview ? "pen-tool" : "presentation",
@@ -500,6 +506,7 @@ export class Studio implements ClientActionHandle {
           redo.disabled = !layout.canRedo;
           publish.disabled = !Object.keys(layout.changes).length || (!layout.dirty && entry.state === "published");
           doc.lastElementChild!.textContent = layout.dirty ? "Edited" : status(entry.state);
+          doc.lastElementChild!.className = "ve-badge " + (layout.dirty ? "draft" : (entry.state ?? ""));
           const node = layout.node(this.selected);
           right.querySelector(".ve-caption strong")!.textContent = node.label || node.name || title(node.kind);
           right.querySelector<HTMLButtonElement>(".ve-link")!.hidden = !layout.changes[this.selected];
@@ -527,6 +534,8 @@ export class Studio implements ClientActionHandle {
     );
     foot.classList.add("ve-foot");
     this.content.replaceChildren(top, bar, workspace, foot);
+    const columns = desk.querySelector(".ve-table");
+    if (columns) columns.scrollLeft = tableOffset;
     desk.scrollTop = scroll[0];
     desk.scrollLeft = scroll[1];
     left.lastElementChild!.scrollTop = scroll[2];

@@ -77,10 +77,16 @@ function grip(tools: Tools, id: number) {
     const peers = tools.layout.peers(id);
     for (const group of tools.layout.destinations(id)) peers.push(group, ...tools.layout.node(group).order!);
     const root = drag.closest(".ve-studio")!;
+    const origin = drag.closest<HTMLElement>("[data-ve-id]");
+    const clear = () => {
+      origin?.classList.remove("ve-moving");
+      over?.classList.remove("ve-target", "ve-after");
+    };
     let over: HTMLElement | undefined;
     drag.setPointerCapture(e.pointerId);
     drag.onpointermove = (event) => {
-      over?.classList.remove("ve-target");
+      clear();
+      origin?.classList.add("ve-moving");
       over = undefined;
       for (const hit of document.elementsFromPoint(event.clientX, event.clientY)) {
         if (!(hit instanceof HTMLElement) || !hit.dataset["veId"]) continue;
@@ -88,16 +94,21 @@ function grip(tools: Tools, id: number) {
         if (root.contains(hit) && to !== id && peers.includes(to)) {
           over = hit;
           over.classList.add("ve-target");
+          over.classList.toggle(
+            "ve-after",
+            tools.layout.parents.get(to) === tools.layout.parents.get(id) && peers.indexOf(to) > peers.indexOf(id),
+          );
           break;
         }
       }
     };
     drag.onpointerup = () => {
       const target = over?.dataset["veId"];
+      clear();
       if (target) tools.move(id, Number(target));
     };
     drag.onlostpointercapture = () => {
-      over?.classList.remove("ve-target");
+      clear();
       drag.onpointermove = null;
       drag.onpointerup = null;
     };
@@ -129,6 +140,7 @@ export function outline(tools: Tools, filter: string) {
       b.style.setProperty("--depth", String(filter ? 0 : Math.min(depth, 4)));
       b.title = [label(n), n.name].filter(Boolean).join(" · ");
       if (tools.layout.changes[id]) b.append(el("i", undefined, "ve-dot"));
+      b.setAttribute("aria-pressed", String(id === tools.selected));
       bind(tools, id, b);
       root.append(b);
     }
@@ -151,7 +163,11 @@ function grid(tools: Tools, children: number[]) {
     const col = el("div", undefined, "ve-column");
     col.style.width = (n.width || 168) + "px";
     const heading = el("b", label(n));
-    if (n.visibility === "hide") col.classList.add("ve-hidden");
+    heading.title = label(n);
+    if (n.visibility === "hide") {
+      col.classList.add("ve-hidden");
+      heading.title += " · Hidden by default";
+    }
     col.append(heading);
     for (let i = 0; i < 7; i++) {
       const cell = el("span", sample(n, i));
@@ -172,10 +188,13 @@ function grid(tools: Tools, children: number[]) {
         const start = col.offsetWidth;
         resize.setPointerCapture(e.pointerId);
         resize.onpointermove = (p) => {
-          col.style.width = Math.min(1200, Math.max(48, start + p.clientX - e.clientX)) + "px";
+          const px = Math.round(Math.min(1200, Math.max(48, start + p.clientX - e.clientX)));
+          col.style.width = px + "px";
+          resize.dataset["width"] = px + " px";
         };
         resize.onpointerup = () => tools.resize(id, col.offsetWidth);
         resize.onlostpointercapture = () => {
+          delete resize.dataset["width"];
           resize.onpointermove = null;
           resize.onpointerup = null;
           col.style.width = start + "px";

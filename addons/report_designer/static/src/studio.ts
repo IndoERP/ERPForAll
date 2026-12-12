@@ -178,7 +178,8 @@ export class Studio implements ClientActionHandle {
     if (this.working) throw new Error("A revision is being saved.");
     this.working = true;
     this.root.inert = true;
-    this.status.textContent = "Saving…";
+    this.root.setAttribute("aria-busy", "true");
+    this.status.textContent = state === "published" ? "Publishing…" : state === "retired" ? "Restoring…" : "Saving…";
     try {
       const d = state === "retired" ? await this.store.withdraw(this.doc) : this.doc;
       if (state === "published" && !thermal(d.layout)) {
@@ -205,6 +206,7 @@ export class Studio implements ClientActionHandle {
       this.env.notice(statusLabel[state] + " · Revision " + d.revision);
     } finally {
       this.working = false;
+      this.root.removeAttribute("aria-busy");
       this.root.inert = false;
       this.state();
     }
@@ -252,6 +254,7 @@ export class Studio implements ClientActionHandle {
     });
     name.setAttribute("aria-label", "Layout name");
     name.maxLength = 120;
+    name.title = "Rename layout";
     name.className = "rd-name";
     const save = action("Save draft", () => this.env.run(() => this.persist("draft")), "save");
     const publish = action(
@@ -268,6 +271,7 @@ export class Studio implements ClientActionHandle {
       "send",
       "rd-primary",
     );
+    save.title = "Save draft (Ctrl/Cmd + S)";
     this.top.replaceChildren(
       brand,
       action("Layouts", () => this.library(), "folder-open"),
