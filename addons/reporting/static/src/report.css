@@ -50,7 +50,19 @@
 .report-toggle:focus-visible, .report-caret:focus-visible, .report-sort:focus-visible, .report-more:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
 .report-label:first-child { margin-inline-start: 28px; }
 .report-toggle:disabled { opacity: .55; }
-.report-caret { opacity: 0; }
+/* The same three strokes on every actionable row, without a separate SVG tree. */
+.report-caret { opacity: 0; background-image: none; }
+.report-caret::before {
+  content: "";
+  width: 14px;
+  height: 1.5px;
+  border-radius: 1px;
+  background-color: currentColor;
+  box-shadow: 0 -4px currentColor, 0 4px currentColor;
+}
+@media (forced-colors: active) {
+  .report-caret::before { content: "⋯"; width: auto; height: auto; background: none; box-shadow: none; }
+}
 .report-name-inner > .report-toggle { flex-shrink: 0; }
 .report-actions [data-action=pdf] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .report-actions [data-action=pdf]:enabled:hover { background: var(--accent-hover); }

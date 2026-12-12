@@ -421,7 +421,10 @@ test("with the oldest period first, the last column group is the sortable main p
   await settle();
   const heads = [...r.env.host.querySelectorAll("thead tr[data-names] th.report-col")];
   expect(heads.map(h => h.querySelector(".report-sort") !== null)).toEqual([false, true]);
-  click(rows(r)[0]?.querySelector(".report-caret"));
+  const actions = rows(r)[0]?.querySelector(".report-caret");
+  expect(actions?.getAttribute("aria-label")).toMatch(/^Actions of .+/);
+  expect(actions?.childElementCount).toBe(0);
+  click(actions);
   click([...r.env.host.querySelectorAll("[role=menuitem]")].find(item => item.textContent === "Records behind Contacts"));
   await settle();
   expect(r.calls.at(-1)?.args["target"]).toEqual({ cell: 1 });

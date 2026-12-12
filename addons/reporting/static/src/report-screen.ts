@@ -358,7 +358,7 @@ export class ReportScreen implements ClientActionHandle {
     const hasCellAction = line.cells.some((cell, index) => columns[index]?.group === mainGroup && canDrill(cell));
     if (line.kind !== "total" && (line.caret.length > 0 || hasCellAction)) {
       const caret = make("button", "report-caret"); caret.type = "button"; caret.tabIndex = -1; caret.dataset["action"] = "caret";
-      caret.append(icon("menu")); caret.setAttribute("aria-label", `Actions of ${line.name}`); inner.append(caret);
+      caret.setAttribute("aria-label", `Actions of ${line.name}`); inner.append(caret);
     }
     name.append(inner); tr.append(name);
     line.cells.forEach((cell, index) => {
