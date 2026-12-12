@@ -124,3 +124,29 @@ test("the dock adds only the selected record reference to the editable draft", a
   expect(request).toHaveBeenCalledTimes(1);
   chat.dispose();
 });
+
+test("screen shortcuts respect a draft, change on navigation and wait for explicit submit", async () => {
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(json({ available: true, history: { turns: 4, bytes: 4096, message_bytes: 4096 } }));
+  const chat = assistantChat({ ...environment, screenModel: () => "stock.picking" }, request);
+  await vi.waitFor(() => expect(chat.node.hidden).toBe(false));
+  chat.node.click();
+  const input = document.querySelector("textarea")!;
+  input.value = "Draf awal";
+  input.dispatchEvent(new Event("input"));
+  expect(document.querySelector(".ai-chat-topics summary")?.textContent).toBe("Persediaan");
+  const report = document.createElement("div");
+  report.className = "report-screen";
+  report.dataset["reportPeriod"] = "2026-12-31";
+  report.innerHTML = '<table class="report-table" aria-label="Balance Sheet"><tr><td>hidden-data</td></tr></table>';
+  document.body.append(report);
+  document.dispatchEvent(new Event("erp:screen-changed"));
+  document.querySelector<HTMLButtonElement>(".ai-chat-chip")!.click();
+  expect(input.value).toContain("Draf awal\nBalance Sheet · 2026-12-31");
+  expect(input.value).not.toContain("hidden-data");
+  expect(document.activeElement).toBe(input);
+  report.dataset["reportPeriod"] = "unexpected";
+  document.dispatchEvent(new Event("erp:screen-changed"));
+  expect(document.querySelector(".ai-chat-topics summary")?.textContent).toBe("Laporan");
+  expect(request).toHaveBeenCalledOnce();
+  chat.dispose();
+});

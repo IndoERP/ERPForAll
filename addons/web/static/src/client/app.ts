@@ -293,6 +293,7 @@ export class HumanApp {
   private headerMenuSearchReady: (() => void) | undefined;
   private current: Route = {};
   private technicalScreen: TechnicalScreen | undefined;
+  private screenModel: string | undefined;
   /**
    * The systray's copy of the shell context, published to every systray item once. It is a
    * separate object so the open-record keys (`active_model`/`active_id`/`active_ids`) can be
@@ -828,6 +829,7 @@ export class HumanApp {
       rpc: this.rpc,
       context: this.context,
       assistantContext: this.systrayContext,
+      screenModel: () => this.screenModel,
       openRecord: async (model, id) => { if (this.disposeHeader === headerStops) await this.openRelatedRecord(model, id); },
       run: job => this.run(job),
       report: err => this.reportError(err),
@@ -2791,6 +2793,7 @@ export class HumanApp {
       const staging = el("div");
       let nextRecord: RecordState | undefined;
       let nextTechnicalScreen: TechnicalScreen | undefined;
+      let nextModel: string | undefined;
       let nextService: ServiceController | undefined;
       let nextDispose: (() => void) | undefined;
       let nextSettle: (() => void) | undefined;
@@ -2848,6 +2851,7 @@ export class HumanApp {
         const viewType = route.view_type ?? defaultViewType(views, route.id, kanban?.fields, Boolean(kanban && kanbanRoot(kanban).defaultGroupBy));
         const view = description.views.get(viewType);
         if (!view) throw new ClientError("unsupported", "The requested view is unavailable.");
+        nextModel = model;
         if (this.debug) nextTechnicalScreen = describeTechnicalScreen(model, entry ? null : actionId, view, this.registry);
 
         if (route.kanban_scope !== undefined && view.type !== "kanban") {
@@ -2989,6 +2993,7 @@ export class HumanApp {
 
       this.record = nextRecord;
       this.technicalScreen = nextTechnicalScreen;
+      this.screenModel = nextModel;
       this.service = nextService;
       if (this.listResume && (!nextRecord || this.listResume.url !== routeUrl(listRouteOf(route)))) this.listResume = undefined;
       this.current = route;
@@ -3001,6 +3006,7 @@ export class HumanApp {
       this.renderNavigation(route);
 
       this.content.replaceChildren(...staging.childNodes);
+      document.dispatchEvent(new Event("erp:screen-changed"));
       nextSettle?.();
       this.currentUrl = routeUrl(route);
       if (fromHistory && route !== requestedRoute) {
@@ -3084,6 +3090,9 @@ export class HumanApp {
     this.current = home;
     this.renderNavigation(home);
     this.content.replaceChildren(page.element);
+    this.screenModel = undefined;
+    this.syncSystrayRecord();
+    document.dispatchEvent(new Event("erp:screen-changed"));
     this.currentUrl = routeUrl(home);
     if (initial || fromHistory) this.writeHistory("replace", this.historyIndex, this.currentUrl);
     else this.writeHistory("push", ++this.historyIndex, this.currentUrl);

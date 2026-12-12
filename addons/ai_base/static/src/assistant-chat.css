@@ -372,3 +372,14 @@
     background: var(--surface);
   }
 }
+
+.ai-chat-topics { min-width: 0; }
+.ai-chat-topics summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  padding: 6px 2px;
+}
+.ai-chat-topics[open] summary { margin-bottom: 4px; }
+.ai-chat-dock form .ai-chat-topics[open] { max-height: 28dvh; overflow: auto; }

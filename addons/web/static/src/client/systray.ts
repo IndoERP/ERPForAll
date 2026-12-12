@@ -24,6 +24,8 @@ export interface SystrayEnvironment {
    * record keys never widen other items' RPC contexts.
    */
   assistantContext?: Record<string, unknown>;
+  /** UI hint for local shortcuts only. Never included in the request context. */
+  screenModel?: () => string | undefined;
   run?: (job: () => Promise<void>) => void;
   report?: (error: unknown) => void;
   messages?: MessageServices;

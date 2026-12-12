@@ -209,6 +209,7 @@ export class ReportScreen implements ClientActionHandle {
   // ---- rendering ----
   private render(): void {
     this.scope.replaceChildren();
+    delete this.root.dataset["reportPeriod"];
     if (this.shown) {
       const selected = this.shown.options["companies"];
       const names = this.env.companies.filter(company => Array.isArray(selected) && selected.includes(company.id)).map(company => company.name);
@@ -216,12 +217,16 @@ export class ReportScreen implements ClientActionHandle {
       const periods = data.periods(this.shown.options);
       const period = periods[data.mainGroup(this.shown.options)];
       if (period) {
+        if (Array.isArray(selected) && selected.length === 1 && selected[0] === this.env.activeCompanyIds?.[0]) {
+          this.root.dataset["reportPeriod"] = [period.from, period.to].filter(Boolean).join("/");
+        }
         const end = data.formatDate(period.to, this.lang);
         const range = period.from ? data.formatDate(period.from, this.lang) + " – " + end : end;
         this.scope.append(make("span", "report-scope-period", range));
       }
     }
     this.renderBar(); this.renderStatus(); this.renderTable(); this.syncControls();
+    if (this.root.isConnected) document.dispatchEvent(new Event("erp:screen-changed"));
   }
   private renderBar(): void {
     this.filtersBar?.dispose(); this.filtersBar = undefined; this.bar.replaceChildren();

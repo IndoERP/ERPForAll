@@ -2,6 +2,7 @@
 import { icon, type Command, type IconName, type SystrayEnvironment } from "@erpforall/client";
 
 import { companySales, isCompanySales, orderDrill } from "./company-sales.js";
+import { suggestions } from "./suggestions.js";
 import { renderChatReply } from "./presentation.js";
 import { assistantSession, messageCanvases, readHistoryPolicy, type AssistantSession, type AssistantMessage } from "./assistant-session.js";
 import { renderOperations } from "./operations.js";
@@ -167,6 +168,7 @@ export function assistantChat(env: SystrayEnvironment, request: typeof fetch = (
 
   const expand = (focus = true) => {
     if (session?.focusWorkspaceChat()) return;
+    updateSuggestions();
     updateRecord();
     if (!dock.isConnected) document.body.append(dock);
     dock.hidden = false;
@@ -263,28 +265,37 @@ export function assistantChat(env: SystrayEnvironment, request: typeof fetch = (
   const emptyPromptContainer = document.createElement("div");
   emptyPromptContainer.className = "ai-chat-empty-intro";
   const introP = document.createElement("p");
-  introP.textContent = "Tanyakan analisis bisnis atau visualisasi data:";
+  introP.textContent = "Pilih pertanyaan, lalu tinjau sebelum mengirim.";
   const chipList = document.createElement("div");
   chipList.className = "ai-chat-chip-list";
-  const chips = [
-    { label: "5 Customer Terloyal", prompt: "Siapa 5 customer terloyal tahun ini? Tampilkan grafiknya di canvas." },
-    { label: "Tren Omzet Bulanan", prompt: "Tampilkan omzet penjualan bulanan tahun ini dalam bentuk chart." },
-    { label: "Pivot Omzet & Status", prompt: "Tampilkan pivot table omzet penjualan per customer dan status pesanan." },
-    { label: "Ringkasan Piutang Jatuh Tempo", prompt: "Tampilkan tabel ringkasan faktur piutang yang jatuh tempo." },
-  ];
-  chips.forEach(c => {
-    const chipBtn = document.createElement("button");
-    chipBtn.type = "button";
-    chipBtn.className = "ai-chat-chip";
-    chipBtn.textContent = c.label;
-    chipBtn.addEventListener("click", () => {
-      input.value = c.prompt;
-      update();
-      form.requestSubmit();
-    });
-    chipList.append(chipBtn);
-  });
-  emptyPromptContainer.append(introP, chipList);
+  const topics = document.createElement("details");
+  topics.className = "ai-chat-topics";
+  const summary = document.createElement("summary");
+  topics.append(summary, chipList);
+  emptyPromptContainer.append(introP, topics);
+  function updateSuggestions() {
+    const model = env.assistantContext?.["active_model"];
+    const topic = suggestions(env.screenModel?.() ?? (typeof model === "string" ? model : undefined));
+    summary.textContent = topic.title;
+    chipList.replaceChildren();
+    for (const [label, prompt] of topic.items) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "ai-chat-chip";
+      chip.textContent = label;
+      chip.addEventListener("click", () => {
+        const draft = [input.value.trimEnd(), prompt].filter(Boolean).join("\n");
+        session?.updateDock({ draft });
+        if (session?.messages.length) topics.open = false;
+        input.focus();
+        input.setSelectionRange(draft.length, draft.length);
+      });
+      chipList.append(chip);
+    }
+  }
+  document.addEventListener("erp:screen-changed", () => {
+    if (!dock.hidden) { updateRecord(); updateSuggestions(); }
+  }, { signal: lifetime.signal });
 
   const rendered = new Map<AssistantMessage, HTMLElement>();
   function renderMessages() {
@@ -305,9 +316,19 @@ export function assistantChat(env: SystrayEnvironment, request: typeof fetch = (
       if (!visible.has(item)) { part.remove(); rendered.delete(item); }
     }
     if (visible.size === 0) {
-      if (!emptyPromptContainer.isConnected) thread.append(emptyPromptContainer);
+      if (!emptyPromptContainer.isConnected) {
+        updateSuggestions();
+        topics.open = true;
+        emptyPromptContainer.append(topics);
+        thread.append(emptyPromptContainer);
+      }
     } else {
       emptyPromptContainer.remove();
+      if (topics.parentElement !== form) {
+        updateSuggestions();
+        topics.open = false;
+        form.insertBefore(topics, compose);
+      }
     }
     let previous: HTMLElement | undefined;
     for (const item of visible) {
