@@ -34,6 +34,14 @@ Before opening service, a Retail Manager sets up the dining layout under **Point
 2. **Dining Tables**: Add tables under each floor with their table name/number and seating capacity (such as *Meja Kopi 01*, *Meja Kopi 02*, 2 seats).
 3. **Preparation Stations**: Define kitchen or bar stations (for example, *Hot Kitchen*, *Bar / Espresso*) so order lines route to the right preparation queue.
 
+### Arrange tables
+
+A manager can prepare the room before opening a shift. In **Floor & Kitchen**, select a floor and choose **Arrange tables**. Drag a table or select it and tap a free spot. **Snap to grid** helps line up a row. Use the corner handle to resize a table, or type its width and height. Round and square tables keep equal sides. For longer tables, choose a rectangle or oval.
+
+Set **Seats** from 1 to 1,000. **Undo** reverses the last change. **Save layout** updates the layout and capacities together without moving open orders or changing guest counts. **Discard layout** cancels the edits. Cashiers see the new plan when they reopen the terminal.
+
+On a phone, use **Order** and **Menu** to switch between the check and dishes. **POS menu** contains the other register actions.
+
 <a id="floor-plan-and-table-service"></a>
 ## Operating the Live Floor Plan and Table Checks
 

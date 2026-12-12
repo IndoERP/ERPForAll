@@ -143,9 +143,12 @@ export class RestaurantApi {
     });
   }
 
-  async saveLayout(id: number, companyId: number, layout: string): Promise<void> {
+  async saveLayout(id: number, companyId: number, layout: string, changes: readonly { id: number; seats: number }[]): Promise<void> {
     await this.rpc.call("pos.restaurant.floor", "write", {
-      ids: [id], vals: { table_layout: layout }, context: this.ctx(companyId),
+      ids: [id], vals: {
+        table_layout: layout,
+        ...(changes.length ? { table_ids: changes.map(change => [1, change.id, { seats: change.seats }]) } : {}),
+      }, context: this.ctx(companyId),
     }, { write: true });
   }
 

@@ -27,10 +27,11 @@ import {
   type PosDeviceBridge,
   type PrintJobRecord,
 } from "../../../point_of_sale/static/src/devices.js";
-import { positions, placeTables, type Positions } from "./floor.js";
+import { positions, placeTables, serializePlan, type Positions } from "./floor.js";
 import { ensurePosTranslations } from "../../../point_of_sale/static/src/i18n.js";
 import { applyCatalogDelta, frozenUnitPrice, type StoredCatalog } from "../../../point_of_sale/static/src/offline-pricing.js";
 import { CatalogPage } from "../../../point_of_sale/static/src/catalog-page.js";
+import { compactNavigation } from "../../../point_of_sale/static/src/navigation.js";
 import { createPosStandaloneController } from "../../../point_of_sale/static/src/pwa.js";
 import {
   buildReceiptDocument,
@@ -78,9 +79,24 @@ function ensureRestaurantTranslations(): void {
     "Discard layout": "Batalkan",
     "Invalid floor plan.": "Denah tidak valid.",
     "Invalid layout. Showing the default arrangement.": "Denah tidak valid. Susunan awal ditampilkan.",
-    "Row {row}, column {column}": "Baris {row}, kolom {column}",
+    "Order": "Pesanan",
+    "Menu": "Menu",
+    "Estimated total": "Estimasi total",
+    "Round": "Bulat",
+    "Rectangle": "Persegi panjang",
+    "Oval": "Oval",
+    "Square": "Persegi",
+    "Shape": "Bentuk",
+    "Width": "Lebar",
+    "Height": "Tinggi",
+    "Seats": "Kursi",
+    "Snap to grid": "Ikuti kisi",
+    "Undo": "Urungkan",
+    "Leave space between tables.": "Beri jarak antar meja.",
+    "Zoom in": "Perbesar",
+    "Zoom out": "Perkecil",
+    "Drag a table to move it. Drag its corner to resize.": "Geser meja untuk memindahkan. Tarik sudutnya untuk mengubah ukuran.",
     "Save or discard the floor plan first.": "Simpan atau batalkan denah terlebih dahulu.",
-    "Drag, tap two places, or use the arrow keys. Occupied places swap.": "Seret meja, ketuk dua tempat, atau gunakan tombol panah. Tempat yang terisi akan ditukar.",
     "Choose a restaurant register": "Pilih register restoran",
     "No restaurant registers in {company}.": "Tidak ada register restoran di {company}.",
     "Requested restaurant register is unavailable.": "Register restoran yang diminta tidak tersedia.",
@@ -161,7 +177,6 @@ function ensureRestaurantTranslations(): void {
     "Pending": "Dimasak",
     "Ready": "Siap",
     "Served": "Disajikan",
-    "Order": "Pesanan",
     "No kitchen tickets match this filter.": "Tidak ada pesanan dapur yang cocok dengan filter ini.",
     "New orders sent from the Floor Plan will appear here automatically.": "Pesanan baru yang dikirim dari Denah Meja akan muncul di sini otomatis.",
     "Sound alerts: On": "Suara notifikasi: Aktif",
@@ -256,6 +271,8 @@ export async function restaurantTerminal(
   let bridgeCaps: BridgeCapabilities | null = null;
 
   let draft: Positions | null = null;
+  let floorZoom = 1;
+  let phonePane: "order" | "menu" = "order";
   let floors: RestaurantFloor[] = [];
   let tables: RestaurantTable[] = [];
   let stations: RestaurantStation[] = [];
@@ -658,6 +675,7 @@ export async function restaurantTerminal(
     fsBtn.prepend(icon("maximize"));
     right.append(fsBtn);
     bar.append(left, right);
+    compactNavigation(bar);
     return bar;
   }
 
@@ -673,7 +691,9 @@ export async function restaurantTerminal(
 
   function renderFloorsView(): HTMLElement {
     const shell = el("div", undefined, "pos-floor-shell");
-    if (!session || session.state !== "open") {
+    const serving = session?.state === "open";
+    const manager = env.action.params["can_manager"] === true;
+    if (!serving && !(manager && tables.length)) {
       const body = el("div", undefined, "pos-body");
       const container = el("div", undefined, "pos-container");
       const empty = el("div", undefined, "pos-empty-state");
@@ -719,14 +739,17 @@ export async function restaurantTerminal(
     }), "pos-btn pos-btn-primary");
     takeawayBtn.prepend(icon("shopping-bag"));
     const floor = floors.find(f => f.id === activeFloorId);
-    const ids = visibleTables.map(table => table.id);
+    const editor = draft ? el("div", undefined, "pos-plan-editor") : null;
+    if (!serving && !draft) shell.append(el("div", t("Open a POS shift first to manage restaurant tables and takeaway orders."), "pos-arrange-hint"));
     let plan = draft;
     if (floor?.layout && !plan) {
-      try { plan = positions(ids, floor.layout); }
+      try { plan = positions(visibleTables, floor.layout); }
       catch { shell.append(el("div", t("Invalid layout. Showing the default arrangement."), "pos-alert pos-alert-warn")); }
     }
+    const grid = el("div", undefined, "pos-rest-grid");
     const tools = el("div", undefined, "pos-toolbar-group");
-    if (floor && ids.length && env.action.params["can_manager"] === true) {
+    let reset: HTMLButtonElement | undefined;
+    if (floor && visibleTables.length && manager) {
       const finish = () => {
         draft = null;
         alertMsg = null;
@@ -735,26 +758,38 @@ export async function restaurantTerminal(
       };
       if (draft) {
         floorRail.inert = true;
+        tools.classList.add("pos-plan-actions");
+        reset = el("button", undefined, "pos-btn pos-plan-reset");
+        reset.type = "button";
+        reset.title = t("Reset layout");
+        reset.setAttribute("aria-label", reset.title);
+        reset.append(icon("rotate-ccw"), el("span", reset.title));
         tools.append(
-          button(t("Reset layout"), () => { if (!operationPending) { draft = positions(ids, ""); render(); } }, "pos-btn"),
+          reset,
           button(t("Discard layout"), () => { if (!operationPending) finish(); }, "pos-btn"),
           button(t("Save layout"), () => runOperation(async () => {
             if (!draft) return;
-            const layout = JSON.stringify([...draft]);
-            grid.inert = true;
+            const saved = draft;
+            const layout = serializePlan(saved);
+            const changes = visibleTables.flatMap(table => {
+              const seats = saved.get(table.id)!.seats;
+              return seats === table.seats ? [] : [{ id: table.id, seats }];
+            });
+            root.inert = true;
             try {
-              await restApi.saveLayout(floor.id, companyId, layout);
+              await restApi.saveLayout(floor.id, companyId, layout, changes);
               floors = floors.map(f => f.id === floor.id ? { ...f, layout } : f);
+              tables = tables.map(table => saved.has(table.id) ? { ...table, seats: saved.get(table.id)!.seats } : table);
               finish();
             } finally {
-              grid.inert = false;
+              root.inert = false;
             }
           }), "pos-btn pos-btn-primary"),
         );
       } else {
         tools.append(button(t("Arrange tables"), () => {
           if (operationPending) return;
-          draft = plan ?? positions(ids, "");
+          draft = plan ?? positions(visibleTables, "");
           if (pollTimer !== null) clearTimeout(pollTimer);
           render();
         }, "pos-btn"));
@@ -766,15 +801,32 @@ export async function restaurantTerminal(
       width.setAttribute("aria-label", t("Paper width") + " · " + paperWidth + " mm");
       tools.append(width);
     }
-    if (!draft) tools.append(takeawayBtn);
+    if (plan) {
+      const zoom = el("div", undefined, "pos-segmented");
+      zoom.classList.add("pos-plan-scale");
+      const percent = el("span", undefined, "pos-floor-zoom");
+      function scale(step: number) {
+        floorZoom = Math.max(0.65, Math.min(1.5, floorZoom + step));
+        grid.style.zoom = String(floorZoom);
+        percent.textContent = Math.round(floorZoom * 100) + "%";
+      }
+      const minus = button("−", () => scale(-0.1), "pos-btn pos-btn-sm");
+      const plus = button("+", () => scale(0.1), "pos-btn pos-btn-sm");
+      minus.setAttribute("aria-label", t("Zoom out"));
+      plus.setAttribute("aria-label", t("Zoom in"));
+      zoom.append(minus, percent, plus);
+      tools.prepend(zoom);
+      scale(0);
+    }
+    if (!draft && serving) tools.append(takeawayBtn);
+    if (draft) toolbar.classList.add("pos-plan-editing");
     toolbar.append(leftGroup, tools);
     shell.append(toolbar);
-    if (draft) shell.append(el("div", t("Drag, tap two places, or use the arrow keys. Occupied places swap."), "pos-arrange-hint"));
+    if (editor) shell.append(editor, el("div", t("Drag a table to move it. Drag its corner to resize."), "pos-arrange-hint"));
 
     const canvas = el("div", undefined, "pos-floor-canvas");
     const inner = el("div", undefined, "pos-floor-canvas-inner");
 
-    const grid = el("div", undefined, "pos-rest-grid");
     const nodes = new Map<number, HTMLButtonElement>();
     for (const tbl of visibleTables) {
       const active = checkByTable.get(tbl.id);
@@ -793,11 +845,14 @@ export async function restaurantTerminal(
           await refreshBoardData();
         }
         tableOpsOpen = false;
+        phonePane = "order";
         view = "check";
         render();
       }), nodeCls);
 
-      const visualChairs = Math.min(8, Math.max(2, tbl.seats));
+      node.disabled = !draft && !serving;
+      node.title = tbl.name;
+      const visualChairs = Math.min(12, tbl.seats);
       const topChairCount = Math.ceil(visualChairs / 2);
       const bottomChairCount = Math.floor(visualChairs / 2);
       const makeChairRow = (count: number) => {
@@ -809,7 +864,7 @@ export async function restaurantTerminal(
 
       const surfaceCls = tbl.seats <= 4 ? "pos-table-surface pos-table-surface-round" : "pos-table-surface";
       const surface = el("div", undefined, surfaceCls);
-      if (active) {
+      if (active && !plan) {
         const tableLabel = active.state === "paid" ? t("Paid") : t("Active");
         surface.append(el("span", tableLabel, "pos-table-corner-badge"));
       }
@@ -826,17 +881,26 @@ export async function restaurantTerminal(
         el("span", undefined, "pos-status-dot"),
         document.createTextNode(active ? (active.state === "paid" ? t("Paid – in service") : t("Occupied")) : t("Available")),
       );
-      surface.append(statusBadge);
-      if (active) {
+      if (!draft) surface.append(statusBadge);
+      if (active && !draft) {
         const elapsed = formatElapsed(active.create_date);
-        if (elapsed) surface.append(el("span", elapsed, "pos-table-timer"));
+        if (elapsed) {
+          if (plan) node.append(el("span", elapsed, "pos-table-timer"));
+          else surface.append(el("span", elapsed, "pos-table-timer"));
+        }
       }
 
-      node.append(makeChairRow(topChairCount), surface, makeChairRow(bottomChairCount));
+      if (plan) {
+        const ring = el("span", undefined, "pos-seat-ring");
+        ring.setAttribute("aria-hidden", "true");
+        node.append(ring, surface);
+      } else {
+        node.append(makeChairRow(topChairCount), surface, makeChairRow(bottomChairCount));
+      }
       nodes.set(tbl.id, node);
       if (!plan) grid.append(node);
     }
-    if (plan) placeTables(grid, nodes, plan, !!draft, announce);
+    if (plan) placeTables(grid, nodes, plan, visibleTables, editor, announce, reset);
     inner.append(grid);
 
     const takeaways = activeChecks.filter(c => c.service_mode === "takeaway");
@@ -951,21 +1015,23 @@ export async function restaurantTerminal(
       }
     }
 
+    const units = activeLines.reduce((sum, line) => sum.add(Decimal.parse(line.qty)), Decimal.ZERO).normalize().toString();
     const layout = el("div", undefined, "pos-rest-order-layout");
 
     // -----------------------------------------------------------------------
     // LEFT PANE: Live Table Check + Collapsible Table Actions + Dual Actionpad
     // -----------------------------------------------------------------------
-    const checkPane = el("section", undefined, "pos-pane");
+    const checkPane = el("section", undefined, "pos-pane pos-order-pane pos-check-pane");
     const checkHead = el("div", undefined, "pos-pane-head pos-rest-table-bar");
     const headLeft = el("div", undefined, "pos-row");
     const floorBack = button(t("Floor Plan"), () => { view = "floors"; render(); }, "pos-btn pos-btn-ghost pos-btn-sm");
     floorBack.prepend(icon("chevron-left"));
     const titleWrap = el("div", undefined, "pos-topbar-brand");
     titleWrap.append(
-      el("h2", `${currentCheck.name} · rev ${currentCheck.revision}`, "pos-title"),
+      el("h2", currentCheck.name, "pos-title"),
       el("span", `${currentCheck.service_mode === "takeaway" ? t("Takeaway") : t("Dine In")} · ${t("Guests: {count}", { count: currentCheck.guests })}`, "pos-subtitle"),
     );
+    titleWrap.title = `rev ${currentCheck.revision}`;
     headLeft.append(floorBack, titleWrap);
     checkHead.append(headLeft);
 
@@ -1054,7 +1120,7 @@ export async function restaurantTerminal(
     }
 
     // Course-grouped check items scroll area
-    const checkScroll = el("div", undefined, "pos-pane-scroll");
+    const checkScroll = el("div", undefined, "pos-pane-scroll pos-order-scroll");
     const courses = [...new Set(activeLines.map(l => l.course))].sort((a, b) => a - b);
     let primaryUnsentCourse: number | null = null;
     let totalUnsentQty = Decimal.ZERO;
@@ -1095,7 +1161,7 @@ export async function restaurantTerminal(
           : el("span", t("Sent"), "pos-badge pos-badge-ok"),
       );
       cHead.append(cTitle);
-      if (currentCheck.state === "open") {
+      if (currentCheck.state === "open" && courses.length > 1 && courseUnsent.isPositive()) {
         cHead.append(button(t("Send Course {n}", { n: course }), () => {
           void withConflictHandling(`Send course ${course} to kitchen`, async rev => {
             const res = await restApi.sendCourse(currentCheck!.id, register!.company_id[0], rev, course);
@@ -1103,7 +1169,7 @@ export async function restaurantTerminal(
           });
         }, courseUnsent.isPositive() ? "pos-btn pos-btn-sm pos-btn-primary" : "pos-btn pos-btn-sm"));
       }
-      cGroup.append(cHead);
+      if (courses.length > 1) cGroup.append(cHead);
 
       for (const line of cLines) {
         const sentQty = lineSentMap.get(line.id) ?? Decimal.ZERO;
@@ -1118,7 +1184,7 @@ export async function restaurantTerminal(
         );
         row.append(top);
 
-        const metaRow = el("div", undefined, "pos-row");
+        const metaRow = el("div", undefined, "pos-row pos-line-status");
         const lineQtyDec = Decimal.parse(line.qty);
         const lineUnsent = lineQtyDec.sub(sentQty).max(Decimal.ZERO);
         metaRow.append(
@@ -1127,7 +1193,10 @@ export async function restaurantTerminal(
             ? el("span", t("In Kitchen"), "pos-badge pos-badge-ok")
             : el("span", t("{count} not sent", { count: lineUnsent.normalize().toString() }), "pos-badge pos-badge-warn"),
         );
-        row.append(metaRow);
+        if (currentCheck.state !== "open") {
+          metaRow.prepend(el("strong", "× " + lineQtyDec.normalize().toString(), "pos-num"));
+          row.append(metaRow);
+        }
 
         if (line.note) {
           row.append(el("div", `${t("Kitchen note")}: ${line.note}`, "pos-kds-note"));
@@ -1151,22 +1220,26 @@ export async function restaurantTerminal(
               });
             }, "pos-btn"),
           );
-          ctrls.append(qRow);
+          qRow.firstElementChild!.setAttribute("aria-label", t("Decrease quantity of {name}", { name: line.product_id[1] }));
+          qRow.lastElementChild!.setAttribute("aria-label", t("Increase quantity of {name}", { name: line.product_id[1] }));
+          ctrls.append(metaRow, qRow);
           row.append(ctrls);
         }
         cGroup.append(row);
       }
+
       checkScroll.append(cGroup);
     }
     checkPane.append(checkScroll);
 
-    // Sticky Odoo-style Dual Actionpad Footer
+    // Keep the estimate and the next kitchen action visible while scrolling.
     const checkFoot = el("div", undefined, "pos-pane-foot");
     const sumGrid = el("div", undefined, "pos-summary-grid");
     sumGrid.append(
-      el("span", t("Items ({count})", { count: activeLines.length })),
+      el("span", t("Items ({count})", { count: units })),
       el("span", totalUnsentQty.isPositive() ? t("{count} not sent to kitchen", { count: totalUnsentQty.normalize().toString() }) : t("All sent to kitchen"), "pos-num"),
-      el("span", t("Total"), "pos-summary-grand"), el("span", money(estSubtotal), "pos-summary-grand pos-num"),
+      el("span", t("Estimated total"), "pos-summary-grand"),
+      el("span", activeLines.every(line => productById.has(line.product_id[0])) ? money(estSubtotal) : "—", "pos-summary-grand pos-num"),
     );
     checkFoot.append(sumGrid);
 
@@ -1174,7 +1247,7 @@ export async function restaurantTerminal(
       const padGrid = el("div", undefined, "pos-actionpad-grid");
       const fireCourse = primaryUnsentCourse ?? courses[0] ?? selectedCourse;
       const fireBtn = button(
-        totalUnsentQty.isPositive() ? t("Send Kitchen ({count})", { count: totalUnsentQty.normalize().toString() }) : t("Send Kitchen"),
+        totalUnsentQty.isPositive() ? t("Send Course {n}", { n: fireCourse }) : t("Send Kitchen"),
         () => {
           void withConflictHandling(`Send course ${fireCourse} to kitchen`, async rev => {
             const res = await restApi.sendCourse(currentCheck!.id, register!.company_id[0], rev, fireCourse);
@@ -1183,7 +1256,7 @@ export async function restaurantTerminal(
         },
         totalUnsentQty.isPositive() ? "pos-btn pos-btn-primary pos-btn-lg" : "pos-btn pos-btn-lg",
       );
-      fireBtn.disabled = activeLines.length === 0;
+      fireBtn.disabled = !totalUnsentQty.isPositive();
       fireBtn.prepend(icon("coffee"));
 
       const payBtn = button(t("Split & Pay"), () => runOperation(async () => {
@@ -1321,8 +1394,16 @@ export async function restaurantTerminal(
     menuScroll.append(menuGrid);
     menuPane.append(menuScroll);
 
+    const tabs = el("div", undefined, "pos-mobile-tabs");
+    layout.dataset["pane"] = phonePane;
+    for (const pane of ["order", "menu"] as const) {
+      const label = pane === "order" ? t("Order") + " (" + units + ")" : t("Menu");
+      const tab = button(label, () => { phonePane = pane; render(); }, pane === phonePane ? "pos-btn pos-btn-active" : "pos-btn");
+      tab.setAttribute("aria-pressed", String(pane === phonePane));
+      tabs.append(tab);
+    }
     layout.append(checkPane, menuPane);
-    shell.append(layout);
+    shell.append(tabs, layout);
     return shell;
   }
 
@@ -1768,6 +1849,8 @@ export async function restaurantTerminal(
   function render(): void {
     if (disposed) return;
     standalone.setStandalone(true);
+    const scrolls = new Map(Array.from(root.querySelectorAll<HTMLElement>(".pos-floor-canvas, .pos-rest-order-layout .pos-pane-scroll"),
+      area => [area.className, [area.scrollLeft, area.scrollTop] as const]));
     root.replaceChildren(live, renderTopbar());
     if (stale) {
       const warning = el("div", undefined, "pos-alert pos-alert-warn");
@@ -1809,6 +1892,10 @@ export async function restaurantTerminal(
       case "receipt": root.append(renderReceiptView()); break;
       case "kitchen": root.append(renderKitchenView()); break;
     }
+    root.querySelectorAll<HTMLElement>(".pos-floor-canvas, .pos-rest-order-layout .pos-pane-scroll").forEach(area => {
+      const scroll = scrolls.get(area.className);
+      if (scroll) [area.scrollLeft, area.scrollTop] = scroll;
+    });
   }
 
   await bootstrap();

@@ -35,6 +35,14 @@ Sebelum layanan dimulai, Manajer Ritel menyiapkan tata letak restoran melalui **
 2. **Dining Tables**: Tambahkan meja pada setiap lantai lengkap dengan nama/nomor meja dan kapasitas kursi (seperti *Meja Kopi 01*, *Meja Kopi 02*, kapasitas 2 kursi).
 3. **Preparation Stations**: Tentukan stasiun dapur atau bar (misalnya *Dapur Panas*, *Bar / Kopi*) agar setiap baris pesanan diteruskan ke antrean persiapan yang tepat.
 
+### Menata meja
+
+Manajer bisa menyiapkan denah sebelum membuka shift. Di **Restoran & Dapur**, pilih lantai lalu tekan **Atur meja**. Seret meja ke posisi yang diinginkan, atau pilih meja lalu ketuk tempat kosong. Aktifkan **Ikuti kisi** untuk merapikan barisan. Tarik sudut meja atau isi lebar dan tingginya. Meja bulat dan persegi selalu memiliki sisi yang sama panjang. Untuk meja panjang, pilih persegi panjang atau oval.
+
+Isi **Kursi** dengan kapasitas 1 hingga 1.000 orang. **Urungkan** membatalkan perubahan terakhir. **Simpan denah** memperbarui posisi, ukuran, bentuk, dan kapasitas sekaligus. Pesanan aktif tetap di meja semula dan jumlah tamunya tetap sama. Tekan **Batalkan** untuk membuang semua perubahan yang belum disimpan. Kasir bisa membuka ulang terminal untuk melihat denah terbaru.
+
+Di ponsel, tekan **Pesanan** atau **Menu** untuk berganti tampilan. Buka **Menu POS** untuk mengakses fungsi kasir lainnya.
+
 <a id="floor-plan-and-table-service"></a>
 ## Mengoperasikan Denah Meja Langsung dan Pesanan Meja
 

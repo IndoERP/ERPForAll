@@ -146,11 +146,11 @@ The Membership Desk can enroll members or redeem points. Cashiers can scan a mem
 
 ### Arrange a café floor
 
-Upgrade `pos_restaurant` to 1.0.2 with its matching client assets. A POS manager sets up **Dining Floors** and **Dining Tables** for each register. During an open shift, choose a floor and select **Arrange tables**.
+Upgrade `pos_restaurant` to 1.0.3 with its matching client assets. A retail manager can edit a floor before opening a shift. Select **Floor & Kitchen → Floor Plan**, pick a floor, then choose **Arrange tables**.
 
-- Drag a table to an empty place, tap a table and then its destination, or move a focused table with the arrow keys. Moving onto another table swaps their positions. Empty places can represent aisles.
-- **Reset layout** packs the tables into rows. **Discard layout** leaves the saved plan in place. **Save layout** writes the positions to that floor in ERP. Reopen the terminal on other devices to load the saved arrangement.
-- Cashiers can use the saved plan. Only managers can edit it. Arranging tables leaves checks, seats and guests attached to the same table IDs.
+- Select a table and drag it or tap an empty destination. Use the arrow keys for small adjustments and hold Shift for single-pixel steps. Enable **Snap to grid** to line tables up. A conflicting move leaves both tables in place.
+- Pick a round, square, rectangular or oval table. Drag the corner or enter dimensions. **Seats** changes the table's actual capacity (1–1,000). The drawing shows up to 12 chairs and the exact count in the label.
+- **Undo** reverses the last edit. **Reset layout** repacks the floor. **Discard layout** drops pending edits. **Save layout** writes the geometry and capacity changes together. Table IDs, checks and current guest counts stay intact. Reopen other terminals to load the saved plan. Existing five-column layouts load automatically.
 
 ### Check operations
 

@@ -78,6 +78,7 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
     if (path.endsWith("/pos.session/catalog_v1")) return ok(JAKARTA_CATALOG_FIXTURE);
     if (path.endsWith("/pos.restaurant.floor/write")) {
       expect(body).toMatchObject({ ids: [1], context: {allowed_company_ids:[10]} });
+      expect(body["vals"]).toMatchObject({table_ids: [[1,10,{seats:8}]]});
       savedPlan = String((body["vals"] as Record<string, unknown>)["table_layout"]);
       return ok(true);
     }
@@ -232,23 +233,30 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
     findBtn("Arrange tables").click();
     findBtn("Meja 01").click();
     findBtn("Meja 02").click();
-    expect(host.querySelector(".pos-floor-cell")?.textContent).toContain("Meja 02");
+    expect(host.querySelector(".pos-plan-title")?.textContent).toContain("Meja 02");
     findBtn("Discard layout").click();
     expect(savedPlan).toBe("");
     findBtn("Arrange tables").click();
     findBtn("Meja 01").dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowDown", bubbles:true}));
+    const capacity = host.querySelector<HTMLInputElement>('.pos-plan-editor input[max="1000"]')!;
+    capacity.value = "8"; capacity.dispatchEvent(new Event("change"));
     findBtn("Save layout").click();
     await flush();
-    expect(JSON.parse(savedPlan)).toEqual([[10,5],[11,1]]);
+    expect(JSON.parse(savedPlan)).toEqual([[10,28,24,136,136,2],[11,204,16,168,136,0]]);
     handle.dispose();
     handle = await mount({config_id: 7});
-    expect(host.querySelector('[data-slot="5"]')?.textContent).toContain("Meja 01");
+    expect(host.querySelector('[data-shape="round"]')?.textContent).toContain("Meja 01");
     expect(host.textContent).not.toContain("Arrange tables");
   }
   // 1. Click Meja 01 to open check
   findBtn("Meja 01").click();
   await flush();
-  expect(host.textContent).toContain("Meja 01 · rev 1");
+  expect(host.querySelector(".pos-check-pane h2")?.textContent).toBe("Meja 01");
+  expect(host.querySelector(".pos-check-pane .pos-topbar-brand")?.getAttribute("title")).toBe("rev 1");
+  const tabs = host.querySelectorAll<HTMLButtonElement>(".pos-mobile-tabs button");
+  tabs[1]!.click();
+  expect(host.querySelector(".pos-rest-order-layout")?.getAttribute("data-pane")).toBe("menu");
+  host.querySelector<HTMLButtonElement>(".pos-mobile-tabs button")!.click();
 
   const search = host.querySelector<HTMLInputElement>('input[type="search"]')!;
   search.focus();
@@ -279,7 +287,7 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
   findBtn("Confirm & Retry").click();
   await flush();
   expect(host.textContent).toContain("Kelas Seduh Kopi");
-  expect(host.textContent).toContain("rev 3");
+  expect(host.querySelector(".pos-check-pane .pos-topbar-brand")?.getAttribute("title")).toBe("rev 3");
 
   if (currency === "IDR") {
     const saved = handle.captureState?.();
@@ -297,13 +305,15 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
     findBtn("Switch register").click(); findBtn("Gerai Jakarta").click(); await flush();
     destination = open.mock.lastCall![0];
     handle.dispose(); handle = await mount(destination.params, saved);
-    expect(host.textContent).toContain("Meja 01 · rev 3");
+    expect(host.querySelector(".pos-check-pane h2")?.textContent).toBe("Meja 01");
+    expect(host.querySelector(".pos-check-pane .pos-topbar-brand")?.getAttribute("title")).toBe("rev 3");
     findBtn("Back to dashboard").click(); await flush();
     expect(openMenuAction).toHaveBeenCalledExactlyOnceWith("point_of_sale.config_board_window");
     openMenuAction.mockClear();
     handle.dispose(); handle = await mount({config_id: 7});
     findBtn("Meja 01").click(); await flush();
-    expect(host.textContent).toContain("Meja 01 · rev 3");
+    expect(host.querySelector(".pos-check-pane h2")?.textContent).toBe("Meja 01");
+    expect(host.querySelector(".pos-check-pane .pos-topbar-brand")?.getAttribute("title")).toBe("rev 3");
     expect(lines).toHaveLength(1);
     expect(addAttempts).toBe(2);
   }
