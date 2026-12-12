@@ -118,12 +118,14 @@ impl Hasher {
 
 /// The SHA-256 and SHA-1 of `bytes` in one pass.
 pub fn digests(bytes: &[u8]) -> ([u8; 32], [u8; 20]) {
-    let mut hasher = Hasher::new();
-    hasher.update(bytes);
-    (
-        hasher.sha256.finalize().into(),
-        hasher.sha1.finalize().into(),
-    )
+    // No content detection here. Feed both digests the same window while it is hot.
+    let mut sha256 = Sha256::new();
+    let mut sha1 = Sha1::new();
+    for chunk in bytes.chunks(DIGEST_READ_BYTES) {
+        sha256.update(chunk);
+        sha1.update(chunk);
+    }
+    (sha256.finalize().into(), sha1.finalize().into())
 }
 
 /// The read buffer of [`digest_stream`]: proving an object's bytes holds at most this much of it
@@ -140,15 +142,17 @@ pub async fn digest_stream<R>(reader: &mut R) -> std::io::Result<([u8; 32], u64)
 where
     R: AsyncRead + Unpin + ?Sized,
 {
-    let mut hasher = Hasher::new();
+    // Store verification needs neither the staging prefix nor the legacy digest.
+    let mut sha256 = Sha256::new();
+    let mut size = 0_u64;
     let mut buffer = vec![0u8; DIGEST_READ_BYTES];
     loop {
         let read = reader.read(&mut buffer).await?;
         if read == 0 {
             break;
         }
-        hasher.update(buffer.get(..read).unwrap_or(&[]));
+        sha256.update(buffer.get(..read).unwrap_or(&[]));
+        size = size.saturating_add(read as u64);
     }
-    let size = hasher.size;
-    Ok((hasher.sha256.finalize().into(), size))
+    Ok((sha256.finalize().into(), size))
 }

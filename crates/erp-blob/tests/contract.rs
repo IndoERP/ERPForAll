@@ -200,11 +200,28 @@ async fn proves_large_objects_by_streaming(store: &dyn AttachmentStore) {
         reads: 0,
     };
     let (sha256, size) = erp_blob::digest_stream(&mut counting).await.unwrap();
-    assert_eq!(sha256, erp_blob::digests(&bytes).0);
+    assert_eq!(erp_blob::digests(&bytes), (sha256, *staged.sha1()));
     assert_eq!(sha256, *staged.sha256());
     assert_eq!(size, bytes.len() as u64);
     assert!(counting.reads >= 4, "{} reads", counting.reads);
     assert_eq!(counting.largest_request, erp_blob::DIGEST_READ_BYTES);
+}
+
+#[tokio::test]
+async fn content_digests_match_at_empty_and_chunk_boundaries() {
+    use sha2::Digest as _;
+    let chunk = erp_blob::DIGEST_READ_BYTES;
+    for len in [0, 1, chunk - 1, chunk, chunk + 1, chunk * 2] {
+        let bytes = vec![0xa5; len];
+        let expected: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+        let legacy: [u8; 20] = sha1::Sha1::digest(&bytes).into();
+        assert_eq!(erp_blob::digests(&bytes), (expected, legacy));
+        let mut reader = bytes.as_slice();
+        assert_eq!(
+            erp_blob::digest_stream(&mut reader).await.unwrap(),
+            (expected, len as u64)
+        );
+    }
 }
 
 #[tokio::test]
