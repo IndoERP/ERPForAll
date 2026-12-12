@@ -138,6 +138,7 @@ function ensureRestaurantTranslations(): void {
     "Confirm Checkout": "Konfirmasi Pembayaran",
     "Mark Ready": "Tandai Siap",
     "Mark Served": "Tandai Disajikan",
+    "Updates paused. Tables and kitchen tickets may be out of date.": "Pembaruan tertunda. Data meja dan pesanan dapur mungkin sudah berubah.",
     "All Stations": "Semua Dapur",
     "All": "Semua",
     "Pending": "Dimasak",
@@ -276,6 +277,8 @@ export async function restaurantTerminal(
   let pollAbort: AbortController | null = null;
   let pollBackoffMs = overrides.pollIntervalMs ?? 3_000;
   const basePollMs = overrides.pollIntervalMs ?? 3_000;
+  let refreshing = false;
+  let stale = false;
 
   const root = el("section", undefined, "pos-root pos-standalone");
   root.setAttribute("aria-label", t("Restaurant & Kitchen"));
@@ -394,8 +397,7 @@ export async function restaurantTerminal(
     try {
       const checks = await restApi.listActiveChecks(session.id, register.company_id[0], ac.signal);
       if (ac.signal.aborted || disposed) return;
-      activeChecks = checks;
-      const checkIds = activeChecks.map(c => c.id);
+      const checkIds = checks.map(c => c.id);
       if (checkIds.length > 0) {
         const latestTickets = await restApi.listTickets(register.company_id[0], { checkIds }, ac.signal);
         if (ac.signal.aborted || disposed) return;
@@ -410,9 +412,11 @@ export async function restaurantTerminal(
       } else {
         tickets = [];
       }
+      activeChecks = checks;
       if (currentCheck && !ac.signal.aborted && !disposed) {
         await reloadCurrentCheck(currentCheck.id, ac.signal);
       }
+      if (!ac.signal.aborted && !disposed) stale = false;
     } catch (err) {
       if (isAbortError(err) || ac.signal.aborted || disposed) return;
       throw err;
@@ -523,31 +527,39 @@ export async function restaurantTerminal(
     }
   }
 
+  // A background redraw replaces the entire terminal. Never interrupt typing or checkout.
+  function canRefresh(): boolean {
+    return !disposed && !operationPending && !navigating && !choosingRegister
+      && view !== "checkout" && !checkoutSubmitting && document.visibilityState !== "hidden"
+      && !root.querySelector("input:focus,textarea:focus,select:focus");
+  }
+
+  async function refreshBoard(): Promise<void> {
+    if (refreshing || disposed) return;
+    if (!canRefresh()) { schedulePoll(); return; }
+    refreshing = true;
+    try {
+      await refreshBoardData();
+      pollBackoffMs = basePollMs;
+    } catch {
+      stale = true;
+      pollBackoffMs = Math.min(30_000, pollBackoffMs * 2);
+    } finally {
+      refreshing = false;
+      schedulePoll();
+    }
+    if (canRefresh()) render();
+  }
+
   function schedulePoll(): void {
     if (pollTimer !== null) clearTimeout(pollTimer);
-    if (disposed) return;
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-    pollTimer = setTimeout(() => {
-      if (disposed) return;
-      void (async () => {
-        try {
-          await refreshBoardData();
-          pollBackoffMs = basePollMs;
-          render();
-        } catch {
-          pollBackoffMs = Math.min(30_000, pollBackoffMs * 2);
-        } finally {
-          schedulePoll();
-        }
-      })();
-    }, pollBackoffMs);
+    if (disposed || !register || session?.state !== "open" || document.visibilityState === "hidden") return;
+    pollTimer = setTimeout(() => { void refreshBoard(); }, pollBackoffMs);
   }
 
   const onVisibilityChange = () => {
     if (document.visibilityState === "visible" && !disposed) {
-      pollBackoffMs = basePollMs;
-      void refreshBoardData().then(() => render()).catch(() => {});
-      schedulePoll();
+      void refreshBoard();
     } else if (pollTimer !== null) {
       clearTimeout(pollTimer);
       pollTimer = null;
@@ -1524,7 +1536,8 @@ export async function restaurantTerminal(
       button(t("Floor Plan"), () => {
         currentCheck = null;
         view = "floors";
-        void refreshBoardData().then(() => render());
+        render();
+        void refreshBoard();
       }, "pos-btn pos-btn-lg"),
     );
     right.append(row);
@@ -1653,6 +1666,13 @@ export async function restaurantTerminal(
     if (disposed) return;
     standalone.setStandalone(true);
     root.replaceChildren(live, renderTopbar());
+    if (stale) {
+      const warning = el("div", undefined, "pos-alert pos-alert-warn");
+      warning.setAttribute("role", "status");
+      warning.append(el("span", t("Updates paused. Tables and kitchen tickets may be out of date.")),
+        button(t("Refresh"), () => { void refreshBoard(); }, "pos-btn"));
+      root.append(warning);
+    }
     if (alertMsg) {
       const bar = el("div", undefined, `pos-alert ${alertMsg.kind === "error" ? "pos-alert-error" : "pos-alert-warn"}`);
       bar.setAttribute("role", "alert");

@@ -20,6 +20,8 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
   const controls = document.createElement("div");
   document.body.append(controls, host);
 
+  let boardOffline = false;
+  let boardReads = 0;
   let checkRev = 1;
   let addAttempts = 0;
   let ticketState: "sent" | "ready" | "served" = "sent";
@@ -88,6 +90,8 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
       return ok([{ id: 1, name: "Dapur Utama", config_id: [7, "Gerai Jakarta"] }]);
     }
     if (path.endsWith("/pos.restaurant.check/search_read")) {
+      boardReads++;
+      if (boardOffline) throw new TypeError("Offline");
       if (filters?.some(f => f[0] === "session_id" && f[2] === 32)) return ok([]);
       return ok(lines.length > 0 || checkRev > 1 ? [checkRow()] : []);
     }
@@ -204,11 +208,30 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
     expect(destination).toMatchObject({ tag: "pos_restaurant.terminal", params: { config_id: 7 } });
     handle.dispose(); handle = await mount(destination.params);
   }
+  // A failed refresh retains the last board and offers recovery without reloading the app.
+  boardOffline = true;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await flush();
+  expect(host.textContent).toContain("Updates paused");
+  expect(host.textContent).toContain("Meja 01");
+  boardOffline = false;
+  findBtn("Refresh").click();
+  await flush();
+  expect(host.textContent).not.toContain("Updates paused");
+
   // 1. Click Meja 01 to open check
   findBtn("Meja 01").click();
   await flush();
   expect(host.textContent).toContain("Meja 01 · rev 1");
 
+  const search = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+  search.focus();
+  const readsBeforeTyping = boardReads;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await flush();
+  expect(boardReads).toBe(readsBeforeTyping);
+  expect(document.activeElement).toBe(search);
+  search.blur();
   const symbol = currency === "USD" ? "$" : "Rp";
   expect(host.querySelector(".pos-product-price")?.textContent).toContain(symbol);
 
