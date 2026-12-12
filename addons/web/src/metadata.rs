@@ -3384,6 +3384,21 @@ async fn get_views(
             .ok_or_else(|| fail("Description collection storage overflow."))?;
     }
     admission.charge_field_catalogue(all_fields.len(), catalogue_text)?;
+    // fields_get describes writes to existing records. A create-only record form
+    // needs the field-level write mask for its draft instead. The restricted root
+    // still forbids editing persisted records and XML modifiers narrow each use.
+    let create_only = rights.create
+        && !rights.write
+        && serialized.iter().any(|view| {
+            matches!(
+                view.nodes.get(view.root as usize),
+                Some(wire::ViewNode::Form {
+                    record_mode: wire::RecordMode::Record,
+                    create: None | Some(true),
+                    ..
+                })
+            )
+        });
     let mut field_descriptions = BTreeMap::new();
     for name in all_fields {
         let field = spec
@@ -3400,6 +3415,12 @@ async fn get_views(
                     .get(&name)
                     .and_then(|description| description.get("readonly"))
                 {
+                    Some(Value::Bool(_)) if create_only => {
+                        field.readonly
+                            || !tx
+                                .has_field_access(env, model, &name, erp_sdk::FieldOp::Write)
+                                .await?
+                    }
                     Some(Value::Bool(value)) => *value,
                     _ => {
                         return Err(Error::invariant(

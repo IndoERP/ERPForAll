@@ -9,7 +9,7 @@ use std::path::Path;
 
 use erp_fields::{Cell, DateTime};
 use erp_modules::{AddonIndex, InitOptions, ModuleName, ModuleSystem};
-use erp_orm::{Command, Context, Orm, RawVals, SUPERUSER_ID};
+use erp_orm::{BeginOptions, Command, Context, OperationIdentity, Orm, RawVals, SUPERUSER_ID};
 use erp_sdk::{Domain, SearchOptions};
 use erp_testkit::{TemplateDb, TestDb, deadpool_postgres::Pool};
 
@@ -72,11 +72,20 @@ fn system(pool: Pool) -> ModuleSystem {
         .unwrap()
 }
 
+pub async fn membership_setup(orm: &Orm) -> erp_fields::Result<erp_orm::Transaction> {
+    orm.begin_opts(
+        BeginOptions::new(SUPERUSER_ID).operation_identity(OperationIdentity::generate()?),
+    )
+    .await
+}
+
 /// The normal database bootstrap creates its administrator before business addons install
 /// service accounts. This test template needs that same invariant without fixture credentials.
 async fn create_bootstrap_administrator(orm: &Orm) -> Result<(), Box<dyn std::error::Error>> {
     use erp_sdk::script::{XmlId, env_ref};
-    let mut tx = orm.begin(SUPERUSER_ID).await?;
+    let mut tx = membership_setup(orm).await?;
+    // Membership changes on a running database require the audit store.
+    tx.install_audit_schema().await?;
     let env = tx.env();
     let company = env_ref(&mut tx, &env, &XmlId::parse("base.main_company")?, true)
         .await?
@@ -134,7 +143,7 @@ fn installation_failure(error: impl std::error::Error) -> String {
     message
 }
 pub async fn demo() -> (TestDb, Orm) {
-    let db = TemplateDb::builder("erp-suite-pos:retail-demo:v4")
+    let db = TemplateDb::builder("erp-suite-pos:retail-demo:v5")
         .pool_size(8) // Parallel cashier, stock, policy resolver and durable worker transactions.
         .clone_or_init(|pool| async move {
             let system = system(pool);
