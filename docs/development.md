@@ -20,6 +20,24 @@ rules for contributions (licence, sign-off, pull requests) and the build and tes
 | `scripts/` | Helper scripts: `check.sh` (format, lints, build, tests), `web-toolchain.sh` (pinned Node and pnpm), generators and checks. |
 | `docs/` | These guides. |
 
+### Publishing documentation
+
+[GitHub Pages](https://indoerp.github.io/ERPForAll/) builds from `main` through [Documentation](https://github.com/IndoERP/ERPForAll/actions/workflows/pages.yml). The workflow tests the site, verifies the generated headings and links, builds both search indexes and deploys the artifact. The live [revision](https://indoerp.github.io/ERPForAll/revision.txt) identifies the published commit. A failed build leaves the existing site available. Run the workflow manually on `main` to republish.
+
+- Edit a guide in `docs/` or a supported README in place. `GUIDE_PATTERNS` in [doc_site_assemble.py](../scripts/doc_site_assemble.py) selects tracked public sources for `/en/next/guides/`. Use relative Markdown links to guides and images. Stage new files before previewing.
+- For the bilingual manuals, keep the page IDs and explicit heading anchors stable. Register sources in `docs/manifest.json` and the English sidebar in `docs/site-navigation.json`. Translations in `docs/i18n/id/` share the English page ID.
+- Use the pinned tools from the repository root. Serve the generated directory under `/ERPForAll/` or set `DOC_SITE_BASE=/` for a root preview. Keep generated files out of Git.
+
+```sh
+scripts/web-toolchain.sh install
+eval "$(scripts/web-toolchain.sh env)"
+pnpm --dir site install --frozen-lockfile --ignore-scripts
+pnpm --dir site run licenses
+pnpm --dir site test
+python3 -I scripts/test-doc-site.py
+DOC_SITE_URL=https://indoerp.github.io DOC_SITE_BASE=/ERPForAll scripts/build-doc-site.sh
+```
+
 ### Maintaining guided setup
 
 The `--setup` entry point in [install.sh](../scripts/install.sh) starts [manager.py](../scripts/setup/manager.py) in isolated Python mode. The loopback server serves the browser assets in `scripts/setup/`. The wizard uses the published application image. For changes to native code or addon data in a checkout, use [source installation](install.md#source-installation).

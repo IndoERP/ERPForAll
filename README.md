@@ -10,7 +10,7 @@
 <p align="center">Follow a sale from the first opportunity to the payment, receive goods against a purchase order, or close a retail shift and trace its journal entry. Teams share the same documents through role- and company-scoped views.</p>
 
 <p align="center"><strong><a href="#guided-setup">Guided setup</a> · <a href="#linux-binary">Install the Linux binary</a> · <a href="#docker">Run with Docker</a> · <a href="#source">Build from source</a></strong></p>
-<p align="center"><a href="https://github.com/IndoERP/ERPForAll/releases">Releases</a> · <a href="docs/README.md">Documentation</a> · <a href="#screenshot-gallery">Screenshots</a> · <a href="https://github.com/IndoERP/erpforall-portal">Customer portal</a></p>
+<p align="center"><a href="https://github.com/IndoERP/ERPForAll/releases">Releases</a> · <a href="https://indoerp.github.io/ERPForAll/en/">Documentation</a> · <a href="docs/README.md">Guide index</a> · <a href="#screenshot-gallery">Screenshots</a> · <a href="https://github.com/IndoERP/erpforall-portal">Customer portal</a></p>
 
 [![ERPForAll app launcher in dark mode](docs/showcase/current/workspace-dark.jpg)](docs/showcase/current/workspace-dark.jpg)
 

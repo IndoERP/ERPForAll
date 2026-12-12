@@ -1,6 +1,6 @@
 # ERPForAll documentation
 
-Start with the instructions for your checkout. The [published documentation site](https://indoerp.github.io/ERPForAll/) also has searchable English and Indonesian manuals. Its development snapshot can differ from `main`.
+[Search the documentation](https://indoerp.github.io/ERPForAll/en/) or open the [Indonesian user manual](https://indoerp.github.io/ERPForAll/id/next/user/operations-guide/). The site publishes the guides from `main` alongside the English and Indonesian manuals. For an older release, check the instructions at its Git tag.
 
 ## Install and sign in
 

@@ -1,0 +1,3 @@
+# Only the pinned documentation tooling; permit no dependency lifecycle scripts.
+packages: []
+onlyBuiltDependencies: []
