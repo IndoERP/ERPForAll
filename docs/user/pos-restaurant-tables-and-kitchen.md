@@ -34,6 +34,7 @@ Before opening service, a Retail Manager sets up the dining layout under **Point
 2. **Dining Tables**: Add tables under each floor with their table name/number and seating capacity (such as *Meja Kopi 01*, *Meja Kopi 02*, 2 seats).
 3. **Preparation Stations**: Define kitchen or bar stations (for example, *Hot Kitchen*, *Bar / Espresso*) so order lines route to the right preparation queue.
 
+<a id="arrange-tables"></a>
 ### Arrange tables
 
 A manager can prepare the room before opening a shift. In **Floor & Kitchen**, select a floor and choose **Arrange tables**. Drag a table or select it and tap a free spot. **Snap to grid** helps line up a row. Use the corner handle to resize a table, or type its width and height. Round and square tables keep equal sides. For longer tables, choose a rectangle or oval.

@@ -8,7 +8,7 @@ kind: "task"
 module: "pos_restaurant"
 version: "next"
 lang: "id"
-source_hash: "ca3bb7dde8dafa4011c53d8feec8f1e8c2de8c20c84a8ec0b94a9d5f50fdb3f7"
+source_hash: "92837765313cac1f78872b5a94d3481a3a15b6f39d6e429f5a8da1e2bf7cf57d"
 models: []
 rpc: []
 spec_ids: []
@@ -35,6 +35,7 @@ Sebelum layanan dimulai, Manajer Ritel menyiapkan tata letak restoran melalui **
 2. **Dining Tables**: Tambahkan meja pada setiap lantai lengkap dengan nama/nomor meja dan kapasitas kursi (seperti *Meja Kopi 01*, *Meja Kopi 02*, kapasitas 2 kursi).
 3. **Preparation Stations**: Tentukan stasiun dapur atau bar (misalnya *Dapur Panas*, *Bar / Kopi*) agar setiap baris pesanan diteruskan ke antrean persiapan yang tepat.
 
+<a id="arrange-tables"></a>
 ### Menata meja
 
 Manajer bisa menyiapkan denah sebelum membuka shift. Di **Restoran & Dapur**, pilih lantai lalu tekan **Atur meja**. Seret meja ke posisi yang diinginkan, atau pilih meja lalu ketuk tempat kosong. Aktifkan **Ikuti kisi** untuk merapikan barisan. Tarik sudut meja atau isi lebar dan tingginya. Meja bulat dan persegi selalu memiliki sisi yang sama panjang. Untuk meja panjang, pilih persegi panjang atau oval.
