@@ -1475,6 +1475,7 @@ fn definition_lines(
     parent: Option<usize>,
     values: &[BTreeMap<usize, Values>],
     money: (u32, Option<i64>),
+    requested: &dyn Fn(&LineId) -> bool,
     out: &mut Vec<Line>,
 ) {
     let empty = Values::new();
@@ -1510,18 +1511,24 @@ fn definition_lines(
             LineKind::Section,
             line_cells(l, &id),
         );
+        // Section descendants have already been evaluated for all periods. Emit requested
+        // sections now, leaving only record groups for the runtime's bounded page loader.
         let has_children = !line.children.is_empty();
-        match line.foldable {
-            Foldable::Always if has_children => {
-                shown.unfolded = true;
-                out.push(shown);
-                definition_lines(def, &id, Some(l), values, money, out);
-            }
-            Foldable::Never => out.push(shown),
-            Foldable::Always | Foldable::OnDemand => {
-                shown.unfoldable = has_children || !line.group.is_empty();
-                out.push(shown);
-            }
+        let open = has_children
+            && match line.foldable {
+                Foldable::Always => true,
+                Foldable::OnDemand => requested(&id),
+                Foldable::Never => false,
+            };
+        shown.unfoldable = match line.foldable {
+            Foldable::Never => false,
+            Foldable::Always => !has_children && !line.group.is_empty(),
+            Foldable::OnDemand => has_children || !line.group.is_empty(),
+        };
+        shown.unfolded = open;
+        out.push(shown);
+        if open {
+            definition_lines(def, &id, Some(l), values, money, requested, out);
         }
     }
 }
@@ -1530,7 +1537,15 @@ async fn top_lines(cx: &mut ReportCx<'_>, def: &ReportDef, options: &Options) ->
     let money = money(cx, def, options).await?;
     let (values, hidden) = top_values(cx, def, options).await?;
     let mut lines = Vec::new();
-    definition_lines(def, &LineId::root(def.id), None, &values, money, &mut lines);
+    definition_lines(
+        def,
+        &LineId::root(def.id),
+        None,
+        &values,
+        money,
+        &|id| options.unfold_all || options.unfolded.contains(id),
+        &mut lines,
+    );
     let mut expansion = Expansion::new(lines);
     expansion.hidden = hidden.iter().map(|l| def.lines[*l].name.clone()).collect();
     Ok(expansion)
@@ -1592,7 +1607,15 @@ async fn expand(
         let money = money(cx, def, options).await?;
         let (values, _) = top_values(cx, def, options).await?;
         let mut lines = Vec::new();
-        definition_lines(def, id, Some(located.line), &values, money, &mut lines);
+        definition_lines(
+            def,
+            id,
+            Some(located.line),
+            &values,
+            money,
+            &|id| options.unfold_all || options.unfolded.contains(id),
+            &mut lines,
+        );
         return Ok(Expansion::new(lines));
     }
     let group = line
@@ -1743,6 +1766,9 @@ async fn expand(
             .filtered_access(cx.tx(), Operation::Read)
             .await?;
         if !visible.is_empty() {
+            // filtered_access keeps the original prefetch set. A computed display name may
+            // otherwise read a denied companion while computing labels for permitted rows.
+            let visible = visible.browse_ids(visible.rec_ids().iter().copied());
             let shown = visible.values(cx.tx(), "display_name").await?;
             for (n, value) in visible.ids().into_iter().zip(shown) {
                 let Value::Str(name) = value else {
