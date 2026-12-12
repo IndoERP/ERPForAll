@@ -1,6 +1,8 @@
-# Point of Sale backend
+# Point of Sale
 
-Install `point_of_sale` to enable register operations, Promotion Manager and Membership. Add `pos_restaurant` for table service. **Point of Sale → Dashboard** shows active registers in the selected company. Each card shows the shift and cashier visible to the current user, sales and refunds for the business day by currency, and the last closing variance. Select a figure to see its receipts or closing shift. An idle register shows its next scheduled shift or its last closed shift when available.
+Choose **Retail** in [Guided setup](../../docs/install.md#choose-your-starting-applications) or install `point_of_sale` for register operations, Promotion Manager and Membership. Choose **Food & beverage** or add `pos_restaurant` for table service. Configure the register, payment methods and shifts before taking payments.
+
+**Point of Sale → Dashboard** shows active registers in the selected company. Each card shows the shift and cashier visible to the current user, sales and refunds for the business day by currency, and the last closing variance. Select a figure to see its receipts or closing shift. An idle register shows its next scheduled shift or its last closed shift when available.
 
 Use **Terminal** to open or resume a shift and take payments. In both the retail and restaurant terminals, **Switch register** selects another register in the current company. **Back to dashboard** returns to the register cards. Managers maintain register settings under **Configuration → Registers**.
 
@@ -13,6 +15,13 @@ Use **Terminal** to open or resume a shift and take payments. In both the retail
 5. Schedule a shift, assign its cashier and opening float, then open it. Cash movements require a reason. At close, enter the physical count. A manager must explain a discrepancy that exceeds tolerance.
 
 When demo data is enabled, the two example IDR registers are in Jakarta and Bandung. The demo member earns 10 points on a Rp100,000 sale in Jakarta. In Bandung the member exchanges 5 points for a Rp500 voucher and spends it with Rp49,500 cash on a Rp50,000 purchase. The two closed shifts and their settlement documents can be inspected alongside two scheduled shifts for practice. The Jakarta campaign has an optional `DEMO10` promotion code. All menus use the native ERP back office.
+
+## Choose a shift
+
+1. Open **Terminal** in the intended company. Use **Switch register** to change registers. Times follow the user's configured time zone.
+2. If the register has several scheduled shifts, use **Choose a shift**. Check the dates, cashier, shift name and opening cash. One eligible scheduled shift is preselected.
+3. Select **Open Shift** while connected. If you already have a shift open, choose **Resume Shift**. If the register is occupied or no shift is assigned to you, ask the manager to check the schedule.
+4. At closing, compare the counted cash with the expected amount and inspect the variance on **Dashboard**. [Example closing screen](../../docs/showcase/current/pos-close.jpg).
 
 ## JSON-2 v1
 

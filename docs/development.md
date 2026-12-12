@@ -10,7 +10,7 @@ rules for contributions (licence, sign-off, pull requests) and the build and tes
 | Path | What is in it |
 |---|---|
 | `crates/` | The Rust framework, one crate per concern (below). |
-| `addons/` | Addons that ship in this repository: `base`, `web`, `uom`, `product`, `contacts`, `mail`, the stock family, a theme, and `sample_library` (a data-only example). |
+| `addons/` | The [addon catalog](../addons/README.md) lists business apps, automatic integrations, view types and examples such as `sample_library`. |
 | `web/` | The web client runtime ("Elang") as a pnpm workspace: `src/` (runtime), `packages/`, `tests/`, `scripts/`, `vendor/` (vendored web libraries). The client side of each addon lives next to the addon, in `addons/<name>/static/`. |
 | `examples/` | Sample addons built as WebAssembly components (`examples/wasm`). |
 | `wit/` | The WebAssembly interface (WIT) that addon components implement, with its golden files. |
@@ -19,6 +19,23 @@ rules for contributions (licence, sign-off, pull requests) and the build and tes
 | `testdata/` | Shared fixtures used by tests. |
 | `scripts/` | Helper scripts: `check.sh` (format, lints, build, tests), `web-toolchain.sh` (pinned Node and pnpm), generators and checks. |
 | `docs/` | These guides. |
+
+### Maintaining guided setup
+
+The `--setup` entry point in [install.sh](../scripts/install.sh) starts [manager.py](../scripts/setup/manager.py) in isolated Python mode. The loopback server serves the browser assets in `scripts/setup/`. The wizard uses the published application image. For changes to native code or addon data in a checkout, use [source installation](install.md#source-installation).
+
+- `APPS` maps module IDs to labels. `PRESETS` selects starting apps by industry. `plan` validates the choice independently of the browser. `install_modules` adds the web client and selected cross-app integrations.
+- [install-docker.sh](../scripts/install-docker.sh) records the initial choices and image digest. A restart must preserve them. After first startup, `company_setup` writes the company and partner through the authenticated ERP API and reads them back.
+- Keep the [preset table](install.md#choose-your-starting-applications) and [catalog](../addons/README.md) aligned with the manifests. Exercise the offline checks from the repository root.
+
+```sh
+python3 -I scripts/test-setup.py
+bash scripts/test-install-modes.sh
+bash scripts/test-install-profile.sh
+node --check scripts/setup/setup.js
+```
+
+For a browser check, use a disposable workspace with synthetic data. Verify the selected company and installed apps, stop it, back it up, restore to a second ID and port and check the copy independently. Keep both the launch file and backups private.
 
 ### Crates
 
@@ -1006,7 +1023,7 @@ Graph SVG export uses the chart and applied filters already on screen.
 
 ### Maps and period grids
 
-Install `web_map` to switch from the Contacts directory to Map. Mark a contact as having coordinates
+See the [user walkthrough](workspace.md) for the end-to-end checks. Install `web_map` to switch from the Contacts directory to Map. Mark a contact as having coordinates
 and enter its latitude and longitude on the Details tab. With Accounting installed, `account_map`
 adds the same switch to Customers and Vendors. Their usual filters and record rules still apply.
 Contact Map also opens the located contacts directly.
@@ -1187,6 +1204,8 @@ node web/scripts/browser-oidc-keycloak.mjs < /private/fixture/oidc-input.json
 - LDAP. Add directory sign-in and identity mapping with an explicit group and company policy.
 
 ### Extend the native AI Assistant
+
+For browser controls, follow [screen action registration](#let-the-assistant-offer-a-screen-control). For provider setup, see [routes and budgets](deployment.md#ai-assistant-and-implementation-projects).
 
 A trusted native addon can contribute a Markdown skill and a callable ERP operation independently. A skill guides the model for a relevant question. A tool reads or changes ERP state through the normal RPC action path.
 

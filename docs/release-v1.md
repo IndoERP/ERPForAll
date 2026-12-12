@@ -7,6 +7,18 @@ pre-release and GHCR image. Ordinary pull requests, pushes to main and
 untrusted branches never publish RCs. No full workspace test runs in this
 RC pipeline. The stable release process remains separate.
 
+## Install RC.3
+
+[GitHub prerelease v1.0.0-rc.3](https://github.com/IndoERP/ERPForAll/releases/tag/v1.0.0-rc.3) is built from [`808b0234`](https://github.com/IndoERP/ERPForAll/commit/808b0234232d13fddd12b33eab99a12326f7759f). It includes [Map, Period Grid, dashboard customization and AI screen suggestions](workspace.md).
+
+| Goal | Command from a checkout of `main` |
+| --- | --- |
+| Install the native Linux bundle | `scripts/install.sh --binary --tag v1.0.0-rc.3` |
+| Pin the Docker application image | `scripts/install.sh --docker --tag 1.0.0-rc.3` |
+| Run the newer setup wizard | `scripts/install.sh --setup` |
+
+Pick one path for a fresh installation. The two tags differ by the leading `v`. The archive names contain the build SHA. The six downloads comprise the native archive, source archive, two metadata files, validation receipt and checksums. The wizard and Docker module selection flags were added in [`5f247c06`](https://github.com/IndoERP/ERPForAll/commit/5f247c060304d653ee81b08c63610e7b36b84158) after RC.3. The wizard resolves the rolling `rc` image on first installation. Use the Docker command above when the exact version matters.
+
 ## Scope and gates
 
 - The self-hosted test job always uses the exact package set in
@@ -85,8 +97,7 @@ image and completing that draft. Existing versioned images are preserved.
 If publication succeeds but rolling alias update fails, the versioned
 release and image remain valid; inspect and repair the alias separately.
 The image is built against Debian bookworm; check native runtime library
-compatibility on other distributions. Use an isolated PostgreSQL 18
-database and [deployment.md](deployment.md).
+compatibility on other distributions. For evaluation, use an isolated PostgreSQL 18 or 19 database. See the [deployment guide](deployment.md).
 
 ## Stable v1.0.0 (separate)
 

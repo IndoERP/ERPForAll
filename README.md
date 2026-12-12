@@ -10,15 +10,17 @@
 <p align="center">Follow a sale from the first opportunity to the payment, receive goods against a purchase order, or close a retail shift and trace its journal entry. Teams share the same documents through role- and company-scoped views.</p>
 
 <p align="center"><strong><a href="#guided-setup">Guided setup</a> · <a href="#linux-binary">Install the Linux binary</a> · <a href="#docker">Run with Docker</a> · <a href="#source">Build from source</a></strong></p>
-<p align="center"><a href="https://github.com/IndoERP/ERPForAll/releases">Releases</a> · <a href="https://indoerp.github.io/ERPForAll/">Documentation</a> · <a href="#screenshot-gallery">Screenshots</a> · <a href="https://github.com/IndoERP/erpforall-portal">Customer portal</a></p>
+<p align="center"><a href="https://github.com/IndoERP/ERPForAll/releases">Releases</a> · <a href="docs/README.md">Documentation</a> · <a href="#screenshot-gallery">Screenshots</a> · <a href="https://github.com/IndoERP/erpforall-portal">Customer portal</a></p>
 
 [![ERPForAll app launcher in dark mode](docs/showcase/current/workspace-dark.jpg)](docs/showcase/current/workspace-dark.jpg)
 
 ERPForAll is in early development. Use the demo to explore workflows and evaluate addons. The project is available under your choice of the MIT or Apache 2.0 license.
 
+**[v1.0.0-rc.3](https://github.com/IndoERP/ERPForAll/releases/tag/v1.0.0-rc.3)** includes Map, Period Grid and AI screen suggestions. The [setup wizard and database manager](docs/install.md#guided-setup-and-database-manager) run from `main` and can install the published image. For a reproducible install, [pin a release](docs/release-v1.md#install-rc3).
+
 ## Get started
 
-Set up a clean company or explore a demo. The default local workspace opens at **<http://127.0.0.1:8069/erp>**.
+Set up a clean company or explore a demo. The default local workspace opens at **<http://127.0.0.1:8069/erp>**. [Find your initial password](#first-sign-in).
 
 | Install with | Choose this when | What you need |
 | --- | --- | --- |
@@ -31,16 +33,18 @@ PostgreSQL 18 is the default for a new managed database. Choose PostgreSQL 19 in
 
 ### Guided setup
 
-From a checkout of `main` on Linux or macOS, run the local setup wizard.
+On Linux or macOS, start Docker and run the following commands. If you already have a current checkout of `main`, run the last command from its root.
 
 ```sh
+git clone --depth 1 --branch main https://github.com/IndoERP/ERPForAll.git
+cd ERPForAll
 scripts/install.sh --setup
 ```
 
-Choose **Simple** for an industry preset or **Advanced** to select apps and the PostgreSQL version.
-Review the company name, time zone, local port and sample data before installing.
-The wizard uses the public Docker image. No local compilation is required.
-Return to **Databases** to open, stop, back up or duplicate a workspace.
+Choose **Simple** for services, retail, distribution, manufacturing, food and beverage, or a minimal workspace. **Advanced** lets you pick from 25 applications and choose PostgreSQL 18 or 19. Review the company name, time zone and local port. Leave **Include sample data** off for a clean start.
+
+Select **Install workspace**. The wizard starts the public Docker image, installs the apps and verifies the company details. No local compilation is required. Reopen the wizard to manage the databases it created, including backups and restoring a separate copy.
+
 [Setup and database manager guide](docs/install.md#guided-setup-and-database-manager) · [Preview the wizard](docs/showcase/current/guided-setup.png)
 
 ### Linux binary
@@ -58,7 +62,7 @@ To install a particular candidate, add `--tag TAG` using a tag from [GitHub Rele
 
 ### Docker
 
-The installer pulls the ERPForAll image from GHCR and starts it alongside your selected PostgreSQL version (18 by default). The demo opens with Contacts. Add more applications from **Apps**. The database and configuration persist across restarts.
+The installer pulls the ERPForAll image from GHCR and starts it alongside your selected PostgreSQL version (18 by default). The default demo includes Contacts. For a fresh company, use [`--modules` and `--without-demo`](docs/docker-image.md#choose-the-initial-apps). The database and configuration persist across restarts.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/IndoERP/ERPForAll/main/scripts/install-docker.sh &&
@@ -77,20 +81,31 @@ scripts/install.sh --source
 
 The installer builds the CLI and browser assets. It uses the Rust version pinned in the checkout and installs the project's Node.js and pnpm toolchain. [Source prerequisites and build profiles](docs/install.md#source-installation)
 
-**First sign-in.** Open the workspace and sign in as `admin`. Read the generated password from the private file for your installation. The default paths are `~/.erpforall/binary/private/admin-password`, `~/.erpforall/docker/private/admin-password` and `~/.erpforall/local/private/admin-password`, respectively. The demo listens on loopback. For a shared deployment, configure HTTPS, separate database roles and backups using the [deployment guide](docs/deployment.md).
+### First sign-in
+
+Use **Open ERP** in the wizard or open the local URL printed by your installer. Sign in as `admin` using the initial password in the corresponding private file.
+
+| Installation | Default password file |
+| --- | --- |
+| Guided setup | `~/.erpforall/manager/databases/<id>/instance/private/admin-password` |
+| Linux binary | `~/.erpforall/binary/private/admin-password` |
+| Docker script | `~/.erpforall/docker/private/admin-password` |
+| Source | `~/.erpforall/local/private/admin-password` |
+
+Change the initial password. For a shared deployment, configure HTTPS, separate database roles and backups using the [deployment guide](docs/deployment.md).
 
 ## What works today
 
-The repository ships 100 addons, including business applications, integrations and developer examples. Open **Apps** to install the workflows your team needs. For example, start with Purchase to compare quotations. Add Purchase Stock to receive an order, then Purchase Bill Matching to compare the order, receipt and vendor bill. [Business addons](addons/)
+The [addon catalog](addons/README.md) lists 103 addons, including applications, integrations and developer examples. Each database has its own selection. Open **Apps** to install the workflows your team needs. For example, start with Purchase to compare quotations. Add Purchase Stock to receive an order, then Purchase Bill Matching to compare the order, receipt and vendor bill.
 
 ### Sales, marketing and customer service
 
 | Workflow | What a team can do |
 | --- | --- |
 | CRM and Sales | Qualify a lead, move the opportunity through its stages and create a quotation. Follow the confirmed order through delivery, invoicing and payment with the Sales connectors. [CRM](addons/crm/) · [Sales and CRM](addons/sale_crm/) |
-| Email marketing | Collect opt-ins, choose an audience and schedule a mailing through the company's SMTP relay. Review sends, opens, tracked clicks and unsubscribes by campaign. [Email marketing guide](docs/email-marketing.md) |
+| Email marketing | Collect opt-ins, choose an audience and schedule a mailing through the company's SMTP relay. Compare daily sends, opens, tracked clicks and unsubscribes by campaign in Period Grid. [Email marketing guide](docs/email-marketing.md) |
 | Helpdesk and customer portal | Route tickets by team and specialty, track service deadlines, and keep customer replies separate from internal notes. Customers can open a ticket, send attachments and read agent replies in the separately deployed portal. [Helpdesk guide](docs/helpdesk.md) · [Customer portal](https://github.com/IndoERP/erpforall-portal) |
-| Point of Sale | Open a shift, apply a promotion or membership reward, issue the receipt and reconcile counted cash at closing. The Restaurant addon adds table orders, kitchen preparation and split bills. [Point of Sale](addons/point_of_sale/) · [Restaurant](addons/pos_restaurant/) |
+| Point of Sale | Open a shift, apply a promotion or membership reward, issue the receipt and reconcile counted cash at closing. The Restaurant addon adds table orders, kitchen preparation and split bills. [Shift selection and checkout](addons/point_of_sale/README.md#choose-a-shift) · [Restaurant](addons/pos_restaurant/) |
 
 ### Supply, manufacturing and finance
 
@@ -99,22 +114,36 @@ The repository ships 100 addons, including business applications, integrations a
 | Purchasing | Approve a purchase request to reserve budget, compare supplier quotations and confirm an order. Match billed quantities against the order and receipts, then check the vendor bill's payment status from the order. [Budget reservations](docs/purchase-budget-reservations.md) · [Three-Way Match](addons/purchase_three_way_match/) · [Payment status](docs/purchase-payment-status.md) |
 | Inventory | Receive, transfer and deliver stock. Use Stock Barcode to scan receipts or count inventory, and Stock Card to trace a product's opening balance, movements and closing quantity for a warehouse. [Stock Barcode](addons/stock_barcode/) · [Stock Card](addons/stock_card/) |
 | Manufacturing | Choose an effective bill of materials or recipe, release the order and record component consumption and finished output. The Manufacturing Suite adds capacity planning, shop-floor barcode entry, inspection, subcontracting and lot traceability. [Manufacturing guide](docs/manufacturing.md) |
-| Accounting and reporting | Allocate a vendor bill across cost centers and projects, post it, and match its payment on a bank statement. Review aged receivables and the trial balance. At period close, post due deferrals in a batch and reconcile remaining balances to journal entries as of a chosen date. [Deferrals](docs/feature-settings.md#deferrals) · [Analytic dimensions](docs/analytic-dimensions.md) · [Financial reports](addons/account_reporting/) |
+| Accounting and reporting | Allocate a vendor bill across cost centers and projects, post it, and match its payment on a bank statement. Review aged receivables and the trial balance. At period close, post due deferrals in a batch and reconcile remaining balances to journal entries as of a chosen date. [Deferrals](docs/feature-settings.md#deferrals) · [Analytic dimensions](docs/analytic-dimensions.md) · [Financial reports](docs/workspace.md#check-a-financial-report) |
 
 ### People, projects and shared records
 
 | Workflow | What a team can do |
 | --- | --- |
-| Recruitment and onboarding | Publish a position on the careers portal, accept a CV, move the applicant to interview and record the hire. Assign onboarding tasks with owners and due dates. [Recruitment](addons/hr_recruitment/) · [Careers portal](https://github.com/IndoERP/erpforall-portal) |
+| Recruitment and onboarding | Publish a position on the careers portal, accept a CV, move the applicant to interview and record the hire. Assign onboarding tasks with owners and due dates. [Recruitment and onboarding](docs/workforce.md#recruitment-and-onboarding) · [Careers portal](https://github.com/IndoERP/erpforall-portal) |
 | Employees, attendance and leave | Find an employee in the org chart and plan their shifts. Employees check in and out, including overnight shifts. HR can correct an interval with a reason and review its history. Leave requests go to the approver. [Attendance](docs/hr-attendance.md) · [Workforce guide](docs/workforce.md) |
 | Payroll | Assign a salary structure to employment contracts, calculate a batch, review payslips and approve pay. Payroll Accounting posts the approved batch to a journal. Indonesian payroll rules and bank exports are separate addons. [Payroll guide](docs/payroll.md) |
 | Projects, timesheets and expenses | Plan project tasks, submit a weekly timesheet and review it as the employee's manager. With Billable Timesheets, approved service time can be billed. Employees can submit expense claims with receipts for approval and reimbursement. [Timesheets](docs/timesheets.md) · [Expenses](docs/expenses.md) |
 | Documents, signatures and approvals | Organize files in workspaces and link them to business records. Assign PDF fields to signers and retain the completed document and evidence. Route business changes for approval and use Chatter for conversations on the record. [Documents and Sign](docs/documents-and-sign.md) · [Approvals](addons/approvals/) |
-| AI Assistant | Explore ERP data within the signed-in user's permissions, chart the results in Canvas and save an insight that can be reopened against its source records. [AI Assistant](addons/ai_base/) |
+
+### Explore records and work with AI
+
+| Task | Where to start |
+| --- | --- |
+| Find partners on a map | Mark verified coordinates on a contact. Switch to Map in Contacts, Customers or Vendors. [Map instructions](docs/workspace.md#locate-customers-and-vendors) |
+| Compare periods | Check monthly sales targets by salesperson and currency or daily campaign metrics. Planners can edit weekly forecasts in Manufacturing. [Period Grid](docs/workspace.md#compare-periods) |
+| Customize a dashboard | Drag cards, move them by keyboard or give a chart a full row. Save a layout for your company selection on this device. [Dashboard controls](docs/workspace.md#arrange-a-dashboard) |
+| Work with the assistant | Press `/` to find a local action, review suggested view changes, or explore the answer in Canvas. [Assistant walkthrough](docs/workspace.md#work-with-the-assistant) · [Provider setup](docs/deployment.md#ai-assistant-and-implementation-projects) |
 
 ## Screenshot gallery
 
-The staff workspace below uses dark mode and the bundled demo records. The public support center is the separate Next.js and Svelte portal. Select an image to view it at full resolution.
+The setup wizard previews a new company. The staff screens use dark mode and demo records. The public support center is the separate Next.js and Svelte portal. Select an image to view it at full resolution.
+
+### Setup preview
+
+Preview the initial app selection while choosing an industry. Review the setup before creating a database.
+
+[![Guided setup with a professional services preset and six initial applications](docs/showcase/current/guided-setup.png)](docs/showcase/current/guided-setup.png)
 
 ### Sales pipeline
 
