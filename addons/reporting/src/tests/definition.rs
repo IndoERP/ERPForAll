@@ -119,3 +119,30 @@ fn requested_sections_reuse_the_evaluated_tree_and_preserve_visibility() {
     assert!(!rows[4].unfolded && rows[4].unfoldable);
     assert_eq!(render(&|_| true).last().unwrap().name, "LAST");
 }
+
+#[test]
+fn grouped_values_preserve_offsets_nulls_and_typed_comparison_keys() {
+    let groups = Groups::from_rows(
+        vec!["bucket".to_owned()],
+        vec!["qty:sum".to_owned(), "__count".to_owned()],
+        vec![
+            vec![GroupValue::Null, GroupValue::Int(5), GroupValue::Int(2)],
+            vec![GroupValue::Int(0), GroupValue::Null, GroupValue::Int(1)],
+            vec![GroupValue::Int(8), GroupValue::Int(-3), GroupValue::Int(6)],
+        ],
+    )
+    .unwrap();
+    let group = GroupField {
+        name: "bucket".to_owned(),
+        comodel: None,
+        integer: true,
+    };
+    let labels = ["qty", "count"];
+    let indexed = rows_by_key(&groups, &labels, &group).unwrap();
+    assert_eq!(indexed[&Key::Int(None)]["qty"], Some(Decimal::from(5)));
+    assert_eq!(indexed[&Key::Int(Some(0))]["qty"], Some(Decimal::ZERO));
+    let last = group_values(&groups, &labels, 2).unwrap();
+    assert_eq!(last, indexed[&Key::Int(Some(8))]);
+    assert_eq!(last["qty"], Some(Decimal::from(-3)));
+    assert_eq!(last["count"], Some(Decimal::from(6)));
+}

@@ -939,7 +939,7 @@ const SPEC: ProviderSpec = ProviderSpec::new(DEFINITION, 1);
 type Values = BTreeMap<String, Option<Decimal>>;
 
 /// A group key of one segment.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Id(Option<i64>),
     Text(Option<String>),
@@ -1552,24 +1552,34 @@ async fn top_lines(cx: &mut ReportCx<'_>, def: &ReportDef, options: &Options) ->
 }
 
 /// One row per key of `field`: label -> value, in `groups` (key column first).
+/// Read a grouped row directly from the ORM columns. The first column is the group key.
+fn group_values(groups: &Groups, labels: &[&str], row: usize) -> Result<Values> {
+    labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| {
+            Ok((
+                (*label).to_owned(),
+                Some(numeric(groups.column(i + 1).get(row))?),
+            ))
+        })
+        .collect()
+}
+
 fn rows_by_key(
     groups: &Groups,
     labels: &[&str],
     group: &GroupField,
-) -> Result<BTreeMap<String, Values>> {
-    let mut out = BTreeMap::new();
-    for row in groups.rows() {
-        let first = row
-            .first()
-            .ok_or_else(|| Error::internal("reporting: a group row without its key"))?;
-        let key = Key::of(first, group.comodel.is_some(), group.integer)?;
-        let mut values = Values::new();
-        for (i, label) in labels.iter().enumerate() {
-            values.insert((*label).to_owned(), Some(numeric(row.get(i + 1))?));
-        }
-        out.insert(format!("{key:?}"), values);
-    }
-    Ok(out)
+) -> Result<BTreeMap<Key, Values>> {
+    groups
+        .column(0)
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let key = Key::of(value, group.comodel.is_some(), group.integer)?;
+            Ok((key, group_values(groups, labels, i)?))
+        })
+        .collect()
 }
 
 // check_line requires the same model, domain and date field. Only date scope may differ.
@@ -1703,13 +1713,19 @@ async fn expand(
     let offset = usize::try_from(page.offset).map_err(|_| bad("The page offset is too large."))?;
     let keys: &[Key] = loaded.get(offset..).unwrap_or(&[]);
 
-    let mut per_group: Vec<BTreeMap<String, Values>> = Vec::with_capacity(domains.len());
+    // Single-period pages already have their values in display order. Only comparison
+    // scopes and native expressions need a join by key.
+    let direct = reuse_page && natives(line).next().is_none();
+    let mut per_group = Vec::with_capacity(domains.len());
     for scopes in &domains {
+        if direct {
+            break;
+        }
         if reuse_page {
             per_group.push(rows_by_key(&paged, &labels, group)?);
             continue;
         }
-        let mut values = BTreeMap::<String, Values>::new();
+        let mut values = BTreeMap::<Key, Values>::new();
         for batch in scope_batches(&found) {
             let domain = scopes[batch[0]].clone() & in_domain(&group.name, keys)?;
             let batch_specs: Vec<String> = batch.iter().map(|i| specs[*i].clone()).collect();
@@ -1745,7 +1761,7 @@ async fn expand(
                 & in_domain(&group.name, keys)?;
             let found = native(cx, function, options, nagg, domain, Some(&group.name)).await?;
             for (key, value) in found {
-                rows.entry(format!("{:?}", Key::Id(key)))
+                rows.entry(Key::Id(key))
                     .or_insert_with(|| zeros(&labels))
                     .insert(label.to_owned(), Some(value));
             }
@@ -1783,14 +1799,14 @@ async fn expand(
     let last = depth + 1 >= line.group.len();
     let mut lines = Vec::with_capacity(keys.len() + 1);
     for (index, key) in keys.iter().enumerate() {
-        let mut values: Vec<Values> = per_group
-            .iter()
-            .map(|g| {
-                g.get(&format!("{key:?}"))
-                    .cloned()
-                    .unwrap_or_else(|| zeros(&labels))
-            })
-            .collect();
+        let mut values: Vec<Values> = if direct {
+            vec![group_values(&paged, &labels, offset + index)?]
+        } else {
+            per_group
+                .iter_mut()
+                .map(|g| g.remove(key).unwrap_or_else(|| zeros(&labels)))
+                .collect()
+        };
         for v in &mut values {
             for label in &native_labels {
                 v.entry((*label).to_owned()).or_insert(Some(Decimal::ZERO));
@@ -1845,24 +1861,19 @@ async fn expand(
         let domain_of = |a: &Agg, g: usize| -> Result<Domain> {
             Ok(scope(&env, a, options, g)? & parent_keys.clone())
         };
+        // Use the same typed complement for aggregates and native functions. This
+        // includes a NULL group exactly when it is not on any page loaded so far.
+        let unseen = !in_domain(&group.name, &loaded)?;
+        let batches = scope_batches(&found);
         for (g, scopes) in domains.iter().enumerate() {
             let mut rest = Values::new();
-            for batch in scope_batches(&found) {
-                let domain = &scopes[batch[0]];
-                let batch_specs: Vec<String> = batch.iter().map(|i| specs[*i].clone()).collect();
-                let whole = records
-                    ._read_group(
-                        cx.tx(),
-                        ReadGroup::new(domain.clone()).aggregates(batch_specs.clone()),
-                    )
-                    .await?;
-                let seen = ReadGroup::new(domain.clone() & in_domain(&group.name, &loaded)?)
-                    .aggregates(batch_specs);
-                let seen = records._read_group(cx.tx(), seen).await?;
+            for batch in &batches {
+                let domain = scopes[batch[0]].clone() & unseen.clone();
+                let query =
+                    ReadGroup::new(domain).aggregates(batch.iter().map(|i| specs[*i].clone()));
+                let remaining = records._read_group(cx.tx(), query).await?;
                 for (column, index) in batch.iter().enumerate() {
-                    let left = numeric(whole.column(column).first())?
-                        .checked_sub(numeric(seen.column(column).first())?)
-                        .ok_or_else(|| bad("A remaining sum is too large."))?;
+                    let left = numeric(remaining.column(column).first())?;
                     rest.insert(labels[*index].to_owned(), Some(left));
                 }
             }
@@ -1870,7 +1881,7 @@ async fn expand(
                 // A native function owns its precision/nonlinear total boundary. Evaluate
                 // the remaining source pool directly, rather than subtract rounded answers.
                 // Typed inversion includes/excludes NULL keys exactly as loaded membership.
-                let remaining = domain_of(nagg, g)? & !in_domain(&group.name, &loaded)?;
+                let remaining = domain_of(nagg, g)? & unseen.clone();
                 let remaining = native(cx, function, options, nagg, remaining, None).await?;
                 rest.insert(label.to_owned(), Some(sum_of(&remaining)?));
             }
