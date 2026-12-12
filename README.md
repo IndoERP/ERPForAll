@@ -178,6 +178,7 @@ An addon declares dependencies in `manifest.toml` and contributes models, views,
 | Data and access | Typed ORM over PostgreSQL 18+, decimal quantities and money, relational fields, SQL domains, record rules and multi-company access. |
 | Application platform | Addon dependency resolution, versioned migrations, XML and CSV data, a TypeScript web client, JSON-2 model calls and the `erp` CLI. |
 | [Report Designer](addons/report_designer/README.md) | Edit existing report labels and styles, drag fields and detail tables onto new layouts, and customise 58 mm and 80 mm browser receipts. Preview ERP records and publish per company. |
+| [View Editor](addons/view_editor/README.md) | Arrange existing forms, lists and wizards. Change widgets, resize columns, preview layouts and publish revisions per company. |
 | Reporting and background work | Interactive financial reports with drill-down, PDF and spreadsheet exports, and durable jobs for work that can be processed asynchronously. |
 
 [Core crates](crates/) · [Business addons](addons/) · [Web client](web/) · [Deployment](docs/deployment.md) · [Benchmark reports and methodology](docs/benchmarks/)

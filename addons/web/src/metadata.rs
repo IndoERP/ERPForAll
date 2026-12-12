@@ -3055,11 +3055,66 @@ fn description_mobile(options: &ValueMap) -> Result<bool> {
     }
 }
 
+type ApplyLayout = for<'a> fn(
+    &'a Env,
+    &'a mut Transaction,
+    &'a mut [wire::View],
+    &'a BTreeMap<String, wire::FieldDescription>,
+) -> erp_sdk::BoxFuture<'a, Result<()>>;
+
+/// Presentation extensions run after model, view and field authorization, before hashing.
+/// Only a native addon installed in this registry can contribute a layout.
+pub struct ViewLayoutExtension {
+    /// Model owned by the addon. Absent when the addon is not installed.
+    pub model: &'static str,
+    /// Decorate existing, caller-visible nodes without changing their bindings or rights.
+    pub apply: ApplyLayout,
+}
+
+#[erp_sdk::__private::linkme::distributed_slice]
+#[linkme(crate = erp_sdk::__private::linkme)]
+pub static VIEW_LAYOUTS: [ViewLayoutExtension];
+
+/// Resolve the installed, inherited view with the same checks as a web request.
+/// Native editors need this baseline even if a custom revision is already live.
+pub async fn installed_view(
+    env: &Env,
+    tx: &mut Transaction,
+    model: &str,
+    id: i64,
+    kind: &str,
+) -> Result<wire::ViewDescription> {
+    describe_views(
+        env,
+        tx,
+        ViewsRequest {
+            model,
+            views: vec![Value::list([Value::Int(id), Value::str(kind)])],
+            wire_major: 1,
+            options: ValueMap::new(),
+            action_presentation: None,
+        },
+        &mut ResponseAdmission::new(),
+        false,
+    )
+    .await
+}
+
 async fn get_views(
     env: &Env,
     tx: &mut Transaction,
     request: ViewsRequest<'_>,
     admission: &mut ResponseAdmission,
+) -> Result<wire::ViewDescription> {
+    describe_views(env, tx, request, admission, true).await
+}
+
+async fn describe_views(
+    env: &Env,
+    tx: &mut Transaction,
+    request: ViewsRequest<'_>,
+    admission: &mut ResponseAdmission,
+    apply_layouts: bool,
 ) -> Result<wire::ViewDescription> {
     let ViewsRequest {
         model,
@@ -3440,6 +3495,13 @@ async fn get_views(
     >(1)?)?;
     let field_model = admission.format(format_args!("{model}"))?;
     let mut fields = BTreeMap::new();
+    if apply_layouts {
+        for extension in VIEW_LAYOUTS {
+            if env.registry().model(extension.model).is_some() {
+                (extension.apply)(env, tx, &mut serialized, &field_descriptions).await?;
+            }
+        }
+    }
     fields.insert(field_model, field_descriptions);
     let description_version = description_hash(admission, model, &serialized, &fields)?;
     Ok(wire::ViewDescription::new(

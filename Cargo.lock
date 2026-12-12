@@ -2543,6 +2543,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "erp-addon-view_editor"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "erp-addon-web",
+ "erp-sdk",
+ "sha2 0.11.1",
+ "tracing",
+]
+
+[[package]]
 name = "erp-addon-web"
 version = "0.1.0"
 dependencies = [
@@ -2715,6 +2726,7 @@ dependencies = [
  "erp-addon-uom",
  "erp-addon-utm",
  "erp-addon-valuation",
+ "erp-addon-view_editor",
  "erp-addon-web",
  "erp-addon-web-gantt",
  "erp-addon-web-grid",
@@ -3472,6 +3484,7 @@ dependencies = [
  "erp-addon-stock",
  "erp-addon-stock_account",
  "erp-addon-uom",
+ "erp-addon-view_editor",
  "erp-addon-web",
  "erp-addon-web-gantt",
  "erp-data",

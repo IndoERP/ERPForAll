@@ -24,6 +24,7 @@ fn system(pool: Pool) -> ModuleSystem {
         &erp_addon_product::ADDON,
         &erp_addon_analytic::ADDON,
         &erp_addon_report_designer::ADDON,
+        &erp_addon_view_editor::ADDON,
         &erp_addon_reporting::ADDON,
         &erp_addon_account::ADDON,
         &erp_addon_barcodes::ADDON,
@@ -178,6 +179,7 @@ pub async fn demo() -> (TestDb, Orm) {
                 &[
                     ModuleName::new("pos_restaurant").unwrap(),
                     ModuleName::new("report_designer").unwrap(),
+                    ModuleName::new("view_editor").unwrap(),
                 ],
             ))
             .await
