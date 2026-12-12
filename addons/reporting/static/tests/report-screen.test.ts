@@ -792,3 +792,28 @@ test("keyboard navigation touches only the two tab stops and detail rows have no
   middle!.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
   expect(rows(r).map(row => row.tabIndex)).toEqual([0, -1, -1]);
 });
+
+test("long monetary statements retain every row and navigate across layout bands", async () => {
+  const options = wireOptions({ columns: [{ group: 0, name: "Balance", label: "balance", kind: "monetary", sortable: false }] });
+  const cells = [cell("100.00", "monetary", 2)];
+  const entries = Array.from({ length: 420 }, (_, i) =>
+    wireLine(groupId(root, "country_id", "res.country", i + 1), "Item " + i, { kind: "detail", cells }));
+  const r = mount(standard({
+    erp_report_options: () => optionsAnswer(options),
+    erp_report_lines: () => linesAnswer([top({ unfolded: true, cells }), ...entries], options),
+  }));
+  await settle();
+  const all = rows(r);
+  expect(all).toHaveLength(421);
+  expect(all[79]?.parentElement).not.toBe(all[80]?.parentElement);
+  const move = (from: number, key: string, to: number) => {
+    all[from]!.focus();
+    all[from]!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    expect(document.activeElement).toBe(all[to]);
+  };
+  move(79, "ArrowDown", 80);
+  move(80, "ArrowUp", 79);
+  move(79, "End", 420);
+  move(420, "ArrowLeft", 0);
+  move(420, "Home", 0);
+});
