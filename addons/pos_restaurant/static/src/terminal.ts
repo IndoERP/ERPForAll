@@ -10,6 +10,7 @@ import {
   el,
   errorMessage,
   icon,
+  newRequestId,
   registerTranslations,
   t,
   type ClientActionEnvironment,
@@ -19,14 +20,17 @@ import { PosApi, readOptionalParamId, type PosRegisterRecord, type PosSessionRec
 import { Decimal, formatMoney, parseUserDecimal } from "../../../point_of_sale/static/src/decimal.js";
 import {
   BrowserDeviceBridge,
+  paperPreference,
   buildReceiptPrintJob,
   createPrintJobId,
   type BridgeCapabilities,
   type PosDeviceBridge,
   type PrintJobRecord,
 } from "../../../point_of_sale/static/src/devices.js";
+import { positions, placeTables, type Positions } from "./floor.js";
 import { ensurePosTranslations } from "../../../point_of_sale/static/src/i18n.js";
 import { applyCatalogDelta, frozenUnitPrice, type StoredCatalog } from "../../../point_of_sale/static/src/offline-pricing.js";
+import { CatalogPage } from "../../../point_of_sale/static/src/catalog-page.js";
 import { createPosStandaloneController } from "../../../point_of_sale/static/src/pwa.js";
 import {
   buildReceiptDocument,
@@ -64,6 +68,19 @@ function ensureRestaurantTranslations(): void {
   if (restI18nRegistered) return;
   restI18nRegistered = true;
   registerTranslations("id", {
+    "No receipt printer is configured.": "Printer struk belum diatur.",
+    "Check the printer before reprinting.": "Periksa printer sebelum mencetak ulang.",
+    "Print job sent. Check the paper.": "Perintah cetak dikirim. Periksa hasil cetak.",
+    "Printing failed. Check the printer and try again.": "Cetak gagal. Periksa printer lalu coba lagi.",
+    "Arrange tables": "Atur meja",
+    "Save layout": "Simpan denah",
+    "Reset layout": "Susun ulang",
+    "Discard layout": "Batalkan",
+    "Invalid floor plan.": "Denah tidak valid.",
+    "Invalid layout. Showing the default arrangement.": "Denah tidak valid. Susunan awal ditampilkan.",
+    "Row {row}, column {column}": "Baris {row}, kolom {column}",
+    "Save or discard the floor plan first.": "Simpan atau batalkan denah terlebih dahulu.",
+    "Drag, tap two places, or use the arrow keys. Occupied places swap.": "Seret meja, ketuk dua tempat, atau gunakan tombol panah. Tempat yang terisi akan ditukar.",
     "Choose a restaurant register": "Pilih register restoran",
     "No restaurant registers in {company}.": "Tidak ada register restoran di {company}.",
     "Requested restaurant register is unavailable.": "Register restoran yang diminta tidak tersedia.",
@@ -222,6 +239,11 @@ export async function restaurantTerminal(
   let alertMsg: { kind: "error" | "warn"; text: string } | null = null;
   let soundEnabled = false;
   let paperWidth: PaperWidthMm = 80;
+  function setPaperWidth(width: PaperWidthMm): void {
+    if (!register) return;
+    paperWidth = paperPreference(register.company_id[0], register.id, width);
+    render();
+  }
 
   let availableRegisters: PosRegisterRecord[] = [];
   let choosingRegister = false;
@@ -233,6 +255,7 @@ export async function restaurantTerminal(
   let catalog: StoredCatalog | null = null;
   let bridgeCaps: BridgeCapabilities | null = null;
 
+  let draft: Positions | null = null;
   let floors: RestaurantFloor[] = [];
   let tables: RestaurantTable[] = [];
   let stations: RestaurantStation[] = [];
@@ -250,6 +273,7 @@ export async function restaurantTerminal(
   let selectedCourse = 1;
   let itemQtyInput = "1";
   let itemNoteInput = "";
+  const catalogPage = new CatalogPage();
   let menuSearchQuery = "";
   let tableOpsOpen = false;
   let confirmCancelCheck = false;
@@ -271,6 +295,7 @@ export async function restaurantTerminal(
   let checkoutSubmitting = false;
   let settledReceiptDoc: ReceiptDocument | null = null;
   let settledOrderId: number | null = null;
+  let lastReceiptPrint: PrintJobRecord | null = null;
 
   // Polling state (visibility-aware with offline backoff)
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -302,6 +327,7 @@ export async function restaurantTerminal(
   }
 
   function pendingChange(): string | null {
+    if (draft) return t("Save or discard the floor plan first.");
     if (view === "checkout") return t("Finish or cancel the payment before leaving the register.");
     if (conflictAction) return t("Resolve or dismiss the conflicting change before leaving the register.");
     if (rerouteJob) return t("Reroute or dismiss the kitchen print job before leaving the register.");
@@ -363,6 +389,7 @@ export async function restaurantTerminal(
     currency = await posApi.readCurrencySymbol(register.currency_id[0], register.company_id[0]);
     const sessions = await posApi.listTerminalSessions(register.id, register.company_id[0]);
     session = (paramSession ? sessions.find(s => s.id === paramSession) : sessions.find(s => s.state === "open")) ?? null;
+    paperWidth = paperPreference(register.company_id[0], register.id);
     floors = await restApi.listFloors(register.id, register.company_id[0]);
     activeFloorId = floors[0]?.id ?? null;
     tables = await restApi.listTables(floors.map(f => f.id), register.company_id[0]);
@@ -516,7 +543,7 @@ export async function restaurantTerminal(
         content_hash: JSON.stringify(doc),
         copy_status: "original",
         open_drawer: false,
-        width_mm: printer?.widthMm ?? 80,
+        width_mm: bridgeCaps?.adapter === "browser" ? paperWidth : printer?.widthMm ?? 80,
         kitchenTicket: doc,
       });
       kitchenPrintJobs.unshift(job);
@@ -529,7 +556,7 @@ export async function restaurantTerminal(
 
   // A background redraw replaces the entire terminal. Never interrupt typing or checkout.
   function canRefresh(): boolean {
-    return !disposed && !operationPending && !navigating && !choosingRegister
+    return !draft && !disposed && !operationPending && !navigating && !choosingRegister
       && view !== "checkout" && !checkoutSubmitting && document.visibilityState !== "hidden"
       && !root.querySelector("input:focus,textarea:focus,select:focus");
   }
@@ -553,7 +580,7 @@ export async function restaurantTerminal(
 
   function schedulePoll(): void {
     if (pollTimer !== null) clearTimeout(pollTimer);
-    if (disposed || !register || session?.state !== "open" || document.visibilityState === "hidden") return;
+    if (draft || disposed || !register || session?.state !== "open" || document.visibilityState === "hidden") return;
     pollTimer = setTimeout(() => { void refreshBoard(); }, pollBackoffMs);
   }
 
@@ -622,6 +649,9 @@ export async function restaurantTerminal(
       retailBtn.prepend(icon("store"));
       right.append(retailBtn);
     }
+    if (standalone.canInstall()) {
+      right.append(button(t("Install POS App"), () => { void standalone.promptInstall(); }, "pos-btn"));
+    }
     const fsBtn = button(standalone.isFullscreen() ? t("Exit Fullscreen") : t("Fullscreen"), () => {
       void standalone.toggleFullscreen();
     }, "pos-btn pos-btn-ghost");
@@ -688,13 +718,64 @@ export async function restaurantTerminal(
       render();
     }), "pos-btn pos-btn-primary");
     takeawayBtn.prepend(icon("shopping-bag"));
-    toolbar.append(leftGroup, takeawayBtn);
+    const floor = floors.find(f => f.id === activeFloorId);
+    const ids = visibleTables.map(table => table.id);
+    let plan = draft;
+    if (floor?.layout && !plan) {
+      try { plan = positions(ids, floor.layout); }
+      catch { shell.append(el("div", t("Invalid layout. Showing the default arrangement."), "pos-alert pos-alert-warn")); }
+    }
+    const tools = el("div", undefined, "pos-toolbar-group");
+    if (floor && ids.length && env.action.params["can_manager"] === true) {
+      const finish = () => {
+        draft = null;
+        alertMsg = null;
+        render();
+        schedulePoll();
+      };
+      if (draft) {
+        floorRail.inert = true;
+        tools.append(
+          button(t("Reset layout"), () => { if (!operationPending) { draft = positions(ids, ""); render(); } }, "pos-btn"),
+          button(t("Discard layout"), () => { if (!operationPending) finish(); }, "pos-btn"),
+          button(t("Save layout"), () => runOperation(async () => {
+            if (!draft) return;
+            const layout = JSON.stringify([...draft]);
+            grid.inert = true;
+            try {
+              await restApi.saveLayout(floor.id, companyId, layout);
+              floors = floors.map(f => f.id === floor.id ? { ...f, layout } : f);
+              finish();
+            } finally {
+              grid.inert = false;
+            }
+          }), "pos-btn pos-btn-primary"),
+        );
+      } else {
+        tools.append(button(t("Arrange tables"), () => {
+          if (operationPending) return;
+          draft = plan ?? positions(ids, "");
+          if (pollTimer !== null) clearTimeout(pollTimer);
+          render();
+        }, "pos-btn"));
+      }
+    }
+    if (!draft && bridgeCaps?.adapter === "browser" && bridgeCaps.printers[0]?.connected) {
+      const width = button(paperWidth + " mm", () => setPaperWidth(paperWidth === 58 ? 80 : 58), "pos-btn");
+      width.title = t("Paper width");
+      width.setAttribute("aria-label", t("Paper width") + " · " + paperWidth + " mm");
+      tools.append(width);
+    }
+    if (!draft) tools.append(takeawayBtn);
+    toolbar.append(leftGroup, tools);
     shell.append(toolbar);
+    if (draft) shell.append(el("div", t("Drag, tap two places, or use the arrow keys. Occupied places swap."), "pos-arrange-hint"));
 
     const canvas = el("div", undefined, "pos-floor-canvas");
     const inner = el("div", undefined, "pos-floor-canvas-inner");
 
     const grid = el("div", undefined, "pos-rest-grid");
+    const nodes = new Map<number, HTMLButtonElement>();
     for (const tbl of visibleTables) {
       const active = checkByTable.get(tbl.id);
       const nodeCls = active
@@ -703,7 +784,7 @@ export async function restaurantTerminal(
           : "pos-table-node pos-table-node-occupied"
         : "pos-table-node";
 
-      const node = button("", () => runOperation(async () => {
+      const node = button("", () => draft ? undefined : runOperation(async () => {
         if (active) {
           await reloadCurrentCheck(active.id);
         } else {
@@ -752,12 +833,14 @@ export async function restaurantTerminal(
       }
 
       node.append(makeChairRow(topChairCount), surface, makeChairRow(bottomChairCount));
-      grid.append(node);
+      nodes.set(tbl.id, node);
+      if (!plan) grid.append(node);
     }
+    if (plan) placeTables(grid, nodes, plan, !!draft, announce);
     inner.append(grid);
 
     const takeaways = activeChecks.filter(c => c.service_mode === "takeaway");
-    if (takeaways.length > 0) {
+    if (!draft && takeaways.length > 0) {
       const tkSec = el("div", undefined, "pos-takeaway-dock");
       const tkHead = el("div", undefined, "pos-row-between");
       tkHead.append(
@@ -1134,6 +1217,7 @@ export async function restaurantTerminal(
     searchIn.value = menuSearchQuery;
     searchIn.addEventListener("input", () => {
       menuSearchQuery = searchIn.value;
+      menuScroll.scrollTop = 0;
       renderMenuGrid();
     });
 
@@ -1213,7 +1297,7 @@ export async function restaurantTerminal(
         menuGrid.append(el("p", t("No matching menu items."), "pos-subtitle"));
         return;
       }
-      for (const prod of filtered) {
+      for (const prod of catalogPage.show(menuGrid, filtered, q, renderMenuGrid)) {
         const basePrice = frozenUnitPrice(prod, Decimal.ONE);
         const onCheck = qtyByProduct.get(prod.product_id);
         const tile = button("", () => {
@@ -1470,6 +1554,7 @@ export async function restaurantTerminal(
             buildCurrentSplitPlan(),
           );
           settledOrderId = res.order_id;
+          lastReceiptPrint = null;
           const official = await posApi.readReceipt(res.order_id, register!.company_id[0]);
           settledReceiptDoc = buildReceiptDocument({
             storeName: register!.name,
@@ -1512,26 +1597,44 @@ export async function restaurantTerminal(
     const widthRow = el("div", undefined, "pos-row-between");
     const widthSeg = el("div", undefined, "pos-segmented");
     widthSeg.append(
-      button("58 mm", () => { paperWidth = 58; render(); }, paperWidth === 58 ? "pos-btn pos-btn-active" : "pos-btn"),
-      button("80 mm", () => { paperWidth = 80; render(); }, paperWidth === 80 ? "pos-btn pos-btn-active" : "pos-btn"),
+      button("58 mm", () => setPaperWidth(58), paperWidth === 58 ? "pos-btn pos-btn-active" : "pos-btn"),
+      button("80 mm", () => setPaperWidth(80), paperWidth === 80 ? "pos-btn pos-btn-active" : "pos-btn"),
     );
     widthRow.append(el("span", t("Paper width"), "pos-section-label"), widthSeg);
     right.append(widthRow);
 
     const row = el("div", undefined, "pos-row");
+    const duplicate = lastReceiptPrint !== null && lastReceiptPrint.status !== "failed_before_send";
+    if (lastReceiptPrint) {
+      const message = lastReceiptPrint.status === "failed_before_send"
+        ? t("Printing failed. Check the printer and try again.")
+        : lastReceiptPrint.status === "uncertain" ? t("Check the printer before reprinting.") : t("Print job sent. Check the paper.");
+      const status = el("p", message, "pos-subtitle");
+      status.setAttribute("role", "status");
+      right.append(status);
+    }
     row.append(
-      button(t("Print"), () => runOperation(async () => {
+      button(duplicate ? t("Reprint") : t("Print"), () => runOperation(async () => {
         if (!settledReceiptDoc || !register) return;
+        const printer = bridgeCaps?.printers.find(p => p.role === "receipt");
+        if (!printer) throw new Error(t("No receipt printer is configured."));
         const job = buildReceiptPrintJob({
           registerId: register.id,
-          printerId: bridgeCaps?.printers[0]?.id ?? "browser-default",
-          documentId: settledOrderId ?? "restaurant",
-          receipt: settledReceiptDoc,
+          printerId: printer.id,
+          documentId: settledOrderId ?? settledReceiptDoc.referenceKey,
+          receipt: duplicate ? { ...settledReceiptDoc, duplicate: true, duplicateAt: new Date().toISOString() } : settledReceiptDoc,
           widthMm: paperWidth,
-          copyStatus: "original",
-          attemptKey: "orig",
+          copyStatus: duplicate ? "duplicate" : "original",
+          attemptKey: duplicate ? newRequestId() : "orig",
         });
-        await bridge.submitPrint(job);
+        const result = await bridge.submitPrint(job);
+        if (!duplicate || result.status !== "failed_before_send") lastReceiptPrint = result;
+        if (result.status === "failed_before_send") {
+          alertMsg = { kind: "error", text: t("Printing failed. Check the printer and try again.") };
+        } else {
+          alertMsg = null;
+        }
+        render();
       }), "pos-btn pos-btn-primary pos-btn-lg"),
       button(t("Floor Plan"), () => {
         currentCheck = null;

@@ -32,6 +32,7 @@ export interface RestaurantFloor {
   readonly name: string;
   readonly config_id: [number, string];
   readonly sequence: number;
+  readonly layout: string;
 }
 
 export interface RestaurantTable {
@@ -123,7 +124,7 @@ export class RestaurantApi {
       "search_read",
       {
         domain: [["config_id", "=", configId]],
-        fields: ["id", "name", "config_id", "sequence"],
+        fields: ["id", "name", "config_id", "sequence", "table_layout"],
         order: "sequence asc, name asc",
         limit: 100,
         context: this.ctx(companyId),
@@ -136,9 +137,16 @@ export class RestaurantApi {
         id: asPositiveId(r["id"], `floor[${i}].id`),
         name: asNonEmptyString(r["name"], `floor[${i}].name`),
         config_id: requiredM2o(r["config_id"], `floor[${i}].config_id`),
+        layout: typeof r["table_layout"] === "string" ? r["table_layout"] : "",
         sequence: asInt(r["sequence"] ?? 0, `floor[${i}].sequence`),
       };
     });
+  }
+
+  async saveLayout(id: number, companyId: number, layout: string): Promise<void> {
+    await this.rpc.call("pos.restaurant.floor", "write", {
+      ids: [id], vals: { table_layout: layout }, context: this.ctx(companyId),
+    }, { write: true });
   }
 
   async listTables(floorIds: readonly number[], companyId: number, signal?: AbortSignal): Promise<RestaurantTable[]> {

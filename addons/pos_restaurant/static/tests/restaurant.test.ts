@@ -20,6 +20,7 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
   const controls = document.createElement("div");
   document.body.append(controls, host);
 
+  let savedPlan = "";
   let boardOffline = false;
   let boardReads = 0;
   let checkRev = 1;
@@ -75,9 +76,14 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
     }
     if (path.endsWith("/res.currency/read")) return ok([{ symbol: currency === "USD" ? "$" : "Rp", position: "before" }]);
     if (path.endsWith("/pos.session/catalog_v1")) return ok(JAKARTA_CATALOG_FIXTURE);
+    if (path.endsWith("/pos.restaurant.floor/write")) {
+      expect(body).toMatchObject({ ids: [1], context: {allowed_company_ids:[10]} });
+      savedPlan = String((body["vals"] as Record<string, unknown>)["table_layout"]);
+      return ok(true);
+    }
     if (path.endsWith("/pos.restaurant.floor/search_read")) {
       if (takeaway) return ok([]);
-      return ok([{ id: 1, name: "Ruang Makan", config_id: [7, "Gerai Jakarta"], sequence: 10 }]);
+      return ok([{ id: 1, name: "Ruang Makan", config_id: [7, "Gerai Jakarta"], sequence: 10, table_layout: savedPlan }]);
     }
     if (path.endsWith("/pos.restaurant.table/search_read")) {
       return ok([
@@ -219,6 +225,26 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
   await flush();
   expect(host.textContent).not.toContain("Updates paused");
 
+  expect(host.textContent).not.toContain("Arrange tables");
+  if (currency === "IDR") {
+    handle.dispose();
+    handle = await mount({config_id: 7, can_manager: true});
+    findBtn("Arrange tables").click();
+    findBtn("Meja 01").click();
+    findBtn("Meja 02").click();
+    expect(host.querySelector(".pos-floor-cell")?.textContent).toContain("Meja 02");
+    findBtn("Discard layout").click();
+    expect(savedPlan).toBe("");
+    findBtn("Arrange tables").click();
+    findBtn("Meja 01").dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowDown", bubbles:true}));
+    findBtn("Save layout").click();
+    await flush();
+    expect(JSON.parse(savedPlan)).toEqual([[10,5],[11,1]]);
+    handle.dispose();
+    handle = await mount({config_id: 7});
+    expect(host.querySelector('[data-slot="5"]')?.textContent).toContain("Meja 01");
+    expect(host.textContent).not.toContain("Arrange tables");
+  }
   // 1. Click Meja 01 to open check
   findBtn("Meja 01").click();
   await flush();
@@ -315,6 +341,13 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
   expect(host.textContent).toContain("POS/10/31/reg-jkt-6c425ac0");
 
   expect(host.querySelector(".pos-receipt-paper")?.textContent).toContain(symbol);
+  const submit = vi.spyOn(bridge, "submitPrint");
+  findBtn("Print").click();
+  await flush();
+  expect(submit.mock.lastCall?.[0]).toMatchObject({copy_status:"original", printer_id:"receipt-80", open_drawer:false});
+  findBtn("Reprint").click();
+  await flush();
+  expect(submit.mock.lastCall?.[0]).toMatchObject({copy_status:"duplicate", receipt:{duplicate:true}, open_drawer:false});
   findBtn("Back to dashboard").click();
   await flush();
   expect(openMenuAction).toHaveBeenCalledExactlyOnceWith("point_of_sale.config_board_window");

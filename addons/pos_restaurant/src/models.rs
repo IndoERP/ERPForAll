@@ -18,6 +18,9 @@ pub struct Floor {
     pub config_id: Option<RecId>,
     #[field(integer, default = 10)]
     pub sequence: i32,
+    /// Shared table positions. The floor manager access rule governs edits.
+    #[field(char, size = 16000, string = "Floor Layout")]
+    pub table_layout: Option<Arc<str>>,
 }
 
 #[model(name="pos.restaurant.table",description="Dining Table",order="floor_id, name",
