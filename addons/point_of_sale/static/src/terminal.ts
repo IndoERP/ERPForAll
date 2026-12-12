@@ -35,6 +35,7 @@ import {
 import { Decimal, formatMoney, parseUserDecimal } from "./decimal.js";
 import {
   BrowserDeviceBridge,
+  paperPreference,
   buildReceiptPrintJob,
   type BridgeCapabilities,
   type PosDeviceBridge,
@@ -51,6 +52,7 @@ import {
   type StoredCatalog,
 } from "./offline-pricing.js";
 import { PosQueueCoordinator, type QueueDiagnostics } from "./queue.js";
+import { CatalogPage } from "./catalog-page.js";
 import { createPosStandaloneController } from "./pwa.js";
 import {
   buildReceiptDocument,
@@ -207,8 +209,14 @@ export async function terminal(
   let drainModePaused = false;
   let tab: ScreenTab = "registers";
   let mobilePane: "catalog" | "cart" = "catalog";
-  let paperWidth: PaperWidthMm = restored.paperWidth ?? 80;
+  let paperWidth: PaperWidthMm = 80;
+  function setPaperWidth(width: PaperWidthMm): void {
+    if (!activeRegister) return;
+    paperWidth = paperPreference(activeRegister.company_id[0], activeRegister.id, width);
+    render();
+  }
   let scanMode: ScanMode = restored.scanMode ?? "item";
+  const catalogPage = new CatalogPage();
   let searchQuery = "";
   let confirmClearCart = false;
   let alertMessage: { kind: "error" | "warn"; text: string } | null = null;
@@ -730,6 +738,9 @@ export async function terminal(
     queueCoordinator = null;
 
     activeRegister = reg;
+    catalogPage.reset();
+    paperWidth = restored.configId === reg.id && restored.paperWidth
+      ? restored.paperWidth : paperPreference(reg.company_id[0], reg.id);
     activeSession = session;
     tenders = [];
     activeQuote = null;
@@ -1467,6 +1478,7 @@ export async function terminal(
     scanInput.setAttribute("aria-label", t("Scan barcode or search product…"));
     scanInput.addEventListener("input", () => {
       searchQuery = scanInput.value;
+      catScroll.scrollTop = 0;
       renderCatalogGrid();
     });
     scanInput.addEventListener("keydown", e => {
@@ -1529,7 +1541,7 @@ export async function terminal(
         const prev = qtyByProduct.get(l.productId) ?? Decimal.ZERO;
         qtyByProduct.set(l.productId, prev.add(Decimal.parse(l.qty)));
       }
-      for (const product of filtered) {
+      for (const product of catalogPage.show(grid, filtered, q, renderCatalogGrid)) {
         const defaultChoices = defaultSelection(product);
         let priceLabel: string;
         let unavailable: string | undefined;
@@ -2316,8 +2328,8 @@ export async function terminal(
     const widthRow = el("div", undefined, "pos-row-between");
     const widthSeg = el("div", undefined, "pos-segmented");
     widthSeg.append(
-      button("58 mm", () => { paperWidth = 58; render(); }, paperWidth === 58 ? "pos-btn pos-btn-active" : "pos-btn"),
-      button("80 mm", () => { paperWidth = 80; render(); }, paperWidth === 80 ? "pos-btn pos-btn-active" : "pos-btn"),
+      button("58 mm", () => setPaperWidth(58), paperWidth === 58 ? "pos-btn pos-btn-active" : "pos-btn"),
+      button("80 mm", () => setPaperWidth(80), paperWidth === 80 ? "pos-btn pos-btn-active" : "pos-btn"),
     );
     widthRow.append(el("span", t("Paper width"), "pos-section-label"), widthSeg);
     ctrlCard.append(widthRow);
@@ -2795,10 +2807,21 @@ export async function terminal(
     const devHead = el("div", undefined, "pos-card-header");
     devHead.append(el("h2", t("Devices"), "pos-title"));
     devCard.append(devHead);
+    if (bridgeCaps?.adapter === "browser") {
+      const widths = el("div", undefined, "pos-segmented");
+      for (const mm of [58, 80] as const) {
+        widths.append(button(mm + " mm", () => setPaperWidth(mm), paperWidth === mm ? "pos-btn pos-btn-active" : "pos-btn"));
+      }
+      devCard.append(widths, el("p", t("Select the thermal printer in the system dialog. On iMin, enable the compatible Android print service first."), "pos-subtitle"));
+    }
     for (const p of bridgeCaps?.printers ?? []) {
       const row = el("div", undefined, "pos-tender-row");
       const cls = p.connected && p.paperStatus === "ok" ? "pos-badge pos-badge-ok" : "pos-badge pos-badge-err";
-      row.append(el("strong", p.name), el("span", `${p.widthMm}mm · ${p.paperStatus}`, cls));
+      if (bridgeCaps?.adapter === "browser" && p.connected) {
+        row.append(el("strong", t("System print")), el("span", paperWidth + " mm", "pos-badge"));
+      } else {
+        row.append(el("strong", p.name), el("span", `${p.widthMm}mm · ${p.paperStatus}`, cls));
+      }
       devCard.append(row);
     }
 

@@ -1397,14 +1397,26 @@ html[data-pos-standalone="true"] [data-client-content] {
   }
 }
 
+@page pos-thermal { margin: 0; }
 @media print {
-  body > *:not(.pos-print-root) { display: none !important; }
+  .pos-print-root :is(.pos-receipt-head, .pos-receipt-row, .pos-receipt-totals, .pos-receipt-tenders, .pos-receipt-line) {
+    break-inside: avoid;
+  }
+  body:has(> .pos-print-root) > *:not(.pos-print-root) { display: none !important; }
+  html:has(.pos-print-root), body:has(> .pos-print-root) {
+    block-size: auto !important;
+    overflow: visible !important;
+    margin: 0;
+  }
   .pos-print-root {
     display: block !important;
     margin: 0;
     padding: 0;
   }
   .pos-print-root .pos-receipt-paper {
+    page: pos-thermal;
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
     border: 0;
     border-radius: 0;
     padding: 2mm;
@@ -1416,3 +1428,70 @@ html[data-pos-standalone="true"] [data-client-content] {
 .pos-bundle-picker { display: grid; gap: .85rem; padding: 1rem; }
 .pos-bundle-picker label { display: grid; gap: .35rem; }
 .pos-bundle-picker output { font-weight: 650; }
+
+
+/* Keep large assortments navigable without shrinking the touch targets. */
+.pos-catalog-pages {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: .45rem;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: .86rem;
+}
+.pos-catalog-pages .pos-btn { min-inline-size: 44px; min-block-size: 44px; font-size: 1.3rem; }
+.pos-catalog-pages .pos-num { margin-inline-end: auto; }
+.pos-root.pos-standalone { padding-block-end: env(safe-area-inset-bottom, 0px); }
+.pos-root :is(.pos-btn, .pos-product-tile, .pos-table-node) { touch-action: manipulation; }
+.pos-root :is(button, input, select):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.pos-pane-scroll { scrollbar-gutter: stable; overscroll-behavior: contain; }
+.pos-catalog-grid .pos-product-tile {
+  border-block-start-width: 1px;
+  border-radius: 14px;
+  gap: .75rem;
+  padding: .95rem;
+}
+.pos-catalog-grid .pos-product-tile-in-cart {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.pos-catalog-grid .pos-product-price {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .35rem;
+  line-height: 1.3;
+  border-block-start: 0;
+  font-size: 1.06rem;
+  overflow-wrap: anywhere;
+}
+.pos-catalog-grid .pos-product-tile:enabled .pos-product-price::after {
+  content: "+";
+  display: grid;
+  place-items: center;
+  flex: 0 0 1.55rem;
+  block-size: 1.55rem;
+  border-radius: 50%;
+  background: var(--selected, var(--surface-subtle));
+  color: var(--accent);
+}
+.pos-catalog-grid .pos-product-tile-in-cart:enabled .pos-product-price::after {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+@media (max-width: 1130px) {
+  .pos-catalog-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 9.25rem), 1fr)); gap: .6rem; }
+  .pos-catalog-grid .pos-product-tile { padding: .75rem; min-block-size: 7rem; }
+  .pos-catalog-grid .pos-product-price { font-size: .94rem; }
+  .pos-topbar { gap: .5rem; }
+  .pos-topbar-group { gap: .4rem; }
+}
+@media (pointer: coarse) {
+  .pos-root :is(input, select, textarea) { font-size: 1rem; }
+  .pos-root .pos-btn { min-block-size: 44px; }
+  .pos-topbar { max-block-size: 32dvh; overflow-y: auto; overscroll-behavior: contain; }
+}
