@@ -1516,15 +1516,12 @@ impl WebApp {
             } else {
                 None
             };
-            let mut call = erp_rpc::RpcCall::json2(
-                path,
-                bytes.to_vec(),
-                erp_rpc::Caller::Principal(principal),
-            )
-            .credential(credential)
-            .origin(browser_origin)
-            // the address the proxy gate resolved above: a forwarded one only from a trusted proxy
-            .client_address(client);
+            let mut call =
+                erp_rpc::RpcCall::json2(path, bytes, erp_rpc::Caller::Principal(principal))
+                    .credential(credential)
+                    .origin(browser_origin)
+                    // the address the proxy gate resolved above: a forwarded one only from a trusted proxy
+                    .client_address(client);
             if let Some(site) = backend_origin {
                 call = call.backend_intake_origin(site);
             }
@@ -3651,11 +3648,11 @@ fn json_response(status: StatusCode, value: &impl serde::Serialize) -> HttpResul
     Ok(result)
 }
 fn rpc_response(reply: erp_rpc::RpcResponse) -> Response {
-    let mut result = Response::new(Body::from(reply.body().to_vec()));
-    match StatusCode::from_u16(reply.status()) {
-        Ok(status) => *result.status_mut() = status,
-        Err(_) => return internal(),
-    }
+    let Ok(status) = StatusCode::from_u16(reply.status()) else {
+        return internal();
+    };
+    let mut result = Response::new(Body::from(reply.into_body()));
+    *result.status_mut() = status;
     result.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),

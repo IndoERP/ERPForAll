@@ -659,7 +659,8 @@ impl ReaderBody {
             _user_stream: None,
             idle_duration: times.idle,
             remaining,
-            buffer: bytes::BytesMut::with_capacity(chunk),
+            // Allocate only on demand after deadline and length checks in poll_frame.
+            buffer: bytes::BytesMut::new(),
             chunk,
             attachment,
             digest,
@@ -1533,6 +1534,30 @@ mod tests {
             let frame = next_frame(&mut body).await.unwrap().unwrap();
             assert_eq!(frame.into_data().unwrap().as_ref(), b"y");
         }
+        assert!(next_frame(&mut body).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn download_allocates_only_when_polled_and_keeps_the_final_frame_bounded() {
+        let content = vec![42_u8; BODY_CHUNK + 3];
+        let size = content.len() as u64;
+        let reader: ContentReader = Box::pin(std::io::Cursor::new(content));
+        let mut body = ReaderBody::new(reader, size, 7, "digest".to_owned(), TIMES);
+        assert_eq!(body.buffer.capacity(), 0);
+        let first = next_frame(&mut body)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        let tail = next_frame(&mut body)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        assert_eq!(first.len(), BODY_CHUNK);
+        assert_eq!(&tail[..], &[42; 3]);
         assert!(next_frame(&mut body).await.is_none());
     }
 

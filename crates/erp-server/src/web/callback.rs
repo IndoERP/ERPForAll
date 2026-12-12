@@ -276,7 +276,7 @@ impl WebApp {
         tx.rollback().await.map_err(|_| unavailable())?;
         let mut call = RpcCall::new(
             binding.route.clone(),
-            bytes.to_vec(),
+            bytes,
             erp_rpc::Caller::Principal(principal),
         )
         .signed_callback()
