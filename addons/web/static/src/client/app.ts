@@ -13,6 +13,7 @@ import { BIN_SIZE_CONTEXT, forgetBinaryContent } from "./binary-content.js";
 import { actionHotkeyModifier, createHotkeyController, type HotkeyBinding } from "@erpforall/elang";
 import { reportHotkeyError } from "../../../../../web/src/runtime/hotkeys.js";
 import { dropAbsentDashboardFilters, mountDashboard } from "./dashboard.js";
+import { dashboardKey } from "./dashboard-layout.js";
 import { admitRequestContext } from "./dashboard-card.js";
 import { SearchModel, createSearchBar, readSearchArch, applySearchDefaults, splitSearchDefaults, namesViewFilter, namesFavorite, favoriteStore, SEARCH_DEFAULT_PREFIX, type SearchArch, type FavoriteItem } from "./search/index.js";
 import { readMenuModule, readSettingsTarget } from "./settings-items.js";
@@ -4166,7 +4167,10 @@ export class HumanApp {
         body.replaceChildren(noRecords());
         return;
       }
-      cards = renderKanbanCards({ layout, records: page.records, open, renderField });
+      const layoutKey = view.fields.some(field => field.widget === "dashboard_card") && route.method_action === undefined
+        ? dashboardKey(this.userId, this.currentCompanyId, this.activeCompanyIds, route.action, view.id)
+        : undefined;
+      cards = renderKanbanCards({ layout, records: page.records, open, renderField, layoutKey });
       body.replaceChildren(cards.node);
     };
     if (sectionsPanel) {
@@ -4816,6 +4820,7 @@ export class HumanApp {
     if (strip && (dashboardAction === undefined || view.id === undefined)) throw new ClientError("unsupported", "Dashboard requires a saved window action and list view.");
     const dashboard = strip ? mountDashboard({
       config: strip,
+      layoutKey: dashboardKey(this.userId, this.currentCompanyId, this.activeCompanyIds, route.action, view.id),
       read: (domain, period) => this.rpc.call(description.model, "erp_read_dashboard", {
         action_id: dashboardAction, view_id: view.id, revision: strip.revision,
         period, domain_scope: domain, context,
