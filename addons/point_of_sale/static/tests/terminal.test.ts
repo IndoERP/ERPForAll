@@ -166,7 +166,7 @@ async function openTestShift(options: {
     expect(sessionState).toBe("open");
   }
 
-  return { host, findBtn, flush, bridge, handle, storage, openMenuAction, fetcher,
+  return { host, findBtn, flush, bridge, handle, storage, openAction: env.openAction, openMenuAction, fetcher,
     get submitCalls() { return submitCalls; },
     get lastSubmitKey() { return lastSubmitKey; },
     get closeCalled() { return closeCalled; },
@@ -416,6 +416,59 @@ test.each([false, true])("register discovery scopes to the selected company; a f
     }
   } finally {
     handle.dispose();
+  }
+});
+
+test("managers can plan the next shift with the current register prefilled even during service", async () => {
+  const shift = await openTestShift({ select: false, alreadyOpen: true });
+  try {
+    expect(shift.host.textContent).toContain("Resume Shift");
+    const register = { domain: [["config_id", "=", 7]], context: { default_config_id: 7 } };
+    shift.findBtn("Schedule Shift").click();
+    expect(shift.openAction).toHaveBeenCalledWith({ xmlId: "point_of_sale.session_window", viewMode: "form", ...register });
+    shift.findBtn("Manage Shifts").click();
+    expect(shift.openAction).toHaveBeenCalledWith({ xmlId: "point_of_sale.session_board_window", viewMode: "list", ...register });
+  } finally {
+    shift.handle.dispose();
+  }
+});
+
+test("multiple schedules require an explicit choice and one tap opens only that shift", async () => {
+  const shift = await openTestShift({ select: false, otherCashier: "scheduled" });
+  try {
+    const open = shift.findBtn("Open Shift");
+    expect(open.disabled).toBe(true);
+    const picker = shift.host.querySelector<HTMLSelectElement>('select[aria-label="Choose a shift for Gerai Jakarta"]')!;
+    expect(picker.options).toHaveLength(3);
+    picker.value = "31";
+    picker.dispatchEvent(new Event("change"));
+    const details = shift.host.querySelector(".pos-card-meta")!;
+    expect(details.textContent).toContain("JKT-01 Shift Pagi");
+    expect(details.textContent).toContain("Rina Wijaya");
+    // The end crosses midnight in the cashier's time zone.
+    expect(details.textContent).toContain("Nov 30");
+    expect(open.disabled).toBe(false);
+    open.click();
+    open.click();
+    await shift.flush();
+    const requests = shift.fetcher.mock.calls.filter(([url]) => String(url).endsWith("/pos.session/action_open"));
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(String(requests[0]![1]?.body)).ids).toEqual([31]);
+  } finally {
+    shift.handle.dispose();
+  }
+});
+
+test("cashiers cannot schedule shifts and opening requires a connection", async () => {
+  const shift = await openTestShift({ select: false, manager: false });
+  try {
+    expect(shift.host.textContent).not.toContain("Schedule Shift");
+    window.dispatchEvent(new Event("offline"));
+    expect(shift.findBtn("Open Shift").disabled).toBe(true);
+    window.dispatchEvent(new Event("online"));
+    expect(shift.findBtn("Open Shift").disabled).toBe(false);
+  } finally {
+    shift.handle.dispose();
   }
 });
 

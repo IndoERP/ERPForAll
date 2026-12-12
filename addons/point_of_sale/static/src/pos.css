@@ -557,6 +557,11 @@ html[data-pos-standalone="true"] [data-client-content] {
   border-block-start-color: var(--warning);
 }
 
+.pos-card-head > div {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
 .pos-card-head {
   display: flex;
   align-items: flex-start;
@@ -574,9 +579,9 @@ html[data-pos-standalone="true"] [data-client-content] {
   border-block-end: 1px solid var(--line);
 }
 
-.pos-card-meta {
+.pos-card-meta:not([hidden]) {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto minmax(0, 1fr);
   gap: 0.45rem 1rem;
   margin: 0;
   padding-block: 0.75rem;
@@ -591,6 +596,7 @@ html[data-pos-standalone="true"] [data-client-content] {
 
 .pos-card-meta dd {
   margin: 0;
+  overflow-wrap: anywhere;
   font-weight: 600;
   color: var(--text);
   text-align: end;

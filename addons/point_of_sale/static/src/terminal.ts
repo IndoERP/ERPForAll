@@ -173,6 +173,12 @@ export async function terminal(
   const currentCompanyName = env.companies.find(company => company.id === currentCompanyId)?.name ?? String(currentCompanyId);
 
   const locale = env.editorLocale.lang.replaceAll("_", "-");
+  const shiftDates = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: env.editorLocale.tz });
+  const shiftTime = (shift: PosSessionRecord) => {
+    const start = Date.parse(shift.starts_at.replace(" ", "T") + "Z");
+    const end = Date.parse(shift.ends_at.replace(" ", "T") + "Z");
+    return start < end ? shiftDates.formatRange(start, end) : t("Check shift times");
+  };
   const canReturns = env.action.params["can_returns"] === true;
   const canManager = env.action.params["can_manager"] === true;
   const canMemberService = env.action.params["can_member_service"] === true;
@@ -211,6 +217,8 @@ export async function terminal(
   let registers: PosRegisterRecord[] = [];
   let registersLoaded = false;
   const sessionsByRegister = new Map<number, PosSessionRecord[]>();
+  const selectedShift = new Map<number, number>();
+  let openingShift = false;
   const pendingCountsByRegister = new Map<number, number>();
   let activeRegister: PosRegisterRecord | null = null;
   let activeSession: PosSessionRecord | null = null;
@@ -1323,12 +1331,14 @@ export async function terminal(
       const sessions = sessionsByRegister.get(reg.id) ?? [];
       const openShift = sessions.find(s => s.state === "open");
       const occupied = !canManager && reg.shift_status === "Open" && reg.shift_cashier_id && reg.shift_cashier_id[0] !== uid;
-      const scheduledShift = occupied ? undefined : sessions.find(s => s.state === "scheduled");
+      const scheduled = occupied || openShift ? [] : sessions.filter(s => s.state === "scheduled")
+        .sort((a, b) => a.starts_at.localeCompare(b.starts_at) || a.id - b.id);
+      const hasSchedule = scheduled.length > 0;
       const pendingLocal = pendingCountsByRegister.get(reg.id) ?? 0;
 
       const cardCls = openShift
         ? "pos-card pos-card-register pos-card-register-open"
-        : scheduledShift
+        : hasSchedule
           ? "pos-card pos-card-register pos-card-register-scheduled"
           : "pos-card pos-card-register";
       const card = el("article", undefined, cardCls);
@@ -1336,58 +1346,89 @@ export async function terminal(
       const head = el("div", undefined, "pos-card-head");
       const nameWrap = el("div");
       nameWrap.append(el("h3", reg.name, "pos-title"), el("div", `${reg.code} · ${reg.company_id[1]}`, "pos-subtitle"));
-      const badgeClass = openShift ? "pos-badge pos-badge-ok" : scheduledShift ? "pos-badge pos-badge-warn" : "pos-badge";
+      const badgeClass = openShift ? "pos-badge pos-badge-ok" : hasSchedule ? "pos-badge pos-badge-warn" : "pos-badge";
       const statusBadge = el("span", undefined, badgeClass);
-      statusBadge.append(el("span", undefined, "pos-status-dot"), document.createTextNode(openShift ? t("Open") : scheduledShift ? t("Scheduled") : reg.shift_status));
+      statusBadge.append(el("span", undefined, "pos-status-dot"), document.createTextNode(openShift ? t("Open") : hasSchedule ? t("Scheduled") : reg.shift_status));
       head.append(nameWrap, statusBadge);
       card.append(head);
 
       const dl = el("dl", undefined, "pos-card-meta");
-      const addMeta = (k: string, v: string) => {
-        dl.append(el("dt", k), el("dd", v));
-      };
-      const featured = openShift ?? scheduledShift ?? sessions[0];
-      if (featured) {
-        addMeta(t("Cashier"), featured.cashier_id[1]);
-        addMeta(t("Opening cash"), `${featured.currency_id[1]} ${featured.opening_cash}`);
-      }
-      if (pendingLocal > 0) {
-        addMeta(t("Sync Queue"), t("Local queue pending: {count}", { count: pendingLocal }));
-      }
-      card.append(dl);
-
       const actions = el("div", undefined, "pos-card-actions");
+      const details = (shift?: PosSessionRecord) => {
+        const add = (k: string, v: string) => dl.append(el("dt", k), el("dd", v));
+        dl.replaceChildren();
+        if (shift) {
+          add(t("Shift"), shift.name);
+          add(t("Schedule"), shiftTime(shift));
+          add(t("Cashier"), shift.cashier_id[1]);
+          add(t("Opening cash"), `${shift.currency_id[1]} ${shift.opening_cash}`);
+        }
+        if (pendingLocal > 0) add(t("Sync Queue"), t("Local queue pending: {count}", { count: pendingLocal }));
+        dl.hidden = !dl.childElementCount;
+      };
       if (openShift) {
+        details(openShift);
         const resume = button(t("Resume Shift"), () => env.run(() => enterSession(reg, openShift)), "pos-btn pos-btn-primary");
         resume.prepend(icon("monitor"));
         actions.append(resume);
-      } else if (scheduledShift) {
+      } else if (hasSchedule) {
+        // Several shifts may be planned on the same register. Never open one by RPC row order.
+        let selected = scheduled.length === 1 ? scheduled[0] : scheduled.find(s => s.id === selectedShift.get(reg.id));
         const openBtn = button(t("Open Shift"), () => env.run(async () => {
-          const opened = await api.openSession(scheduledShift.id, reg.company_id[0]);
-          await enterSession(reg, opened);
+          if (!selected || !online || openingShift) return;
+          const id = selected.id;
+          openingShift = true;
+          openBtn.disabled = true;
+          try {
+            const opened = await api.openSession(id, reg.company_id[0]);
+            await enterSession(reg, opened);
+          } finally {
+            openingShift = false;
+            if (!disposed && tab === "registers") render();
+          }
         }), "pos-btn pos-btn-primary");
         openBtn.prepend(icon("store"));
+        const update = () => {
+          details(selected);
+          openBtn.disabled = !selected || !online || openingShift;
+        };
+        if (scheduled.length > 1) {
+          const picker = el("select", undefined, "pos-select");
+          picker.setAttribute("aria-label", t("Choose a shift for {register}", { register: reg.name }));
+          picker.append(new Option(t("Choose a shift"), ""));
+          for (const shift of scheduled) {
+            picker.append(new Option(`${shiftTime(shift)} · ${shift.cashier_id[1]} · ${shift.name}`, String(shift.id)));
+          }
+          picker.value = selected ? String(selected.id) : "";
+          picker.addEventListener("change", () => {
+            selected = scheduled.find(s => s.id === Number(picker.value));
+            if (selected) selectedShift.set(reg.id, selected.id);
+            else selectedShift.delete(reg.id);
+            update();
+          });
+          card.append(picker);
+        }
+        update();
         actions.append(openBtn);
       } else {
+        details();
         card.append(el("p", occupied ? t("Another cashier is operating this register.") : t("No shifts assigned to your account for this register."), "pos-subtitle"));
-        if (canManager && env.openAction) {
+      }
+      card.append(dl);
+      if (env.openAction) {
+        const register = { domain: [["config_id", "=", reg.id]], context: { default_config_id: reg.id } };
+        if (canManager) {
           const sched = button(t("Schedule Shift"), () => env.run(() => env.openAction!({
-            xmlId: "point_of_sale.session_window",
-            viewMode: "form",
-            domain: [["config_id", "=", reg.id]],
-            context: { default_config_id: reg.id },
-          })), "pos-btn pos-btn-primary");
+            xmlId: "point_of_sale.session_window", viewMode: "form", ...register,
+          })), openShift || hasSchedule ? "pos-btn" : "pos-btn pos-btn-primary");
           sched.prepend(icon("plus"));
+          sched.disabled = !online;
           actions.append(sched);
         }
-      }
-      if (env.openAction) {
         const shiftsBtn = button(t("Manage Shifts"), () => env.run(() => env.openAction!({
-          xmlId: "point_of_sale.session_board_window",
-          viewMode: "list",
-          domain: [["config_id", "=", reg.id]],
-          context: {},
+          xmlId: "point_of_sale.session_board_window", viewMode: "list", ...register,
         })), "pos-btn");
+        shiftsBtn.disabled = !online;
         actions.append(shiftsBtn);
       }
       card.append(actions);
