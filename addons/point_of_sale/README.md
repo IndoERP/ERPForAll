@@ -6,6 +6,21 @@ Choose **Retail** in [Guided setup](../../docs/install.md#choose-your-starting-a
 
 Use **Terminal** to open or resume a shift and take payments. In both the retail and restaurant terminals, **Switch register** selects another register in the current company. **Back to dashboard** returns to the register cards. Managers maintain register settings under **Configuration → Registers**.
 
+## Run a tablet register
+
+Open **Terminal** or **Restaurant** over HTTPS. Select **Install POS App** when the browser offers installation. Open that shortcut and choose the company, register and shift. The shortcut stores the action address only. The terminal hides the office navigation during service. **Fullscreen** requests the rest of the screen. On supported devices the terminal requests a screen wake lock while a dedicated or fullscreen window is visible. Battery settings can suspend it.
+
+Search the full catalogue by name or barcode. The grid prices and renders up to 48 matches at a time. Use the arrows above the tiles to page through results. A new search returns to the first page. A quantity badge identifies items already in the basket.
+
+### Set up thermal printing
+
+1. Enable the printer in the tablet's system print settings. For an iMin device check the [manufacturer's printing guide](https://oss-sg.imin.sg/docs/en/Printer.html) for the model and Android version. Install the compatible print service if required.
+2. In the retail terminal open **Devices**. Choose **58 mm** or **80 mm** and select **Test Print**. Match the manufacturer's paper setting in the print dialog, disable headers and footers, and check the last line on paper. The width preference is local to this browser, company and register.
+3. In **Restaurant**, use the width control on the floor plan before sending the first kitchen ticket. Browser printing uses the system dialog for tickets and receipts. A configured device bridge can route kitchen jobs by station.
+4. Check the paper before using **Reprint**. The system dialog can be cancelled after handoff. A reprint is marked as a duplicate and leaves the drawer closed. A failure before handoff allows retrying the original.
+
+Installation does not make a shared restaurant check available offline. Check the queue and complete pending sales before clearing browser storage.
+
 ## Set up a register
 
 1. Select the company, assortment, company-currency pricelist, outgoing and incoming stock operations. Set a common store code for terminals that share promotions.
@@ -128,6 +143,16 @@ For sizing, 50 tills at two receipts per minute and a one-hour outage produce 6,
 The Membership Desk can enroll members or redeem points. Cashiers can scan a member card and reserve an existing voucher. Use `membership.voucher.reserve_v1(code, reference, amount)` online. Pass the returned `voucher_id` and the same reference as `reservation` on the voucher tender. Use `release_v1` on the voucher if the customer abandons payment. The member card offers `refresh_balance_v1`, `redeem_voucher_v1(reference, points)` and `redeem_reward_v1(reference, reward_id, quantity)`. Redemption references are stable per operation. Merchandise gifts have a separate stock delivery step. Network finance can trace participating-company settlements to the member ledger and the corresponding accounting moves.
 
 ## Restaurant
+
+### Arrange a café floor
+
+Upgrade `pos_restaurant` to 1.0.2 with its matching client assets. A POS manager sets up **Dining Floors** and **Dining Tables** for each register. During an open shift, choose a floor and select **Arrange tables**.
+
+- Drag a table to an empty place, tap a table and then its destination, or move a focused table with the arrow keys. Moving onto another table swaps their positions. Empty places can represent aisles.
+- **Reset layout** packs the tables into rows. **Discard layout** leaves the saved plan in place. **Save layout** writes the positions to that floor in ERP. Reopen the terminal on other devices to load the saved arrangement.
+- Cashiers can use the saved plan. Only managers can edit it. Arranging tables leaves checks, seats and guests attached to the same table IDs.
+
+### Check operations
 
 Open a check with `pos.session.open_check_v1(name, guests, table_id)`. Omit the table for takeaway. On `pos.restaurant.check`, use the current `expected_revision` for changes. Clients reload the check after a revision conflict.
 
