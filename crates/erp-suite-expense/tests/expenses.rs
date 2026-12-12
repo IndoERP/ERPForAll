@@ -129,6 +129,32 @@ async fn create(tx: &mut Transaction, model: &str, values: RawVals) -> Records {
         .unwrap()
 }
 #[test]
+fn flat_reconciliation_matrix_never_offers_unfold_on_install_or_upgrade() {
+    run(|| async {
+        let (_db, orm) = installed(&["account_reporting"], false).await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let id = external(&mut tx, "account_reporting", "report_ic_reconciliation").await;
+        let query = "SELECT unfold_all FROM reporting_report WHERE id=$1";
+        assert!(!tx.query(query, &[&id]).await.unwrap()[0].get::<_, bool>(0));
+        tx.execute(
+            "UPDATE reporting_report SET unfold_all=true WHERE id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+        let migration = erp_sdk::__private::MIGRATIONS
+            .iter()
+            .find(|m| m.addon() == "account_reporting" && m.name() == "disable_matrix_unfold")
+            .unwrap();
+        let from = erp_sdk::migrations::SemverVersion::new(1, 22, 0);
+        for _ in 0..2 {
+            (migration.run())(&mut tx, &from).await.unwrap();
+            assert!(!tx.query(query, &[&id]).await.unwrap()[0].get::<_, bool>(0));
+        }
+    });
+}
+
+#[test]
 fn million_advance_eight_hundred_thousand_claim_and_cash_return_clear_the_ledger() {
     run(|| async {
         let (db, orm) = installed(&["hr_expense", "documents_expense", "sale_expense"], true).await;
