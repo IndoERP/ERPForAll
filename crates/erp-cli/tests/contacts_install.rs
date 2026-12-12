@@ -394,18 +394,20 @@ fn partner_views_validate_and_serve_the_documented_fields() {
                 "form lacks {field}: {form:?}"
             );
         }
-        // parent_id carries invisible="is_company" modifier in form view
+        // An organization may itself have a parent. Classification is explicit and editable.
         let parent_id_node = views[2]["nodes"]
             .as_array()
             .unwrap()
             .iter()
             .find(|n| n["field"]["name"] == "parent_id")
             .expect("form view has parent_id field");
-        assert_eq!(parent_id_node["modifiers"]["invisible"]["schema"], 1);
         assert_eq!(
-            parent_id_node["modifiers"]["invisible"]["nodes"][0]["name"],
-            "is_company"
+            parent_id_node["modifiers"].get("invisible"),
+            Some(&serde_json::Value::Null)
         );
+        let company = &served["fields"]["res.partner"]["is_company"];
+        assert_eq!(company["type"], "boolean");
+        assert_eq!(company["readonly"], false);
 
         let search = field_names(&views[3]);
         for field in [
