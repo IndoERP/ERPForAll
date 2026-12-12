@@ -9,7 +9,7 @@
 
 <p align="center">Follow a sale from the first opportunity to the payment, receive goods against a purchase order, or close a retail shift and trace its journal entry. Teams share the same documents through role- and company-scoped views.</p>
 
-<p align="center"><strong><a href="#linux-binary">Install the Linux binary</a> · <a href="#docker">Run with Docker</a> · <a href="#source">Build from source</a></strong></p>
+<p align="center"><strong><a href="#guided-setup">Guided setup</a> · <a href="#linux-binary">Install the Linux binary</a> · <a href="#docker">Run with Docker</a> · <a href="#source">Build from source</a></strong></p>
 <p align="center"><a href="https://github.com/IndoERP/ERPForAll/releases">Releases</a> · <a href="https://indoerp.github.io/ERPForAll/">Documentation</a> · <a href="#screenshot-gallery">Screenshots</a> · <a href="https://github.com/IndoERP/erpforall-portal">Customer portal</a></p>
 
 [![ERPForAll app launcher in dark mode](docs/showcase/current/workspace-dark.jpg)](docs/showcase/current/workspace-dark.jpg)
@@ -18,15 +18,30 @@ ERPForAll is in early development. Use the demo to explore workflows and evaluat
 
 ## Get started
 
-Choose how you want to run the local demo. Each path opens the staff workspace at **<http://127.0.0.1:8069/erp>**.
+Set up a clean company or explore a demo. The default local workspace opens at **<http://127.0.0.1:8069/erp>**.
 
 | Install with | Choose this when | What you need |
 | --- | --- | --- |
+| [Guided setup](#guided-setup) | Choose applications in the browser, start a company and manage separate local workspaces. | Checkout of `main`, Python 3.10+, Bash, curl and Docker Compose v2 with `linux/amd64` support |
 | [Linux binary](#linux-binary) | You want to run the published release on the host. The bundle includes the ERP server, addons and web client. | Linux x86_64 (Ubuntu 22.04 or compatible), Bash, Python 3, curl, and PostgreSQL 18+ or Docker |
 | [Docker](#docker) | You want the application and its database in containers. The public image is ready to pull. | Bash, curl and Docker with Compose v2 and `linux/amd64` support |
 | [Source](#source) | You want to change an addon, work on the framework or build a specific commit. | Linux x86_64 or Apple Silicon macOS, Rust via rustup, a C toolchain, and PostgreSQL 18+ or Docker |
 
-PostgreSQL 18 is the default for a new managed database. Choose PostgreSQL 19 with `--pg-version 19` on any installer. When connecting the native installer to an existing server, it detects the installed major. Each installation retains its database version on restart.
+PostgreSQL 18 is the default for a new managed database. Choose PostgreSQL 19 in Advanced setup or pass `--pg-version 19` on the command line. When connecting the native installer to an existing server, it detects the installed major. Each installation retains its database version on restart.
+
+### Guided setup
+
+From a checkout of `main` on Linux or macOS, run the local setup wizard.
+
+```sh
+scripts/install.sh --setup
+```
+
+Choose **Simple** for an industry preset or **Advanced** to select apps and the PostgreSQL version.
+Review the company name, time zone, local port and sample data before installing.
+The wizard uses the public Docker image. No local compilation is required.
+Return to **Databases** to open, stop, back up or duplicate a workspace.
+[Setup and database manager guide](docs/install.md#guided-setup-and-database-manager) · [Preview the wizard](docs/showcase/current/guided-setup.png)
 
 ### Linux binary
 

@@ -22,6 +22,7 @@ PORT=8069
 DB_NAME=erpforall_local
 CONTAINER=erpforall-local-postgres
 case "${1:-}" in
+  --setup) shift; exec python3 -I "$SCRIPT_DIR/setup/manager.py" "$@" ;;
   --docker) shift; exec bash "$SCRIPT_DIR/install-docker.sh" "$@" ;;
   --source) shift ;;
   --binary)
@@ -51,8 +52,9 @@ CURRENT_STEP="start"
 
 usage() {
   cat <<'EOF'
-Usage: scripts/install.sh [--binary | --docker | --source] [flags]
+Usage: scripts/install.sh [--setup | --binary | --docker | --source] [flags]
 
+  --setup   Open the local setup wizard and database manager (Python 3.10+, Docker Compose).
   --binary  Download and verify the Linux x86_64 release with its addons and web UI.
             Use --tag TAG to pin a release. Default state: ~/.erpforall/binary.
   --docker  Run the published image and PostgreSQL with Docker. See --docker --help.

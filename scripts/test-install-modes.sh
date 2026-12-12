@@ -74,4 +74,18 @@ if TEST_SERVER_MAJOR=18 "${command[@]}" --binary --state-dir "$tmp/state" > "$tm
 grep -q 'server reports 18, expected 19' "$tmp/error"
 TEST_SERVER_MAJOR=19 "${command[@]}" --binary "${opts[@]}" --pg-version 19 > "$tmp/out"
 grep -q 'Reusing the installation' "$tmp/out"
+# Guided setup is opt-in, and retries cannot change the initial app or demo selections.
+"${command[@]}" --setup --help > "$tmp/setup"
+grep -q 'Loopback manager port' "$tmp/setup"
+managed=("${command[@]}" --docker --state-dir "$tmp/managed")
+if "${managed[@]}" --modules 'web,--help' > "$tmp/error" 2>&1; then exit 1; fi
+grep -q 'invalid module list' "$tmp/error"
+mkdir "$tmp/managed"
+printf '%s\n' 'erpforall-0000000000000000' > "$tmp/managed/project"
+printf '%s\n' web,contacts > "$tmp/managed/modules"
+printf '%s\n' demo > "$tmp/managed/data-mode"
+if "${managed[@]}" --modules web,crm > "$tmp/error" 2>&1; then exit 1; fi
+grep -q 'different module plan' "$tmp/error"
+if "${managed[@]}" --without-demo > "$tmp/error" 2>&1; then exit 1; fi
+grep -q 'different sample data policy' "$tmp/error"
 echo 'Installer mode and PostgreSQL version checks passed'
