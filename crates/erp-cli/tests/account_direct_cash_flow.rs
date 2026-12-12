@@ -121,9 +121,42 @@ async fn statement() {
     let orm = policy_orm(&db, orm).await;
     let mut tx = orm.begin(UserId::new(reader).unwrap()).await.unwrap();
     let options = json!({"report":report,"companies":[company],"date":{"preset":"custom","from":"2024-02-01","to":"2024-02-29"}});
-    let output = runtime::report_lines(&tx.env(), &mut tx, &options)
+    let mut all = options.clone();
+    all["unfold_all"] = json!(true);
+    tx.capture_statements(true);
+    let output = runtime::report_lines(&tx.env(), &mut tx, &all)
         .await
         .unwrap();
+    // One grouped source read per date scope, independent of the number of parents.
+    let reads = tx
+        .captured()
+        .iter()
+        .filter(|s| {
+            s.contains("account_move_line")
+                && s.contains("GROUP BY")
+                && s.to_ascii_lowercase().contains("sum(")
+        })
+        .count();
+    tx.capture_statements(false);
+    assert!((1..=3).contains(&reads), "grouped ledger reads: {reads}");
+    let expanded = output["lines"].as_array().unwrap();
+    let root = expanded
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .find(|id| id.ends_with("|line:CLOSING~~"))
+        .unwrap();
+    let separate = runtime::report_expand(&tx.env(), &mut tx, &all, root, 0)
+        .await
+        .unwrap();
+    let details = separate["lines"].as_array().unwrap();
+    assert!(!details.is_empty());
+    let prefix = format!("{root}|group:");
+    let from_all: Vec<_> = expanded
+        .iter()
+        .filter(|r| r["id"].as_str().unwrap().starts_with(&prefix))
+        .collect();
+    assert_eq!(from_all, details.iter().collect::<Vec<_>>());
+
     let values = output["lines"].as_array().unwrap();
     for (code, value) in [
         ("OPENING", "100"),
