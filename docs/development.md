@@ -1004,12 +1004,25 @@ Each multi-day event occupies one bar per displayed week. A pivot can declare a 
 to month. The pivot export worker bound is `web.pivot_export_max_concurrent` per server process.
 Graph SVG export uses the chart and applied filters already on screen.
 
-Install `web_map` to add Contact Map. Mark a contact as having coordinates and enter its stored
-latitude and longitude on the Details tab. The optional addon owns the bare `map` type. Its
-`<map latitude="..." longitude="..."/>` declaration takes two distinct stored float fields.
-The action domain and the caller's usual record rules constrain the single bounded map read.
-Zero is a valid coordinate. The map's land outlines come from Natural Earth's public-domain
-1:110m land dataset, version 5.1.2. All map rendering happens locally.
+### Maps and period grids
+
+Install `web_map` to switch from the Contacts directory to Map. Mark a contact as having coordinates
+and enter its latitude and longitude on the Details tab. With Accounting installed, `account_map`
+adds the same switch to Customers and Vendors. Their usual filters and record rules still apply.
+Contact Map also opens the located contacts directly.
+
+A `<map latitude="..." longitude="..." located="..."/>` uses two distinct stored float fields.
+The optional stored boolean `located` filters the map before its bounded read. This leaves contacts
+without coordinates in the directory and accepts an explicit point at zero latitude and longitude.
+The browser requests map tiles from the selected tile provider. Opening directions shares the
+destination with OpenStreetMap.
+
+With `web_grid` installed, Sales Quotas in CRM shows monthly targets by salesperson and company
+(`crm_grid`). A monetary grid requires `edit="0"` and the measure's currency field as `unit`.
+Open a quota to change the target. Email Marketing → Performance shows daily sends, opens, clicks
+and unsubscribes per mailing and company (`mass_mailing_grid`). Both actions open in List and
+offer Period Grid without changing the editable weekly Master Production Schedule in Manufacturing.
+Each grid cell represents one record per row, scope and date. A missing record is distinct from zero.
 
 ### Calendar and Gantt views for schedules
 
