@@ -127,7 +127,7 @@ async fn statement() {
     let output = runtime::report_lines(&tx.env(), &mut tx, &all)
         .await
         .unwrap();
-    // One grouped source read per date scope, independent of the number of parents.
+    // A single grouped read across opening, period and closing, independent of the number of parents.
     let reads = tx
         .captured()
         .iter()
@@ -138,7 +138,7 @@ async fn statement() {
         })
         .count();
     tx.capture_statements(false);
-    assert!((1..=3).contains(&reads), "grouped ledger reads: {reads}");
+    assert_eq!(reads, 1, "grouped ledger reads");
     let expanded = output["lines"].as_array().unwrap();
     let root = expanded
         .iter()

@@ -218,129 +218,260 @@ async fn categories(
     Ok(Some(out))
 }
 
+// Classify a dated population by tests on its siblings (e.g. which other
+// accounts occur on the same journal entry). Only the group key of a sibling
+// may affect the extra predicates. All other domains use ordinary expansion.
 async fn relations(
     cx: &mut ReportCx<'_>,
     o: &Options,
     line: &LineDef,
     parts: &[Part<'_>],
 ) -> Result<Option<Rollup>> {
-    let group = &line.group[1];
-    let Some(target) = group.comodel.as_deref() else {
-        return Ok(None);
-    };
-    let Some(model) = cx.env().registry().model(target) else {
-        return Ok(None);
-    };
-    if model.field("active").is_some() {
-        return Ok(None);
-    }
-    let prefix = format!("{}.", group.name);
-    let mut batches: Vec<(_, Domain, Vec<_>)> = Vec::new();
-    let mut out = Rollup::new();
-    let mut shared = false;
-    for (i, agg, terms) in parts {
-        let mut filters = Vec::new();
-        let mut probes = Vec::new();
-        for term in terms {
-            if let Some(field) = term[0].as_str().and_then(|x| x.strip_prefix(&prefix)) {
-                if !matches!(term[1].as_str(), Some("any" | "not any"))
-                    || !model
-                        .field(field)
-                        .is_some_and(|f| f.ty.type_name() == "one2many")
-                {
-                    return Ok(None);
-                }
-                probes.push((
-                    Domain::from_json(&json!([[field, "any", term[2]]]))?,
-                    term[1] == "any",
-                ));
-            } else {
-                filters.push(term.clone())
-            }
-        }
-        let domain = Domain::from_json(&Json::Array(filters))?;
-        if let Some((_, _, members)) = batches
-            .iter_mut()
-            .find(|(s, d, _)| *s == agg.date_scope && *d == domain)
-        {
-            shared = true;
-            members.push((*i, probes));
-        } else {
-            batches.push((agg.date_scope, domain, vec![(*i, probes)]));
-        }
-        out.insert(*i, Node::default());
-    }
-    if !shared {
-        return Ok(None);
-    }
     let env = cx.env().clone();
-    // Bound the *classified* rows too, even if several logical lines overlap.
-    let mut budget = cx.bounds().max_screen_lines.saturating_mul(8);
-    let mut classified = budget;
-    for (date_scope, domain, members) in batches {
-        let mut agg = parts[0].1.clone();
-        agg.date_scope = date_scope;
-        agg.domain = domain;
-        let query = ReadGroup::new(scope(&env, &agg, o, 0)?)
-            .groupby(line.groupby.clone())
-            .aggregates([spec(&agg)])
-            .limit(budget as u64 + 1);
-        let groups = env.records(&agg.model)?._read_group(cx.tx(), query).await?;
-        if groups.len() > budget {
+    let [key, parent] = line.group.as_slice() else {
+        return Ok(None);
+    };
+    let Some(target) = parent.comodel.as_deref() else {
+        return Ok(None);
+    };
+    let Some(model) = env.registry().model(target) else {
+        return Ok(None);
+    };
+    let Some((_, full, base)) = parts
+        .iter()
+        .find(|(_, a, _)| a.date_scope == DateScope::FromBeginning)
+    else {
+        return Ok(None);
+    };
+    let Some((date, false)) = &full.date else {
+        return Ok(None);
+    };
+    let Some(source) = env.registry().model(&full.model) else {
+        return Ok(None);
+    };
+    let Some(start) = o.column_groups[0].from else {
+        return Ok(None);
+    };
+    if model.field("active").is_some()
+        || source.field("active").is_some()
+        || !source
+            .field(date)
+            .is_some_and(|f| f.store && f.search_method.is_none())
+        || !line.group.iter().all(|g| {
+            source
+                .field(&g.name)
+                .is_some_and(|f| f.store && f.search_method.is_none())
+        })
+        || !parts
+            .iter()
+            .any(|(_, a, _)| a.date_scope == DateScope::BeforePeriod)
+    {
+        return Ok(None);
+    }
+    let prefix = format!("{}.", parent.name);
+    let mut probes: Vec<&Vec<Json>> = Vec::new();
+    let mut members = Vec::new();
+    let mut out = Rollup::new();
+    for (i, agg, terms) in parts {
+        let Some(extra) = terms.strip_prefix(base.as_slice()) else {
             return Ok(None);
-        }
-        budget -= groups.len();
-        if groups.is_empty() {
-            continue;
-        }
-        let mut flags = std::collections::HashMap::new();
-        if members.iter().any(|(_, p)| !p.is_empty()) {
-            let ids: BTreeSet<_> = groups
-                .column(1)
-                .iter()
-                .filter_map(GroupValue::record_id)
-                .map(|id| id.get())
-                .collect();
-            let related = env.records(target)?;
-            let candidates = Domain::from_json(&json!([["id", "in", ids]]))?;
-            // A denied related row must retain the original domain semantics.
-            if related.search_count(cx.tx(), &candidates, None).await? != ids.len() as u64 {
+        };
+        let mut tests = Vec::new();
+        for term in extra {
+            if agg.date_scope != DateScope::StrictRange
+                || !matches!(term[1].as_str(), Some("any" | "not any"))
+            {
                 return Ok(None);
             }
-            for (probe, _) in members.iter().flat_map(|(_, p)| p) {
-                if flags.contains_key(probe) {
-                    continue;
-                }
-                let found = related
-                    .search(cx.tx(), &(candidates.clone() & probe.clone()))
-                    .await?;
-                flags.insert(
-                    probe.clone(),
-                    found.ids().into_iter().collect::<BTreeSet<_>>(),
-                );
+            let Some(field) = term[0]
+                .as_str()
+                .and_then(|x| x.strip_prefix(&prefix))
+                .and_then(|n| model.field(n))
+            else {
+                return Ok(None);
+            };
+            let erp_sdk::FieldType::One2many { comodel, inverse } = &field.ty else {
+                return Ok(None);
+            };
+            if comodel.as_str() != full.model
+                || inverse.as_str() != parent.name
+                || field.domain.is_some()
+                || field.context.is_some()
+                || field.search_method.is_some()
+                || field.compute.is_some()
+            {
+                return Ok(None);
             }
+            let Some(conditions) = term[2].as_array() else {
+                return Ok(None);
+            };
+            let n = probes
+                .iter()
+                .position(|p| *p == conditions)
+                .unwrap_or_else(|| {
+                    probes.push(conditions);
+                    probes.len() - 1
+                });
+            tests.push((n, term[1] == "any"));
         }
-        for row in 0..groups.len() {
-            let (Some(a), Some(b)) = (
-                groups.column(0)[row].record_id(),
-                groups.column(1)[row].record_id(),
+        members.push((*i, agg.date_scope, tests));
+        out.insert(*i, Node::default());
+    }
+    let Some(common) = probes.iter().copied().min_by_key(|p| p.len()) else {
+        return Ok(None);
+    };
+    if common.is_empty() || !common.iter().all(|v| v.is_array()) {
+        return Ok(None);
+    }
+    let key_prefix = format!("{}.", key.name);
+    for probe in &probes {
+        let Some(extra) = probe.strip_prefix(common.as_slice()) else {
+            return Ok(None);
+        };
+        if !extra.iter().all(|c| {
+            c == "|"
+                || c == "&"
+                || c == "!"
+                || c[0].as_str().is_some_and(|f| f.starts_with(&key_prefix))
+        }) {
+            return Ok(None);
+        }
+        if !extra.is_empty() && Domain::from_json(&Json::Array(extra.to_vec())).is_err() {
+            return Ok(None);
+        }
+    }
+
+    let records = env.records(&full.model)?;
+    // Check every original path and its field access, including the one2many
+    // which is traversed in reverse by the batched query below.
+    for (_, agg, _) in parts {
+        records
+            .search_query(
+                cx.tx(),
+                &scope(&env, agg, o, 0)?,
+                &erp_sdk::SearchOptions::new(),
+            )
+            .await?;
+    }
+    let mut budget = cx.bounds().max_screen_lines.saturating_mul(8);
+    let query = ReadGroup::new(scope(&env, full, o, 0)?)
+        .groupby(line.groupby.clone())
+        .aggregates([spec(full), format!("{date}:min"), format!("{date}:max")])
+        .limit(budget as u64 + 1);
+    let rows = records._read_group(cx.tx(), query).await?;
+    if rows.len() > budget {
+        return Ok(None);
+    }
+    let mut current = BTreeSet::new();
+    let mut values = Vec::with_capacity(rows.len());
+    for i in 0..rows.len() {
+        let (Some(k), Some(p), GroupValue::Date(day)) = (
+            rows.column(0)[i].record_id(),
+            rows.column(1)[i].record_id(),
+            &rows.column(3)[i],
+        ) else {
+            return Ok(None);
+        };
+        // Each source group must belong entirely to one side of the cutoff.
+        if rows.column(3)[i] != rows.column(4)[i] {
+            return Ok(None);
+        }
+        if *day >= start {
+            current.insert(p.get());
+        }
+        values.push((
+            k.get(),
+            p.get(),
+            *day >= start,
+            numeric(rows.column(2).get(i))?,
+        ));
+    }
+    drop(rows);
+    let mut flags = vec![BTreeSet::new(); probes.len()];
+    if !current.is_empty() {
+        let parents = Domain::from_json(&json!([["id", "in", current]]))?;
+        if env
+            .records(target)?
+            .search_count(cx.tx(), &parents, None)
+            .await?
+            != current.len() as u64
+        {
+            return Ok(None);
+        }
+        let eligible = Domain::from_json(&json!([[parent.name, "in", current]]))?
+            & Domain::from_json(&Json::Array(common.clone()))?;
+        let pairs = records
+            ._read_group(
+                cx.tx(),
+                ReadGroup::new(eligible)
+                    .groupby(line.groupby.clone())
+                    .aggregates(["id:min"])
+                    .limit(budget as u64 + 1),
+            )
+            .await?;
+        if pairs.len() > budget {
+            return Ok(None);
+        }
+        // On the common population each remaining test depends only on the
+        // related key. Evaluate it once per distinct key using a readable source
+        // row. This retains the original path semantics for archived relations.
+        let mut representatives = BTreeMap::new();
+        let mut by_key = BTreeMap::<i64, Vec<i64>>::new();
+        for r in 0..pairs.len() {
+            let (Some(k), Some(p), GroupValue::Int(id)) = (
+                pairs.column(0)[r].record_id(),
+                pairs.column(1)[r].record_id(),
+                &pairs.column(2)[r],
             ) else {
                 return Ok(None);
             };
-            let amount = numeric(groups.column(2).get(row))?;
-            for (i, probes) in &members {
-                if probes
-                    .iter()
-                    .all(|(probe, positive)| flags[probe].contains(&b.get()) == *positive)
-                {
-                    if classified == 0 {
-                        return Ok(None);
-                    }
-                    classified -= 1;
-                    out.get_mut(i)
-                        .ok_or_else(|| Error::internal("Missing report group."))?
-                        .add(&[a.get(), b.get()], amount)?;
+            representatives.entry(k.get()).or_insert(*id);
+            by_key.entry(k.get()).or_default().push(p.get());
+        }
+        let candidates = Domain::from_json(&json!([[
+            "id",
+            "in",
+            representatives.values().copied().collect::<Vec<_>>()
+        ]]))?;
+        for (probe, found) in probes.iter().zip(&mut flags) {
+            if *probe == common {
+                found.extend(by_key.values().flatten().copied());
+                continue;
+            }
+            let predicate = Domain::from_json(&Json::Array((*probe).clone()))? & candidates.clone();
+            let matches = records
+                .search_query(cx.tx(), &predicate, &erp_sdk::SearchOptions::new())
+                .await?
+                .records(cx.tx())
+                .await?;
+            let ids: BTreeSet<_> = matches.ids().into_iter().collect();
+            for (key, id) in &representatives {
+                if ids.contains(id) {
+                    found.extend(by_key[key].iter().copied())
                 }
+            }
+        }
+    }
+    for (key, parent, inside, amount) in values {
+        for (i, scope, tests) in &members {
+            if match scope {
+                DateScope::BeforePeriod => inside,
+                DateScope::StrictRange => !inside,
+                DateScope::FromBeginning => false,
+            } {
+                continue;
+            }
+            if tests
+                .iter()
+                .all(|(probe, positive)| flags[*probe].contains(&parent) == *positive)
+            {
+                if budget == 0 {
+                    return Ok(None);
+                }
+                budget -= 1;
+                out.get_mut(i)
+                    .ok_or_else(|| Error::internal("Missing report group."))?
+                    .add(&[key, parent], amount)?;
             }
         }
     }
