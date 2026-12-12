@@ -90,7 +90,7 @@ test("scope groups are named once and localized date columns keep missing values
   expect([...table.querySelectorAll('[scope="rowgroup"]')].map(node=>node.textContent)).toEqual(["SiteJakarta","SiteBandung"]);
   expect(table.tBodies).toHaveLength(2);
   expect([...table.querySelectorAll('[scope="colgroup"]')].map(node=>node.textContent)).toEqual(["Desember 2026","Januari 2027"]);
-  expect(table.querySelector('time[datetime="2027-01-04"]')?.title).toContain("4 Januari 2027");
+  expect(table.querySelector<HTMLTimeElement>('time[datetime="2027-01-04"]')?.title).toContain("4 Januari 2027");
   expect(table.querySelectorAll(".period-grid-missing")).toHaveLength(3);
   expect([...table.querySelectorAll("input")].map(node=>node.value)).toContain("0");
   expect(grid.element.querySelector(".pager")).toBeNull();

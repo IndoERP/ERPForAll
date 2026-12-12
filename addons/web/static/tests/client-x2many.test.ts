@@ -1245,11 +1245,8 @@ test("attachSubviews and specification stay acyclic when a nested comodel has a 
     };
     return {
       model,
-      registryVersion: "1",
-      descriptionVersion: "1",
       fields: new Map(fieldsList.map(f => [f.name, f])),
       views: new Map([["form", form], ["list", list]]),
-      notices: [],
     };
   };
 
