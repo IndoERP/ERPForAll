@@ -142,18 +142,20 @@ pub(crate) fn group_column(
             .collect::<Result<Vec<_>>>()?,
         GroupOut::Records(model) => {
             let prefetch: Ids = dedup(raw.iter().filter_map(id_of)).into();
-            raw.iter()
-                .map(|v| records(env, model, id_of(v).into_iter().collect(), &prefetch))
+            // A many2one group has at most one id. Build the final shared slice
+            // directly instead of allocating an intermediate Vec per group.
+            raw.into_iter()
+                .map(|v| records(env, model, Arc::from(id_of(&v).as_slice()), &prefetch))
                 .collect()
         }
     })
 }
 
-fn records(env: &Env, model: ModelId, ids: Vec<RecId>, prefetch: &Ids) -> GroupValue {
+fn records(env: &Env, model: ModelId, ids: Ids, prefetch: &Ids) -> GroupValue {
     GroupValue::Records(Records::from_parts(
         env.clone(),
         model,
-        ids.into(),
+        ids,
         Arc::clone(prefetch),
     ))
 }
@@ -182,15 +184,16 @@ pub(crate) fn aggregate_column(env: &Env, out: AggOut, raw: Vec<GroupValue>) -> 
             })
             .collect(),
         AggOut::Records(model) => {
-            let items = |v: &GroupValue| -> Vec<RecId> {
-                match v {
-                    GroupValue::List(items) => items.iter().filter_map(id_of).collect(),
-                    _ => Vec::new(),
-                }
-            };
+            fn items(value: &GroupValue) -> impl Iterator<Item = RecId> + '_ {
+                let list = match value {
+                    GroupValue::List(items) => items.as_slice(),
+                    _ => &[],
+                };
+                list.iter().filter_map(id_of)
+            }
             let prefetch: Ids = dedup(raw.iter().flat_map(items)).into();
-            raw.iter()
-                .map(|v| records(env, model, dedup(items(v)), &prefetch))
+            raw.into_iter()
+                .map(|v| records(env, model, dedup(items(&v)).into(), &prefetch))
                 .collect()
         }
     }
