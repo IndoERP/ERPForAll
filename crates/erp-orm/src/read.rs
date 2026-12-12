@@ -1205,6 +1205,7 @@ pub(crate) struct Slots {
     /// build, wherever a `Slots` is kept.
     taken: Option<(u64, ModelId, Ids)>,
     slots: Vec<u32>,
+    contiguous: Option<std::ops::Range<u32>>,
 }
 
 impl Slots {
@@ -1220,7 +1221,7 @@ impl Slots {
         mc: &crate::cache::ModelCache,
         ids: &Ids,
         missing: impl Fn(RecId) -> Error,
-    ) -> Result<&[u32]> {
+    ) -> Result<&Self> {
         let fresh = match &self.taken {
             Some((e, m, held)) => *e == epoch && *m == model && Arc::ptr_eq(held, ids),
             None => false,
@@ -1228,14 +1229,25 @@ impl Slots {
         if !fresh {
             self.taken = None;
             self.slots.clear();
-            self.slots.reserve(ids.len());
-            for id in ids.iter() {
-                self.slots
-                    .push(mc.slot_of(*id).ok_or_else(|| missing(*id))?);
+            self.contiguous = mc.contiguous_slots(ids);
+            if self.contiguous.is_none() {
+                self.slots.reserve(ids.len());
+                for id in ids.iter() {
+                    self.slots
+                        .push(mc.slot_of(*id).ok_or_else(|| missing(*id))?);
+                }
             }
             self.taken = Some((epoch, model, Arc::clone(ids)));
         }
-        Ok(&self.slots)
+        Ok(self)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        self.contiguous
+            .clone()
+            .into_iter()
+            .flatten()
+            .chain(self.slots.iter().copied())
     }
 }
 
@@ -1304,12 +1316,20 @@ impl Transaction {
                 Some(id) => Err(not_cached(records, *id, field)),
             };
         };
-        let taken = slots.refresh(epoch, model, mc, records.shared_ids(), |id| {
+        slots.refresh(epoch, model, mc, records.shared_ids(), |id| {
             not_cached(records, id, field)
         })?;
-        for (id, slot) in records.rec_ids().iter().zip(taken) {
+        if let Some(run) = &slots.contiguous {
+            let range = run.start as usize..run.end as usize;
+            if let Some(data) = mc.dense_data(fid, range.clone())
+                && sink.extend_dense(data, range)
+            {
+                return Ok(sink);
+            }
+        }
+        for (id, slot) in records.rec_ids().iter().zip(slots.iter()) {
             let cell = mc
-                .get_at(fid, *slot)
+                .get_at(fid, slot)
                 .ok_or_else(|| not_cached(records, *id, field))?;
             sink.push_cell(cell)?;
         }
@@ -1361,6 +1381,47 @@ mod slots_tests {
         Error::programming(format!("t.m({id},) has no slot"))
     }
 
+    #[test]
+    fn dense_slots_follow_cache_order_and_require_a_complete_column() {
+        let registry = RegistryBuilder::new([&T]).with_decls([&M]).build().unwrap();
+        let spec = registry.model("t.m").unwrap();
+        let (model, number) = (spec.id, spec.field("number").unwrap().id);
+        let mut cache = Cache::default();
+        for (key, value) in [
+            (17, Cell::Null),
+            (42, Cell::Int(-5)),
+            (6, Cell::Int(0)),
+            (21, Cell::Null),
+        ] {
+            cache
+                .model_mut(model)
+                .insert_fetched(number, Storage::Int, id(key), value)
+                .unwrap();
+        }
+        let mc = cache.model(model).unwrap();
+        let mut slots = Slots::default();
+        let ordered: Ids = Arc::from([id(42), id(6)]);
+        slots
+            .refresh(cache.epoch(), model, mc, &ordered, missing)
+            .unwrap();
+        assert_eq!(slots.contiguous, Some(1..3));
+        assert_eq!(slots.slots.capacity(), 0);
+        assert_eq!(slots.iter().collect::<Vec<_>>(), [1, 2]);
+        assert!(mc.dense_data(number, 1..3).is_some());
+        assert!(mc.dense_data(number, 1..4).is_none());
+        assert!(mc.dense_data(number, 4..5).is_none());
+        let scattered: Ids = Arc::from([id(6), id(42), id(6)]);
+        slots
+            .refresh(cache.epoch(), model, mc, &scattered, missing)
+            .unwrap();
+        assert_eq!(slots.contiguous, None);
+        assert_eq!(slots.iter().collect::<Vec<_>>(), [2, 1, 2]);
+        slots
+            .refresh(cache.epoch(), model, mc, &ordered, missing)
+            .unwrap();
+        assert_eq!(slots.iter().collect::<Vec<_>>(), [1, 2]);
+    }
+
     /// A level's slots are taken again after `restore` (the cache epoch moved), never read
     /// stale: the restored cache numbers the same record differently.
     #[test]
@@ -1382,20 +1443,23 @@ mod slots_tests {
         let taken = slots
             .refresh(epoch, model, cache.model(model).unwrap(), &ids, missing)
             .unwrap()
-            .to_vec();
+            .iter()
+            .collect::<Vec<_>>();
         assert_eq!(taken, [1]);
         // another recordset of the same length under the same epoch takes its own slots
         let other: Ids = Arc::from([id(7)]);
         let other_slots = slots
             .refresh(epoch, model, cache.model(model).unwrap(), &other, missing)
             .unwrap()
-            .to_vec();
+            .iter()
+            .collect::<Vec<_>>();
         assert_eq!(other_slots, [0]);
         // back to the first list: its own slots again
         let again = slots
             .refresh(epoch, model, cache.model(model).unwrap(), &ids, missing)
             .unwrap()
-            .to_vec();
+            .iter()
+            .collect::<Vec<_>>();
         assert_eq!(again, taken);
         // back to before the inserts, then only 8 cached: it now has slot 0
         cache.restore(snapshot).unwrap();
@@ -1408,7 +1472,8 @@ mod slots_tests {
         let retaken = slots
             .refresh(cache.epoch(), model, mc, &ids, missing)
             .unwrap()
-            .to_vec();
+            .iter()
+            .collect::<Vec<_>>();
         assert_eq!(retaken, [0]);
         assert_eq!(mc.get_at(number, retaken[0]), Some(Cell::Int(8)));
         // a record the cache never saw is an error, not a slot

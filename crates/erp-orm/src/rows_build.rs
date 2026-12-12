@@ -249,6 +249,49 @@ impl Sink {
         self.len
     }
 
+    /// Move a contiguous cache run into an already reserved result buffer without
+    /// materializing a Cell for each row. A mismatch leaves the sink untouched.
+    pub(crate) fn extend_dense(
+        &mut self,
+        source: &crate::cache::Data,
+        range: std::ops::Range<usize>,
+    ) -> bool {
+        use crate::cache::Data as Cached;
+        let Data::Values(target) = &mut self.data else {
+            return false;
+        };
+        let count = range.len();
+        match (source, target) {
+            (Cached::Int(v), ColumnData::Int(out)) => {
+                out.extend(v[range].iter().copied().map(i64::from))
+            }
+            (Cached::Id(v), ColumnData::Int(out)) => out.extend_from_slice(&v[range]),
+            (Cached::Float(v), ColumnData::Float(out)) => out.extend_from_slice(&v[range]),
+            (Cached::Decimal(v), ColumnData::Decimal(out)) => out.extend_from_slice(&v[range]),
+            (Cached::Date(v), ColumnData::Date(out)) => {
+                out.extend(v[range].iter().copied().map(Date::from_days))
+            }
+            (Cached::DateTime(v), ColumnData::DateTime(out)) => {
+                out.extend(v[range].iter().copied().map(DateTime::from_micros))
+            }
+            (Cached::Uuid(v), ColumnData::Uuid(out)) => out.extend_from_slice(&v[range]),
+            (Cached::BigInt(v), ColumnData::BigInt(out)) => out.extend_from_slice(&v[range]),
+            (Cached::Xid8(v), ColumnData::Xid8(out)) => out.extend_from_slice(&v[range]),
+            (Cached::TimestampTz(v), ColumnData::TimestampTz(out)) => {
+                out.extend_from_slice(&v[range])
+            }
+            (Cached::Str(v), ColumnData::Str(out)) if self.null == Null::False => {
+                out.extend_from_slice(&v[range])
+            }
+            (Cached::Json(v), ColumnData::Json(out)) if self.null == Null::False => {
+                out.extend_from_slice(&v[range])
+            }
+            _ => return false,
+        }
+        self.len += count;
+        true
+    }
+
     /// Appends the value of `cell` as `read_value` reads it.
     pub(crate) fn push_cell(&mut self, cell: Cell) -> Result<()> {
         if cell.is_null() {
@@ -953,6 +996,54 @@ mod native_fields_tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
     use super::*;
     use erp_fields::{TimestampTz, Uuid, Xid8};
+
+    #[test]
+    fn dense_runs_match_scalar_values_and_leave_mismatches_untouched() {
+        use crate::cache::Data as Cached;
+        for (kind, source, cells) in [
+            (
+                FieldType::Integer,
+                Cached::Int(vec![999, i32::MIN, 0]),
+                [Cell::Int(i32::MIN), Cell::Int(0)],
+            ),
+            (
+                FieldType::Date,
+                Cached::Date(vec![9, -1, 0]),
+                [
+                    Cell::Date(Date::from_days(-1)),
+                    Cell::Date(Date::from_days(0)),
+                ],
+            ),
+            (
+                FieldType::Text,
+                Cached::Str(vec![None, Some(Arc::from("Contoh")), None]),
+                [Cell::Str(Arc::from("Contoh")), Cell::Null],
+            ),
+            (
+                FieldType::Xid8,
+                Cached::Xid8(vec![
+                    Xid8::from_u64(0),
+                    Xid8::from_u64(u64::MAX),
+                    Xid8::from_u64(8),
+                ]),
+                [
+                    Cell::Xid8(Xid8::from_u64(u64::MAX)),
+                    Cell::Xid8(Xid8::from_u64(8)),
+                ],
+            ),
+        ] {
+            let mut batch = Sink::for_field(&kind, Load::Raw, 2);
+            let mut scalar = Sink::for_field(&kind, Load::Raw, 2);
+            assert!(!batch.extend_dense(&Cached::Float(vec![1.0]), 0..1));
+            assert_eq!(batch.len(), 0);
+            assert!(batch.extend_dense(&source, 1..3));
+            for (i, cell) in cells.into_iter().enumerate() {
+                scalar.push_cell(cell).unwrap();
+                assert_eq!(batch.value_at(i).unwrap(), scalar.value_at(i).unwrap());
+            }
+            assert_eq!(batch.len(), scalar.len());
+        }
+    }
 
     #[test]
     fn native_fields_rows_preserve_type_and_null_across_reuse() {

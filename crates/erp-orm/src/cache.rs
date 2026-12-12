@@ -25,7 +25,7 @@ use rustc_hash::FxHashMap;
 use crate::bitset::BitSet;
 
 #[derive(Debug, Clone)]
-enum Data {
+pub(crate) enum Data {
     Bool(BitSet),
     Int(Vec<i32>),
     Id(Vec<i64>),
@@ -487,6 +487,28 @@ impl ModelCache {
     /// slots, and they move [`Cache::epoch`]).
     pub(crate) fn slot_of(&self, id: RecId) -> Option<u32> {
         self.slot_of.get(&id).copied()
+    }
+
+    /// Record ids need not be consecutive. The cache slots must be, in caller order.
+    pub(crate) fn contiguous_slots(&self, ids: &[RecId]) -> Option<std::ops::Range<u32>> {
+        if ids.len() < 2 {
+            return None;
+        }
+        let start = self.slot_of(*ids.first()?)?;
+        let end = start.checked_add(u32::try_from(ids.len()).ok()?)?;
+        (self.ids.get(start as usize..end as usize)? == ids).then_some(start..end)
+    }
+
+    /// A typed run is safe to consume only when every slot is present. An explicit
+    /// NULL bit needs the field-specific scalar conversion (including False and zero).
+    pub(crate) fn dense_data(
+        &self,
+        field: FieldId,
+        range: std::ops::Range<usize>,
+    ) -> Option<&Data> {
+        let column = self.column(field)?;
+        (column.present.uniform(range.clone(), true) && column.null.uniform(range, false))
+            .then_some(&column.data)
     }
 
     /// The cached value of `field` at `slot` (from [`ModelCache::slot_of`]), or `None` when not

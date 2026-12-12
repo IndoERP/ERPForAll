@@ -54,6 +54,32 @@ impl BitSet {
         self.words.capacity().saturating_mul(64)
     }
 
+    /// Check an unaligned run a word at a time. Missing words are zero, as in get().
+    pub(crate) fn uniform(&self, range: std::ops::Range<usize>, set: bool) -> bool {
+        if range.is_empty() {
+            return true;
+        }
+        let first = range.start / 64;
+        let last = (range.end - 1) / 64;
+        if first >= self.words.len() {
+            return !set;
+        }
+        if set && last >= self.words.len() {
+            return false;
+        }
+        let want = if set { u64::MAX } else { 0 };
+        let head = u64::MAX << (range.start % 64);
+        let tail = u64::MAX >> (63 - (range.end - 1) % 64);
+        if first == last {
+            return (self.words[first] ^ want) & head & tail == 0;
+        }
+        (self.words[first] ^ want) & head == 0
+            && self.words[first + 1..last.min(self.words.len())]
+                .iter()
+                .all(|word| *word == want)
+            && (self.words.get(last).copied().unwrap_or(0) ^ want) & tail == 0
+    }
+
     /// Whether a bit at or past `bit` is set.
     pub(crate) fn any_from(&self, bit: usize) -> bool {
         let word = bit / 64;
@@ -119,6 +145,26 @@ impl BitSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uniform_matches_individual_bits_including_unallocated_tails() {
+        let mut bits = BitSet::default();
+        for i in 3..192 {
+            bits.set(i);
+        }
+        bits.clear(66);
+        for start in [0, 2, 3, 63, 64, 65, 66, 67, 128, 191, 192, 255] {
+            for end in start..=260 {
+                for set in [false, true] {
+                    assert_eq!(
+                        bits.uniform(start..end, set),
+                        (start..end).all(|i| bits.get(i) == set),
+                        "{start}..{end}, set={set}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn set_get_clear_iterate() {
