@@ -629,6 +629,34 @@ the body of that page (at most one page is registered) with `registerRefusedActi
 `public.ts`: `env` has `rpc` and `navigate(route)`, never the refused action; `create` returns
 `{ element, dispose }`, and a `create` that throws is reported and the fixed page is shown instead.
 
+### Let the assistant offer a screen control
+
+In the internal assistant, press `/` in an empty composer to find local controls and authorized menus. The picker
+does not call a provider. On lists, **Include selection** inserts up to 50 record identifiers in the editable
+draft. Only sending the message shares those references. Record access is checked by the regular ERP tools.
+
+A client component can register a reversible control on an element it owns inside the active page.
+
+```ts
+import { bindScreenActions } from "@erpforall/client";
+
+bindScreenActions(searchBox, [{
+  id: "focus_search",
+  label: "Search records",
+  enabled: () => !searchBox.readOnly,
+  run: () => searchBox.focus(),
+}]);
+```
+
+Use the same handler and guards as the control itself. Rebind when the target changes, or pass an empty array to
+withdraw the actions. A detached, disabled, hidden or ambiguous control is unavailable. The local binding identity
+stays in memory. The provider receives only the offered action keys in the schema of `suggest_screen_action`.
+The assistant can propose one button. Only a user click can invoke it, and a new screen invalidates the proposal.
+Never bind a save, delete, approval, export or external send. Those operations keep their own authorization paths.
+
+For a new kind of control, extend both `ScreenActionId` and the vocabulary in
+`crates/erp-cli/src/assistant_turn/screen.rs`. Test the mounted control and rejection of a stale proposal.
+
 ### Portal-capable client actions
 
 The web client is for internal users (`base.group_user`). A portal user (or any other non-internal user) who opens
