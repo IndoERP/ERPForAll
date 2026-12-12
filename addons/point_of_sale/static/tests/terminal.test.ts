@@ -183,12 +183,16 @@ async function tenderJakartaSale(shift: Awaited<ReturnType<typeof openTestShift>
   expect(host.textContent).toContain("Kelas Seduh Kopi");
   expect(host.textContent).toContain("Rp90,000");
 
+  expect(host.querySelector<HTMLInputElement>(".pos-latest-line .pos-qty-input")?.value).toBe("2");
+  expect(host.querySelectorAll(".pos-cart-extras details[open]")).toHaveLength(0);
+  host.querySelectorAll<HTMLElement>(".pos-cart-extras summary")[1]!.click();
   // 3. Apply promo code DEMO10 & attach member SAHABAT-0001
   const promoInput = host.querySelector<HTMLInputElement>('input[placeholder="Promo code"]')!;
   promoInput.value = "DEMO10";
   findBtn("Apply").click();
   await flush();
 
+  host.querySelector<HTMLElement>(".pos-cart-extras summary")!.click();
   const memberInput = host.querySelector<HTMLInputElement>('input[placeholder*="member"]')!;
   memberInput.value = "SAHABAT-0001";
   findBtn("Member").click();
@@ -545,5 +549,30 @@ test("scanning a configurable bundle preserves distinct selections in the draft"
     expect(draft!.lines.map(line => line.unitPrice)).toEqual(["310", "300"]);
   } finally {
     shift.handle.dispose();
+  }
+});
+
+test("retail stepper keeps rapid taps and compact navigation exposes its state", async () => {
+  const { host, handle, bridge, flush } = await openTestShift({ alreadyOpen: true });
+  try {
+    const menu = host.querySelector<HTMLButtonElement>(".pos-nav-toggle")!;
+    menu.click();
+    expect(menu.getAttribute("aria-expanded")).toBe("true");
+    menu.click();
+    expect(menu.getAttribute("aria-expanded")).toBe("false");
+    bridge.emitScan({ device_id: "usb-1", scan_event_id: "tap1", value: "8990000000018" });
+    await flush();
+    const up = host.querySelector<HTMLButtonElement>(".pos-cart-row .pos-qty-group button:last-child")!;
+    up.click();
+    up.click();
+    const pay = () => host.querySelector<HTMLButtonElement>(".pos-pay-now")!;
+    expect(pay().disabled).toBe(true);
+    expect(pay().textContent).toContain("Updating prices");
+    await flush();
+    expect(pay().disabled).toBe(false);
+    expect(host.querySelector<HTMLInputElement>(".pos-qty-input")!.value).toBe("3");
+    expect(host.querySelector(".pos-pane-cart h2")?.textContent).toBe("Cart (3)");
+  } finally {
+    handle.dispose();
   }
 });

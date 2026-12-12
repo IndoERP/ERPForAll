@@ -4,7 +4,7 @@ Choose **Retail** in [Guided setup](../../docs/install.md#choose-your-starting-a
 
 **Point of Sale → Dashboard** shows active registers in the selected company. Each card shows the shift and cashier visible to the current user, sales and refunds for the business day by currency, and the last closing variance. Select a figure to see its receipts or closing shift. An idle register shows its next scheduled shift or its last closed shift when available.
 
-Use **Terminal** to open or resume a shift and take payments. In both the retail and restaurant terminals, **Switch register** selects another register in the current company. **Back to dashboard** returns to the register cards. Managers maintain register settings under **Configuration → Registers**.
+Use **Terminal** to open or resume a shift and take payments. The cart highlights the last scan. Use the quantity controls to adjust the order and expand **Customer** or **Promo code** when needed. On a phone, **POS menu** opens register actions. In both the retail and restaurant terminals, **Switch register** selects another register in the current company. **Back to dashboard** returns to the register cards. Managers maintain register settings under **Configuration → Registers**.
 
 ## Run a tablet register
 

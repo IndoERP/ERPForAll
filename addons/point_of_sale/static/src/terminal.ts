@@ -53,6 +53,7 @@ import {
 } from "./offline-pricing.js";
 import { PosQueueCoordinator, type QueueDiagnostics } from "./queue.js";
 import { CatalogPage } from "./catalog-page.js";
+import { compactNavigation } from "./navigation.js";
 import { createPosStandaloneController } from "./pwa.js";
 import {
   buildReceiptDocument,
@@ -208,6 +209,9 @@ export async function terminal(
   let online = overrides.initialOnline ?? (typeof navigator !== "undefined" ? navigator.onLine : true);
   let drainModePaused = false;
   let tab: ScreenTab = "registers";
+  let extrasOpen = -1;
+  let latestLine = "";
+  let revealLine = false;
   let mobilePane: "catalog" | "cart" = "catalog";
   let paperWidth: PaperWidthMm = 80;
   function setPaperWidth(width: PaperWidthMm): void {
@@ -403,13 +407,21 @@ export async function terminal(
     };
   }
 
+  function showPendingPrice(pay: HTMLButtonElement): void {
+    pay.disabled = true;
+    pay.textContent = t("Updating prices…");
+    pay.closest(".pos-order-pane")?.setAttribute("aria-busy", "true");
+  }
+
   function scheduleQuote(immediate = false): void {
+    // Invalidate the previous total as soon as the cart changes, including the debounce window.
+    quoteSequence++;
+    quoteAbort?.abort();
     if (quoteTimer !== null) {
       clearTimeout(quoteTimer);
       quoteTimer = null;
     }
     if (!activeDraft || activeDraft.lines.length === 0) {
-      quoteAbort?.abort();
       activeQuote = null;
       quoteUpdating = false;
       offlineBlockers = [];
@@ -417,11 +429,17 @@ export async function terminal(
       render();
       return;
     }
-    const runQuote = () => {
+    if (immediate) {
       void refreshQuoteNow();
-    };
-    if (immediate) runQuote();
-    else quoteTimer = setTimeout(runQuote, 120);
+      return;
+    }
+    quoteUpdating = true;
+    const pay = root.querySelector<HTMLButtonElement>(".pos-pay-now");
+    if (pay) showPendingPrice(pay);
+    quoteTimer = setTimeout(() => {
+      quoteTimer = null;
+      void refreshQuoteNow();
+    }, 120);
   }
 
   async function refreshQuoteNow(): Promise<QuoteResponse | null> {
@@ -542,6 +560,8 @@ export async function terminal(
         const nextLines = activeDraft.lines.map((l, idx) =>
           idx === existingIdx ? { ...l, qty: nextQty.toString(), unitPrice: nextUnit.toString() } : l,
         );
+        latestLine = existing.key;
+        revealLine = true;
         mutateDraft(d => ({ ...d, lines: nextLines }));
         announce(`${product.name} × ${nextQty.toString()}`);
       } else {
@@ -556,6 +576,8 @@ export async function terminal(
           unitPrice: unit.toString(),
           barcode: product.barcode,
         };
+        latestLine = line.key;
+        revealLine = true;
         mutateDraft(d => ({ ...d, lines: [...d.lines, line] }));
         announce(`${product.name} × ${incrementQty.toString()}`);
       }
@@ -566,6 +588,7 @@ export async function terminal(
 
   function updateLineQty(lineKey: string, nextQty: Decimal): void {
     if (!activeDraft || submittingPayment) return;
+    latestLine = lineKey;
     if (!nextQty.isPositive()) {
       mutateDraft(d => ({ ...d, lines: d.lines.filter(l => l.key !== lineKey) }));
       return;
@@ -1306,6 +1329,7 @@ export async function terminal(
       right.append(fsBtn);
     }
     bar.append(left, right);
+    compactNavigation(bar);
     return bar;
   }
 
@@ -1454,12 +1478,13 @@ export async function terminal(
   function renderSellView(): HTMLElement {
     const wrapper = el("div", undefined, "pos-root");
     const itemCount = activeDraft?.lines.length ?? 0;
+    const units = activeDraft?.lines.reduce((sum, line) => sum.add(Decimal.parse(line.qty)), Decimal.ZERO).normalize().toString() ?? "0";
 
     // Mobile switcher (<768px)
     const mobileTabs = el("div", undefined, "pos-mobile-tabs");
     mobileTabs.append(
       button(t("Products"), () => { mobilePane = "catalog"; render(); }, mobilePane === "catalog" ? "pos-btn pos-btn-active" : "pos-btn"),
-      button(t("Cart ({count})", { count: itemCount }), () => { mobilePane = "cart"; render(); }, mobilePane === "cart" ? "pos-btn pos-btn-active" : "pos-btn"),
+      button(t("Cart ({count})", { count: units }), () => { mobilePane = "cart"; render(); }, mobilePane === "cart" ? "pos-btn pos-btn-active" : "pos-btn"),
     );
     wrapper.append(mobileTabs);
 
@@ -1681,12 +1706,10 @@ export async function terminal(
     catalogPane.append(catHead, catScroll);
 
     // RIGHT PANE: Cart + Member/Customer + Promo + Totals + Pay
-    const cartPane = el("section", undefined, "pos-pane pos-pane-cart");
+    const cartPane = el("section", undefined, "pos-pane pos-pane-cart pos-order-pane");
     const cartHead = el("div", undefined, "pos-pane-head");
-    cartHead.append(el("h2", t("Cart ({count})", { count: itemCount }), "pos-title"));
-    if (quoteUpdating) {
-      cartHead.append(el("span", t("Updating prices…"), "pos-badge pos-badge-warn"));
-    }
+    cartHead.append(el("h2", t("Cart ({count})", { count: units }), "pos-title"));
+    cartPane.setAttribute("aria-busy", String(quoteUpdating));
     const cartHeadActions = el("div", undefined, "pos-pane-head-actions");
     const holdBtn = button(t("Hold Draft"), () => env.run(async () => {
       if (!activeDraft || activeDraft.lines.length === 0) return;
@@ -1701,8 +1724,7 @@ export async function terminal(
       heldDrafts = [held, ...heldDrafts];
       activeDraft = newEmptyDraft(pk);
       await storage.putDraft(activeDraft);
-      activeQuote = null;
-      render();
+      scheduleQuote();
     }), "pos-btn pos-btn-sm");
     holdBtn.disabled = itemCount === 0;
 
@@ -1728,7 +1750,7 @@ export async function terminal(
     }
     cartHead.append(cartHeadActions);
 
-    const cartScroll = el("div", undefined, "pos-pane-scroll");
+    const cartScroll = el("div", undefined, "pos-pane-scroll pos-order-scroll");
 
     // Held drafts list (device-local)
     if (heldDrafts.length > 0) {
@@ -1774,6 +1796,8 @@ export async function terminal(
       for (const line of activeDraft.lines) {
         const qLine = quotedByKey.get(line.key);
         const row = el("div", undefined, "pos-cart-row");
+        row.dataset["line"] = line.key;
+        row.classList.toggle("pos-latest-line", latestLine === line.key);
         const top = el("div", undefined, "pos-cart-row-top");
         const displayTotal = qLine ? qLine.total : Decimal.parse(line.qty).mul(Decimal.parse(line.unitPrice)).toString();
         top.append(el("span", line.name, "pos-cart-row-name"), el("span", money(displayTotal), "pos-cart-row-total pos-num"));
@@ -1789,25 +1813,33 @@ export async function terminal(
         sub.textContent = qLine && !Decimal.parse(qLine.discount).isZero()
           ? `${unitStr} · ${t("Discount")} -${money(qLine.discount)}`
           : unitStr;
-        row.append(sub);
+        sub.classList.add("pos-unit-price");
 
         const ctrls = el("div", undefined, "pos-cart-row-controls");
         const qtyGroup = el("div", undefined, "pos-qty-group");
-        const decBtn = button("−", () => updateLineQty(line.key, Decimal.parse(line.qty).sub(Decimal.ONE)), "pos-btn");
-        decBtn.setAttribute("aria-label", `Decrease quantity of ${line.name}`);
+        const step = (add: boolean) => {
+          // A second tap can arrive before the asynchronous price refresh renders the first.
+          const current = activeDraft?.lines.find(item => item.key === line.key);
+          if (!current) return;
+          const qty = Decimal.parse(current.qty);
+          updateLineQty(line.key, add ? qty.add(Decimal.ONE) : qty.sub(Decimal.ONE));
+        };
+        const decBtn = button("−", () => step(false), "pos-btn");
+        decBtn.setAttribute("aria-label", t("Decrease quantity of {name}", { name: line.name }));
         const qtyIn = document.createElement("input");
         qtyIn.type = "text";
         qtyIn.inputMode = "decimal";
         qtyIn.className = "pos-input pos-qty-input";
         qtyIn.value = line.qty;
-        qtyIn.setAttribute("aria-label", `Quantity of ${line.name}`);
+        qtyIn.addEventListener("focus", () => qtyIn.select());
+        qtyIn.setAttribute("aria-label", t("Quantity of {name}", { name: line.name }));
         qtyIn.addEventListener("change", () => {
           const parsed = parseUserDecimal(qtyIn.value, locale);
           if (parsed) updateLineQty(line.key, parsed);
           else qtyIn.value = line.qty;
         });
-        const incBtn = button("+", () => updateLineQty(line.key, Decimal.parse(line.qty).add(Decimal.ONE)), "pos-btn");
-        incBtn.setAttribute("aria-label", `Increase quantity of ${line.name}`);
+        const incBtn = button("+", () => step(true), "pos-btn");
+        incBtn.setAttribute("aria-label", t("Increase quantity of {name}", { name: line.name }));
         if (activeCatalog?.products.find(p => p.product_id === line.productId)?.tracking === "serial") {
           qtyIn.readOnly = true;
           decBtn.disabled = true;
@@ -1815,10 +1847,10 @@ export async function terminal(
         }
         qtyGroup.append(decBtn, qtyIn, incBtn);
 
-        const remBtn = button("", () => updateLineQty(line.key, Decimal.ZERO), "pos-btn pos-btn-sm pos-btn-danger");
+        const remBtn = button("", () => updateLineQty(line.key, Decimal.ZERO), "pos-btn pos-btn-ghost pos-line-remove");
         remBtn.setAttribute("aria-label", `${t("Remove")} ${line.name}`);
         remBtn.append(icon("trash"));
-        ctrls.append(qtyGroup, remBtn);
+        ctrls.append(sub, qtyGroup, remBtn);
         row.append(ctrls);
         cartList.append(row);
       }
@@ -1836,7 +1868,6 @@ export async function terminal(
         cartList.append(gRow);
       }
     }
-    cartScroll.append(cartList);
 
     // Customer & Member lookup block (clean inset sub-panel)
     const memberBox = el("div", undefined, "pos-subpanel");
@@ -1975,7 +2006,6 @@ export async function terminal(
       }
       memberBox.append(redeemDetails);
     }
-    cartScroll.append(memberBox);
 
     // Promo code input + applied / rejected list (clean inset sub-panel)
     const promoBox = el("div", undefined, "pos-subpanel");
@@ -2007,7 +2037,24 @@ export async function terminal(
       }
       promoBox.append(plist);
     }
-    cartScroll.append(promoBox);
+    // Keep auxiliary forms out of the item list until the cashier needs them.
+    const extras = el("div", undefined, "pos-cart-extras");
+    const memberTools = el("details");
+    const promoTools = el("details");
+    const memberLabel = activeDraft?.partnerName || activeDraft?.memberMaskedCard || t("Customer");
+    const promoLabel = activeDraft?.promoCode || t("Promo code");
+    for (const [panel, label, content] of [[memberTools, memberLabel, memberBox], [promoTools, promoLabel, promoBox]] as const) {
+      const summary = el("summary", label);
+      summary.title = label;
+      panel.append(summary, content);
+      panel.name = "pos-cart-tools";
+      extras.append(panel);
+    }
+    memberTools.classList.toggle("pos-applied", !!(activeDraft?.partnerName || activeDraft?.memberMaskedCard));
+    promoTools.classList.toggle("pos-applied", !!activeDraft?.promoCode);
+    memberTools.open = !!pendingOwnerSwap || !!memberSearchResults.length || !!partnerSearchResults.length || extrasOpen === 0;
+    promoTools.open = !memberTools.open && (extrasOpen === 1 || !!activeQuote?.promotion.rejected.length);
+    cartScroll.append(extras, cartList);
 
     // Cart footer: Totals + Pay button
     const cartFoot = el("div", undefined, "pos-pane-foot");
@@ -2026,20 +2073,18 @@ export async function terminal(
     if (!Decimal.parse(taxVal).isZero()) {
       sumGrid.append(el("span", t("Tax")), el("span", money(taxVal), "pos-num"));
     }
-    sumGrid.append(
-      el("span", t("Total"), "pos-summary-grand"),
-      el("span", money(totalVal), "pos-summary-grand pos-num"),
-    );
-    cartFoot.append(sumGrid);
+    if (sumGrid.childElementCount > 2) cartFoot.append(sumGrid);
 
-    const payBtn = button(t("Pay {amount}", { amount: money(totalVal) }), () => {
+    const payBtn = button("", () => {
       if (!activeDraft || activeDraft.lines.length === 0) return;
       tab = "pay";
       tenderAmountInput = totalVal;
       void refreshQuoteNow();
     }, "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
     payBtn.disabled = itemCount === 0 || drainModePaused;
-    payBtn.prepend(icon("credit-card"));
+    payBtn.classList.add("pos-pay-now");
+    if (quoteUpdating) showPendingPrice(payBtn);
+    else payBtn.append(icon("credit-card"), el("span", t("Pay")), document.createTextNode(" "), el("strong", money(totalVal), "pos-num"));
     cartFoot.append(payBtn);
 
     cartPane.append(cartHead, cartScroll, cartFoot);
@@ -2939,6 +2984,13 @@ export async function terminal(
 
   function render(): void {
     if (disposed) return;
+    const oldScroller = root.querySelector<HTMLElement>(".pos-pane-cart .pos-order-scroll");
+    const oldTop = oldScroller?.scrollTop ?? 0;
+    const oldCatalog = root.querySelector<HTMLElement>(".pos-pane-catalog .pos-pane-scroll")?.scrollTop ?? 0;
+    extrasOpen = [...root.querySelectorAll<HTMLDetailsElement>(".pos-cart-extras > details")].findIndex(panel => panel.open);
+    const active = document.activeElement;
+    const editing = active instanceof HTMLInputElement && oldScroller?.contains(active) ? active : null;
+    const inputIndex = editing ? [...oldScroller!.querySelectorAll("input")].indexOf(editing) : -1;
     const isStandalone = tab !== "registers" && activeSession !== null;
     standalone.setStandalone(isStandalone);
     root.classList.toggle("pos-standalone", isStandalone);
@@ -2963,6 +3015,25 @@ export async function terminal(
       case "cash": root.append(renderCashAndCloseView()); break;
       case "queue": root.append(renderQueueView()); break;
       case "devices": root.append(renderDevicesAndDiagnosticsView()); break;
+    }
+    if (tab === "sell") {
+      const scroll = root.querySelector<HTMLElement>(".pos-pane-cart .pos-order-scroll");
+      if (!scroll) return;
+      scroll.scrollTop = oldTop;
+      const catalog = root.querySelector<HTMLElement>(".pos-pane-catalog .pos-pane-scroll");
+      if (catalog) catalog.scrollTop = oldCatalog;
+      const input = scroll.querySelectorAll("input")[inputIndex];
+      if (editing && input &&
+          editing.closest(".pos-cart-row")?.getAttribute("data-line") === input.closest(".pos-cart-row")?.getAttribute("data-line") &&
+          input.getAttribute("aria-label") === editing.getAttribute("aria-label") && input.placeholder === editing.placeholder) {
+        input.value = editing.value;
+        input.focus({ preventScroll: true });
+        if (editing.selectionStart !== null) input.setSelectionRange(editing.selectionStart, editing.selectionEnd);
+      }
+      if (revealLine && scroll.clientHeight > 0 && !editing) {
+        scroll.querySelector(".pos-latest-line")?.scrollIntoView?.({ block: "nearest" });
+        revealLine = false;
+      }
     }
     if (liveAnnouncement) liveRegion.textContent = liveAnnouncement;
   }
