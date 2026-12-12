@@ -1,7 +1,7 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 // The dynamic report screen (design REPORTING.CORE §12): options and filter bar, the line tree with unfold,
 // load more, sort, caret menu and drill-down, exports, and the state kept across the breadcrumb.
-import { icon } from "@erpforall/client";
+import { bindScreenActions, icon } from "@erpforall/client";
 import type { ClientActionEnvironment, ClientActionHandle } from "@erpforall/client";
 import * as data from "./report-data.js";
 import type { Cell, Line, Options } from "./report-data.js";
@@ -226,6 +226,22 @@ export class ReportScreen implements ClientActionHandle {
       }
     }
     this.renderBar(); this.renderStatus(); this.renderTable(); this.syncControls();
+    const shown = this.shown;
+    const enabled = () => !this.disposed && this.phase === "ready" && !this.failure && !this.busy.size && !this.exports?.busy();
+    const expanded = shown?.options["unfold_all"] === true;
+    const hideZero = shown?.options["hide_zero"] === true;
+    bindScreenActions(this.root, [
+      ...(shown?.filters.unfoldAll ? [{
+        id: expanded ? "report_fold" as const : "report_unfold" as const,
+        label: expanded ? "Fold all lines" : "Unfold all lines", enabled,
+        run: () => this.patch({ unfold_all: !expanded, unfolded: [] }),
+      }] : []),
+      ...(shown && shown.filters.hideZero !== "never" ? [{
+        id: hideZero ? "report_show_zero" as const : "report_hide_zero" as const,
+        label: hideZero ? "Show lines at zero" : "Hide lines at zero", enabled,
+        run: () => this.patch({ hide_zero: !hideZero }),
+      }] : []),
+    ]);
     if (this.root.isConnected) document.dispatchEvent(new Event("erp:screen-changed"));
   }
   private renderBar(): void {

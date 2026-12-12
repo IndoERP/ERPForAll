@@ -17,6 +17,7 @@ export { registerRefusedActionPage } from "./refused-action.js";
 export type { RefusedActionPage, RefusedActionEnvironment, RefusedActionHandle } from "./refused-action.js";
 export type { CogMenuItem, CogMenuItemEnvironment } from "./cog-menu.js";
 export { prepareCogMenu, renderCogMenu, getPrintItemAriaLabel } from "./cog-menu.js";
+export { bindScreenActions, type ScreenAction, type ScreenActionId } from "./screen-actions.js";
 export type { SystrayItem, SystrayEnvironment, SystrayHandle } from "./systray.js";
 export { prepareSystrayItems, renderSystray } from "./systray.js";
 export type { Command, CommandProvider, CommandCategory, CommandSetup, CommandPaletteConfig, CommandPaletteHandle } from "./command-palette.js";

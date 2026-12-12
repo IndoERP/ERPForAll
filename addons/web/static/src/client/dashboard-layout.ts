@@ -1,4 +1,5 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
+import { bindScreenActions } from "./screen-actions.js";
 import { button, el } from "./dom.js";
 import { icon, type IconName } from "./icons.js";
 import { t } from "./translate.js";
@@ -67,6 +68,7 @@ export function dashboardLayout(grid: HTMLElement, cards: Card[], key: string): 
   };
 
   const customize = button(t("Customize"), edit, "dashboard-customize");
+  bindScreenActions(customize, [{ id: "customize_dashboard", label: t("Customize"), run: () => customize.click() }]);
   customize.prepend(icon("sliders-horizontal"));
   customize.title = t("Customize this dashboard on this device");
   const close = () => {

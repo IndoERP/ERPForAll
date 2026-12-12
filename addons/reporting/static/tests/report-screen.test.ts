@@ -1,5 +1,6 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 import { afterEach, expect, test, vi } from "vitest";
+import { screenActions } from "../../../web/static/src/client/screen-actions.js";
 import { ReportScreen } from "../src/report-screen.js";
 import { auditComponent } from "../../../../web/testing/axe.js";
 import { cell, groupId, lineId, linesAnswer, optionsAnswer, REPORT, rig, settle, wireFilters, wireLine, wireOptions, type Rig } from "./support.js";
@@ -816,4 +817,19 @@ test("long monetary statements retain every row and navigate across layout bands
   move(79, "End", 420);
   move(420, "ArrowLeft", 0);
   move(420, "Home", 0);
+});
+
+test("assistant controls respect the report filters, use the normal patch path and expire on rerender", async () => {
+  const r = mount(standard());
+  const actions = () => screenActions(r.env.host, () => true);
+  expect(actions()).toEqual([]);
+  await settle();
+  const hide = actions().find(item => item.id === "report_hide_zero")!;
+  expect(hide.invoke()).toBe(true);
+  expect(hide.invoke()).toBe(false);
+  expect(actions().some(item => item.id === "report_show_zero")).toBe(true);
+  expect(actions().find(item => item.id === "report_unfold")!.invoke()).toBe(true);
+  expect(actions()).toEqual([]);
+  await settle();
+  expect(r.calls.at(-1)?.args["options"]).toMatchObject({unfold_all:true, hide_zero:true});
 });

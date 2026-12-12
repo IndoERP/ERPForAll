@@ -103,6 +103,7 @@ import { NavigationStore } from "./navigation-store.js";
 import { commandProviders, commandCategories, commandSetups, systrayItems, userMenuItems, debugSections, debugItemProviders } from "./registry.js";
 import { openCommandPalette } from "./command-palette.js";
 import type { ActivityWindowAction } from "./activity-menu.js";
+import { bindScreenActions, screenActions } from "./screen-actions.js";
 import { renderSystray, type SystrayEnvironment } from "./systray.js";
 import { composeUserMenuItems, renderUserMenuItems, type UserMenuEnvironment } from "./user-menu.js";
 import { renderDebugMenu, createDebugCommandProvider, type DebugEnvironment, type DebugItemProvider } from "./debug-menu.js";
@@ -179,6 +180,9 @@ function decorateViewButton(target: HTMLButtonElement, kind: SwitchableView): vo
   const label = el("span", kind === "list" ? "List" : kind === "pivot" ? "Pivot" : kind === "calendar" ? "Calendar" : kind === "gantt" ? "Gantt" : kind === "graph" ? "Graph" : kind === "kanban" ? "Kanban" : kind === "hierarchy" ? "Hierarchy" : kind === "activity" ? "Activity" : kind === "grid" ? "Period Grid" : kind === "map" ? "Map" : "Form", "view-button-label");
   target.replaceChildren(icon(kind === "list" ? "list" : kind === "pivot" ? "layout-grid" : kind === "calendar" ? "calendar-days" : kind === "gantt" ? "chart-bar" : kind === "graph" ? "chart-column" : kind === "kanban" ? "kanban" : kind === "hierarchy" ? "network" : kind === "activity" ? "clock" : kind === "grid" ? "layout-grid" : kind === "map" ? "map" : "panels-top-left"), label);
   target.title = `${label.textContent} view`;
+  if (kind !== "form" && !target.classList.contains("active")) {
+    bindScreenActions(target, [{ id: `view_${kind}`, label: target.title, run: () => target.click() }]);
+  }
 }
 
 interface Menu {
@@ -294,6 +298,7 @@ export class HumanApp {
   private current: Route = {};
   private technicalScreen: TechnicalScreen | undefined;
   private screenModel: string | undefined;
+  private listSelection: (() => number[]) | undefined;
   /**
    * The systray's copy of the shell context, published to every systray item once. It is a
    * separate object so the open-record keys (`active_model`/`active_id`/`active_ids`) can be
@@ -823,6 +828,8 @@ export class HumanApp {
     // A handle that arrives after this header was replaced is disposed, not added to the newer header's disposers.
     const headerStops = this.disposeHeader;
     const systrayNavigation = this.shellWideNavigation(() => this.disposeHeader === headerStops);
+    const screenActive = () => this.disposeHeader === headerStops && !this.expired && !this.busy && !this.actionPending
+      && !this.uncertainMethod && !this.messages.block.blocked && this.shownGeneration === this.generation;
     const systrayEnv: SystrayEnvironment = {
       userId: this.userId,
       csrfToken: text(object(bootstrap["csrf"])["logout"], "session token"),
@@ -830,6 +837,14 @@ export class HumanApp {
       context: this.context,
       assistantContext: this.systrayContext,
       screenModel: () => this.screenModel,
+      screenSelection: () => this.listSelection?.() ?? [],
+      screenActions: () => screenActions(this.content, screenActive),
+      findMenus: query => !query.trim() ? [] : searchMenus(this.menuDestinations, query).slice(0, 6).map(entry => ({
+        label: entry.path,
+        open: () => {
+          if (screenActive() && this.menuDestinations.includes(entry)) this.run(() => this.navigate(this.menuDestinationRoute(entry)));
+        },
+      })),
       openRecord: async (model, id) => { if (this.disposeHeader === headerStops) await this.openRelatedRecord(model, id); },
       run: job => this.run(job),
       report: err => this.reportError(err),
@@ -2794,6 +2809,7 @@ export class HumanApp {
       let nextRecord: RecordState | undefined;
       let nextTechnicalScreen: TechnicalScreen | undefined;
       let nextModel: string | undefined;
+      let nextSelection: (() => number[]) | undefined;
       let nextService: ServiceController | undefined;
       let nextDispose: (() => void) | undefined;
       let nextSettle: (() => void) | undefined;
@@ -2928,6 +2944,7 @@ export class HumanApp {
           if (canCreate) controls.append(actionButton("New", () => this.run(() => this.navigate({ ...route, id: undefined, view_type: "form" })), "primary"));
           const list = await this.listView(staging, panel, actionTitle, description, view, route, generation, actionHelp, views as [number | null, string][], {baseDomain: actionDomain, context, hasForm, canCreate, searchDefaults});
           nextDispose = list.dispose;
+          nextSelection = list.selection;
           nextSettle = list.settle;
           nextRestore = list.restore;
           stagedDisposers.push(nextDispose);
@@ -2994,6 +3011,7 @@ export class HumanApp {
       this.record = nextRecord;
       this.technicalScreen = nextTechnicalScreen;
       this.screenModel = nextModel;
+      this.listSelection = nextSelection;
       this.service = nextService;
       if (this.listResume && (!nextRecord || this.listResume.url !== routeUrl(listRouteOf(route)))) this.listResume = undefined;
       this.current = route;
@@ -3091,6 +3109,7 @@ export class HumanApp {
     this.renderNavigation(home);
     this.content.replaceChildren(page.element);
     this.screenModel = undefined;
+    this.listSelection = undefined;
     this.syncSystrayRecord();
     document.dispatchEvent(new Event("erp:screen-changed"));
     this.currentUrl = routeUrl(home);
@@ -4717,7 +4736,7 @@ export class HumanApp {
     return restored;
   }
 
-  private async listView(staging: HTMLElement, panel: HTMLElement, actionTitle: string, description: Description, view: View, route: Route, generation: number, actionHelp?: string, availableViews?: [number | null, string][], scope?: {baseDomain: unknown[]; context: Record<string, unknown>; hasForm: boolean; canCreate: boolean; searchDefaults?: ReadonlyMap<string, unknown>}): Promise<{ dispose: () => void; settle: () => void; restore: () => void }> {
+  private async listView(staging: HTMLElement, panel: HTMLElement, actionTitle: string, description: Description, view: View, route: Route, generation: number, actionHelp?: string, availableViews?: [number | null, string][], scope?: {baseDomain: unknown[]; context: Record<string, unknown>; hasForm: boolean; canCreate: boolean; searchDefaults?: ReadonlyMap<string, unknown>}): Promise<{ dispose: () => void; settle: () => void; restore: () => void; selection: () => number[] }> {
     const context = scope?.context ?? this.context, baseDomain = scope?.baseDomain ?? [], hasForm = scope?.hasForm ?? true, canCreate = scope?.canCreate ?? hasForm;
     const cellNavigation = this.pageNavigation(generation, route, () => actionTitle);
     const fieldStops: (() => void)[] = [];
@@ -5171,7 +5190,9 @@ export class HumanApp {
     const markListUnavailable = (): void => {
       count.textContent = "Results unavailable";
       previous.disabled = true; next.disabled = true; pageNumbers.replaceChildren();
-      selectedIds.clear(); dataMenu.updateSelection(); selectionBox.style.display = "none"; selectionCount.textContent = "0 selected";
+      selectedIds.clear(); dataMenu.updateSelection();
+      if (this.shownGeneration === generation) document.dispatchEvent(new Event("erp:selection-changed"));
+      selectionBox.style.display = "none"; selectionCount.textContent = "0 selected";
       if (results.isConnected) this.listContext = undefined;
       const message = el("p", "Unable to load these records. Adjust the search or reload the page.", "list-load-error");
       message.setAttribute("role", "alert"); results.replaceChildren(message);
@@ -5216,7 +5237,10 @@ export class HumanApp {
         if (mine !== request || generation !== this.generation || this.expired) return;
       }
       // A new page, search, sort or reload shows other rows; a selection must never outlive what is on screen.
-      selectedIds.clear();
+      if (selectedIds.size) {
+        selectedIds.clear();
+        if (this.shownGeneration === generation) document.dispatchEvent(new Event("erp:selection-changed"));
+      }
       const readGroups = () => grouping ? decodeGroups(response, grouping, pageSize, { spec: groupName!, aggregates: activeAggregates() }) : undefined;
       let groups: ReturnType<typeof decodeGroups> | undefined, length: number;
       try {
@@ -5276,6 +5300,7 @@ export class HumanApp {
       const updateSelectionUI = (): void => {
         dataMenu.updateSelection();
         selectionCount.textContent = `${selectedIds.size} selected`;
+        if (this.shownGeneration === generation) document.dispatchEvent(new Event("erp:selection-changed"));
         selectionBox.style.display = selectedIds.size > 0 ? "inline-flex" : "none";
         headerCheckbox.checked = rows.length > 0 && selectedIds.size === rows.length;
         headerCheckbox.indeterminate = selectedIds.size > 0 && selectedIds.size < rows.length;
@@ -5610,6 +5635,7 @@ export class HumanApp {
         if (this.rememberList === remember) this.rememberList = undefined;
         choices.dispose(); for (const stop of fieldStops.splice(0)) stop(); disposeHeaders(); listSidebar?.dispose(); groupedModel?.dispose(); disposeActionMenu(); disposeQuickFilters(); disposePageSize(); searchBar.dispose(); dashboard?.dispose();
       },
+      selection: () => Array.from(selectedIds),
       settle: () => { this.rememberList = remember; settleColumns?.(); },
       restore: () => {
         if (!resume) return;
@@ -6491,6 +6517,7 @@ export class HumanApp {
       this.current = { ...route, id: String(state.id), view_type: "form" };
       this.currentUrl = routeUrl(this.current);
       this.syncSystrayRecord();
+      document.dispatchEvent(new Event("erp:selection-changed"));
       // The trail first: the record's crumb holds the name its address shows.
       updateBreadcrumbs();
       // A step through the browser's history has already moved the browser to its entry: this one keeps its address.
@@ -6833,6 +6860,11 @@ export class HumanApp {
     try {
       if (readFirst && state.id !== undefined) surface.setReadMode(true);
       render();
+      bindScreenActions(form, [{
+        id: "check_form", label: "Check form fields",
+        enabled: () => surface?.mode !== "read" && (canEdit || !state.id) && !scalarChange && !state.writeUncertain,
+        run: () => { if (surface!.valid()) this.notice("No local field errors found. The form has not been saved."); },
+      }]);
       formHotkeys = createHotkeyController(document.body, {
         blocked: () => this.keyboardPending !== undefined || this.busy || this.actionPending || this.uncertainMethod || state.writeUncertain || this.messages.block.blocked,
         report: error => this.hotkeyError(error),

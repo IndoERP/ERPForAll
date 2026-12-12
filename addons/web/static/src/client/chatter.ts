@@ -18,6 +18,7 @@ import {
   type ThreadTransport,
   type ThreadViewBaseOptions,
 } from "@erpforall/mail-thread-view";
+import { bindScreenActions } from "./screen-actions.js";
 import { Activities } from "./chatter-activities.js";
 import { icon } from "./icons.js";
 import { Followers } from "./chatter-followers.js";
@@ -951,6 +952,7 @@ export class Chatter {
     const kinds = composer.element.querySelector<HTMLElement>(".erp-mail-kinds");
     const reply = composer.element.querySelector<HTMLElement>(".erp-mail-reply");
     const field = composer.element.querySelector<HTMLTextAreaElement>("textarea");
+    if (field) bindScreenActions(field, [{ id: "focus_chatter", label: "Open message composer", run: () => field.focus() }]);
     if (kinds) header.prepend(kinds);
     const expand = (on: boolean): void => { wrap.classList.toggle("is-collapsed", !on); };
     wrap.addEventListener("focusin", () => expand(true));
