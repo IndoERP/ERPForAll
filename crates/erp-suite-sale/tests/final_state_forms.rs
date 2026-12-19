@@ -27,6 +27,8 @@ mod product_eligibility;
 mod purchase_budget_billing;
 #[path = "final_state_forms/purchase_receipt.rs"]
 mod purchase_receipt;
+#[path = "final_state_forms/purchase_receipt_reduction.rs"]
+mod purchase_receipt_reduction;
 #[path = "final_state_forms/purchase_request.rs"]
 mod purchase_request;
 

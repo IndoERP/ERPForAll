@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Purchase lines project completed receipts less their completed returns to the vendor.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use erp_addon_purchase::line::PurchaseOrderLine;
 use erp_addon_stock::stock_move_line::StockMoveLine;
+use erp_addon_stock::trade_steps;
 use erp_addon_uom::stock::product_quantity_sql;
 use erp_sdk::migrations::SemverVersion;
 use erp_sdk::prelude::*;
@@ -114,6 +117,112 @@ pub(crate) async fn refresh(tx: &mut Transaction, lines: &Records) -> Result<()>
     Ok(())
 }
 
+/// Ordered quantity of each line before a write. The line write right is checked first. The
+/// parent orders are then locked in ascending id order, as the core `order_heads` does, so this
+/// read cannot see a value a concurrent order edit is still changing. The core write follows and
+/// refuses closed orders before any quantity changes.
+async fn prior_quantities(tx: &mut Transaction, lines: &Records) -> Result<Vec<(i64, Decimal)>> {
+    lines.check_access(tx, erp_sdk::Operation::Write).await?;
+    tx.flush().await?;
+    let orders: BTreeSet<i64> = tx
+        .query(
+            "SELECT order_id FROM purchase_order_line WHERE id=ANY($1)",
+            &[&lines.ids()],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get(0).map_err(decode))
+        .collect::<Result<_>>()?;
+    let env = lines.env();
+    env.records("purchase.order")?
+        .browse(orders.iter().copied())?
+        .lock_for_update(tx, true)
+        .await?;
+    let rows = tx
+        .query(
+            "SELECT id, product_qty FROM purchase_order_line WHERE id=ANY($1) ORDER BY id",
+            &[&lines.ids()],
+        )
+        .await?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row.try_get(0).map_err(decode)?,
+                row.try_get(1).map_err(decode)?,
+            ))
+        })
+        .collect()
+}
+
+/// Reduce the open incoming demand of each receipt line whose ordered quantity really decreased.
+/// Only the single open direct-incoming move of the line qualifies: a completed ancestor, a return,
+/// a scrap or a move of another product or unit is never touched. More than one open candidate
+/// is refused, not guessed. `reduce_demand` keeps picked goods and completed moves intact.
+async fn reduce_open_receipts(
+    tx: &mut Transaction,
+    lines: &Records,
+    prior: &[(i64, Decimal)],
+    target: Decimal,
+) -> Result<()> {
+    let decreased: Vec<i64> = prior
+        .iter()
+        .filter(|(_, before)| target < *before)
+        .map(|(id, _)| *id)
+        .collect();
+    if decreased.is_empty() {
+        return Ok(());
+    }
+    tx.flush().await?;
+    let rows = tx
+        .query(
+            "SELECT l.id, l.company_id, m.id, m.product_uom_qty,
+                    GREATEST(l.product_qty - COALESCE(l.qty_received, 0), 0)
+             FROM purchase_order_line l
+             JOIN purchase_order o ON o.id=l.order_id AND o.company_id=l.company_id
+             JOIN purchase_stock_receipt_link r ON r.order_id=l.order_id AND r.company_id=l.company_id
+             JOIN purchase_stock_receipt_move_link ml ON ml.purchase_line_id=l.id AND ml.company_id=l.company_id
+             JOIN stock_move root ON root.id=ml.move_id AND root.company_id=ml.company_id AND root.picking_id=r.picking_id
+             JOIN stock_move m ON (m.id=root.id OR m.backorder_root_move_id=root.id) AND m.company_id=ml.company_id
+             JOIN stock_location src ON src.id=m.location_id
+             JOIN stock_location dst ON dst.id=m.location_dest_id
+             WHERE l.id=ANY($1) AND o.state='purchase' AND NOT o.locked
+               AND m.state NOT IN ('done','cancel') AND m.is_scrap IS NOT TRUE
+               AND m.origin_returned_move_id IS NULL
+               AND src.usage='supplier' AND dst.usage='internal'
+               AND m.product_id=l.product_id AND (l.uom_id IS NULL OR l.uom_id=m.uom_id)
+             ORDER BY l.id, m.id",
+            &[&decreased],
+        )
+        .await?;
+    let mut open: BTreeMap<i64, (i64, i64, Decimal, Decimal)> = BTreeMap::new();
+    for row in rows {
+        let line: i64 = row.try_get(0).map_err(decode)?;
+        let candidate = (
+            row.try_get(1).map_err(decode)?,
+            row.try_get(2).map_err(decode)?,
+            row.try_get(3).map_err(decode)?,
+            row.try_get(4).map_err(decode)?,
+        );
+        if open.insert(line, candidate).is_some() {
+            return Err(Error::user(
+                "A purchase line with more than one open receipt cannot be reduced automatically. Reduce its transfers in Inventory first.",
+            ));
+        }
+    }
+    for (company, movement, demand, remaining) in open.into_values() {
+        if remaining < demand {
+            trade_steps::reduce_demand(
+                tx,
+                &crate::receipt::company_scope(lines.env(), company),
+                movement,
+                remaining,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 #[methods(PurchaseOrderLine, addon = "purchase_stock")]
 impl ReceiptQuantity {
     /// Refresh only the received amounts of verified, already-completed import links.
@@ -195,12 +304,34 @@ impl ReceiptQuantity {
         sup: Super,
     ) -> Result<()> {
         let lines = this.as_records();
-        if !values.contains("uom_id") && !values.contains("product_id") {
+        let refreshes = values.contains("uom_id") || values.contains("product_id");
+        let target = match values.get("product_qty") {
+            Some(Cell::Decimal(quantity)) => Some(*quantity),
+            Some(_) => {
+                return Err(Error::validation(
+                    "A purchase line needs a numeric ordered quantity.",
+                ));
+            }
+            None => None,
+        };
+        if !refreshes && target.is_none() {
             return sup.call(tx, lines, (values,)).await;
         }
         tx.savepoint(async |tx| {
+            // Prior ordered quantities are read under the parent order locks taken by
+            // `prior_quantities`, so a decrease is measured against the value before this write.
+            let prior = match target {
+                Some(_) => prior_quantities(tx, lines).await?,
+                None => Vec::new(),
+            };
             let () = sup.call(tx, lines, (values,)).await?;
-            refresh(tx, lines).await
+            if refreshes {
+                refresh(tx, lines).await?;
+            }
+            if let Some(target) = target {
+                reduce_open_receipts(tx, lines, &prior, target).await?;
+            }
+            Ok(())
         })
         .await
     }
