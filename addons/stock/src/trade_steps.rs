@@ -377,6 +377,46 @@ pub async fn reduce_demand(
     Ok(())
 }
 
+/// Raise a single open order move by `delta` in its own unit, under the same lock and checks as
+/// [`reduce_demand`]. The demand is re-read under the lock. Only the demand grows: units already
+/// reserved stay reserved. The new units reserve from free stock only when the warehouse
+/// reservation policy reserves this move now, the same rule confirmation applies; a manual or
+/// by-date move leaves them unreserved until its reservation.
+pub async fn increase_demand(
+    tx: &mut Transaction,
+    env: &Env,
+    id: i64,
+    delta: Decimal,
+) -> Result<()> {
+    let movement = env.records("stock.move")?.browse([id])?;
+    movement.check_access(tx, erp_sdk::Operation::Write).await?;
+    tx.flush().await?;
+    let roots = crate::move_counters::lock_move_roots(tx, &[id], &[]).await?;
+    guard_ready(tx, &roots).await?;
+    env.records("stock.picking")?
+        .browse(roots)?
+        .check_access(tx, erp_sdk::Operation::Write)
+        .await?;
+    let rows = tx
+        .query(
+            "SELECT product_uom_qty FROM stock_move m WHERE m.id=$1 AND m.state NOT IN ('done','cancel')",
+            &[&id],
+        )
+        .await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| Error::user("The transfer changed. Refresh the order and try again."))?;
+    let demand: Decimal = row.try_get(0).map_err(decode)?;
+    movement
+        .write(
+            tx,
+            RawVals::new().set_cell("product_uom_qty", Cell::Decimal(demand + delta)),
+        )
+        .await?;
+    let reserving = crate::confirm::reserving_now(&movement, tx, &[id]).await?;
+    crate::reservation::assign_moves(&movement, tx, &reserving).await
+}
+
 /// A short-closed upstream step limits downstream demand to what actually arrived. A zero
 /// supply cancels just that demand, which may in turn remove demand on the next step.
 pub(crate) async fn settle_short_supply(
