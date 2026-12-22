@@ -16,6 +16,8 @@ use erp_orm::{Command, Context, Env, Orm, RawVals, Records, SUPERUSER_ID, Transa
 use erp_sdk::Value;
 use erp_testkit::{TemplateDb, TestDb};
 
+#[path = "invoice_salesperson/accountant_form.rs"]
+mod accountant_form;
 #[path = "invoice_salesperson/advances.rs"]
 mod advances;
 #[path = "invoice_salesperson/credit_limits.rs"]
