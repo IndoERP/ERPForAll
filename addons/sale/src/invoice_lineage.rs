@@ -521,6 +521,8 @@ impl SalesInvoiceHeader {
                 .browse(rev_line_ids)?;
             tx.invalidate_records(&items, Some(&["sale_line_id", "sale_bundle_slot"]))
                 .await?;
+            tx.invalidate_records(this.as_records(), Some(&["sale_order_count"]))
+                .await?;
             let sol = this
                 .env()
                 .records("sale.order.line")?
@@ -543,6 +545,13 @@ impl SalesInvoiceHeader {
     }
 }
 
+/// Drop the "Sales Orders" count of the invoices of `items` after their links changed.
+async fn invalidate_order_count(tx: &mut Transaction, items: &Records) -> Result<()> {
+    let invoices = items.related(tx, "move_id").await?;
+    tx.invalidate_records(&invoices, Some(&["sale_order_count"]))
+        .await
+}
+
 async fn remove_links(tx: &mut Transaction, owner: &Records, header: bool) -> Result<()> {
     let sql = if header {
         "SELECT link.id::int8 FROM sale_invoice_item link JOIN account_move_line l ON l.id = link.invoice_item_id WHERE l.move_id=ANY($1)"
@@ -563,6 +572,9 @@ async fn remove_links(tx: &mut Transaction, owner: &Records, header: bool) -> Re
             .browse(ids)?
             .unlink(tx)
             .await?;
+        if !header {
+            invalidate_order_count(tx, owner).await?;
+        }
     }
     Ok(())
 }
@@ -669,6 +681,7 @@ async fn assign_sources(
             links.create(tx, vec![vals]).await?;
         }
     }
+    invalidate_order_count(tx, items).await?;
     check_links(tx, items.ids(), "l.id").await
 }
 
