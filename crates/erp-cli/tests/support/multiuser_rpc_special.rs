@@ -30,6 +30,7 @@ pub const SERVICE_MODELS: &[&str] = &[
     "product.barcode.scope",
     "uom.reference.fence",
     "uom.reference.use",
+    "web.import.batch",
 ];
 
 pub const TRANSIENT_MODELS: &[&str] = &[
