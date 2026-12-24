@@ -1833,7 +1833,8 @@ const RUNTIME_GRANTS_PENDING: &str =
 const PENDING_GRANTS_FREE_RETRIES: u32 = 8;
 
 /// Records a failed rebuild in `backoff`. The first `PENDING_GRANTS_FREE_RETRIES` consecutive
-/// pending-grants results start no backoff; `pending_run` counts them and any other failure
+/// pending-grants results start no backoff, and neither does a rebuild that another registry change
+/// overtook: the next one starts from that change. `pending_run` counts them and any other failure
 /// resets it. Returns the wait a recorded failure started.
 fn record_refresh_failure(
     backoff: &crate::node::RefreshBackoff,
@@ -1842,8 +1843,9 @@ fn record_refresh_failure(
     now: std::time::Instant,
 ) -> Option<std::time::Duration> {
     use std::sync::atomic::Ordering::Relaxed;
-    let pending = error.kind() == erp_fields::ErrorKind::Concurrency
-        && error.message() == RUNTIME_GRANTS_PENDING;
+    let pending = error.is_superseded()
+        || (error.kind() == erp_fields::ErrorKind::Concurrency
+            && error.message() == RUNTIME_GRANTS_PENDING);
     if !pending {
         pending_run.store(0, Relaxed);
     } else if pending_run.fetch_add(1, Relaxed) < PENDING_GRANTS_FREE_RETRIES {
@@ -2297,7 +2299,7 @@ impl erp_server::web::WebLifecycle for NativeLifecycle {
                             tracing::error!(%error, retry_in_s = wait.as_secs(), "registry rebuild failed; backing off")
                         }
                         None => {
-                            tracing::warn!(%error, "registry rebuild waits for runtime grant publication; no backoff")
+                            tracing::warn!(%error, "registry rebuild is left to the next request; no backoff")
                         }
                     }
                     Err(error)
@@ -3296,6 +3298,21 @@ mod refresh_backoff_tests {
         let other = erp_fields::Error::programming("rebuild failed");
         assert!(record_refresh_failure(&backoff, &run, &other, now).is_some());
         assert_eq!(record_refresh_failure(&backoff, &run, &pending, now), None);
+    }
+
+    /// A change that arrives during a rebuild ends that rebuild; the next one starts from it at once.
+    #[test]
+    fn a_rebuild_overtaken_by_another_change_does_not_start_a_backoff() {
+        let backoff = crate::node::RefreshBackoff::new();
+        let run = AtomicU32::new(0);
+        let now = Instant::now();
+        let overtaken = erp_fields::Error::new(erp_fields::ErrorKind::Concurrency, "superseded")
+            .with_condition(erp_fields::Condition::OrmSuperseded);
+        assert_eq!(
+            record_refresh_failure(&backoff, &run, &overtaken, now),
+            None
+        );
+        assert!(backoff.check(now).is_ok());
     }
 
     #[test]
