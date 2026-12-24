@@ -24,8 +24,9 @@ pub struct ResCompany {
     /// Active direct branches.
     #[field(one2many, comodel = "res.company", inverse_name = "parent_id")]
     pub child_ids: Vec<RecId>,
-    /// Direct branches, including archived companies.
-    #[field(one2many, comodel = "res.company", inverse_name = "parent_id", context = [("active_test", false)])]
+    /// Direct branches, including archived companies. Read-only: `child_ids` takes the edits, and
+    /// a form that holds both lists would save every new branch twice.
+    #[field(one2many, comodel = "res.company", inverse_name = "parent_id", context = [("active_test", false)], readonly = true)]
     pub all_child_ids: Vec<RecId>,
     /// Materialized path of the company hierarchy.
     #[field(char, index = true)]
