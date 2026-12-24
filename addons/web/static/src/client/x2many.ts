@@ -9,6 +9,7 @@ import { array, integer, object, type Description, type Field, type Node, type S
 import { applyOnchangeUpdate, lineFields, lineOnchangeValues, linePolicy, mergeLines, newLineKey, parentOnchangeValues, parseOnchangeWarning, specification, touchNewLine, type Line, type OnchangeWarning } from "./record.js";
 import { effectiveField, effectiveNodes } from "./field-modifiers.js";
 import { controlDraft } from "./field-shell.js";
+import { FormUse, keepFocus } from "./form-changes.js";
 import { CurrencyDisplayCache } from "./field-currency.js";
 import { constantRelationContext, relationQuery } from "./field-relations.js";
 import { resolveFieldWidget, registerFieldWidget, type WidgetEnvironment, type WidgetHandle, type WidgetDraft } from "./registry.js";
@@ -801,22 +802,36 @@ async function openLine(environment: WidgetEnvironment, items: readonly Line[], 
     lineEpoch += 1;
     pendingChange = undefined;
     signal?.removeEventListener("abort", abort);
+    clearTimeout(waiting); use.dispose();
     closed = true; disposeWidgets(); disposeRetained(); dialog.close(); dialog.remove();
     if (committed && !discard) change(working);
     else if (prior instanceof HTMLElement && prior.isConnected) prior.focus();
   };
 
+  let waiting: ReturnType<typeof setTimeout> | undefined, running = 0;
+  /** Draws the line again once that takes nothing out of the user's hands. The focus is nowhere while it goes from one field to the next. */
+  const redraw = (arrived = dialog.contains(document.activeElement)): void => {
+    clearTimeout(waiting);
+    if (arrived && !running && !use.occupied()) render();
+    else waiting = setTimeout(() => { try { redraw(true); } catch (error) { report(error); } }, 50);
+  };
+  /** Runs a widget's job behind the edits made before it, but not on top of one the server refused (its own run reports that). */
+  const runJob = (job: () => Promise<void>): void => run(async () => {
+    running++;
+    try {
+      if (pendingChange) try { await pendingChange; } catch { return; }
+      if (!closed) await job();
+    } finally { running--; }
+  });
+
   const applyLineChange = (names: readonly string[], patch: Readonly<Record<string, unknown>>, scalar?: string): void => {
     values = { ...values, ...patch };
     for (const name of names) changed.add(name);
     if (typeof values["__key"] === "string") touchNewLine(values["__key"], names);
-    const source = scalar === undefined ? [] : widgetHandles.filter(item => item.name === scalar);
-    if (scalar !== undefined && source.length === 1 && !presentationReads(form.nodes, scalar)) {
-      // A plain input already displays its edit. Replacing the line on blur can detach
-      // the next field before that pointer or Tab interaction has reached it.
-      source[0]!.represented = values[scalar];
-      source[0]!.handle.node.classList.remove("field-dirty");
-    } else render();
+    // Nothing else shows a plain input's edit, unless the form has the field twice or reads its value.
+    if (scalar === undefined || widgetHandles.filter(item => item.name === scalar).length !== 1 || presentationReads(form.nodes, scalar)) redraw();
+    // The widget shows the edit already: text typed from here on is a draft on top of it.
+    for (const item of widgetHandles) if (names.includes(item.name)) item.represented = values[item.name];
     const epoch = lineEpoch;
     const priorWork = pendingChange;
     const work = (async () => {
@@ -838,7 +853,7 @@ async function openLine(environment: WidgetEnvironment, items: readonly Line[], 
       for (const key of appliedKeys) changed.add(key);
       if (typeof values["__key"] === "string" && appliedKeys.length) touchNewLine(values["__key"], appliedKeys);
       if (outcome.warning) environment.messages?.warning(outcome.warning);
-      if (appliedKeys.length) render();
+      if (appliedKeys.length) redraw();
     })();
     const tracked = work.finally(() => { if (pendingChange === tracked) pendingChange = undefined; });
     void tracked.catch(() => {});
@@ -859,6 +874,8 @@ async function openLine(environment: WidgetEnvironment, items: readonly Line[], 
   const flushLineChange = async (): Promise<void> => {
     flushDrafts();
     if (pendingChange) await pendingChange;
+    // The checks before a save read the controls.
+    if (waiting !== undefined) render();
   };
 
   let submitting = false;
@@ -891,8 +908,8 @@ async function openLine(environment: WidgetEnvironment, items: readonly Line[], 
   const currencies = new CurrencyDisplayCache();
   const render = (): void => {
     if (closed || signal?.aborted) return;
-    const focused = document.activeElement instanceof HTMLElement && dialog.contains(document.activeElement)
-      ? (document.activeElement as HTMLInputElement).name || undefined : undefined;
+    clearTimeout(waiting); waiting = undefined;
+    const restoreFocus = keepFocus(() => [body]);
     const drafts = new Map<string, WidgetDraft>();
     // A widget with its own draft policy decides whether there is anything to restore.
     const managed = new Set(widgetHandles.filter(({ handle }) => handle.captureDraft && handle.restoreDraft).map(({ name }) => name));
@@ -931,15 +948,15 @@ async function openLine(environment: WidgetEnvironment, items: readonly Line[], 
           seenDrafts.add(draftKey);
         } else {
           handle = resolveFieldWidget(node.widget, "form").render({
-            parentValues: environment.values,
+            get parentValues() { return environment.values; },
             field: effective,
             columnScope: environment.columnScope && JSON.stringify([environment.columnScope, field.name, subview.model, form.id]),
-            value: values[node.field.name], values, ...(field.relation === null ? {} : { model: field.relation }), fields: policy.map(candidate => ({ ...candidate, readonly: readonly || candidate.readonly })), numericLocale: environment.numericLocale, currencies, viewContext: "form",
+            get value() { return values[node.field.name]; }, get values() { return values; }, ...(field.relation === null ? {} : { model: field.relation }), fields: policy.map(candidate => ({ ...candidate, readonly: readonly || candidate.readonly })), numericLocale: environment.numericLocale, currencies, viewContext: "form",
             changeValues: changes => {
               for (const name of Object.keys(changes)) if (!policy.some(field => field.name === name && !field.readonly) || readonly) throw new ClientError("validation", "Readonly line fields cannot be changed.");
               applyLineChange(Object.keys(changes), changes);
             },
-            rpc, context: lineContext, run, report, signal, messages: environment.messages, editorLocale: environment.editorLocale,
+            rpc, context: lineContext, run: runJob, report, signal, messages: environment.messages, editorLocale: environment.editorLocale,
             ...(environment.views ? { views: environment.views } : {}),
             ...(environment.openRecord ? { openRecord: async (model: string, id: number) => {
               if (closed || signal?.aborted || submitting) return;
@@ -1019,7 +1036,7 @@ async function openLine(environment: WidgetEnvironment, items: readonly Line[], 
       const draft = drafts.get(control.name)!; control.value = draft.value; control.dispatchEvent(new Event("input"));
       if (draft.message && control.validity.valid) { control.setCustomValidity(draft.message); control.setAttribute("aria-invalid", "true"); const error = control.closest(".datetime-editor,.field-shell")?.querySelector<HTMLElement>(".editor-validation,.field-error"); if (error) { error.textContent = draft.message; error.hidden = false; } }
     }
-    if (focused) body.querySelector<HTMLElement>(`[name="${CSS.escape(focused)}"]`)?.focus();
+    restoreFocus();
   };
 
   const act = (job: () => Promise<void> | void): void => {
@@ -1053,6 +1070,7 @@ async function openLine(environment: WidgetEnvironment, items: readonly Line[], 
   };
   render();
   buttons();
+  const use = new FormUse(() => [body]);
   dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
   body.addEventListener("submit", event => { event.preventDefault(); if (!readonly) submitOnce(async () => { await flushLineChange(); if (closed || signal?.aborted) return; commit(); close(); }); });
   signal?.addEventListener("abort", abort, { once: true });

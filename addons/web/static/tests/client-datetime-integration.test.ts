@@ -1,4 +1,6 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createFieldControl, fieldControl } from "../src/client/fields.js";
 import { HumanApp } from "../src/client/app.js";
@@ -214,6 +216,23 @@ test("HumanApp refuses missing declared locale formats rather than guessing them
   finally { app?.dispose(); }
 });
 
+
+test("the calendar button keeps the focus when the form is drawn again", () => {
+  // The style sheet shows the button while its field is in use. A browser gives a hidden element no focus; jsdom does.
+  const css = readFileSync(resolve(process.cwd(), "..", "addons/web/static/src/client/client.css"), "utf8"), give = HTMLElement.prototype.focus;
+  vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement) { if (getComputedStyle(this).visibility !== "hidden") give.call(this); });
+  const target = field("day", "date"), rpc = new RpcClient(fetch, () => {}), state = new RecordState(rpc, "test.event", [target], context), form = document.createElement("form"), style = document.createElement("style");
+  style.textContent = css.match(/\.record-form \.datetime-input-area:not[^{]*\.datetime-open \{ visibility: hidden; \}/)![0];
+  form.className = "record-form"; document.body.append(style, form);
+  const surface = new RecordForm({ form, state, view: view([target]), rpc, context, messages, editorLocale: locale, run: () => {}, report, openRecord: async () => {}, change: () => {}, button: () => {} });
+  stops.push(() => surface.dispose()); surface.render();
+  const opener = (): HTMLElement => form.querySelector<HTMLElement>(".datetime-open")!;
+  opener().focus(); expect(document.activeElement).toBe(document.body);
+  form.querySelector("input")!.focus(); opener().focus(); expect(document.activeElement).toBe(opener());
+  surface.render();
+  expect(document.activeElement).toBe(opener());
+  expect(opener().style.visibility).toBe("");
+});
 
 test("mixed RecordForm isolates unsupported date formats and keeps sibling changes usable", () => {
   const targets = [field("name", "char"), field("day", "date")], rpc = new RpcClient(fetch, () => {}), state = new RecordState(rpc, "test.event", targets, context), form = document.createElement("form");

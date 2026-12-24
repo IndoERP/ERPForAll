@@ -8,6 +8,7 @@ import { disposeViewButton } from "./view-button.js";
 import { renderRibbon, notificationPermissionWidget } from "./message-widgets.js";
 import { el } from "./dom.js";
 import { controlDraft, fieldTooltip } from "./field-shell.js";
+import { keepFocus } from "./form-changes.js";
 import { relationCount } from "./relation-count.js";
 import { renderFormLayout } from "./form-layout.js";
 import { Chatter } from "./chatter.js";
@@ -38,10 +39,6 @@ export function formFocus(form: HTMLElement, element: Element | null = document.
   if (!(element instanceof HTMLElement) || !form.contains(element)) return undefined;
   return element.dataset["focusReturn"] ?? element.dataset["focusKey"] ??
     (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement ? element.name || undefined : undefined);
-}
-/** What tells a control from the others across a redraw of the form. */
-function controlIdentity(control: HTMLElement): string {
-  return [control.tagName, control.dataset["focusKey"], control.getAttribute("name"), control.getAttribute("aria-label") ?? (control.matches("input,textarea,select") ? "" : control.textContent)].join("\n");
 }
 /** Shared record widgets and admitted layout; the owner supplies operation and lifetime policy. */
 export class RecordForm {
@@ -252,22 +249,6 @@ export class RecordForm {
     send();
     for (const [name, value] of Object.entries(changes)) if (Object.is(this.env.state.values[name], value)) this.represented[name] = value;
   }
-  /** Remembers the control that has the focus, and its caret. The answer gives both to its twin after a redraw, or tells that there is none. */
-  private keepFocus(): () => boolean {
-    const controls = (): HTMLElement[] => this.hosts().flatMap(host => [...host.querySelectorAll<HTMLElement>("input,textarea,select,button,a[href],[tabindex],[data-focus-key]")]);
-    const active = controls().find(control => control === document.activeElement);
-    if (!active || active.dataset["focusReturn"] !== undefined) return () => false;
-    const identity = controlIdentity(active), alike = (): HTMLElement[] => controls().filter(control => controlIdentity(control) === identity);
-    const position = alike().indexOf(active), text = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : undefined;
-    const start = text?.selectionStart ?? null, end = text?.selectionEnd ?? null, whole = start === 0 && end === text?.value.length;
-    return () => {
-      const twin = alike()[position];
-      if (!twin) return false;
-      twin.focus();
-      if (start !== null && (twin instanceof HTMLInputElement || twin instanceof HTMLTextAreaElement)) { if (whole) twin.select(); else twin.setSelectionRange(start, end); }
-      return true;
-    };
-  }
   render(focus = this.focus()): void {
     if (this.dead) throw new ClientError("validation", "The record form is disposed.");
     const { form, state, view } = this.env;
@@ -290,7 +271,7 @@ export class RecordForm {
         if (draft) drafts.set(name, draft);
       }
     }
-    const restoreFocus = focus === this.focus() ? this.keepFocus() : () => false;
+    const restoreFocus = focus === this.focus() ? keepFocus(() => this.hosts()) : () => false;
     let nodes: Node[];
     try {
       nodes = effectiveNodes(view.nodes, state.fields, state.values);
