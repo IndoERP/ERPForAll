@@ -273,8 +273,8 @@ async fn verify(
     let published = tx
         .query(
             &format!(
-                "SELECT id::bigint, company_id::bigint,analytic_account_id IS NOT NULL FROM {table}
-                   WHERE id=ANY($1) AND published ORDER BY company_id,id"
+                "SELECT id::bigint, company_id::bigint,analytic_account_id IS NOT NULL,variance_id IS NULL
+                   FROM {table} WHERE id=ANY($1) AND published ORDER BY company_id,id"
             ),
             &[&ids],
         )
@@ -285,6 +285,14 @@ async fn verify(
         super::resolve::policy_lock(tx, company, true).await?;
         let new_version = !previous.contains_key(&id);
         if book {
+            // Under every costing method a vendor return can leave stock at another cost than the
+            // price it settles. The table constraint cannot ask for this account: books published
+            // before this check may lack it and must keep posting.
+            if new_version && row.try_get::<_, bool>(3).map_err(db)? {
+                return Err(Error::validation(
+                    "Choose a Cost variance account before publishing the book. A vendor return at another price than its stock cost needs it.",
+                ));
+            }
             verify_cutover(tx, id, company, new_version).await?;
         }
         let issue = if book {
