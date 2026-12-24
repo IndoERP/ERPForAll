@@ -27,7 +27,7 @@ Assign accounting roles under **Settings → Users & Companies → Users**:
 
 * **Read-only (`Accounting Read-Only`)**: View posted journal entries, invoices, bills, and financial reports without modifying accounting data.
 * **Billing / Invoicing User**: Draft and post customer invoices, vendor bills, and payments.
-* **Accountant / Administrator**: Configure Chart of Accounts, journals, taxes, fiscal positions, fiscal periods, lock dates, controlling, budgets, fixed assets, and group consolidation.
+* **Accountant / Administrator**: Configure Chart of Accounts, journals, taxes, fiscal positions, controlling, budgets, fixed assets, and group consolidation.
 
 <a id="chart-of-accounts"></a>
 ## Chart of Accounts and Account Tags
@@ -60,8 +60,8 @@ Choose the customer or vendor before adding products. Purchase orders and invoic
 ## Fiscal Periods and Lock Dates
 
 1. Open **Accounting → More → Configuration → Fiscal Periods** to verify open accounting periods for the current fiscal year.
-2. When month-end or year-end review finishes, close or lock completed periods (or set lock dates in **Accounting → More → Configuration → Settings**) to prevent backdated postings from altering audited financial statements.
-3. Only authorized Accounting Administrators can adjust lock dates or reopen a closed period if a statutory adjustment is required.
+2. When month-end or year-end review finishes, open **Accounting → More → Configuration → Settings → Configure company accounting** and set the **Global Lock Date** to the last day of the finished month. ERPForAll closes the periods up to that date, so backdated postings cannot alter audited financial statements. The **Sales**, **Purchase** and **Tax Lock Date** lock only their own entries.
+3. Only a user with the **Settings Administration** role can change lock dates. Choose an earlier **Global Lock Date** to reopen the periods after it. The form shows the **Hard Lock Date** but does not change it, because that date is permanent.
 4. When you post an entry dated in a locked month, ERPForAll moves it to the first open month. The **Hard Lock Date** refuses it instead, until you choose a later date. Entries that ERPForAll dates itself (schedules, payroll, expenses, bank transactions and point of sale) still move to the first open month.
 
 <a id="manual-journal-entries"></a>
@@ -84,4 +84,4 @@ Use manual journal entries for payroll accruals, prepayments, adjustments, or in
 
 * **Entry Will Not Post (Unbalanced)**: Verify that the sum of Debit lines equals the sum of Credit lines to the exact currency precision before clicking **Post**.
 * **Missing Required Header Fields**: Ensure **Journal**, **Date**, and **Company** are selected before posting a new manual entry.
-* **Period Locked Error**: If ERPForAll refuses posting on an earlier date, either move the **Accounting Date** to the current open period or ask an Accounting Administrator to review **Fiscal Periods** and lock dates.
+* **Period Locked Error**: If ERPForAll refuses posting on an earlier date, either move the **Accounting Date** to the current open period or ask a user with the **Settings Administration** role to review the lock dates.

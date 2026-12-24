@@ -8,7 +8,7 @@ kind: "tutorial"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "ffd8963157a56b3fe830459a3d4689fa580e9ed898e81b7f4c3f269ae973739f"
+source_hash: "781f2e1e2f6b50b8281c8e61ab99487321d6e38bce82c8ac4563290d8f9e2b6b"
 models: []
 rpc: []
 spec_ids: []
@@ -84,7 +84,7 @@ Buka **Accounting → More → Reporting** untuk memverifikasi seluruh posting t
 2. **Balance Sheet & Profit and Loss**: Aktifkan perbandingan **Previous period** dan **Unfold all lines**; pastikan Aset = Liabilitas + Ekuitas serta Laba Bersih cocok dengan Laba Tahun Berjalan.
 3. **General Ledger**: Buka `101100 Main Bank Account` lalu klik **Records behind** pada angka mana pun untuk drill-down langsung ke baris jurnal sumbernya, kemudian kembali lewat breadcrumb.
 4. **Cash Flow Statement, Partner Ledger, Aged Receivable/Payable & Tax Report**: Rekonsiliasi likuiditas akhir, periksa saldo piutang/utang mitra, dan cocokkan total pajak keluaran vs masukan.
-5. Klik **PDF** dan **XLSX** untuk mengarsipkan paket laporan audit, lalu kunci periode di **Accounting → More → Configuration → Fiscal Periods**.
+5. Klik **PDF** dan **XLSX** untuk mengarsipkan paket laporan audit, lalu kunci periode dengan **Global Lock Date** di **Accounting → More → Configuration → Settings → Configure company accounting**.
 
 ![General Ledger terbuka pada akun 101100 Main Bank Account memungkinkan drill-down satu klik ke baris jurnal pendukung.](../../../assets/user-manual/accounting/general-ledger.webp)
 

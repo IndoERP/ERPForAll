@@ -8,7 +8,7 @@ kind: "task"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "54debe153a6820067af05ae90ff7790099eb1422718b63f5b66059ce1420d4b0"
+source_hash: "541c01fd1d3e6a3a69a32eac01bd3239eae49b0d89c53231e09c3df0aa163105"
 models: []
 rpc: []
 spec_ids: []
@@ -28,7 +28,7 @@ Tetapkan peran akuntansi pada **Settings → Users & Companies → Users**:
 
 * **Read-only (`Accounting Read-Only`)**: Melihat entri jurnal, faktur, tagihan, dan laporan keuangan tanpa dapat mengubah data akuntansi.
 * **Billing / Invoicing User**: Menyusun dan memposting faktur pelanggan, tagihan pemasok, serta pembayaran.
-* **Accountant / Administrator**: Mengatur Bagan Akun, jurnal, pajak, posisi fiskal, periode fiskal, tanggal kunci, controlling, anggaran, aset tetap, dan konsolidasi grup.
+* **Accountant / Administrator**: Mengatur Bagan Akun, jurnal, pajak, posisi fiskal, controlling, anggaran, aset tetap, dan konsolidasi grup.
 
 <a id="chart-of-accounts"></a>
 ## Bagan Akun (Chart of Accounts) dan Tag Akun
@@ -61,8 +61,8 @@ Pilih pelanggan atau pemasok sebelum menambahkan produk. Saat mengusulkan pajak 
 ## Periode Fiskal dan Tanggal Kunci (Lock Dates)
 
 1. Buka **Accounting → More → Configuration → Fiscal Periods** untuk memeriksa periode akuntansi terbuka pada tahun buku berjalan.
-2. Setelah tutup buku bulanan atau tahunan selesai, tutup periode terkait (atau tetapkan tanggal kunci di **Accounting → More → Configuration → Settings**) guna mencegah posting mundur yang mengubah laporan keuangan final.
-3. Hanya Administrator Akuntansi berwenang yang dapat mengubah tanggal kunci atau membuka kembali periode tertutup bila diperlukan penyesuaian audit.
+2. Setelah tutup buku bulanan atau tahunan selesai, buka **Accounting → More → Configuration → Settings → Configure company accounting** dan isi **Global Lock Date** dengan hari terakhir bulan yang selesai. ERPForAll menutup periode sampai tanggal itu, sehingga posting mundur tidak mengubah laporan keuangan final. **Sales**, **Purchase**, dan **Tax Lock Date** hanya mengunci entrinya masing-masing.
+3. Hanya pengguna dengan peran **Settings Administration** yang dapat mengubah tanggal kunci. Pilih **Global Lock Date** yang lebih awal untuk membuka kembali periode sesudahnya. Form ini menampilkan **Hard Lock Date** tetapi tidak dapat mengubahnya, karena tanggal itu permanen.
 4. Saat Anda memposting entri bertanggal di bulan terkunci, ERPForAll memindahkannya ke bulan terbuka pertama. **Hard Lock Date** menolaknya sampai Anda memilih tanggal yang lebih baru. Entri yang tanggalnya ditentukan ERPForAll (jadwal, penggajian, biaya karyawan, transaksi bank, dan point of sale) tetap pindah ke bulan terbuka pertama.
 
 <a id="manual-journal-entries"></a>
@@ -85,4 +85,4 @@ Gunakan entri jurnal manual untuk akrual gaji, biaya dibayar di muka, penyesuaia
 
 * **Jurnal Gagal Diposting (Tidak Seimbang)**: Pastikan jumlah seluruh baris Debit persis sama dengan jumlah baris Kredit sesuai presisi mata uang sebelum mengklik **Post**.
 * **Field Header Wajib Belum Terisi**: Pastikan **Journal**, **Date**, dan **Company** telah terisi sebelum memposting entri manual baru.
-* **Galat Periode Terkunci**: Jika ERPForAll menolak posting pada tanggal lampau, pindahkan **Accounting Date** ke periode terbuka atau minta Administrator Akuntansi meninjau **Fiscal Periods** dan tanggal kunci.
+* **Galat Periode Terkunci**: Jika ERPForAll menolak posting pada tanggal lampau, pindahkan **Accounting Date** ke periode terbuka atau minta pengguna dengan peran **Settings Administration** meninjau tanggal kunci.

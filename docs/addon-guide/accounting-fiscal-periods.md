@@ -178,8 +178,8 @@ are not implemented.
 
 `change_lock_dates(tx, company, &LockPatch::new().set(LockField::Sale, Some(date)))` changes soft
 dates. An omitted field is unchanged; `None` clears it. Accounting-manager rights and company scope
-are required. Generic company writes use the same policy and support one company per lock-date
-patch. Company creation accepts only unset dates. Future dates are refused using the caller
+are required. Generic company writes, the company accounting form's included, use the same policy and support one
+company per lock-date patch. Company creation accepts only unset dates. Future dates are refused using the caller
 environment's current-date helper, on every path that changes them (ADR 0206).
 
 A fiscal-year change calls `sync_lock_dates` and therefore respects hard/stock reopening refusals.

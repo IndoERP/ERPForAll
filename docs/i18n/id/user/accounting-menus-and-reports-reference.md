@@ -8,7 +8,7 @@ kind: "reference"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "2f6ca5ccd8b3c868e5d37ac906506e4f0cef283ab8ffe120930aa3e7d102882d"
+source_hash: "601a82341fe8fb3fac5867c764e80d0d4f4b172078d66b6c0537f70662278f63"
 models: []
 rpc: []
 spec_ids: []
@@ -120,7 +120,7 @@ Tersedia saat **Group Consolidation** aktif pada Pengaturan Akuntansi:
 | **Chart of Accounts** | Mengatur kode akun buku besar, tipe akun, mata uang, dan tanda rekonsiliasi |
 | **Account Tags** | Memberi tag akun untuk klasifikasi Arus Kas, grid pajak, atau rumus laporan dinamis |
 | **Journals** | Mengatur jurnal Sales, Purchase, Bank, Cash, dan Miscellaneous beserta akun bawaan dan nomor urut |
-| **Fiscal Periods** | Membuka, meninjau, dan menutup periode akuntansi per tahun buku |
+| **Fiscal Periods** | Meninjau periode akuntansi per tahun buku dan apakah sudah ditutup oleh tanggal kunci |
 | **Ledgers** | Mengatur buku besar statutori dan buku besar pelaporan manajemen paralel (misalnya `Management Reporting`) |
 | **Taxes** & **Tax groups** | Mengelola aturan PPN/PPh persentase atau nominal tetap beserta pengelompokannya di faktur |
 | **Fiscal Positions** | Memetakan pajak dan akun domestik ke ekspor, bebas pajak, atau aturan regional |

@@ -119,7 +119,7 @@ Available when **Group Consolidation** is enabled in Accounting Settings:
 | **Chart of Accounts** | Define ledger account codes, account types, currencies, and reconciliation flags |
 | **Account Tags** | Tag accounts for Cash Flow classification, tax grids, or custom dynamic report expressions |
 | **Journals** | Configure Sales, Purchase, Bank, Cash, and Miscellaneous journals with default accounts and sequences |
-| **Fiscal Periods** | Open, review, and close accounting periods by fiscal year |
+| **Fiscal Periods** | Review the accounting periods of each fiscal year and whether the lock dates closed them |
 | **Ledgers** | Configure statutory and parallel management reporting ledgers (for example, `Management Reporting`) |
 | **Taxes** & **Tax groups** | Maintain percentage/fixed VAT, withholding, and sales/purchase tax rules and invoice display groupings |
 | **Fiscal Positions** | Map domestic taxes and accounts to export, tax-exempt, or regional equivalents |

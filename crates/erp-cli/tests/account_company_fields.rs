@@ -1506,6 +1506,16 @@ async fn browser_body() {
     assert!(fields.get("transfer_account_id").is_some());
     assert!(fields.get("tax_calculation_rounding_method").is_some());
     assert_eq!(fields["tz"]["required"], true);
+    for (field, readonly) in [
+        ("fiscalyear_lock_date", false),
+        ("sale_lock_date", false),
+        ("purchase_lock_date", false),
+        ("tax_lock_date", false),
+        ("hard_lock_date", true),
+        ("stock_lock_date", true),
+    ] {
+        assert_eq!(fields[field]["readonly"], readonly, "{field}");
+    }
     let initial_zone: String = fixture
         .client
         .query_one("SELECT tz FROM res_company WHERE id=$1", &[&company])
@@ -1517,20 +1527,22 @@ async fn browser_body() {
         fixture.port,
         &fixture.cookies,
         "/erp/json/2/res.company/write",
-        &erp_sdk::serde_json::json!({"ids":[company],"vals":{"bank_account_code_prefix":"HTTP"}})
-            .to_string(),
+        &erp_sdk::serde_json::json!({"ids":[company],"vals":{
+            "bank_account_code_prefix":"HTTP","fiscalyear_lock_date":"2024-01-31"
+        }})
+        .to_string(),
     );
     assert_eq!(changed.status, 200, "company write: {}", changed.body);
-    let saved: String = fixture
+    let saved = fixture
         .client
         .query_one(
-            "SELECT bank_account_code_prefix FROM res_company WHERE id=$1",
+            "SELECT bank_account_code_prefix, fiscalyear_lock_date::text FROM res_company WHERE id=$1",
             &[&company],
         )
         .await
-        .unwrap()
-        .get(0);
-    assert_eq!(saved, "HTTP");
+        .unwrap();
+    assert_eq!(saved.get::<_, String>(0), "HTTP");
+    assert_eq!(saved.get::<_, String>(1), "2024-01-31");
     let view: i64 = fixture.client.query_one("SELECT res_id::int8 FROM ir_model_data WHERE module='account' AND name='company_accounting_form'", &[]).await.unwrap().get(0);
     let delivered = native_http::json_post(
         fixture.port,

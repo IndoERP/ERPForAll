@@ -83,7 +83,7 @@ Open **Accounting → More → Reporting** to verify every posting rolled cleanl
 2. **Balance Sheet & Profit and Loss**: Enable **Previous period** comparison and **Unfold all lines**; verify Assets = Liabilities + Equity and Net Profit ties to Current Year Earnings.
 3. **General Ledger**: Unfold `101100 Main Bank Account` and click **Records behind** on any figure to drill straight into the underlying posted Journal Items, then return via breadcrumb.
 4. **Cash Flow Statement, Partner Ledger, Aged Receivable/Payable & Tax Report**: Reconcile closing liquidity, verify open customer/vendor balances, and confirm VAT output vs. input totals.
-5. Click **PDF** and **XLSX** to archive period-end audit packages, then lock the period under **Accounting → More → Configuration → Fiscal Periods**.
+5. Click **PDF** and **XLSX** to archive period-end audit packages, then lock the period with the **Global Lock Date** in **Accounting → More → Configuration → Settings → Configure company accounting**.
 
 ![Unfolded General Ledger on 101100 Main Bank Account enabling one-click drill-down to supporting journal items.](../assets/user-manual/accounting/general-ledger.webp)
 
