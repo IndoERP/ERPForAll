@@ -9,7 +9,7 @@ import { array, integer, object, type Description, type Field, type Node, type S
 import { applyOnchangeUpdate, lineFields, lineOnchangeValues, linePolicy, mergeLines, newLineKey, parentOnchangeValues, parseOnchangeWarning, specification, touchNewLine, type Line, type OnchangeWarning } from "./record.js";
 import { effectiveField, effectiveNodes } from "./field-modifiers.js";
 import { controlDraft } from "./field-shell.js";
-import { FormUse, keepFocus } from "./form-changes.js";
+import { FormUse, holdTyping, keepFocus } from "./form-changes.js";
 import { CurrencyDisplayCache } from "./field-currency.js";
 import { constantRelationContext, relationQuery } from "./field-relations.js";
 import { resolveFieldWidget, registerFieldWidget, type WidgetEnvironment, type WidgetHandle, type WidgetDraft } from "./registry.js";
@@ -808,20 +808,23 @@ async function openLine(environment: WidgetEnvironment, items: readonly Line[], 
     else if (prior instanceof HTMLElement && prior.isConnected) prior.focus();
   };
 
-  let waiting: ReturnType<typeof setTimeout> | undefined, running = 0;
+  let waiting: ReturnType<typeof setTimeout> | undefined, submitting = false;
+  /** What the widgets still do. */
+  const jobs = new Set<Promise<void>>();
   /** Draws the line again once that takes nothing out of the user's hands. The focus is nowhere while it goes from one field to the next. */
   const redraw = (arrived = dialog.contains(document.activeElement)): void => {
     clearTimeout(waiting);
-    if (arrived && !running && !use.occupied()) render();
+    if (arrived && !submitting && !jobs.size && !use.occupied()) render();
     else waiting = setTimeout(() => { try { redraw(true); } catch (error) { report(error); } }, 50);
   };
   /** Runs a widget's job behind the edits made before it, but not on top of one the server refused (its own run reports that). */
-  const runJob = (job: () => Promise<void>): void => run(async () => {
-    running++;
-    try {
+  const runJob = (job: () => Promise<void>): void => run(() => {
+    const work: Promise<void> = (async () => {
       if (pendingChange) try { await pendingChange; } catch { return; }
       if (!closed) await job();
-    } finally { running--; }
+    })().finally(() => { jobs.delete(work); });
+    jobs.add(work);
+    return work;
   });
 
   const applyLineChange = (names: readonly string[], patch: Readonly<Record<string, unknown>>, scalar?: string): void => {
@@ -873,12 +876,11 @@ async function openLine(environment: WidgetEnvironment, items: readonly Line[], 
 
   const flushLineChange = async (): Promise<void> => {
     flushDrafts();
-    if (pendingChange) await pendingChange;
+    while (pendingChange) await pendingChange;
     // The checks before a save read the controls.
     if (waiting !== undefined) render();
   };
 
-  let submitting = false;
   const commit = (): void => {
     flushDrafts();
     for (const handle of retainedDrafts.values()) {
@@ -1053,6 +1055,21 @@ async function openLine(environment: WidgetEnvironment, items: readonly Line[], 
       try { await job(); } finally { submitting = false; }
     });
   };
+  /** Takes the line with every edit and job asked for before, and goes on; not when one of them failed, which its own run reports.
+   *  Text typed meanwhile would come too late for the line, so the text fields take none. */
+  const take = (next: () => Promise<void> | void): void => submitOnce(async () => {
+    flushDrafts();
+    const letType = holdTyping([...body.querySelectorAll("input,textarea")]);
+    try {
+      // A dialog that one of them opened comes first too.
+      while (!closed && (pendingChange || jobs.size || use.covered()))
+        await (pendingChange || jobs.size ? Promise.all([pendingChange, ...jobs]) : new Promise(resolve => setTimeout(resolve, 50)));
+    } catch { return; } finally { letType(); }
+    await flushLineChange();
+    if (closed || signal?.aborted) return;
+    commit();
+    await next();
+  });
   const buttons = (): void => {
     actions.replaceChildren();
     if (readonly) {
@@ -1065,14 +1082,14 @@ async function openLine(environment: WidgetEnvironment, items: readonly Line[], 
       actions.append(actionButton("Delete", () => { const at = current!; working = working.filter((_, i) => i !== at); committed = true; close(); }, "danger"));
     }
     actions.append(actionButton("Discard", () => close()));
-    if (current === null) actions.append(button("Save & New", () => submitOnce(async () => { await flushLineChange(); if (closed || signal?.aborted) return; commit(); current = null; disposeRetained(); await load(); if (closed || signal?.aborted) return; render(); body.querySelector<HTMLElement>("input,select,textarea")?.focus(); })));
-    actions.append(button("Save & Close", () => submitOnce(async () => { await flushLineChange(); if (closed || signal?.aborted) return; commit(); close(); }), "primary"));
+    if (current === null) actions.append(button("Save & New", () => take(async () => { current = null; disposeRetained(); await load(); if (closed || signal?.aborted) return; render(); body.querySelector<HTMLElement>("input,select,textarea")?.focus(); })));
+    actions.append(button("Save & Close", () => take(() => close()), "primary"));
   };
   render();
   buttons();
   const use = new FormUse(() => [body]);
   dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
-  body.addEventListener("submit", event => { event.preventDefault(); if (!readonly) submitOnce(async () => { await flushLineChange(); if (closed || signal?.aborted) return; commit(); close(); }); });
+  body.addEventListener("submit", event => { event.preventDefault(); if (!readonly) take(() => close()); });
   signal?.addEventListener("abort", abort, { once: true });
   document.body.append(dialog);
   dialog.showModal();

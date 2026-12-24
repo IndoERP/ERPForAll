@@ -4668,17 +4668,18 @@ async function openNote() {
       stage: field("selection", "Stage", { selection: [["open", "Open"], ["done", "Done"]] }),
       partner_id: field("many2one", "Partner", { relation: "test.partner" }), tag_ids: field("many2many", "Tags", { relation: "test.tag" }),
       currency_id: field("many2one", "Currency", { relation: "res.currency" }), amount: field("monetary", "Amount"), summary: field("char", "Summary", { readonly: true }),
-      line_ids: field("one2many", "Lines", { relation: "test.note.line", relation_field: "note_id" })
+      line_ids: field("one2many", "Lines", { relation: "test.note.line", relation_field: "note_id" }), attachment: field("binary", "Attachment")
     } },
     views: [{ identity: { kind: "stored", id: 1 }, type: "form", schema_major: 1, renderer: "web.form", root: 0, nodes: [
-      { kind: "form", record_mode: "record", children: [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] },
+      { kind: "form", record_mode: "record", children: [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] },
       { kind: "header", children: [2] },
       { kind: "button", name: "action_confirm", button_type: "object", label: "Confirm", variant: "primary", confirm: null, modifiers },
       node("test.note", "name", "char", "Name"), node("test.note", "reference", "char", "Reference"), node("test.note", "urgent", "boolean", "Urgent"),
       node("test.note", "stage", "selection", "Stage"), node("test.note", "partner_id", "many2one", "Partner", { domain: named_like }),
       node("test.note", "line_ids", "one2many", "Lines"), node("test.note", "summary", "char", "Summary"),
       node("test.note", "tag_ids", "many2many", "Tags"), node("test.note", "currency_id", "many2one", "Currency"),
-      node("test.note", "amount", "monetary", "Amount", { currency_field: { model: "test.note", name: "currency_id" } })
+      node("test.note", "amount", "monetary", "Amount", { currency_field: { model: "test.note", name: "currency_id" } }),
+      node("test.note", "attachment", "binary", "Attachment")
     ] }]
   };
   const cells = [node("test.note.line", "item", "char", "Item"), node("test.note.line", "quantity", "integer", "Quantity")];
@@ -4691,7 +4692,7 @@ async function openNote() {
     ]
   };
   let record: Record<string, unknown> = { id: 5, name: "Note", reference: "REF-7", urgent: false, stage: "open", partner_id: false, summary: "Loaded",
-    tag_ids: [], currency_id: { id: 1, display_name: "EUR" }, amount: 5, line_ids: [{ id: 40, item: "First", quantity: 1 }] };
+    tag_ids: [], currency_id: { id: 1, display_name: "EUR" }, amount: 5, attachment: false, line_ids: [{ id: 40, item: "First", quantity: 1 }] };
   const calls: { call: string; body: Record<string, unknown> }[] = [];
   const held: ((answer: Response) => void)[] = [];
   vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
@@ -4699,6 +4700,7 @@ async function openNote() {
     const call = path.split("/").slice(-2).join("/");
     calls.push({ call, body });
     if (call === "test.note/onchange") return new Promise<Response>(resolve => { held.push(resolve); });
+    if (call === "test.partner/name_create" && body["name"] === "Refused") return Response.json({ name: "erp.exceptions.UserError", message: "No such partner." }, { status: 422 });
     if (call === "test.note/web_save") record = { ...record, ...body["vals"] as Record<string, unknown>, line_ids: record["line_ids"], tag_ids: record["tag_ids"] };
     return Response.json(call.endsWith("erp_load_web_menus") ? { wire_major: 1, registry_version: "r1", roots: [10], nodes: [{ module: null, id: 10, parent_id: null, label: "Notes", action_id: 20, children: [], icon: null }] }
       : call.endsWith("erp_load_web_action") || call.endsWith("erp_load_web_action_views") ? actionMetadata(path, { wire_major: 1, id: 20, name: "Notes", model: "test.note", target: "current", views: [{ id: 1, type: "form" }], domain: null, context: null }, views)
@@ -4706,6 +4708,7 @@ async function openNote() {
       : call === "test.note.line/default_get" ? { quantity: 1 }
       : call === "test.note.line/onchange" ? { value: {} }
       : call === "test.partner/web_name_search" ? [{ id: 7, display_name: "Ayu" }]
+      : call === "test.partner/name_create" ? [9, body["name"]]
       : call === "test.tag/web_name_search" ? [{ id: 11, display_name: "Red" }, { id: 12, display_name: "Blue" }]
       : call === "res.currency/web_read" ? [{ id: 1, symbol: "€", position: "after", decimal_places: 2 }]
       : call === "test.note/web_read" || call === "test.note/web_save" ? [record]
@@ -4720,7 +4723,7 @@ async function openNote() {
   await vi.waitFor(() => expect(root.querySelector(".x2many-add")).not.toBeNull());
   await vi.waitFor(() => expect(named("amount")).not.toBeNull());
   return {
-    root, calls, named,
+    root, calls, named, save: root.querySelector<HTMLButtonElement>(".status-btn-save")!,
     /** Picks from the open list of a relation field. */
     pick: async (choice: string): Promise<void> => {
       const match = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent === choice);
@@ -4948,6 +4951,56 @@ test("a line edited while the server changes it keeps the edit and takes the res
   expect(cell("item").value).toBe("Renamed");
   expect(cell("quantity").value).toBe("3");
   root.querySelector<HTMLButtonElement>(".status-btn-save")!.click();
+  await vi.waitFor(() => expect(writes()).toEqual([{ name: "Changed", line_ids: [[1, 40, { quantity: 3 }]] }]));
+});
+
+test("a file chosen right after an edit is part of the save", async () => {
+  const { root, edit, save, answer, writes } = await openNote();
+  const upload = root.querySelector<HTMLElement>(".field-binary-upload")!, file = root.querySelector<HTMLInputElement>('input[type="file"]')!;
+  click(edit("name", "Changed"), upload);
+  Object.defineProperty(file, "files", { value: [new File(["abc"], "scan.txt")] });
+  file.dispatchEvent(new Event("change", { bubbles: true }));
+  click(upload, save);
+  await answer({ summary: "One" });
+  await answer({ summary: "Two" });
+  await vi.waitFor(() => expect(writes()).toEqual([{ name: "Changed", attachment: "YWJj" }]));
+});
+
+test("a save clicked while a partner is being created takes that partner along", async () => {
+  const { named, save, answer, pick, writes } = await openNote();
+  named("partner_id").focus();
+  type("Acme");
+  await pick('Create "Acme"');
+  save.click();
+  await answer({ summary: "One" });
+  await vi.waitFor(() => expect(writes()).toEqual([{ partner_id: 9 }]));
+});
+
+test("a partner that cannot be created takes back the save behind it", async () => {
+  const { named, save, pick, pause, writes } = await openNote();
+  named("partner_id").focus();
+  type("Refused");
+  await pick('Create "Refused"');
+  save.click();
+  await vi.waitFor(() => expect(document.querySelector(".client-error-dialog")!.textContent).toContain("No such partner."));
+  document.querySelector<HTMLButtonElement>("[data-error-close]")!.click();
+  await pause();
+  expect(writes()).toEqual([]);
+});
+
+test("a save clicked while a line form is on its way comes after that line", async () => {
+  const { root, edit, save, answer, pause, writes } = await openNote();
+  const opener = root.querySelector<HTMLElement>(".x2many-open-form")!;
+  click(edit("name", "Changed"), opener);
+  click(opener, save);
+  await answer({ summary: "One" });
+  await vi.waitFor(() => expect(document.querySelector("dialog[open]")).not.toBeNull());
+  await pause();
+  expect(writes()).toEqual([]);
+  const dialog = document.querySelector("dialog[open]")!, quantity = dialog.querySelector<HTMLInputElement>('[name="quantity"]')!;
+  quantity.focus(); quantity.select(); type("3");
+  click(quantity, [...dialog.querySelectorAll("button")].find(button => button.textContent === "Save & Close")!);
+  await answer({ summary: "Two" });
   await vi.waitFor(() => expect(writes()).toEqual([{ name: "Changed", line_ids: [[1, 40, { quantity: 3 }]] }]));
 });
 

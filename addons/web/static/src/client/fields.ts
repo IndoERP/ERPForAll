@@ -154,7 +154,7 @@ function relationAutocomplete(options: RelationAutocompleteOptions): ReturnType<
     sources: [{ options: (query, signal) => new Promise<readonly AutocompleteOption[]>((resolve, reject) => {
       const typed = [...query].length;
       if (typed < threshold) { const more = searchMoreOption(query); resolve([{ kind: "status", label: `Start typing ${threshold - typed} more character${threshold - typed === 1 ? "" : "s"}…` }, ...(more ? [more] : [])]); return; }
-      run(async () => {
+      const search = async (): Promise<void> => {
         try {
           const skip = exclude(), effective = relation();
           const rows = array(await rpc.call(field.relation!, "web_name_search", {
@@ -177,7 +177,9 @@ function relationAutocomplete(options: RelationAutocompleteOptions): ReturnType<
           }) });
           resolve(items);
         } catch (error) { reject(error); }
-      });
+      };
+      // It starts behind the edits made before it, but a Save does not wait for its answer: a search changes nothing.
+      run(async () => { void search(); });
     }) }] });
   return { ...complete, dispose: () => { if (disposed) return; disposed = true; complete.dispose(); } };
 }

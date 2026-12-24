@@ -31,6 +31,14 @@ export function keepFocus(hosts: () => readonly HTMLElement[]): () => boolean {
   };
 }
 
+/** Lets the text fields among `controls` take no typing until the answer is called. */
+export function holdTyping(controls: readonly Element[]): () => void {
+  const held = controls.filter((control): control is HTMLInputElement | HTMLTextAreaElement =>
+    (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) && !control.readOnly);
+  for (const control of held) control.readOnly = true;
+  return () => { for (const control of held.splice(0)) control.readOnly = false; };
+}
+
 /** Follows what the user does with the form under `hosts`, to tell when it may be drawn again. */
 export class FormUse {
   private pressed = false;
@@ -47,8 +55,12 @@ export class FormUse {
     // Asked again every 50 ms while a redraw waits: the state that lasts longest first, the search through the form last.
     if (active && hosts.some(host => host.contains(active)) && (this.typing?.control === active && this.typing.control.value === this.typing.text ||
       active instanceof HTMLInputElement && hiddenCaret.test(active.type) || active.closest(".code-field,.html-field") !== null)) return true;
-    return [...document.querySelectorAll("dialog[open]")].some(dialog => !this.below.has(dialog) && !dialog.contains(hosts[0]!)) ||
-      hosts.some(host => host.querySelector(openPopup) !== null);
+    return this.covered() || hosts.some(host => host.querySelector(openPopup) !== null);
+  }
+  /** Whether a dialog that was opened later lies over the form. */
+  covered(): boolean {
+    const form = this.hosts()[0]!;
+    return [...document.querySelectorAll("dialog[open]")].some(dialog => !this.below.has(dialog) && !dialog.contains(form));
   }
   /** Follows the pointer, and the control whose text or open list has not become a change yet. */
   handleEvent(event: Event): void {
@@ -68,16 +80,15 @@ export class FormUse {
 }
 
 /** The edits of one record form. The form stays usable while the server computes what follows from an edit: a further edit is
- *  kept at once and computed behind it, an action (Save, a button) waits for all of them, and the form is drawn again only when
- *  nobody is in the middle of using it, so no click, focus or typed text is lost. */
+ *  kept at once and computed behind it, an action (Save, a button) waits for all of them and for what the widgets still do, and the
+ *  form is drawn again only when nobody is in the middle of using it, so no click, focus or typed text is lost. */
 export class FormChanges {
   /** The calls without an answer yet. */
   private readonly work = new Set<Promise<unknown>>();
   /** What the widgets asked for meanwhile (a search, a line dialog): it runs on the computed values. */
   private readonly jobs: Job[] = [];
   private action: Job | undefined;
-  /** The text fields that take no typing while the action waits. */
-  private readonly locked: (HTMLInputElement | HTMLTextAreaElement)[] = [];
+  private letType = (): void => {};
   private running = 0;
   private owed = false;
   private focus: string | undefined;
@@ -122,7 +133,7 @@ export class FormChanges {
     } catch (error) {
       if (this.dead) return;
       // Nothing runs on top of an edit the server refused.
-      this.release();
+      this.jobs.length = 0; this.release();
       throw error;
     } finally {
       this.work.delete(work);
@@ -134,21 +145,21 @@ export class FormChanges {
   private start(job: Job): void {
     this.owner.run(async () => {
       this.running++;
-      try { await job(); } finally { this.running--; this.settle(); }
+      // An action behind a job that failed would go without what the job was to add.
+      try { await job(); } catch (error) { this.release(); throw error; } finally { this.running--; this.settle(); }
     });
   }
-  /** Runs an action behind the edits made before it. The first one asked for keeps its place. Text typed while it waits would
-   *  come too late for it and go with the form, so the text fields take none. */
+  /** Runs an action behind the edits and jobs asked for before it, and behind a dialog one of them opened. The first one asked for
+   *  keeps its place. Text typed while it waits would come too late for it and go with the form, so the text fields take none. */
   act(job: Job): void {
     this.action ??= job; this.settle();
-    if (this.queued) for (const control of this.owner.surface().controls())
-      if ((control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) && !control.readOnly) { control.readOnly = true; this.locked.push(control); }
+    if (!this.queued) return;
+    this.letType(); this.letType = holdTyping(this.owner.surface().controls());
   }
-  /** Ends the wait of the action, with the jobs before it. */
+  /** Ends the wait of the action. */
   private release(): Job | undefined {
     const action = this.action;
-    this.action = undefined; this.jobs.length = 0;
-    for (const control of this.locked.splice(0)) control.readOnly = false;
+    this.action = undefined; this.letType();
     return action;
   }
   /** Waits for the edits; false when the server refused one, which its owner reports. */
@@ -165,13 +176,17 @@ export class FormChanges {
   }
   private settle(): void {
     clearTimeout(this.timer);
-    if (this.dead || this.work.size) return;
-    const action = this.action && this.release();
-    if (action) this.owner.act(async () => { this.flush(); await action(); });
-    for (const job of this.jobs.splice(0)) this.start(job);
-    if (!this.owed) return;
-    if (!this.running && !this.use.occupied()) this.flush();
-    else this.timer = setTimeout(() => { try { this.settle(); } catch (error) { this.owner.report(error); } }, 50);
+    if (this.dead) return;
+    // A job may make an edit at once: the next one waits for its answer.
+    while (!this.work.size && this.jobs.length) this.start(this.jobs.shift()!);
+    // The end of an edit or of a job comes back here.
+    if (this.work.size || this.running) return;
+    if (this.action && !this.use.covered()) {
+      const action = this.release()!;
+      this.owner.act(async () => { this.flush(); await action(); });
+    }
+    if (this.owed && !this.work.size && !this.use.occupied()) this.flush();
+    if (this.owed || this.action) this.timer = setTimeout(() => { try { this.settle(); } catch (error) { this.owner.report(error); } }, 50);
   }
   dispose(): void {
     this.dead = true; this.release(); clearTimeout(this.timer); this.use.dispose();

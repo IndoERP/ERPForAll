@@ -10,7 +10,7 @@ import { PopoverService } from "../src/client/popover.js";
 import { DialogService } from "../src/client/dialog-service.js";
 import type { EditorEnvironment } from "../src/client/editor-types.js";
 import { attachSubviews } from "../src/client/x2many.js";
-import { press, release, tab, type } from "./support/leave-field.js";
+import { click, press, release, tab, type } from "./support/leave-field.js";
 
 let relationServices: EditorEnvironment | undefined;
 function relationEnvironment(): EditorEnvironment {
@@ -1470,6 +1470,34 @@ test("Save & Close checks the line form as the answer left it", async () => {
   expect(reports).toEqual([]);
 });
 
+test("nothing can be typed in the line form while Save & Close waits, unless the server refuses the edit", async () => {
+  const { answers, change, control, edit, save, answer } = await heldLineForm();
+  click(edit("title", " edition"), save);
+  edit("shelf", "-2");
+  expect(control("shelf").value).toBe("A-1");
+  await vi.waitFor(() => expect(answers).toHaveLength(1));
+  answers.shift()!("refused");
+  await Promise.allSettled(jobs.splice(0));
+  await vi.waitFor(() => expect(control("shelf").readOnly).toBe(false));
+  edit("shelf", "-2");
+  expect(control("shelf").value).toBe("A-1-2");
+  expect(change).not.toHaveBeenCalled();
+  click(control("shelf"), save);
+  await answer({});
+  await vi.waitFor(() => expect(change).toHaveBeenCalledWith([expect.objectContaining({ title: "First edition", shelf: "A-1-2" })]));
+});
+
+test("Save & Close waits for the answer to a change made meanwhile", async () => {
+  const { answers, change, control, edit, save, answer } = await heldLineForm();
+  click(edit("title", " edition"), save);
+  control("rare").click();
+  await vi.waitFor(() => expect(answers).toHaveLength(1));
+  answers.shift()!({ value: {} });
+  await answer({ rare: false, shelf: "B-2" });
+  await vi.waitFor(() => expect(change).toHaveBeenCalledOnce());
+  expect(change).toHaveBeenCalledWith([expect.objectContaining({ title: "First edition", rare: false, shelf: "B-2" })]);
+});
+
 /** The same form with a widget that hands out its environment each time it is drawn. */
 async function probedLineForm() {
   const drawn: WidgetEnvironment[] = [];
@@ -1509,6 +1537,34 @@ test("a job of a widget in the line form does not run on top of an edit the serv
   answers[0]!("refused");
   expect((await Promise.allSettled(jobs)).filter(({ status }) => status === "rejected")).toHaveLength(1);
   expect(job).not.toHaveBeenCalled();
+});
+
+test("Save & Close takes along what a widget in the line form is still doing, and stops when that fails", async () => {
+  const { change, control, edit, save, answer, drawn, dialog } = await probedLineForm();
+  click(edit("title", " edition"), control("shelf"));
+  drawn[0]!.run(async () => { await new Promise(resolve => setTimeout(resolve)); throw new Error("No such language."); });
+  save.click();
+  await answer({}).catch(() => {});
+  expect((await Promise.allSettled(jobs.splice(0))).filter(({ status }) => status === "rejected")).toHaveLength(1);
+  expect(change).not.toHaveBeenCalled();
+  expect(dialog.open).toBe(true);
+  drawn.at(-1)!.run(async () => { await new Promise(resolve => setTimeout(resolve)); drawn.at(-1)!.change("Latin"); });
+  save.click();
+  await answer({ shelf: "B-2" });
+  await vi.waitFor(() => expect(change).toHaveBeenCalledWith([expect.objectContaining({ title: "First edition", language: "Latin", shelf: "B-2" })]));
+  expect(reports).toEqual([]);
+});
+
+test("Save & Close waits for a dialog that a widget in the line form was asked to open", async () => {
+  const { change, save, answer, drawn } = await probedLineForm(), picker = document.createElement("dialog");
+  drawn[0]!.run(async () => { document.body.append(picker); picker.showModal(); });
+  save.click();
+  await new Promise(resolve => setTimeout(resolve, 120));
+  expect(change).not.toHaveBeenCalled();
+  drawn[0]!.change("Latin");
+  picker.remove();
+  await answer({});
+  await vi.waitFor(() => expect(change).toHaveBeenCalledWith([expect.objectContaining({ language: "Latin" })]));
 });
 
 test("a widget in a line reads its value as it is now", () => {
