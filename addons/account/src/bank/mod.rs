@@ -12,6 +12,7 @@ use erp_sdk::Operation;
 use erp_sdk::money::RateDateRule;
 use erp_sdk::prelude::*;
 
+use crate::fiscal::ensure::ANCESTOR_OF_C;
 use crate::moves::post::post_generated_moves;
 use crate::moves::post::strip_default_context;
 use crate::reconcile::reconcile_lines;
@@ -706,10 +707,16 @@ impl AccountBankStatement {
         }
         tx.flush().await?;
         let sid = stmt.as_records().ids()[0];
+        // A branch follows the lock dates of its parent companies.
         let rows = tx
             .query(
-                "SELECT state::text, company_id::int8, date \
-                 FROM account_bank_statement WHERE id = $1 FOR UPDATE",
+                &format!(
+                    "SELECT s.state::text, s.date, \
+                       (SELECT max(GREATEST(a.hard_lock_date, a.fiscalyear_lock_date)) \
+                        FROM res_company a WHERE {ANCESTOR_OF_C}) \
+                     FROM account_bank_statement s JOIN res_company c ON c.id = s.company_id \
+                     WHERE s.id = $1 FOR UPDATE OF s"
+                ),
                 &[&sid],
             )
             .await?;
@@ -717,26 +724,15 @@ impl AccountBankStatement {
             return Err(Error::missing("Bank statement not found."));
         };
         let state: String = row.try_get(0).map_err(db)?;
-        let company_id: i64 = row.try_get(1).map_err(db)?;
-        let date: Date = row.try_get(2).map_err(db)?;
+        let date: Date = row.try_get(1).map_err(db)?;
+        let locked: Option<Date> = row.try_get(2).map_err(db)?;
         if state != "posted" {
             return Err(Error::user("Only posted bank statements can be reopened."));
         }
-        // Respect company hard / fiscal lock dates on statement date.
-        let lock_rows = tx
-            .query(
-                "SELECT hard_lock_date, fiscalyear_lock_date FROM res_company WHERE id = $1",
-                &[&company_id],
-            )
-            .await?;
-        if let Some(lrow) = lock_rows.first() {
-            let hard: Option<Date> = lrow.try_get(0).map_err(db)?;
-            let fy: Option<Date> = lrow.try_get(1).map_err(db)?;
-            if hard.is_some_and(|d| date <= d) || fy.is_some_and(|d| date <= d) {
-                return Err(Error::validation(format!(
-                    "Cannot reopen bank statement dated {date}: period is locked."
-                )));
-            }
+        if locked.is_some_and(|through| date <= through) {
+            return Err(Error::validation(format!(
+                "Cannot reopen bank statement dated {date}: period is locked."
+            )));
         }
         let uid = stmt.env().uid();
         tx.execute(

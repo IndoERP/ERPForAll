@@ -17,6 +17,94 @@ fn a_foreign_deposit_checks_both_currency_amounts_and_matches_distinct_clearing_
     installed::big_stack(|| match_combined_deposit(true));
 }
 
+#[test]
+fn a_lock_date_of_the_parent_company_keeps_a_branch_statement_posted() {
+    installed::big_stack(reopen_a_branch_statement);
+}
+
+async fn reopen_a_branch_statement() {
+    let (_h, mut tx, env, currency, company) = history_fixture::ledger().await;
+    let date = d(2026, 6, 30);
+    let bank = create(
+        &mut tx,
+        &env,
+        "account.account",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Bank".into()))
+            .set_cell("code", Cell::Str("101".into()))
+            .set_cell("account_type", Cell::Str("asset_cash".into())),
+    )
+    .await;
+    let branch = create(
+        &mut tx,
+        &env,
+        "res.company",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Branch".into()))
+            .set_cell("parent_id", Cell::Id(company))
+            .set_cell("currency_id", Cell::Id(currency)),
+    )
+    .await;
+    let env = env.with_company(branch).unwrap();
+    let journal = create(
+        &mut tx,
+        &env,
+        "account.journal",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Branch bank".into()))
+            .set_cell("code", Cell::Str("BNK".into()))
+            .set_cell("type", Cell::Str("bank".into()))
+            .set_cell("default_account_id", Cell::Id(bank)),
+    )
+    .await;
+    let statement = env
+        .records("account.bank.statement")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", Cell::Str("June".into()))
+                    .set_cell("journal_id", Cell::Id(journal))
+                    .set_cell("date", Cell::Date(date)),
+            ],
+        )
+        .await
+        .unwrap();
+    for lock in ["fiscalyear_lock_date", "hard_lock_date"] {
+        statement
+            .call::<_, ()>(&mut tx, "action_post_statement", ())
+            .await
+            .unwrap();
+        tx.execute(
+            &format!("UPDATE res_company SET {lock}=$2 WHERE id=$1"),
+            &[&company, &date],
+        )
+        .await
+        .unwrap();
+        let error = tx
+            .savepoint(async |tx| statement.call::<_, ()>(tx, "action_reopen", ()).await)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.message(),
+            "Cannot reopen bank statement dated 2026-06-30: period is locked.",
+            "{lock}"
+        );
+        tx.execute(
+            &format!("UPDATE res_company SET {lock}=NULL WHERE id=$1"),
+            &[&company],
+        )
+        .await
+        .unwrap();
+        statement
+            .call::<_, ()>(&mut tx, "action_reopen", ())
+            .await
+            .unwrap();
+    }
+    tx.rollback().await.unwrap();
+}
+
 async fn match_combined_deposit(foreign: bool) {
     let (_h, mut tx, env, base_currency, company) = history_fixture::ledger().await;
     let date = d(2026, 6, 15);
