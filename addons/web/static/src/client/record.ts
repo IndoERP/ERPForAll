@@ -180,6 +180,19 @@ function lineDiff(previous: unknown, update: unknown, subview?: Subview): Line[]
   }
   return values;
 }
+/** Two versions of one set of lines, both made from `base`: `ours` holds the edits made here while the server computed
+ *  `theirs`. Of two changes to the same entry of a line, the edit made here stays. */
+export function mergeLines(base: unknown, ours: unknown, theirs: unknown): Line[] {
+  const key = (line: Line): unknown => line["id"] ?? line["__key"] ?? line;
+  const answer = lines(theirs, "one2many lines"), computed = new Map(answer.map(line => [key(line), line]));
+  const before = new Map(lines(base, "one2many lines").map(line => [key(line), line]));
+  const held = lines(ours, "one2many lines").flatMap(line => {
+    const old = before.get(key(line)), now = computed.get(key(line));
+    if (!now) return old ? [] : [line]; // removed by the server, or added here
+    return [line === old ? now : { ...now, ...Object.fromEntries(Object.entries(line).filter(([name, value]) => !Object.is(value, old?.[name]))) }];
+  });
+  return [...held, ...answer.filter(line => !before.has(key(line)))];
+}
 function writableValue(field: Field, value: unknown, initial?: unknown, refs = false): unknown {
   if (field.kind === "one2many") return lineCommands(field, value, initial, refs);
   // RPC distinguishes JSON null (the ORM unset sentinel) from a boolean false.
@@ -301,7 +314,8 @@ export class RecordState {
   private policyFailure: Error | undefined;
   private unknownWrite = false;
   private pending = false;
-  private pendingOnchange: Promise<void> | undefined;
+  /** The onchange calls without an answer yet, oldest first: each starts once the one before it is done. */
+  private readonly onchanges = new Set<Promise<unknown>>();
   id: number | undefined;
   warning = "";
   warningDetails: OnchangeWarning | undefined;
@@ -400,7 +414,8 @@ export class RecordState {
   changeMany(changes: Readonly<Record<string, unknown>>): void {
     const entries = Object.entries(changes);
     if (!entries.length || entries.length > this.fields.length) throw new ClientError("validation", "Invalid field change set.");
-    if (this.pending) throw new ClientError("validation", "Wait for the current operation to complete.");
+    // The answer of a travelling onchange joins an edit made meanwhile (`applyOnchange`); a load or a save replaces every value.
+    if (this.pending && !this.onchanges.size) throw new ClientError("validation", "Wait for the current operation to complete.");
     for (const [name] of entries) {
       const field = this.effectiveFields.find(candidate => candidate.name === name);
       if (!field || field.readonly || name === "id") throw new ClientError("validation", "This field cannot be edited.");
@@ -419,19 +434,28 @@ export class RecordState {
     // never sent back (the server keeps the stored value of a field a snapshot or a write does not name).
     return Object.fromEntries(this.effectiveFields.filter(field => field.name !== "id" && (withReadonly || !field.readonly || field.forceSave) && (all || this.changes.has(field.name)) && Object.hasOwn(this.values, field.name) && !(field.kind === "binary" && isBinarySize(this.values[field.name]))).map(field => [field.name, writableValue(field, this.values[field.name], this.initial[field.name], refs)]));
   }
-  private async applyOnchange(name: string | readonly string[]): Promise<void> {
-    const identity = this.resetIdentity;
+  private async applyOnchange(name: string | readonly string[], identity = this.resetIdentity): Promise<OnchangeWarning | undefined> {
+    const current = (): void => { if (identity !== this.resetIdentity) throw new ClientError("validation", "Onchange was superseded by a record reset."); };
+    current();
+    const sent = this.values, firstCall = name.length === 0;
     const response = await this.rpc.call(this.model, "onchange", this.args({ ids: this.id === undefined ? [] : [this.id], values: this.vals(true, true, true), field_names: typeof name === "string" ? name ? [name] : [] : [...name], fields_spec: specification(this.fields) }));
-    if (identity !== this.resetIdentity) throw new ClientError("validation", "Onchange was superseded by a record reset.");
+    current();
     const result = object(response, "onchange response");
-    const update = object(result["value"], "onchange values");
+    const applied = applyOnchangeUpdate(this.fields, sent, object(result["value"], "onchange values"), firstCall);
+    const values = { ...applied.values }, computed = new Set(firstCall ? [] : applied.keys);
+    // An entry edited since the call was sent is newer than its answer: the edit stays, and its own onchange follows.
+    for (const { name: key, kind } of this.fields) {
+      const held = this.values[key];
+      if (Object.is(held, sent[key])) continue;
+      if (kind === "one2many" && computed.has(key)) values[key] = mergeLines(sent[key], held, applied.values[key]);
+      else { values[key] = held; computed.delete(key); }
+    }
     // Draft admission precedes mutation so a malformed source cannot destroy an accepted draft.
-    this.editorOwner?.admit({ ...this.values, ...update });
-    const firstCall = name.length === 0;
-    const applied = applyOnchangeUpdate(this.fields, this.values, update, firstCall);
-    this.values = applied.values;
-    if (!firstCall) for (const key of applied.keys) this.changes.add(key);
-    this.editorOwner?.onchangeAccepted(this.values);
+    this.editorOwner?.admit(values);
+    this.values = values;
+    for (const key of computed) this.changes.add(key);
+    // What the server has computed with, which an edit made meanwhile is not.
+    this.editorOwner?.onchangeAccepted(applied.values);
     if (result["warning"] !== undefined) {
       // Ordinary onchange retains its updated values when warning presentation is refused.
       // Clear older feedback and report the boundary instead of publishing stale or truncated text.
@@ -439,43 +463,41 @@ export class RecordState {
       const details = parseOnchangeWarning(result["warning"]);
       if (details) { this.warning = details.message; this.warningDetails = details; }
     } else { this.warning = ""; this.warningDetails = undefined; }
+    return this.warningDetails;
   }
-  async onchange(name: string | readonly string[]): Promise<void> {
-    if (this.pending) throw new ClientError("validation", "Wait for the current operation to complete.");
+  /** Computes what follows from the edit of `name` and answers the server's warning. Several edits are computed one after
+   *  the other, each with the values the one before it left; a refused one does not stop the next. */
+  async onchange(name: string | readonly string[]): Promise<OnchangeWarning | undefined> {
+    const prior = [...this.onchanges].at(-1), identity = this.resetIdentity;
+    if (this.pending && !prior) throw new ClientError("validation", "Wait for the current operation to complete.");
     // Typed secrets of the managed password forms travel only in their operation (item 7). Those
     // transient models declare no onchange, so an edit stays in the browser.
-    if (passwordModels.has(this.model)) return;
+    if (passwordModels.has(this.model)) return undefined;
     this.pending = true;
-    const job = this.applyOnchange(name);
-    this.pendingOnchange = job;
-    try { await job; }
-    finally {
-      if (this.pendingOnchange === job) this.pendingOnchange = undefined;
-      this.pending = false;
-    }
+    const job = prior ? prior.then(() => {}, () => {}).then(() => this.applyOnchange(name, identity)) : this.applyOnchange(name);
+    this.onchanges.add(job);
+    try { return await job; }
+    finally { this.onchanges.delete(job); this.pending = this.onchanges.size !== 0; }
   }
+  /** Waits for the edits that are on their way; the caller of `onchange` reports a refused one. */
+  async settled(): Promise<void> { while (this.onchanges.size) await Promise.allSettled(this.onchanges); }
   async save(): Promise<void> {
     if (passwordModels.has(this.model)) throw new ClientError("validation", "A password form is submitted with its button; it is never saved.");
     if (this.policyFailure) throw this.policyFailure;
     if (this.unknownWrite) throw new ClientError("ambiguous", "Reload the record before another write; the previous change may already be saved.");
-    if (this.pending && !this.pendingOnchange) throw new ClientError("validation", "Wait for the current operation to complete.");
+    if (this.pending && !this.onchanges.size) throw new ClientError("validation", "Wait for the current operation to complete.");
     const owner = this.editorOwner, identity = this.resetIdentity;
-    if (this.pendingOnchange) {
-      await this.pendingOnchange;
+    const current = (): void => {
       if (this.editorOwner !== owner) throw new ClientError("validation", "The record editor owner changed before saving.");
       if (this.resetIdentity !== identity) throw new ClientError("validation", "Save was superseded by a record reset.");
-    }
+    };
+    while (this.onchanges.size) { await Promise.all(this.onchanges); current(); }
     if (owner) {
       const admission = owner.beforeSave();
       if (admission !== undefined) await admission;
-      if (this.editorOwner !== owner) throw new ClientError("validation", "The record editor owner changed before saving.");
-      if (this.resetIdentity !== identity) throw new ClientError("validation", "Save was superseded by a record reset.");
+      current();
     }
-    if (this.pendingOnchange) {
-      await this.pendingOnchange;
-      if (this.editorOwner !== owner) throw new ClientError("validation", "The record editor owner changed before saving.");
-      if (this.resetIdentity !== identity) throw new ClientError("validation", "Save was superseded by a record reset.");
-    }
+    while (this.onchanges.size) { await Promise.all(this.onchanges); current(); }
     // A second save may have entered while an asynchronous draft commit was pending.
     if (this.pending) throw new ClientError("validation", "Wait for the current operation to complete.");
     if (this.unknownWrite) throw new ClientError("ambiguous", "Reload the record before another write; the previous change may already be saved.");

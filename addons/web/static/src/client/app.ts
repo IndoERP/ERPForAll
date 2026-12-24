@@ -94,6 +94,7 @@ import { reorderApps } from "./reorder-apps.js";
 import { IDENTITY_METHOD, IDENTITY_MODEL, type Resubmission } from "./password-flow.js";
 import { WizardDialog } from "./wizard-dialog.js";
 import type { ActionResult } from "../generated/human-ui.js";
+import { FormChanges } from "./form-changes.js";
 import { RecordForm, formFocus } from "./record-form.js";
 import { renderDiscuss } from "./discuss.js";
 import { DISCUSS_ACTION } from "./discuss-action.js";
@@ -335,7 +336,6 @@ export class HumanApp {
   /** The Print reports of each model, read once per page: a list and its forms share one answer; a failed read is not kept. */
   private readonly printReports = new Map<string, Promise<PrintableReport[]>>();
   private readonly boundActions = new Map<string, Promise<BoundAction[]>>();
-  private keyboardPending: "save" | "discard" | undefined;
   private historyIndex = 0;
   private restoringHistory: number | undefined;
   private traversalPending: { index?: number; url: URL; state: unknown } | undefined;
@@ -591,7 +591,7 @@ export class HumanApp {
     };
 
     const unload = (event: BeforeUnloadEvent): void => {
-      if (this.isDirty() || this.keyboardPending !== undefined || this.busy || this.actionPending || this.wizard?.busy) {
+      if (this.isDirty() || this.busy || this.actionPending || this.wizard?.busy) {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -605,7 +605,7 @@ export class HumanApp {
       list.push({ kind: "callback", chord: "ctrl+k", target: this.host, hint: "", allowEditable: true, run: () => this.openCommandPalette() });
       list.push({ kind: "callback", chord: "meta+k", target: this.host, allowEditable: true, run: () => this.openCommandPalette() });
       const create = this.content.querySelector<HTMLButtonElement>('[data-control-panel]:not(.control-panel-form) [data-control-actions] button[data-hotkey="c"]');
-      if (create && !active && !this.busy && !this.actionPending && !this.keyboardPending && !this.uncertainMethod && !this.messages.block.blocked) {
+      if (create && !active && !this.busy && !this.actionPending && !this.uncertainMethod && !this.messages.block.blocked) {
         list.push({ kind: "dom", chord: actionHotkeyModifier(document) + "+c", target: create, allowEditable: true });
       }
       return list;
@@ -1422,7 +1422,7 @@ export class HumanApp {
       // Editors can hold raw/invalid local input before RecordState marks a change. Restrict
       // automatic recovery to shell/list read state; every mounted editor stays manual.
       const safe = this.panelRecovery.safe && !this.record && !this.service && !this.wizard &&
-        !this.isDirty() && !this.busy && !this.actionPending && this.keyboardPending === undefined &&
+        !this.isDirty() && !this.busy && !this.actionPending &&
         !this.uncertainMethod && !this.messages.block.blocked && !this.messages.dialogs.active();
       if(attemptPanelRecovery(()=>window.sessionStorage,safe,()=>window.location.reload()))return;
     }
@@ -1431,7 +1431,7 @@ export class HumanApp {
 
   run = (job: () => Promise<void>): void => {
     if (this.lifetime.signal.aborted) return;
-    if (this.keyboardPending !== undefined || this.busy || this.actionPending || this.messages.block.blocked) {
+    if (this.busy || this.actionPending || this.messages.block.blocked) {
       this.notice("Wait for the current operation to finish.");
       return;
     }
@@ -1448,7 +1448,8 @@ export class HumanApp {
   }
 
   private async canLeave(options?: { autosave?: boolean }): Promise<boolean> {
-    if (this.keyboardPending === "save") return false;
+    // The click that leaves a form also ends the edit of a field: the question below covers what the server makes of it.
+    if (this.record?.busy) await this.record.settled();
     if (this.uncertainMethod) { this.notice(uncertainMethodMessage); return false; }
     if (this.actionPending) return false;
     // A child picker/editor/error scope must finish before its source route can be replaced.
@@ -5034,7 +5035,7 @@ export class HumanApp {
     if (!category && route.list_tab !== undefined) throw new ClientError("validation", "This list has no available selection category.");
     const initialTab = route.list_tab === "all" ? undefined : route.list_tab ?? (category?.defaultValue ? `value:${category.defaultValue}` : undefined);
     const tabs = category ? createListTabs({ field: category.field, panel: results, initial: initialTab, label: category.label, enableCounters: category.enableCounters, expand: category.expand, change: token => {
-      if (this.keyboardPending !== undefined || this.busy || this.actionPending || this.messages.block.blocked) { this.notice("Wait for the current operation to finish."); return false; }
+      if (this.busy || this.actionPending || this.messages.block.blocked) { this.notice("Wait for the current operation to finish."); return false; }
       this.run(async () => {
         route.list_tab = token ?? "all";
         offset = 0;
@@ -6368,28 +6369,19 @@ export class HumanApp {
     let surface: RecordForm | undefined;
     let headingObserver: MutationObserver | undefined;
     let formHotkeys: ReturnType<typeof createHotkeyController> | undefined;
-    let scalarChange: Promise<void> | undefined;
-    const lineChanges = new Set<Promise<void>>();
-    let queuedAction: (() => Promise<void>) | undefined;
     let createButton: HTMLButtonElement | undefined;
-    /** Runs the action queued behind a change, when the form it was queued on is still the one shown. */
-    const runQueued = (generation: number): void => {
-      if (lineChanges.size || scalarChange) return;
-      if (queuedAction && generation === this.generation && !this.lifetime.signal.aborted && !this.expired) {
-        const next = queuedAction;
-        queuedAction = undefined;
-        this.run(next);
-      } else {
-        queuedAction = undefined;
-      }
+    const shown = (): boolean => !this.lifetime.signal.aborted && binding === this.generation && !this.expired;
+    const changes = new FormChanges({
+      state, surface: () => surface!, run: this.run, act: job => { if (shown()) this.run(job); },
+      render: focus => { if (shown()) render(focus); }, changed: () => updateStatus(),
+      warn: details => { if (shown()) this.messages.warning(details); }, report: error => this.reportError(error),
+    });
+    const change = (values: Readonly<Record<string, unknown>>, focus: string | undefined): void => {
+      if (this.uncertainMethod) this.run(async () => refuseUncertain()); else changes.change(values, focus);
     };
     const runFormAction = (job: () => Promise<void>): void => {
-      if (this.lifetime.signal.aborted || binding !== this.generation || this.expired) return;
-      if (scalarChange || lineChanges.size) {
-        queuedAction = job;
-        return;
-      }
-      this.run(job);
+      if (!shown()) return;
+      if (changes.queued) this.notice("Wait for the current operation to finish."); else changes.act(job);
     };
     const debounce=new ButtonDebouncer();
     const hotkeys = new ButtonHotkeys(
@@ -6398,11 +6390,11 @@ export class HumanApp {
         if (createButton) buttons.push(createButton);
         return buttons;
       },
-      { allowEditable: true, blocked: () => this.keyboardPending !== undefined || this.busy && !scalarChange || queuedAction !== undefined ||
-          this.actionPending || this.uncertainMethod || state.writeUncertain || this.messages.block.blocked, report: error => this.hotkeyError(error) }
+      { allowEditable: true, blocked: () => this.busy || changes.queued || this.actionPending ||
+          this.uncertainMethod || state.writeUncertain || this.messages.block.blocked, report: error => this.hotkeyError(error) }
     );
     let disposed = false;
-    const dispose = (): void => { if (disposed) return; disposed = true; headingObserver?.disconnect(); formHotkeys?.dispose(); hotkeys.dispose(); debounce.dispose(); surface?.dispose(); };
+    const dispose = (): void => { if (disposed) return; disposed = true; changes.dispose(); headingObserver?.disconnect(); formHotkeys?.dispose(); hotkeys.dispose(); debounce.dispose(); surface?.dispose(); };
 
     panel.classList.add("control-panel-form");
     const toolsArea = panel.querySelector("[data-control-tools]");
@@ -6581,7 +6573,7 @@ export class HumanApp {
           pagerCount.textContent = `${this.listContext.offset + idx + 1} / ${this.listContext.total}`;
           prevBtn.disabled = idx === 0 && this.listContext.offset === 0;
           nextBtn.disabled = this.listContext.offset + idx + 1 >= this.listContext.total;
-          const step = (direction: -1 | 1) => () => this.run(async () => {
+          const step = (direction: -1 | 1) => () => runFormAction(async () => {
             if (state.dirty && !await trySave()) return;
             await this.stepRecord(route, state.id!, direction);
           });
@@ -6596,7 +6588,7 @@ export class HumanApp {
           pagerCount.textContent = "New";
           prevBtn.disabled = this.listContext.total === 0;
           nextBtn.disabled = true;
-          prevBtn.onclick = () => this.run(async () => {
+          prevBtn.onclick = () => runFormAction(async () => {
             if (state.dirty && !await trySave()) return;
             await this.stepFromNew(route, state.id);
           });
@@ -6685,6 +6677,7 @@ export class HumanApp {
       try {
         if (surface!.needsCommit()) await surface!.commit();
         if (this.lifetime.signal.aborted || binding !== this.generation) return false;
+        changes.flush();
         // An action can hold the form through a draft commit. Validation must see
         // enabled inputs and be able to focus the first missing field.
         surface!.setDisabled(false);
@@ -6854,7 +6847,7 @@ export class HumanApp {
     actionToggle.title = "Actions"; actionToggle.append(el("span", undefined, "record-menu-dots"));
     const actionMenu = el("div", undefined, "nav-dropdown-menu form-action-menu");
 
-    const reloadBtn = actionButton("Reload", () => this.run(async () => {
+    const reloadBtn = actionButton("Reload", () => runFormAction(async () => {
       actionMenu.classList.remove("open");
       if (state.dirty && await this.choose("Reload record?", "Unsaved edits will be discarded. Reload also checks the outcome of an interrupted save.", ["Reload", "Cancel"]) !== "Reload") return;
       this.busy = true;
@@ -6976,109 +6969,32 @@ export class HumanApp {
       canEdit, recordEvents: true,
       ...(this.threadReconnect && { threadSocket: this.threadPolicy(this.threadReconnect) }),
       messagingStore: this.getMessagingStore(), uid: this.userId, userName: this.userName,
-      run: this.run, report: error => this.reportError(error), messages: this.messages, editorLocale: this.editorLocale,
+      run: job => changes.run(job), hold: work => changes.hold(work), report: error => this.reportError(error), messages: this.messages, editorLocale: this.editorLocale,
       notify: message => this.messages.notifications.add(message, { level: "warning" }),
-      // A line can start a parent onchange before its own promise settles. Wait for both
-      // independently, and cancel the queued action if either one fails.
-      hold: work => {
-        lineChanges.add(work);
-        void work.then(() => {
-          lineChanges.delete(work);
-          runQueued(binding);
-        }, () => {
-          lineChanges.delete(work);
-          queuedAction = undefined;
-        });
-      },
       // A link clicked while a field's change is still on its way (a line dialog commits its line, then opens the link)
       // opens once that change has landed, so leaving the form asks about it; a change that failed reports itself and opens nothing.
-      openRecord: async (model, id) => {
-        try { await Promise.all(lineChanges); await scalarChange; } catch { return; }
-        await this.openRelatedRecord(model, id);
-      }, views: this.viewLoader, button: renderButton, navigation: fieldNavigation,
-      changeValues: (changes, focus) => this.run(async () => {
-        if (this.uncertainMethod || this.expired) throw new ClientError("ambiguous", uncertainMethodMessage);
-        const changeGeneration = this.generation;
-        let changeOk = false;
-        const work = (async () => {
-          if (surface!.needsCommit()) await surface!.commit();
-          if (this.lifetime.signal.aborted || changeGeneration !== this.generation) return;
-          state.changeMany(changes); updateStatus(); this.busy = true; surface!.setDisabled(true);
-          const locked: (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[] = [];
-          for (const input of surface!.controls()) if (!(input instanceof HTMLButtonElement) && !input.disabled) { input.disabled = true; locked.push(input); }
-          let warning: typeof state.warningDetails;
-          try {
-            await state.onchange(Object.keys(changes));
-            warning = state.warningDetails;
-            changeOk = true;
-          }
-          finally {
-            this.busy = false;
-            for (const input of locked) input.disabled = false;
-            surface!.setDisabled(false);
-            if (!this.expired) render(surface!.focus() || focus);
-          }
-          if (!this.expired && warning) this.messages.warning(warning);
-        })();
-        scalarChange = work;
-        return work.finally(() => {
-          if (scalarChange === work) scalarChange = undefined;
-          if (changeOk) runQueued(changeGeneration);
-          else queuedAction = undefined;
-        });
-      }),
+      openRecord: async (model, id) => { if (await changes.settled()) await this.openRelatedRecord(model, id); },
+      views: this.viewLoader, button: renderButton, navigation: fieldNavigation,
       stage: (name, value) => {
         if (this.uncertainMethod || this.expired) throw new ClientError("ambiguous", uncertainMethodMessage);
         state.change(name, value); updateStatus();
       },
       commit: async (name, focus) => {
         if (this.uncertainMethod || this.expired) throw new ClientError("ambiguous", uncertainMethodMessage);
-        let warning: typeof state.warningDetails;
-        try { await state.onchange(name); warning = state.warningDetails; }
-        finally { if (!this.expired) render(surface!.focus() || focus); }
-        if (!this.expired && warning) this.messages.warning(warning);
+        await changes.commit(name, focus);
       },
-      change: (name, value, focus) => this.run(() => {
-        const changeGeneration = this.generation;
-        let changeOk = false;
-        const work = (async () => {
-          if (this.uncertainMethod) throw new ClientError("ambiguous", uncertainMethodMessage);
-          if (surface!.needsCommit()) await surface!.commit();
-          if (this.lifetime.signal.aborted || changeGeneration !== this.generation) return;
-          state.change(name, value); updateStatus(); this.busy = true; surface!.setDisabled(true);
-          const locked: (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[] = [];
-          for (const input of surface!.controls()) if (!(input instanceof HTMLButtonElement) && !input.disabled) { input.disabled = true; locked.push(input); }
-          let warning: typeof state.warningDetails;
-          try {
-            await state.onchange(name);
-            warning = state.warningDetails;
-            changeOk = true;
-          }
-          finally {
-            this.busy = false;
-            for (const input of locked) input.disabled = false;
-            if (!this.lifetime.signal.aborted) { surface!.setDisabled(false); render(surface!.focus() || focus); }
-          }
-          if (!this.lifetime.signal.aborted && !this.expired && warning) this.messages.warning(warning);
-        })();
-        scalarChange = work;
-        return work.finally(() => {
-          if (scalarChange === work) scalarChange = undefined;
-          if (changeOk) runQueued(changeGeneration);
-          else queuedAction = undefined;
-        });
-      })
+      changeValues: change, change: (name, value, focus) => change({ [name]: value }, focus)
     });
     try {
       if (readFirst && state.id !== undefined) surface.setReadMode(true);
       render();
       bindScreenActions(form, [{
         id: "check_form", label: "Check form fields",
-        enabled: () => surface?.mode !== "read" && (canEdit || !state.id) && !scalarChange && !state.writeUncertain,
+        enabled: () => surface?.mode !== "read" && (canEdit || !state.id) && !changes.travelling && !state.writeUncertain,
         run: () => { if (surface!.valid()) this.notice("No local field errors found. The form has not been saved."); },
       }]);
       formHotkeys = createHotkeyController(document.body, {
-        blocked: () => this.keyboardPending !== undefined || this.busy || this.actionPending || this.uncertainMethod || state.writeUncertain || this.messages.block.blocked,
+        blocked: () => this.busy || this.actionPending || this.uncertainMethod || state.writeUncertain || this.messages.block.blocked,
         report: error => this.hotkeyError(error),
         bindings: (): HotkeyBinding[] => {
           if (surface!.mode === "read") return [
@@ -7090,28 +7006,16 @@ export class HumanApp {
           if (statusActions.style.display === "none" && hasLocalEdit()) updateStatus();
           const modifier = actionHotkeyModifier(document);
           return [
-            { kind: "callback", chord: modifier + "+s", target: saveBtn, allowEditable: true, run: async () => {
-              const binding = this.generation;
-              try {
-                const active = document.activeElement;
-                if ((active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) && surface!.controls().includes(active)) {
-                  const before = scalarChange, pendingLines = lineChanges.size;
-                  active.blur(); // Native change runs the existing field/onchange pipeline before Save.
-                  // Programmatic DOM fixtures (and controls that do not emit change on blur) need the same explicit commit event.
-                  if (scalarChange === before && pendingLines === lineChanges.size && active.closest(".field-dirty,.field-invalid")) active.dispatchEvent(new Event("change", { bubbles: true }));
-                }
-                // Keep the parent change runnable while the line is pending.
-                if (lineChanges.size) { runFormAction(save); return; }
-                // Blur/change preparation is synchronous; own every subsequent await across all UI entry points.
-                this.keyboardPending = "save";
-                if (scalarChange) {
-                  try { await scalarChange; }
-                  catch { return; } // The existing change owner reports this failure; never save after a failed change.
-                }
-                if (!this.lifetime.signal.aborted && binding === this.generation) await save();
-              } finally { this.keyboardPending = undefined; }
+            { kind: "callback", chord: modifier + "+s", target: saveBtn, allowEditable: true, run: () => {
+              const active = document.activeElement;
+              if ((active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) && surface!.controls().includes(active)) {
+                active.blur(); // Native change runs the existing field/onchange pipeline before Save.
+                // Programmatic DOM fixtures (and controls that do not emit change on blur) need the same explicit commit event.
+                if (active.closest(".field-dirty,.field-invalid")) active.dispatchEvent(new Event("change", { bubbles: true }));
+              }
+              runFormAction(save);
             } },
-            { kind: "callback", chord: modifier + "+j", target: discardBtn, allowEditable: true, run: async () => { this.keyboardPending = "discard"; try { await discard(); } finally { this.keyboardPending = undefined; } } }
+            { kind: "callback", chord: modifier + "+j", target: discardBtn, allowEditable: true, run: () => runFormAction(discard) }
           ];
         }
       });

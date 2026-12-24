@@ -1,5 +1,6 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 import { entryUrl } from "./support/entry-url.js";
+import { click, tab, type } from "./support/leave-field.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { configureClientTemplates, registerClientAction, type ClientActionEnvironment } from "../src/client/registry.js";
 import { ErrorDialog } from "../src/client/error-dialog.js";
@@ -280,6 +281,40 @@ test("a second change during an in-flight commit is queued and runs sequentially
   expect(presented).toEqual([]);
 });
 
+test("Tab, typing and one click on a button all count while a wizard's change is on its way", async () => {
+  const held: (() => void)[] = [];
+  const { calls } = await setup(undefined, undefined, (path, body) => {
+    if (path.includes("test.wizard/get_views")) {
+      const description = wizardDescription();
+      description.views[0]!.nodes = [{ kind: "form", record_mode: "record", children: [1, 2, 3] },
+        ...["name", "remark"].map(name => ({ ...fieldNode(name), field: { model: "test.wizard", name } })),
+        { kind: "footer", children: [4] }, buttonNode({ name: "confirm_loan", label: "Confirm loan" })];
+      Object.assign(description.fields["test.wizard"], { remark: textField("Remark") });
+      return json(description);
+    }
+    if (path.includes("test.wizard/default_get")) return json({ name: "Borrower", remark: false });
+    if (path.includes("test.wizard/onchange") && (body["field_names"] as string[]).length) return new Promise<Response>(resolve => { held.push(() => resolve(json({ value: {} }))); });
+    return undefined;
+  });
+  const named = (name: string) => document.querySelector<HTMLInputElement>(`.wizard-dialog input[name='${name}']`)!;
+  named("name").focus(); named("name").select(); type("Reader");
+  tab(named("name"), named("remark"));
+  expect(document.activeElement).toBe(named("remark"));
+  type("Handle ");
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  held.shift()!();
+  await new Promise(resolve => setTimeout(resolve, 150));
+  type("with care");
+  expect(named("remark").value).toBe("Handle with care");
+  click(named("remark"), dialogButton("Confirm loan"));
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  expect(calls.some(call => call.path.includes("test.wizard/web_save"))).toBe(false);
+  held.shift()!();
+  await vi.waitFor(() => expect(document.querySelector(".wizard-dialog")).toBeNull());
+  expect(calls.find(call => call.path.includes("test.wizard/web_save"))!.body["vals"]).toEqual({ name: "Reader", remark: "Handle with care" });
+  expect(calls.filter(call => call.path.endsWith("confirm_loan"))).toHaveLength(1);
+});
+
 /// (partial: mounted client with explicit HTTP fixtures; failed commit restores input focus)
 test("failed field commit restores focus to the editing input", async () => {
   let ready = false;
@@ -299,10 +334,9 @@ test("failed field commit restores focus to the editing input", async () => {
   input.value = "Failing Value";
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new Event("change", { bubbles: true }));
-  // In real browsers, disabling an active element drops focus to body.
-  document.body.tabIndex = -1;
-  document.body.focus();
-  expect(document.activeElement).not.toBe(input);
+  // The input stays enabled while the server computes, so the browser leaves the focus there.
+  expect(input.disabled).toBe(false);
+  expect(document.activeElement).toBe(input);
 
   await vi.waitFor(() => expect(presented).toContainEqual(expect.objectContaining({ message: "Invalid value." })));
   document.querySelector<HTMLButtonElement>("[data-error-close]")?.click();

@@ -67,7 +67,7 @@ it("keeps money exact, reports over-allocation, and accepts an incomplete valid 
   ).toThrow(/twice/);
 });
 
-import { vi } from "vitest";
+import { beforeAll, vi } from "vitest";
 import {
   type ClientActionEnvironment,
   type WidgetEnvironment,
@@ -126,7 +126,7 @@ it("allows a draft with a changed account or company policy to clear its previou
   handle.dispose();
 });
 
-it("applies one combination inline and retains the original on cancelling a split", async () => {
+beforeAll(() => {
   Object.defineProperties(HTMLDialogElement.prototype, {
     showModal: {
       configurable: true,
@@ -141,6 +141,69 @@ it("applies one combination inline and retains the original on cancelling a spli
       },
     },
   });
+});
+
+it.each([
+  ["form", "button[aria-haspopup]"],
+  ["list", "button.bill-assignment-trigger"],
+])("opens the split on what the %s holds by then", async (viewContext, opener) => {
+  const jobs: (() => Promise<void>)[] = [];
+  const env = {
+    field: { name: "bill_dimension_allocation", readonly: false },
+    context: {},
+    mode: "edit",
+    viewContext,
+    editorLocale: { lang: "id_ID" },
+    values: {
+      company_id: 1,
+      analytic_distribution: { "11": 100 },
+      price_subtotal: "1000000",
+      currency_id: { id: 9, display_name: "IDR" },
+    } as Record<string, unknown>,
+    value: null as unknown,
+    rpc: {
+      call: async (model: string) =>
+        model === "account.analytic.plan"
+          ? [{ id: 1, name: "Department", default_applicability: "optional" }]
+          : model === "res.currency"
+            ? [{ rounding: "1" }]
+            : [11, 12].map((id) => ({
+                id,
+                name: "Team " + id,
+                plan_id: [1, "Department"],
+              })),
+    },
+    change: vi.fn(),
+    run: (job: () => Promise<void>) => jobs.push(job),
+    report: (e: unknown) => {
+      throw e;
+    },
+  };
+  const handle = billDimensions(env as unknown as WidgetEnvironment);
+  document.body.append(handle.node);
+  for (const job of jobs.splice(0)) await job();
+  handle.node.querySelector<HTMLButtonElement>(opener)!.click();
+  // The server answers an earlier edit before the dialog opens.
+  Object.assign(env.values, {
+    price_subtotal: "2000000",
+    currency_id: { id: 10, display_name: "USD" },
+  });
+  env.value = {
+    mode: "percent",
+    rows: [
+      { accounts: [11], value: "60" },
+      { accounts: [12], value: "40" },
+    ],
+  };
+  for (const job of jobs.splice(0)) await job();
+  const modal = document.querySelector("dialog")!;
+  expect(modal.querySelectorAll(".bill-row-amount")).toHaveLength(2);
+  expect(modal.querySelector("output")!.textContent).toContain("2.000.000 USD");
+  handle.dispose();
+  handle.node.remove();
+});
+
+it("applies one combination inline and retains the original on cancelling a split", async () => {
   const plans = [
     { id: 1, name: "Department", default_applicability: "mandatory" },
     { id: 2, name: "Project", default_applicability: "optional" },

@@ -10,6 +10,7 @@ import { PopoverService } from "../src/client/popover.js";
 import { DialogService } from "../src/client/dialog-service.js";
 import type { EditorEnvironment } from "../src/client/editor-types.js";
 import { attachSubviews } from "../src/client/x2many.js";
+import { press, release, type } from "./support/leave-field.js";
 
 let relationServices: EditorEnvironment | undefined;
 function relationEnvironment(): EditorEnvironment {
@@ -319,13 +320,19 @@ test("many2many tags add from the suggestions, quick-create a typed name and rem
   await vi.waitFor(() => expect([...document.querySelectorAll("[role=option]")].at(-1)?.textContent).toBe('Create "Space Opera"'));
   await Promise.all(jobs);
   [...document.querySelectorAll<HTMLElement>("[role=option]:not([aria-disabled=true])")].at(-1)!.click();
+  // The next name may be typed while the server creates this one.
+  expect(input.value).toBe("");
+  input.value = "Hist";
   await Promise.all(jobs);
+  expect(input.value).toBe("Hist");
+  expect([...control.node.querySelectorAll(".relation-chip-name")].map(n => n.textContent)).toEqual(["Fantasy", "Science Fiction", "Space Opera"]);
   expect(calls.at(-1)).toMatchObject({ path: "/erp/json/2/library.genre/name_create", body: { name: "Space Opera" } });
   expect(changed).toHaveBeenLastCalledWith([{ id: 3, display_name: "Fantasy" }, { id: 12, display_name: "Space Opera" }]);
 
   input.value = "";
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace" }));
   expect(changed).toHaveBeenLastCalledWith([]);
+  expect([...control.node.querySelectorAll(".relation-chip-name")].map(n => n.textContent)).toEqual(["Fantasy", "Science Fiction"]);
   control.dispose();
 });
 
@@ -349,6 +356,27 @@ test("many2many tags offer Search more…, which opens the picker without the ch
   document.querySelector<HTMLButtonElement>("dialog [data-record-id='7']")!.click();
   await vi.waitFor(() => expect(changed).toHaveBeenLastCalledWith([{ id: 3, display_name: "Fantasy" }, expect.objectContaining({ id: 7, display_name: "Space Opera" })]));
   control.dispose();
+});
+
+test("a coloured tag taken from Search more… is drawn without a colour until it is read back", async () => {
+  const rpc = rpcWith(() => [{ id: 7, display_name: "Urgent", color: 2 }]);
+  const tags = field("tag_ids", "many2many", { label: "Tags", relation: "library.tag", widget: "many2many_tags", options: { color_field: { model: "library.tag", name: "color" } } });
+  const changed = vi.fn();
+  const control = createFieldControl({ field: tags, value: [], rpc, context: {}, change: changed, run, editor: relationEnvironment() });
+  document.body.append(control.node);
+  const input = control.node.querySelector<HTMLInputElement>("input.many2many-input")!;
+  input.value = "u"; input.dispatchEvent(new Event("input"));
+  await Promise.all(jobs);
+  const more = () => [...document.querySelectorAll<HTMLElement>("[role=option]")].find(option => option.textContent === "Search more…");
+  await vi.waitFor(() => expect(more()).toBeDefined());
+  more()!.click();
+  await vi.waitFor(() => expect(document.querySelector("dialog [data-record-id='7']")).not.toBeNull());
+  document.querySelector<HTMLButtonElement>("dialog [data-record-id='7']")!.click();
+  await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+  control.dispose();
+  const again = createFieldControl({ field: tags, value: changed.mock.lastCall![0], rpc, context: {}, change: vi.fn(), run, editor: relationEnvironment() });
+  expect(again.node.querySelector(".relation-chip-name")!.textContent).toBe("Urgent");
+  again.dispose();
 });
 
 test("disposing a record scope removes a line modal without flushing staged edits", async () => {
@@ -1285,6 +1313,78 @@ test("clicking an existing editable row edits inline without a dialog, merges li
     host.remove();
     messages.dispose();
   }
+});
+
+/** Two stored lines in a table that edits them in place. */
+function twoLines() {
+  const { node, change } = render([{ id: 1, title: "First", publication_year: 2020 }, { id: 2, title: "Second", publication_year: 2021 }]);
+  const rows = (): HTMLElement[] => [...node.querySelectorAll<HTMLElement>("tbody tr")];
+  const cell = (row: number, name: string): HTMLElement => rows()[row]!.querySelector<HTMLElement>(`td[data-column="${name}"]`)!;
+  return {
+    change, rows, cell, find: (selector: string) => node.querySelector<HTMLElement>(selector)!,
+    edited: () => rows().findIndex(row => row.classList.contains("x2many-row-editing")),
+    focused: async (row: number, name: string) => {
+      await vi.waitFor(() => expect(cell(row, name).contains(document.activeElement)).toBe(true));
+      return document.activeElement as HTMLInputElement;
+    },
+    /** What a press queued runs before the button is released. */
+    clickFrom: async (from: HTMLElement, to: HTMLElement) => { press(from, to); await Promise.resolve(); release(to); await Promise.all(jobs); },
+  };
+}
+
+test("a click on another line opens it at once, and the line left keeps what was typed", async () => {
+  const { change, cell, edited, focused, clickFrom } = twoLines();
+  cell(0, "title").click();
+  const input = await focused(0, "title");
+  type(" edition");
+  await clickFrom(input, cell(1, "publication_year"));
+  expect(edited()).toBe(1);
+  await focused(1, "publication_year");
+  await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith([expect.objectContaining({ id: 1, title: "First edition" }), expect.objectContaining({ id: 2, title: "Second" })]));
+  expect(edited()).toBe(1);
+});
+
+test("the buttons of another line work while a line is edited", async () => {
+  const { change, rows, cell, edited, focused, clickFrom } = twoLines();
+  cell(0, "title").click();
+  await clickFrom(await focused(0, "title"), rows()[1]!.querySelector<HTMLElement>(".x2many-open-form")!);
+  expect(document.querySelector("dialog[open]")?.textContent).toContain("Open: Books");
+  expect(edited()).toBe(-1);
+  document.querySelector<HTMLElement>("dialog[open] .message-dialog-header button")!.click();
+  cell(0, "title").click();
+  await clickFrom(await focused(0, "title"), rows()[1]!.querySelector<HTMLElement>(".x2many-remove")!);
+  expect(change).toHaveBeenLastCalledWith([expect.objectContaining({ id: 1 })]);
+  expect(rows()).toHaveLength(1);
+});
+
+test("a new line nobody typed into goes away with its edit", async () => {
+  const { change, rows, cell, find, edited, focused, clickFrom } = twoLines();
+  const add = async (): Promise<HTMLInputElement> => { find(".x2many-add").click(); await Promise.all(jobs); return focused(rows().length - 1, "title"); };
+  // Another new line, another line, the line form and the trash of another line.
+  await clickFrom(await add(), find(".x2many-add"));
+  expect([rows().length, edited()]).toEqual([3, 2]);
+  await clickFrom(await focused(2, "title"), cell(0, "title"));
+  expect([rows().length, edited()]).toEqual([2, 0]);
+  await clickFrom(await add(), find(".x2many-detail-add"));
+  expect([rows().length, edited()]).toEqual([2, -1]);
+  document.querySelector<HTMLElement>("dialog[open] .message-dialog-header button")!.click();
+  expect(change).not.toHaveBeenCalled();
+  await clickFrom(await add(), rows()[1]!.querySelector<HTMLElement>(".x2many-remove")!);
+  expect(change).toHaveBeenLastCalledWith([expect.objectContaining({ id: 1 })]);
+  expect(reports).toEqual([]);
+});
+
+test("a widget in a line reads its value as it is now", () => {
+  let cell!: { value: unknown; values?: Readonly<Record<string, unknown>>; change: (value: unknown) => void };
+  fieldWidgets.add("live_test", { kinds: ["char"], render: env => { cell = env; return { node: document.createElement("span"), dispose() {} }; } });
+  try {
+    const target = { ...books(), subview: { ...subview, list: [{ ...title, widget: "live_test" }, year] } };
+    const { node } = render([{ id: 1, title: "First", publication_year: 2020 }], vi.fn(), rpcWith(() => ({})), target);
+    node.querySelector<HTMLElement>('td[data-column="title"]')!.click();
+    cell.change("Second");
+    expect(cell.values).toMatchObject({ title: "Second" });
+    expect(cell.value).toBe("Second");
+  } finally { fieldWidgets.remove("live_test"); }
 });
 
 test("attachSubviews and specification stay acyclic when a nested comodel has a self-referential one2many (project -> milestone -> task -> child_ids)", async () => {

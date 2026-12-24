@@ -6,7 +6,7 @@ import { renderFormLayout } from "./form-layout.js";
 import { renderRibbon, notificationPermissionWidget } from "./message-widgets.js";
 import { icon } from "./icons.js";
 import { array, integer, object, type Description, type Field, type Node, type Subview, type View } from "./metadata.js";
-import { applyOnchangeUpdate, lineFields, lineOnchangeValues, linePolicy, newLineKey, parentOnchangeValues, parseOnchangeWarning, specification, touchNewLine, type Line, type OnchangeWarning } from "./record.js";
+import { applyOnchangeUpdate, lineFields, lineOnchangeValues, linePolicy, mergeLines, newLineKey, parentOnchangeValues, parseOnchangeWarning, specification, touchNewLine, type Line, type OnchangeWarning } from "./record.js";
 import { effectiveField, effectiveNodes } from "./field-modifiers.js";
 import { CurrencyDisplayCache } from "./field-currency.js";
 import { constantRelationContext, relationQuery } from "./field-relations.js";
@@ -18,15 +18,24 @@ import { resizeColumns } from "./columns.js";
 /** Column widths of each sub-list, kept across the redraws a line change causes (one map per field's sub-view). */
 const subListWidths = new WeakMap<Subview, Map<string, number>>();
 
+/** The lines a mounted table shows. A line's onchange can outlive the table, and goes on with the one drawn last. */
+interface LineTable {
+  readonly signal: AbortSignal | undefined;
+  /** The lines as edited here, on top of what the record holds by now. */
+  lines(): Line[];
+  /** Keeps an edit in the table; `emit` also hands the lines to the record. */
+  stage(next: Line[]): void;
+  emit(next: Line[]): void;
+}
 /** Active inline-editing row of each sub-list, kept across parent RecordForm re-renders triggered by line edits/onchange. */
 interface InlineEditState {
   rowKey: string;
   focusColumn?: string;
+  /** Added here and not edited yet, so the record does not hold it; it ends with the record's `revision`. */
   fresh?: boolean;
+  revision: object | undefined;
   pendingOnchange?: Promise<void>;
-  latestItems: Line[];
-  latestChange: (next: Line[]) => void;
-  signal?: AbortSignal;
+  table: LineTable;
 }
 const subListInlineEdit = new WeakMap<Subview, Map<string, InlineEditState>>();
 
@@ -177,47 +186,60 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
   // Every field of the line model, read-only: a cell widget may depend on a field that is not a column (a date range's
   // end, a currency), as the main list passes the whole view.
   const readonlyColumns = subview ? [...subview.fields.values()].map(candidate => ({ ...candidate, readonly: true })) : [];
-  const lineCurrencies = new CurrencyDisplayCache(), cellStops: (() => void)[] = [];
+  const lineCurrencies = environment.currencies ?? new CurrencyDisplayCache(), cellStops: (() => void)[] = [];
   let disposed = false;
-  let liveItems: Line[] = items;
+  let liveItems: Line[] = items, known: unknown = value;
+  const own: LineTable = {
+    signal: environment.signal,
+    lines: () => {
+      const held = environment.values?.[field.name];
+      if (held !== undefined && held !== known) { liveItems = mergeLines(known, liveItems, held); known = held; }
+      return liveItems;
+    },
+    stage: next => { liveItems = next; },
+    emit: next => { liveItems = next; change(next); known = environment.values?.[field.name] ?? next; },
+  };
+  const editRow = (state: Pick<InlineEditState, "rowKey" | "fresh"> & { focusColumn?: string | undefined }): void => {
+    const { focusColumn, ...rest } = state;
+    if (subview) setInlineEdit(subview, field.name, { ...rest, ...(focusColumn ? { focusColumn } : {}), revision: environment.revision, table: own });
+  };
   const scroller = el("div", undefined, "x2many-scroll");
   const scope = environment.columnScope && JSON.stringify([environment.columnScope, field.name, subview?.model, viewRefs(field)]);
   const choices = columnChoices(subview?.list ?? [], scope, environment.messages?.popovers, () => drawTable(), environment.report);
 
-  const syncInlineBridge = (state: InlineEditState | undefined): void => {
-    if (!state) return;
-    state.latestItems = liveItems;
-    state.latestChange = change;
-    state.signal = environment.signal;
-  };
-  syncInlineBridge(inlineCapable ? getInlineEdit(subview, field.name) : undefined);
+  const kept = inlineCapable ? getInlineEdit(subview, field.name) : undefined;
+  if (kept) {
+    // A blank new row is only in the table that was replaced.
+    const blank = kept.fresh && environment.revision && kept.revision === environment.revision
+      ? kept.table.lines().find((line, index) => rowIdentity(line, index) === kept.rowKey) : undefined;
+    if (blank) liveItems = [...items, blank];
+    kept.table = own;
+  }
 
-  const exitInlineEdit = (dropIfFresh = false): void => {
+  /** Ends the edit of a line without drawing it. A new line nobody typed into goes with its edit, unless `kept` names it:
+   *  it is only in this table until its first cell edit, so the parent record has nothing to compute. */
+  const endInlineEdit = (kept?: string): void => {
     if (!subview) return;
     const current = getInlineEdit(subview, field.name);
-    if (!current) return;
     clearInlineEdit(subview, field.name);
-    if (dropIfFresh && current.fresh) {
-      const idx = liveItems.findIndex((line, i) => rowIdentity(line, i) === current.rowKey);
-      if (idx >= 0 && liveItems[idx]!["id"] === undefined) {
-        liveItems = liveItems.filter((_, i) => i !== idx);
-        // Fresh rows are staged locally until the first cell edit, so dropping one needs no parent change RPC.
-        if (!disposed) drawTable();
-        return;
-      }
-    }
+    if (current?.fresh && current.rowKey !== kept) liveItems = liveItems.filter((line, i) => rowIdentity(line, i) !== current.rowKey);
+  };
+  const exitInlineEdit = (kept?: string): void => {
+    if (!subview || !getInlineEdit(subview, field.name)) return;
+    endInlineEdit(kept);
     if (!disposed) drawTable();
   };
 
   function drawTable(): void {
     for (const stop of cellStops.splice(0)) stop();
+    own.lines();
     // Prune stale inline edit state when the line was removed, saved under a new id, or the parent reloaded.
     let editState = inlineCapable ? getInlineEdit(subview, field.name) : undefined;
     if (editState && !liveItems.some((line, i) => rowIdentity(line, i) === editState!.rowKey)) {
       clearInlineEdit(subview, field.name);
       editState = undefined;
     }
-    syncInlineBridge(editState);
+    if (editState) editState.table = own;
     // Keep mixed rows aligned, but neither mount a hidden widget nor advertise its column
     // when no row uses it. A hidden relation widget can otherwise expose a working action.
     const hiddenRows = new Map<Field, Set<Line>>();
@@ -261,15 +283,17 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
         if (editState?.focusColumn) activeFocusTarget = `x2many:${field.name}:${rKey}:${editState.focusColumn}`;
       }
       const rowPolicy = isEditingRow && subview ? linePolicy(subview, line) : undefined;
-      const rowContext = isEditingRow ? relationQuery(field, environment.values ?? {}, environment.context, environment.fields ?? [], "context").context : environment.context;
+      const rowContext = (): Record<string, unknown> => isEditingRow ? relationQuery(field, environment.values ?? {}, environment.context, environment.fields ?? [], "context").context : environment.context;
+      const position = (list: readonly Line[]): number => list.findIndex((item, i) => rowIdentity(item, i) === rKey);
+      const openRow = async (): Promise<void> => { const lines = own.lines(), at = position(lines); if (at >= 0) await openLine(environment, lines, at); };
+      const currentLine = (): Line => own.lines()[position(liveItems)] ?? line;
       const rowFormFields = isEditingRow && subview ? lineFields(subview).filter(candidate => candidate.name !== field.relationField) : undefined;
 
       const commitInlineCell = (columnName: string, next: unknown, triggerOnchange: boolean): void => {
-        if (environment.signal?.aborted || !subview) return;
+        if (disposed || environment.signal?.aborted || !subview) return;
         const bridge = getInlineEdit(subview, field.name);
-        const currentList = bridge?.latestItems ?? liveItems;
-        const currentChange = bridge?.latestChange ?? change;
-        const idx = currentList.findIndex((item, i) => rowIdentity(item, i) === rKey);
+        const latest = (): LineTable => (getInlineEdit(subview, field.name) ?? bridge)?.table ?? own;
+        const currentList = latest().lines(), idx = position(currentList);
         if (idx < 0) return;
         const current = currentList[idx]!;
         if (bridge && bridge.rowKey === rKey) bridge.fresh = false;
@@ -280,12 +304,11 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
           draft["__changed"] = [...new Set([...previous, columnName])];
         }
         const stagedList = currentList.map((item, i) => i === idx ? draft : item);
-        liveItems = stagedList;
-        if (bridge) bridge.latestItems = stagedList;
         if (!triggerOnchange || !rowFormFields) {
-          currentChange(stagedList);
+          latest().emit(stagedList);
           return;
         }
+        latest().stage(stagedList);
         // Run line onchange FIRST (without locking the parent form) so derived line fields
         // (price_unit, name, currency_id, tax_ids, price_subtotal) populate before emitting a
         // single parent change/onchange — preventing double-submit "Wait for the current operation"
@@ -293,34 +316,30 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
         const prior = bridge?.pendingOnchange;
         const work = (async () => {
           if (prior) { try { await prior; } catch {} }
-          if (environment.signal?.aborted || bridge?.signal?.aborted) return;
-          const sent = draft;
+          // A line is computed from the form around it: what the server makes of the edits there comes first.
+          if (environment.settled) await environment.settled();
+          const ended = (): boolean => environment.signal?.aborted === true || bridge?.table.signal?.aborted === true;
+          if (ended()) return;
+          const before = latest().lines(), sent = before[position(before)];
+          if (!sent) return;
           let outcome: { values: Line; changedKeys: string[]; warning: OnchangeWarning | undefined } | undefined;
           try {
-            outcome = await runLineOnchange(environment, subview, rowFormFields, sent, [columnName], rowContext);
+            outcome = await runLineOnchange(environment, subview, rowFormFields, sent, [columnName], rowContext());
           } catch (error) {
-            if (!environment.signal?.aborted && !bridge?.signal?.aborted) {
-              // Preserve the edited draft, but let the owner cancel any queued save.
-              const latestBridge = getInlineEdit(subview, field.name);
-              const latestChange = latestBridge?.latestChange ?? bridge?.latestChange ?? change;
-              const latestList = latestBridge?.latestItems ?? bridge?.latestItems ?? liveItems;
-              latestChange(latestList);
-              throw error;
-            }
-            return;
+            if (ended()) return;
+            // Preserve the edited draft, but let the owner cancel any queued save.
+            latest().emit(latest().lines());
+            throw error;
           }
-          if (environment.signal?.aborted || bridge?.signal?.aborted) return;
+          if (ended()) return;
           if (outcome.warning) environment.messages?.warning(outcome.warning);
-          const latestBridge = getInlineEdit(subview, field.name);
-          const latestList = latestBridge?.latestItems ?? bridge?.latestItems ?? liveItems;
-          const latestChange = latestBridge?.latestChange ?? bridge?.latestChange ?? change;
-          const curIdx = latestList.findIndex((item, i) => rowIdentity(item, i) === rKey);
+          const table = latest(), latestList = table.lines(), curIdx = position(latestList);
           if (curIdx < 0) return;
-          const latest = latestList[curIdx]!;
-          const merged: Line = { ...latest };
+          const now = latestList[curIdx]!;
+          const merged: Line = { ...now };
           const appliedKeys: string[] = [];
           for (const key of outcome.changedKeys) {
-            if (Object.is(latest[key], sent[key]) && JSON.stringify(latest[key]) !== JSON.stringify(outcome.values[key])) {
+            if (Object.is(now[key], sent[key]) && JSON.stringify(now[key]) !== JSON.stringify(outcome.values[key])) {
               merged[key] = outcome.values[key];
               appliedKeys.push(key);
             }
@@ -332,11 +351,7 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
               merged["__changed"] = [...new Set([...previous, ...appliedKeys])];
             }
           }
-          const nextList = latestList.map((item, i) => i === curIdx ? merged : item);
-          liveItems = nextList;
-          if (latestBridge) latestBridge.latestItems = nextList;
-          else if (bridge) bridge.latestItems = nextList;
-          latestChange(nextList);
+          table.emit(latestList.map((item, i) => i === curIdx ? merged : item));
         })();
         if (bridge) {
           const tracked = work.finally(() => { if (bridge.pendingOnchange === tracked) bridge.pendingOnchange = undefined; });
@@ -370,18 +385,18 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
           const formWidget = resolveFieldWidget(inlineField.widget ?? inlineField.kind, "form");
           const control = formWidget.render({
             field: inlineField,
-            value: line[column.name],
-            values: line,
+            get value() { return currentLine()[column.name]; },
+            get values() { return currentLine(); },
             model: subview.model,
             fields: rowPolicy!,
             viewContext: "form",
             mode: "edit",
-            parentValues: environment.values,
+            get parentValues() { return environment.values; },
             currencies: lineCurrencies,
             numericLocale: environment.numericLocale,
             editorLocale: environment.editorLocale,
             rpc: environment.rpc,
-            context: rowContext,
+            context: rowContext(),
             messages: environment.messages,
             ...(environment.views ? { views: environment.views } : {}),
             ...(environment.openRecord ? { openRecord: environment.openRecord } : {}),
@@ -409,9 +424,9 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
           const policy = linePolicy(subview, line);
           const writable = policy.find(candidate => candidate.name === column.name && !candidate.readonly && !candidate.invisible);
           const control = listWidget.render({
-            field: { ...column, readonly: !writable }, value: line[column.name], values: line,
+            field: { ...column, readonly: !writable }, get value() { return currentLine()[column.name]; }, get values() { return currentLine(); },
             fields: policy, viewContext: "list", numericLocale: environment.numericLocale,
-            mode: writable ? "edit" : "read", parentValues: environment.values, editorLocale: environment.editorLocale,
+            mode: writable ? "edit" : "read", get parentValues() { return environment.values; }, editorLocale: environment.editorLocale,
             rpc: environment.rpc, context: environment.context, run, report: environment.report, signal: environment.signal,
             change: next => {
               if (!writable) throw new ClientError("validation", `${column.label} is read-only.`);
@@ -441,13 +456,13 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
           if (event.key === "Escape" && !event.defaultPrevented) {
             event.preventDefault();
             event.stopPropagation();
-            exitInlineEdit(true);
+            exitInlineEdit();
             return;
           }
           if (event.key === "Enter" && !event.defaultPrevented && event.target instanceof HTMLInputElement && event.target.getAttribute("aria-expanded") !== "true") {
             event.preventDefault();
             event.target.blur();
-            exitInlineEdit(false);
+            exitInlineEdit(rKey);
           }
         });
       } else if (inlineCapable && subview) {
@@ -459,17 +474,8 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
             const activeEditing = document.activeElement.closest(".x2many-row-editing");
             if (activeEditing && activeEditing !== row) document.activeElement.blur();
           }
-          const prev = getInlineEdit(subview, field.name);
-          if (prev?.fresh && prev.rowKey !== rKey) {
-            const freshIdx = liveItems.findIndex((item, i) => rowIdentity(item, i) === prev.rowKey);
-            if (freshIdx >= 0 && liveItems[freshIdx]!["id"] === undefined) {
-              liveItems = liveItems.filter((_, i) => i !== freshIdx);
-              setInlineEdit(subview, field.name, { rowKey: rKey, ...(focusColumn ? { focusColumn } : {}), latestItems: liveItems, latestChange: change, signal: environment.signal });
-              drawTable();
-              return;
-            }
-          }
-          setInlineEdit(subview, field.name, { rowKey: rKey, ...(focusColumn ? { focusColumn } : {}), latestItems: liveItems, latestChange: change, signal: environment.signal });
+          endInlineEdit(rKey);
+          editRow({ rowKey: rKey, focusColumn });
           drawTable();
         };
         row.addEventListener("click", event => {
@@ -487,7 +493,7 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
         row.tabIndex = 0;
         row.classList.add("x2many-row-open");
         row.setAttribute("aria-label", `${editable ? "Edit" : "Open"} ${lineLabel(line, subview)}`);
-        const open = (): void => run(() => openLine(environment, liveItems, index));
+        const open = (): void => run(openRow);
         // A link or control inside a cell (a URL, a related record) keeps its own action.
         row.addEventListener("click", event => { if (!(event.target instanceof HTMLElement && event.target.closest(".x2many-remove,.x2many-open-form,a[href],button:not([disabled]),input:not([disabled]),select,textarea"))) open(); });
         row.addEventListener("keydown", event => { if (event.target === row && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); open(); } });
@@ -497,8 +503,8 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
         const rowActions = el("div", undefined, "x2many-row-actions");
         if (inlineCapable && subview?.form) {
           const openBtn = button("", () => {
-            clearInlineEdit(subview, field.name);
-            run(() => openLine(environment, liveItems, index));
+            exitInlineEdit(rKey);
+            run(openRow);
           }, "x2many-open-form icon-button");
           openBtn.tabIndex = -1;
           openBtn.append(icon("panels-top-left"));
@@ -508,9 +514,9 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
         }
         if (subview?.canDelete !== false) {
           const remove = button("", () => {
-            if (editState?.rowKey === rKey) clearInlineEdit(subview, field.name);
-            liveItems = liveItems.filter((_, i) => i !== index);
-            change(liveItems);
+            endInlineEdit();
+            own.emit(own.lines().filter((item, i) => rowIdentity(item, i) !== rKey));
+            if (!disposed) drawTable();
           }, "x2many-remove icon-button");
           remove.tabIndex = -1;
           remove.append(icon("trash"));
@@ -529,8 +535,8 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
       cell.colSpan = width; cell.className = "x2many-entry";
       const actions = el("div", undefined, "x2many-entry-actions");
       const detail = (): void => {
-        clearInlineEdit(subview, field.name);
-        run(() => openLine(environment, liveItems, null));
+        exitInlineEdit();
+        run(() => openLine(environment, own.lines(), null));
       };
       const addInlineRow = async (): Promise<void> => {
         if (!subview || add.disabled) return;
@@ -547,13 +553,14 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
             ? searchColumn
             : columns.find(col => isInlineEditableColumn(col, environment) && policy.some(c => c.name === col.name && !c.readonly && !c.invisible));
           if (!preferred) {
-            await openLine(environment, liveItems, null, defaults);
+            await openLine(environment, own.lines(), null, defaults);
             return;
           }
           const key = newLineKey();
           const newLine: Line = { ...defaults, __key: key };
-          liveItems = [...liveItems, newLine];
-          setInlineEdit(subview, field.name, { rowKey: `k:${key}`, focusColumn: preferred.name, fresh: true, latestItems: liveItems, latestChange: change, signal: environment.signal });
+          endInlineEdit();
+          liveItems = [...own.lines(), newLine];
+          editRow({ rowKey: `k:${key}`, focusColumn: preferred.name, fresh: true });
           // Stage the blank draft row locally first; parent change/onchange fires on the first real
           // cell edit so clicking "Add a line" never locks the form or triggers premature validation.
           if (!disposed) drawTable();
@@ -582,12 +589,14 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
         if (!(target instanceof HTMLElement)) return;
         if (editingRow.contains(target)) return;
         if (target.closest(".editor-overlay,.editor-popover,.editor-autocomplete,dialog,.x2many-add,.x2many-detail-add")) return;
+        // The other lines and the header of this table act on the click; drawn again now, they would lose it.
+        if (table.contains(target) && target.closest("thead,.x2many-row-open")) return;
         const active = document.activeElement;
         if (active instanceof HTMLElement && editingRow.contains(active)) active.blur();
         // Let the blur/change event flush before redrawing the row back to resting mode.
         queueMicrotask(() => {
           if (!disposed && editingRow.isConnected && getInlineEdit(subview, field.name)?.rowKey === editState?.rowKey) {
-            exitInlineEdit(true);
+            exitInlineEdit();
           }
         });
       };
