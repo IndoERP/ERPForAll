@@ -975,7 +975,8 @@ mod tests {
             'system', 'system', 1, '{}', uuidv7(), 1)").await.unwrap();
         tx.commit().await.unwrap();
         drop(tx);
-        let cursor = tokio::time::timeout(Duration::from_secs(15), async {
+        // Delivery waits for every older transaction of the cluster, also those of other tests.
+        let cursor = tokio::time::timeout(Duration::from_secs(120), async {
             loop {
                 let result = first
                     .replay_outbox("test.restart", 1, |_, _| Box::pin(async { Ok(()) }))

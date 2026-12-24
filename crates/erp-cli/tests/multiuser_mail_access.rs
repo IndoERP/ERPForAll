@@ -862,7 +862,8 @@ fn conversation_membership_replay_receipts_and_revocation() {
         );
         assert_eq!(first["notified_partner_ids"].as_array().unwrap().len(), 1);
         let inbox = || success(&participant.rpc_on(port, model, "messaging_inbox", json!({})));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        // Delivery waits for every older transaction of the cluster, also those of other tests.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
             let delivery = inbox();
             let mut transports: Vec<_> = delivery
@@ -1087,7 +1088,8 @@ fn conversation_membership_installed_email_and_scheduled_lifecycle() {
                 );
                 std::thread::sleep(Duration::from_millis(200));
             }
-            let until = Instant::now() + Duration::from_secs(30);
+            // Delivery waits for every older transaction of the cluster, also those of other tests.
+            let until = Instant::now() + Duration::from_secs(120);
             loop {
                 let rows=success(&admin.rpc_on(port,"mail.notification","search_read",json!({"domain":[["message_id","=",message],["transport","=","email"]],"fields":["partner_id","state"]})));
                 let states = rows.as_array().unwrap();
