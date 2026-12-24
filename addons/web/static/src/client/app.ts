@@ -491,7 +491,8 @@ export class HumanApp {
     this.rpc = new RpcClient(window.fetch.bind(window), () => this.expire(), () => this.loading.begin(), model => {
       if (model === printLayouts()?.source) this.printReports.clear();
       if (invalidatesMetadata(model)) { this.metadata.clear(); this.methodActions.clear(); }
-      if (model === "res.company" && !this.lifetime.signal.aborted) this.run(() => this.refreshFeatureNavigation());
+      // The write still holds the screen here, so `run` would refuse the refresh.
+      if (model === "res.company" && !this.lifetime.signal.aborted) void this.refreshFeatureNavigation().catch(error => this.hotkeyError(error));
       if (model === "approval.request.view") document.dispatchEvent(new Event("erp:activities-changed"));
     }, (event, options) => {
       if (this.expired || this.lifetime.signal.aborted) return;
