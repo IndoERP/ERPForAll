@@ -72,6 +72,7 @@ import {
   type ClientActionEnvironment,
   type WidgetEnvironment,
 } from "@erpforall/client";
+import { FormUse } from "../../../web/static/src/client/form-changes.js";
 import { billDimensions } from "../src/bill-client.js";
 import { journalPreview } from "../src/journal-preview.js";
 import { auditComponent } from "../../../../web/testing/axe.js";
@@ -199,6 +200,41 @@ it.each([
   const modal = document.querySelector("dialog")!;
   expect(modal.querySelectorAll(".bill-row-amount")).toHaveLength(2);
   expect(modal.querySelector("output")!.textContent).toContain("2.000.000 USD");
+  handle.dispose();
+  handle.node.remove();
+});
+
+it("keeps the form from being drawn again while a line's dimensions are chosen in place", async () => {
+  const jobs: Promise<void>[] = [];
+  const handle = billDimensions({
+    field: { name: "bill_dimension_allocation", readonly: false },
+    context: {},
+    mode: "edit",
+    viewContext: "list",
+    values: { company_id: 1, price_subtotal: "1000000" },
+    value: null,
+    rpc: {
+      call: async (model: string) =>
+        model === "account.analytic.plan"
+          ? [{ id: 1, name: "Department", default_applicability: "optional" }]
+          : [{ id: 11, name: "Ops", plan_id: [1, "Department"] }],
+    },
+    run: (job: () => Promise<void>) => jobs.push(job()),
+  } as unknown as WidgetEnvironment);
+  document.body.append(handle.node);
+  const use = new FormUse(() => [handle.node]);
+  const chip = handle.node.querySelector<HTMLButtonElement>("button")!;
+  const cancel = () =>
+    [...handle.node.querySelectorAll("button")].find(
+      (b) => b.textContent === "Cancel",
+    )!;
+  expect(use.occupied()).toBe(false);
+  chip.click();
+  await Promise.all(jobs);
+  expect(use.occupied()).toBe(true);
+  cancel().click();
+  expect(use.occupied()).toBe(false);
+  use.dispose();
   handle.dispose();
   handle.node.remove();
 });

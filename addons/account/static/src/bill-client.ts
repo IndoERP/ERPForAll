@@ -112,8 +112,8 @@ export function billDimensions(env: WidgetEnvironment) {
     },
   );
   chip.className = "bill-assignment-trigger";
+  chip.setAttribute("aria-haspopup", "dialog");
   if (single) chip.setAttribute("aria-expanded", "false");
-  else chip.setAttribute("aria-haspopup", "dialog");
   const collapse = () => {
     inline.hidden = true;
     inline.replaceChildren();
@@ -188,6 +188,8 @@ export function billDimensions(env: WidgetEnvironment) {
       node.append(chip);
       if (single) {
         inline.hidden = true;
+        inline.setAttribute("role", "dialog");
+        inline.setAttribute("aria-label", t("Assign dimensions"));
         node.append(inline);
         inline.addEventListener("keydown", (event) => {
           if (event.key !== "Escape" || event.defaultPrevented) return;

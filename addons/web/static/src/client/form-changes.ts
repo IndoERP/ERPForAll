@@ -5,6 +5,8 @@ import type { OnchangeWarning, RecordState } from "./record.js";
 type Job = () => Promise<void>;
 type Control = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 const watched = ["pointerdown", "pointermove", "pointerup", "pointercancel", "keydown", "keyup", "input", "change"] as const;
+/** Dialogs and other windows that lie over the page; a closed phone menu stays in it, hidden. */
+const openDialog = 'dialog[open],[aria-modal="true"]:not(.hidden)';
 const openPopup = '[role="combobox"][aria-expanded="true"],[aria-haspopup][aria-expanded="true"]:not([aria-haspopup="false"])';
 /** Inputs that do not tell where their caret is: a redraw could not put it back. */
 const hiddenCaret = /^(?:email|number|date|datetime-local|month|time|week)$/;
@@ -44,7 +46,7 @@ export class FormUse {
   private pressed = false;
   private typing: { control: Control; text: string } | undefined;
   /** The dialogs under the form; one opened later covers it. */
-  private readonly below = new Set(document.querySelectorAll("dialog[open]"));
+  private readonly below = new Set(document.querySelectorAll(openDialog));
   constructor(private readonly hosts: () => readonly HTMLElement[]) {
     for (const type of watched) document.addEventListener(type, this, true);
   }
@@ -60,7 +62,7 @@ export class FormUse {
   /** Whether a dialog that was opened later lies over the form. */
   covered(): boolean {
     const form = this.hosts()[0]!;
-    return [...document.querySelectorAll("dialog[open]")].some(dialog => !this.below.has(dialog) && !dialog.contains(form));
+    return [...document.querySelectorAll(openDialog)].some(dialog => !this.below.has(dialog) && !dialog.contains(form));
   }
   /** Follows the pointer, and the control whose text or open list has not become a change yet. */
   handleEvent(event: Event): void {

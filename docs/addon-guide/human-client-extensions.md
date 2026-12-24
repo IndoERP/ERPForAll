@@ -95,6 +95,9 @@ such a job opened; the text fields take no typing until they start. For a widget
   click, so it reads computed values, and the form is not drawn again before the job and its dialog end.
   Await `settled` where a job that already runs needs the same. A job that fails takes back a Save behind it.
   A search that changes nothing is only started in the job, not awaited there, so that a Save does not wait for it.
+- The form knows a list or panel of a widget as open from its control: `aria-expanded="true"` on a
+  combobox or next to `aria-haspopup`. Close the panel before the `change` its choice makes. A window of
+  its own over the page is an open `<dialog>` or has `aria-modal="true"`.
 - A widget that keeps edits of its own until a later `change` drops them when `revision` is replaced: the
   record was loaded, saved or discarded.
 
