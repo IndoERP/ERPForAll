@@ -316,6 +316,8 @@ export class RecordState {
   private pending = false;
   /** The onchange calls without an answer yet, oldest first: each starts once the one before it is done. */
   private readonly onchanges = new Set<Promise<unknown>>();
+  /** What was edited since the last onchange call was sent. */
+  private edited = new Set<string>();
   id: number | undefined;
   warning = "";
   warningDetails: OnchangeWarning | undefined;
@@ -422,7 +424,7 @@ export class RecordState {
     }
     const values = { ...this.values }, changed = new Set(this.changes);
     for (const [name, value] of entries) {
-      values[name] = value;
+      values[name] = value; this.edited.add(name);
       if (JSON.stringify(value) === JSON.stringify(this.initial[name])) changed.delete(name); else changed.add(name);
     }
     this.values = values; this.changes = changed;
@@ -437,7 +439,7 @@ export class RecordState {
   private async applyOnchange(name: string | readonly string[], identity = this.resetIdentity): Promise<OnchangeWarning | undefined> {
     const current = (): void => { if (identity !== this.resetIdentity) throw new ClientError("validation", "Onchange was superseded by a record reset."); };
     current();
-    const sent = this.values, firstCall = name.length === 0;
+    const sent = this.values, firstCall = name.length === 0, edited = this.edited = new Set<string>();
     const response = await this.rpc.call(this.model, "onchange", this.args({ ids: this.id === undefined ? [] : [this.id], values: this.vals(true, true, true), field_names: typeof name === "string" ? name ? [name] : [] : [...name], fields_spec: specification(this.fields) }));
     current();
     const result = object(response, "onchange response");
@@ -445,8 +447,8 @@ export class RecordState {
     const values = { ...applied.values }, computed = new Set(firstCall ? [] : applied.keys);
     // An entry edited since the call was sent is newer than its answer: the edit stays, and its own onchange follows.
     for (const { name: key, kind } of this.fields) {
+      if (!edited.has(key)) continue;
       const held = this.values[key];
-      if (Object.is(held, sent[key])) continue;
       if (kind === "one2many" && computed.has(key)) values[key] = mergeLines(sent[key], held, applied.values[key]);
       else { values[key] = held; computed.delete(key); }
     }

@@ -277,6 +277,18 @@ test("a change made while an onchange is on its way is kept and computed after i
   expect(state.busy).toBe(false);
 });
 
+test("a value changed and changed back while an onchange is on its way stays as the user left it", async () => {
+  const { state, answer } = await heldRecord();
+  state.change("name", "Typed");
+  const computing = state.onchange("name");
+  state.change("note", "Meanwhile");
+  state.change("note", "Loaded");
+  await answer({ note: "Computed" });
+  await computing;
+  expect(state.values).toMatchObject({ name: "Typed", note: "Loaded" });
+  expect(state.isChanged("note")).toBe(false);
+});
+
 test("an onchange answer joins the lines edited, added and removed while it was on its way", async () => {
   const { state, answer } = await heldRecord();
   state.change("note", "x");
