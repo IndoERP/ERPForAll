@@ -39,7 +39,8 @@ row of `account_account_code` per account and **root** company (ADR 0048 D3):
 - `UNIQUE (company_id, code)`: two accounts of one company tree cannot share a code, and the database says so
   (SPEC-ACCLED-017, `Parity: divergent`, ADR 0048 D3). Sibling company trees have different roots and may reuse a code.
 - `UNIQUE (account_id, company_id)`: one code per account and tree.
-- A branch company reads and writes its root's code (SPEC-ACCLED-029, 030). A mapping row for a branch is refused.
+- A branch company reads and writes its root's code (SPEC-ACCLED-029, 030), also for an account that belongs to the
+  branch only. A mapping row for a branch is refused.
 
 `account.account.code` is a computed, writable field over that table in the environment's company
 (`depends_context = ["company"]`). Writing it stores the code for the root of the active company, or removes the row
@@ -73,7 +74,7 @@ Reading `code` without an active company in the context is a `Validation` error,
 A create may carry `code_mapping_ids` create commands. The x2many values of a create are written in field order, and the
 company check of a row reads the account's `company_ids`, so `code_mapping_ids` is declared after `company_ids` in the model;
 keep that order in any extension that adds company-checked one2many fields to an account. A row for a company outside
-`company_ids` is refused by the company check, never skipped.
+`company_ids` and the parents of those companies is refused, never skipped.
 
 <a id="type-rules"></a>
 ### Type rules

@@ -471,11 +471,15 @@ impl CompanyChartTemplateAction {
             let mut role_targets: Vec<(&'static str, i64)> = Vec::new();
 
             for spec in specs {
+                // the root company keeps the codes; a branch uses the accounts of its parents
                 let existing_acc = tx
                     .query(
-                        "SELECT m.account_id::int8 \
-                         FROM account_account_code m \
-                         WHERE m.company_id = $1 AND m.code = $2 LIMIT 1",
+                        "SELECT m.account_id::int8 FROM res_company c \
+                         JOIN account_account_code m \
+                           ON m.company_id = split_part(c.parent_path, '/', 1)::int8 AND m.code = $2 \
+                         JOIN account_account_res_company_rel r ON r.account_account_id = m.account_id \
+                         JOIN res_company owner ON owner.id = r.res_company_id \
+                         WHERE c.id = $1 AND c.parent_path LIKE owner.parent_path || '%' LIMIT 1",
                         &[&company_id, &spec.code],
                     )
                     .await?;

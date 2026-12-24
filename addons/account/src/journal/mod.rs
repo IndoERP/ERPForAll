@@ -962,12 +962,14 @@ async fn auto_create_liquidity_account(
             )));
         }
     };
+    let env = env.with_company(company_id)?;
+    let root = crate::ledger::code::active_root_company(tx, &env).await?;
     let like_pattern = format!("{prefix}%");
     let existing_rows = tx
         .query(
             "SELECT code::text FROM account_account_code \
              WHERE company_id = $1 AND code LIKE $2",
-            &[&company_id, &like_pattern],
+            &[&root, &like_pattern],
         )
         .await?;
     let existing_codes: BTreeSet<String> = existing_rows
@@ -996,7 +998,6 @@ async fn auto_create_liquidity_account(
     vals.insert("name".into(), Cell::Str(label.into()));
     vals.insert("account_type".into(), Cell::Str(acc_type.into()));
     let created = env
-        .with_company(company_id)?
         .records("account.account")?
         .create(tx, vec![vals])
         .await?;
