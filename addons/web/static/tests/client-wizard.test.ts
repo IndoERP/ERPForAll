@@ -1,6 +1,6 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 import { entryUrl } from "./support/entry-url.js";
-import { click, tab, type } from "./support/leave-field.js";
+import { click, enter, tab, type } from "./support/leave-field.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { configureClientTemplates, registerClientAction, type ClientActionEnvironment } from "../src/client/registry.js";
 import { ErrorDialog } from "../src/client/error-dialog.js";
@@ -1424,6 +1424,14 @@ test("Enter in the identity confirmation sends run_check and never a save", asyn
   await vi.waitFor(() => expect(heading()).toBe("Change password"));
   expect(session.calls.filter(c => c.path.endsWith("/run_check"))).toHaveLength(1);
   expect(session.calls.some(c => c.path.endsWith("/web_save"))).toBe(false);
+});
+
+test("Enter in the identity confirmation sends the password that was just typed", async () => {
+  const session = await openIdentity(passwordFixtures());
+  const input = document.querySelector<HTMLInputElement>(".wizard-dialog input[name='password']")!;
+  input.focus(); type("current-secret"); enter(input);
+  await vi.waitFor(() => expect(heading()).toBe("Change password"));
+  expect(session.calls.filter(c => c.path.endsWith("/run_check")).map(c => c.body["password"])).toEqual(["current-secret"]);
 });
 
 /// (partial: mounted client with explicit HTTP fixtures; an expired window on submission asks again and resends the same submission once)

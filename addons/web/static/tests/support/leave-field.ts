@@ -27,6 +27,14 @@ export function tab(from: HTMLElement, to: HTMLElement): void {
   if (to instanceof HTMLInputElement && document.activeElement === to) to.select();
 }
 
+/** Press Enter in `from` while it holds an edit. A field also loses the focus, and tells its `change`, when the page disables it. */
+export function enter(from: HTMLInputElement): void {
+  changeOnBlur(from);
+  const { get, set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "disabled")!;
+  Object.defineProperty(from, "disabled", { configurable: true, get, set(value: boolean) { if (value) from.blur(); set!.call(from, value); } });
+  from.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+}
+
 /** Press the button on `to` while `from` holds an edit. */
 export function press(from: HTMLElement, to: HTMLElement): void {
   changeOnBlur(from);

@@ -77,7 +77,7 @@ export class WizardDialog {
       this.form.addEventListener("keydown", event => {
         if (event.key === "Enter" && !event.isComposing && event.target instanceof HTMLInputElement) {
           event.preventDefault();
-          this.submissionButton()?.click();
+          this.pressSubmission();
         }
       });
     }
@@ -128,7 +128,7 @@ export class WizardDialog {
     this.form.addEventListener("submit", event => {
       event.preventDefault();
       // Enter in a password form presses its submission button: a password form is never saved.
-      if (passwordModels.has(env.state.model)) { this.submissionButton()?.click(); return; }
+      if (passwordModels.has(env.state.model)) { this.pressSubmission(); return; }
       this.run(async () => { await this.save(); });
     });
     this.dialog.addEventListener("cancel", event => {
@@ -233,6 +233,9 @@ export class WizardDialog {
       return !control.disabled && name !== undefined && passwordSubmission(this.env.state.model, name) !== undefined;
     });
   }
+  /** The focus goes to the button first, as with a click: a field that is still being typed in tells its change when the submission
+   *  disables it, and is refused there. */
+  private pressSubmission(): void { const control = this.submissionButton(); control?.focus(); control?.click(); }
   /** Commit the open draft and run the form's own validation, focusing the first invalid control. */
   private async validated(): Promise<boolean> {
     await this.surface.commit(); this.changes.flush();
