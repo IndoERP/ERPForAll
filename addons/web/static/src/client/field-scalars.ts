@@ -3,7 +3,7 @@ import { button, el } from "./dom.js";
 import { absentPlaceholderInput, badgeTones } from "./field-options.js";
 import { passwordModels } from "./password-flow.js";
 import { wrapPassword } from "./password-editor.js";
-import { fieldShell } from "./field-shell.js";
+import { controlDraft, fieldShell } from "./field-shell.js";
 import { icon } from "./icons.js";
 import { ClientError } from "./transport.js";
 import { t } from "./translate.js";
@@ -260,7 +260,7 @@ export function scalarControl(options: FieldControlOptions, validateAmount?: (am
     shell.node.append(link);
   }
   return { node: shell.node, dispose: reset,
-    captureDraft: () => input.value !== represented || !input.validity.valid ? { value: input.value, message: input.validationMessage } : undefined,
+    captureDraft: () => input.value !== represented || !input.validity.valid ? controlDraft(input) : undefined,
     restoreDraft: draft => {
       input.value = draft.value; input.dispatchEvent(new Event("input"));
       if (draft.message && input.validity.valid) shell.invalid(draft.message);

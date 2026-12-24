@@ -7,7 +7,7 @@ import { combineFields } from "./metadata.js";
 import { disposeViewButton } from "./view-button.js";
 import { renderRibbon, notificationPermissionWidget } from "./message-widgets.js";
 import { el } from "./dom.js";
-import { fieldTooltip } from "./field-shell.js";
+import { controlDraft, fieldTooltip } from "./field-shell.js";
 import { relationCount } from "./relation-count.js";
 import { renderFormLayout } from "./form-layout.js";
 import { Chatter } from "./chatter.js";
@@ -282,7 +282,7 @@ export class RecordForm {
     if (!isReadOnly) {
       for (const control of this.controls()) {
         if ((control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) && control.name && !managed.has(control.name) &&
-          (control.closest(".field-dirty,.field-invalid") || !control.validity.valid) && this.draftVersion === state.draftVersion && Object.is(this.represented[control.name], state.values[control.name])) drafts.set(control.name, { value: control.value, message: control.validationMessage });
+          (control.closest(".field-dirty,.field-invalid") || !control.validity.valid) && this.draftVersion === state.draftVersion && Object.is(this.represented[control.name], state.values[control.name])) drafts.set(control.name, controlDraft(control));
       }
       if (this.draftVersion === state.draftVersion) for (const { name, handle } of this.widgetHandles) {
         if (!Object.is(this.represented[name], state.values[name])) continue;

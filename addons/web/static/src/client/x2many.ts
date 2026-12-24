@@ -8,6 +8,7 @@ import { icon } from "./icons.js";
 import { array, integer, object, type Description, type Field, type Node, type Subview, type View } from "./metadata.js";
 import { applyOnchangeUpdate, lineFields, lineOnchangeValues, linePolicy, mergeLines, newLineKey, parentOnchangeValues, parseOnchangeWarning, specification, touchNewLine, type Line, type OnchangeWarning } from "./record.js";
 import { effectiveField, effectiveNodes } from "./field-modifiers.js";
+import { controlDraft } from "./field-shell.js";
 import { CurrencyDisplayCache } from "./field-currency.js";
 import { constantRelationContext, relationQuery } from "./field-relations.js";
 import { resolveFieldWidget, registerFieldWidget, type WidgetEnvironment, type WidgetHandle, type WidgetDraft } from "./registry.js";
@@ -892,17 +893,19 @@ async function openLine(environment: WidgetEnvironment, items: readonly Line[], 
     if (closed || signal?.aborted) return;
     const focused = document.activeElement instanceof HTMLElement && dialog.contains(document.activeElement)
       ? (document.activeElement as HTMLInputElement).name || undefined : undefined;
-    const drafts = new Map<string, WidgetDraft>(), managed = new Set<string>();
+    const drafts = new Map<string, WidgetDraft>();
+    // A widget with its own draft policy decides whether there is anything to restore.
+    const managed = new Set(widgetHandles.filter(({ handle }) => handle.captureDraft && handle.restoreDraft).map(({ name }) => name));
     const represented = new Map(widgetHandles.map(item => [item.name, item.represented]));
     for (const control of body.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input,textarea")) {
       if (control.closest(".code-field,.html-field")) continue;
-      if (control.name && Object.is(represented.get(control.name), values[control.name])
+      if (control.name && !managed.has(control.name) && Object.is(represented.get(control.name), values[control.name])
           && (control.closest(".field-dirty,.field-invalid") || !control.validity.valid)) {
-        drafts.set(control.name, { value: control.value, message: control.validationMessage });
+        drafts.set(control.name, controlDraft(control));
       }
     }
     for (const { name, represented, handle } of widgetHandles) if (Object.is(represented, values[name])) {
-      const draft = handle.captureDraft?.(); if (draft) { drafts.set(name, draft); managed.add(name); }
+      const draft = handle.captureDraft?.(); if (draft) drafts.set(name, draft);
     }
     const nodes = effectiveNodes(form.nodes, lineFields(subview), values);
     const policy = linePolicy(subview, values);
@@ -977,7 +980,7 @@ async function openLine(environment: WidgetEnvironment, items: readonly Line[], 
             seenDrafts.add(draftKey);
           } else {
             widgetHandles.push({ name: node.field.name, represented: values[node.field.name], handle });
-            if (managed.has(node.field.name)) handle.restoreDraft?.(drafts.get(node.field.name)!);
+            if (managed.has(node.field.name) && drafts.has(node.field.name)) handle.restoreDraft?.(drafts.get(node.field.name)!);
             disposers.push(handle.dispose);
           }
         }

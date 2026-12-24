@@ -1374,6 +1374,55 @@ test("a new line nobody typed into goes away with its edit", async () => {
   expect(reports).toEqual([]);
 });
 
+/** The open form of a stored line. The server's answers to its edits come when `answer` is called. */
+async function heldLineForm() {
+  const { decodeAst, parseBoundedJson } = await import("../../../../web/packages/expr/src/index.js");
+  const when = (name: string) => decodeAst(parseBoundedJson(`{"schema":1,"nodes":[{"kind":"name","name":"${name}"}]}`));
+  const shelf = field("shelf", "char", { label: "Shelf" }), rare = field("rare", "boolean", { label: "Rare" });
+  const note = field("note", "char", { label: "Note", modifiers: { required: when("rare"), readonly: null, invisible: null } });
+  const labels = field("tag_ids", "many2many", { label: "Tags", relation: "library.tag", modifiers: { required: when("rare"), readonly: null, invisible: null } });
+  const language = field("language", "char", { label: "Language" });
+  const code = field("code", "char", { label: "Code", modifiers: { required: null, readonly: null, invisible: when("language") } });
+  const fields = [title, shelf, rare, author, note, labels, language, code];
+  const form: View = { type: "form", mode: "record", fields, nodes: [{ kind: "root", children: fields.map(item => ({ kind: "field", field: item, label: item.label, widget: item === labels ? "many2many_tags" : item.kind })) }] };
+  const target = { ...books(), subview: { model: "library.book", list: [title], form, fields: new Map(fields.map(item => [item.name, item])) } };
+  const answers: ((answer: unknown) => void)[] = [], change = vi.fn();
+  const rpc = new RpcClient(async path => {
+    const payload = String(path).endsWith("/onchange") ? await new Promise(resolve => { answers.push(resolve); }) : [];
+    return new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } });
+  }, () => {});
+  const line = { id: 1, title: "First", shelf: "A-1", rare: false, author_id: { id: 5, display_name: "Ayu" }, note: "", tag_ids: [], language: "", code: "" };
+  const { node } = fieldWidgets.get("one2many").render({ field: target, value: [line], change, rpc, context: {}, run, messages: relationEnvironment().messages, report: error => { reports.push(error); } });
+  document.body.append(node);
+  node.querySelector<HTMLElement>(".x2many-open-form")!.click();
+  await Promise.all(jobs);
+  const dialog = document.querySelector<HTMLDialogElement>("dialog[open]")!;
+  const control = (name: string): HTMLInputElement => dialog.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+  return {
+    change, dialog, control,
+    save: [...dialog.querySelectorAll("button")].find(item => item.textContent === "Save & Close")!,
+    /** Puts the cursor in a field and types there. */
+    edit: (name: string, text: string): HTMLInputElement => { control(name).focus(); type(text); return control(name); },
+    answer: async (value: Record<string, unknown>): Promise<void> => {
+      await vi.waitFor(() => expect(answers).not.toHaveLength(0));
+      answers.shift()!({ value });
+      await Promise.all(jobs);
+    },
+  };
+}
+
+test("an empty line field that is not required any more does not stop the save", async () => {
+  const { change, control, save, answer } = await heldLineForm();
+  for (const required of [true, false]) {
+    control("rare").click();
+    await answer({});
+    expect([control("note").validity.valid, control("tag_ids").validity.valid]).toEqual([!required, !required]);
+  }
+  save.click();
+  await vi.waitFor(() => expect(change).toHaveBeenCalledOnce());
+  expect(reports).toEqual([]);
+});
+
 test("a widget in a line reads its value as it is now", () => {
   let cell!: { value: unknown; values?: Readonly<Record<string, unknown>>; change: (value: unknown) => void };
   fieldWidgets.add("live_test", { kinds: ["char"], render: env => { cell = env; return { node: document.createElement("span"), dispose() {} }; } });
