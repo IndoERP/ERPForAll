@@ -205,6 +205,13 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
     const { focusColumn, ...rest } = state;
     if (subview) setInlineEdit(subview, field.name, { ...rest, ...(focusColumn ? { focusColumn } : {}), revision: environment.revision, table: own });
   };
+  let opening = false;
+  /** Opens one line form at a time: a double click asks again before the first one is there. */
+  const openForm = async (index: number | null, initial?: Line): Promise<void> => {
+    if (opening) return;
+    opening = true;
+    try { await openLine(environment, own.lines(), index, initial); } finally { opening = false; }
+  };
   const scroller = el("div", undefined, "x2many-scroll");
   const scope = environment.columnScope && JSON.stringify([environment.columnScope, field.name, subview?.model, viewRefs(field)]);
   const choices = columnChoices(subview?.list ?? [], scope, environment.messages?.popovers, () => drawTable(), environment.report);
@@ -287,7 +294,7 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
       const rowPolicy = isEditingRow && subview ? linePolicy(subview, line) : undefined;
       const rowContext = (): Record<string, unknown> => isEditingRow ? relationQuery(field, environment.values ?? {}, environment.context, environment.fields ?? [], "context").context : environment.context;
       const position = (list: readonly Line[]): number => list.findIndex((item, i) => rowIdentity(item, i) === rKey);
-      const openRow = async (): Promise<void> => { const lines = own.lines(), at = position(lines); if (at >= 0) await openLine(environment, lines, at); };
+      const openRow = async (): Promise<void> => { const at = position(own.lines()); if (at >= 0) await openForm(at); };
       const currentLine = (): Line => own.lines()[position(liveItems)] ?? line;
       const rowFormFields = isEditingRow && subview ? lineFields(subview).filter(candidate => candidate.name !== field.relationField) : undefined;
 
@@ -538,7 +545,7 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
       const actions = el("div", undefined, "x2many-entry-actions");
       const detail = (): void => {
         exitInlineEdit();
-        run(() => openLine(environment, own.lines(), null));
+        run(() => openForm(null));
       };
       const addInlineRow = async (): Promise<void> => {
         if (!subview || add.disabled) return;
@@ -555,7 +562,7 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
             ? searchColumn
             : columns.find(col => isInlineEditableColumn(col, environment) && policy.some(c => c.name === col.name && !c.readonly && !c.invisible));
           if (!preferred) {
-            await openLine(environment, own.lines(), null, defaults);
+            await openForm(null, defaults);
             return;
           }
           const key = newLineKey();

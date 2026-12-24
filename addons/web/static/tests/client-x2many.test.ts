@@ -1357,6 +1357,17 @@ test("the buttons of another line work while a line is edited", async () => {
   expect(rows()).toHaveLength(1);
 });
 
+test("a double click opens one line form", async () => {
+  const { find } = twoLines();
+  for (const opener of [".x2many-open-form", ".x2many-detail-add", ".x2many-open-form"]) {
+    find(opener).click();
+    find(opener).click();
+    await Promise.all(jobs);
+    expect(document.querySelectorAll("dialog[open]")).toHaveLength(1);
+    document.querySelector<HTMLElement>("dialog[open] .message-dialog-header button")!.click();
+  }
+});
+
 test("a new line nobody typed into goes away with its edit", async () => {
   const { change, rows, cell, find, edited, focused, clickFrom } = twoLines();
   const add = async (): Promise<HTMLInputElement> => { find(".x2many-add").click(); await Promise.all(jobs); return focused(rows().length - 1, "title"); };
