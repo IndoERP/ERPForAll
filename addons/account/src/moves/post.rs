@@ -29,7 +29,7 @@ use crate::fiscal::calendar::{add_months, next_day, previous_day};
 use crate::fiscal::settings::FiscalCalendar;
 use crate::journal::{AccountJournal, JournalSequence};
 use crate::locking::{
-    JournalClass, LockCheck, LockRefusal, LockVerdict, TaxImpact, check_lock_dates,
+    JournalClass, LockCheck, LockField, LockRefusal, LockVerdict, TaxImpact, check_lock_dates,
 };
 use crate::numbering::{LockWait, NumberRequest, assign_numbers};
 
@@ -71,7 +71,8 @@ pub const POSTED_LINE_WRITABLE: [&str; 2] = ["name", "date_maturity"];
 #[methods(AccountMove, addon = "account")]
 impl AccountMove {
     /// Posts the draft entries: every check is collected and refused together, an entry dated in
-    /// a soft-locked period is re-dated, then the entries and their lines become posted in one
+    /// a soft-locked period is re-dated and one on or before the hard lock date is refused, then
+    /// the entries and their lines become posted in one
     /// statement and unnamed entries take the next numbers of their journals (
     /// -044, -048, -054).
     #[method]
@@ -103,6 +104,16 @@ impl AccountMove {
             }
             Ok(())
         }).await
+    }
+
+    /// [`_post_required`](Self::_post_required) for an entry that takes its date from a source
+    /// document, so its user cannot choose another accounting date. A hard lock moves the entry into
+    /// the first open month, as the other lock dates do, instead of refusing it.
+    #[method]
+    async fn _post_generated(this: &RecordSet<AccountMove>, tx: &mut Transaction) -> Result<()> {
+        let moves = this.as_records();
+        mark_generated(tx, moves);
+        moves.call(tx, "_post_required", ()).await
     }
 
     /// Resolve posting accounts supplied by installed vendor-bill integrations. Receives only
@@ -433,6 +444,24 @@ fn require_posting_features(
 /// database errors.
 pub async fn post_moves(tx: &mut Transaction, moves: &Records) -> Result<()> {
     post_or_submit(tx, moves, false).await
+}
+
+/// Marks an entry this transaction posts on a date that nobody chose for it: the schedules (deferral,
+/// recurring entry, depreciation), and the entries of a source document such as a payroll batch, an
+/// expense or a bank transaction. A hard lock moves it into the first open month like the other lock
+/// dates ([`shifted_date`]), because nobody could give it another date; every other entry is refused.
+struct GeneratedEntry;
+
+fn mark_generated(tx: &mut Transaction, moves: &Records) {
+    for id in moves.ids() {
+        tx.mark_scoped_id::<GeneratedEntry>(id);
+    }
+}
+
+/// [`post_moves`] for generated entries: a hard lock re-dates them.
+pub(crate) async fn post_generated_moves(tx: &mut Transaction, moves: &Records) -> Result<()> {
+    mark_generated(tx, moves);
+    post_moves(tx, moves).await
 }
 
 // Only interactive confirmation and the full-refund wizard can leave a durable draft.
@@ -2133,7 +2162,9 @@ pub(crate) async fn preview_date(tx: &mut Transaction, env: &Env, id: i64) -> Re
         .ok_or_else(|| Error::missing("Bill no longer exists."))
 }
 
-/// The re-dated entries are checked again and a
+/// The accounting date of each entry: its own date, or the first open one when a lock date refuses
+/// it. The hard lock date refuses the entry instead, unless its date was generated
+/// ([`GeneratedEntry`]). The re-dated entries are checked again and a
 /// refusal of the new date (a period that is not open) is final. The entries of `taxed` reach
 /// the tax report, so the tax lock date binds them too.
 ///
@@ -2192,20 +2223,40 @@ async fn accounting_dates(
             numbered.insert(row.try_get::<_, i64>(0).map_err(db)?);
         }
     }
+    let generated = tx.scoped_ids::<GeneratedEntry>();
     let mut dates = Vec::with_capacity(headers.len());
     let mut moved = Vec::new();
     for (index, (header, verdict)) in headers.iter().zip(verdicts).enumerate() {
         match verdict {
             LockVerdict::Allowed => dates.push(header.date),
             LockVerdict::Refused(LockRefusal::Dates { violations, .. }) => {
+                let generated = generated.binary_search(&header.id).is_ok();
+                if !generated
+                    && let Some(hard) = violations.iter().find(|v| v.field() == LockField::Hard)
+                {
+                    // the date of a sales document is its invoice date
+                    let field = if header.is_sale_document() {
+                        "invoice"
+                    } else {
+                        "accounting"
+                    };
+                    return Err(Error::validation(format!(
+                        "The {} is dated {}, on or before the hard lock date {}. Choose a later \
+                         {field} date.",
+                        header.label(),
+                        header.date,
+                        hard.through()
+                    )));
+                }
                 let latest = violations
                     .iter()
                     .map(|v| v.through())
                     .max()
                     .ok_or_else(|| Error::invariant("a lock refusal names no lock date"))?;
                 let reset = SequenceReset::parse(&header.journal_reset)?;
-                dates.push(shifted_date(
-                    next_day(latest),
+                let start = next_day(latest);
+                let date = shifted_date(
+                    start,
                     days.get(&header.company)
                         .ok_or_else(|| {
                             Error::missing(format!("Company {} is unavailable.", header.company))
@@ -2214,7 +2265,10 @@ async fn accounting_dates(
                     reset,
                     numbered.contains(&header.journal),
                     header.is_sale_document(),
-                )?);
+                )?;
+                // A sales document is not dated past today. Nobody can post a generated one another
+                // way, so a lock that includes today moves it past today.
+                dates.push(if generated { date.max(start) } else { date });
                 moved.push(index);
             }
             refused => {
