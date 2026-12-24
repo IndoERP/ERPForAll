@@ -29,9 +29,9 @@ export function tab(from: HTMLElement, to: HTMLElement): void {
 
 /** Press the button on `to` while `from` holds an edit. */
 export function press(from: HTMLElement, to: HTMLElement): void {
+  changeOnBlur(from);
   to.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, buttons: 1 }));
   if (!to.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, buttons: 1 }))) return;
-  changeOnBlur(from);
   from.blur();
   to.focus();
 }

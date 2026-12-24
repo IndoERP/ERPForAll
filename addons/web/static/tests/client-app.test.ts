@@ -5004,6 +5004,19 @@ test("a save clicked while a line form is on its way comes after that line", asy
   await vi.waitFor(() => expect(writes()).toEqual([{ name: "Changed", line_ids: [[1, 40, { quantity: 3 }]] }]));
 });
 
+test("leaving the form right after a line edit asks about it", async () => {
+  const { root, answer, writes } = await openNote();
+  const cell = () => root.querySelector<HTMLInputElement>('.x2many-row-editing td[data-column="quantity"] input')!;
+  root.querySelector<HTMLElement>('tbody td[data-column="quantity"]')!.click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(cell()));
+  cell().select(); type("3");
+  click(cell(), root.querySelector<HTMLElement>(".brand")!);
+  await answer({ summary: "One" });
+  await vi.waitFor(() => expect(document.querySelector("dialog")?.textContent).toContain("Unsaved changes"));
+  [...document.querySelectorAll<HTMLButtonElement>("dialog button")].find(button => button.textContent === "Save")!.click();
+  await vi.waitFor(() => expect(writes()).toEqual([{ line_ids: [[1, 40, { quantity: 3 }]] }]));
+});
+
 test("a change the server refuses drops the Save behind it and keeps what was typed since", async () => {
   const { root, named, edit, answer, refuse, shown, writes } = await openNote();
   tab(edit("name", "Changed"), named("reference"));

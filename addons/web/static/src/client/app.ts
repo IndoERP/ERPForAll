@@ -333,6 +333,8 @@ export class HumanApp {
   /** What a mounted form does once its record was saved (the address, the systray and the trail carry the saved record);
    *  a save outside the form's own Save (the leave prompt, a breadcrumb's autosave) runs it too. */
   private readonly savedRecords = new WeakMap<RecordState, () => void>();
+  /** The edits of the form that shows a record. */
+  private readonly formEdits = new WeakMap<RecordState, FormChanges>();
   /** The Print reports of each model, read once per page: a list and its forms share one answer; a failed read is not kept. */
   private readonly printReports = new Map<string, Promise<PrintableReport[]>>();
   private readonly boundActions = new Map<string, Promise<BoundAction[]>>();
@@ -1449,7 +1451,7 @@ export class HumanApp {
 
   private async canLeave(options?: { autosave?: boolean }): Promise<boolean> {
     // The click that leaves a form also ends the edit of a field: the question below covers what the server makes of it.
-    if (this.record?.busy) await this.record.settled();
+    if (this.record && await this.formEdits.get(this.record)?.settled() === false) return false;
     if (this.uncertainMethod) { this.notice(uncertainMethodMessage); return false; }
     if (this.actionPending) return false;
     // A child picker/editor/error scope must finish before its source route can be replaced.
@@ -6376,6 +6378,7 @@ export class HumanApp {
       render: focus => { if (shown()) render(focus); }, changed: () => updateStatus(),
       warn: details => { if (shown()) this.messages.warning(details); }, report: error => this.reportError(error),
     });
+    this.formEdits.set(state, changes);
     const change = (values: Readonly<Record<string, unknown>>, focus: string | undefined): void => {
       if (this.uncertainMethod) this.run(async () => refuseUncertain()); else changes.change(values, focus);
     };
