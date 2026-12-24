@@ -159,8 +159,8 @@ async function checkShell() {
   evidence.scenarios.push("Read-only Arabic session used RTL notebook navigation and focus on phone");
   phase = "scoped-map";
   await reader.goto(url(fixture.map));
-  await reader.locator(".stored-map circle").first().waitFor();
-  assert.equal(await reader.locator(".stored-map circle").count(),1);
+  await reader.locator(".stored-map-pin").first().waitFor();
+  assert.equal(await reader.locator(".stored-map-pin").count(),1);
   assert.match(await reader.locator(".stored-map-records").innerText(),/Measured acceptance port/);
   phase = "scoped-activity-grid";
   const described = reader.waitForResponse(reply => reply.url().endsWith("/sale.order/get_views") || reply.url().endsWith("/ir.actions.act_window/erp_load_web_action_views"));
