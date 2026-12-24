@@ -300,6 +300,56 @@ async fn a_key_promoted_by_a_rolled_back_link_is_adopted_and_swept() {
     assert!(f.store.staging_keys().is_empty());
 }
 
+/// An unused upload of a file expires while an open transaction attaches the same file: the cleaner's
+/// INSERT waits for that transaction, so the bytes stay (`CleanAdopts` in formal/attachment-cleanup).
+#[tokio::test]
+async fn the_cleaner_keeps_a_file_that_an_open_transaction_attaches() {
+    let f = fixture(external_limits()).await;
+    admit_cleanup(f.h.orm()).await;
+    let mut tx = f.h.begin().await.unwrap();
+    let env = tx.env();
+    tx.commit().await.unwrap();
+    drop(tx);
+    stage(&f, &env, "unused.txt", b"uploaded twice").await;
+    let mut tx = f.h.begin().await.unwrap();
+    tx.execute(
+        "UPDATE ir_blob_upload SET expires_at = now() - interval '1 minute'",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let up = stage(&f, &env, "used.txt", b"uploaded twice").await;
+    let mut open = f.h.begin().await.unwrap();
+    let id = attachments::create(
+        &mut open,
+        vec![NewAttachment::new(
+            "used.txt",
+            AttachmentContent::Upload(up.id),
+        )],
+    )
+    .await
+    .unwrap()[0]
+        .get();
+    let mut clean = rc(&f).await;
+    let env = clean.env();
+    tokio::join!(
+        async {
+            clean_staging(&mut clean, &env, 100).await.unwrap();
+            clean.commit().await.unwrap();
+        },
+        async {
+            // Time for the cleaner to get as far as it can; a slow one makes the test weaker, never red.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            open.commit().await.unwrap();
+        }
+    );
+    let mut tx = f.h.begin().await.unwrap();
+    let handle = attachments::open(&mut tx, id).await.unwrap();
+    assert_eq!(handle.read_to_vec(100).await.unwrap(), b"uploaded twice");
+}
+
 /// Consumed uploads leave with their staging objects.
 #[tokio::test]
 async fn the_cleaner_removes_consumed_uploads_and_their_staged_objects() {
