@@ -15,6 +15,7 @@ rules for contributions (licence, sign-off, pull requests) and the build and tes
 | `examples/` | Sample addons built as WebAssembly components (`examples/wasm`). |
 | `wit/` | The WebAssembly interface (WIT) that addon components implement, with its golden files. |
 | `fuzz/` | Fuzz targets. |
+| `formal/` | Models of code where a rare order of steps would do harm, checked in every order. `formal/attachment-cleanup/check.sh` (needs Java 11 or later) answers whether a saved attachment can lose its file while the cleanup jobs run, and names the one open finding. |
 | `vendor/` | Patched copies of third-party crates, wired in through `[patch.crates-io]` in the root `Cargo.toml`. They are not workspace members and keep their own licences. |
 | `testdata/` | Shared fixtures used by tests. |
 | `scripts/` | Helper scripts: `check.sh` (format, lints, build, tests), `web-toolchain.sh` (pinned Node and pnpm), generators and checks. |
