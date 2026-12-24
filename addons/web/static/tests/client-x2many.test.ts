@@ -821,6 +821,20 @@ test("inline entry loads line defaults, adds an inline row with relation search 
   dispose(); messages.dispose();
 });
 
+test("a new inline row names the relation that its defaults give as an id", async () => {
+  const owner = books();
+  owner.relationField = null;
+  owner.subview = { ...subview, list: [title, author] };
+  const rpc = rpcWith(path => path.endsWith("/default_get") ? { title: "", author_id: 5 } : { value: { title: "", author_id: { id: 5, display_name: "Ayu" } } });
+  const change = vi.fn(), messages = new MessageServices(document.body, error => { throw error; });
+  const { node, dispose } = fieldWidgets.get("one2many").render({ field: owner, value: [], rpc, change, run, context: {}, messages, report: error => { throw error; } });
+  document.body.append(node);
+  node.querySelector<HTMLButtonElement>(".x2many-add")!.click();
+  await Promise.all(jobs);
+  expect(node.querySelector<HTMLInputElement>('tbody tr.x2many-row-editing td[data-column="author_id"] input')!.value).toBe("Ayu");
+  dispose(); messages.dispose();
+});
+
 test("an inline row keeps field help as the control's description and the cell tooltip, not as text in the row", async () => {
   const help = "Blocks are placed left to right, top to bottom in this order.";
   const helped = { ...title, options: { help } };

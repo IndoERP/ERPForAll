@@ -557,6 +557,13 @@ export function one2manyField(environment: WidgetEnvironment): WidgetHandle {
           const lineContext = relationQuery(field, environment.values ?? {}, environment.context, environment.fields ?? [], "context").context;
           const defaults = await readLineDefaults(environment, subview, lineContext);
           if (disposed || !cell.isConnected || environment.signal?.aborted) return;
+          // `default_get` gives a relation as its id alone; the first onchange names it, as in the line form.
+          const unnamed = columns.filter(column => column.kind === "many2one" && typeof defaults[column.name] === "number");
+          if (unnamed.length) {
+            const { values } = await runLineOnchange(environment, subview, lineFields(subview).filter(candidate => candidate.name !== field.relationField), defaults, [], lineContext);
+            if (disposed || !cell.isConnected || environment.signal?.aborted) return;
+            for (const { name } of unnamed) defaults[name] = values[name];
+          }
           const policy = linePolicy(subview, defaults);
           const preferred = searchColumn && policy.some(c => c.name === searchColumn.name && !c.readonly && !c.invisible) && isInlineEditableColumn(searchColumn, environment)
             ? searchColumn
