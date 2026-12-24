@@ -42,8 +42,8 @@ periods of its companies. No default rows ship: periods are created when somethi
 
 The company has `fiscalyear_lock_date`, `tax_lock_date`, `sale_lock_date`, `purchase_lock_date`,
 `hard_lock_date`, `stock_lock_date`, and the internal counter `fiscal_period_serial`. The three specialized
-soft dates default to unset. Hard and stock dates move through their owning lock operations, never a
-generic company write.
+soft dates default to unset. The stock date moves through its owning lock operation, never a generic
+company write; the hard date moves through its operation or the [lock policy](#lock-policy-foundation).
 
 <a id="ensure"></a>
 ## Creating periods: `ensure_periods`
@@ -131,9 +131,9 @@ other instead of deadlocking. That second step needs a `READ COMMITTED` transact
 (`BeginOptions::isolation(Isolation::ReadCommitted)`); in a `REPEATABLE READ` one it is refused with `Programming`.
 
 - `sync_lock_dates(tx, company_id)`: after a setter wrote a company lock date, closes and reopens periods to match,
-  and reopens the stock status when the stock lock date was lowered. Refused, before writing, when the fiscal-year
-  lock would reopen a hard-locked or a stock-locked period, or when a hard or stock lock date was moved past the
-  periods its operation locked.
+  and reopens the stock status when the stock lock date was lowered. A closed period that the hard lock date covers
+  stays closed. Refused, before writing, when the fiscal-year lock would reopen a hard-locked or a stock-locked
+  period, or when the stock lock date was moved past the periods its operation locked.
 - `PeriodSet::of(tx, period_id)`: the period and the matching periods of its company's branches.
 - `hard_lock_begin` / `hard_lock_complete` / `hard_lock_reset` and `stock_lock_begin` / `stock_lock_complete` /
   `stock_lock_reset`: T1 (returns a `LockRun` with the generations), the T2 write when the counts are zero (writes

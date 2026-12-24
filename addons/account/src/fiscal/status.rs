@@ -77,7 +77,8 @@ async fn authorize(tx: &mut Transaction, company_id: i64) -> Result<()> {
 /// is the later of the stock and the hard lock date.
 ///
 /// - Raising the fiscal-year lock date closes the open periods ending on or before it; lowering
-///   it reopens the closed periods ending after it, all in one statement (D7).
+///   it reopens the closed periods ending after it, all in one statement (D7). A closed period
+///   that the hard lock date covers stays closed.
 /// - Lowering the stock lock date reopens the stock status of the stock-locked periods ending
 ///   after it (D7: the stock lock date is lowered first).
 ///
@@ -88,8 +89,9 @@ async fn authorize(tx: &mut Transaction, company_id: i64) -> Result<()> {
 /// [`MAX_PERIODS_PER_CALL`] periods per company of the tree; `Validation`, before anything is written, naming the first
 /// period that refuses: lowering the fiscal-year lock date across a `hard_locking` or `hard_locked`
 /// period, or across a `stock_locked` period (lower the stock lock date first); a hard lock date
-/// that covers a period not `hard_locked` or no longer covers a `hard_locked` one, and a stock lock
-/// date that covers a period not `stock_locked` (those dates move only with their lock operations).
+/// that no longer covers a `hard_locked` period, and a stock lock date that covers a period not
+/// `stock_locked` (it moves only with its lock operation). The lock policy sets a hard lock date
+/// without hardening the periods it covers, so such a period refuses nothing.
 /// A concurrent [`super::ensure_periods`] for the same tree makes the statement fail with a
 /// serialization failure, which `Orm::run` retries.
 pub async fn sync_lock_dates(tx: &mut Transaction, company_id: i64) -> Result<SyncedPeriods> {
@@ -108,12 +110,13 @@ pub async fn sync_lock_dates(tx: &mut Transaction, company_id: i64) -> Result<Sy
            FROM res_company c JOIN res_company t ON c.parent_path LIKE t.parent_path || '%' \
            WHERE t.id = $1) "
     );
+    let reopens = "p.date_to > COALESCE(GREATEST(c.fiscal, c.hard), '-infinity')";
     let changing = tx
         .query(
             &format!(
                 "{scope}SELECT p.id::int8 FROM account_fiscal_period p JOIN c ON c.id = p.company_id \
                  WHERE (p.status = 'open' AND p.date_to <= c.fiscal) \
-                 OR (p.status = 'closed' AND (c.fiscal IS NULL OR p.date_to > c.fiscal)) \
+                 OR (p.status = 'closed' AND {reopens}) \
                  OR (p.stock_lock_status = 'stock_locked' AND (c.stock IS NULL OR p.date_to > c.stock)) \
                  ORDER BY p.id"
             ),
@@ -134,7 +137,7 @@ pub async fn sync_lock_dates(tx: &mut Transaction, company_id: i64) -> Result<Sy
         )));
     }
     lock_keys(tx, &changing).await?;
-    let refusals: [(&str, &str); 5] = [
+    let refusals: [(&str, &str); 4] = [
         (
             "p.status IN ('hard_locking', 'hard_locked') AND (c.fiscal IS NULL OR p.date_to > c.fiscal)",
             "the fiscal-year lock date cannot be lowered across the hard-locked period",
@@ -146,15 +149,12 @@ pub async fn sync_lock_dates(tx: &mut Transaction, company_id: i64) -> Result<Sy
              date first:",
         ),
         (
-            "p.status <> 'hard_locked' AND p.date_to <= c.hard",
-            "the hard lock date is set by the hard lock operation; it does not cover the period",
-        ),
-        (
             "p.status = 'hard_locked' AND (c.hard IS NULL OR p.date_to > c.hard)",
             "the hard lock date must stay on or after the end of the hard-locked period",
         ),
         (
-            "p.stock_lock_status <> 'stock_locked' AND p.date_to <= c.stock",
+            "p.stock_lock_status <> 'stock_locked' AND p.date_to <= c.stock \
+             AND (c.hard IS NULL OR p.date_to > c.hard)",
             "the stock lock date is set by the stock lock operation; it does not cover the period",
         ),
     ];
@@ -205,7 +205,7 @@ pub async fn sync_lock_dates(tx: &mut Transaction, company_id: i64) -> Result<Sy
         .execute(
             &update(
                 "status = 'open', closed_at = NULL",
-                "p.status = 'closed' AND (c.fiscal IS NULL OR p.date_to > c.fiscal)",
+                &format!("p.status = 'closed' AND {reopens}"),
             ),
             &[&company_id, &changing],
         )
