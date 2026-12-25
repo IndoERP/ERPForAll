@@ -257,6 +257,9 @@ and `?download=true` for the download link. What the route does (SPEC-BASE-175):
   that is one of the session's companies, and not in the first of them: a customer of two companies
   would otherwise lose the files of the second. `addons/helpdesk/src/portal/original_files.rs` is an
   example;
+- for an internal user whose read check fails, the same method decides, since an employee can be the
+  customer of a record they cannot open. It is asked only for a person's own session, never for an API
+  key or an agent;
 - the transaction ends before any byte is read; one byte range is `206`, several, malformed or
   unsatisfiable ranges are `416` naming the reason, and `If-Range` returns the whole file (there is
   no `ETag` yet);
