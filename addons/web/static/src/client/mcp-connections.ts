@@ -1,5 +1,5 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
-import { button, el } from "./dom.js";
+import { button, el, errorMessage } from "./dom.js";
 import { registerFieldWidget, type WidgetEnvironment, type WidgetHandle } from "./registry.js";
 
 interface Activity { at: string; tool: string; company: number | null; outcome: string; reference: string | null }
@@ -38,6 +38,7 @@ function localDate(stamp: string | null, empty: string) {
   return stamp ? new Date(stamp).toLocaleString() : empty;
 }
 
+let identity = 0;
 /** The bearer is displayed in this widget exactly once. It never enters record state or a replayable RPC. */
 export function mcpConnections(env: Pick<WidgetEnvironment, "rpc" | "context">): WidgetHandle {
   const root = el("section", undefined, "mcp-connections");
@@ -111,6 +112,20 @@ export function mcpConnections(env: Pick<WidgetEnvironment, "rpc" | "context">):
     labeled("Models", models), labeled("Methods", methods));
   const password = input("password"); password.autocomplete = "current-password";
   const issue = button("Create connection", () => void create(), "primary");
+  const problem = el("p", undefined, "mcp-problem field-error"); problem.id = `mcp-problem-${++identity}`; problem.setAttribute("role", "status");
+  /** Explain a refused press beside the button, mark the fields that caused it and focus the first one. */
+  function refuse(message: string, ...causes: HTMLInputElement[]) {
+    problem.textContent = message; issue.disabled = false;
+    for (const field of causes) { field.setAttribute("aria-invalid", "true"); field.setAttribute("aria-describedby", problem.id); }
+    if (causes.some(field => filter.contains(field))) filter.open = true;
+    (causes[0] ?? issue).focus();
+  }
+  function unmark(...fields: Element[]) {
+    for (const field of fields) { field.removeAttribute("aria-invalid"); field.removeAttribute("aria-describedby"); }
+    if (!editor.querySelector("[aria-invalid]")) problem.textContent = "";
+  }
+  // An edit also ends the server's verdict on both lists; only a list that write access still needs stays marked.
+  editor.addEventListener("input", event => unmark(event.target as Element, ...[models, methods].filter(field => mode.value === "read" || field.value.trim())));
   const controls = el("div", undefined, "mcp-actions");
   const cancelEdit = button("Cancel", () => { hideEditor(); add.focus(); });
   controls.append(issue, cancelEdit);
@@ -120,22 +135,22 @@ export function mcpConnections(env: Pick<WidgetEnvironment, "rpc" | "context">):
     }
   });
   editor.append(labeled("Connection name", name), labeled("Access", mode), permissionNote, labeled("Expires at (local time)", expiry),
-    el("small", "Leave blank to use the expiration shown below."), filter, summary, review, labeled("Confirm your ERP password", password), controls);
+    el("small", "Leave blank to use the expiration shown below."), filter, summary, review, labeled("Confirm your ERP password", password), controls, problem);
   for (const control of [name, mode, expiry, models, methods]) control.addEventListener("input", describe);
   const add = button("New MCP connection", () => {
     describe();
     clearSecret(); status.textContent = ""; editor.hidden = false; add.hidden = true; name.focus();
   });
   add.disabled = true;
-  panel.append(instructions, add, editor, receipt, list, pagination);
-  root.append(toggle, panel, status);
+  panel.append(instructions, add, editor, receipt, status, list, pagination);
+  root.append(toggle, panel);
   let active = true, minting = false, sequence = 0, account: Page | undefined;
   let secretField: HTMLInputElement | undefined;
   const cursors: (number | null)[] = [null];
   const controller = new AbortController();
   const report = (e: unknown) => { if (active) status.textContent = e instanceof Error ? e.message : "MCP connections could not be loaded."; };
   function hideEditor() {
-    editor.hidden = true; add.hidden = false;
+    editor.hidden = true; add.hidden = false; unmark(...editor.querySelectorAll("[aria-invalid]"));
     name.value = ""; expiry.value = ""; password.value = ""; models.value = ""; methods.value = ""; mode.value = "read"; filter.open = false;
   }
   function clearSecret() {
@@ -224,27 +239,33 @@ export function mcpConnections(env: Pick<WidgetEnvironment, "rpc" | "context">):
   }
   async function create() {
     if (!account || minting) return;
-    status.textContent = "";
-    if (mode.value === "write" && reviewed !== scope()) {
-      if (!models.value.trim() || !methods.value.trim()) { status.textContent = "Specify models and methods for write access."; return; }
-      const proposed = scope();
+    status.textContent = ""; unmark(...editor.querySelectorAll("[aria-invalid]"));
+    const write = mode.value === "write", empty = write ? [models, methods].filter(field => !field.value.trim()) : [];
+    if (empty.length) return refuse("Specify models and methods for write access.", ...empty);
+    // Asked before the review, because a later change to either discards it.
+    if (!name.value.trim()) return refuse("Enter a connection name.", name);
+    if (!expiry.validity.valid) return refuse("Enter a valid expiration time.", expiry);
+    if (write && reviewed !== scope()) {
+      const proposed = scope(), outdated = () => !active || editor.hidden || scope() !== proposed;
       issue.disabled = true;
       try {
         const rows = await env.rpc.call("res.users", "erp_mcp_review",
           { models: split(models.value), methods: split(methods.value), context: env.context }, { signal: controller.signal });
-        if (!active || editor.hidden || scope() !== proposed) return;
+        if (outdated()) return;
         if (!Array.isArray(rows) || !rows.length || rows.some(r => !r || typeof r.model !== "string" ||
           typeof r.method !== "string" || typeof r.policy !== "string")) throw new Error("Invalid access review.");
         review.replaceChildren(...rows.map(r => el("p", r.model + "." + r.method + " · " + r.policy)));
-        if (rows.some(r => r.policy === "Unavailable")) {
-          status.textContent = "Remove unavailable operations before connecting."; return;
+        const usable = rows.filter(r => r.policy !== "Unavailable");
+        if (usable.length < rows.length) {
+          // A model with nothing available may be the wrong name itself.
+          return refuse("Remove unavailable operations before connecting.",
+            ...(rows.every(r => usable.some(u => u.model === r.model)) ? [methods] : [models, methods]));
         }
         reviewed = proposed; issue.textContent = "Create connection"; password.focus();
-      } catch (error) { report(error); } finally { issue.disabled = false; }
+      } catch (error) { if (!outdated()) refuse(errorMessage(error)); } finally { issue.disabled = false; }
       return;
     }
-    if (!name.value.trim() || !password.value) { status.textContent = "Enter a connection name and confirm your password."; return; }
-    if (!expiry.validity.valid) { status.textContent = "Enter a valid expiration time."; return; }
+    if (!password.value) return refuse("Confirm your password.", password);
     minting = true; issue.disabled = true; cancelEdit.disabled = true; toggle.disabled = true;
     try {
       const body = JSON.stringify({ db: account.db, login: account.login, password: password.value, device_name: name.value.trim(), audience: "mcp",
@@ -259,17 +280,20 @@ export function mcpConnections(env: Pick<WidgetEnvironment, "rpc" | "context">):
       if (!response.ok) {
         if (response.status === 429) throw new Error("Too many attempts. Wait for the server rate limit to reset, then retry.");
         const detail = await response.json().catch(() => null) as { error?: unknown } | null;
-        throw new Error(typeof detail?.error === "string" && response.status < 500 ? detail.error : "Unable to create the connection.");
+        const message = typeof detail?.error === "string" && response.status < 500 ? detail.error : "Unable to create the connection.";
+        if (response.status === 401 && active) return refuse(message, password);
+        throw new Error(message);
       }
       const data = await response.json() as { api_key?: unknown; expires_at?: unknown };
       if (!active) return;
       if (typeof data.api_key !== "string" || typeof data.expires_at !== "string") throw new Error("Invalid connection response. Check your connections before retrying.");
-      hideEditor();
+      hideEditor(); status.textContent = "Connection created.";
       if (!panel.hidden) reveal(data.api_key, data.expires_at);
       cursors.splice(0, cursors.length, null); await load(null);
     } catch (error) {
-      report(error instanceof TypeError ? new Error("Connection result is unknown. Check your connection list before retrying.") : error);
-      if (error instanceof TypeError && active) await load(null);
+      if (!active) return;
+      refuse(error instanceof TypeError ? "Connection result is unknown. Check your connection list before retrying." : errorMessage(error));
+      if (error instanceof TypeError) await load(null);
     } finally { minting = false; issue.disabled = false; cancelEdit.disabled = false; toggle.disabled = false; }
   }
   return { node: root, dispose() { active = false; controller.abort(); password.value = ""; clearSecret(); root.remove(); } };

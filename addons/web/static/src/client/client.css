@@ -7155,10 +7155,10 @@ select.styled-select::picker-icon { display: none; }
 
 .mcp-connections { display: grid; gap: 8px; min-width: 0; }
 .mcp-connections [hidden] { display: none; }
-.mcp-panel, .mcp-editor, .mcp-editor label, .mcp-receipt label { display: grid; gap: 6px; }
+.mcp-panel, .mcp-editor label, .mcp-receipt label { display: grid; gap: 6px; }
 .mcp-panel { gap: 12px; }
 .mcp-connections button { justify-self: start; }
-.mcp-editor { max-width: 34rem; }
+.mcp-editor { display: flex; flex-direction: column; gap: 6px; max-width: 34rem; }
 .mcp-editor label, .mcp-receipt label { color: var(--label); }
 .mcp-editor small, .mcp-list span, .mcp-list small { color: var(--muted); }
 .mcp-editor input, .mcp-editor select, .mcp-receipt input { width: 100%; min-width: 0; }
@@ -7171,7 +7171,12 @@ select.styled-select::picker-icon { display: none; }
 .mcp-list li > div { flex: 1; display: grid; min-width: 12rem; overflow-wrap: anywhere; }
 .mcp-receipt { padding: 12px; border: 1px solid var(--selected-line); border-radius: var(--radius-panel); background: var(--selected); }
 .mcp-receipt button { margin: 6px 4px 0 0; }
-.mcp-status { margin: 0; }
+.mcp-status, .mcp-editor p { margin: 0; }
+.mcp-editor .field-error { font-size: inherit; }
+/* A form taller than the window keeps its message in view while the field that caused it has the focus. */
+.mcp-problem:not(:empty) { position: sticky; bottom: 0; padding-block: 6px; background: var(--surface); box-shadow: 0 1.5rem var(--surface); }
+.mcp-editor :is(input, select, button) { scroll-margin-block: 3rem; }
+.mcp-editor [aria-invalid="true"] { border-color: var(--danger); }
 
 /* Managed identity and password dialogs */
 .wizard-dialog.password-dialog { width: min(28rem, calc(100vw - 1.5rem)); color: var(--text); }
