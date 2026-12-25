@@ -1230,3 +1230,34 @@ async fn disable_matrix_unfold(tx: &mut Transaction, _from: &SemverVersion) -> R
     .await?;
     Ok(())
 }
+
+/// The totals of Invoice Analysis take the exchange difference of taxes at the tax rate, whose lines
+/// the data file has added, so that a total is what the document is worth.
+#[erp_sdk::migration(addon = "account_reporting", version = "1.26", stage = post)]
+async fn invoice_totals_with_tax_exchange(
+    tx: &mut Transaction,
+    _from: &SemverVersion,
+) -> Result<()> {
+    for (total, code) in [
+        ("inv_an_out_inv_tot", "OUT_INV"),
+        ("inv_an_out_ref_tot", "OUT_REF"),
+        ("inv_an_in_inv_tot", "IN_INV"),
+        ("inv_an_in_ref_tot", "IN_REF"),
+        ("inv_an_out_receipt_tot", "OUT_RECEIPT"),
+        ("inv_an_in_receipt_tot", "IN_RECEIPT"),
+    ] {
+        set_when(
+            tx,
+            EXPR,
+            total,
+            &[
+                ("engine", Some("formula")),
+                ("formula", Some("untaxed + tax")),
+            ],
+            "formula",
+            Some(&format!("untaxed + tax + {code}_FX.total")),
+        )
+        .await?;
+    }
+    check_definitions(tx).await
+}

@@ -34,10 +34,10 @@ fn recurring_period_and_manual_deferral_run_views_render() -> Result<(), Box<dyn
     )
 }
 
-/// The service period on invoice lines, the Deferrals button and the company's deferral policy.
+/// Every view of invoices and bills, with the service period and the taxes at their own rate, and the company's
+/// deferral policy.
 #[test]
-fn deferral_fields_render_on_the_invoice_and_company_forms()
--> Result<(), Box<dyn std::error::Error>> {
+fn invoice_and_company_views_render() -> Result<(), Box<dyn std::error::Error>> {
     let registry = erp_sdk::RegistryBuilder::new([
         &erp_addon_base::ADDON,
         &erp_addon_web::ADDON,
@@ -48,12 +48,6 @@ fn deferral_fields_render_on_the_invoice_and_company_forms()
     ])
     .require_sql_objects([&erp_addon_account::reconcile::history_guard::MANIFEST])
     .build()?;
-    let views = [
-        "account.view_invoice_line_list",
-        "account.view_invoice_line_form",
-        "account.view_invoice_form",
-        "account.company_accounting_form",
-    ];
     native_view_layouts::check_matching(
         registry,
         &[
@@ -78,8 +72,9 @@ fn deferral_fields_render_on_the_invoice_and_company_forms()
                 include_str!("../../../addons/account/views/res_company_views.xml"),
             ),
         ],
-        views.len(),
-        |name| views.contains(&name),
+        8,
+        // the button on the partner form extends a view of `base`
+        |name| name != "account.res_partner_form_account_invoices_button",
     )
 }
 

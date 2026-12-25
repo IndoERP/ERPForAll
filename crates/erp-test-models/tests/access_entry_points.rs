@@ -1653,6 +1653,16 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "reads, on the invoice's own company, the account code chosen for receivable or payable accounts (one company-scope settings key) when several accounts of that type exist; the framework reads its own configuration, the caller needs no settings group, and only the code is returned to the invoice code",
     ),
     (
+        "account/invoice/sync.rs::sync",
+        1,
+        "corrects a generated tax item of the draft document being rebuilt when that tax has, or just lost, an exchange rate of its own, because the item write refuses the rate fields from every other caller; each way into the sync checked the caller's write right on the document before (writing its header, adding or writing its items, posting, the two journal previews); amounts, rate, base, currency and partner are calculated by the server from the document and the stored rates, and nothing is returned",
+    ),
+    (
+        "account/invoice/sync/tax_rate.rs::book",
+        1,
+        "creates the tax items at an exchange rate of their own and creates, corrects or deletes the one exchange item of the same draft documents that the sync is rebuilding, after the check of the caller's write right described at the sync; accounts, amounts and rates are calculated by the server from the document, its taxes and the company's exchange accounts, users cannot write this item themselves, and nothing is returned",
+    ),
+    (
         "account/journal/dashboard.rs::_compute_dashboard_card",
         1,
         "derives each journal's business date from the time zone of its company. Journal reads and the time-zone field check use the caller's rights; elevation covers only the calendar lookup for those companies so branch readers can see an ancestor journal's card. Move and line figures use the caller's rights",

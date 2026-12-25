@@ -675,8 +675,8 @@ impl RateBook {
         entry.rate.ok_or_else(|| {
             Error::user(if self.typed {
                 format!(
-                    "No exchange rate of type {} is valid for {} on {}. Add it under Settings > \
-                     Reference Data > Currencies.",
+                    "No exchange rate of type {} is valid for {} on {}. An administrator can add it \
+                     under Settings > Reference Data > Currencies.",
                     self.rate_type.code, entry.code, self.date
                 )
             } else {

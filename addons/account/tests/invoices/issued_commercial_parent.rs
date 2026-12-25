@@ -193,6 +193,20 @@ async fn exercise() {
     .await
     .unwrap();
     assert_eq!(doc.cell(&mut tx, "state").await.unwrap(), text("draft"));
+    // a tax at a rate of its own leaves an item that no issued document has
+    let kinds = "UPDATE account_move_line SET display_type=$2::text WHERE move_id=$1 AND display_type=$3::text";
+    tx.execute(kinds, &[&mid, &"tax_exchange", &"tax"])
+        .await
+        .unwrap();
+    let refusal = doc.call::<_, ()>(&mut tx, action, args()).await;
+    let refusal = refusal.unwrap_err();
+    assert!(
+        refusal.message().contains("Rate of the document"),
+        "{refusal}"
+    );
+    tx.execute(kinds, &[&mid, &"tax", &"tax_exchange"])
+        .await
+        .unwrap();
     doc.call::<_, ()>(&mut tx, action, args()).await.unwrap();
     let audit = doc.cell(&mut tx, "issued_installments").await.unwrap();
     doc.call::<_, ()>(&mut tx, action, args()).await.unwrap();

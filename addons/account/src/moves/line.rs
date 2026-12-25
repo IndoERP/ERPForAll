@@ -274,6 +274,7 @@ pub struct AccountMoveLine {
             ("product", "Product"),
             ("dimension_expense", "Allocated expense"),
             ("advance_exchange", "Advance exchange difference"),
+            ("tax_exchange", "Tax exchange difference"),
             ("tax", "Tax"),
             ("payment_term", "Payment Term"),
             ("line_section", "Section"),
@@ -405,6 +406,30 @@ pub struct AccountMoveLine {
         string = "Originator Tax"
     )]
     pub tax_line_id: Option<RecId>,
+    /// The rate of its own that a tax item was calculated at (`invoice::sync::tax_rate`): company
+    /// currency for one unit of the document currency. Empty at the rate of the document.
+    #[field(float, digits = 0, readonly = true, copy = false, string = "Tax Rate")]
+    pub tax_rate: Decimal,
+    /// First day of that rate; with the currency it names the rate of type `tax`.
+    #[field(date, readonly = true, copy = false, string = "Rate Valid From")]
+    pub tax_rate_date: Option<Date>,
+    /// The amount that the tax was calculated on, in company currency at that rate.
+    #[field(
+        monetary,
+        currency_field = "company_currency_id",
+        readonly = true,
+        copy = false,
+        string = "Tax Base"
+    )]
+    pub tax_rate_base: Decimal,
+    /// The balance of a tax item with the sign the document shows.
+    #[field(
+        monetary,
+        currency_field = "company_currency_id",
+        compute = "_compute_tax_rate_amount",
+        string = "Tax"
+    )]
+    pub tax_rate_amount: Decimal,
     /// Line amount without taxes, in the line currency.
     #[field(
         monetary,
@@ -591,13 +616,13 @@ fn align_company_amounts(vals: &mut RawVals) -> Result<()> {
 }
 
 /// One amount to convert between a line currency and the company currency of an entry.
-struct Conversion {
-    company: i64,
-    date: Date,
-    company_currency: i64,
-    from: i64,
-    to: i64,
-    amount: Decimal,
+pub(crate) struct Conversion {
+    pub(crate) company: i64,
+    pub(crate) date: Date,
+    pub(crate) company_currency: i64,
+    pub(crate) from: i64,
+    pub(crate) to: i64,
+    pub(crate) amount: Decimal,
 }
 
 fn real_id(id: i64) -> Result<RecId> {
@@ -609,7 +634,7 @@ fn real_id(id: i64) -> Result<RecId> {
 /// company, rounded half away from zero on the target currency's increment (
 /// 025, 032, 034;/D3). One rate book per (company, date) and chunk of currencies,
 /// never one per line; a currency without any rate fails with base's `UserError`.
-async fn convert_amounts(
+pub(crate) async fn convert_amounts(
     env: &Env,
     tx: &mut Transaction,
     conversions: &[Conversion],
@@ -741,6 +766,40 @@ fn refuse_line_inputs(vals: &RawVals) -> Result<()> {
     }
     Ok(())
 }
+
+/// The fields of a tax item that only the invoice line sync writes.
+const TAX_RATE_FIELDS: [&str; 3] = ["tax_rate", "tax_rate_date", "tax_rate_base"];
+
+/// The rate of a tax and the exchange item it leaves come from the invoice line sync, which writes
+/// them as the system.
+fn refuse_tax_rate(env: &Env, vals: &RawVals) -> Result<()> {
+    if !env.su()
+        && (TAX_RATE_FIELDS.iter().any(|field| vals.contains(field))
+            || matches!(vals.get("display_type"), Some(Cell::Str(kind)) if kind.as_ref() == "tax_exchange"))
+    {
+        return Err(Error::access(TAX_RATE_OWNED));
+    }
+    Ok(())
+}
+
+async fn refuse_exchange_items(
+    lines: &RecordSet<AccountMoveLine>,
+    tx: &mut Transaction,
+) -> Result<()> {
+    if !lines.env().su()
+        && lines
+            .mapped(tx, AccountMoveLine::DISPLAY_TYPE)
+            .await?
+            .iter()
+            .any(|kind| kind.as_deref() == Some("tax_exchange"))
+    {
+        return Err(Error::access(TAX_RATE_OWNED));
+    }
+    Ok(())
+}
+
+const TAX_RATE_OWNED: &str =
+    "The tax rate and its exchange difference follow the lines and the tax date of the document.";
 
 async fn check_storno_enabled(tx: &mut Transaction, move_ids: &[i64]) -> Result<()> {
     if move_ids.is_empty() {
@@ -1091,6 +1150,20 @@ impl AccountMoveLine {
         Ok(())
     }
 
+    #[compute(depends = ["balance", "move_id.move_type"])]
+    fn _compute_tax_rate_amount(batch: &mut Batch<'_, AccountMoveLine>) -> Result<()> {
+        for i in batch.indices() {
+            let kind = match batch.get(i, AccountMoveLine::MOVE_ID)? {
+                Some(entry) => batch.value_of(AccountMove::MOVE_TYPE, entry)?,
+                None => None,
+            };
+            let sign = crate::invoice::direction_sign(kind.as_deref().unwrap_or_default());
+            let balance = batch.get(i, AccountMoveLine::BALANCE)?;
+            batch.set(i, AccountMoveLine::TAX_RATE_AMOUNT, sign * balance)?;
+        }
+        Ok(())
+    }
+
     #[compute(depends = ["balance", "is_storno"])]
     fn _compute_entry_sides(batch: &mut Batch<'_, AccountMoveLine>) -> Result<()> {
         for i in batch.indices() {
@@ -1189,8 +1262,15 @@ impl AccountMoveLine {
                 "full_reconcile_id",
                 "matched_debit_ids",
                 "matched_credit_ids",
+                "tax_rate",
+                "tax_rate_date",
+                "tax_rate_base",
             ],
         )?;
+        if matches!(env.context().get("default_display_type"), Some(Value::Str(kind)) if kind.as_ref() == "tax_exchange")
+        {
+            return Err(Error::access(TAX_RATE_OWNED));
+        }
         if matches!(env.context().get("default_display_type"), Some(Value::Str(kind)) if matches!(kind.as_ref(), "dimension_expense" | "advance_exchange"))
         {
             return Err(Error::access(
@@ -1203,6 +1283,7 @@ impl AccountMoveLine {
             entry_input(vals, None)?;
             clear_replaced_allocation(vals);
             refuse_line_inputs(vals)?;
+            refuse_tax_rate(&env, vals)?;
             if let Some(id) = id_cell(vals.get("move_id"), "move_id")? {
                 move_ids.push(id);
                 if matches!(vals.get("is_storno"), Some(Cell::Bool(true))) {
@@ -1314,6 +1395,14 @@ impl AccountMoveLine {
             crate::invoice::fill_line_taxes(tx, &env, &mut vals, &context).await?;
         }
         let skip = skip_balance_check(&env)?;
+        refuse_tax_rate(&env, &vals)?;
+        // a cost center or project is all that a user can add to the exchange item of a tax
+        if vals
+            .iter()
+            .any(|(field, _)| !matches!(field, "analytic_account_id" | "analytic_distribution"))
+        {
+            refuse_exchange_items(this, tx).await?;
+        }
         let entries = this.mapped(tx, AccountMoveLine::MOVE_ID).await?;
         let mut move_ids: Vec<i64> = entries
             .iter()
@@ -1530,6 +1619,7 @@ impl AccountMoveLine {
         sup: Super,
     ) -> Result<()> {
         let skip = skip_balance_check(this.env())?;
+        refuse_exchange_items(this, tx).await?;
         let mut move_ids: Vec<i64> = this
             .mapped(tx, AccountMoveLine::MOVE_ID)
             .await?

@@ -352,6 +352,163 @@ fn cancelled_advance_cannot_be_restored_after_its_limit_is_reused() {
     });
 }
 
+/// The tax of the advance and the tax of the final bill are each due on their own day.
+#[test]
+fn a_final_bill_uses_its_own_tax_rate_for_the_deducted_advance() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let env = env_of(&tx, f.company);
+        let foreign = create(
+            &mut tx,
+            f.company,
+            "res.currency",
+            RawVals::new()
+                .set_cell("name", text("XEU"))
+                .set_cell("symbol", text("XEU"))
+                .set_cell("rounding", Cell::Decimal(Decimal::new(1, 2)))
+                .set_cell("active", Cell::Bool(true)),
+        )
+        .await;
+        let today = erp_addon_base::company_calendar::business_date(&mut tx, f.company)
+            .await
+            .unwrap();
+        let day = |shift| erp_fields::Date::from_days(today.days() + shift);
+        for (kind, from, value) in [
+            ("rate_type_spot", day(-1), 10),
+            ("rate_type_tax", today, 9),
+            ("rate_type_tax", day(1), 8),
+        ] {
+            let kind = xmlid(&mut tx, "base", kind).await;
+            create(
+                &mut tx,
+                f.company,
+                "res.currency.rate",
+                RawVals::new()
+                    .set_cell("name", Cell::Date(from))
+                    .set_cell("rate_type_id", Cell::Id(kind))
+                    .set_cell("inverse_rate", Cell::Decimal(Decimal::from(value)))
+                    .set_cell("currency_id", Cell::Id(foreign))
+                    .set_cell("company_id", Cell::Id(f.company)),
+            )
+            .await;
+        }
+        let country = xmlid(&mut tx, "base", "us").await;
+        let group = create(
+            &mut tx,
+            f.company,
+            "account.tax.group",
+            RawVals::new()
+                .set_cell("name", text("VAT"))
+                .set_cell("country_id", Cell::Id(country)),
+        )
+        .await;
+        let input = create(
+            &mut tx,
+            f.company,
+            "account.account",
+            RawVals::new()
+                .set_cell("code", text("ISP141"))
+                .set_cell("name", text("Input tax"))
+                .set_cell("account_type", text("asset_current")),
+        )
+        .await;
+        let vat = create(
+            &mut tx,
+            f.company,
+            "account.tax",
+            RawVals::new()
+                .set_cell("name", text("VAT 10"))
+                .set_cell("amount", Cell::Decimal(Decimal::TEN))
+                .set_cell("type_tax_use", text("purchase"))
+                .set_cell("exchange_rate", text("tax"))
+                .set_cell("country_id", Cell::Id(country))
+                .set_cell("tax_group_id", Cell::Id(group)),
+        )
+        .await;
+        tx.execute(
+            "UPDATE account_tax_repartition_line SET account_id=$2 \
+             WHERE tax_id=$1 AND repartition_type='tax'",
+            &[&vat, &input],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_model("account.tax.repartition.line", None)
+            .await
+            .unwrap();
+        // 3 x 40, and 10% tax
+        let order = create(
+            &mut tx,
+            f.company,
+            "purchase.order",
+            RawVals::new()
+                .set_cell("partner_id", Cell::Id(f.vendor))
+                .set_cell("company_id", Cell::Id(f.company))
+                .set_cell("currency_id", Cell::Id(foreign))
+                .set_commands(
+                    "order_line",
+                    [Command::create(
+                        RawVals::new()
+                            .set_cell("product_id", Cell::Id(f.service))
+                            .set_cell("name", text("Maintenance"))
+                            .set_cell("product_qty", Cell::Decimal(Decimal::from(3)))
+                            .set_cell("price_unit", Cell::Decimal(Decimal::from(40)))
+                            .set_commands(
+                                "tax_ids",
+                                [Command::set([RecId::from_real(vat).unwrap()])],
+                            ),
+                    )],
+                ),
+        )
+        .await;
+        let order = env
+            .records("purchase.order")
+            .unwrap()
+            .browse([order])
+            .unwrap();
+        order
+            .call::<(), ()>(&mut tx, "button_confirm", ())
+            .await
+            .unwrap();
+        let wizard = request(&mut tx, f.company, &order, false, "percentage", 50).await;
+        let advance = wizard.call(&mut tx, "action_create_bill", ()).await;
+        let advance = opened(&env, advance.unwrap(), "account.move");
+        advance
+            .call::<(), ()>(&mut tx, "action_post", ())
+            .await
+            .unwrap();
+        let bill = order.call(&mut tx, "action_create_vendor_bill", ()).await;
+        let bill = opened(&env, bill.unwrap(), "account.move");
+        let dates = RawVals::new()
+            .set_cell("date", Cell::Date(day(1)))
+            .set_cell("invoice_date", Cell::Date(day(1)));
+        bill.write(&mut tx, dates).await.unwrap();
+        bill.call::<(), ()>(&mut tx, "action_post", ())
+            .await
+            .unwrap();
+        for (entry, tax, base, exchange) in [(&advance, 54, 540, 6), (&bill, 48, 480, 12)] {
+            let row = tx
+                .query(
+                    "SELECT SUM(balance) FILTER (WHERE display_type='tax'),
+                    SUM(tax_rate_base) FILTER (WHERE display_type='tax'),
+                    SUM(balance) FILTER (WHERE display_type='tax_exchange'),
+                    SUM(balance) FILTER (WHERE display_type='payment_term'),
+                    COUNT(*) FILTER (WHERE display_type='advance_exchange')
+                    FROM account_move_line WHERE move_id=$1",
+                    &[&entry.ids()[0]],
+                )
+                .await
+                .unwrap();
+            let sums: Vec<Decimal> = (0..4).map(|i| row[0].get(i)).collect();
+            // 60 and the tax of 6 are due at the spot rate of 10
+            let expected = [tax, base, exchange, -660].map(Decimal::from);
+            assert_eq!(sums, expected);
+            assert_eq!(row[0].get::<_, i64>(4), 0);
+        }
+        tx.rollback().await.unwrap();
+    });
+}
+
 #[test]
 fn customer_deposits_are_liabilities_and_credit_notes_reduce_available_amounts() {
     run(async {

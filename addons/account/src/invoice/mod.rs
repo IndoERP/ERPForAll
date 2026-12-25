@@ -38,7 +38,7 @@ pub const INVOICE_TYPES: [&str; 6] = [
 ];
 
 /// Fields whose change on a draft invoice rebuilds its tax, receivable/payable and total values.
-const SYNC_FIELDS: [&str; 9] = [
+const SYNC_FIELDS: [&str; 10] = [
     "partner_id",
     "currency_id",
     "move_type",
@@ -47,6 +47,7 @@ const SYNC_FIELDS: [&str; 9] = [
     "invoice_date_due",
     "invoice_payment_term_id",
     "date",
+    "tax_date",
     "company_id",
 ];
 

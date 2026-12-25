@@ -98,6 +98,22 @@
     </field>
   </record>
 
+  <record id="view_tax_rate_line_list" model="ir.ui.view">
+    <field name="name">account.move.line.tax.rate.list</field>
+    <field name="model">account.move.line</field>
+    <field name="priority" eval="30"/>
+    <field name="arch" type="xml">
+      <list create="0" delete="0">
+        <field name="name" string="Tax at the Tax Rate"/>
+        <field name="tax_rate_date"/>
+        <field name="tax_rate"/>
+        <field name="tax_rate_base"/>
+        <field name="tax_rate_amount"/>
+        <field name="company_currency_id" invisible="1"/>
+      </list>
+    </field>
+  </record>
+
   <record id="view_invoice_form" model="ir.ui.view">
     <field name="name">account.move.invoice.form</field>
     <field name="model">account.move</field>
@@ -155,6 +171,9 @@
               <field name="invoice_date" string="Bill Date" readonly="state != 'draft'" invisible="move_type not in ('in_invoice', 'in_refund')"/>
               <field name="invoice_date" string="Receipt Date" readonly="state != 'draft'" invisible="move_type not in ('out_receipt', 'in_receipt')"/>
               <field name="date" string="Accounting Date" readonly="state != 'draft'" invisible="move_type not in ('in_invoice', 'in_refund', 'in_receipt')"/>
+              <field name="own_tax_rate" invisible="1"/>
+              <field name="tax_date" readonly="state != 'draft'" invisible="not own_tax_rate"/>
+              <field name="tax_rate_note" readonly="1" invisible="not tax_rate_note"/>
               <field name="invoice_date_due" readonly="state != 'draft'"/>
               <field name="invoice_payment_term_id" readonly="state != 'draft'"/>
               <field name="issued_installments" groups="account.group_account_manager" invisible="not issued_installments" readonly="1"/>
@@ -166,6 +185,8 @@
             <page string="Invoice Lines" name="invoice_lines">
               <field name="invoice_line_ids" readonly="state != 'draft'"
                      context="{'list_view_ref': 'account.view_invoice_line_list', 'form_view_ref': 'account.view_invoice_line_form'}"/>
+              <field name="tax_rate_line_ids" readonly="1" invisible="not own_tax_rate or tax_rate_note"
+                     context="{'list_view_ref': 'account.view_tax_rate_line_list'}"/>
               <group name="totals">
                 <group/>
                 <group string="Totals">

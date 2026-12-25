@@ -352,6 +352,7 @@ struct Header {
     historical_depreciation: bool,
     issued_recognition: bool,
     full_reversal_of: Option<i64>,
+    tax_rate_note: Option<String>,
 }
 
 impl Header {
@@ -1923,7 +1924,8 @@ async fn read_headers(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<Header>> 
              cur.active, cur.name::text, m.ref::text, m.move_type::text, \
              m.origin_payment_id IS NOT NULL, COALESCE(co.allow_posted_reset, false), \
              EXISTS (SELECT 1 FROM account_asset_depreciation_line dl WHERE dl.move_id=m.id AND dl.history_ref IS NOT NULL), \
-             EXISTS (SELECT 1 FROM account_recurring_period rp WHERE rp.move_id=m.id), m.full_reversal_of_id::int8 \
+             EXISTS (SELECT 1 FROM account_recurring_period rp WHERE rp.move_id=m.id), m.full_reversal_of_id::int8, \
+             m.tax_rate_note::text \
              FROM account_move m \
              JOIN res_company co ON co.id = m.company_id \
              JOIN account_journal j ON j.id = m.journal_id \
@@ -1965,6 +1967,7 @@ async fn read_headers(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<Header>> 
             historical_depreciation: row.try_get(18).map_err(db)?,
             issued_recognition: row.try_get(19).map_err(db)?,
             full_reversal_of: row.try_get(20).map_err(db)?,
+            tax_rate_note: row.try_get(21).map_err(db)?,
         });
     }
     Ok(headers)
@@ -2132,6 +2135,7 @@ fn validate(
             "Debits and credits differ by {difference}; balance the entry before posting."
         ));
     }
+    messages.extend(header.tax_rate_note.clone());
     messages
 }
 
@@ -2388,7 +2392,8 @@ struct PostedInputs {
 }
 
 /// One statement flips the headers of `pairs` (entry, accounting date) and their lines to `state`
-/// and writes the accounting date on both (3 step 5).
+/// and writes the accounting date on both (3 step 5). Posting stores the tax date that was used, and
+/// a reset empties it again when it was the invoice date, so that it follows a new one.
 /// Check the actual items after default allocations and bill splits. This avoids
 /// scanning the partitioned journal again under the number lock for empty inputs.
 async fn set_state(
@@ -2402,6 +2407,10 @@ async fn set_state(
         .query(
             "WITH v AS (SELECT * FROM unnest($1::int8[], $2::date[]) AS v(id, date)), \
              m AS (UPDATE account_move SET state = $3, date = v.date, write_uid = $4, \
+                   tax_date = CASE WHEN $3::varchar = 'posted' AND own_tax_rate \
+                                   THEN COALESCE(tax_date, invoice_date) \
+                                   WHEN $3::varchar = 'draft' THEN NULLIF(tax_date, invoice_date) \
+                                   ELSE tax_date END, \
                    write_date = (now() AT TIME ZONE 'UTC') \
                    FROM v WHERE account_move.id = v.id AND account_move.id = ANY($1::int8[]) RETURNING account_move.id), \
              l AS (UPDATE account_move_line SET parent_state = $3, date = v.date, write_uid = $4, \
@@ -2543,8 +2552,11 @@ async fn number(
 async fn invalidate(tx: &mut Transaction, moves: &Records) -> Result<()> {
     moves.modified_external(tx, &["state"]).await?;
     // the display name is computed from the state and the number, which change here by SQL
-    tx.invalidate_records(moves, Some(&["state", "date", "name", "display_name"]))
-        .await?;
+    tx.invalidate_records(
+        moves,
+        Some(&["state", "date", "name", "display_name", "tax_date"]),
+    )
+    .await?;
     tx.invalidate_model("account.move.line", Some(&["parent_state", "date"]))
         .await
 }

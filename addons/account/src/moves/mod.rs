@@ -23,6 +23,7 @@ pub(crate) mod post;
 mod reversal;
 
 pub use line::AccountMoveLine;
+pub(crate) use line::{Conversion, convert_amounts};
 pub(crate) use post::refuse_locked_items;
 pub use post::{POSTED_LINE_WRITABLE, POSTED_MOVE_WRITABLE};
 pub use post::{POSTER_GROUP, cancel_document_drafts, cancel_moves, post_moves, reset_moves};
@@ -258,6 +259,38 @@ pub struct AccountMove {
     /// Invoice or bill date; a customer document confirmed without one takes today.
     #[field(date, copy = false, string = "Invoice/Bill Date")]
     pub invoice_date: Option<Date>,
+    /// The day that chooses the rate of the taxes with a rate of their own, and nothing else; empty
+    /// means the invoice date. Posting stores it.
+    #[field(
+        date,
+        copy = false,
+        string = "Tax Date",
+        help = "The day the tax becomes due. It chooses the tax rate. Leave it empty to use the invoice date."
+    )]
+    pub tax_date: Option<Date>,
+    /// Whether the document is in another currency and has a tax with a rate of its own.
+    #[field(
+        boolean,
+        default = false,
+        readonly = true,
+        copy = false,
+        string = "Own Tax Rate"
+    )]
+    pub own_tax_rate: bool,
+    /// What such a tax still needs. The document cannot be posted with it.
+    #[field(text, readonly = true, copy = false, string = "Missing for the Tax")]
+    pub tax_rate_note: Option<Arc<str>>,
+    /// The tax items with a rate of their own.
+    #[field(
+        one2many,
+        comodel = "account.move.line",
+        inverse_name = "move_id",
+        domain = [("tax_rate", ">", 0)],
+        readonly = true,
+        copy = false,
+        string = "Taxes at the Tax Rate"
+    )]
+    pub tax_rate_line_ids: Vec<RecId>,
     /// Due date: the last instalment of the payment terms; without terms the one set by hand,
     /// else the invoice date.
     #[field(
@@ -599,6 +632,17 @@ impl AccountMove {
                     "A linked credit or reversal must keep its document type.",
                 ));
             }
+            // no sync would look after the exchange item of a journal entry
+            if !matches!(kind, Cell::Str(kind) if crate::invoice::is_invoice(kind))
+                && this
+                    .mapped(tx, AccountMove::OWN_TAX_RATE)
+                    .await?
+                    .contains(&true)
+            {
+                return Err(Error::user(
+                    "A tax of this document has its own exchange rate. Remove that tax from the lines before you change the document to a journal entry.",
+                ));
+            }
         }
         let skip = skip_balance_check(this.env())?;
         if vals.contains("journal_id") && !vals.contains("name") {
@@ -727,15 +771,18 @@ impl AccountMove {
 }
 
 /// The figures of an entry that only the invoice line sync writes (past this override, with the
-/// base write): the totals, the amount due and the payment status. A caller value for one of them
+/// base write): the totals, the amount due, the payment status and whether a tax has a rate of its
+/// own and lacks something for it. A caller value for one of them
 /// is refused on create and on write, drafts included: posting does not recompute them, so a
 /// draft written with a paid status or another total would keep it once posted.
-pub(crate) const SYNC_OWNED_FIELDS: [&str; 5] = [
+pub(crate) const SYNC_OWNED_FIELDS: [&str; 7] = [
     "amount_untaxed",
     "amount_tax",
     "amount_total",
     "amount_residual",
     "payment_state",
+    "own_tax_rate",
+    "tax_rate_note",
 ];
 
 /// Refuses a caller value for one of [`SYNC_OWNED_FIELDS`], naming the field.

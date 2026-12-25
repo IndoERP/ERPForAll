@@ -316,6 +316,8 @@ fn guarded() -> Vec<Guarded> {
             ("payment_state", ExprValue::str("not_paid")),
             ("sale_order_count", ExprValue::Int(0)),
             ("purchase_order_count", ExprValue::Int(0)),
+            ("own_tax_rate", ExprValue::Bool(true)),
+            ("tax_rate_note", no()),
         ]
     };
     let mut forms = vec![

@@ -103,6 +103,17 @@ pub struct AccountTax {
     /// Whether an earlier tax may enlarge this tax's base.
     #[field(boolean, default = true, tracking = true)]
     pub is_base_affected: bool,
+    /// The rate that brings the tax into company currency on a document in another currency: the one
+    /// of the document, or the rate of type `tax` on its tax date (`invoice::sync::tax_rate`).
+    #[field(
+        selection,
+        selection = [("document", "Rate of the document"), ("tax", "Tax rate")],
+        default = "document",
+        tracking = true,
+        string = "Exchange Rate",
+        help = "Documents in another currency book this tax at the rate of the document, or at the rate of type Tax that is valid on the tax date."
+    )]
+    pub exchange_rate: Option<Arc<str>>,
     /// Propagate analytic information to tax lines.
     #[field(boolean)]
     pub analytic: bool,

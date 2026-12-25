@@ -74,6 +74,9 @@ pub(super) async fn verify(
     for row in all {
         let id = row.get::<_, i64>(0);
         let party = row.get::<_, Option<i64>>(3);
+        if row.get::<_, String>(1) == "tax_exchange" {
+            return Err(Error::validation(crate::invoice::issued_tax::OWN_TAX_RATE));
+        }
         if !matches!(
             row.get::<_, String>(1).as_str(),
             "product" | "tax" | "payment_term"

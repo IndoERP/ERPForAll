@@ -2365,3 +2365,6 @@ mod issued_commercial_parent;
 
 #[path = "invoices/analytic_tax.rs"]
 mod analytic_tax;
+
+#[path = "invoices/tax_rate.rs"]
+mod tax_rate;

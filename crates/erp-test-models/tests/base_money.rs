@@ -1759,8 +1759,8 @@ async fn typed_lookup_stays_inside_its_type() {
     assert_eq!(error.kind(), ErrorKind::UserError);
     assert_eq!(
         error.message(),
-        "No exchange rate of type tax is valid for EUR on 2026-01-10. Add it under Settings > \
-         Reference Data > Currencies."
+        "No exchange rate of type tax is valid for EUR on 2026-01-10. An administrator can add it \
+         under Settings > Reference Data > Currencies."
     );
 
     let unknown = typed_book(&mut tx, root, "2026-01-10", "nope", &[usd])
@@ -1912,8 +1912,8 @@ async fn a_rate_is_valid_from_its_date_for_the_days_of_its_type() {
             None => assert_eq!(
                 found.unwrap_err().message(),
                 format!(
-                    "No exchange rate of type tax is valid for EUR on {on}. Add it under \
-                     Settings > Reference Data > Currencies."
+                    "No exchange rate of type tax is valid for EUR on {on}. An \
+                     administrator can add it under Settings > Reference Data > Currencies."
                 )
             ),
         }

@@ -1184,6 +1184,73 @@ fn report_upgrade_from_1_13_keeps_a_changed_invoice_expression_and_aged_flag() {
     });
 }
 
+const REPORTING_1_25: &str =
+    "addon-v1:0000000000000000000000000000000000000000000000000000000000000125";
+
+/// Takes back what 1.26 ships, so that the installed addon looks like 1.25.
+async fn present_1_25(db: &TestDb) {
+    let client = db.client().await.unwrap();
+    client
+        .batch_execute(
+            "CREATE TEMP TABLE shipped AS SELECT model, name, res_id FROM ir_model_data \
+               WHERE module = 'account_reporting'; \
+             UPDATE reporting_report_expression e SET formula = 'untaxed + tax' FROM shipped s \
+               WHERE s.res_id = e.id AND s.model = 'reporting.report.expression' \
+               AND s.name ~ '^inv_an_.*_tot$' AND e.formula LIKE 'untaxed + tax + %'; \
+             DELETE FROM reporting_report_line l USING shipped s WHERE s.res_id = l.id \
+               AND s.model = 'reporting.report.line' AND s.name ~ '^inv_an_.*_fx$'; \
+             DELETE FROM ir_model_data WHERE module = 'account_reporting' \
+               AND name ~ '^inv_an_.*_fx(_|$)'; \
+             UPDATE ir_module_module SET latest_version = '1.25.0' WHERE name = 'account_reporting'",
+        )
+        .await
+        .unwrap();
+    let changed = client
+        .execute(
+            "UPDATE installed_addon_identity SET content_hash = $1 WHERE name = 'account_reporting'",
+            &[&REPORTING_1_25],
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+#[test]
+fn report_upgrade_from_1_25_puts_the_exchange_item_into_the_invoice_totals() {
+    big_stack(|| async {
+        let f = setup().await;
+        let fresh = definitions(&f.orm).await;
+        let mut previous = identities();
+        previous.insert(
+            ModuleName::new("account_reporting").unwrap(),
+            REPORTING_1_25.to_owned(),
+        );
+        present_1_25(&f.db).await;
+        assert_ne!(definitions(&f.orm).await, fresh);
+        let orm = upgrade_current(&f.db, previous.clone()).await.unwrap();
+        assert_same_definitions(&fresh, &definitions(&orm).await, "1.25.0");
+
+        // a changed formula stays, and a deleted line comes back as shipped
+        present_1_25(&f.db).await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let total = xml_id(&mut tx, "account_reporting", "inv_an_out_inv_tot").await;
+        let own = RawVals::new().set_cell("formula", text("untaxed"));
+        write(&mut tx, "reporting.report.expression", total, own).await;
+        let gone = xml_id(&mut tx, "account_reporting", "inv_an_in_ref").await;
+        let lines = tx.env().records("reporting.report.line").unwrap();
+        lines.browse([gone]).unwrap().unlink(&mut tx).await.unwrap();
+        tx.commit().await.unwrap();
+        let orm = upgrade_current(&f.db, previous).await.unwrap();
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let formula = cell_of(&mut tx, "reporting.report.expression", total, "formula").await;
+        assert_eq!(formula, text("untaxed"));
+        let shipped = RawVals::new().set_cell("formula", text("untaxed + tax + OUT_INV_FX.total"));
+        write(&mut tx, "reporting.report.expression", total, shipped).await;
+        tx.commit().await.unwrap();
+        assert_same_definitions(&fresh, &definitions(&orm).await, "a changed 1.25.0");
+    });
+}
+
 async fn one(
     tx: &mut Transaction,
     sql: &str,
@@ -1483,5 +1550,149 @@ fn invoice_analysis_and_tax_report_read_company_currency_journal_items() {
         assert_eq!(cells(&output, "Sales Taxes")[2], tax);
         assert_eq!(cells(&output, "Other Taxes")[2], other);
         assert_eq!(cells(&output, "Net Tax Payable")[2], tax + other);
+    });
+}
+
+/// The example of the guide, entered, corrected, posted and credited by an accountant: the reports
+/// state the tax at the tax rate and the total that the ledger shows as due.
+#[test]
+fn reports_show_a_tax_at_the_tax_rate_that_an_accountant_posts_and_credits() {
+    big_stack(|| async {
+        let f = setup().await;
+        let mut tx = erp_testkit::begin_audited_fixture(&f.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let payable = account(&mut tx, f.company, "251000", "liability_current").await;
+        let tax = percent_tax(&mut tx, f.company, "VAT", "sale", payable).await;
+        let vals = RawVals::new()
+            .set_cell("amount", Cell::Decimal(num("11")))
+            .set_cell("exchange_rate", text("tax"));
+        write(&mut tx, "account.tax", tax, vals).await;
+        let gain = account(&mut tx, f.company, "790100", "income_other").await;
+        let vals = RawVals::new()
+            .set_cell("income_currency_exchange_account_id", Cell::Id(gain))
+            .set_cell(
+                "expense_currency_exchange_account_id",
+                Cell::Id(f.books.expense),
+            );
+        write(&mut tx, "res.company", f.company, vals).await;
+        let env = tx.env().with_company(f.company).unwrap();
+        let vals = RawVals::new()
+            .set_cell("name", text("XEU"))
+            .set_cell("symbol", text("XEU"))
+            .set_cell("rounding", Cell::Decimal(num("0.01")))
+            .set_cell("active", Cell::Bool(true));
+        let currencies = env.records("res.currency").unwrap();
+        let foreign = currencies.create(&mut tx, vec![vals]).await.unwrap().ids()[0];
+        for (kind, day, value) in [
+            ("rate_type_spot", d(2024, 1, 1), "16500"),
+            ("rate_type_tax", d(2024, 3, 1), "16300"),
+        ] {
+            let kind = xml_id(&mut tx, "base", kind).await;
+            let vals = RawVals::new()
+                .set_cell("currency_id", Cell::Id(foreign))
+                .set_cell("company_id", Cell::Id(f.company))
+                .set_cell("rate_type_id", Cell::Id(kind))
+                .set_cell("name", Cell::Date(day))
+                .set_cell("inverse_rate", Cell::Decimal(num(value)));
+            let rates = env.records("res.currency.rate").unwrap();
+            rates.create(&mut tx, vec![vals]).await.unwrap();
+        }
+        let group = xml_id(&mut tx, "account", "group_account_user").await;
+        let accountant = user(&mut tx, "tax.rate.accountant", f.company, &[group]).await;
+        let accountant = erp_sdk::UserId::new(accountant).unwrap();
+        let tax_report = xml_id(&mut tx, "account_reporting", "report_tax_report").await;
+        let analysis = xml_id(&mut tx, "account_reporting", "report_invoice_analysis").await;
+        tx.commit().await.unwrap();
+
+        let orm = policy_orm(&f.db, &f.orm).await;
+        let mut tx = orm.begin(accountant).await.unwrap();
+        let line = erp_sdk::Command::create(
+            RawVals::new()
+                .set_cell("name", text("Service"))
+                .set_cell("quantity", Cell::Decimal(num("1")))
+                .set_cell("price_unit", Cell::Decimal(num("1000")))
+                .set_commands("tax_ids", [erp_sdk::Command::set([rec(tax)])]),
+        );
+        let vals = RawVals::new()
+            .set_cell("move_type", text("out_invoice"))
+            .set_cell("partner_id", Cell::Id(f.books.vendor))
+            .set_cell("invoice_date", Cell::Date(d(2024, 2, 20)))
+            .set_commands("invoice_line_ids", [line]);
+        let model = moves(&tx, f.company);
+        let invoice = model.create(&mut tx, vec![vals]).await.unwrap();
+        for (field, value) in [
+            ("currency_id", Cell::Id(foreign)),
+            ("partner_id", Cell::Id(f.books.customer)),
+            ("invoice_date", Cell::Date(d(2024, 3, 5))),
+        ] {
+            let vals = RawVals::new().set_cell(field, value);
+            invoice.write(&mut tx, vals).await.unwrap();
+        }
+        try_call(&invoice, &mut tx, "action_post").await.unwrap();
+        let id = invoice.int().unwrap();
+        assert_eq!(credit_of(&mut tx, id, "tax_exchange").await, num("22000"));
+        let sale = [num("16500000"), num("1793000"), num("18315000")];
+        for credited in [false, true] {
+            if credited {
+                let action = invoice
+                    .call::<(), Value>(&mut tx, "action_reverse", ())
+                    .await;
+                let Value::Map(action) = action.unwrap() else {
+                    panic!("Expected a credit note action")
+                };
+                let Some(Value::Int(credit)) = action.get("res_id") else {
+                    panic!("Expected the credit note id")
+                };
+                let credit = model.browse([*credit]).unwrap();
+                let lines = credit.related(&mut tx, "invoice_line_ids").await.unwrap();
+                let part = RawVals::new().set_cell("price_unit", Cell::Decimal(num("400")));
+                lines.write(&mut tx, part).await.unwrap();
+                let day = RawVals::new().set_cell("invoice_date", Cell::Date(d(2024, 3, 20)));
+                credit.write(&mut tx, day).await.unwrap();
+                try_call(&credit, &mut tx, "action_post").await.unwrap();
+            }
+            let options = |report: i64| {
+                json!({"report":report,"companies":[f.company],
+                       "date":{"preset":"custom","from":"2024-01-01","to":"2024-12-31"}})
+            };
+            let taxes = runtime::report_lines(&tx.env(), &mut tx, &options(tax_report)).await;
+            let due = num(if credited { "1075800" } else { "1793000" });
+            assert_eq!(cells(&taxes.unwrap(), "Net Tax Payable")[2], due);
+            let output = runtime::report_lines(&tx.env(), &mut tx, &options(analysis)).await;
+            let output = output.unwrap();
+            assert_eq!(cells(&output, "Customer Invoices"), sale);
+            if credited {
+                let credit = [num("6600000"), num("717200"), num("7326000")];
+                assert_eq!(cells(&output, "Customer Credit Notes"), credit);
+            }
+            // the pivot of the posted invoices
+            let sets = erp_sdk::web::FormattedReadGroupingSets {
+                domain: erp_sdk::domain::Domain::from_json(&json!([
+                    ["move_type", "=", "out_invoice"],
+                    ["state", "=", "posted"]
+                ]))
+                .unwrap(),
+                grouping_sets: vec![vec![]],
+                aggregates: ["amount_untaxed:sum", "amount_tax:sum", "amount_total:sum"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                order: None,
+            };
+            let pivot = model
+                .formatted_read_grouping_sets(&mut tx, sets)
+                .await
+                .unwrap();
+            let Value::Map(row) = &pivot[0][0] else {
+                panic!("Expected one group: {pivot:?}")
+            };
+            for (key, amount) in ["amount_untaxed:sum", "amount_tax:sum", "amount_total:sum"]
+                .into_iter()
+                .zip(sale)
+            {
+                assert_eq!(row.get(key), Some(&Value::Decimal(amount)), "{key}");
+            }
+        }
+        tx.commit().await.unwrap();
     });
 }

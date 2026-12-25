@@ -40,6 +40,15 @@ Install or upgrade `account` through the normal module lifecycle and verified ad
 
 Existing account/journal records remain in place. This foundation requires no accounting-private history migration. If schema sync finds duplicate active source keys in a later imported database, repair the definitions explicitly before retrying; do not disable the index or silently rename records. A serialization failure during concurrent distribution edits is handled by the existing transaction retry boundary.
 
+<a id="exchange-rate-of-a-tax"></a>
+## Exchange rate of a tax
+
+`exchange_rate` says how the tax reaches company currency on a document in another currency: `document` (the default, also when empty) or `tax`, the rate of type `tax` that is valid on the document's `tax_date`, else on its invoice date. See [Rate types](money-currency.md#rate-types) for how long a rate is valid.
+
+For `tax` the invoice line sync calculates each line once more with its price, and the amount of a fixed tax, at the tax rate, and rounds like the company currency. The amounts in the document currency do not change. The tax items store `tax_rate`, `tax_rate_date` (the first day of the rate) and `tax_rate_base`; one item of type `tax_exchange` books the difference from the document rate on the company's exchange gain or loss account. The sync writes these fields and this item as the system and refuses them from everybody else.
+
+`own_tax_rate` tells whether a document has such a tax. While the rate or an account is missing, the tax stays at the document rate and `tax_rate_note` holds the reason, which posting returns as its error. The value at the document rate is converted again only when the amounts, the currency or the accounting date change, like every other item. A credit note linked to an original takes the rate and the amounts from the original's tax items. A document with verified issued tax items keeps those items, so its taxes must use `document`.
+
 <a id="extension-boundaries"></a>
 ## Extension boundaries
 

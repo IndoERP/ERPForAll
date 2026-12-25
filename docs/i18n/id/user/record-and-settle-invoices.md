@@ -8,7 +8,7 @@ kind: "task"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "ab91cc0aecb2ec6f1dab012850327cd65db4779cdccc7ef1d9928377ba02cbe3"
+source_hash: "91d3ff2724a62324ee22b806c3f38b5212ea8311fd795a2009fce0748a8fb13c"
 models: []
 rpc: []
 spec_ids: []
@@ -77,6 +77,38 @@ Setelah persetujuan, sistem memeriksa kembali sisa kuantitas dan nominal saat po
 4. Klik **Register Payment** saat melakukan pembayaran agar jurnal pengeluaran kas/bank tercatat dan status tagihan berubah menjadi **PAID**.
 
 ![Tagihan Pemasok yang sudah diposting mencatat kewajiban utang dan menyediakan aksi Register Payment serta retur pemasok.](../../../assets/user-manual/accounting/vendor-bill-posted.webp)
+
+<a id="tax-at-the-tax-rate"></a>
+## Pajak dengan Kurs Pajak pada Dokumen Mata Uang Asing
+
+Beberapa otoritas pajak menerbitkan kurs sendiri, sering kali setiap minggu. Pajak kemudian terutang dalam mata uang perusahaan menurut kurs tersebut, sedangkan bagian lain dokumen tetap memakai kurs biasa (spot). ERPForAll membukukan pajak dengan kurs pajak dan selisihnya sebagai laba atau rugi selisih kurs, sehingga jumlah tagihan tidak berubah.
+
+**Atur satu kali:**
+
+1. Buka **Accounting → More → Configuration → Taxes**, buka pajaknya, lalu ubah **Exchange Rate** menjadi **Tax rate**. Pajak lain tetap memakai **Rate of the document**.
+2. Pastikan perusahaan memiliki **Exchange gain account** dan **Exchange loss account**.
+3. Jika salah satu akun ini mewajibkan cost center, tambahkan aturannya di **Accounting → More → Configuration → Analytic Assignment Rules**. Item selisih kurs tidak dapat diubah pada dokumen, sehingga tanpa aturan **Confirm** akan ditolak.
+
+**Masukkan setiap kurs baru:** langkah ini dilakukan oleh administrator. Buka **Settings → Reference Data → Currencies**, buka mata uangnya, lalu tambahkan kurs. Isi hari pertama berlakunya kurs pada **Date**, pilih **Tax** sebagai **Rate Type**, dan masukkan nilai yang diterbitkan pada **Company Currency per Unit**, misalnya `16.300`. Kurs berlaku tujuh hari sejak hari pertamanya. Jika otoritas pajak memperpanjangnya, masukkan lagi dengan hari pertama yang baru.
+
+Faktur USD 1.000 dengan pajak 11%, kurs spot 16.500, dan kurs pajak 16.300 dibukukan sebagai berikut:
+
+| Item jurnal | USD | Mata uang perusahaan |
+| --- | ---: | ---: |
+| Piutang, debit | 1.110,00 | 18.315.000 |
+| Pendapatan, kredit | 1.000,00 | 16.500.000 |
+| Pajak, kredit (1.000 × 16.300 × 11%) | 110,00 | 1.793.000 |
+| Laba selisih kurs, kredit | 0,00 | 22.000 |
+
+Tagihan pemasok mencerminkan item yang sama di sisi sebaliknya. Jika kurs pajak lebih tinggi daripada kurs spot, selisihnya menjadi rugi. **Invoice Analysis** menampilkannya sebagai **Exchange Difference on Taxes** dan memasukkannya ke dalam total.
+
+Setelah draf disimpan, dokumen menampilkan **Tax Date** dan, di bawah baris faktur, kurs beserta hari pertamanya, dasar pengenaan pajak, dan pajak dalam mata uang perusahaan. Tanggal pajak hanya menentukan kurs pajak. Kosongkan untuk memakai tanggal faktur, atau isi hari pajak terutang. Item selisih kurs mengikuti baris dan tanggal pajak, sehingga tidak dapat Anda ubah. Untuk mengubah draf seperti ini menjadi entri jurnal, hapus pajaknya terlebih dahulu. Jika dokumen terposting dikembalikan ke draf, tanggal pajak yang semula kosong menjadi kosong lagi dan mengikuti tanggal faktur yang baru.
+
+**Jika kurs belum ada atau sudah kedaluwarsa**, draf menampilkan pada **Missing for the Tax** mata uang dan hari yang memerlukan kurs serta tempat administrator menambahkannya, dan **Confirm** ditolak dengan teks yang sama. ERPForAll tidak pernah memakai kurs spot atau kurs pajak lama sebagai pengganti. Setelah kursnya ada, konfirmasi lagi. Hal yang sama terjadi jika perusahaan belum memiliki akun laba atau rugi selisih kurs.
+
+**Nota kredit** atas dokumen tersebut memakai kurs dokumen asalnya, berapa pun kurs hari ini, dan mengembalikan pajaknya secara proporsional. Nota kredit yang menuntaskan dokumen mengembalikan sisanya secara persis. Nota kredit tanpa dokumen asal memakai tanggal pajaknya sendiri. Uang muka pesanan dan dokumen akhirnya masing-masing memakai kurs menurut tanggal pajaknya sendiri.
+
+Pajak dalam mata uang perusahaan dihitung dan dibulatkan per baris. Mintalah konsultan pajak Anda memastikan bahwa pembulatan ini diterima. ERPForAll tidak mengunduh kurs, tidak mencetak kurs pajak pada faktur, tidak membandingkan pajak dengan faktur pajak yang Anda terima, tidak menerapkan dasar pengenaan pajak nilai lain, dan tidak memeriksa tanggal pajak terhadap tanggal kunci.
 
 <a id="batch-followups-recurring"></a>
 ## Pembayaran Massal, Penagihan (Follow-Up), dan Entri Berulang

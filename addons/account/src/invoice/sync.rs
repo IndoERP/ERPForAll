@@ -134,6 +134,9 @@ struct Invoice {
     invoice_date: Option<Date>,
     due: Option<Date>,
     date: Option<Date>,
+    tax_date: Option<Date>,
+    own_tax_rate: bool,
+    tax_rate_note: Option<Arc<str>>,
     issued_tax: Option<Arc<erp_sdk::serde_json::Value>>,
     stored: Totals,
 }
@@ -168,6 +171,9 @@ struct Line {
     subtotal: Decimal,
     price_total: Decimal,
     maturity: Option<Date>,
+    tax_rate: Decimal,
+    tax_rate_date: Option<Date>,
+    tax_rate_base: Decimal,
 }
 
 type Allocation = Vec<(Vec<i64>, Decimal)>;
@@ -236,6 +242,9 @@ async fn load_invoices(tx: &mut Transaction, env: &Env, move_ids: &[i64]) -> Res
     let reversal_accounts = moves.cells(tx, "reversal_control_account_id").await?;
     let price_only = moves.cells(tx, "price_only_credit").await?;
     let dates = moves.cells(tx, "date").await?;
+    let tax_dates = moves.cells(tx, "tax_date").await?;
+    let own_tax_rates = moves.cells(tx, "own_tax_rate").await?;
+    let tax_rate_notes = moves.cells(tx, "tax_rate_note").await?;
     let untaxed = moves.cells(tx, "amount_untaxed").await?;
     let taxes = moves.cells(tx, "amount_tax").await?;
     let issued_tax = moves.cells(tx, "issued_tax_items").await?;
@@ -275,6 +284,9 @@ async fn load_invoices(tx: &mut Transaction, env: &Env, move_ids: &[i64]) -> Res
             invoice_date: date(nth(&invoice_dates, i, "invoice_date")?, "invoice_date")?,
             due: date(nth(&dues, i, "invoice_date_due")?, "invoice_date_due")?,
             date: date(nth(&dates, i, "date")?, "date")?,
+            tax_date: date(nth(&tax_dates, i, "tax_date")?, "tax_date")?,
+            own_tax_rate: flag(nth(&own_tax_rates, i, "own_tax_rate")?, "own_tax_rate")?,
+            tax_rate_note: text(nth(&tax_rate_notes, i, "tax_rate_note")?, "tax_rate_note")?,
             issued_tax: match nth(&issued_tax, i, "issued_tax_items")? {
                 Cell::Json(value) => Some(value.clone()),
                 Cell::Null => None,
@@ -372,6 +384,9 @@ async fn load_lines(tx: &mut Transaction, env: &Env, invoices: &[Invoice]) -> Re
         "price_subtotal",
         "price_total",
         "date_maturity",
+        "tax_rate",
+        "tax_rate_date",
+        "tax_rate_base",
     ] {
         columns.insert(field, found.cells(tx, field).await?);
     }
@@ -417,6 +432,9 @@ async fn load_lines(tx: &mut Transaction, env: &Env, invoices: &[Invoice]) -> Re
             subtotal: amount(cell("price_subtotal", i)?, "price_subtotal")?,
             price_total: amount(cell("price_total", i)?, "price_total")?,
             maturity: date(cell("date_maturity", i)?, "date_maturity")?,
+            tax_rate: amount(cell("tax_rate", i)?, "tax_rate")?,
+            tax_rate_date: date(cell("tax_rate_date", i)?, "tax_rate_date")?,
+            tax_rate_base: amount(cell("tax_rate_base", i)?, "tax_rate_base")?,
         });
     }
     Ok(lines)
@@ -642,6 +660,7 @@ pub(super) async fn verify_issued_tax(tx: &mut Transaction, env: &Env, mid: i64)
 type TaxGroups<'a> = BTreeMap<InvoiceTaxKey, (Decimal, Arc<str>, Option<&'a Line>)>;
 
 mod historical_tax;
+mod tax_rate;
 
 /// A price correction uses the entire line adjustment as its tax base. Keep
 /// zero units on the item itself so linked orders retain their billed quantity.
@@ -714,6 +733,7 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
         } else {
             BTreeMap::new()
         };
+    let mut own_rates = tax_rate::load(tx, env, &invoices, &lines, &repartitions).await?;
     let items = unchecked(&env.records("account.move.line")?);
     let mut creates = Vec::new();
     let mut deletes = Vec::new();
@@ -761,6 +781,7 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                     increment,
                 },
             )?;
+            let own_shares = own_rates.line(invoice, line, &defs, &repartitions, &increments)?;
             untaxed = total(untaxed, result.total_excluded)?;
             let base_account = line.account.ok_or_else(|| {
                 Error::invariant(format!("invoice line {} has no account", line.id))
@@ -794,6 +815,7 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                             Vec::new()
                         },
                     );
+                    own_rates.add(invoice, &key, part, own_shares.get(&rep.id))?;
                     let slot = by_key
                         .entry(key)
                         .or_insert_with(|| (Decimal::ZERO, label.clone(), source));
@@ -862,12 +884,14 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
         if mode == SyncMode::ValidateIssuedTax {
             continue;
         }
+        own_rates.give_back(invoice, &increments)?;
         // Repartition, account and effective analytic allocation identify generated tax items.
         let mut tax_total = Decimal::ZERO;
         let mut kept = BTreeSet::new();
         for (key, (amount, label, dimension_source)) in &by_key {
             let (rep, account, _) = key;
-            if amount.is_zero() {
+            let own = own_rates.item(invoice, key);
+            if amount.is_zero() && own.as_ref().is_none_or(tax_rate::OwnRate::is_zero) {
                 continue;
             }
             tax_total = total(tax_total, *amount)?;
@@ -878,7 +902,14 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                     kept.insert(line.id);
                     let mut update = RawVals::new();
                     if invoice.issued_tax.is_none() {
-                        amounts_in(&mut update, line, invoice, amount_currency, reconvert);
+                        tax_rate::update_item(
+                            &mut update,
+                            line,
+                            invoice,
+                            amount_currency,
+                            reconvert,
+                            own.as_ref(),
+                        );
                     }
                     if line.partner != ledger_partner {
                         update.insert(
@@ -887,11 +918,16 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                         );
                     }
                     if !update.is_empty() {
-                        items.browse([line.id])?.write(tx, update).await?;
+                        let mut item = items.browse([line.id])?;
+                        // only the system writes a tax rate on an item (`moves/line.rs`)
+                        if own.is_some() || !line.tax_rate.is_zero() {
+                            item = item.sudo(true);
+                        }
+                        item.write(tx, update).await?;
                     }
                 }
-                None => creates.push(
-                    RawVals::new()
+                None => {
+                    let vals = RawVals::new()
                         .set_cell(
                             "analytic_account_id",
                             dimension_source
@@ -910,8 +946,12 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                         .set_cell("account_id", Cell::Id(*account))
                         .set_cell("tax_repartition_line_id", Cell::Id(*rep))
                         .set_cell("partner_id", ledger_partner.map_or(Cell::Null, Cell::Id))
-                        .set_cell("amount_currency", Cell::Decimal(amount_currency)),
-                ),
+                        .set_cell("amount_currency", Cell::Decimal(amount_currency));
+                    match own {
+                        Some(own) => own_rates.create(&own, vals, amount_currency),
+                        None => creates.push(vals),
+                    }
+                }
             }
         }
         deletes.extend(
@@ -930,6 +970,9 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
     if !creates.is_empty() {
         items.create(tx, std::mem::take(&mut creates)).await?;
     }
+    own_rates
+        .book(tx, env, &invoices, &lines, &reconverted)
+        .await?;
     let term_dues = sync_terms(
         tx,
         env,
@@ -950,10 +993,14 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
             .copied()
             .or_else(|| due_date(invoice))
             .filter(|due| invoice.due != Some(*due));
-        if due.is_none() && header_matches(&invoice.stored, *untaxed, *tax, amount_total) {
+        let rate = own_rates.header(invoice);
+        if due.is_none()
+            && rate.is_empty()
+            && header_matches(&invoice.stored, *untaxed, *tax, amount_total)
+        {
             continue;
         }
-        let mut vals = RawVals::new()
+        let mut vals = rate
             .set_cell("amount_untaxed", Cell::Decimal(*untaxed))
             .set_cell("amount_tax", Cell::Decimal(*tax))
             .set_cell("amount_total", Cell::Decimal(amount_total))
