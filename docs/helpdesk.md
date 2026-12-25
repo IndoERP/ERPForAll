@@ -24,6 +24,30 @@ has filters for approaching SLA deadlines and overdue
 customer updates. **Reporting → Resolution history** preserves previous resolution cycles
 when a customer reopens a ticket.
 
+### Let employees submit their own tickets
+
+Turn on **Accept employee tickets** on a team, for example an IT or HR desk, and every internal user
+of its company can submit tickets to it. They need no Helpdesk role: **Helpdesk → My Support Tickets**
+appears in their menu while the company has such a team. **Accept portal tickets** stays a separate
+choice, so customers and employees each see only the teams meant for them.
+
+The employee is the ticket's **Reporter**. A user without a contact gets one with the first ticket,
+with the user's name and email address. Employees see the tickets they report, with the public
+conversation and its files. Internal notes, the agents' lists and other people's tickets stay closed
+to them. An employee's reply carries their name, an agent's reads **Support**.
+
+To let a colleague take part, an agent adds them under **Shared with** on the ticket. The colleague
+finds it in **My Support Tickets** and can answer it. Reopening and rating stay with the reporter, who
+alone gets the answers by email. The list offers internal users who have a contact, so someone without
+one submits a ticket of their own first. Someone who left must be removed before the list accepts
+another change. The ticket's history keeps every change of the list. Following a ticket in the chatter
+gives no access to this screen. On a ticket with named portal contacts, only those contacts have
+access, so list the reporter too.
+
+Turning the option off stops new tickets and closes the team's shared tickets to the colleagues. The
+reporters keep theirs. The menu entry goes away with the company's last such team: from then on,
+send a reporter the **Customer ticket link** from the customer conversation.
+
 ## Customer communication
 
 Selecting **Helpdesk** in [Advanced setup](install.md#guided-setup-and-database-manager) installs the ERP application. For the separate customer frontend, follow the [portal integration guide](../integrations/portal/README.md). Verify access with a portal user linked to a contact in the ticket company.

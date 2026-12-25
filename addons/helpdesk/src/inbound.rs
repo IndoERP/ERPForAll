@@ -213,11 +213,14 @@ pub(crate) async fn notify_customer(
                 &[&partner, &company],
             )
             .await?;
+        let env = ticket.env().sudo(true);
+        // An employee finds the answer through the menu, which is there while a team accepts them.
+        let menu = env.records("res.company")?.browse([company])?;
+        let employees = menu.cell(tx, "helpdesk_employee_tickets").await? == Cell::Bool(true);
         for row in users {
             let uid = UserId::new(row.try_get(0).map_err(|_| bad())?)?;
-            if tx
-                .user_has_group(&ticket.env().sudo(true), uid, "base.group_portal")
-                .await?
+            if tx.user_has_group(&env, uid, "base.group_portal").await?
+                || (employees && tx.user_has_group(&env, uid, "base.group_user").await?)
             {
                 return Ok(());
             }

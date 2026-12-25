@@ -1300,7 +1300,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "helpdesk/inbound.rs::notify_customer",
         1,
-        "Resolves portal membership for the contacts of this ticket to deliver its notification; no user directory is returned.",
+        "Resolves portal or employee membership for the contacts of this ticket, and whether its company has the employees' menu, to deliver its notification; no user directory is returned.",
     ),
     (
         "helpdesk/inbound/delivery.rs::receive",

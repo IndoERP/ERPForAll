@@ -8,7 +8,8 @@
       <list string="Support teams">
         <field name="name"/>
         <field name="company_id"/>
-        <field name="portal_enabled"/>
+        <field name="portal_enabled" width="[200px]"/>
+        <field name="employee_enabled" width="[200px]"/>
         <field name="active"/>
       </list>
     </field>
@@ -21,6 +22,7 @@
         <field name="name"/>
         <field name="company_id"/>
         <field name="portal_enabled"/>
+        <field name="employee_enabled"/>
         <field name="active"/>
         <field name="member_ids" widget="many2many_tags" readonly="1"/>
         <field name="timezone"/>

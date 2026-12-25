@@ -21,6 +21,8 @@ pub struct Team {
     pub active: bool,
     #[field(boolean, string = "Accept portal tickets", default = false)]
     pub portal_enabled: bool,
+    #[field(boolean, string = "Accept employee tickets", default = false)]
+    pub employee_enabled: bool,
     #[field(
         many2many,
         comodel = "res.users",
@@ -209,6 +211,26 @@ pub struct Ticket {
         ondelete = "restrict"
     )]
     pub partner_id: Option<RecId>,
+    /// Employees who may read and answer the ticket besides its reporter. The chatter's followers
+    /// cannot say this: agents follow the tickets they work on.
+    #[field(
+        many2many,
+        comodel = "res.partner",
+        relation = "helpdesk_ticket_shared_rel",
+        column1 = "ticket_id",
+        column2 = "partner_id",
+        tracking = true,
+        copy = false,
+        string = "Shared with"
+    )]
+    pub shared_partner_ids: Vec<RecId>,
+    /// Shows the share on the form only where it has an effect.
+    #[field(
+        boolean,
+        related = "team_id.employee_enabled",
+        string = "Team accepts employee tickets"
+    )]
+    pub team_employee_enabled: bool,
     /// Billing organization when the reporter was linked. Moving a contact to another customer
     /// organization must never grant its supervisors access to an existing support case.
     #[field(

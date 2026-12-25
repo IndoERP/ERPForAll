@@ -1,0 +1,603 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Employees without a Helpdesk role use the reporter's screen in the teams that accept them.
+use super::*;
+use erp_addon_mail::{Body, PostRequest, Posted};
+use erp_orm::{ApiKeyId, MethodAllow, ModelAllow, PrincipalBuilder, Scope};
+use erp_testkit::TestDb;
+use std::collections::BTreeSet;
+
+const NOTE: &str = "Suspected misuse, do not tell the reporter.";
+
+struct World {
+    _db: TestDb,
+    orm: Orm,
+    /// Accepts employees only.
+    desk: i64,
+    /// Accepts portal accounts only.
+    support: i64,
+    /// A company of the colleague without any team for employees.
+    branch: i64,
+    /// Made as in Settings: without a contact.
+    writer: i64,
+    colleague: (i64, i64),
+    agent: (i64, i64),
+    customer: (i64, i64),
+}
+
+async fn employee(
+    tx: &mut Transaction,
+    login: &str,
+    companies: &[i64],
+    group: i64,
+    contact: Cell,
+) -> i64 {
+    let members = companies
+        .iter()
+        .map(|id| RecId::from_real(*id).unwrap())
+        .collect();
+    create(
+        tx,
+        "res.users",
+        RawVals::new()
+            .set_cell("login", Cell::Str(login.into()))
+            .set_cell("name", Cell::Str(login.into()))
+            .set_cell("partner_id", contact)
+            .set_cell("company_id", Cell::Id(companies[0]))
+            .set_commands("company_ids", [Command::Set(members)])
+            .set_commands(
+                "group_ids",
+                [Command::Set(vec![RecId::from_real(group).unwrap()])],
+            ),
+    )
+    .await
+}
+
+async fn contact(tx: &mut Transaction, name: &str) -> i64 {
+    create(
+        tx,
+        "res.partner",
+        RawVals::new().set_cell("name", Cell::Str(name.into())),
+    )
+    .await
+}
+
+async fn world() -> World {
+    let (db, installed) = common::installed(&["helpdesk"], false).await;
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let company = xid(&mut tx, "base", "main_company").await;
+    common::ensure_admin(&mut tx, company).await;
+    let currency = xid(&mut tx, "base", "USD").await;
+    let internal = xid(&mut tx, "base", "group_user").await;
+    let portal = xid(&mut tx, "base", "group_portal").await;
+    let agents = xid(&mut tx, "helpdesk", "group_helpdesk_agent").await;
+    let support = xid(&mut tx, "helpdesk", "team_support").await;
+    let desk = create(
+        &mut tx,
+        "helpdesk.team",
+        RawVals::new()
+            .set_cell("name", Cell::Str("IT desk".into()))
+            .set_cell("company_id", Cell::Id(company))
+            .set_cell("employee_enabled", Cell::Bool(true)),
+    )
+    .await;
+    let branch = create(
+        &mut tx,
+        "res.company",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Branch".into()))
+            .set_cell("currency_id", Cell::Id(currency)),
+    )
+    .await;
+    let writer = employee(&mut tx, "writer", &[company], internal, Cell::Null).await;
+    let known = contact(&mut tx, "colleague").await;
+    let both = [company, branch];
+    let colleague = (
+        employee(&mut tx, "colleague", &both, internal, Cell::Id(known)).await,
+        known,
+    );
+    let known = contact(&mut tx, "agent").await;
+    let agent = (
+        employee(&mut tx, "agent", &[company], agents, Cell::Id(known)).await,
+        known,
+    );
+    let org = contact(&mut tx, "Customer").await;
+    let customer = user(&mut tx, "customer", company, org, portal).await;
+    tx.commit().await.unwrap();
+    drop(tx);
+    let orm = common::policy_orm(&db, &installed).await;
+    World {
+        _db: db,
+        orm,
+        desk,
+        support,
+        branch,
+        writer,
+        colleague,
+        agent,
+        customer,
+    }
+}
+
+impl World {
+    /// Submit one ticket to the employees' team as the writer.
+    async fn ticket(&self) -> i64 {
+        let mut tx = start(&self.orm, self.writer).await;
+        let created = submit(&mut tx, self.desk).await.unwrap();
+        tx.commit().await.unwrap();
+        created["id"].as_i64().unwrap()
+    }
+
+    /// Change one record as the superuser.
+    async fn set(&self, model: &str, id: i64, field: &'static str, value: Cell) {
+        let mut tx = erp_testkit::begin_audited_fixture(&self.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        browse(&tx, model, id)
+            .write(&mut tx, RawVals::new().set_cell(field, value))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+}
+
+/// To this user the ticket does not exist: not in their list and not by its address.
+async fn unseen(orm: &Orm, uid: i64, ticket: i64) {
+    let mut tx = start(orm, uid).await;
+    assert!(listed(&mut tx, "tickets").await.is_empty());
+    let refused = call(&mut tx, "portal_detail", &[("ticket_id", ticket.into())])
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Access);
+}
+
+fn browse(tx: &Transaction, model: &str, id: i64) -> Records {
+    tx.env().records(model).unwrap().browse([id]).unwrap()
+}
+
+/// The ids under `key` ("tickets" or "teams") on the caller's own screen.
+async fn listed(tx: &mut Transaction, key: &str) -> BTreeSet<i64> {
+    let index = call(tx, "portal_index", &[("before_id", 0.into())])
+        .await
+        .unwrap();
+    index[key]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_i64().unwrap())
+        .collect()
+}
+
+/// The update with this text, wherever it stands: updates of the same second have no fixed order.
+fn update<'a>(detail: &'a Json, body: &str) -> &'a Json {
+    let events = detail["events"].as_array().unwrap();
+    events.iter().find(|event| event["body"] == body).unwrap()
+}
+
+async fn submit(tx: &mut Transaction, team: i64) -> erp_fields::Result<Json> {
+    call(
+        tx,
+        "portal_create",
+        &[
+            ("team_id", team.into()),
+            ("subject", "Broken laptop".into()),
+            ("body", "The screen stays dark.".into()),
+        ],
+    )
+    .await
+}
+
+async fn reply(
+    tx: &mut Transaction,
+    method: &str,
+    ticket: i64,
+    body: &str,
+) -> erp_fields::Result<Json> {
+    call(
+        tx,
+        method,
+        &[
+            ("ticket_id", ticket.into()),
+            ("body", body.into()),
+            ("filename", "steps.txt".into()),
+            ("content", "YWI=".into()),
+        ],
+    )
+    .await
+}
+
+/// Share the ticket with exactly these contacts, as its form does.
+async fn share(tx: &mut Transaction, ticket: i64, with: &[i64]) -> erp_fields::Result<()> {
+    let with = with
+        .iter()
+        .map(|id| RecId::from_real(*id).unwrap())
+        .collect();
+    browse(tx, "helpdesk.ticket", ticket)
+        .write(
+            tx,
+            RawVals::new().set_commands("shared_partner_ids", [Command::Set(with)]),
+        )
+        .await
+}
+
+#[test]
+fn an_employee_submits_a_ticket_and_reaches_only_their_own() {
+    common::run(|| async {
+        let w = world().await;
+
+        // Each audience is offered, and may use, only the teams that accept it.
+        for (uid, open, closed) in [
+            (w.writer, w.desk, w.support),
+            (w.customer.0, w.support, w.desk),
+        ] {
+            let mut tx = start(&w.orm, uid).await;
+            assert_eq!(listed(&mut tx, "teams").await, BTreeSet::from([open]));
+            let refused = submit(&mut tx, closed).await.unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::Validation);
+        }
+        // The first ticket gives the writer a contact, which reports the later ones too.
+        let ticket = w.ticket().await;
+        let own = BTreeSet::from([ticket, w.ticket().await]);
+        let id = ("ticket_id", Value::Int(ticket));
+        let mut tx = start(&w.orm, w.agent.0).await;
+        let reporters = tx
+            .query(
+                "SELECT count(*),count(DISTINCT t.partner_id),min(p.name) FROM helpdesk_ticket t
+                 JOIN res_users u ON u.partner_id=t.partner_id JOIN res_partner p ON p.id=t.partner_id
+                 WHERE u.id=$1",
+                &[&w.writer],
+            )
+            .await
+            .unwrap();
+        let reporters: (i64, i64, String) = (
+            reporters[0].get(0),
+            reporters[0].get(1),
+            reporters[0].get(2),
+        );
+        assert_eq!(reporters, (2, 1, "writer".to_owned()));
+
+        // The agent answers it, although the writer has no email address.
+        let record = browse(&tx, "helpdesk.ticket", ticket);
+        let note: Posted = record
+            .call(
+                &mut tx,
+                "message_post",
+                (PostRequest::new(Body::Text(NOTE.into())),),
+            )
+            .await
+            .unwrap();
+        let answer = reply(&mut tx, "agent_reply", ticket, "Bring it to the desk.")
+            .await
+            .unwrap();
+        let file = update(&answer, "Bring it to the desk.")["files"][0]["id"]
+            .as_i64()
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // The reporter reads the public conversation and nothing else of Helpdesk.
+        let mut tx = start(&w.orm, w.writer).await;
+        assert_eq!(listed(&mut tx, "tickets").await, own);
+        let detail = call(&mut tx, "portal_detail", std::slice::from_ref(&id))
+            .await
+            .unwrap()
+            .to_string();
+        assert!(detail.contains("Bring it to the desk."), "{detail}");
+        assert!(!detail.contains(NOTE), "{detail}");
+        assert_eq!(
+            call(
+                &mut tx,
+                "portal_file",
+                &[id.clone(), ("file_id", file.into())]
+            )
+            .await
+            .unwrap(),
+            "YWI="
+        );
+        for record in [
+            browse(&tx, "mail.message", note.message_id),
+            browse(&tx, "helpdesk.ticket", ticket),
+            browse(&tx, "helpdesk.team", w.desk),
+        ] {
+            assert!(!record.has_access(&mut tx, Operation::Read).await.unwrap());
+        }
+        drop(tx);
+
+        // To a colleague the ticket does not exist, in any call.
+        let mut tx = start(&w.orm, w.colleague.0).await;
+        assert!(listed(&mut tx, "tickets").await.is_empty());
+        let followed = browse(&tx, "helpdesk.ticket", ticket)
+            .call::<_, ()>(&mut tx, "follow", (vec![w.colleague.1], None::<Vec<i64>>))
+            .await
+            .unwrap_err();
+        assert_eq!(followed.kind(), ErrorKind::Access);
+        let text = [
+            ("body", Value::from("Let me in.")),
+            ("filename", "".into()),
+            ("content", "".into()),
+        ];
+        for (method, more) in [
+            ("portal_detail", vec![]),
+            ("public_history", vec![("before_id", Value::Int(1))]),
+            ("portal_file", vec![("file_id", file.into())]),
+            ("portal_reply", text.to_vec()),
+            ("portal_reopen", vec![]),
+            ("portal_rate", vec![("stars", 5.into())]),
+            ("agent_detail", vec![]),
+            ("agent_reply", text.to_vec()),
+        ] {
+            let args = [vec![id.clone()], more].concat();
+            let refused = call(&mut tx, method, &args).await.unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::Access, "{method}: {refused}");
+        }
+        drop(tx);
+
+        // A contact of another company cannot report here. The refusal names the remedy.
+        w.set(
+            "res.partner",
+            w.colleague.1,
+            "company_id",
+            Cell::Id(w.branch),
+        )
+        .await;
+        let mut tx = start(&w.orm, w.colleague.0).await;
+        let refused = submit(&mut tx, w.desk).await.unwrap_err().to_string();
+        assert!(refused.contains("clear the contact's company"), "{refused}");
+        drop(tx);
+
+        // Closing the team stops new tickets; the reporter keeps the one they have.
+        w.set(
+            "helpdesk.team",
+            w.desk,
+            "employee_enabled",
+            Cell::Bool(false),
+        )
+        .await;
+        let mut tx = start(&w.orm, w.writer).await;
+        assert!(listed(&mut tx, "teams").await.is_empty());
+        assert_eq!(listed(&mut tx, "tickets").await, own);
+        assert_eq!(
+            submit(&mut tx, w.desk).await.unwrap_err().kind(),
+            ErrorKind::Validation
+        );
+        let replied = reply(&mut tx, "portal_reply", ticket, "It works again.")
+            .await
+            .unwrap();
+        assert_eq!(update(&replied, "It works again.")["author"], "writer");
+        drop(tx);
+
+        // An answer would now reach nobody: the writer has no email address and no menu.
+        let mut tx = start(&w.orm, w.agent.0).await;
+        let refused = reply(&mut tx, "agent_reply", ticket, "Is it solved?")
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::UserError, "{refused}");
+    });
+}
+
+#[test]
+fn a_colleague_takes_part_in_a_ticket_an_agent_shares_with_them() {
+    common::run(|| async {
+        let w = world().await;
+        let ticket = w.ticket().await;
+        let id = ("ticket_id", Value::Int(ticket));
+
+        // Agents follow the tickets they work on and keep doing so when they lose the role, so
+        // following opens nothing.
+        let mut tx = start(&w.orm, w.agent.0).await;
+        browse(&tx, "helpdesk.ticket", ticket)
+            .call::<_, ()>(
+                &mut tx,
+                "follow",
+                (vec![w.agent.1, w.colleague.1], None::<Vec<i64>>),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        for uid in [w.agent.0, w.colleague.0] {
+            unseen(&w.orm, uid, ticket).await;
+        }
+
+        // The share is for employees. The refusal names the contact, since it can also be a
+        // colleague who left after the share. The ticket's history keeps who got it.
+        let mut tx = start(&w.orm, w.agent.0).await;
+        let refused = share(&mut tx, ticket, &[w.colleague.1, w.customer.1])
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Validation, "{refused}");
+        assert!(refused.to_string().contains("customer"), "{refused}");
+        drop(tx);
+        let mut tx = start(&w.orm, w.agent.0).await;
+        share(&mut tx, ticket, &[w.colleague.1]).await.unwrap();
+        tx.commit().await.unwrap();
+        let logged = tx
+            .query(
+                "SELECT tracking::text FROM mail_message WHERE model='helpdesk.ticket' AND res_id=$1
+                 AND tracking IS NOT NULL ORDER BY id DESC LIMIT 1",
+                &[&ticket],
+            )
+            .await
+            .unwrap();
+        let logged: String = logged[0].get(0);
+        assert!(logged.contains("colleague"), "{logged}");
+        drop(tx);
+
+        let mut tx = start(&w.orm, w.colleague.0).await;
+        assert_eq!(listed(&mut tx, "tickets").await, BTreeSet::from([ticket]));
+        let detail = call(&mut tx, "portal_detail", std::slice::from_ref(&id))
+            .await
+            .unwrap();
+        assert_eq!(detail["can_reply"], true);
+        assert_eq!(detail["can_reopen"], false);
+        assert_eq!(detail["can_rate"], false);
+        reply(&mut tx, "portal_reply", ticket, "Mine does the same.")
+            .await
+            .unwrap();
+        for (method, more) in [
+            ("portal_reopen", vec![]),
+            ("portal_rate", vec![("stars", Value::Int(5))]),
+        ] {
+            let args = [vec![id.clone()], more].concat();
+            let refused = call(&mut tx, method, &args).await.unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::Access, "{method}: {refused}");
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // Nobody takes the colleague's words for the reporter's.
+        for (uid, method) in [(w.writer, "portal_detail"), (w.agent.0, "agent_detail")] {
+            let mut tx = start(&w.orm, uid).await;
+            let detail = call(&mut tx, method, std::slice::from_ref(&id))
+                .await
+                .unwrap();
+            assert_eq!(
+                update(&detail, "Mine does the same.")["author"],
+                "colleague"
+            );
+        }
+
+        // The share opens nothing in a team closed to employees or on a ticket with named
+        // contacts.
+        for (model, id, field, closed) in [
+            ("helpdesk.team", w.desk, "employee_enabled", false),
+            ("helpdesk.ticket", ticket, "portal_named_only", true),
+        ] {
+            w.set(model, id, field, Cell::Bool(closed)).await;
+            unseen(&w.orm, w.colleague.0, ticket).await;
+            w.set(model, id, field, Cell::Bool(!closed)).await;
+        }
+        let mut tx = start(&w.orm, w.agent.0).await;
+        share(&mut tx, ticket, &[]).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        unseen(&w.orm, w.colleague.0, ticket).await;
+
+        // Nor does it open anything to a former employee who keeps a portal account.
+        let mut tx = start(&w.orm, w.agent.0).await;
+        share(&mut tx, ticket, &[w.colleague.1]).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = erp_testkit::begin_audited_fixture(&w.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let portal = xid(&mut tx, "base", "group_portal").await;
+        let portal = Command::Set(vec![RecId::from_real(portal).unwrap()]);
+        browse(&tx, "res.users", w.colleague.0)
+            .write(&mut tx, RawVals::new().set_commands("group_ids", [portal]))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        unseen(&w.orm, w.colleague.0, ticket).await;
+    });
+}
+
+/// The labels of the Helpdesk menus `env` may see.
+async fn menus(tx: &mut Transaction, env: &Env) -> Vec<String> {
+    let tree = call_on(
+        tx,
+        env.records("ir.ui.menu").unwrap(),
+        "erp_load_web_menus",
+        &[],
+    )
+    .await
+    .unwrap();
+    tree["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|node| node["module"] == "helpdesk")
+        .map(|node| node["label"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_screen_is_in_the_menu_where_a_team_accepts_employees() {
+    common::run(|| async {
+        let w = world().await;
+        let mut tx = start(&w.orm, w.colleague.0).await;
+        let env = tx.env();
+        assert_eq!(
+            menus(&mut tx, &env).await,
+            ["Helpdesk", "My Support Tickets"]
+        );
+        let elsewhere = env.with_company(w.branch).unwrap();
+        assert!(menus(&mut tx, &elsewhere).await.is_empty());
+
+        // The agents' list stays closed, whatever address the employee types.
+        let list = xid(&mut tx, "helpdesk", "action_tickets").await;
+        let list = browse(&tx, "ir.actions.act_window", list);
+        let version = [("wire_major", Value::Int(1))];
+        let refused = call_on(&mut tx, list, "erp_load_web_action_views", &version)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Access, "{refused}");
+        drop(tx);
+
+        // The screen learns whom it serves, so it can call an employee the reporter.
+        for (uid, params) in [
+            (w.colleague.0, serde_json::json!({"employee": true})),
+            (w.customer.0, serde_json::json!({})),
+        ] {
+            let mut tx = start(&w.orm, uid).await;
+            let screen = xid(&mut tx, "helpdesk", "portal_tickets_action").await;
+            let screen = browse(&tx, "ir.actions.client", screen);
+            let opened = call_on(&mut tx, screen, "erp_load_web_client_action", &version)
+                .await
+                .unwrap();
+            assert_eq!(opened["result"]["params"], params, "{opened}");
+        }
+
+        let mut tx = start(&w.orm, w.agent.0).await;
+        let env = tx.env();
+        assert_eq!(
+            menus(&mut tx, &env).await,
+            ["Helpdesk", "Tickets", "Board", "My Support Tickets"]
+        );
+        drop(tx);
+
+        // The screen is for the person: a key that acts for them stays out.
+        let tx = start(&w.orm, w.colleague.0).await;
+        let person = tx.env().principal().clone();
+        drop(tx);
+        let everything = Scope::builder(ApiKeyId::new(7).unwrap(), "key")
+            .models(ModelAllow::All)
+            .methods(MethodAllow::All)
+            .build()
+            .unwrap();
+        let key = PrincipalBuilder::user(UserId::new(w.colleague.0).unwrap())
+            .companies(person.companies().allowed().to_vec())
+            .resolution(person.resolution().as_ref().clone())
+            .scope(everything)
+            .build()
+            .unwrap();
+        let mut tx = w
+            .orm
+            .begin_opts(BeginOptions::for_principal(key))
+            .await
+            .unwrap();
+        let refused = call(&mut tx, "portal_index", &[("before_id", 0.into())])
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("Sign in"), "{refused}");
+        drop(tx);
+
+        w.set(
+            "helpdesk.team",
+            w.desk,
+            "employee_enabled",
+            Cell::Bool(false),
+        )
+        .await;
+        for (uid, seen) in [
+            (w.colleague.0, &[][..]),
+            (w.agent.0, &["Helpdesk", "Tickets", "Board"][..]),
+        ] {
+            let mut tx = start(&w.orm, uid).await;
+            let env = tx.env();
+            assert_eq!(menus(&mut tx, &env).await, seen);
+        }
+    });
+}

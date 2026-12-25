@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Public ticket projection. A portal account gets no general ticket, update, or file CRUD.
+//! Public ticket projection. Portal accounts and employees get no general ticket, update, or file CRUD.
 //! Every portal read, write and download resolves the current contact, mandate and company.
 mod correspondence;
+mod employees;
 mod models;
 mod original_files;
 mod work_statement;
@@ -50,7 +51,7 @@ pub(crate) async fn append_public(
     ticket: &Records,
     kind: &str,
     body: &str,
-    reference: Option<&str>,
+    author: Option<&str>,
 ) -> Result<i64> {
     bounded(body, MAX_BODY, "a public message")?;
     let id = ticket.ensure_one()?.int()?;
@@ -65,8 +66,8 @@ pub(crate) async fn append_public(
         )
         .set_cell("kind", Cell::Str(kind.into()))
         .set_cell("body", Cell::Str(body.trim().into()));
-    if let Some(reference) = reference {
-        values = values.set_cell("reference", Cell::Str(reference.into()));
+    if let Some(author) = author {
+        values = values.set_cell("public_author", Cell::Str(author.into()));
     }
     public_env(ticket.env(), company)?
         .records("helpdesk.update")?
@@ -115,48 +116,83 @@ impl Permissions {
     }
 }
 
+/// The person at the reporter's screen: a portal contact or an employee.
 struct Customer {
     company: i64,
-    partner: i64,
+    /// Only an employee can be without a contact, until their first ticket.
+    partner: Option<i64>,
+    name: String,
+    employee: bool,
     env: Env,
 }
 
 impl Customer {
     async fn identify(tx: &mut Transaction, env: &Env) -> Result<Self> {
         let principal = env.principal();
+        let employee = tx.has_group(env, "base.group_user").await?;
         if principal.kind() != PrincipalKind::User
             || principal.actor().is_some()
             || principal.scope().is_some()
-            || !tx.has_group(env, "base.group_portal").await?
+            || !(employee || tx.has_group(env, "base.group_portal").await?)
         {
-            return Err(Error::access("Sign in with a customer portal account."));
+            return Err(Error::access("Sign in with a portal or employee account."));
         }
         let company = tx.companies(env).await?.first().ok_or_else(denied)?.get();
         let uid = env.uid();
         let rows = tx
             .query(
-                "SELECT u.partner_id::bigint FROM res_users u JOIN res_company_users_rel r
-                 ON r.user_id=u.id AND r.cid=$2 WHERE u.id=$1 AND u.active",
+                "SELECT u.partner_id::bigint,COALESCE(p.name,NULLIF(trim(u.name),''),u.login)::text
+                 FROM res_users u JOIN res_company_users_rel r ON r.user_id=u.id AND r.cid=$2
+                 LEFT JOIN res_partner p ON p.id=u.partner_id WHERE u.id=$1 AND u.active",
                 &[&uid, &company],
             )
             .await?;
-        let partner = rows
-            .first()
-            .ok_or_else(denied)?
-            .try_get(0)
-            .map_err(|_| invalid_row())?;
+        let row = rows.first().ok_or_else(denied)?;
+        let partner: Option<i64> = row.try_get(0).map_err(|_| invalid_row())?;
+        if partner.is_none() && !employee {
+            return Err(invalid_row());
+        }
         Ok(Self {
             company,
             partner,
+            name: row.try_get(1).map_err(|_| invalid_row())?,
+            employee,
             env: public_env(env, company)?,
         })
+    }
+
+    /// The contact that reports their tickets. A user made in Settings has none, so the first
+    /// ticket makes it. Two first tickets at once both write the user: the later call runs again
+    /// and finds the contact.
+    async fn reporter(&self, tx: &mut Transaction) -> Result<i64> {
+        if let Some(id) = self.partner {
+            return Ok(id);
+        }
+        let user = self.env.records("res.users")?.browse([self.env.uid()])?;
+        let email = user.cell(tx, "email").await?;
+        let contact = self
+            .env
+            .records("res.partner")?
+            .create(
+                tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("name", Cell::Str(self.name.as_str().into()))
+                        .set_cell("email", email),
+                ],
+            )
+            .await?
+            .int()?;
+        user.write(tx, RawVals::new().set_cell("partner_id", Cell::Id(contact)))
+            .await?;
+        Ok(contact)
     }
 
     async fn visible(&self, tx: &mut Transaction, before: i64, id: i64) -> Result<Vec<Json>> {
         let rows = tx
             .query(
                 include_str!("portal/visible.sql"),
-                &[&self.company, &self.partner, &before, &id],
+                &[&self.company, &self.partner, &before, &id, &self.employee],
             )
             .await?;
         rows.into_iter()
@@ -194,16 +230,19 @@ fn actions() -> Result<Vec<ClientActionDecl>> {
             |env, tx, params| {
                 Box::pin(async move {
                     let customer = Customer::identify(tx, env).await?;
-                    if params.is_empty() {
-                        return Ok(Default::default());
+                    let mut params = params.clone();
+                    if !params.is_empty() {
+                        let id = params
+                            .get("ticket_id")
+                            .and_then(Json::as_i64)
+                            .filter(|_| params.len() == 1)
+                            .ok_or_else(denied)?;
+                        customer.ticket(tx, id).await?;
                     }
-                    let id = params
-                        .get("ticket_id")
-                        .and_then(Json::as_i64)
-                        .filter(|_| params.len() == 1)
-                        .ok_or_else(denied)?;
-                    customer.ticket(tx, id).await?;
-                    Ok(params.clone())
+                    if customer.employee {
+                        params.insert("employee".into(), json!(true));
+                    }
+                    Ok(params)
                 })
             },
         )?
@@ -363,15 +402,17 @@ pub(crate) async fn attach_public(
     Ok(())
 }
 
+/// Answer as `customer`, or as the agent when there is none.
 async fn reply(
     tx: &mut Transaction,
     ticket: &Records,
-    agent: bool,
+    customer: Option<&Customer>,
     permissions: Permissions,
     body: &str,
     filename: &str,
     content: String,
 ) -> Result<Value> {
+    let agent = customer.is_none();
     tx.savepoint(async |tx| {
         bounded(body, MAX_BODY, "a reply")?;
         ticket.lock_for_update(tx, true).await?;
@@ -384,7 +425,8 @@ async fn reply(
             ticket,
             if agent { "agent" } else { "customer" },
             body,
-            None,
+            // A portal account answers as the customer, an employee under their own name.
+            customer.filter(|c| c.employee).map(|c| c.name.as_str()),
         )
         .await?;
         attach_public(tx, ticket, id, filename, content).await?;
@@ -412,8 +454,9 @@ impl Ticket {
         }
         let mut items = customer.visible(tx, before_id, 0).await?;
         let next = page_cursor(&mut items)?;
-        let rows=tx.query("SELECT jsonb_build_object('id',id,'name',name) FROM helpdesk_team WHERE company_id=$1 AND active AND portal_enabled ORDER BY name,id",
-            &[&customer.company]).await?;
+        let rows=tx.query("SELECT jsonb_build_object('id',id,'name',name) FROM helpdesk_team WHERE company_id=$1 AND active
+            AND CASE WHEN $2 THEN employee_enabled ELSE portal_enabled END ORDER BY name,id",
+            &[&customer.company,&customer.employee]).await?;
         let teams: Vec<Json> = rows
             .into_iter()
             .map(|r| r.try_get(0).map_err(|_| invalid_row()))
@@ -474,13 +517,20 @@ impl Ticket {
         let customer = Customer::identify(tx, this.env()).await?;
         bounded(&subject, 255, "a subject")?;
         bounded(&body, MAX_BODY, "a description")?;
-        let rows=tx.query("SELECT id FROM helpdesk_team WHERE id=$1 AND company_id=$2 AND active AND portal_enabled FOR SHARE",&[&team_id,&customer.company]).await?;
+        let rows = tx
+            .query(
+                "SELECT id FROM helpdesk_team WHERE id=$1 AND company_id=$2 AND active
+            AND CASE WHEN $3 THEN employee_enabled ELSE portal_enabled END FOR SHARE",
+                &[&team_id, &customer.company, &customer.employee],
+            )
+            .await?;
         if rows.is_empty() {
             return Err(Error::validation("Choose an available support team."));
         }
+        let reporter = customer.reporter(tx).await?;
         let values = RawVals::new()
             .set_cell("team_id", Cell::Id(team_id))
-            .set_cell("partner_id", Cell::Id(customer.partner))
+            .set_cell("partner_id", Cell::Id(reporter))
             .set_cell("company_id", Cell::Id(customer.company))
             .set_cell("name", Cell::Str(subject.trim().into()))
             .set_cell("description", Cell::Str(body.trim().into()));
@@ -507,7 +557,16 @@ impl Ticket {
         if !permissions.reply {
             return Err(denied());
         }
-        reply(tx, &ticket, false, permissions, &body, &filename, content).await
+        reply(
+            tx,
+            &ticket,
+            Some(&customer),
+            permissions,
+            &body,
+            &filename,
+            content,
+        )
+        .await
     }
 
     #[method]
@@ -524,7 +583,7 @@ impl Ticket {
         reply(
             tx,
             &ticket,
-            true,
+            None,
             Permissions::REPORTER,
             &body,
             &filename,

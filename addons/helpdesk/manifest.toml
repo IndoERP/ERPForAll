@@ -1,6 +1,6 @@
 name = "Helpdesk"
 summary = "Support teams, customer tickets, service commitments and after-sales follow-up"
-version = "1.8.3"
+version = "1.9.0"
 license = "MIT OR Apache-2.0"
 author = "ERPForAll"
 category = "Services"

@@ -122,7 +122,7 @@ async fn reporter_organization(
         && owner != company
     {
         return Err(Error::validation(
-            "Choose a customer belonging to the ticket's company.",
+            "The ticket's contact belongs to another company. Choose another contact, or ask an administrator to clear the contact's company.",
         ));
     }
     let org = partner.related(tx, "commercial_partner_id").await?;
@@ -679,6 +679,25 @@ impl Ticket {
                     return Err(Error::validation(
                         "Choose routing tags belonging to the selected team.",
                     ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A portal contact gets nothing from the share, so it is refused instead of ignored. The
+    /// refusal names the contact, which can also be a colleague who left after the share.
+    #[constrains("shared_partner_ids")]
+    async fn _check_shared(this: &RecordSet<Ticket>, tx: &mut Transaction) -> Result<()> {
+        for ticket in this.as_records().iter() {
+            for contact in ticket.related(tx, "shared_partner_ids").await?.iter() {
+                if contact.cell(tx, "partner_share").await? == Cell::Bool(true) {
+                    let Cell::Str(name) = contact.cell(tx, "display_name").await? else {
+                        return Err(Error::invariant("A contact has no display name."));
+                    };
+                    return Err(Error::validation(format!(
+                        "Remove {name} from Shared with: this contact has no active internal user."
+                    )));
                 }
             }
         }
