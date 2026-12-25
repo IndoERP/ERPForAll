@@ -738,3 +738,17 @@ async fn refresh_regular_access_groups(tx: &mut Transaction, _from: &SemverVersi
         .call::<(), ()>(tx, "_apply_group_regular", ())
         .await
 }
+
+/// A rate of type `tax` is valid for a week, as the data file says for a new database. The type is
+/// `noupdate` data, so an existing database does not get it from there.
+#[erp_sdk::migration(addon = "base", version = "1.37", stage = post)]
+async fn tax_rates_expire(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
+    tx.execute(
+        "UPDATE res_currency_rate_type SET validity_days = 7 \
+         WHERE code = 'tax' AND validity_days IS NULL",
+        &[],
+    )
+    .await?;
+    tx.invalidate_model("res.currency.rate.type", Some(&["validity_days"]))
+        .await
+}

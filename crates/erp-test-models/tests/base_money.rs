@@ -1757,12 +1757,11 @@ async fn typed_lookup_stays_inside_its_type() {
         .unwrap();
     let error = tax.snapshot(usd, eur).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::UserError);
-    assert!(
-        error.message().ends_with("Rate type: tax."),
-        "{}",
-        error.message()
+    assert_eq!(
+        error.message(),
+        "No exchange rate of type tax is valid for EUR on 2026-01-10. Add it under Settings > \
+         Reference Data > Currencies."
     );
-    assert!(error.message().contains("EUR"), "{}", error.message());
 
     let unknown = typed_book(&mut tx, root, "2026-01-10", "nope", &[usd])
         .await
@@ -1856,6 +1855,192 @@ async fn date_rule_and_fallback_come_from_the_type() {
     .await
     .unwrap();
     assert_eq!(used(&on), (dec("4.0"), RateOrigin::Preceding));
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
+
+/// The first and the last day of a weekly tax rate, and the days around them.
+#[tokio::test]
+async fn a_rate_is_valid_from_its_date_for_the_days_of_its_type() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let usd = currency(&mut tx, "USD", "0.01").await;
+    let eur = currency(&mut tx, "EUR", "0.01").await;
+    let root = company(&mut tx, "RootCorp", usd, None).await;
+    for (code, value) in [("tax", "0.50"), ("closing", "0.60"), ("spot", "0.70")] {
+        typed_rate(&mut tx, code, eur, Some(root), "2026-12-07", value)
+            .await
+            .unwrap();
+    }
+    let shared = typed_rate(&mut tx, "tax", eur, None, "2026-12-14", "0.55")
+        .await
+        .unwrap();
+    let days = tx
+        .env()
+        .records("res.currency.rate.type")
+        .unwrap()
+        .browse([type_id(&mut tx, "tax").await.get()])
+        .unwrap();
+    days.write(
+        &mut tx,
+        RawVals::new().set_cell("validity_days", Cell::Int(7)),
+    )
+    .await
+    .unwrap();
+    for (on, code, expected) in [
+        ("2026-12-06", "tax", None),
+        ("2026-12-07", "tax", Some("0.50")),
+        ("2026-12-13", "tax", Some("0.50")),
+        // an expired rate of the company does not hide a valid shared one
+        ("2026-12-14", "tax", Some("0.55")),
+        ("2026-12-20", "tax", Some("0.55")),
+        ("2026-12-21", "tax", None),
+        // a type without validity days keeps its last rate
+        ("2027-12-31", "closing", Some("0.60")),
+        ("2027-12-31", "spot", Some("0.70")),
+    ] {
+        let found = typed_book(&mut tx, root, on, code, &[usd, eur])
+            .await
+            .unwrap()
+            .snapshot(usd, eur);
+        match expected {
+            Some(rate) => assert_eq!(
+                found.unwrap().rates().unwrap().1.rate(),
+                dec(rate),
+                "{code} on {on}"
+            ),
+            None => assert_eq!(
+                found.unwrap_err().message(),
+                format!(
+                    "No exchange rate of type tax is valid for EUR on {on}. Add it under \
+                     Settings > Reference Data > Currencies."
+                )
+            ),
+        }
+    }
+    // an extended rate is entered again with its new first day
+    typed_rate(&mut tx, "tax", eur, None, "2026-12-21", "0.55")
+        .await
+        .unwrap();
+    let extended = typed_book(&mut tx, root, "2026-12-27", "tax", &[usd, eur])
+        .await
+        .unwrap()
+        .snapshot(usd, eur)
+        .unwrap();
+    let (_, used) = extended.rates().unwrap();
+    assert_eq!(used.rate(), dec("0.55"));
+    assert_ne!(used.rate_id(), Some(shared.get()));
+
+    let refused = tx
+        .savepoint(async |tx| {
+            days.write(tx, RawVals::new().set_cell("validity_days", Cell::Int(0)))
+                .await?;
+            tx.flush().await
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Validation);
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
+
+/// Official rates are published as company currency for one unit of the foreign currency.
+#[tokio::test]
+async fn a_rate_entered_as_company_currency_per_unit_reads_back_the_same() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let idr = currency(&mut tx, "IDR", "0.01").await;
+    let usd = currency(&mut tx, "USD", "0.01").await;
+    let root = company(&mut tx, "RootCorp", idr, None).await;
+    let rates = tx.env().records("res.currency.rate").unwrap();
+    let vals = |on: &str| {
+        RawVals::new()
+            .set_cell("currency_id", Cell::Id(usd.get()))
+            .set_cell("company_id", Cell::Id(root.get()))
+            .set_cell("name", Cell::Date(day(on)))
+    };
+    let entered = vals("2026-12-07").set_cell("inverse_rate", Cell::Decimal(dec("16300")));
+    let created = rates.create(&mut tx, vec![entered]).await.unwrap();
+    tx.flush().await.unwrap();
+    tx.invalidate_all().await.unwrap();
+    assert_eq!(
+        created.value(&mut tx, "inverse_rate").await.unwrap(),
+        Value::Decimal(dec("16300"))
+    );
+    let env = tx.env();
+    let converted = money::convert(
+        &env,
+        &mut tx,
+        dec("1000"),
+        usd,
+        idr,
+        root,
+        day("2026-12-08"),
+    );
+    assert_eq!(converted.await.unwrap(), dec("16300000"));
+    // what a document shows and calculates with is the entered value, not 16300.00000000001
+    let used = book(
+        &mut tx,
+        root,
+        "2026-12-08",
+        RateDateRule::StrictlyBefore,
+        &[usd, idr],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        used.unit_rate(usd, idr).unwrap(),
+        (dec("16300"), Some(day("2026-12-07")))
+    );
+
+    // a form sends the rate it got back from the entered value along with it
+    created
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("inverse_rate", Cell::Decimal(dec("16314.27"))),
+        )
+        .await
+        .unwrap();
+    tx.flush().await.unwrap();
+    tx.invalidate_all().await.unwrap();
+    assert_eq!(
+        created.value(&mut tx, "inverse_rate").await.unwrap(),
+        Value::Decimal(dec("16314.27"))
+    );
+    // who only knows `rate` stores exactly that, also when the shown inverse comes along
+    created
+        .write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("rate", Cell::Decimal(dec("0.92")))
+                .set_cell("inverse_rate", Cell::Decimal(dec("1.0869565217391"))),
+        )
+        .await
+        .unwrap();
+    tx.flush().await.unwrap();
+    tx.invalidate_all().await.unwrap();
+    assert_eq!(
+        created.value(&mut tx, "rate").await.unwrap(),
+        Value::Decimal(dec("0.92"))
+    );
+
+    for refused in ["0", "-16300", "16314.2712345678901"] {
+        let error = tx
+            .savepoint(async |tx| {
+                rates
+                    .create(
+                        tx,
+                        vec![
+                            vals("2026-12-14")
+                                .set_cell("inverse_rate", Cell::Decimal(dec(refused))),
+                        ],
+                    )
+                    .await
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Validation, "{refused}");
+    }
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }
