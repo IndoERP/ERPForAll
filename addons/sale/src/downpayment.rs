@@ -11,7 +11,7 @@ use crate::order::{SaleOrder, strip_default_context};
 
 pub(super) const POLICY: advance::Policy = advance::Policy {
     customer: true,
-    lines: "SELECT l.id, l.price_total::text,
+    lines: "SELECT l.id, l.price_total, l.price_subtotal,
                    ARRAY(SELECT r.account_tax_id::bigint FROM account_tax_sale_order_line_rel r
                          WHERE r.sale_order_line_id=l.id ORDER BY 1)
             FROM sale_order_line l
@@ -21,13 +21,9 @@ pub(super) const POLICY: advance::Policy = advance::Policy {
                    s.product_uom_id AS unit_id
             FROM sale_invoice_item k JOIN sale_order_line s ON s.id=k.sale_line_id
             WHERE s.is_downpayment",
-    billed: "SELECT COALESCE(SUM(CASE WHEN m.move_type='out_refund' THEN -i.price_total
-                                      ELSE i.price_total END),0)::text
-             FROM sale_invoice_item k JOIN sale_order_line s ON s.id=k.sale_line_id
-             JOIN account_move_line i ON i.id=k.invoice_item_id
-             JOIN account_move m ON m.id=i.move_id
-             WHERE s.order_id=$1 AND NOT COALESCE(s.is_downpayment,false)
-             AND m.id<>$2 AND m.state IN ('draft','posted') AND i.display_type='product'",
+    goods: "SELECT s.order_id, k.invoice_item_id AS item_id, s.id AS line_id
+            FROM sale_invoice_item k JOIN sale_order_line s ON s.id=k.sale_line_id
+            WHERE NOT COALESCE(s.is_downpayment,false)",
 };
 
 #[methods(SaleOrder, addon = "sale")]

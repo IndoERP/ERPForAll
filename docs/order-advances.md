@@ -39,9 +39,19 @@ documents only. Cancellation releases a draft reservation. A linked credit note 
 the advance available. The optional payment status addon counts posted bills and credits,
 including a deposit only once even when it has several items.
 
-Regular documents automatically allocate the open balance against the gross value of goods
-still to bill. **Change proportional deduction** accepts a gross override, including zero,
-up to the smaller of the new document and the open advance. On a purchase order select
+Regular documents deduct the open advance automatically. Each tax combination is deducted on
+its own: the open advance with those taxes, in proportion to the gross goods with the same
+taxes on this document and still to bill on the order, never more than those goods. Goods
+count under the taxes of their order line. For an order of 30.00 with 10% tax and 30.00
+without tax, paid 63.00 in advance, an invoice for only the goods without tax deducts 30.00
+and shows no tax. The 33.00 with tax waits for the taxed goods.
+
+When all goods with the taxes of an advance are billed and part of that advance is still
+open, the next document stops with the amount. Credit that advance, or enter the amount to
+deduct. **Change proportional deduction** accepts a gross override, including zero. It uses
+the advance with the same taxes as the goods first, then advances that have no goods left to
+bill, up to the document total. An advance whose goods are still to be billed is not
+available. The error names the largest possible amount. On a purchase order select
 **Bill goods with deduction** in **Register Deposit** to override the default. Post the advance
 before posting a document that consumes it. A fully covered goods bill may have zero due.
 Cancel an edited advance and recreate it from its order. Cancelled advances release

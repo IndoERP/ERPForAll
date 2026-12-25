@@ -12,7 +12,7 @@ use crate::order::PurchaseOrder;
 
 pub(super) const POLICY: advance::Policy = advance::Policy {
     customer: false,
-    lines: "SELECT l.id, l.price_total::text,
+    lines: "SELECT l.id, l.price_total, l.price_subtotal,
                    ARRAY(SELECT r.account_tax_id::bigint FROM account_tax_purchase_order_line_rel r
                          WHERE r.purchase_order_line_id=l.id ORDER BY 1)
             FROM purchase_order_line l
@@ -20,12 +20,8 @@ pub(super) const POLICY: advance::Policy = advance::Policy {
             ORDER BY l.id",
     links: "SELECT order_id, bill_line_id AS item_id, NULL::bigint AS source_id,
                    NULL::bigint AS unit_id FROM purchase_deposit_item",
-    billed: "SELECT COALESCE(SUM(CASE WHEN m.move_type='in_refund' THEN -i.price_total
-                                      ELSE i.price_total END),0)::text
-             FROM purchase_direct_bill_line k JOIN account_move_line i ON i.id=k.bill_line_id
-             JOIN account_move m ON m.id=i.move_id
-             WHERE k.order_id=$1
-             AND m.id<>$2 AND m.state IN ('draft','posted') AND i.display_type='product'",
+    goods: "SELECT order_id, bill_line_id AS item_id, purchase_line_id AS line_id
+            FROM purchase_direct_bill_line",
 };
 
 #[model(
