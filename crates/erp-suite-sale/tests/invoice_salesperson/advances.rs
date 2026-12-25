@@ -3,7 +3,7 @@
 
 use super::*;
 
-async fn request(
+pub(super) async fn request(
     tx: &mut Transaction,
     company: i64,
     order: &Records,
@@ -43,7 +43,7 @@ async fn request(
 }
 
 /// A 10% tax on `account`, which its own journal items use.
-async fn vat(tx: &mut Transaction, company: i64, sale: bool, account: i64) -> i64 {
+pub(super) async fn vat(tx: &mut Transaction, company: i64, sale: bool, account: i64) -> i64 {
     let group = create(
         tx,
         company,
@@ -80,7 +80,7 @@ async fn vat(tx: &mut Transaction, company: i64, sale: bool, account: i64) -> i6
 }
 
 /// The company account that customer deposits or vendor advances are booked on.
-async fn advance_account(tx: &mut Transaction, company: i64, sale: bool) -> i64 {
+pub(super) async fn advance_account(tx: &mut Transaction, company: i64, sale: bool) -> i64 {
     let rows = tx
         .query(
             "SELECT CASE WHEN $2 THEN customer_deposit_account_id ELSE vendor_advance_account_id END
@@ -93,7 +93,7 @@ async fn advance_account(tx: &mut Transaction, company: i64, sale: bool) -> i64 
 }
 
 /// A confirmed order with one line per (product, quantity, price, tax).
-async fn order_of(
+pub(super) async fn order_of(
     f: &Fixture,
     tx: &mut Transaction,
     sale: bool,
@@ -139,8 +139,8 @@ async fn order_of(
     order
 }
 
-/// A posted advance of `order`, as a percentage or a fixed amount.
-async fn advance(
+/// An advance of `order`, as a percentage or a fixed amount.
+pub(super) async fn draft_advance(
     f: &Fixture,
     tx: &mut Transaction,
     order: &Records,
@@ -150,7 +150,18 @@ async fn advance(
 ) -> Records {
     let wizard = request(tx, f.company, order, sale, method, value).await;
     let action = wizard.call(tx, create_method(sale), ()).await.unwrap();
-    let document = opened(&env_of(tx, f.company), action, "account.move");
+    opened(&env_of(tx, f.company), action, "account.move")
+}
+
+async fn advance(
+    f: &Fixture,
+    tx: &mut Transaction,
+    order: &Records,
+    sale: bool,
+    method: &str,
+    value: i64,
+) -> Records {
+    let document = draft_advance(f, tx, order, sale, method, value).await;
     document
         .call::<(), ()>(tx, "action_post", ())
         .await
@@ -158,7 +169,7 @@ async fn advance(
     document
 }
 
-fn create_method(sale: bool) -> &'static str {
+pub(super) fn create_method(sale: bool) -> &'static str {
     if sale {
         "action_create_invoices"
     } else {
@@ -168,7 +179,7 @@ fn create_method(sale: bool) -> &'static str {
 
 /// The draft invoice or bill for everything left on `order`, with the default deduction or an
 /// entered one.
-async fn regular(
+pub(super) async fn regular(
     f: &Fixture,
     tx: &mut Transaction,
     order: &Records,
@@ -198,7 +209,7 @@ async fn regular(
 }
 
 /// The items of a draft for goods with (`taxed`) or without a tax.
-async fn goods(tx: &mut Transaction, document: &Records, taxed: bool) -> Records {
+pub(super) async fn goods(tx: &mut Transaction, document: &Records, taxed: bool) -> Records {
     tx.flush().await.unwrap();
     let rows = tx
         .query(
@@ -219,7 +230,7 @@ async fn goods(tx: &mut Transaction, document: &Records, taxed: bool) -> Records
 }
 
 /// Change the items of a draft on its form.
-async fn change(
+pub(super) async fn change(
     tx: &mut Transaction,
     document: &Records,
     commands: impl IntoIterator<Item = Command>,
@@ -265,11 +276,11 @@ async fn deducted(tx: &mut Transaction, document: &Records) -> [Decimal; 4] {
     [0, 1, 2, 3].map(|column| rows[0].get::<_, Decimal>(column).normalize())
 }
 
-fn dec(value: &str) -> Decimal {
+pub(super) fn dec(value: &str) -> Decimal {
     value.parse().unwrap()
 }
 
-async fn amount(tx: &mut Transaction, rec: &Records, field: &str, expected: i64) {
+pub(super) async fn amount(tx: &mut Transaction, rec: &Records, field: &str, expected: i64) {
     assert_eq!(
         rec.cell(tx, field).await.unwrap(),
         Cell::Decimal(Decimal::from(expected)),
@@ -337,120 +348,6 @@ fn cancelled_advance_cannot_be_restored_after_its_limit_is_reused() {
             amount(&mut tx, &order, "advance_invoiced", total).await;
             assert_eq!(old.cell(&mut tx, "state").await.unwrap(), text("cancel"));
         }
-        tx.rollback().await.unwrap();
-    });
-}
-
-#[test]
-fn foreign_vendor_advance_clears_at_its_original_value_when_the_rate_changes() {
-    run(async {
-        let f = setup().await;
-        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
-        let env = env_of(&tx, f.company);
-        let company = env
-            .records("res.company")
-            .unwrap()
-            .browse([f.company])
-            .unwrap();
-        let home = company
-            .related(&mut tx, "currency_id")
-            .await
-            .unwrap()
-            .int()
-            .unwrap();
-        let eur = xmlid(&mut tx, "base", "EUR").await;
-        let foreign = if home == eur {
-            xmlid(&mut tx, "base", "USD").await
-        } else {
-            eur
-        };
-        let today = erp_addon_base::company_calendar::business_date(&mut tx, f.company)
-            .await
-            .unwrap();
-        // Ledger conversion uses the last spot rate strictly before each entry date.
-        let yesterday = erp_fields::Date::from_days(today.days() - 1);
-        let tomorrow = erp_fields::Date::from_days(today.days() + 1);
-        env.records("res.currency")
-            .unwrap()
-            .browse([foreign])
-            .unwrap()
-            .write(&mut tx, RawVals::new().set_cell("active", Cell::Bool(true)))
-            .await
-            .unwrap();
-        for (currency, day, rate) in [
-            (home, yesterday, 1),
-            (foreign, yesterday, 2),
-            (foreign, today, 3),
-        ] {
-            create(
-                &mut tx,
-                f.company,
-                "res.currency.rate",
-                RawVals::new()
-                    .set_cell("name", Cell::Date(day))
-                    .set_cell("rate", Cell::Decimal(Decimal::from(rate)))
-                    .set_cell("currency_id", Cell::Id(currency))
-                    .set_cell("company_id", Cell::Id(f.company)),
-            )
-            .await;
-        }
-        let order = confirmed_purchase(
-            &f,
-            &mut tx,
-            RawVals::new().set_cell("currency_id", Cell::Id(foreign)),
-        )
-        .await;
-        let wizard = request(&mut tx, f.company, &order, false, "fixed", 30).await;
-        let advance = opened(
-            &env,
-            wizard
-                .call(&mut tx, "action_create_bill", ())
-                .await
-                .unwrap(),
-            "account.move",
-        );
-        advance
-            .call::<(), ()>(&mut tx, "action_post", ())
-            .await
-            .unwrap();
-        let bill = opened(
-            &env,
-            order
-                .call(&mut tx, "action_create_vendor_bill", ())
-                .await
-                .unwrap(),
-            "account.move",
-        );
-        bill.write(
-            &mut tx,
-            RawVals::new()
-                .set_cell("date", Cell::Date(tomorrow))
-                .set_cell("invoice_date", Cell::Date(tomorrow)),
-        )
-        .await
-        .unwrap();
-        bill.call::<(), ()>(&mut tx, "action_post", ())
-            .await
-            .unwrap();
-        assert_eq!(
-            bill.cell(&mut tx, "currency_id").await.unwrap(),
-            Cell::Id(foreign)
-        );
-        amount(&mut tx, &bill, "amount_total", 90).await;
-        let amounts = tx
-            .query(
-                "SELECT sum(l.balance) FILTER (WHERE l.account_id=c.vendor_advance_account_id),
-                count(*) FILTER (WHERE l.display_type='advance_exchange'),
-                sum(l.balance) FILTER (WHERE l.display_type='advance_exchange')
-                FROM account_move_line l JOIN res_company c ON c.id=l.company_id
-                WHERE l.move_id IN ($1,$2)",
-                &[&advance.ids()[0], &bill.ids()[0]],
-            )
-            .await
-            .unwrap();
-        assert_eq!(amounts[0].get::<_, Decimal>(0), Decimal::ZERO);
-        assert_eq!(amounts[0].get::<_, i64>(1), 2);
-        assert_eq!(amounts[0].get::<_, Decimal>(2), Decimal::ZERO);
         tx.rollback().await.unwrap();
     });
 }

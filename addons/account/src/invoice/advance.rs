@@ -159,8 +159,47 @@ impl Policy {
             .create(tx, vec![vals])
             .await?;
         tx.flush().await?;
-        Ok(())
+        check_taxes(tx, order.env(), &[document]).await
     }
+}
+
+/// Tax on the advance account itself cannot keep the booked value of a foreign advance.
+async fn check_taxes(tx: &mut Transaction, env: &Env, documents: &[i64]) -> Result<()> {
+    let used = tx
+        .query(
+            "SELECT DISTINCT t.account_tax_id::bigint, l.account_id
+             FROM account_advance_request r JOIN account_move m ON m.id=r.move_id
+             JOIN res_company c ON c.id=m.company_id AND c.currency_id<>m.currency_id
+             JOIN account_move_line l ON l.move_id=m.id
+             JOIN account_move_line_account_tax_rel t ON t.account_move_line_id=l.id
+             WHERE r.move_id=ANY($1)",
+            &[&documents],
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok((
+                row.try_get(0).map_err(decode)?,
+                row.try_get(1).map_err(decode)?,
+            ))
+        })
+        .collect::<Result<Vec<(i64, i64)>>>()?;
+    let ids = used.iter().map(|(tax, _)| *tax).collect();
+    let (taxes, parts, _) = super::sync::load_taxes(tx, env, &ids).await?;
+    for part in parts {
+        if !part.factor.is_zero()
+            && used.iter().any(|(tax, account)| {
+                *tax == part.tax && part.account.unwrap_or(*account) == *account
+            })
+            && let Some((tax, label)) = taxes.get(&part.tax)
+            && !tax.amount.is_zero()
+        {
+            return Err(Error::user(format!(
+                "Give the tax {label} its own account on its invoice and refund lines before using it on an advance in a foreign currency."
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Order-specific SQL projections, supplied by the owning addon. No user text is SQL.
@@ -169,11 +208,15 @@ pub struct Policy {
     pub customer: bool,
     /// Rows (id, price_total, price_subtotal, tax_ids) of regular lines for order $1.
     pub lines: &'static str,
-    /// Rows (order_id, item_id, source_id, unit_id) of advance items only.
+    /// Rows (order_id, item_id, source_id, unit_id) of advance items only. The source names the
+    /// advance an item belongs to; an order's items without a source are one pool.
     pub links: &'static str,
     /// Rows (order_id, item_id, line_id) of invoice and bill items for regular lines.
     pub goods: &'static str,
 }
+
+/// The advance that each new item draws from, in the order of the items.
+pub type Sources = Vec<Option<i64>>;
 
 #[derive(Default, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
@@ -209,9 +252,6 @@ impl Portion {
             .set_cell("name", Cell::Str(description.into()))
             .set_cell("account_id", Cell::Id(self.key.account))
             .set_cell("quantity", Cell::Decimal(quantity));
-        if let Some(source) = self.key.source {
-            item.insert("sale_line_id".into(), Cell::Id(source));
-        }
         if let Some(unit) = self.key.unit {
             item.insert("product_uom_id".into(), Cell::Id(unit));
         }
@@ -231,7 +271,8 @@ pub struct Balance {
     pub paid: Decimal,
     /// Gross deductions less reversed deductions.
     pub deducted: Decimal,
-    remaining: BTreeMap<Key, Decimal>,
+    /// Oldest advance first: posted ones by accounting date, then drafts.
+    remaining: Vec<(Key, Decimal)>,
 }
 
 impl Balance {
@@ -404,7 +445,7 @@ impl Policy {
                           WHERE r.account_move_line_id=l.id ORDER BY 1),
                     l.price_total, m.move_type IN ('out_refund','in_refund'),
                     CASE WHEN m.state='posted' THEN m.amount_total-m.amount_residual END,
-                    m.state='draft'
+                    m.state='draft', m.date
              FROM ({}) k JOIN account_move_line l ON l.id=k.item_id
              JOIN account_move m ON m.id=l.move_id
              WHERE k.order_id=$1 AND (m.state='posted' OR (NOT $2 AND m.state='draft'))
@@ -416,10 +457,12 @@ impl Policy {
         let mut moves = BTreeSet::new();
         let mut items = Vec::new();
         let mut counted = BTreeSet::new();
+        let mut remaining = BTreeMap::<Key, (Option<(bool, Option<Date>, i64)>, Decimal)>::new();
         for row in rows {
             let document: i64 = row.try_get(0).map_err(decode)?;
+            let item: i64 = row.try_get(1).map_err(decode)?;
             moves.insert(document);
-            items.push(row.try_get::<_, i64>(1).map_err(decode)?);
+            items.push(item);
             let key = Key {
                 source: row.try_get(2).map_err(decode)?,
                 unit: row.try_get(3).map_err(decode)?,
@@ -428,10 +471,11 @@ impl Policy {
             };
             let gross: Decimal = row.try_get(6).map_err(decode)?;
             let refund: bool = row.try_get(7).map_err(decode)?;
+            let draft: bool = row.try_get(9).map_err(decode)?;
             let signed = if refund { -gross } else { gross };
             if gross > Decimal::ZERO {
                 balance.invoiced = balance.invoiced.checked_add(signed).ok_or_else(range)?;
-                if refund && row.try_get::<_, bool>(9).map_err(decode)? {
+                if refund && draft {
                     balance.pending_refunds = balance
                         .pending_refunds
                         .checked_add(gross)
@@ -448,9 +492,19 @@ impl Policy {
             } else {
                 balance.deducted = balance.deducted.checked_sub(signed).ok_or_else(range)?;
             }
-            let entry = balance.remaining.entry(key).or_default();
-            *entry = entry.checked_add(signed).ok_or_else(range)?;
+            let (since, amount) = remaining.entry(key).or_default();
+            *amount = amount.checked_add(signed).ok_or_else(range)?;
+            if gross > Decimal::ZERO && !refund {
+                let age = (draft, row.try_get(10).map_err(decode)?, item);
+                *since = Some(since.map_or(age, |known| known.min(age)));
+            }
         }
+        let mut remaining: Vec<_> = remaining.into_iter().collect();
+        remaining.sort_by_key(|(_, (since, _))| *since);
+        balance.remaining = remaining
+            .into_iter()
+            .map(|(key, (_, amount))| (key, amount))
+            .collect();
         readable(
             tx,
             &env.records("account.move")?.browse(moves)?,
@@ -518,7 +572,8 @@ impl Policy {
             let entry = weights.entry(key).or_default();
             *entry = entry.checked_add(amount).ok_or_else(range)?;
         }
-        portions(tx, env, inc, spread(weights, gross, inc)?).await
+        let shares = allocate(&weights.values().copied().collect::<Vec<_>>(), gross, inc)?;
+        portions(tx, env, inc, weights.into_keys().zip(shares).collect()).await
     }
 
     /// The part of each open advance item that a regular document uses.
@@ -527,7 +582,7 @@ impl Policy {
         tx: &mut Transaction,
         order: &Records,
         document: &Records,
-        remaining: BTreeMap<Key, Decimal>,
+        remaining: Vec<(Key, Decimal)>,
         inc: &Increment,
         requested: Option<Decimal>,
     ) -> Result<Vec<(Key, Decimal)>> {
@@ -538,14 +593,9 @@ impl Policy {
             let left = &mut groups.entry(taxes.clone()).or_default().left;
             *left = left.checked_add(*amount).ok_or_else(range)?;
         }
-        let mut advances = BTreeMap::<Vec<i64>, BTreeMap<Key, Decimal>>::new();
-        for (key, amount) in remaining {
+        for (key, amount) in &remaining {
             let open = &mut groups.entry(key.taxes.clone()).or_default().open;
-            *open = open.checked_add(amount).ok_or_else(range)?;
-            advances
-                .entry(key.taxes.clone())
-                .or_default()
-                .insert(key, amount);
+            *open = open.checked_add(*amount).ok_or_else(range)?;
         }
         let billed = tx
             .query(
@@ -586,16 +636,14 @@ impl Policy {
         }
         let total = total(tx, document).await?;
         let (taxes, groups): (Vec<_>, Vec<_>) = groups.into_iter().unzip();
+        let shares = deductions(inc, total, &groups, requested)?;
+        let mut shares: BTreeMap<_, _> = taxes.into_iter().zip(shares).collect();
         let mut used = Vec::new();
-        for (taxes, share) in taxes
-            .iter()
-            .zip(deductions(inc, total, &groups, requested)?)
-        {
-            if let Some(items) = advances.remove(taxes)
-                && !share.is_zero()
-            {
-                used.extend(spread(items, share, inc)?);
-            }
+        for (key, amount) in remaining {
+            let share = shares.entry(key.taxes.clone()).or_default();
+            let part = amount.min(*share);
+            *share -= part;
+            used.push((key, part));
         }
         Ok(used)
     }
@@ -608,32 +656,41 @@ impl Policy {
         order: &Records,
         invoice: Option<&Records>,
         requested: Option<Decimal>,
-    ) -> Result<(Decimal, Vec<Command>)> {
+    ) -> Result<(Decimal, Vec<Command>, Sources)> {
         let id = order.ensure_one()?.int()?;
         let env = order.env();
         let balance = self.balance(tx, env, id, false).await?;
-        if balance.remaining.values().any(|v| *v < Decimal::ZERO) {
+        if balance.remaining.iter().any(|(_, v)| *v < Decimal::ZERO) {
             return Err(Error::user(
                 "Correct the over-applied advance before continuing.",
             ));
         }
         if balance.open().is_zero() && requested.unwrap_or_default().is_zero() {
-            return Ok((Decimal::ZERO, Vec::new()));
+            return Ok((Decimal::ZERO, Vec::new(), Vec::new()));
         }
         let inc = rounding(tx, order).await?;
         let shares = if let Some(document) = invoice {
             self.used(tx, order, document, balance.remaining, &inc, requested)
                 .await?
         } else {
-            balance.remaining.into_iter().collect()
+            balance.remaining
         };
         let gross = sum(shares.iter().map(|(_, value)| *value))?;
         let parts = portions(tx, env, &inc, shares).await?;
+        let sources = parts.iter().map(|part| part.key.source).collect();
         let commands = parts
             .into_iter()
-            .map(|part| Command::create(part.item("Advance applied", invoice.is_some())))
+            .map(|part| {
+                let mut item = part.item("Advance applied", invoice.is_some());
+                if self.customer
+                    && let Some(source) = part.key.source
+                {
+                    item.insert("sale_line_id".into(), Cell::Id(source));
+                }
+                Command::create(item)
+            })
             .collect();
-        Ok((gross, commands))
+        Ok((gross, commands, sources))
     }
 
     /// Append only after ordinary source lines and their native totals exist.
@@ -643,10 +700,9 @@ impl Policy {
         order: &Records,
         document: &Records,
         requested: Option<Decimal>,
-    ) -> Result<usize> {
-        let (gross, items) = self.apply(tx, order, Some(document), requested).await?;
-        let count = items.len();
-        if count > 0 {
+    ) -> Result<Sources> {
+        let (gross, items, sources) = self.apply(tx, order, Some(document), requested).await?;
+        if !items.is_empty() {
             let expected = total(tx, document)
                 .await?
                 .checked_sub(gross)
@@ -656,7 +712,7 @@ impl Policy {
                 .await?;
             check_total(tx, document, expected).await?;
         }
-        Ok(count)
+        Ok(sources)
     }
 }
 
@@ -688,6 +744,12 @@ fn allocate(weights: &[Decimal], gross: Decimal, inc: &Increment) -> Result<Vec<
             "An advance needs positive order value and no negative tax group.",
         ));
     }
+    split(weights, gross, inc)
+}
+
+/// The same for signed weights with a total other than zero.
+fn split(weights: &[Decimal], gross: Decimal, inc: &Increment) -> Result<Vec<Decimal>> {
+    let sum = sum(weights.iter().copied())?;
     let mut boundary = Decimal::ZERO;
     let mut previous = Decimal::ZERO;
     let mut shares = Vec::new();
@@ -702,15 +764,6 @@ fn allocate(weights: &[Decimal], gross: Decimal, inc: &Increment) -> Result<Vec<
         previous = next;
     }
     Ok(shares)
-}
-
-fn spread(
-    weights: BTreeMap<Key, Decimal>,
-    gross: Decimal,
-    inc: &Increment,
-) -> Result<Vec<(Key, Decimal)>> {
-    let shares = allocate(&weights.values().copied().collect::<Vec<_>>(), gross, inc)?;
-    Ok(weights.into_keys().zip(shares).collect())
 }
 
 async fn portions(
@@ -877,7 +930,7 @@ impl Policy {
         &self,
         tx: &mut Transaction,
         order: &Records,
-    ) -> Result<Option<(i64, usize)>> {
+    ) -> Result<Option<(i64, Sources)>> {
         let disposition = order.env().context().get("advance_disposition");
         let id = order.ensure_one()?.int()?;
         let balance = self.balance(tx, order.env(), id, true).await?;
@@ -887,15 +940,14 @@ impl Policy {
         match disposition {
             Some(Value::Str(choice)) if choice.as_ref() == "keep" => Ok(None),
             Some(Value::Str(choice)) if choice.as_ref() == "refund" => {
-                let (gross, items) = self.apply(tx, order, None, None).await?;
-                let count = items.len();
+                let (gross, items, sources) = self.apply(tx, order, None, None).await?;
                 let kind = if self.customer {
                     "out_refund"
                 } else {
                     "in_refund"
                 };
                 let id = document(tx, order, kind, items, gross).await?;
-                Ok(Some((id, count)))
+                Ok(Some((id, sources)))
             }
             _ => Err(Error::user(
                 "This order has an open advance. Choose Cancel and refund or Cancel and keep advance.",
@@ -1008,18 +1060,21 @@ impl Policy {
                 JOIN account_move m ON m.id=i.move_id JOIN {table} o ON o.id=k.order_id
                 WHERE k.order_id=ANY($2) AND (m.state='posted' OR m.id=ANY($1))
              )
-             SELECT 1 FROM items GROUP BY order_id, source_id, account_id, taxes
+             SELECT SUM(CASE WHEN refund THEN -price_total ELSE price_total END)<0
+             FROM items GROUP BY order_id, source_id, account_id, taxes
              HAVING BOOL_OR(invalid AND move_id=ANY($1))
                 OR SUM(CASE WHEN refund THEN -price_total ELSE price_total END)<0
                 OR (SUM(CASE WHEN refund THEN -price_total ELSE price_total END)=0
                     AND SUM(CASE WHEN refund THEN -price_subtotal ELSE price_subtotal END)<>0)
                 OR SUM(CASE WHEN refund THEN -LEAST(price_total,0) ELSE LEAST(price_total,0) END)>0
-             LIMIT 1"
+             ORDER BY 1 DESC LIMIT 1"
         );
-        if !tx.query(&query, &[&ids, &orders]).await?.is_empty() {
-            return Err(Error::validation(
-                "An advance must match its order. Check the posted balance and tax rounding on partial deductions or refunds.",
-            ));
+        if let Some(row) = tx.query(&query, &[&ids, &orders]).await?.first() {
+            return Err(Error::validation(if row.try_get(0).map_err(decode)? {
+                "The posted advance does not cover the amount that this document uses. Post the advance first. If it was deleted, cancelled, credited or already deducted, cancel this document and create it again from the order."
+            } else {
+                "An advance must match its order. Check the posted balance and tax rounding on partial deductions or refunds."
+            }));
         }
         let accounts = tx
             .query(
@@ -1041,7 +1096,8 @@ impl Policy {
             let account = moves.env().records("account.account")?.browse([id])?;
             validate_account(tx, &account, self.customer).await?;
         }
-        self.exchange(tx, moves.env(), &ids, &orders).await
+        check_taxes(tx, moves.env(), &ids).await?;
+        self.release(tx, moves.env(), &ids, &orders).await
     }
 }
 
@@ -1067,45 +1123,69 @@ impl AccountMove {
     }
 }
 
-/// Carry the outstanding amount and its historical company-currency value together.
-/// The last application consumes the exact residual, including earlier rounding.
-fn variance(
-    open: Decimal,
-    carrying: Decimal,
-    applied: Decimal,
-    current: Decimal,
-    inc: &Increment,
-) -> Result<Decimal> {
-    if open.is_zero() || applied.abs() > open.abs() {
+/// The booked value that goes with a part of an open advance. The last part takes the exact rest.
+fn released(open: Decimal, value: Decimal, part: Decimal, inc: &Increment) -> Result<Decimal> {
+    if open.is_zero() || part.abs() > open.abs() {
         return Err(Error::validation(
             "The foreign advance exceeds the available balance.",
         ));
     }
-    let historical = if applied == -open {
-        -carrying
-    } else {
-        round(inc, ratio(carrying, applied, open)?)?
-    };
-    historical.checked_sub(current).ok_or_else(range)
+    if part == -open {
+        return Ok(-value);
+    }
+    round(inc, ratio(value, part, open)?)
+}
+
+/// A deduction, or its return by a credit note, whose company value differs from the document's.
+struct Change {
+    document: i64,
+    order: i64,
+    line: i64,
+    taxes: Vec<i64>,
+    amount: Decimal,
+    value: Decimal,
+    inc: Increment,
+}
+
+/// A journal item that can take the opposite of a change.
+struct Item {
+    id: i64,
+    document: i64,
+    order: Option<i64>,
+    taxes: Vec<i64>,
+    amount: Decimal,
+    balance: Decimal,
+    /// An unedited reversal keeps the value of its original.
+    kept: bool,
 }
 
 impl Policy {
-    /// Add a balanced company-currency pair on the same document. No purchase
-    /// source, goods value, invoice tax, payment term or foreign amount changes.
-    async fn exchange(
+    /// Use foreign advances at their booked value: the goods they pay for keep the rate of the
+    /// advance. Only an advance that is given back has an exchange result.
+    async fn release(
         &self,
         tx: &mut Transaction,
         env: &Env,
         ids: &[i64],
         orders: &[i64],
     ) -> Result<()> {
+        // Only the old rule booked an exchange result on a deduction. It valued the deductions at
+        // the average of the order's advances, so such an order keeps the average.
         let query = format!(
-            "SELECT k.order_id, l.account_id, l.id, l.amount_currency, l.balance,
+            "SELECT k.order_id, l.account_id,
+                    CASE WHEN NOT BOOL_OR(l.price_total<0
+                        AND m.move_type IN ('out_invoice','in_invoice')
+                        AND EXISTS (SELECT 1 FROM account_move_line a
+                                    WHERE a.advance_exchange_source_id=l.id))
+                        OVER (PARTITION BY k.order_id) THEN k.source_id END,
+                    m.id, l.id, l.amount_currency, l.balance,
                     COALESCE((SELECT SUM(a.balance) FROM account_move_line a
                               WHERE a.advance_exchange_source_id=l.id
                                 AND a.account_id=l.account_id),0),
-                    m.state='posted',
-                    (m.move_type IN ('out_invoice','in_invoice'))=(l.price_total>0),
+                    m.state='posted', m.move_type IN ('out_refund','in_refund'), l.price_total>0,
+                    l.analytic_reversal_line_id,
+                    ARRAY(SELECT r.account_tax_id::bigint FROM account_move_line_account_tax_rel r
+                          WHERE r.account_move_line_id=l.id ORDER BY 1),
                     cur.rounding, c.income_currency_exchange_account_id,
                     c.expense_currency_exchange_account_id
              FROM ({}) k JOIN account_move_line l ON l.id=k.item_id
@@ -1114,55 +1194,229 @@ impl Policy {
              JOIN res_currency cur ON cur.id=c.currency_id
              WHERE k.order_id=ANY($2) AND m.currency_id<>c.currency_id
                AND (m.state='posted' OR m.id=ANY($1))
-             ORDER BY 1, 2, 7 DESC, 8 DESC, l.id",
+             ORDER BY k.order_id, m.state='posted' DESC,
+                      (m.move_type IN ('out_invoice','in_invoice'))=(l.price_total>0) DESC,
+                      m.id, l.id",
             self.links
         );
-        let mut running = BTreeMap::<(i64, i64), (Decimal, Decimal)>::new();
-        let mut changed = false;
+        // Open amount and booked value, per advance and for the whole order.
+        let mut advances = BTreeMap::<(i64, i64, Option<i64>), (Decimal, Decimal)>::new();
+        let mut totals = BTreeMap::<(i64, i64), (Decimal, Decimal)>::new();
+        let mut deductions = BTreeMap::<i64, (Decimal, Decimal)>::new();
+        let mut changes = Vec::new();
         for row in tx.query(&query, &[&ids, &orders]).await? {
             let order: i64 = row.try_get(0).map_err(decode)?;
             let account: i64 = row.try_get(1).map_err(decode)?;
-            let source: i64 = row.try_get(2).map_err(decode)?;
-            let amount: Decimal = row.try_get(3).map_err(decode)?;
-            let balance: Decimal = row.try_get(4).map_err(decode)?;
-            let prior: Decimal = row.try_get(5).map_err(decode)?;
-            let posted: bool = row.try_get(6).map_err(decode)?;
-            let funding: bool = row.try_get(7).map_err(decode)?;
-            let (open, carrying) = running.entry((order, account)).or_default();
-            let adjustment = if posted || funding {
-                prior
+            let line: i64 = row.try_get(4).map_err(decode)?;
+            let amount: Decimal = row.try_get(5).map_err(decode)?;
+            let balance: Decimal = row.try_get(6).map_err(decode)?;
+            let exchange: Decimal = row.try_get(7).map_err(decode)?;
+            let posted: bool = row.try_get(8).map_err(decode)?;
+            let refund: bool = row.try_get(9).map_err(decode)?;
+            let positive: bool = row.try_get(10).map_err(decode)?;
+            let original: Option<i64> = row.try_get(11).map_err(decode)?;
+            let inc = Increment::new(row.try_get(13).map_err(decode)?)?;
+            let advance = advances
+                .entry((order, account, row.try_get(2).map_err(decode)?))
+                .or_default();
+            let whole = totals.entry((order, account)).or_default();
+            let value = if posted {
+                if !refund && !positive && exchange.is_zero() {
+                    deductions.insert(line, (amount, balance));
+                }
+                balance.checked_add(exchange).ok_or_else(range)?
+            } else if refund == positive {
+                let value = released(advance.0, advance.1, amount, &inc)?;
+                // The end of the order also clears what an advance credited at the average left.
+                if amount == -whole.0 { -whole.1 } else { value }
+            } else if let Some(&(used, value)) = original.and_then(|id| deductions.get(&id)) {
+                released(used, value, amount, &inc)?
             } else {
-                let inc = Increment::new(row.try_get(8).map_err(decode)?)?;
-                variance(*open, *carrying, amount, balance, &inc)?
+                balance
             };
-            *open = open.checked_add(amount).ok_or_else(range)?;
-            *carrying = carrying
-                .checked_add(balance)
-                .and_then(|v| v.checked_add(adjustment))
-                .ok_or_else(range)?;
-            if posted || adjustment.is_zero() {
+            for open in [advance, whole] {
+                open.0 = open.0.checked_add(amount).ok_or_else(range)?;
+                open.1 = open.1.checked_add(value).ok_or_else(range)?;
+            }
+            let value = value.checked_sub(balance).ok_or_else(range)?;
+            if posted || value.is_zero() {
                 continue;
             }
-            let gain = adjustment > Decimal::ZERO;
-            let other = row
-                .try_get::<_, Option<i64>>(if gain { 9 } else { 10 })
-                .map_err(decode)?
-                .ok_or_else(|| {
-                    Error::user("Configure the company's exchange gain and loss accounts.")
-                })?;
-            let target = env.records("account.account")?.browse([other])?;
-            target.check_access(tx, Operation::Read).await?;
-            let group = if gain { "income" } else { "expense" };
-            if target.cell(tx, "internal_group").await? != Cell::Str(group.into())
-                || target.cell(tx, "active").await? != Cell::Bool(true)
-            {
-                return Err(Error::validation(
-                    "Choose an active exchange gain or loss account.",
-                ));
+            if positive {
+                let account = row
+                    .try_get(if value > Decimal::ZERO { 14 } else { 15 })
+                    .map_err(decode)?;
+                exchange_result(tx, env, line, value, account).await?;
+            } else {
+                changes.push(Change {
+                    document: row.try_get(3).map_err(decode)?,
+                    order,
+                    line,
+                    taxes: row.try_get(12).map_err(decode)?,
+                    amount,
+                    value,
+                    inc,
+                });
             }
-            let uid = env.uid();
-            let written = tx.execute(
-                "INSERT INTO account_move_line (move_id,company_id,journal_id,date,parent_state,
+        }
+        self.cover(tx, changes).await
+    }
+
+    /// Give the goods of the same order the opposite change, so the document stays balanced and
+    /// its tax and amount due stay the same.
+    async fn cover(&self, tx: &mut Transaction, changes: Vec<Change>) -> Result<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let documents: BTreeSet<_> = changes.iter().map(|c| c.document).collect();
+        let documents: Vec<_> = documents.into_iter().collect();
+        let originals = crate::moves::bill_ledger::original_amounts(tx, &documents).await?;
+        let query = format!(
+            "SELECT DISTINCT l.id, l.move_id, k.order_id,
+                    ARRAY(SELECT r.account_tax_id::bigint FROM account_move_line_account_tax_rel r
+                          WHERE r.account_move_line_id=l.id ORDER BY 1),
+                    l.amount_currency, l.balance, abs(l.amount_currency)
+             FROM account_move_line l LEFT JOIN ({}) k ON k.item_id=l.id
+             WHERE l.move_id=ANY($1) AND (l.display_type='payment_term'
+                OR (l.display_type='product' AND k.order_id IS NOT NULL))
+             ORDER BY 7, 1",
+            self.goods
+        );
+        let mut items = Vec::new();
+        for row in tx.query(&query, &[&documents]).await? {
+            let id = row.try_get(0).map_err(decode)?;
+            let amount = row.try_get(4).map_err(decode)?;
+            items.push(Item {
+                id,
+                document: row.try_get(1).map_err(decode)?,
+                order: row.try_get(2).map_err(decode)?,
+                taxes: row.try_get(3).map_err(decode)?,
+                amount,
+                balance: row.try_get(5).map_err(decode)?,
+                kept: originals
+                    .get(&id)
+                    .is_some_and(|o| o.same_item && o.document == amount),
+            });
+        }
+        let values = spread(&changes, &items)?;
+        let (lines, values): (Vec<_>, Vec<_>) = values.into_iter().unzip();
+        let written = tx
+            .execute(
+                "UPDATE account_move_line l SET balance=l.balance+x.value
+                 FROM unnest($1::bigint[],$2::numeric[]) x(id,value)
+                 WHERE l.id=x.id AND l.parent_state='draft'",
+                &[&lines, &values],
+            )
+            .await?;
+        if usize::try_from(written).ok() != Some(lines.len()) {
+            return Err(Error::conflict("The advance changed while posting."));
+        }
+        tx.invalidate_model("account.move.line", None).await
+    }
+}
+
+/// The change of each journal item: the deductions, the goods they pay for and, for what goods
+/// cannot take, the receivable or payable.
+fn spread(changes: &[Change], items: &[Item]) -> Result<BTreeMap<i64, Decimal>> {
+    let mut values = BTreeMap::<i64, Decimal>::new();
+    let mut groups = BTreeMap::<_, (Decimal, Decimal, &Increment)>::new();
+    for change in changes {
+        values.insert(change.line, change.value);
+        let group = groups
+            .entry((change.document, change.order, &change.taxes))
+            .or_insert((Decimal::ZERO, Decimal::ZERO, &change.inc));
+        group.0 = group.0.checked_add(change.amount).ok_or_else(range)?;
+        group.1 = group.1.checked_sub(change.value).ok_or_else(range)?;
+    }
+    let mut rests = BTreeMap::<i64, (Decimal, &Increment)>::new();
+    for ((document, order, taxes), (amount, value, inc)) in groups {
+        let goods = |same: bool| -> Result<(Decimal, Vec<&Item>)> {
+            let goods: Vec<_> = items
+                .iter()
+                .filter(|i| i.document == document && i.order == Some(order))
+                .filter(|i| !same || i.taxes == *taxes)
+                .collect();
+            // Positive when the goods are on the other side of the deduction.
+            let size = sum(goods.iter().map(|i| i.amount))?;
+            let size = if amount > Decimal::ZERO { -size } else { size };
+            Ok((size, goods))
+        };
+        let (mut size, mut targets) = goods(true)?;
+        if size < amount.abs() {
+            (size, targets) = goods(false)?;
+        }
+        let mut rest = value;
+        if size > Decimal::ZERO {
+            let amounts: Vec<_> = targets.iter().map(|i| i.amount).collect();
+            for (item, share) in targets.into_iter().zip(split(&amounts, value, inc)?) {
+                if item.kept {
+                    continue;
+                }
+                let own = values.entry(item.id).or_default();
+                let balance = item.balance.checked_add(*own).ok_or_else(range)?;
+                // An item can lose its whole value, but it stays on its side.
+                let share = if item.amount > Decimal::ZERO {
+                    share.max(-balance)
+                } else {
+                    share.min(-balance)
+                };
+                *own = own.checked_add(share).ok_or_else(range)?;
+                rest = rest.checked_sub(share).ok_or_else(range)?;
+            }
+        }
+        let open = rests.entry(document).or_insert((Decimal::ZERO, inc));
+        open.0 = open.0.checked_add(rest).ok_or_else(range)?;
+    }
+    for (document, (rest, inc)) in rests {
+        if rest.is_zero() {
+            continue;
+        }
+        let terms: Vec<_> = items
+            .iter()
+            .filter(|i| i.document == document && i.order.is_none())
+            .collect();
+        let Some(last) = terms.last() else {
+            return Err(Error::user(
+                "This document has no goods of its order that can take the value of the advance. Create it again from the order.",
+            ));
+        };
+        let amounts: Vec<_> = terms.iter().map(|i| i.amount).collect();
+        if sum(amounts.iter().copied())?.is_zero() {
+            values.insert(last.id, rest);
+            continue;
+        }
+        values.extend(terms.iter().map(|i| i.id).zip(split(&amounts, rest, inc)?));
+    }
+    Ok(values)
+}
+
+/// Book the exchange result of an advance that is given back as a balanced pair on its document.
+async fn exchange_result(
+    tx: &mut Transaction,
+    env: &Env,
+    line: i64,
+    value: Decimal,
+    account: Option<i64>,
+) -> Result<()> {
+    let account = account
+        .ok_or_else(|| Error::user("Configure the company's exchange gain and loss accounts."))?;
+    let target = env.records("account.account")?.browse([account])?;
+    target.check_access(tx, Operation::Read).await?;
+    let group = if value > Decimal::ZERO {
+        "income"
+    } else {
+        "expense"
+    };
+    if target.cell(tx, "internal_group").await? != Cell::Str(group.into())
+        || target.cell(tx, "active").await? != Cell::Bool(true)
+    {
+        return Err(Error::validation(
+            "Choose an active exchange gain or loss account.",
+        ));
+    }
+    let written = tx
+        .execute(
+            "INSERT INTO account_move_line (move_id,company_id,journal_id,date,parent_state,
                     account_id,partner_id,name,sequence,display_type,currency_id,amount_currency,
                     balance,is_storno,quantity,advance_exchange_source_id,
                     create_uid,write_uid,create_date,write_date)
@@ -1174,20 +1428,15 @@ impl Policy {
                  CROSS JOIN LATERAL (VALUES (l.account_id,$2::numeric),
                                              ($3::bigint,-$2::numeric)) x(account,value)
                  WHERE l.id=$1 AND l.parent_state='draft'",
-                &[&source, &adjustment, &other, &uid],
-            ).await?;
-            if written != 2 {
-                return Err(Error::conflict("The advance changed while posting."));
-            }
-            changed = true;
-        }
-        if changed {
-            tx.invalidate_model("account.move.line", None).await?;
-            tx.invalidate_model("account.move", Some(&["line_ids", "posting_line_ids"]))
-                .await?;
-        }
-        Ok(())
+            &[&line, &value, &account, &env.uid()],
+        )
+        .await?;
+    if written != 2 {
+        return Err(Error::conflict("The advance changed while posting."));
     }
+    tx.invalidate_model("account.move.line", None).await?;
+    tx.invalidate_model("account.move", Some(&["line_ids", "posting_line_ids"]))
+        .await
 }
 
 #[cfg(test)]
@@ -1195,27 +1444,77 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exchange_adjustments_clear_the_historical_cost_in_both_directions() {
+    fn an_advance_is_released_at_its_booked_value_until_nothing_is_left() {
         let inc = Increment::unit();
         for sign in [Decimal::ONE, -Decimal::ONE] {
-            let open = sign * Decimal::from(100);
-            let carrying = sign * Decimal::from(1500);
-            let applied = -sign * Decimal::from(25);
-            let current = -sign * Decimal::from(400);
-            let adjustment = variance(open, carrying, applied, current, &inc).unwrap();
-            assert_eq!(adjustment, sign * Decimal::from(25));
-            let remaining = carrying + current + adjustment;
-            let final_value = -sign * Decimal::from(1200);
-            let last = variance(
-                open + applied,
-                remaining,
-                -(open + applied),
-                final_value,
-                &inc,
-            )
-            .unwrap();
-            assert_eq!(remaining + final_value + last, Decimal::ZERO);
+            let (mut open, mut value) = (sign * Decimal::from(3), sign * Decimal::from(1000));
+            for expected in [333, 334, 333] {
+                let part = released(open, value, -sign, &inc).unwrap();
+                assert_eq!(part, -sign * Decimal::from(expected));
+                open -= sign;
+                value += part;
+            }
+            assert_eq!((open, value), (Decimal::ZERO, Decimal::ZERO));
+            assert!(released(open, value, -sign, &inc).is_err());
         }
+    }
+
+    #[test]
+    fn goods_take_the_opposite_of_the_change_and_the_payable_only_the_rest() {
+        let item = |id, order, taxes: &[i64], amount: i64, kept| Item {
+            id,
+            document: 1,
+            order,
+            taxes: taxes.to_vec(),
+            amount: Decimal::from(amount),
+            balance: Decimal::from(amount * 10),
+            kept,
+        };
+        let change = |amount: i64, value: i64| Change {
+            document: 1,
+            order: 1,
+            line: 9,
+            taxes: vec![1],
+            amount: Decimal::from(amount),
+            value: Decimal::from(value),
+            inc: Increment::unit(),
+        };
+        let values = |change: Change, items: &[Item]| -> Vec<(i64, i64)> {
+            let values = spread(&[change], items).unwrap();
+            assert_eq!(sum(values.values().copied()).unwrap(), Decimal::ZERO);
+            values
+                .into_iter()
+                .map(|(id, v)| (id, i64::try_from(v).unwrap()))
+                .collect()
+        };
+        // goods with the same tax, the rounding rest on the largest, none of another order
+        let items = [
+            item(5, None, &[], -170, false),
+            item(1, Some(1), &[1], 10, false),
+            item(2, Some(1), &[1], 20, false),
+            item(3, Some(1), &[], 40, false),
+            item(4, Some(2), &[1], 100, false),
+        ];
+        assert_eq!(values(change(-30, 5), &items), [(1, -2), (2, -3), (9, 5)]);
+        // too few goods with the same tax: all goods of the order
+        assert_eq!(
+            values(change(-35, 7), &items),
+            [(1, -1), (2, -2), (3, -4), (9, 7)]
+        );
+        // an unedited reversal keeps its value, so the payable takes its share
+        let items = [
+            item(5, None, &[], -30, false),
+            item(1, Some(1), &[1], 20, true),
+            item(2, Some(1), &[1], 20, false),
+        ];
+        assert_eq!(values(change(-10, 6), &items), [(2, -3), (5, -3), (9, 6)]);
+        // no item changes sides
+        let items = [
+            item(5, None, &[], -5, false),
+            item(1, Some(1), &[1], 1, false),
+        ];
+        assert_eq!(values(change(-1, 15), &items), [(1, -10), (5, -5), (9, 15)]);
+        assert!(spread(&[change(-1, 15)], &items[1..]).is_err());
     }
 
     fn vat(included: bool) -> TaxDef {

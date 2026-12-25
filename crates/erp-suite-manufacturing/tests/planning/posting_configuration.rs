@@ -332,7 +332,7 @@ fn dated_changes_preserve_prior_accounts_and_immutable_history_under_real_permis
 }
 
 impl Config {
-    async fn purchase(&self, tx: &mut Transaction) -> (Records, Records) {
+    async fn purchase(&self, tx: &mut Transaction, details: RawVals) -> (Records, Records) {
         let supplier = create(
             tx,
             "res.partner",
@@ -342,7 +342,7 @@ impl Config {
         let order = create(
             tx,
             "purchase.order",
-            RawVals::new()
+            details
                 .set_cell("company_id", Cell::Id(self.company))
                 .set_cell("partner_id", Cell::Id(supplier.int().unwrap()))
                 .set_commands(
@@ -522,7 +522,7 @@ fn posting_rules_share_loss_destinations_across_transfers_scrap_returns_and_coun
             .unwrap()
             .int()
             .unwrap();
-        let (_, receipt) = f.purchase(&mut tx).await;
+        let (_, receipt) = f.purchase(&mut tx, RawVals::new()).await;
         receipt
             .call::<_, ()>(&mut tx, "button_validate", ())
             .await
@@ -617,7 +617,7 @@ fn stock_on_hand_blocks_asset_changes_but_a_later_expense_change_preserves_the_j
         let first_day = erp_addon_base::company_calendar::business_date(&mut tx, f.company)
             .await
             .unwrap();
-        let (_, receipt) = f.purchase(&mut tx).await;
+        let (_, receipt) = f.purchase(&mut tx, RawVals::new()).await;
         receipt
             .call::<_, ()>(&mut tx, "button_validate", ())
             .await
@@ -750,7 +750,7 @@ fn receipt_rules_supply_bill_clearing_both_before_and_after_the_goods_arrive() {
         .await
         .unwrap();
         for first_bill in [true, false] {
-            let (order, receipt) = f.purchase(&mut tx).await;
+            let (order, receipt) = f.purchase(&mut tx, RawVals::new()).await;
             if !first_bill {
                 receipt
                     .call::<_, ()>(&mut tx, "button_validate", ())
@@ -820,6 +820,161 @@ fn receipt_rules_supply_bill_clearing_both_before_and_after_the_goods_arrive() {
             .unwrap();
         assert_eq!(historical.len(), 1);
         assert_eq!(historical[0].get::<_, i64>(0), clearing);
+    });
+}
+
+#[test]
+fn stocked_goods_paid_in_advance_reach_the_price_difference_review_at_the_value_of_the_bill() {
+    run(|| async {
+        let (_db, f, mut tx) = stock_fixture().await;
+        account(&mut tx, f.company, "211000", "liability_payable").await;
+        let expense = account(&mut tx, f.company, "600000", "expense").await;
+        create(
+            &mut tx,
+            "account.journal",
+            RawVals::new()
+                .set_cell("name", text("Supplier bills"))
+                .set_cell("type", text("purchase"))
+                .set_cell("company_id", Cell::Id(f.company))
+                .set_cell("code", text("BILL"))
+                .set_cell("default_account_id", Cell::Id(expense)),
+        )
+        .await;
+        let advances = account(&mut tx, f.company, "INV1501", "asset_prepayments").await;
+        let company = tx
+            .env()
+            .records("res.company")
+            .unwrap()
+            .browse([f.company])
+            .unwrap();
+        company
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("vendor_advance_account_id", Cell::Id(advances)),
+            )
+            .await
+            .unwrap();
+        let Cell::Id(home) = company.cell(&mut tx, "currency_id").await.unwrap() else {
+            unreachable!("A company has a currency")
+        };
+        let mut foreign = xid(&mut tx, "base", "EUR").await;
+        if foreign == home {
+            foreign = xid(&mut tx, "base", "USD").await;
+        }
+        tx.env()
+            .records("res.currency")
+            .unwrap()
+            .browse([foreign])
+            .unwrap()
+            .write(&mut tx, RawVals::new().set_cell("active", Cell::Bool(true)))
+            .await
+            .unwrap();
+        // 16,000 for the advance of two days ago, 16,500 for the order, the receipt and the bill
+        let day = |offset| Cell::Date(Date::from_days(f.today.days() + offset));
+        for (currency, since, rate) in [(foreign, -9, 1), (home, -9, 16_000), (home, -1, 16_500)] {
+            create(
+                &mut tx,
+                "res.currency.rate",
+                RawVals::new()
+                    .set_cell("name", day(since))
+                    .set_cell("rate", Cell::Decimal(rate.into()))
+                    .set_cell("currency_id", Cell::Id(currency))
+                    .set_cell("company_id", Cell::Id(f.company)),
+            )
+            .await;
+        }
+        tx.env()
+            .records("product.product")
+            .unwrap()
+            .browse([f.item])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("purchase_method", text("purchase")),
+            )
+            .await
+            .unwrap();
+        let vals = RawVals::new().set_cell("currency_id", Cell::Id(foreign));
+        let (order, receipt) = f.purchase(&mut tx, vals).await;
+        let wizard = create(
+            &mut tx,
+            "purchase.deposit",
+            RawVals::new()
+                .set_cell("order_id", Cell::Id(order.int().unwrap()))
+                .set_cell("method", text("fixed"))
+                .set_cell("fixed_amount", Cell::Decimal(30.into())),
+        )
+        .await
+        .with_env(order.env().clone());
+        let mut bills = Vec::new();
+        for (source, method, date) in [
+            (&wizard, "action_create_bill", day(-2)),
+            (&order, "action_create_vendor_bill", day(0)),
+        ] {
+            let Value::Json(action) = source.call(&mut tx, method, ()).await.unwrap() else {
+                unreachable!("Expected a vendor bill action")
+            };
+            let bill = order
+                .env()
+                .records("account.move")
+                .unwrap()
+                .browse([action["res_id"].as_i64().unwrap()])
+                .unwrap();
+            bill.write(
+                &mut tx,
+                RawVals::new()
+                    .set_cell("date", date.clone())
+                    .set_cell("invoice_date", date),
+            )
+            .await
+            .unwrap();
+            bill.call::<_, ()>(&mut tx, "action_post", ())
+                .await
+                .unwrap();
+            bills.push(bill.int().unwrap());
+        }
+        receipt
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        let rows = tx
+            .query(
+                "SELECT c.id, c.value, l.balance, d.source_value
+                 FROM stock_cost_bill_clearing c JOIN account_move_line l ON l.id=c.bill_line_id
+                 JOIN stock_cost_distribution d ON d.purchase_line_id=c.purchase_line_id
+                  AND d.event='receipt' AND d.book_id=$2
+                 WHERE c.bill_id=$1",
+                &[&bills[1], &f.book],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        // 120 at 16,500, less 500 for each of the 30 paid in advance
+        let billed = Decimal::from(1_965_000);
+        assert_eq!(rows[0].get::<_, Decimal>(1), billed);
+        assert_eq!(rows[0].get::<_, Decimal>(2), billed);
+        let received: Decimal = rows[0].get(3);
+        assert_eq!(
+            received.round(),
+            Decimal::from(1_980_000),
+            "the order's rate"
+        );
+        tx.env()
+            .with_company(f.company)
+            .unwrap()
+            .records("stock.cost.bill.clearing")
+            .unwrap()
+            .browse([rows[0].get::<_, i64>(0)])
+            .unwrap()
+            .call::<_, Value>(&mut tx, "action_review_difference", ())
+            .await
+            .unwrap();
+        let review = tx
+            .query("SELECT amount FROM stock_cost_bill_variance", &[])
+            .await
+            .unwrap();
+        assert_eq!(review.len(), 1);
+        assert_eq!(review[0].get::<_, Decimal>(0), billed - received);
     });
 }
 

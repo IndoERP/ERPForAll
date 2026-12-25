@@ -129,7 +129,7 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
             )
             .await
             .unwrap();
-        let (_, incoming) = setup.purchase(&mut tx).await;
+        let (_, incoming) = setup.purchase(&mut tx, RawVals::new()).await;
         let line = incoming.related(&mut tx, "move_line_ids").await.unwrap();
         line.write(&mut tx, RawVals::new().set_cell("lot_name", text("LOT-SI")))
             .await

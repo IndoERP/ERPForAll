@@ -858,11 +858,12 @@ impl PurchaseOrder {
             erp_addon_account::moves::cancel_document_drafts(tx, records.env(), &drafts).await?;
             for id in records.ids() {
                 let order = records.browse([id])?;
-                if let Some((refund, count)) = crate::deposit::POLICY.cancel(tx, &order).await? {
+                if let Some((refund, sources)) = crate::deposit::POLICY.cancel(tx, &order).await? {
                     let Cell::Id(company) = order.cell(tx, "company_id").await? else {
                         return Err(Error::invariant("The purchase order requires a company."));
                     };
-                    crate::deposit::link(tx, company, id, refund, count).await?;
+                    crate::deposit::link(tx, company, id, refund, sources.len(), Some(sources))
+                        .await?;
                 }
             }
             let ids = records.ids();
