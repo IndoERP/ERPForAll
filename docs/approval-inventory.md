@@ -196,7 +196,7 @@ The addon link opens the reviewed implementation or manifest. **Test** links ide
 |---|---|---|---|---|---|---|
 | [hr](../addons/hr/src/employee.rs) | Update reporting relationships | Employee hierarchy | Refresh eligible document reviewers from the reporting line | Linked | [#296][296] | [Test](../crates/erp-suite-hr/tests/hr_actions/leave.rs) |
 | [hr](../addons/hr/src/attendance_correction.rs) | Correct attendance | Authorized correction | Preserve the correction record and original precision | Control | [#296][296] | Source |
-| [hr](../addons/hr/src/departure_wizard.rs) | Record employee departure | Restricted employee action | Keep departure authorization | Control | [#296][296] | [Test](../crates/erp-suite-hr/tests/hr_actions.rs) |
+| [hr](../addons/hr/src/departure_wizard.rs) | Record employee departure and archive the linked user | Restricted employee action | Keep departure authorization; archiving the user needs the caller's own right on users | Control | [#296][296] | [Test](../crates/erp-suite-hr/tests/hr_actions/departure.rs) |
 | [hr_recruitment](../addons/hr_recruitment/src/job.rs) | Publish or close a vacancy | Recruitment permissions | Keep the vacancy lifecycle | Control | [#296][296] | Source |
 | [hr_recruitment](../addons/hr_recruitment/src/applicant.rs) | Offer, hire or reject | Applicant pipeline | Record the recruiter's outcome | Control | [#296][296] | Source |
 | [hr_recruitment](../addons/hr_recruitment/src/onboarding.rs) | Complete onboarding tasks | Task assignment | Keep task completion with onboarding | Control | [#296][296] | Source |

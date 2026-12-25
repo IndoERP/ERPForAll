@@ -8,7 +8,7 @@ kind: "task"
 module: "hr"
 version: "next"
 lang: "id"
-source_hash: "271e0a94b5d39221dfd1ee257cf314b637e2389d5c64bba865aaf6f50e19586d"
+source_hash: "e7f86ccadfe35209b22540b9b9f24f342fcfe08b9082dddf69cfcfaaa857c60b"
 models: []
 rpc: []
 spec_ids: []
@@ -48,6 +48,18 @@ Aplikasi **Employees** menyatukan direktori tenaga kerja, hierarki organisasi, d
 5. Petugas SDM juga mengelola tab privat—**Payroll**, **Personal** (alamat rumah, kontak darurat, identitas), **End of Collaboration** (offboarding & alasan keluar), dan **Settings** (tautan akun pengguna ERP).
 
 ![Profil Karyawan menggabungkan detail Work, tombol pintar History dan Team, serta Struktur Organisasi Interaktif yang menampilkan atasan dan bawahan.](../../../assets/user-manual/hr/employee-org-chart.webp)
+
+<a id="registering-a-departure"></a>
+## Mencatat Karyawan Keluar
+
+1. Buka karyawan di **Employees → Management**, lalu klik **End of Collaboration**.
+2. Pilih **Departure Reason** dan **Departure Date**. **Set Contract End Date** dan **Archive Employee** aktif secara bawaan.
+3. Jika karyawan memiliki akun pengguna tertaut yang masih aktif, dialog juga mencakup akun tersebut:
+   * Administrator melihat **Archive linked user**, yang aktif secara bawaan. Pengarsipan mengakhiri sesi pengguna, dan pengguna tidak dapat masuk lagi. Opsi ini tidak bergantung pada **Archive Employee**; nonaktifkan untuk mempertahankan akun. Jika pengguna yang sama memiliki data karyawan aktif di perusahaan lain, dialog memberi tahu dan opsi ini nonaktif.
+   * Pengguna lain melihat catatan bahwa akun tertaut tetap aktif. Minta administrator mengarsipkannya di **Settings → Users & Companies → Users**. Tidak seorang pun dapat mengarsipkan akunnya sendiri.
+4. Klik **Confirm Departure**. Pesan yang muncul menyebutkan apakah karyawan dan akun tertaut sudah diarsipkan.
+
+**Restore Collaboration** mengaktifkan kembali karyawan yang diarsipkan, tetapi tidak akun penggunanya. Administrator mengaktifkan kembali akun tersebut secara terpisah.
 
 <a id="departments-and-configuration"></a>
 ## Mengatur Departemen, Jabatan, dan Lokasi Kerja
