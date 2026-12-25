@@ -144,7 +144,8 @@ export class WizardDialog {
     else { document.body.append(this.dialog); this.dialog.showModal(); }
     if (this.env.messages) this.env.messages.warning(this.env.state.warningDetails);
     // A profile header opens on its notebook tab: the name, e-mail and phone fields come before it in tab order, so the name shows no focus rule at first sight.
-    ((this.env.profileTitle ? this.form.querySelector<HTMLElement>("[role=tab][aria-selected=true]") : null) ?? this.form.querySelector<HTMLElement>("input,select,textarea,button"))?.focus();
+    // A password dialog opens on its first password, past the reset wizard's own buttons.
+    ((this.env.profileTitle ? this.form.querySelector<HTMLElement>("[role=tab][aria-selected=true]") : null) ?? (passwordModels.has(this.env.state.model) ? this.form.querySelector("input") : null) ?? this.form.querySelector<HTMLElement>("input,select,textarea,button"))?.focus();
   }
   /** Text-only announcement in the active native modal, never its inert background. */
   notify(result: Extract<ActionResult, {kind: "notification"}>): void {

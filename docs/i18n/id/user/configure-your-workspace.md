@@ -8,7 +8,7 @@ kind: "task"
 module: "base"
 version: "next"
 lang: "id"
-source_hash: "c2a1df1fc03f6536c2c84a41e088b0496f99f2a0c70197eb95431141291dcd28"
+source_hash: "4eb0986a9b84e96939c7e6ab89f9305750ececa1ecc64dc9b169ebecfc96c5a2"
 models: []
 rpc: []
 spec_ids: []
@@ -59,6 +59,9 @@ Dari menu atas **Settings**, buka **Users & Companies**:
    * Jika ada isian yang kurang atau ditolak, pesannya muncul di bawah tombol formulir dan kolom yang perlu diperbaiki diberi tanda.
    * Tindakan keamanan sensitif menampilkan dialog **Confirm identity** khusus lengkap dengan tombol tampilkan/sembunyikan kata sandi.
    * Administrator yang mereset akun lewat **Users → Reset passwords** melihat setiap akun terpilih pada kotak terpisah berlabel; mengosongkan kolom kata sandi akun tertentu membiarkan kata sandinya tidak berubah.
+   * **Generate passwords** di dialog itu memberi setiap pengguna terpilih kata sandi acak yang berbeda dan mudah dibacakan. Mengetik kata sandi sendiri tetap bisa, dan kata sandi yang sudah dibuat dapat disunting sebelum disimpan.
+   * **Copy list** dan **Download list** memberi satu baris per pengguna (login dan kata sandi) untuk pengelola kata sandi Anda. Kata sandi yang dibuat hanya tampil di dialog ini: ambil daftarnya sebelum menekan **Reset passwords**, dan hapus berkas unduhan setelah diimpor. Di dalam daftar, login yang diawali `=`, `+`, `-` atau `@` diberi tanda petik tunggal di depan agar tidak dijalankan sebagai rumus oleh aplikasi lembar kerja.
+   * ERPForAll tidak memaksa penggantian kata sandi saat pertama kali masuk. Minta setiap orang mengganti kata sandinya lewat **My preferences**.
 5. **Penyedia Identitas SSO & Koneksi MCP**: Administrator pengaturan dapat mengonfigurasi penyedia single sign-on **OpenID Connect (OIDC)** (lengkap dengan diagnostik bawaan), mengaudit sesi pengguna aktif, dan meninjau **MCP Connections** terdelegasi di **Settings → Technical**.
 
 ![Daftar Users menampilkan seluruh akun aktif, identitas login, dan cakupan perusahaan masing-masing.](../../../assets/user-manual/getting-started/users-list.webp)

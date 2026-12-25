@@ -7198,6 +7198,9 @@ select.styled-select::picker-icon { display: none; }
 .managed-password-reveal[aria-pressed=true] .password-eye::before { content: ""; position: absolute; width: 20px; height: 2px; background: currentColor; }
 .password-dialog .password-reset-rows { display: grid; gap: .85rem; min-width: 0; }
 .password-dialog .password-reset-rows > p { margin: 0; color: var(--muted); }
+.password-dialog .password-reset-tools { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.password-dialog .password-reset-tools > :first-child { grid-column: 1 / -1; }
+.password-dialog .password-reset-target input[type=text] { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .password-dialog .password-reset-target { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 .password-dialog .password-reset-target legend { font-weight: 600; padding: 0; margin-bottom: .65rem; overflow-wrap: anywhere; }
 .password-dialog > .content-sheet { padding-bottom: 1.25rem; }

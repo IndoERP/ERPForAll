@@ -1607,3 +1607,61 @@ test("Edit layout confirms leaving a wizard before opening its stored form witho
   expect(open.mock.calls[0]![0].sourceView).toEqual({ model: "test.wizard", type: "form", id: 1 });
   expect(calls.some(c => c.path.includes("test.wizard/web_save") || c.path.endsWith("/confirm_loan"))).toBe(false);
 });
+
+test("generated reset passwords travel only in the reset call and stay out of every other request, storage and address", async () => {
+  const lines = [{ id: 31, user_id: { id: 5, display_name: "First" }, user_login: "first", new_passwd: false }, { id: 32, user_id: { id: 6, display_name: "Second" }, user_login: "second", new_passwd: false }];
+  const resetForm = () => ({ ...descriptionOf([
+    { kind: "form", record_mode: "record", children: [1, 2] },
+    { ...fieldNode("user_ids", "one2many"), field: { model: "change.password.wizard", name: "user_ids" } },
+    { kind: "footer", children: [3, 4] },
+    buttonNode({ name: "change_password_button", label: "Reset passwords" }),
+    { kind: "cancel_button", label: "Cancel", variant: "secondary", modifiers: modifiers() }
+  ]), model: "change.password.wizard", fields: { "change.password.wizard": { user_ids: textField("Users", "one2many", { relation: "change.password.user", relation_field: "wizard_id" }) } } });
+  const lineForm = () => {
+    const names = ["user_login", "new_passwd"], model = "change.password.user";
+    return { ...descriptionOf([{ kind: "form", record_mode: "record", children: [1, 2] },
+      { ...secretField(model, "user_login"), widget: "char" }, secretField(model, "new_passwd")]), model,
+      fields: { [model]: Object.fromEntries(names.map(name => [name, textField(name, "char", { readonly: name === "user_login" })])) } };
+  };
+  const answers = [new Response(JSON.stringify({ name: "erp.exceptions.ValidationError", message: "The new password exceeds the configured credential byte limit." }), { status: 422, headers: { "Content-Type": "application/json" } }),
+    json({ type: "ir.actions.act_window_close" })];
+  const fixtures = passwordFixtures();
+  const log = (["log", "info", "warn", "error", "debug"] as const).map(level => vi.spyOn(console, level));
+  const session = await start((path, body) => {
+    if (path.endsWith("res.users/preference_change_password")) return json({ type: "ir.actions.act_window", res_model: "change.password.wizard", res_id: 7 });
+    if (path.endsWith("erp_normalize_action_result") && (body["result"] as { res_model?: string }).res_model === "change.password.wizard")
+      return json({ wire_major: 1, result: windowOf("change.password.wizard", "Reset passwords", 7) });
+    if (path.endsWith("change.password.wizard/get_views")) return json(resetForm());
+    if (path.endsWith("change.password.user/get_views")) return json(lineForm());
+    if (path.endsWith("change.password.wizard/web_read")) return json([{ id: 7, user_ids: lines }]);
+    if (path.endsWith("change.password.wizard/change_password_button")) return answers.shift();
+    return fixtures(path, body);
+  });
+  session.root.querySelector<HTMLButtonElement>(".user-dropdown-preferences")!.click();
+  await vi.waitFor(() => expect(dialogButton("Change password").disabled).toBe(false));
+  dialogButton("Change password").click();
+  await vi.waitFor(() => expect(heading()).toBe("Reset passwords"));
+  await vi.waitFor(() => expect(dialogButton("Generate passwords").disabled).toBe(false));
+  const inputs = [...document.querySelectorAll<HTMLInputElement>(".wizard-dialog input")];
+  // Typing by hand starts in the first password, as before the button existed.
+  expect(document.activeElement).toBe(inputs[0]);
+  dialogButton("Generate passwords").click();
+  const passwords = inputs.map(input => input.value);
+  expect(new Set(passwords).size).toBe(2);
+
+  dialogButton("Reset passwords").click();
+  await vi.waitFor(() => expect(document.querySelector(".wizard-dialog [role=alert]")?.textContent).toBe("The new password exceeds the configured credential byte limit."));
+  await vi.waitFor(() => expect(dialogButton("Reset passwords").disabled).toBe(false));
+  expect(inputs.map(input => input.value)).toEqual(passwords);
+  dialogButton("Reset passwords").click();
+  await vi.waitFor(() => expect(document.querySelector(".password-dialog")).toBeNull());
+  const holds = (text: string) => passwords.some(password => text.includes(password));
+  const sent = session.calls.filter(call => holds(JSON.stringify(call.body)));
+  expect(sent.map(call => call.path.split("/").slice(-2).join("/"))).toEqual(Array(2).fill("change.password.wizard/change_password_button"));
+  expect(sent[1]!.body["changes"]).toEqual([{ line_id: 31, new_passwd: passwords[0] }, { line_id: 32, new_passwd: passwords[1] }]);
+  expect(session.calls.some(call => call.path.endsWith("change.password.wizard/web_save"))).toBe(false);
+  expect(holds([...Object.values({ ...sessionStorage }), ...Object.values({ ...localStorage }), location.href, JSON.stringify(history.state), document.body.innerHTML].join("\n"))).toBe(false);
+  expect(inputs.every(input => input.value === "")).toBe(true);
+  expect(log.flatMap(spy => spy.mock.calls)).toEqual([]);
+  expect(presented).toEqual([]);
+});
