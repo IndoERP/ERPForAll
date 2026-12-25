@@ -57,7 +57,7 @@ From the **Settings** top menu, open **Users & Companies**:
      2. **Create connection**: check the reviewed list, enter your ERP password and copy the token, which is shown only once.
    * If something is missing or refused, the message appears below the buttons of the form and the field to correct is marked.
    * Sensitive security actions prompt a dedicated **Confirm identity** dialog (with an inline show/hide eye button).
-   * Administrators resetting accounts via **Users → Reset passwords** see each selected user in an individual labeled section; leaving a user's password blank keeps their current password unchanged.
+   * To reset the passwords of up to 100 accounts, administrators open **Settings → Users & Companies → Users**, select the users and choose **Actions → Reset passwords**. The dialog shows each selected user in an individual labeled section; leaving a user's password blank keeps their current password unchanged.
    * **Generate passwords** in that dialog gives every selected user a different random password that is easy to read aloud. Typing passwords by hand still works, and you can edit a generated one before saving.
    * **Copy list** and **Download list** give one line per user (login and password) for your password manager. Generated passwords are shown only in this dialog: take the list before you press **Reset passwords**, and delete the downloaded file once it is imported. In the list, a login that starts with `=`, `+`, `-` or `@` gets a leading apostrophe so that a spreadsheet does not run it as a formula.
    * ERPForAll does not force a password change at the first sign-in. Ask each person to change the password under **My preferences**.

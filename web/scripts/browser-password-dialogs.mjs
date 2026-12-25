@@ -54,6 +54,11 @@ try {
       on.locator("[data-login-submit]").click(),
     ]);
   };
+  const signInFresh = async (login, secret) => {
+    const other = await browser.newContext();
+    await signIn(await other.newPage(), login, secret);
+    await other.close();
+  };
   const checks = [];
   page.on("request", request => {
     if (!request.url().endsWith(endpoint)) return;
@@ -102,10 +107,33 @@ try {
   await reset.waitFor({ state: "hidden" });
   assert.equal(await page.evaluate(secret => [document.documentElement.outerHTML, location.href, JSON.stringify([history.state, { ...localStorage }, { ...sessionStorage }])]
     .some(text => text.includes(secret)), generated), false);
-  const recipient = await browser.newContext();
-  await signIn(await recipient.newPage(), "password-target", generated);
-  await recipient.close();
+  await signInFresh("password-target", generated);
+  step = "create a second account without a password";
+  const extra = await page.evaluate(async () => {
+    const reply = await fetch("/erp/json/2/res.users/create", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ vals_list: [{ name: "Contoh Kedua", login: "kedua@example.com" }] }) });
+    return (await reply.json())[0];
+  });
+  step = "select two users in the Users list and open Actions";
+  await page.goto(`${origin}/erp/action-${action}?view_type=list`);
+  for (const id of [target, extra]) await page.getByRole("checkbox", { name: `Select record ${id}`, exact: true }).check();
+  // The icon menu beside the page title is named Actions too.
+  await page.locator(".bound-actions-toggle-btn").click();
+  const entry = page.getByRole("menuitem", { name: "Reset passwords", exact: true });
+  await entry.waitFor();
+  if (output) await page.screenshot({ path: path.join(output, officeBlue ? "office-password-list.png" : "password-list.png") });
+  step = "reset both selected users with generated passwords";
+  assert.equal(await submit("/res.users/action_change_password_wizard", () => entry.click()), 200);
+  await reset.getByRole("button", { name: "Generate passwords" }).click();
+  const secretOf = name => reset.getByRole("group", { name, exact: true }).locator("input").inputValue();
+  const both = [["password-target", await secretOf("Reset Target (password-target)")], ["kedua@example.com", await secretOf("Contoh Kedua (kedua@example.com)")]];
+  assert.notEqual(both[0][1], both[1][1]);
+  assert.equal(await submit("/change.password.wizard/change_password_button", () => reset.getByRole("button", { name: "Reset passwords" }).click()), 200);
+  await reset.waitFor({ state: "hidden" });
+  step = "sign in as both reset users";
+  for (const [login, secret] of both) await signInFresh(login, secret);
   step = "reset again with a typed password";
+  await page.goto(route);
   await page.getByRole("button", { name: "Change password", exact: true }).click();
   await replacement.fill(newTarget);
   assert.equal(await submit("/change.password.wizard/change_password_button", () => reset.getByRole("button", { name: "Reset passwords" }).click()), 200);

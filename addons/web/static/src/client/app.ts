@@ -131,6 +131,9 @@ import type { Company } from "../generated/human-ui.js";
 const SESSION_SCOPE: unique symbol = Symbol("session scope");
 type Binding = number | typeof SESSION_SCOPE;
 
+/** The id of the "Reset passwords" entry among a selection's actions; the ids of server actions are positive. */
+const RESET_PASSWORDS = 0;
+
 const uncertainMethodMessage = "The action outcome is unknown. This form is read-only; reloading cannot authorize another attempt.";
 
 /** The list this record view came from: the whole route (related-action identity, search) minus the record. */
@@ -338,6 +341,7 @@ export class HumanApp {
   /** The Print reports of each model, read once per page: a list and its forms share one answer; a failed read is not kept. */
   private readonly printReports = new Map<string, Promise<PrintableReport[]>>();
   private readonly boundActions = new Map<string, Promise<BoundAction[]>>();
+  private passwordReset: Promise<unknown> | undefined;
   private historyIndex = 0;
   private restoringHistory: number | undefined;
   private traversalPending: { index?: number; url: URL; state: unknown } | undefined;
@@ -1788,6 +1792,25 @@ export class HumanApp {
     this.boundActions.set(model, loading);
     loading.catch(() => { if (this.boundActions.get(model) === loading) this.boundActions.delete(model); });
     return loading;
+  }
+
+  /** What a list offers for its selection: the bound actions and, for users, the reset wizard if the server lets this user create it. */
+  private async selectionActionsOf(model: string): Promise<BoundAction[]> {
+    if (model !== "res.users") return this.boundOf(model);
+    const asked = this.passwordReset ??= this.rpc.call("change.password.wizard", "has_access", { ids: [], operation: "create", context: this.context }, { background: true });
+    const [actions, allowed] = await Promise.all([this.boundOf(model), asked.catch(() => { if (this.passwordReset === asked) this.passwordReset = undefined; })]);
+    return allowed === true ? [...actions, { id: RESET_PASSWORDS, name: t("Reset passwords") }] : actions;
+  }
+
+  /** Open the reset wizard for the selected users; the server checks the caller, the users and their number. */
+  private async resetPasswords(ids: readonly number[], context: Record<string, unknown>, binding: Binding, refresh: () => Promise<void>): Promise<void> {
+    const model = "res.users", method = "action_change_password_wizard";
+    const call = (): Promise<unknown> => this.rpc.call(model, method, { ids, context }, { write: true });
+    const result = actionResult(await this.rpc.call(model, "erp_normalize_action_result", { wire_major: 1, result: await call(), context }));
+    if (!this.live(binding)) return;
+    if (result.kind !== "window") throw new ClientError("server", "The password reset did not open a dialog.");
+    await this.openWindowDialog(result, undefined, binding, refresh, undefined, context, undefined,
+      result.model === IDENTITY_MODEL ? { model, method, call } : undefined);
   }
 
   /** Run a bound server action on `ids`, show the notification it answers (if any), then `refresh`.
@@ -5120,8 +5143,9 @@ export class HumanApp {
     selectionCount.setAttribute("aria-live", "polite");
     const bound = boundActionsDropdown(this.rpc, description.model, action => this.run(async () => {
       if (!selectedIds.size) return;
-      await this.runBound(action, description.model, Array.from(selectedIds), context, () => load(true));
-    }), error => this.reportError(error), () => this.boundOf(description.model));
+      const ids = Array.from(selectedIds), refresh = () => load(true);
+      await (action.id === RESET_PASSWORDS ? this.resetPasswords(ids, context, generation, refresh) : this.runBound(action, description.model, ids, context, refresh));
+    }), error => this.reportError(error), () => this.selectionActionsOf(description.model));
     selectionBox.append(selectionCount, print.node, bound.node);
 
     const editLayout = this.layoutEditor(view, description.model);

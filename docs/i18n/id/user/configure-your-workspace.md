@@ -8,7 +8,7 @@ kind: "task"
 module: "base"
 version: "next"
 lang: "id"
-source_hash: "4eb0986a9b84e96939c7e6ab89f9305750ececa1ecc64dc9b169ebecfc96c5a2"
+source_hash: "9f08296d8397a858f272a037c810d8332a9ee9651d75133b19d6264ffbce93d0"
 models: []
 rpc: []
 spec_ids: []
@@ -58,7 +58,7 @@ Dari menu atas **Settings**, buka **Users & Companies**:
      2. **Create connection**: periksa daftar yang sudah ditinjau, masukkan kata sandi ERP Anda, lalu salin token yang hanya ditampilkan sekali.
    * Jika ada isian yang kurang atau ditolak, pesannya muncul di bawah tombol formulir dan kolom yang perlu diperbaiki diberi tanda.
    * Tindakan keamanan sensitif menampilkan dialog **Confirm identity** khusus lengkap dengan tombol tampilkan/sembunyikan kata sandi.
-   * Administrator yang mereset akun lewat **Users → Reset passwords** melihat setiap akun terpilih pada kotak terpisah berlabel; mengosongkan kolom kata sandi akun tertentu membiarkan kata sandinya tidak berubah.
+   * Untuk mereset kata sandi hingga 100 akun, administrator membuka **Settings → Users & Companies → Users**, memilih penggunanya, lalu memilih **Actions → Reset passwords**. Dialognya menampilkan setiap akun terpilih pada kotak terpisah berlabel; mengosongkan kolom kata sandi akun tertentu membiarkan kata sandinya tidak berubah.
    * **Generate passwords** di dialog itu memberi setiap pengguna terpilih kata sandi acak yang berbeda dan mudah dibacakan. Mengetik kata sandi sendiri tetap bisa, dan kata sandi yang sudah dibuat dapat disunting sebelum disimpan.
    * **Copy list** dan **Download list** memberi satu baris per pengguna (login dan kata sandi) untuk pengelola kata sandi Anda. Kata sandi yang dibuat hanya tampil di dialog ini: ambil daftarnya sebelum menekan **Reset passwords**, dan hapus berkas unduhan setelah diimpor. Di dalam daftar, login yang diawali `=`, `+`, `-` atau `@` diberi tanda petik tunggal di depan agar tidak dijalankan sebagai rumus oleh aplikasi lembar kerja.
    * ERPForAll tidak memaksa penggantian kata sandi saat pertama kali masuk. Minta setiap orang mengganti kata sandinya lewat **My preferences**.

@@ -71,8 +71,8 @@ const descriptionOf = (nodes: unknown[]) => ({
   };
   type Respond = (path: string, body: Record<string, unknown>) => Promise<Response | undefined> | Response | undefined;
   /** Mount the client without waiting for its first page; a fixture may hold any response. */
-  const launch = (respond: Respond, resolveTheme = false) => {
-    history.replaceState(null, "", "/erp/action-20?id=5&view_type=form");
+  const launch = (respond: Respond, resolveTheme = false, address = "/erp/action-20?id=5&view_type=form") => {
+    history.replaceState(null, "", address);
     const calls: { path: string; body: Record<string, unknown> }[] = [];
     const book = { state: "available" };
     vi.stubGlobal("fetch", vi.fn(async (path: string, init: RequestInit) => {
@@ -1608,34 +1608,39 @@ test("Edit layout confirms leaving a wizard before opening its stored form witho
   expect(calls.some(c => c.path.includes("test.wizard/web_save") || c.path.endsWith("/confirm_loan"))).toBe(false);
 });
 
+const resetLines = [{ id: 31, user_id: { id: 5, display_name: "First" }, user_login: "first", new_passwd: false }, { id: 32, user_id: { id: 6, display_name: "Second" }, user_login: "second", new_passwd: false }];
+const resetForm = () => ({ ...descriptionOf([
+  { kind: "form", record_mode: "record", children: [1, 2] },
+  { ...fieldNode("user_ids", "one2many"), field: { model: "change.password.wizard", name: "user_ids" } },
+  { kind: "footer", children: [3, 4] },
+  buttonNode({ name: "change_password_button", label: "Reset passwords" }),
+  { kind: "cancel_button", label: "Cancel", variant: "secondary", modifiers: modifiers() }
+]), model: "change.password.wizard", fields: { "change.password.wizard": { user_ids: textField("Users", "one2many", { relation: "change.password.user", relation_field: "wizard_id" }) } } });
+const lineForm = () => {
+  const names = ["user_login", "new_passwd"], model = "change.password.user";
+  return { ...descriptionOf([{ kind: "form", record_mode: "record", children: [1, 2] },
+    { ...secretField(model, "user_login"), widget: "char" }, secretField(model, "new_passwd")]), model,
+    fields: { [model]: Object.fromEntries(names.map(name => [name, textField(name, "char", { readonly: name === "user_login" })])) } };
+};
+/** The reset wizard of two users, as the server opens it. */
+const resetWizard = (path: string, body: Record<string, unknown>): Response | undefined => {
+  if (path.endsWith("erp_normalize_action_result") && (body["result"] as { res_model?: string }).res_model === "change.password.wizard")
+    return json({ wire_major: 1, result: windowOf("change.password.wizard", "Reset passwords", 7) });
+  if (path.endsWith("change.password.wizard/get_views")) return json(resetForm());
+  if (path.endsWith("change.password.user/get_views")) return json(lineForm());
+  if (path.endsWith("change.password.wizard/web_read")) return json([{ id: 7, user_ids: resetLines }]);
+  return undefined;
+};
+
 test("generated reset passwords travel only in the reset call and stay out of every other request, storage and address", async () => {
-  const lines = [{ id: 31, user_id: { id: 5, display_name: "First" }, user_login: "first", new_passwd: false }, { id: 32, user_id: { id: 6, display_name: "Second" }, user_login: "second", new_passwd: false }];
-  const resetForm = () => ({ ...descriptionOf([
-    { kind: "form", record_mode: "record", children: [1, 2] },
-    { ...fieldNode("user_ids", "one2many"), field: { model: "change.password.wizard", name: "user_ids" } },
-    { kind: "footer", children: [3, 4] },
-    buttonNode({ name: "change_password_button", label: "Reset passwords" }),
-    { kind: "cancel_button", label: "Cancel", variant: "secondary", modifiers: modifiers() }
-  ]), model: "change.password.wizard", fields: { "change.password.wizard": { user_ids: textField("Users", "one2many", { relation: "change.password.user", relation_field: "wizard_id" }) } } });
-  const lineForm = () => {
-    const names = ["user_login", "new_passwd"], model = "change.password.user";
-    return { ...descriptionOf([{ kind: "form", record_mode: "record", children: [1, 2] },
-      { ...secretField(model, "user_login"), widget: "char" }, secretField(model, "new_passwd")]), model,
-      fields: { [model]: Object.fromEntries(names.map(name => [name, textField(name, "char", { readonly: name === "user_login" })])) } };
-  };
   const answers = [new Response(JSON.stringify({ name: "erp.exceptions.ValidationError", message: "The new password exceeds the configured credential byte limit." }), { status: 422, headers: { "Content-Type": "application/json" } }),
     json({ type: "ir.actions.act_window_close" })];
   const fixtures = passwordFixtures();
   const log = (["log", "info", "warn", "error", "debug"] as const).map(level => vi.spyOn(console, level));
   const session = await start((path, body) => {
     if (path.endsWith("res.users/preference_change_password")) return json({ type: "ir.actions.act_window", res_model: "change.password.wizard", res_id: 7 });
-    if (path.endsWith("erp_normalize_action_result") && (body["result"] as { res_model?: string }).res_model === "change.password.wizard")
-      return json({ wire_major: 1, result: windowOf("change.password.wizard", "Reset passwords", 7) });
-    if (path.endsWith("change.password.wizard/get_views")) return json(resetForm());
-    if (path.endsWith("change.password.user/get_views")) return json(lineForm());
-    if (path.endsWith("change.password.wizard/web_read")) return json([{ id: 7, user_ids: lines }]);
     if (path.endsWith("change.password.wizard/change_password_button")) return answers.shift();
-    return fixtures(path, body);
+    return resetWizard(path, body) ?? fixtures(path, body);
   });
   session.root.querySelector<HTMLButtonElement>(".user-dropdown-preferences")!.click();
   await vi.waitFor(() => expect(dialogButton("Change password").disabled).toBe(false));
@@ -1664,4 +1669,99 @@ test("generated reset passwords travel only in the reset call and stay out of ev
   expect(inputs.every(input => input.value === "")).toBe(true);
   expect(log.flatMap(spy => spy.mock.calls)).toEqual([]);
   expect(presented).toEqual([]);
+});
+
+const wizardAnswer = { type: "ir.actions.act_window", res_model: "change.password.wizard", res_id: 7 };
+const identityAnswer = { type: "ir.actions.act_window", res_model: "res.users.identitycheck" };
+const refusal = (status: number, name: string, message: string) => new Response(JSON.stringify({ name, message }), { status, headers: { "Content-Type": "application/json" } });
+/** A page of `model` with two records and one bound action; `allowed` answers whether its user may create the reset wizard. */
+const openRecords = async (respond: Respond = () => undefined, model = "res.users", allowed: () => unknown = () => true, address = "/erp/action-20?view_type=list") => {
+  const login = { ...fieldNode("login"), field: { model, name: "login" } };
+  const views = { ...descriptionOf([{ kind: "form", record_mode: "record", children: [1] }, login]), model, fields: { [model]: { login: textField("Login") } } };
+  const list = { identity: { kind: "stored", id: 2 }, type: "list", schema_major: 1, renderer: "web.list", root: 0, nodes: [{ kind: "list", children: [1] }, login] };
+  const description = { ...views, views: [...views.views, list] };
+  const records = [{ id: 5, login: "first" }, { id: 6, login: "second" }];
+  const fixtures = passwordFixtures();
+  const session = launch(async (path, body) => {
+    const custom = await respond(path, body);
+    if (custom) return custom;
+    if (path.endsWith("erp_load_web_action_views")) return json({ views: description,
+      action: { wire_major: 1, id: 20, name: "Records", model, target: "current", views: [{ id: 2, type: "list" }, { id: 1, type: "form" }], domain: null, context: null } });
+    if (path.endsWith(`${model}/get_views`)) return json(description);
+    if (path.endsWith(`${model}/web_search_read`)) return json({ length: 2, records });
+    if (path.endsWith(`${model}/web_read`)) return json([records[0]]);
+    if (path.endsWith("erp_impex_rights")) return json({ export: false, import: false });
+    if (path.endsWith("erp_bound_actions")) return json([{ id: 41, name: "Flag" }]);
+    if (path.endsWith("change.password.wizard/has_access")) { const answer = allowed(); return answer instanceof Response ? answer : json(answer); }
+    return resetWizard(path, body) ?? fixtures(path, body);
+  }, false, address);
+  await session.started;
+  await vi.waitFor(() => expect(session.root.querySelector<HTMLElement>(".bound-actions-dropdown")?.hidden).toBe(false));
+  const entries = () => [...session.root.querySelectorAll<HTMLButtonElement>(".bound-action-btn")];
+  const reset = () => {
+    for (const box of session.root.querySelectorAll<HTMLInputElement>(".list-row-select")) box.click();
+    session.root.querySelector<HTMLButtonElement>(".bound-actions-toggle-btn")!.click();
+    entries().find(entry => entry.textContent === "Reset passwords")!.click();
+  };
+  const sent = (method: string) => session.calls.filter(call => call.path.endsWith(method));
+  return { ...session, entries, reset, sent };
+};
+
+test.each([
+  ["offers it when the server lets the user create the wizard", "res.users", () => true, ["Flag", "Reset passwords"]],
+  ["hides it when the server says no", "res.users", () => false, ["Flag"]],
+  ["hides it when the server refuses the question", "res.users", () => refusal(403, "erp.exceptions.AccessError", "No access."), ["Flag"]],
+  ["never offers or asks for it on another model", "test.book", () => true, ["Flag"]],
+] as const)("the list %s: Reset passwords", async (_case, model, allowed, expected) => {
+  const { entries, sent } = await openRecords(undefined, model, allowed);
+  expect(entries().map(entry => entry.textContent)).toEqual(expected);
+  expect(sent("change.password.wizard/has_access").map(call => call.body["operation"])).toEqual(model === "res.users" ? ["create"] : []);
+  expect(presented).toEqual([]);
+});
+
+test("the form of a user keeps its own button and does not offer Reset passwords under Actions", async () => {
+  const { entries, sent } = await openRecords(undefined, "res.users", () => true, "/erp/action-20?id=5&view_type=form");
+  expect(entries().map(entry => entry.textContent)).toEqual(["Flag"]);
+  expect(sent("change.password.wizard/has_access")).toEqual([]);
+});
+
+test("Reset passwords sends the selected users once, opens a row for each and refreshes the list after the reset", async () => {
+  const { root, reset, sent } = await openRecords(path => path.endsWith("action_change_password_wizard") ? json(wizardAnswer)
+    : path.endsWith("change_password_button") ? json({ type: "ir.actions.act_window_close" }) : undefined);
+  reset();
+  await vi.waitFor(() => expect(heading()).toBe("Reset passwords"));
+  expect(sent("res.users/action_change_password_wizard").map(call => call.body["ids"])).toEqual([[5, 6]]);
+  expect(sent("erp_run")).toEqual([]);
+  expect([...document.querySelectorAll(".wizard-dialog legend")].map(legend => legend.textContent)).toEqual(["First (first)", "Second (second)"]);
+  const reads = sent("web_search_read").length;
+  await vi.waitFor(() => expect(dialogButton("Generate passwords").disabled).toBe(false));
+  dialogButton("Generate passwords").click();
+  dialogButton("Reset passwords").click();
+  await vi.waitFor(() => expect(document.querySelector(".wizard-dialog")).toBeNull());
+  await vi.waitFor(() => expect(sent("web_search_read")).toHaveLength(reads + 1));
+  // As after every action of a selection: the refreshed list starts without one.
+  await vi.waitFor(() => expect(root.querySelector(".selection-count")?.textContent).toBe("0 selected"));
+  expect(presented).toEqual([]);
+});
+
+test("an identity confirmation sends the same selected users again and then opens the wizard", async () => {
+  const answers = [identityAnswer, wizardAnswer];
+  const { reset, sent } = await openRecords(path => path.endsWith("action_change_password_wizard") ? json(answers.shift()) : undefined);
+  reset();
+  await vi.waitFor(() => expect(heading()).toBe("Confirm your identity"));
+  await vi.waitFor(() => expect(dialogButton("Confirm").disabled).toBe(false));
+  await confirmIdentity();
+  await vi.waitFor(() => expect(heading()).toBe("Reset passwords"));
+  expect(sent("res.users/action_change_password_wizard").map(call => call.body["ids"])).toEqual([[5, 6], [5, 6]]);
+  expect(document.querySelectorAll(".wizard-dialog input")).toHaveLength(2);
+  expect(presented).toEqual([]);
+});
+
+test("a selection the server refuses shows its message and opens no dialog", async () => {
+  const message = "A password reset requires between 1 and 100 selected users.";
+  const { reset, sent } = await openRecords(path => path.endsWith("action_change_password_wizard") ? refusal(422, "erp.exceptions.ValidationError", message) : undefined);
+  reset();
+  await vi.waitFor(() => expect(presented).toContainEqual(expect.objectContaining({ kind: "validation", message })));
+  expect(document.querySelector(".wizard-dialog")).toBeNull();
+  expect(sent("res.users/action_change_password_wizard")).toHaveLength(1);
 });
