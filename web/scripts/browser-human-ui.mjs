@@ -738,6 +738,12 @@ try {
     `state=${JSON.stringify(await evaluate('({buttons:[...document.querySelectorAll(".form-header-btn,.form-stat-button")].map(b=>({text:b.textContent,disabled:b.disabled})),errors:[...document.querySelectorAll("[role=alert],dialog,.client-notifications")].map(e=>e.textContent),body:document.body.innerText.slice(-1600)})'))} popup=${JSON.stringify(await evaluate('(()=>{const p=document.querySelector(".erp-search-menu-panel");if(!p)return null;const r=p.getBoundingClientRect();return {left:r.left,right:r.right,viewport:innerWidth,transform:p.style.transform,parent:p.parentElement.getBoundingClientRect().toJSON()};})()'))}`,
     error => error instanceof CdpProtocolError && error.method === "Runtime.evaluate"
       && error.detail === "Inspected target navigated or closed");
+  // The old page often shows what the new one must show: a marker that only the old document carries says the reload happened.
+  const reload = async ready => {
+    await evaluate('window.__beforeReload = true');
+    await call("Page.reload");
+    await wait(`window.__beforeReload === undefined && (${ready})`);
+  };
 
   // Actual computed styles on the compiled client, including ancestor backgrounds.
   // These assertions concern readable UI, not product performance ratchets.
@@ -790,7 +796,7 @@ try {
   // The menu bar and the control panel stay in view while a tall page scrolls, and the column titles stay under the panel (default theme and Office Blue).
   async function assertListHeaderPinned(label, ready) {
     await call("Emulation.setDeviceMetricsOverride", {width:1440,height:160,deviceScaleFactor:1,mobile:false});
-    await call("Page.reload"); await wait(ready);
+    await reload(ready);
     await wait('document.querySelector(".app-bar") !== null && document.querySelector(".control-panel-host") !== null');
     const pinned = await evaluate(`(() => { const q = s => document.querySelector(s) ?? (() => { throw new Error('missing ' + s); })(), top = s => Math.round(q(s).getBoundingClientRect().top), bottom = s => Math.round(q(s).getBoundingClientRect().bottom); const before = { y: Math.round(scrollY), bar: top('.app-bar'), tall: document.documentElement.scrollHeight > innerHeight + 40 }; scrollTo(0, 40); return { before, after: { y: Math.round(scrollY), bar: top('.app-bar'), barBottom: bottom('.app-bar'), panel: top('.control-panel-host') } }; })()`);
     assert.equal(pinned.before.tall, true, `${label}: the list page is taller than the window: ${JSON.stringify(pinned)}`);
@@ -952,10 +958,7 @@ try {
       await wait('document.querySelectorAll(".list-group-row").length === 4');
       assert.deepEqual(groupReads.at(-1).groupby, ["name"]);
       await shot(`${prefix}-grouped-nested-1440`, 1440, 900);
-      // The old page also shows four rows and one open group: a marker that only the old document carries says the reload happened.
-      await evaluate('window.__beforeReload = true');
-      await call("Page.reload");
-      await wait('window.__beforeReload === undefined && document.querySelectorAll(".list-group-row").length === 4 && document.querySelector(".erp-facet-groupBy .erp-facet-remove") !== null');
+      await reload('document.querySelectorAll(".list-group-row").length === 4 && document.querySelector(".erp-facet-groupBy .erp-facet-remove") !== null');
       assert.equal(await evaluate('JSON.parse(new URL(history.state?.route ?? location.href, location.origin).searchParams.get("search_groupby")).open.length'), 1);
       await evaluate('document.querySelector(".erp-facet-groupBy .erp-facet-remove").click()');
       await wait('document.querySelector(".list-group-row") === null');
@@ -969,8 +972,7 @@ try {
       await wait('document.querySelector(".list-group-row") === null');
     } finally { priorityValue = savedPriority; }
     await call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await call("Page.reload");
-    await wait('document.querySelector(".list-table tbody tr[data-id]") !== null && document.querySelector(".list-group-row") === null');
+    await reload('document.querySelector(".list-table tbody tr[data-id]") !== null && document.querySelector(".list-group-row") === null');
   };
   // The pivot, end to end in the compiled client: reached from the view switcher of its action, one grouped read, the table with totals;
   // a header expands by a field chosen from its menu (one read narrowed to that header, focus stays on it); the keyboard folds and asks again;
@@ -1835,8 +1837,7 @@ try {
     await evaluate(`document.querySelector('[name="theme_office_blue.appearance"]').click(); document.querySelector('[data-setting-key="theme_office_blue.appearance"] [data-value="default"]').click();`);
     await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent==="Save").click()');
     await wait('document.querySelector("[data-client-notice]").textContent.includes("saved")');
-    await call("Page.reload");
-    await wait('document.querySelector(".settings-form") !== null');
+    await reload('document.querySelector(".settings-form") !== null');
     assert.equal(await evaluate('document.documentElement.hasAttribute("data-office-theme")'), false);
     assert.equal(await evaluate('document.querySelector("#database-appearance-stylesheet") !== null'), false);
     officeInstalled = false;
@@ -2294,7 +2295,7 @@ try {
   // The same page geometry at every delivered width (the Office Blue list runs the same loop in its own section).
   for (const [width, height] of [[1280, 900], [1024, 900], [800, 1024], [390, 844]]) {
     await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: !viewportOnly && width < 700 });
-    await call("Page.reload"); await wait('document.querySelector("table tbody td button.link")?.textContent === "Compiled addon event"');
+    await reload('document.querySelector("table tbody td button.link")?.textContent === "Compiled addon event"');
     await wait("parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--control-panel-height')) === document.querySelector('.control-panel-host')?.offsetHeight");
     await assertListGeometry('default list', width);
   }
@@ -2345,7 +2346,7 @@ try {
   note = shortNote;
   await assertListHeaderPinned("Default list", 'document.querySelector("table tbody td button.link")?.textContent === "Compiled addon event"');
   await call("Emulation.setDeviceMetricsOverride", {width:1440,height:900,deviceScaleFactor:1,mobile:false});
-  await call("Page.reload"); await wait('document.querySelector("table tbody td button.link")?.textContent === "Compiled addon event"');
+  await reload('document.querySelector("table tbody td button.link")?.textContent === "Compiled addon event"');
 
   // Synchronize real rendering after reload before native pointer hit testing (Moli publishes layout on capture).
   await shot("fixture-list-before-resize", 1440, 900);
