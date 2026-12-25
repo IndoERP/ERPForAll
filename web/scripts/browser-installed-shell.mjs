@@ -12,6 +12,7 @@ for await (const chunk of process.stdin) input += chunk;
 const fixture = JSON.parse(input);
 const output = process.env.SHELL_ACCEPTANCE_OUTPUT;
 await mkdir(output, {recursive:true});
+const actionModifier = process.platform === "darwin" ? "Control" : "Alt"; // as in the web client
 const browser = await chromium.launch({
   headless: true,
   executablePath: process.env.CHROME_BIN ?? (process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome"),
@@ -130,7 +131,7 @@ async function checkShell() {
   await name.fill("Measured acceptance port"); await name.press("Tab");
   await admin.waitForFunction(()=>!document.querySelector('input[name="name"]')?.disabled);
   const saved = admin.waitForResponse(r=>r.url().endsWith("/res.partner/web_save") && r.status()===200);
-  await name.focus(); await admin.keyboard.press("Alt+s"); await saved;
+  await name.focus(); await admin.keyboard.press(`${actionModifier}+s`); await saved;
   evidence.scenarios.push("Administrator edited and saved a contact with the keyboard");
   phase = "preferences";
   await admin.locator(".user-button").click(); await admin.getByRole("menuitem",{name:/my preferences/i}).press("Enter");
