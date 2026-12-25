@@ -71,6 +71,26 @@ impl Rates {
         }
     }
 
+    /// The rates that are published for taxes: one foreign unit is worth `values[n]` from `n` days
+    /// from now on.
+    async fn taxes(&self, f: &Fixture, tx: &mut Transaction, values: &[&str]) {
+        let kind = xmlid(tx, "base", "rate_type_tax").await;
+        for (day, value) in (0..).zip(values) {
+            create(
+                tx,
+                f.company,
+                "res.currency.rate",
+                RawVals::new()
+                    .set_cell("name", Cell::Date(Date::from_days(self.today.days() + day)))
+                    .set_cell("inverse_rate", Cell::Decimal(dec(value)))
+                    .set_cell("currency_id", Cell::Id(self.currency))
+                    .set_cell("company_id", Cell::Id(f.company))
+                    .set_cell("rate_type_id", Cell::Id(kind)),
+            )
+            .await;
+        }
+    }
+
     async fn order(
         &self,
         f: &Fixture,
@@ -718,6 +738,48 @@ fn goods_take_the_rate_of_the_advance_with_their_own_taxes() {
             assert_eq!(
                 booked(&mut tx, &document, sale).await,
                 values(["3087500", "-1520000", "82500", "-1650000"])
+            );
+            assert_eq!(ledger(&f, &mut tx, sale).await, values(["0", "0"]));
+        }
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
+fn a_tax_at_its_own_rate_leaves_the_goods_at_the_rate_of_the_advance() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let rates = Rates::new(&f, &mut tx, &["16000", "16500"]).await;
+        rates.taxes(&f, &mut tx, &["16100", "16300"]).await;
+        let account = tax_account(&f, &mut tx, "ISP251").await;
+        for (sale, item) in [(true, f.desk), (false, f.service)] {
+            let tax = vat(&mut tx, f.company, sale, account).await;
+            env_of(&tx, f.company)
+                .records("account.tax")
+                .unwrap()
+                .browse([tax])
+                .unwrap()
+                .write(
+                    &mut tx,
+                    RawVals::new().set_cell("exchange_rate", text("tax")),
+                )
+                .await
+                .unwrap();
+            let lines = [(item, 1, 1000, Some(tax))];
+            let order = rates.order(&f, &mut tx, sale, &lines).await;
+            // 300 and its tax of 30; the entries balance with the exchange result of the tax
+            let advance = rates.advance(&f, &mut tx, &order, sale, 330, 0).await;
+            assert_eq!(
+                booked(&mut tx, &advance, sale).await,
+                values(["4800000", "0", "483000", "-5280000"])
+            );
+            // 300 at 16,000 and 700 at 16,500, with the tax of the 700 at 16,300
+            let document = regular(&f, &mut tx, &order, sale, None).await.unwrap();
+            rates.post(&mut tx, &document, 1).await;
+            assert_eq!(
+                booked(&mut tx, &document, sale).await,
+                values(["16350000", "-4800000", "1141000", "-12705000"])
             );
             assert_eq!(ledger(&f, &mut tx, sale).await, values(["0", "0"]));
         }
