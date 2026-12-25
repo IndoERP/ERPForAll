@@ -56,7 +56,8 @@ try {
     page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/erp_report_drill")),
     row("Visible20").locator("[data-drill]").first().click(),
   ]);
-  assert.equal(drill.status(), 200, await drill.text());
+  // Chrome may already have dropped the body of an answer the client has used: read it only to explain a refusal.
+  if (drill.status() !== 200) assert.fail(`${drill.status()} ${await drill.text()}`);
   await page.locator(".report-table").waitFor({ state: "detached" });
   await page.getByText("Visible20", { exact: true }).waitFor();
   await page.locator(".breadcrumb-origin").click();
