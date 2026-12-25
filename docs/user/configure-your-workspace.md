@@ -52,6 +52,10 @@ From the **Settings** top menu, open **Users & Companies**:
 3. **Groups** (**Settings → Users & Companies → Groups**): Review or audit feature-level permission groups (such as Lot and Serial Tracking, Budgeting & AVC, or Group Consolidation).
 4. **Personal Preferences, Identity Confirmation & Password Changes**:
    * Click your profile name in the top-right corner and choose **My preferences** to change your interface language, light/dark/system theme, notification preference, or password.
+   * To connect an AI client, open **Account Security → Manage MCP connections → New MCP connection**. A **Read only** connection needs a name and your ERP password. A **Read and write** connection takes two steps:
+     1. **Review access**: enter a name and list the models and methods the client may use. The buttons **Read only**, **Read, create and write** and **All standard methods** fill in the methods, and you can edit the list afterwards. The review shows every operation; remove the ones marked **Unavailable**.
+     2. **Create connection**: check the reviewed list, enter your ERP password and copy the token, which is shown only once.
+   * If something is missing or refused, the message appears below the buttons of the form and the field to correct is marked.
    * Sensitive security actions prompt a dedicated **Confirm identity** dialog (with an inline show/hide eye button).
    * Administrators resetting accounts via **Users → Reset passwords** see each selected user in an individual labeled section; leaving a user's password blank keeps their current password unchanged.
 5. **SSO Identity Providers & MCP Connections**: Settings administrators can configure **OpenID Connect (OIDC)** single sign-on providers (with built-in diagnostics), audit active user sessions, and review delegated **MCP Connections** under **Settings → Technical**.

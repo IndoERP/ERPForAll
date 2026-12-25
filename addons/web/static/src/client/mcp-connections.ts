@@ -38,6 +38,10 @@ function localDate(stamp: string | null, empty: string) {
   return stamp ? new Date(stamp).toLocaleString() : empty;
 }
 
+// The methods of the MCP server (`OPERATIONS` in erp-rpc), compared by a test. `name_search` is left out: a connection is checked for `search_read` instead.
+const READING = ["search", "search_count", "search_read", "read", "formatted_read_group", "has_access"];
+const STARTS: readonly (readonly [string, readonly string[]])[] = [["Read only", READING], ["Read, create and write", [...READING, "create", "write"]],
+  ["All standard methods", [...READING, "default_get", "onchange", "create", "write", "copy", "unlink"]]];
 let identity = 0;
 /** The bearer is displayed in this widget exactly once. It never enters record state or a replayable RPC. */
 export function mcpConnections(env: Pick<WidgetEnvironment, "rpc" | "context">): WidgetHandle {
@@ -90,13 +94,22 @@ export function mcpConnections(env: Pick<WidgetEnvironment, "rpc" | "context">):
   function scope() {
     return JSON.stringify([mode.value, name.value, models.value, methods.value, expiry.value, account?.companies]);
   }
+  const step = el("p", undefined, "mcp-step"); step.setAttribute("role", "status");
+  /** Write access takes two presses: the review, then the password. */
+  function showStep(last: boolean) {
+    const text = last ? "Step 2 of 2: confirm your ERP password and create the connection" : "Step 1 of 2: review access";
+    // Unchanged text is not written again, or a screen reader would repeat it on every key.
+    if (step.textContent !== text) step.textContent = text;
+    issue.textContent = last ? "Create connection" : "Review access"; secret.hidden = !last;
+  }
   function describe() {
     reviewed = ""; review.replaceChildren();
     const write = mode.value === "write";
     if (write) filter.open = true;
-    issue.textContent = write ? "Review access" : "Create connection";
+    showStep(!write); step.hidden = !write;
+    for (const start of starts.slice(1)) start.hidden = !write;
     permissionNote.textContent = write
-      ? "Specify both lists to review which operations need approval. The server checks your current rights and policy on every call."
+      ? "Write access is limited to the models and methods you list, so that a client cannot use an operation you did not choose. The server checks your current rights and policy on every call."
       : "Read only. No changes or approvals. The server checks your current rights on every call.";
     summary.textContent = account ? [
       "Companies: " + (account.companies.map(c => c.name).join(", ") || "None"),
@@ -110,7 +123,13 @@ export function mcpConnections(env: Pick<WidgetEnvironment, "rpc" | "context">):
   const methods = input("text", "e.g. search_read");
   const filter = el("details"); filter.append(el("summary", "Restrict models and methods"), el("p", "Enter exact names separated by commas. For read-only access, leave a list empty to allow all names within your ERP permissions."),
     labeled("Models", models), labeled("Methods", methods));
+  const starts = STARTS.map(([caption, names]) => button(caption, () => {
+    methods.value = names.join(", "); methods.dispatchEvent(new Event("input", { bubbles: true })); methods.focus();
+  }));
+  const startRow = el("div", undefined, "mcp-actions mcp-starts"); startRow.setAttribute("role", "group"); startRow.setAttribute("aria-label", "Fill in methods");
+  startRow.append(el("small", "Fill in methods:"), ...starts); filter.append(startRow);
   const password = input("password"); password.autocomplete = "current-password";
+  const secret = labeled("Confirm your ERP password", password);
   const issue = button("Create connection", () => void create(), "primary");
   const problem = el("p", undefined, "mcp-problem field-error"); problem.id = `mcp-problem-${++identity}`; problem.setAttribute("role", "status");
   /** Explain a refused press beside the button, mark the fields that caused it and focus the first one. */
@@ -135,7 +154,7 @@ export function mcpConnections(env: Pick<WidgetEnvironment, "rpc" | "context">):
     }
   });
   editor.append(labeled("Connection name", name), labeled("Access", mode), permissionNote, labeled("Expires at (local time)", expiry),
-    el("small", "Leave blank to use the expiration shown below."), filter, summary, review, labeled("Confirm your ERP password", password), controls, problem);
+    el("small", "Leave blank to use the expiration shown below."), filter, summary, review, step, secret, controls, problem);
   for (const control of [name, mode, expiry, models, methods]) control.addEventListener("input", describe);
   const add = button("New MCP connection", () => {
     describe();
@@ -254,14 +273,14 @@ export function mcpConnections(env: Pick<WidgetEnvironment, "rpc" | "context">):
         if (outdated()) return;
         if (!Array.isArray(rows) || !rows.length || rows.some(r => !r || typeof r.model !== "string" ||
           typeof r.method !== "string" || typeof r.policy !== "string")) throw new Error("Invalid access review.");
-        review.replaceChildren(...rows.map(r => el("p", r.model + "." + r.method + " · " + r.policy)));
+        review.replaceChildren(...rows.map(r => el("p", r.model + "." + r.method + " · " + r.policy, r.policy === "Unavailable" ? "field-error" : undefined)));
         const usable = rows.filter(r => r.policy !== "Unavailable");
         if (usable.length < rows.length) {
           // A model with nothing available may be the wrong name itself.
           return refuse("Remove unavailable operations before connecting.",
             ...(rows.every(r => usable.some(u => u.model === r.model)) ? [methods] : [models, methods]));
         }
-        reviewed = proposed; issue.textContent = "Create connection"; password.focus();
+        reviewed = proposed; showStep(true); password.focus();
       } catch (error) { if (!outdated()) refuse(errorMessage(error)); } finally { issue.disabled = false; }
       return;
     }

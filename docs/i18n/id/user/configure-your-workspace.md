@@ -8,7 +8,7 @@ kind: "task"
 module: "base"
 version: "next"
 lang: "id"
-source_hash: "b78507e0d9a7b46a2b2e2577e3118d4c268d226f4842fe94c9f30e4a3e8946b4"
+source_hash: "c2a1df1fc03f6536c2c84a41e088b0496f99f2a0c70197eb95431141291dcd28"
 models: []
 rpc: []
 spec_ids: []
@@ -53,6 +53,10 @@ Dari menu atas **Settings**, buka **Users & Companies**:
 3. **Groups** (**Settings → Users & Companies → Groups**): Meninjau grup fitur seperti Pelacakan Lot & Nomor Seri, Budgeting & AVC, atau Konsolidasi Grup.
 4. **Preferensi Pribadi, Konfirmasi Identitas & Ubah Kata Sandi**:
    * Klik nama profil Anda di pojok kanan atas lalu pilih **My preferences** untuk mengganti bahasa antarmuka, tema terang/gelap/sistem, preferensi notifikasi, atau kata sandi.
+   * Untuk menghubungkan klien AI, buka **Account Security → Manage MCP connections → New MCP connection**. Koneksi **Read only** memerlukan nama dan kata sandi ERP Anda. Koneksi **Read and write** dibuat dalam dua langkah:
+     1. **Review access**: isi nama, lalu tulis model dan metode yang boleh dipakai klien. Tombol **Read only**, **Read, create and write**, dan **All standard methods** mengisi daftar metode, dan daftarnya tetap dapat Anda ubah. Hasil tinjauan menampilkan setiap operasi; hapus yang bertanda **Unavailable**.
+     2. **Create connection**: periksa daftar yang sudah ditinjau, masukkan kata sandi ERP Anda, lalu salin token yang hanya ditampilkan sekali.
+   * Jika ada isian yang kurang atau ditolak, pesannya muncul di bawah tombol formulir dan kolom yang perlu diperbaiki diberi tanda.
    * Tindakan keamanan sensitif menampilkan dialog **Confirm identity** khusus lengkap dengan tombol tampilkan/sembunyikan kata sandi.
    * Administrator yang mereset akun lewat **Users → Reset passwords** melihat setiap akun terpilih pada kotak terpisah berlabel; mengosongkan kolom kata sandi akun tertentu membiarkan kata sandinya tidak berubah.
 5. **Penyedia Identitas SSO & Koneksi MCP**: Administrator pengaturan dapat mengonfigurasi penyedia single sign-on **OpenID Connect (OIDC)** (lengkap dengan diagnostik bawaan), mengaudit sesi pengguna aktif, dan meninjau **MCP Connections** terdelegasi di **Settings → Technical**.

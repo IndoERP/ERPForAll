@@ -1,4 +1,7 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
+/// <reference types="node" />
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { mcpConnections } from "../src/client/mcp-connections.js";
 import type { RpcClient } from "../src/client/transport.js";
@@ -158,8 +161,11 @@ test("write access without models or methods is explained beside the button and 
   // The name is asked before the review: filling it in afterwards would discard the review.
   v.click("Review access"); expectBlamed(v, "Enter a connection name.", "Connection name");
   expect(v.call.mock.calls.some(([, method]) => method === "erp_mcp_review")).toBe(false);
+  const step = v.node.querySelector<HTMLElement>(".mcp-step")!, password = v.field("Confirm your ERP password");
+  expect([step.textContent, step.hidden, password.closest("label")!.hidden]).toEqual(["Step 1 of 2: review access", false, true]);
   v.type("Connection name", "Test"); v.click("Review access");
-  await vi.waitFor(() => expect(document.activeElement).toBe(v.field("Confirm your ERP password")));
+  await vi.waitFor(() => expect(document.activeElement).toBe(password));
+  expect([step.textContent, password.closest("label")!.hidden]).toEqual(["Step 2 of 2: confirm your ERP password and create the connection", false]);
   v.click("Create connection"); expectBlamed(v, "Confirm your password.", "Confirm your ERP password");
   v.dispose();
 });
@@ -203,5 +209,31 @@ test("a refused review or creation is explained beside the button, and success b
   expect(document.activeElement?.textContent).toBe("Create connection");
   v.type("Confirm your ERP password", "fixture-only"); v.click("Create connection");
   await vi.waitFor(() => expect(v.node.querySelector(".mcp-receipt + .mcp-status")!.textContent).toBe("Connection created."));
+  v.dispose();
+});
+
+test("the starting points fill the methods with what the server knows, and only the review confirms them", async () => {
+  const server = readFileSync(resolve(process.cwd(), "../crates/erp-rpc/src/mcp.rs"), "utf8");
+  const review = readFileSync(resolve(process.cwd(), "../addons/base/src/mcp_connections.rs"), "utf8");
+  // `name_search` runs as `search_read`, and a connection is checked for that method.
+  const known = [...server.matchAll(/operation\(\s*"erp_\w+",\s*"(\w+)"/g)].map(match => match[1]!).filter(name => name !== "name_search");
+  const changing = [...server.matchAll(/^\s*(("\w+"(?: \| )?)+) => Effect::(?:Write|Destructive)/gm)].flatMap(match => match[1]!.match(/\w+/g)!);
+  const reading = known.filter(name => !changing.includes(name));
+  expect(known.length).toBeGreaterThan(reading.length); expect(reading.length).toBeGreaterThan(0);
+  for (const name of reading) expect(review).toContain(`"${name}"`);
+  const v = fixture(), listed = () => v.field("Methods").value.split(", ").sort();
+  const offered = () => [...v.node.querySelectorAll<HTMLButtonElement>(".mcp-starts button")].filter(b => !b.hidden).map(b => b.textContent);
+  v.click("Manage MCP connections"); await vi.waitFor(() => expect(v.node.textContent).toContain("No MCP connections."));
+  v.click("New MCP connection"); expect(offered()).toEqual(["Read only"]);
+  expect(v.node.querySelector<HTMLElement>(".mcp-step")!.hidden).toBe(true);
+  v.access("write"); expect(offered()).toEqual(["Read only", "Read, create and write", "All standard methods"]);
+  expect(v.node.textContent).toContain("Write access is limited to the models and methods you list");
+  v.type("Connection name", "Test"); v.type("Models", "sale.order"); v.click("Review access");
+  v.click("Read only"); expect(listed()).toEqual([...reading].sort());
+  expect(v.field("Methods").hasAttribute("aria-invalid")).toBe(false); expect(document.activeElement).toBe(v.field("Methods"));
+  v.click("Read, create and write"); expect(listed()).toEqual([...reading, "create", "write"].sort());
+  v.click("Review access"); await vi.waitFor(() => expect(v.node.textContent).toContain("Step 2 of 2"));
+  v.click("All standard methods"); expect(listed()).toEqual([...known].sort());
+  expect(v.node.textContent).toContain("Step 1 of 2"); expect(v.node.textContent).not.toContain("Approval required");
   v.dispose();
 });

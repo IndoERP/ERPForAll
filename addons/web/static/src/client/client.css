@@ -7172,6 +7172,10 @@ select.styled-select::picker-icon { display: none; }
 .mcp-receipt { padding: 12px; border: 1px solid var(--selected-line); border-radius: var(--radius-panel); background: var(--selected); }
 .mcp-receipt button { margin: 6px 4px 0 0; }
 .mcp-status, .mcp-editor p { margin: 0; }
+.mcp-editor details > :not(summary) { margin: 8px 0 0; }
+.mcp-editor .mcp-step { margin-top: 8px; font-weight: 600; }
+.mcp-starts small { flex-basis: 100%; }
+.mcp-starts button { padding-inline: 9px; font-size: .86rem; }
 .mcp-editor .field-error { font-size: inherit; }
 /* A form taller than the window keeps its message in view while the field that caused it has the focus. */
 .mcp-problem:not(:empty) { position: sticky; bottom: 0; padding-block: 6px; background: var(--surface); box-shadow: 0 1.5rem var(--surface); }

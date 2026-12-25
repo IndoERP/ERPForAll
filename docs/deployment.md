@@ -185,7 +185,8 @@ tool calls and resource reads per connection, with the authenticated company and
 request reference. These entries contain no arguments or results and disappear with
 the key. They supplement the ordinary audit trail.
 
-For write access in the browser, specify exact model and method lists. **Review access**
+For write access in the browser, specify exact model and method lists. The form can fill
+in common method lists, which you can edit and which grant nothing by themselves. **Review access**
 checks the requested pairs against current permissions and approval policies without
 opening a request. Record rules and business checks still run on every call. A client
 cannot approve its own changes. A native client can send the sorted `company_ids`
