@@ -149,10 +149,10 @@ async fn attach(tx: &mut Transaction, partner: i64, upload: UploadId) -> Result<
 
 `create` checks write access to every parent record once per model, links the content, and inserts
 the rows. Linking is one set-based step per batch: the upload is consumed (unexpired, same subject and
-actor, single use), the blob row of the digest is found or inserted (a unique key on the SHA-256, so two
+actor, single use), the blob row of the digest is found or inserted (a unique index on the SHA-256, so two
 nodes storing the same bytes at once end with one blob and no race), and a blob that garbage collection
-had marked is revived only after its bytes are proved present. A rolled-back transaction leaves the
-upload usable again.
+had marked is revived only after its bytes are proved present. A blob that a sweep has started to remove
+is not used again: the file gets a new blob. A rolled-back transaction leaves the upload usable again.
 
 `create_unique` is Odoo's: it reuses an attachment of the same content and type that the caller may
 write, else creates one.

@@ -410,7 +410,7 @@ ELSE EXISTS (
         OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
             AND has_column_privilege(c.oid,a.attnum,'UPDATE') <>
               CASE c.relname
-              WHEN 'ir_blob' THEN a.attname IN ('state','deleting_since','sweep_attempted_at')
+              WHEN 'ir_blob' THEN a.attname IN ('state','deleting_since','sweep_started_at')
               WHEN 'ir_blob_upload' THEN a.attname IN ('state','sha256','sha1','size','detected_mimetype','inline_data','reserved_bytes','cleanup_error')
               ELSE FALSE END))
 ) END /*end attachment_quota*/
@@ -1170,7 +1170,7 @@ async fn grant_runtime_with_registry(
             "REVOKE ALL ON public.ir_blob, public.ir_blob_inline, public.ir_blob_upload, public.ir_blob_usage_base, public.ir_blob_usage_delta FROM {role_sql}; \
              GRANT SELECT ON public.ir_blob_usage_base TO {role_sql}; \
              GRANT SELECT, INSERT ON public.ir_blob, public.ir_blob_inline, public.ir_blob_upload, public.ir_blob_usage_delta TO {role_sql}; \
-             GRANT UPDATE(state,deleting_since,sweep_attempted_at) ON public.ir_blob TO {role_sql}; \
+             GRANT UPDATE(state,deleting_since,sweep_started_at) ON public.ir_blob TO {role_sql}; \
              GRANT UPDATE(state,sha256,sha1,size,detected_mimetype,inline_data,reserved_bytes,cleanup_error) ON public.ir_blob_upload TO {role_sql}"
             /*end attachment_quota_grants*/
         )).await?;

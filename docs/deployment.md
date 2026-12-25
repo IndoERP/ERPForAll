@@ -699,7 +699,7 @@ database. Rehearse it on a copy first:
 1. **Back up** (next section) and note the version you run.
 2. **Rehearse on a copy.** Restore the backup into a scratch database (`createdb` and `pg_restore`), point a copy of
    `server.toml` at it, and run the steps below against the copy. Only continue if they finish with exit code 0.
-3. Stop the server.
+3. Stop the server on every node.
 4. Install the new binary, addons directory and assets.
 5. Upgrade the modules with the protected configuration of the target database:
 

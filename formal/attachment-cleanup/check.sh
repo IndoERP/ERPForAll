@@ -50,13 +50,13 @@ check() {
   fi
 }
 
-check holds holds "ok            holds: no order of the steps loses a saved file"
+check holds holds "ok   holds: no order of the steps loses a saved file"
+check late-delete holds "ok   late-delete: nor does a delete request that the store carries out after its sweep has ended"
 if [ $wrong = 1 ]; then
-  echo "The other cases were not run: while holds fails, they fail for the same reason and prove nothing."
+  echo "The other cases were not run: while these fail, the others fail for the same reason and prove nothing."
   exit 1
 fi
-check no-row-lock SavedFileIsThere "ok            no-row-lock: the check notices when link.rs takes no FOR KEY SHARE"
-check no-proof SavedFileIsThere "ok            no-proof: the check notices when a deleting row is revived without prove_present"
-check delete-after-commit LiveRowHasItsBytes "ok            delete-after-commit: the check notices when the object goes after the commit"
-check late-delete SavedFileIsThere "OPEN FINDING  late-delete: a delete request that arrives after its sweep has ended removes a file that was attached again"
+check address-used-again SavedFileIsThere "ok   address-used-again: the check notices when an object gets an address that a sweep has worked on"
+check no-row-lock SavedFileIsThere "ok   no-row-lock: the check notices when link.rs takes no FOR KEY SHARE"
+check delete-after-commit EveryObjectIsKnown "ok   delete-after-commit: the check notices when the object goes after the commit and can be left behind"
 exit $wrong
