@@ -2670,7 +2670,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "mail/activity.rs::subscribe_assignees",
         2,
-        "resolves the assignees' partners with a privileged read of `res.users`, then calls `follow` privileged on each activity's document for those partners; no other field is read and no other follower is added",
+        "resolves the assignees' partners with a privileged read of `res.users`, then calls `follow` privileged for those partners on each activity's document the caller may post on; no other field is read and no other follower is added",
     ),
     (
         "mail/activity.rs::check_owner_records",

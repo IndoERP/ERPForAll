@@ -793,7 +793,8 @@ created. `res.partner` does not have activities yet (the chatter integration add
 model) by sequence; without a summary, the type's summary or name; without a deadline, today in the
 environment's time zone plus the type's delay; without an assignee, the type's default user, else the
 current user. The assignee's partner follows the record. Creating needs the record's post access
-(`_mail_post_access`: write, read on partners).
+(`_mail_post_access`: write, read on partners). An assignee without that access can still hand on the
+activity; the next assignee then does not follow the record.
 
 **State.** `state` is `done` once archived, else the deadline compared with today in the assignee's time
 zone (UTC without one). Archiving stamps `date_done` with today's UTC date; unarchiving clears it.
