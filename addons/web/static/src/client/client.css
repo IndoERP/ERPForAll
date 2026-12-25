@@ -9295,6 +9295,7 @@ select.styled-select::picker-icon { display: none; }
   }
   :root:not([data-office-theme]) .home-menu-search {
     flex: 1 1 auto;
+    min-width: 0; /* an input keeps some 20 characters of width otherwise, which pushes the buttons out of the drawer on a phone */
     width: auto;
     max-width: none;
     height: 36px;

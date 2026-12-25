@@ -195,6 +195,10 @@ test("the open home menu takes the app's menus and phone burger out of the top b
   }
 });
 
+test("the app drawer's search field gives way to the buttons beside it on a narrow screen", () => {
+  expect(rulesFor(":root:not([data-office-theme]) .home-menu-search").some(body => /flex:\s*1 1 auto;\s*min-width:\s*0/.test(body))).toBe(true);
+});
+
 test("a read-only value in a form is text like an editable one, and the record's name is the title", () => {
   const read = last(".record-form:not(.settings-form) .field-label > .field-read-value");
   expect(rulesFor(".record-form:not(.settings-form) .field-label > .field-read-value")[0]).toMatch(/font-size:\s*14px;\s*font-weight:\s*400;\s*color:\s*var\(--text\)/);
