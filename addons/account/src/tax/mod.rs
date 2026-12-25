@@ -4,6 +4,7 @@ mod company;
 pub mod compute;
 pub(crate) use company::reject_effective as reject_effective_company_defaults;
 mod defaults;
+mod exchange_rate;
 mod group;
 mod lifecycle;
 mod product;

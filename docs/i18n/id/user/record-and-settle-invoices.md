@@ -89,7 +89,9 @@ Beberapa otoritas pajak menerbitkan kurs sendiri, sering kali setiap minggu. Paj
 2. Pastikan perusahaan memiliki **Exchange gain account** dan **Exchange loss account**.
 3. Jika salah satu akun ini mewajibkan cost center, tambahkan aturannya di **Accounting → More → Configuration → Analytic Assignment Rules**. Item selisih kurs tidak dapat diubah pada dokumen, sehingga tanpa aturan **Confirm** akan ditolak.
 
-**Masukkan setiap kurs baru:** langkah ini dilakukan oleh administrator. Buka **Settings → Reference Data → Currencies**, buka mata uangnya, lalu tambahkan kurs. Isi hari pertama berlakunya kurs pada **Date**, pilih **Tax** sebagai **Rate Type**, dan masukkan nilai yang diterbitkan pada **Company Currency per Unit**, misalnya `16.300`. Kurs berlaku tujuh hari sejak hari pertamanya. Jika otoritas pajak memperpanjangnya, masukkan lagi dengan hari pertama yang baru.
+**Masukkan setiap kurs baru:** langkah ini dilakukan oleh akuntan. Buka **Accounting → More → Configuration → Tax Exchange Rates**, lalu klik **New**. Pilih **Currency**, masukkan nilai yang diterbitkan pada **Company Currency per Unit**, misalnya `16.300`, dan isi hari pertama berlakunya kurs pada **Valid From**. Kurs berlaku tujuh hari sejak hari pertamanya. Jika otoritas pajak memperpanjangnya, masukkan lagi dengan hari pertama yang baru.
+
+Kurs ini milik perusahaan induk, dan cabangnya ikut memakainya. Hanya administrator yang dapat memasukkan kurs pajak untuk semua perusahaan: mereka mengosongkan **Company**. Kurs milik perusahaan yang masih berlaku dipakai lebih dulu daripada kurs untuk semua perusahaan. Kurs biasa tetap diurus administrator di **Settings → Reference Data → Currencies**.
 
 Faktur USD 1.000 dengan pajak 11%, kurs spot 16.500, dan kurs pajak 16.300 dibukukan sebagai berikut:
 
@@ -104,7 +106,7 @@ Tagihan pemasok mencerminkan item yang sama di sisi sebaliknya. Jika kurs pajak 
 
 Setelah draf disimpan, dokumen menampilkan **Tax Date** dan, di bawah baris faktur, kurs beserta hari pertamanya, dasar pengenaan pajak, dan pajak dalam mata uang perusahaan. Tanggal pajak hanya menentukan kurs pajak. Kosongkan untuk memakai tanggal faktur, atau isi hari pajak terutang. Item selisih kurs mengikuti baris dan tanggal pajak, sehingga tidak dapat Anda ubah. Untuk mengubah draf seperti ini menjadi entri jurnal, hapus pajaknya terlebih dahulu. Jika dokumen terposting dikembalikan ke draf, tanggal pajak yang semula kosong menjadi kosong lagi dan mengikuti tanggal faktur yang baru.
 
-**Jika kurs belum ada atau sudah kedaluwarsa**, draf menampilkan pada **Missing for the Tax** mata uang dan hari yang memerlukan kurs serta tempat administrator menambahkannya, dan **Confirm** ditolak dengan teks yang sama. ERPForAll tidak pernah memakai kurs spot atau kurs pajak lama sebagai pengganti. Setelah kursnya ada, konfirmasi lagi. Hal yang sama terjadi jika perusahaan belum memiliki akun laba atau rugi selisih kurs.
+**Jika kurs belum ada atau sudah kedaluwarsa**, draf menampilkan pada **Missing for the Tax** mata uang dan hari yang memerlukan kurs serta tempat akuntan menambahkannya, dan **Confirm** ditolak dengan teks yang sama. ERPForAll tidak pernah memakai kurs spot atau kurs pajak lama sebagai pengganti. Setelah kursnya ada, konfirmasi lagi. Hal yang sama terjadi jika perusahaan belum memiliki akun laba atau rugi selisih kurs.
 
 **Nota kredit** atas dokumen tersebut memakai kurs dokumen asalnya, berapa pun kurs hari ini, dan mengembalikan pajaknya secara proporsional. Nota kredit yang menuntaskan dokumen mengembalikan sisanya secara persis. Nota kredit tanpa dokumen asal memakai tanggal pajaknya sendiri. Uang muka pesanan dan dokumen akhirnya masing-masing memakai kurs menurut tanggal pajaknya sendiri.
 

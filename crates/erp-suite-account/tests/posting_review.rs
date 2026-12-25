@@ -11,37 +11,6 @@ fn day() -> Date {
     Date::from_ymd(2024, 3, 14).unwrap()
 }
 
-async fn user(tx: &mut Transaction, company: i64, group: i64, name: &str) -> i64 {
-    let partner = tx
-        .env()
-        .records("res.partner")
-        .unwrap()
-        .create(tx, vec![RawVals::new().set_cell("name", text(name))])
-        .await
-        .unwrap()
-        .int()
-        .unwrap();
-    tx.env()
-        .records("res.users")
-        .unwrap()
-        .create(
-            tx,
-            vec![
-                RawVals::new()
-                    .set_cell("name", text(name))
-                    .set_cell("login", text(&format!("{name}@example.invalid")))
-                    .set_cell("partner_id", Cell::Id(partner))
-                    .set_cell("company_id", Cell::Id(company))
-                    .set_commands("company_ids", vec![Command::link(rec(company))])
-                    .set_commands("group_ids", vec![Command::link(rec(group))]),
-            ],
-        )
-        .await
-        .unwrap()
-        .int()
-        .unwrap()
-}
-
 struct Books {
     company: i64,
     journal: i64,

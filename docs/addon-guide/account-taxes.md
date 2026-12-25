@@ -49,6 +49,8 @@ For `tax` the invoice line sync calculates each line once more with its price, a
 
 `own_tax_rate` tells whether a document has such a tax. While the rate or an account is missing, the tax stays at the document rate and `tax_rate_note` holds the reason, which posting returns as its error. The value at the document rate is converted again only when the amounts, the currency or the accounting date change, like every other item. A credit note linked to an original takes the rate and the amounts from the original's tax items. A document with verified issued tax items keeps those items, so its taxes must use `document`.
 
+Accountants (`account.group_account_user`) enter these rates in the action `account.action_tax_exchange_rates`, whose context sets the type. Their access row on `res.currency.rate` covers rates of type `tax` that belong to a company. A permission is checked before a write only, so the `write` of the rate checks it once more when the type or the company changes. Rates of other types, rates without a company and the rate types themselves need `base.group_system`.
+
 <a id="extension-boundaries"></a>
 ## Extension boundaries
 

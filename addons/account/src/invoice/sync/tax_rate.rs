@@ -274,7 +274,16 @@ async fn unit_rate(
     let book = RateBook::load_typed(env, tx, company, day, "tax", &[from, to]).await?;
     match book.unit_rate(from, to) {
         Ok(rate) => Ok(Ok(rate)),
-        Err(error) if error.kind() == ErrorKind::UserError => Ok(Err(error.message().into())),
+        Err(error) if error.kind() == ErrorKind::UserError => {
+            let currency = env.records("res.currency")?.browse([invoice.currency])?;
+            let code = text(&currency.cell(tx, "name").await?, "name")?
+                .ok_or_else(|| Error::invariant("a currency has no code"))?;
+            Ok(Err(format!(
+                "No tax exchange rate is valid for {code} on {day}. An accountant can add it under \
+                 Accounting > Configuration > Tax Exchange Rates."
+            )
+            .into()))
+        }
         Err(error) => Err(error),
     }
 }

@@ -123,6 +123,7 @@ Tersedia saat **Group Consolidation** aktif pada Pengaturan Akuntansi:
 | **Fiscal Periods** | Meninjau periode akuntansi per tahun buku dan apakah sudah ditutup oleh tanggal kunci |
 | **Ledgers** | Mengatur buku besar statutori dan buku besar pelaporan manajemen paralel (misalnya `Management Reporting`) |
 | **Taxes** & **Tax groups** | Mengelola aturan PPN/PPh persentase atau nominal tetap beserta pengelompokannya di faktur |
+| **Tax Exchange Rates** | Memasukkan kurs yang diterbitkan otoritas pajak, untuk pajak yang dihitung dengan kurs pajak |
 | **Fiscal Positions** | Memetakan pajak dan akun domestik ke ekspor, bebas pajak, atau aturan regional |
 | **Payment Terms** | Mengatur ketentuan jatuh tempo dan jadwal cicilan bertahap |
 | **Follow-up Levels** | Mengatur tahapan pengingat keterlambatan (misalnya `First Reminder` 15h, `Second Reminder` 30h, `Final Notice` 60h) |

@@ -88,7 +88,9 @@ Some tax authorities publish exchange rates of their own, often one a week. The 
 2. Check that the company has an **Exchange gain account** and an **Exchange loss account**.
 3. If one of these accounts requires a cost center, add a rule for it under **Accounting → More → Configuration → Analytic Assignment Rules**. The exchange item cannot be edited on the document, so without a rule **Confirm** refuses.
 
-**Enter each new rate:** an administrator does this. Open **Settings → Reference Data → Currencies**, open the currency and add a rate. Enter the first day the rate is valid in **Date**, choose **Tax** as the **Rate Type** and enter the published value in **Company Currency per Unit**, for example `16,300`. The rate is valid for seven days from its first day. If the authority extends it, enter it again with the new first day.
+**Enter each new rate:** an accountant does this. Open **Accounting → More → Configuration → Tax Exchange Rates** and click **New**. Choose the **Currency**, enter the published value in **Company Currency per Unit**, for example `16,300`, and enter the first day the rate is valid in **Valid From**. The rate is valid for seven days from its first day. If the authority extends it, enter it again with the new first day.
+
+The rate belongs to the main company, and its branches use it too. Only administrators can enter a tax rate for all companies: they leave **Company** empty. A valid rate of the company itself is used before a rate for all companies. The ordinary rates stay with administrators, under **Settings → Reference Data → Currencies**.
 
 An invoice of USD 1,000 with 11% tax, a spot rate of 16,500 and a tax rate of 16,300 is booked like this:
 
@@ -103,7 +105,7 @@ A vendor bill mirrors these items. When the tax rate is above the spot rate, the
 
 After you save the draft, it shows the **Tax Date** and, below the lines, the rate with its first day, the tax base and the tax in company currency. The tax date chooses the tax rate and nothing else. Leave it empty to use the invoice date, or enter the day the tax became due. The exchange item follows the lines and the tax date, so you cannot edit it. To change such a draft to a journal entry, remove the tax first. If you reset a posted document to draft, an empty tax date is empty again and follows a new invoice date.
 
-**When a rate is missing or expired**, the draft says under **Missing for the Tax** which currency and day need a rate and where an administrator adds it, and **Confirm** refuses with the same text. ERPForAll never uses the spot rate or an older tax rate instead. When the rate is there, confirm again. The same happens when the company has no exchange gain or loss account.
+**When a rate is missing or expired**, the draft says under **Missing for the Tax** which currency and day need a rate and where an accountant adds it, and **Confirm** refuses with the same text. ERPForAll never uses the spot rate or an older tax rate instead. When the rate is there, confirm again. The same happens when the company has no exchange gain or loss account.
 
 **Credit notes** of such a document use its rate, whatever the rate is today, and give back its tax in proportion. The credit note that completes the document gives back the exact rest. A credit note that you enter without an original uses its own tax date. An order advance and the final document each use the rate of their own tax date.
 

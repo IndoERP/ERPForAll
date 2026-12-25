@@ -122,6 +122,7 @@ Available when **Group Consolidation** is enabled in Accounting Settings:
 | **Fiscal Periods** | Review the accounting periods of each fiscal year and whether the lock dates closed them |
 | **Ledgers** | Configure statutory and parallel management reporting ledgers (for example, `Management Reporting`) |
 | **Taxes** & **Tax groups** | Maintain percentage/fixed VAT, withholding, and sales/purchase tax rules and invoice display groupings |
+| **Tax Exchange Rates** | Enter the exchange rates that the tax authority publishes, for taxes calculated at the tax rate |
 | **Fiscal Positions** | Map domestic taxes and accounts to export, tax-exempt, or regional equivalents |
 | **Payment Terms** | Configure due-date rules and multi-installment schedules |
 | **Follow-up Levels** | Configure overdue reminder stages (for example, `First Reminder` 15d, `Second Reminder` 30d, `Final Notice` 60d) |

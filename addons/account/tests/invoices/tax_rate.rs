@@ -371,8 +371,8 @@ async fn a_rate_serves_its_first_and_last_day_and_a_missing_one_stops_posting() 
             continue;
         }
         let missing = format!(
-            "No exchange rate of type tax is valid for XEU on {on}. An administrator can \
-             add it under Settings > Reference Data > Currencies."
+            "No tax exchange rate is valid for XEU on {on}. An accountant can add it under \
+             Accounting > Configuration > Tax Exchange Rates."
         );
         assert_eq!(note, text(&missing));
         // the draft can be saved and shows the tax at the rate of the document

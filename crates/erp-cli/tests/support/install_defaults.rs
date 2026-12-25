@@ -79,6 +79,7 @@ pub const ACCOUNT: &[(&str, &[&str])] = &[
             "menu_finance_entries",
             "menu_finance_payables",
             "menu_finance_receivables",
+            "menu_tax_exchange_rates",
             "menu_tax_groups",
             "menu_taxes",
         ],

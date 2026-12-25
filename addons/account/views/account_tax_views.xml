@@ -44,6 +44,40 @@
   </record>
   <record id="action_tax_groups" model="ir.actions.act_window"><field name="name">Tax groups</field><field name="res_model">account.tax.group</field><field name="view_mode">list,form</field></record>
   <record id="action_taxes" model="ir.actions.act_window"><field name="name">Taxes</field><field name="res_model">account.tax</field><field name="view_mode">list,form</field></record>
+  <!-- The official rates that taxes with the exchange rate "Tax rate" use. Accountants enter them here;
+       the other types of rates stay under Settings > Reference Data > Currencies. -->
+  <record id="view_tax_exchange_rate_list" model="ir.ui.view">
+    <field name="name">res.currency.rate.tax.list</field><field name="model">res.currency.rate</field>
+    <field name="priority" eval="90"/>
+    <field name="arch" type="xml"><list string="Tax Exchange Rates"><field name="name" string="Valid From"/><field name="currency_id"/><field name="inverse_rate" width="220px"/><field name="company_id"/></list></field>
+  </record>
+  <record id="view_tax_exchange_rate_form" model="ir.ui.view">
+    <field name="name">res.currency.rate.tax.form</field><field name="model">res.currency.rate</field>
+    <field name="priority" eval="90"/>
+    <field name="arch" type="xml"><form string="Tax Exchange Rate" record_mode="record"><sheet>
+      <group><group><field name="currency_id"/><field name="inverse_rate"/></group>
+      <group><field name="name" string="Valid From"/><field name="company_id"/></group></group>
+    </sheet></form></field>
+  </record>
+  <record id="view_tax_exchange_rate_search" model="ir.ui.view">
+    <field name="name">res.currency.rate.tax.search</field><field name="model">res.currency.rate</field>
+    <field name="priority" eval="90"/>
+    <field name="arch" type="xml"><search string="Tax Exchange Rates"><field name="currency_id"/><field name="company_id"/></search></field>
+  </record>
+  <record id="action_tax_exchange_rates" model="ir.actions.act_window">
+    <field name="name">Tax Exchange Rates</field><field name="res_model">res.currency.rate</field><field name="view_mode">list,form</field>
+    <field name="domain">[('rate_type_id.code', '=', 'tax')]</field>
+    <field name="context" eval="str({'default_rate_type_id': ref('base.rate_type_tax')})"/>
+    <field name="search_view_id" ref="view_tax_exchange_rate_search"/>
+  </record>
+  <record id="action_tax_exchange_rates_list" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="action_tax_exchange_rates"/><field name="view_id" ref="view_tax_exchange_rate_list"/>
+    <field name="view_mode">list</field><field name="sequence" eval="10"/>
+  </record>
+  <record id="action_tax_exchange_rates_form" model="ir.actions.act_window.view">
+    <field name="act_window_id" ref="action_tax_exchange_rates"/><field name="view_id" ref="view_tax_exchange_rate_form"/>
+    <field name="view_mode">form</field><field name="sequence" eval="20"/>
+  </record>
   <record id="view_company_tax_settings" model="ir.ui.view">
     <field name="name">res.company.tax.settings</field><field name="model">res.company</field>
     <field name="inherit_id" ref="base.settings_companies_form"/>
