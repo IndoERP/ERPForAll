@@ -4737,6 +4737,8 @@ button.statusbar-step.is-passed:hover, button.statusbar-step:not(.is-current):ho
   .list-table th.column-choices-anchor, .x2many-table th.column-choices-anchor {
     --chooser-size: var(--column-touch-size);
   }
+  /* The touch controls give the header row its height; the default theme's text padding would come on top of it. */
+  :root:not([data-office-theme]) .list-table:has(> thead > tr > .column-choices-anchor) > thead > tr > th { padding-block: 2px; }
   .column-choices label { min-height: 44px; }
 }
 
@@ -7694,6 +7696,9 @@ select.styled-select::picker-icon { display: none; }
   :root:not([data-office-theme]) .list-table tbody td {
     padding-block: 8px;
   }
+  /* The toggle fills a group row and makes it as tall as a record row: 28px row action and 8px above and below. */
+  :root:not([data-office-theme]) .list-table tbody tr.list-group-row > td { padding-block: 0; }
+  :root:not([data-office-theme]) .list-group-toggle { min-height: max(44px, var(--list-row-height)); }
 
   /* Status badges, facet chips & relation tags optical refinement */
   :root:not([data-office-theme]) .status-badge {
