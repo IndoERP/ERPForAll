@@ -54,14 +54,15 @@ const DRAFT_BILLS: &str =
     WHERE k.order_id = ANY($1) AND m.state = 'draft' ORDER BY 1";
 
 /// Fields only the operations write (5).
-const OPERATION_FIELDS: [&str; 4] = ["state", "locked", "date_approve", "mail_reminder_confirmed"];
+const OPERATION_FIELDS: [&str; 5] = ["state", "locked", "date_approve", "mail_reminder_confirmed", "rfq_group_key"];
 
 /// Fields a client write never sets: the operation fields and the number, given only at create.
-const WRITE_REFUSED: [&str; 5] = [
+const WRITE_REFUSED: [&str; 6] = [
     "state",
     "locked",
     "date_approve",
     "mail_reminder_confirmed",
+    "rfq_group_key",
     "name",
 ];
 
@@ -362,7 +363,7 @@ pub struct PurchaseOrder {
     )]
     pub requisition_id: Option<RecId>,
     /// Shared comparison group key linking alternative RFQs for vendor comparison.
-    #[field(char, copy = false, index = true, string = "Alternative Group")]
+    #[field(char, readonly = true, copy = false, index = true, string = "Alternative Group")]
     pub rfq_group_key: Option<Arc<str>>,
     /// Number of sibling alternative RFQs in the same comparison group.
     #[field(
@@ -371,6 +372,9 @@ pub struct PurchaseOrder {
         string = "Alternatives"
     )]
     pub alternative_count: i32,
+    /// Whether a confirmed order has visible draft or sent alternatives still to settle.
+    #[field(boolean, compute = "_compute_alternative_count", string = "Open Alternatives")]
+    pub has_open_alternatives: bool,
     /// Automatically remind the vendor before expected receipt date.
     #[field(boolean, default = false, string = "Ask Confirmation")]
     pub receipt_reminder_email: bool,

@@ -1200,6 +1200,41 @@ fn selecting_an_agreement_prices_the_form_and_saved_lines_in_order_units_and_cur
 }
 
 #[test]
+fn only_the_winning_order_can_cancel_its_open_alternatives() {
+    run(async {
+        let w = world().await;
+        let mut tx = w.orm.begin(SUPERUSER_ID).await.unwrap();
+        let tx = &mut tx;
+        let other = made(tx, w.main, "res.partner", RawVals::new().set_cell("name", text("Other supplier"))).await;
+        let (winner, _) = draft(tx, &w, vec![line_vals(w.k.nut)]).await;
+        let (unrelated, _) = draft(tx, &w, vec![line_vals(w.k.nut)]).await;
+        let open = alternative(tx, &winner, other).await;
+        let placed = alternative(tx, &winner, other).await;
+        let key = cell(tx, &winner, "rfq_group_key").await;
+        refused(write(tx, &unrelated, RawVals::new().set_cell("rfq_group_key", key)).await, ErrorKind::Validation, &["rfq_group_key"]);
+        refused(act(tx, &winner, "action_cancel_alternatives").await, ErrorKind::Validation, &["Confirm"]);
+        act(tx, &placed, "button_confirm").await.unwrap();
+        act(tx, &winner, "button_confirm").await.unwrap();
+        assert_eq!(cell(tx, &winner, "has_open_alternatives").await, Cell::Bool(true));
+        assert_eq!(cell(tx, &winner, "alternative_count").await, Cell::Int(2));
+        for _ in 0..2 {
+            act(tx, &winner, "action_cancel_alternatives").await.unwrap();
+            assert_eq!(state(tx, &open).await, "cancel");
+            assert_eq!(state(tx, &unrelated).await, "draft");
+            assert_eq!(state(tx, &placed).await, "purchase");
+            assert_eq!(state(tx, &winner).await, "purchase");
+        }
+        assert_eq!(cell(tx, &winner, "has_open_alternatives").await, Cell::Bool(false));
+        assert_eq!(cell(tx, &winner, "alternative_count").await, Cell::Int(1));
+        let Value::Json(result) = winner.call(tx, "action_compare_alternatives", ()).await.unwrap() else {
+            panic!("expected a comparison");
+        };
+        let ids: BTreeSet<i64> = result["domain"][0][2].as_array().unwrap().iter().map(|id| id.as_i64().unwrap()).collect();
+        assert_eq!(ids, BTreeSet::from([winner.ids()[0], placed.ids()[0]]));
+    });
+}
+
+#[test]
 fn an_agreed_or_approved_price_stays_on_its_rfq() {
     run(async {
         let w = world().await;

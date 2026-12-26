@@ -282,13 +282,15 @@
         <field name="product_id"/>
         <field name="partner_id" string="Vendor"/>
         <field name="order_id"/>
+        <field name="state"/>
         <field name="date_planned"/>
         <field name="product_qty"/>
         <field name="uom_id"/>
         <field name="price_unit"/>
         <field name="discount" string="Disc. %"/>
         <field name="price_subtotal"/>
-        <field name="currency_id" invisible="1"/>
+        <field name="currency_id"/>
+        <button name="action_open_purchase_order" type="object" string="Open Order"/>
       </list>
     </field>
   </record>

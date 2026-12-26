@@ -111,6 +111,8 @@
       <form string="Purchase Order">
         <header>
           <button name="button_confirm" type="object" string="Confirm Order" data-hotkey="q" class="btn-primary" invisible="state not in ('draft', 'sent')"/>
+          <field name="has_open_alternatives" invisible="1"/>
+          <button name="action_cancel_alternatives" type="object" string="Cancel Alternatives" invisible="not has_open_alternatives" confirm="Cancel the other draft and sent quotations in this comparison?"/>
           <button name="action_open_alternative_wizard" type="object" string="Alternative" invisible="state not in ('draft', 'sent')"/>
           <button name="button_approve" type="object" string="Approve Order" class="btn-primary" invisible="state != 'to approve'" groups="purchase.group_purchase_manager"/>
           <button name="action_register_deposit" type="object" string="Register Deposit" groups="account.group_account_user" invisible="state != 'purchase'"/>

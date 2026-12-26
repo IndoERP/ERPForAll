@@ -328,7 +328,7 @@ impl PurchaseAlternativeWizard {
                     _ => {
                         let key = format!("ALT-{origin_id}");
                         origin
-                            .write(
+                            .write_base(
                                 tx,
                                 RawVals::new()
                                     .set_cell("rfq_group_key", Cell::Str(key.clone().into())),
@@ -342,7 +342,6 @@ impl PurchaseAlternativeWizard {
                 po_vals.insert("partner_id".into(), Cell::Id(vendor_id));
                 po_vals.insert("company_id".into(), Cell::Id(company_id));
                 po_vals.insert("currency_id".into(), origin.cell(tx, "currency_id").await?);
-                po_vals.insert("rfq_group_key".into(), Cell::Str(group_key.into()));
                 let agreement = origin.related(tx, "requisition_id").await?;
                 if !agreement.is_empty()
                     && (matches!(agreement.cell(tx, "requisition_type").await?, Cell::Str(kind) if kind.as_ref() == "purchase_template")
@@ -361,6 +360,8 @@ impl PurchaseAlternativeWizard {
                     .create(tx, vec![po_vals])
                     .await?;
                 let alt_id = alt.ensure_one()?.int()?;
+                alt.write_base(tx, RawVals::new().set_cell("rfq_group_key", Cell::Str(group_key.into()))).await?;
+                tx.invalidate_records(&origin, Some(&["alternative_count", "has_open_alternatives"])).await?;
 
                 if copy_products {
                     copy_items(tx, &origin, &alt).await?;
@@ -432,7 +433,7 @@ impl PurchaseOrder {
     }
 
     /// Counts sibling alternative RFQs sharing `rfq_group_key` that are visible to the caller.
-    #[compute(depends = ["rfq_group_key"], depends_context = ["uid", "allowed_company_ids"])]
+    #[compute(depends = ["rfq_group_key", "company_id", "state"], depends_context = ["uid", "allowed_company_ids"])]
     async fn _compute_alternative_count(
         this: &RecordSet<PurchaseOrder>,
         tx: &mut Transaction,
@@ -446,7 +447,9 @@ impl PurchaseOrder {
             .filter(|k| !k.trim().is_empty())
             .map(|k| k.to_string())
             .collect();
-        let mut counts = std::collections::BTreeMap::<String, i32>::new();
+        let companies = this.mapped(tx, PurchaseOrder::COMPANY_ID).await?;
+        let states = this.mapped(tx, PurchaseOrder::STATE).await?;
+        let mut counts = std::collections::BTreeMap::<(String, i64), (i32, bool)>::new();
         if !non_empty.is_empty() {
             let visible = this
                 .env()
@@ -460,23 +463,29 @@ impl PurchaseOrder {
             if !visible_ids.is_empty() {
                 let rows = tx
                     .query(
-                        "SELECT rfq_group_key::text, COUNT(*)::int4 \
-                         FROM purchase_order WHERE id = ANY($1) GROUP BY rfq_group_key",
+                        "SELECT rfq_group_key::text, company_id::int8, COUNT(*)::int4,
+                                bool_or(state IN ('draft','sent'))
+                         FROM purchase_order WHERE id = ANY($1) AND state <> 'cancel'
+                         GROUP BY rfq_group_key, company_id",
                         &[&visible_ids],
                     )
                     .await?;
                 for row in rows {
-                    counts.insert(row.try_get(0).map_err(db)?, row.try_get(1).map_err(db)?);
+                    counts.insert(
+                        (row.try_get(0).map_err(db)?, row.try_get(1).map_err(db)?),
+                        (row.try_get(2).map_err(db)?, row.try_get(3).map_err(db)?),
+                    );
                 }
             }
         }
         for (i, key) in keys.iter().enumerate() {
-            let total = key
-                .as_deref()
-                .and_then(|k| counts.get(k).copied())
-                .unwrap_or(0);
-            let siblings = (total - 1).max(0);
+            let (total, open) = key.as_deref()
+                .zip(companies[i])
+                .and_then(|(k,c)| counts.get(&(k.to_owned(), c.get())).copied())
+                .unwrap_or_default();
+            let siblings = (total - i32::from(states[i].as_deref() != Some("cancel"))).max(0);
             out.set(i, PurchaseOrder::ALTERNATIVE_COUNT, siblings)?;
+            out.set(i, PurchaseOrder::HAS_OPEN_ALTERNATIVES, open && states[i].as_deref() == Some("purchase"))?;
         }
         Ok(())
     }
@@ -568,6 +577,29 @@ impl PurchaseOrder {
         }))))
     }
 
+    /// The buyer selects the winning order after its approval. Reuse ordinary cancellation
+    /// so every sibling remains subject to its own access rules and workflow.
+    #[method]
+    #[rpc(effect = write)]
+    pub async fn action_cancel_alternatives(
+        this: &RecordSet<PurchaseOrder>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        let rec = this.ensure_one()?;
+        let winner = rec.as_records();
+        winner.check_access(tx, Operation::Write).await?;
+        winner.lock_for_update(tx, true).await?;
+        if rec.get(tx, PurchaseOrder::STATE).await?.as_deref() != Some("purchase") {
+            return Err(Error::validation("Confirm the selected order before cancelling its alternatives."));
+        }
+        let siblings = alternatives(tx, winner, true).await?;
+        if !siblings.is_empty() {
+            siblings.call::<_, ()>(tx, "button_cancel", ()).await?;
+            tx.invalidate_records(winner, Some(&["alternative_count", "has_open_alternatives"])).await?;
+        }
+        Ok(())
+    }
+
     /// Opens a side-by-side comparison of order lines across all visible alternative RFQs in this group.
     #[method]
     #[rpc(effect = read)]
@@ -577,21 +609,7 @@ impl PurchaseOrder {
     ) -> Result<Value> {
         let rec = this.ensure_one()?;
         rec.as_records().check_access(tx, Operation::Read).await?;
-        let key = rec
-            .get(tx, PurchaseOrder::RFQ_GROUP_KEY)
-            .await?
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                Error::user("This RFQ has no alternatives yet. Click Create Alternative first.")
-            })?;
-        let visible = rec
-            .env()
-            .records("purchase.order")?
-            .search(
-                tx,
-                &Domain::condition("rfq_group_key", Operator::Eq, key.as_ref())?,
-            )
-            .await?;
+        let visible = alternatives(tx, rec.as_records(), false).await?;
         let po_ids = visible.ids();
         let views = tx
             .query(
@@ -616,6 +634,28 @@ impl PurchaseOrder {
             "target": "current",
         }))))
     }
+}
+
+/// Visible members of this company's comparison group, including the current order
+/// for comparison, or just the quotations that the buyer can still decline.
+async fn alternatives(tx: &mut Transaction, order: &Records, open_only: bool) -> Result<Records> {
+    let Cell::Str(key) = order.cell(tx, "rfq_group_key").await? else {
+        return Err(Error::user("This RFQ has no alternatives yet. Click Create Alternative first."));
+    };
+    if key.trim().is_empty() {
+        return Err(Error::user("This RFQ has no comparison group."));
+    }
+    let company = order.related(tx, "company_id").await?.int()?;
+    let state = if open_only {
+        Domain::condition("state", Operator::In, vec!["draft", "sent"])?
+    } else {
+        Domain::field("state")?.ne("cancel")
+    };
+    order.env().records("purchase.order")?.search(tx, &Domain::and([
+        Domain::field("rfq_group_key")?.eq(key.as_ref()),
+        Domain::field("company_id")?.eq(company),
+        state,
+    ])).await
 }
 
 #[methods(PurchaseOrderLine, addon = "purchase")]

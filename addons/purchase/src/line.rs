@@ -265,7 +265,18 @@ pub struct PurchaseOrderLine {
     )]
     pub company_id: Option<RecId>,
     /// The order's state.
-    #[field(selection, related = "order_id.state", string = "Status")]
+    #[field(
+        selection,
+        selection = [
+            ("draft", "RFQ"),
+            ("sent", "RFQ Sent"),
+            ("to approve", "To Approve"),
+            ("purchase", "Purchase Order"),
+            ("cancel", "Cancelled")
+        ],
+        related = "order_id.state",
+        string = "Status"
+    )]
     pub state: Option<Arc<str>>,
     /// The order's vendor.
     #[field(
