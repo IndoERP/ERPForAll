@@ -324,12 +324,13 @@ fn refused(name: &str, error: Error) -> Error {
 }
 
 /// Refuse a PDF that can never be sealed while it is chosen, not after its fields are placed.
-/// Sending checks again, so preparing a draft does not need the signing worker.
-async fn check_new_pdf(tx: &mut Transaction, name: &str, bytes: Vec<u8>) -> Result<()> {
+/// The only PDF needs a field to sign in; a further one may go along without any. Sending checks
+/// again, so preparing a draft does not need the signing worker.
+async fn check_new_pdf(tx: &mut Transaction, name: &str, bytes: Vec<u8>, only: bool) -> Result<()> {
     let Ok(runtime) = tx.env().generation_attachment::<SignRuntime>() else {
         return Ok(());
     };
-    let sample = Placement {
+    let sample = only.then(|| Placement {
         key: "sample".into(),
         role: "sample".into(),
         page: 1,
@@ -340,10 +341,10 @@ async fn check_new_pdf(tx: &mut Transaction, name: &str, bytes: Vec<u8>) -> Resu
         kind: FieldKind::Checkbox,
         required: false,
         options: Vec::new(),
-    };
+    });
     match runtime
         .sealer
-        .validate(bytes, vec![sample], Vec::new())
+        .validate(bytes, sample.into_iter().collect(), Vec::new())
         .await
     {
         Err(error) if error.kind() == ErrorKind::Validation => Err(refused(name, error)),
@@ -505,11 +506,12 @@ async fn from_upload(
     upload_id: &str,
 ) -> Result<i64> {
     let name = pdf_name(name)?;
+    let only = documents(tx, owner, template).await?.is_empty();
     let document = insert_document(tx, owner, template, company, name).await?;
     let file = attachments::bind_upload(tx, "sign.document", document, name, upload_id).await?;
     let bytes = attachments::read(tx, file.id, MAX_DOCUMENT_BYTES).await?;
     validate_pdf(&bytes)?;
-    check_new_pdf(tx, name, bytes).await?;
+    check_new_pdf(tx, name, bytes, only).await?;
     link_source(tx, document, file).await?;
     Ok(document)
 }
@@ -841,7 +843,7 @@ impl SignRequest {
         )
         .await?;
         let bytes = attachments::read(tx, attachment_id, MAX_DOCUMENT_BYTES).await?;
-        check_new_pdf(tx, &name, bytes).await?;
+        check_new_pdf(tx, &name, bytes, true).await?;
         Ok(form(id))
     }
 

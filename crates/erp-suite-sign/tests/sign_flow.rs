@@ -243,6 +243,8 @@ fn json(reply: PublicReply) -> Value {
 
 const ORIGINAL_PDF: &[u8] = b"%PDF-1.7\nsource fixture\n%%EOF";
 const REFUSED_PDF: &[u8] = b"%PDF-1.7\ncommented fixture\n%%EOF";
+/// Like PDF/A: it can be sealed, but nothing may be written into it.
+const ARCHIVE_PDF: &[u8] = b"%PDF-1.7\narchive fixture\n%%EOF";
 const SEALED_PDF: &[u8] = b"%PDF-1.7\nsealed fixture\n%%EOF";
 const CERTIFICATE: &str = "b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5";
 
@@ -293,6 +295,13 @@ impl Sealer for FixtureSealer {
         Box::pin(async move {
             if pdf == REFUSED_PDF {
                 return Err(Error::validation("This PDF has comments."));
+            }
+            if pdf == ARCHIVE_PDF {
+                return if fields.is_empty() && marks.is_empty() {
+                    Ok(())
+                } else {
+                    Err(Error::validation("This PDF is an archive file."))
+                };
             }
             assert_eq!(pdf, ORIGINAL_PDF);
             fits(fields.iter().flat_map(|field| &field.options))?;

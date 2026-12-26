@@ -2,8 +2,8 @@
 //! The steps of a signing request that several scenarios walk, as its sender and its recipients
 //! take them.
 use super::{
-    ORIGINAL_PDF, Outside, REFUSED_PDF, caller, image, json, prepare_bridge_request, stage_pdf,
-    upload_counts,
+    ARCHIVE_PDF, ORIGINAL_PDF, Outside, REFUSED_PDF, caller, image, json, prepare_bridge_request,
+    stage_pdf, upload_counts,
 };
 use erp_addon_base::attachments::Uploader;
 use erp_addon_sign::recipient::{PublicAction, PublicReply, execute, issuer};
@@ -400,23 +400,27 @@ pub(super) async fn mail_leaves_for_the_second_company(office: &Office<'_>) {
 
 /// What the signing worker refuses is refused while somebody can still correct it.
 pub(super) async fn refusals_come_before_the_last_signature(office: &Office<'_>) {
-    let upload = stage_pdf(office.orm, office.company, office.sender, REFUSED_PDF).await;
-    let mut tx = office.begin(office.sender, &[office.company]).await;
-    let before = upload_counts(&mut tx).await;
-    let requests = tx.env().records("sign.request").unwrap();
-    let error = requests
-        .call::<(String, String), Cellular>(
-            &mut tx,
-            "erp_create_from_upload",
-            ("Price list.pdf".to_owned(), upload),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::Validation);
-    assert_eq!(error.to_string(), "Price list.pdf: This PDF has comments.");
-    assert_eq!(upload_counts(&mut tx).await, before);
-    tx.rollback().await.unwrap();
-    drop(tx);
+    for (bytes, reason) in [
+        (REFUSED_PDF, "This PDF has comments."),
+        (ARCHIVE_PDF, "This PDF is an archive file."),
+    ] {
+        let upload = stage_pdf(office.orm, office.company, office.sender, bytes).await;
+        let mut tx = office.begin(office.sender, &[office.company]).await;
+        let before = upload_counts(&mut tx).await;
+        let requests = tx.env().records("sign.request").unwrap();
+        let error = requests
+            .call::<(String, String), Cellular>(
+                &mut tx,
+                "erp_create_from_upload",
+                ("Price list.pdf".to_owned(), upload),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Validation);
+        assert_eq!(error.to_string(), format!("Price list.pdf: {reason}"));
+        assert_eq!(upload_counts(&mut tx).await, before);
+        tx.rollback().await.unwrap();
+    }
 
     let request = office
         .draft("Delivery terms", &["budi@example.invalid"])
