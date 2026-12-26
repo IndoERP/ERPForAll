@@ -16,28 +16,42 @@ pub(crate) async fn rule(cfg: &Records, tx: &mut Transaction) -> Result<Option<J
     let company = cfg.related(tx, "company_id").await?;
     let rule = cfg.related(tx, "cash_rounding_id").await?;
     if company.cell(tx, "account_cash_rounding_enabled").await? != Cell::Bool(true) {
-        return Err(invalid("Enable cash rounding in the register company first."));
+        return Err(invalid(
+            "Enable cash rounding in the register company first.",
+        ));
     }
     if matches!(rule.cell(tx, "company_id").await?, Cell::Id(id) if id != company.int()?) {
-        return Err(invalid("Use a cash rounding rule for the register company."));
+        return Err(invalid(
+            "Use a cash rounding rule for the register company.",
+        ));
     }
     if rule.cell(tx, "strategy").await? != Cell::Str("add_invoice_line".into()) {
-        return Err(invalid("Choose a separate rounding line. POS cannot modify taxes for cash payments."));
+        return Err(invalid(
+            "Choose a separate rounding line. POS cannot modify taxes for cash payments.",
+        ));
     }
     let currency = company.related(tx, "currency_id").await?;
     let grid = Increment::new(amount(currency.cell(tx, "rounding").await?)?)?;
     let step = amount(rule.cell(tx, "rounding").await?)?;
     if step <= Decimal::ZERO || grid.quantize(step, RoundingMode::HalfAwayFromZero)? != step {
-        return Err(invalid("The cash step must be a positive multiple of the currency increment."));
+        return Err(invalid(
+            "The cash step must be a positive multiple of the currency increment.",
+        ));
     }
     let method = text(rule.cell(tx, "rounding_method").await?)?;
     let mut snapshot = json!({"step":step.to_string(),"method":method});
-    for (field, kind) in [("profit_account_id", "income"), ("loss_account_id", "expense")] {
+    for (field, kind) in [
+        ("profit_account_id", "income"),
+        ("loss_account_id", "expense"),
+    ] {
         let account = rule.related(tx, field).await?;
-        if account.is_empty() || account.cell(tx, "active").await? != Cell::Bool(true)
+        if account.is_empty()
+            || account.cell(tx, "active").await? != Cell::Bool(true)
             || !text(account.cell(tx, "account_type").await?)?.starts_with(kind)
         {
-            return Err(invalid("Set active income and expense accounts on the cash rounding rule."));
+            return Err(invalid(
+                "Set active income and expense accounts on the cash rounding rule.",
+            ));
         }
         check_account(&account, tx, company.int()?).await?;
         snapshot[field] = json!(account.int()?);
@@ -63,7 +77,9 @@ fn rounded(rule: &J, total: Decimal) -> Result<Decimal> {
 pub(crate) fn adjustment(rule: &J, total: Decimal, prior: Decimal) -> Result<Decimal> {
     let due = rounded(rule, add(prior, total)?)? - rounded(rule, prior)?;
     if total > Decimal::ZERO && due <= Decimal::ZERO {
-        return Err(invalid("The rounded cash amount is zero. Combine items or choose a different tender."));
+        return Err(invalid(
+            "The rounded cash amount is zero. Combine items or choose a different tender.",
+        ));
     }
     Ok(due - total)
 }
@@ -91,7 +107,14 @@ mod tests {
             assert_eq!(total + first + last, Decimal::from(expected));
             assert_eq!(first + last, adjustment(&rule, total, Decimal::ZERO)?);
         }
-        assert!(adjustment(&json!({"step":"100","method":"DOWN"}), Decimal::ONE, Decimal::ZERO).is_err());
+        assert!(
+            adjustment(
+                &json!({"step":"100","method":"DOWN"}),
+                Decimal::ONE,
+                Decimal::ZERO
+            )
+            .is_err()
+        );
         Ok(())
     }
 }

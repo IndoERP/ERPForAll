@@ -1340,7 +1340,9 @@ impl AccountMoveLine {
             refuse_line_inputs(vals)?;
             refuse_tax_rate(&env, vals)?;
             if vals.contains("stock_tax_base_line_id") && !env.su() {
-                return Err(Error::access("Only the invoice calculation can set the inventory tax source."));
+                return Err(Error::access(
+                    "Only the invoice calculation can set the inventory tax source.",
+                ));
             }
             if let Some(id) = id_cell(vals.get("move_id"), "move_id")? {
                 move_ids.push(id);
@@ -1445,7 +1447,9 @@ impl AccountMoveLine {
         clear_replaced_allocation(&mut vals);
         refuse_line_inputs(&vals)?;
         if vals.contains("stock_tax_base_line_id") {
-            return Err(Error::access("Only the invoice calculation can set the inventory tax source."));
+            return Err(Error::access(
+                "Only the invoice calculation can set the inventory tax source.",
+            ));
         }
         let env = this.env().clone();
         // a new product on an invoice line takes that product's taxes unless the write gives some

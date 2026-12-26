@@ -903,7 +903,13 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
         for line in own.iter().copied().filter(|l| l.kind.as_ref() == "tax") {
             if let (Some(rep), Some(account)) = (line.repartition, line.account) {
                 existing_taxes
-                    .entry((rep, account, line.allocation()?, line.asset, line.stock_tax_base))
+                    .entry((
+                        rep,
+                        account,
+                        line.allocation()?,
+                        line.asset,
+                        line.stock_tax_base,
+                    ))
                     .or_insert(line);
             }
         }
@@ -975,9 +981,12 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                         // tax on the project's own account is cost of the project
                         line.asset.filter(|_| account == base_account),
                         (invoice.issued_tax.is_none()
-                            && matches!(invoice.move_type.as_ref(), "in_invoice" | "in_refund" | "in_receipt")
+                            && matches!(
+                                invoice.move_type.as_ref(),
+                                "in_invoice" | "in_refund" | "in_receipt"
+                            )
                             && inventory_taxes.contains(&tax.tax_id))
-                            .then_some(line.id),
+                        .then_some(line.id),
                     );
                     own_rates.add(invoice, &key, part, own_shares.get(&rep.id))?;
                     let slot = by_key

@@ -96,7 +96,9 @@ async fn read<T>(
     let mut options = options::resolve(env, tx, &def, input, strict, &bounds).await?;
     let mut cx = ReportCx::new(env.clone(), tx, bounds);
     let mut filters = (!strict).then(|| def.filters());
-    for (owner, hook) in erp_sdk::extensions::items::<ReportOptionsHook>("reporting.report_options")? {
+    for (owner, hook) in
+        erp_sdk::extensions::items::<ReportOptionsHook>("reporting.report_options")?
+    {
         if env.registry().addons().iter().any(|a| a.name == owner) {
             hook(&mut cx, &mut def, &mut options, filters.as_mut()).await?;
         }
@@ -138,7 +140,9 @@ pub async fn report_options(
 ) -> Result<Json> {
     read(env, tx, report, previous, false, async |_, p| {
         let server_search = p.searches_on_server();
-        let mut filters = p.filters.ok_or_else(|| Error::invariant("Missing report filter bar."))?;
+        let mut filters = p
+            .filters
+            .ok_or_else(|| Error::invariant("Missing report filter bar."))?;
         filters["indexed_cells"] = Json::Bool(true);
         if server_search {
             filters["server_search"] = Json::Bool(true);

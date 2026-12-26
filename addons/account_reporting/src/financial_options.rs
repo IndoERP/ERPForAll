@@ -52,7 +52,9 @@ fn init<'a>(
         }
         let company = cx.env().records("res.company")?.browse([*company])?;
         let Cell::Id(root) = company.cell(cx.tx(), "root_id").await? else {
-            return Err(Error::validation("The selected company has no fiscal calendar root."));
+            return Err(Error::validation(
+                "The selected company has no fiscal calendar root.",
+            ));
         };
         let calendar = FiscalCalendar::read(cx.tx(), root).await?.year_end();
         let mut year = calendar.fiscal_year_of(cx.env().context_today()?)?;

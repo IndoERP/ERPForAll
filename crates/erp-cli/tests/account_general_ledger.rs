@@ -572,23 +572,33 @@ async fn fiscal_opening() {
         let request = json!({
             "companies":[f.company], "date":{"preset":preset}, "provider":{"fiscal_opening":true}
         });
-        let reply = runtime::report_options(&env, &mut tx, f.report, &request).await.unwrap();
+        let reply = runtime::report_options(&env, &mut tx, f.report, &request)
+            .await
+            .unwrap();
         assert_eq!(reply["filters"]["fiscal_year"], true);
         let annual = &reply["options"];
         assert_eq!(annual["date"]["from"], format!("{year}-07-01"));
         assert_eq!(annual["date"]["to"], format!("{}-06-30", year + 1));
-        assert_eq!(annual["provider"]["fiscal_year_start"], annual["date"]["from"]);
+        assert_eq!(
+            annual["provider"]["fiscal_year_start"],
+            annual["date"]["from"]
+        );
     }
     let profit = xml_id(&mut tx, "account_reporting", "report_profit_loss").await;
     let compare = json!({
         "companies":[f.company],
         "comparison":{"mode":"same_last_year","periods":1,"order":"ascending"}
     });
-    let annual = runtime::report_options(&env, &mut tx, profit, &compare).await.unwrap();
-    assert_eq!(annual["options"]["column_groups"], json!([
-        {"from":format!("{}-07-01", start-1), "to":format!("{start}-06-30")},
-        {"from":format!("{start}-07-01"), "to":format!("{}-06-30", start+1)}
-    ]));
+    let annual = runtime::report_options(&env, &mut tx, profit, &compare)
+        .await
+        .unwrap();
+    assert_eq!(
+        annual["options"]["column_groups"],
+        json!([
+            {"from":format!("{}-07-01", start-1), "to":format!("{start}-06-30")},
+            {"from":format!("{start}-07-01"), "to":format!("{}-06-30", start+1)}
+        ])
+    );
     let fiscal = runtime::report_options(&env, &mut tx, f.report, &fiscal_input)
         .await
         .unwrap()["options"]

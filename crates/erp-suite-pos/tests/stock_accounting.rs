@@ -1062,22 +1062,63 @@ fn cash_rounding_settles_the_original_invoice_and_reverses_the_actual_cash() {
         let one = |model: &str, id: i64| env.records(model).unwrap().browse([id]).unwrap();
         let n = Decimal::from;
         let vat = one("account.tax", tax).copy(&mut tx, None).await.unwrap();
-        vat.write(&mut tx, RawVals::new()
-            .set_cell("name", Cell::Str("VAT 11%".into()))
-            .set_cell("amount", Cell::Decimal(n(11)))).await.unwrap();
-        one("product.product", service).related(&mut tx, "product_tmpl_id").await.unwrap()
-            .write(&mut tx, RawVals::new().set_commands("taxes_id", [Command::set(vat.rec_ids().iter().copied())])).await.unwrap();
+        vat.write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("name", Cell::Str("VAT 11%".into()))
+                .set_cell("amount", Cell::Decimal(n(11))),
+        )
+        .await
+        .unwrap();
+        one("product.product", service)
+            .related(&mut tx, "product_tmpl_id")
+            .await
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new()
+                    .set_commands("taxes_id", [Command::set(vat.rec_ids().iter().copied())]),
+            )
+            .await
+            .unwrap();
         one("product.pricelist.item", price)
-            .write(&mut tx, RawVals::new().set_cell("fixed_price", Cell::Decimal(n(12345)))).await.unwrap();
-        one("res.company", company).write(&mut tx, RawVals::new().set_cell("account_cash_rounding_enabled", Cell::Bool(true))).await.unwrap();
-        let rule = env.records("account.cash.rounding").unwrap().create(&mut tx, vec![RawVals::new()
-            .set_cell("name", Cell::Str("Nearest 100".into()))
-            .set_cell("company_id", Cell::Id(company))
-            .set_cell("rounding", Cell::Decimal(n(100)))
-            .set_cell("profit_account_id", Cell::Id(profit))
-            .set_cell("loss_account_id", Cell::Id(loss))]).await.unwrap();
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("fixed_price", Cell::Decimal(n(12345))),
+            )
+            .await
+            .unwrap();
+        one("res.company", company)
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("account_cash_rounding_enabled", Cell::Bool(true)),
+            )
+            .await
+            .unwrap();
+        let rule = env
+            .records("account.cash.rounding")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("name", Cell::Str("Nearest 100".into()))
+                        .set_cell("company_id", Cell::Id(company))
+                        .set_cell("rounding", Cell::Decimal(n(100)))
+                        .set_cell("profit_account_id", Cell::Id(profit))
+                        .set_cell("loss_account_id", Cell::Id(loss)),
+                ],
+            )
+            .await
+            .unwrap();
         let rule_id = rule.int().unwrap();
-        one("pos.config", store).write(&mut tx, RawVals::new().set_cell("cash_rounding_id", Cell::Id(rule_id))).await.unwrap();
+        one("pos.config", store)
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("cash_rounding_id", Cell::Id(rule_id)),
+            )
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
         drop(tx);
 
@@ -1109,33 +1150,74 @@ fn cash_rounding_settles_the_original_invoice_and_reverses_the_actual_cash() {
         assert!(exact.get("cash_rounding").is_none());
         assert_eq!(money(&exact["change"]), Decimal::ZERO);
 
-        let Value::Json(catalog) = shift.call::<_,Value>(&mut tx, "catalog_v1", ()).await.unwrap() else {panic!("Missing catalog")};
+        let Value::Json(catalog) = shift
+            .call::<_, Value>(&mut tx, "catalog_v1", ())
+            .await
+            .unwrap()
+        else {
+            panic!("Missing catalog")
+        };
         assert_eq!(catalog["cash_rule"], quote["cash_rule"]);
-        one("account.cash.rounding", rule_id).write(&mut tx, RawVals::new()
-            .set_cell("rounding_method", Cell::Str("UP".into()))).await.unwrap();
+        one("account.cash.rounding", rule_id)
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("rounding_method", Cell::Str("UP".into())),
+            )
+            .await
+            .unwrap();
         cart["key"] = json!("offline");
         cart["invoice"] = json!(false);
         // A stale online quote must be refreshed, while the issued offline rule remains binding.
-        assert!(shift.call::<_,Value>(&mut tx, "submit_v1", (cart.to_string(),)).await.is_err());
+        assert!(
+            shift
+                .call::<_, Value>(&mut tx, "submit_v1", (cart.to_string(),))
+                .await
+                .is_err()
+        );
         cart["catalog_id"] = catalog["catalog_id"].clone();
         cart["expected_total"] = quote["total"].clone();
         let offline = call(&shift, &mut tx, "submit_v1", &cart).await;
         assert_eq!(money(&offline["change"]), n(300));
         let receipt = one("pos.order", offline["order_id"].as_i64().unwrap());
-        let Value::Json(reprint) = receipt.call::<_,Value>(&mut tx, "receipt_v1", ()).await.unwrap() else {panic!("Missing receipt")};
+        let Value::Json(reprint) = receipt
+            .call::<_, Value>(&mut tx, "receipt_v1", ())
+            .await
+            .unwrap()
+        else {
+            panic!("Missing receipt")
+        };
         assert_eq!(money(&reprint["cash_rounding"]), -loss_amount);
-        let line = receipt.related(&mut tx, "line_ids").await.unwrap().int().unwrap();
+        let line = receipt
+            .related(&mut tx, "line_ids")
+            .await
+            .unwrap()
+            .int()
+            .unwrap();
         let mut refund = json!({"key":"return","session_id":shift_id,"reason":"Changed plans",
             "lines":[{"line_id":line,"qty":"1"}],"refund_method_id":bank,"payments":[]});
-        assert!(receipt.call::<_,Value>(&mut tx, "refund_v1", (refund.to_string(),)).await.is_err());
+        assert!(
+            receipt
+                .call::<_, Value>(&mut tx, "refund_v1", (refund.to_string(),))
+                .await
+                .is_err()
+        );
         refund["refund_method_id"] = json!(cash);
         let credit = call(&receipt, &mut tx, "refund_v1", &refund).await;
         assert_eq!(credit, call(&receipt, &mut tx, "refund_v1", &refund).await);
         assert_eq!(money(&credit["cash_rounding"]), loss_amount);
 
-        shift.call::<_, ()>(&mut tx, "close_v1", ("23700".to_owned(), String::new())).await.unwrap();
-        assert_eq!(value(&shift, &mut tx, "cash_difference").await, Decimal::ZERO);
-        assert_eq!(value(&invoice, &mut tx, "amount_residual").await, Decimal::ZERO);
+        shift
+            .call::<_, ()>(&mut tx, "close_v1", ("23700".to_owned(), String::new()))
+            .await
+            .unwrap();
+        assert_eq!(
+            value(&shift, &mut tx, "cash_difference").await,
+            Decimal::ZERO
+        );
+        assert_eq!(
+            value(&invoice, &mut tx, "amount_residual").await,
+            Decimal::ZERO
+        );
         let entry = shift.related(&mut tx, "move_id").await.unwrap();
         let mut balance = Decimal::ZERO;
         let mut losses = Decimal::ZERO;
@@ -1149,7 +1231,8 @@ fn cash_rounding_settles_the_original_invoice_and_reverses_the_actual_cash() {
         assert_eq!((balance, losses), (Decimal::ZERO, loss_amount));
         // A rerun of the migration cannot zero a real adjustment.
         tx.flush().await.unwrap();
-        let migration = include_str!("../../../addons/point_of_sale/migrations/1.10/post-cash-rounding.sql");
+        let migration =
+            include_str!("../../../addons/point_of_sale/migrations/1.10/post-cash-rounding.sql");
         tx.execute(migration, &[]).await.unwrap();
         assert_eq!(tx.execute(migration, &[]).await.unwrap(), 0);
         tx.invalidate_all().await.unwrap();

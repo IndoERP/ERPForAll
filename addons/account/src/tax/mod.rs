@@ -292,9 +292,11 @@ impl AccountTax {
             let include = matches!(value, Cell::Bool(true));
             let flags = records.cells(tx, "capitalize_stock_tax").await?;
             let used: Vec<bool> = records.call(tx, "_is_used", ()).await?;
-            if flags.into_iter().zip(used).any(|(old, used)| {
-                used && matches!(old, Cell::Bool(true)) != include
-            }) {
+            if flags
+                .into_iter()
+                .zip(used)
+                .any(|(old, used)| used && matches!(old, Cell::Bool(true)) != include)
+            {
                 return Err(Error::validation(
                     "The inventory cost setting of a tax in use cannot change. Duplicate the tax for new purchases.",
                 ));
@@ -546,7 +548,10 @@ pub async fn inventory_taxes(
     }
     let taxes = env.records("account.tax")?.browse(ids.iter().copied())?;
     let flags = taxes.cells(tx, "capitalize_stock_tax").await?;
-    Ok(taxes.ids().into_iter().zip(flags)
+    Ok(taxes
+        .ids()
+        .into_iter()
+        .zip(flags)
         .filter_map(|(id, flag)| matches!(flag, Cell::Bool(true)).then_some(id))
         .collect())
 }

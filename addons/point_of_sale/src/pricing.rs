@@ -1019,7 +1019,9 @@ pub(crate) async fn quote(
     if let Some(expected) = j.get("expected_cash_rounding")
         && decimal(expected)? != adjustment
     {
-        return Err(invalid("Cash rounding changed. Review the amount and change before payment."));
+        return Err(invalid(
+            "Cash rounding changed. Review the amount and change before payment.",
+        ));
     }
     Ok(q)
 }

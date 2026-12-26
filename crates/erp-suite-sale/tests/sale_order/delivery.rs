@@ -3239,7 +3239,9 @@ fn a_package_price_that_does_not_divide_evenly_is_billed_to_the_cent() {
                         .unwrap()
                         .browse([rows[0].get::<_, i64>(0)])
                         .unwrap();
-                    use erp_addon_stock::quant_engine::{QuantChange, QuantKey, apply_quant_changes};
+                    use erp_addon_stock::quant_engine::{
+                        QuantChange, QuantKey, apply_quant_changes,
+                    };
 
                     // Supply only the bundles shipping now. The rest must be backordered.
                     let location = many2one(&mut tx, &picking, "location_id").await.unwrap();

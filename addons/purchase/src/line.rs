@@ -2140,9 +2140,13 @@ async fn sync_lines(tx: &mut Transaction, env: &Env, lines: &Records) -> Result<
             .total_included
             .checked_sub(result.total_excluded)
             .ok_or_else(out_of_range)?;
-        let inventory_tax = result.taxes.iter()
+        let inventory_tax = result
+            .taxes
+            .iter()
             .filter(|part| inventory_taxes.contains(&part.tax_id))
-            .try_fold(Decimal::ZERO, |sum, part| sum.checked_add(part.amount).ok_or_else(out_of_range))?;
+            .try_fold(Decimal::ZERO, |sum, part| {
+                sum.checked_add(part.amount).ok_or_else(out_of_range)
+            })?;
         let in_product_unit = product_quantity(
             tx,
             &sudo,

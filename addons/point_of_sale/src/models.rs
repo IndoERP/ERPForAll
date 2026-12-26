@@ -145,7 +145,12 @@ pub struct PosConfig {
     pub membership_program_id: Option<RecId>,
     #[field(monetary, currency_field = "currency_id", default = 0)]
     pub cash_tolerance: Decimal,
-    #[field(many2one, comodel = "account.cash.rounding", ondelete = "restrict", string = "Cash rounding")]
+    #[field(
+        many2one,
+        comodel = "account.cash.rounding",
+        ondelete = "restrict",
+        string = "Cash rounding"
+    )]
     pub cash_rounding_id: Option<RecId>,
     #[field(boolean, default = true)]
     pub active: bool,

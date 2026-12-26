@@ -96,7 +96,9 @@ async fn payments(
                 return Err(invalid("Refund a cash-rounded receipt in cash."));
             }
             if step.quantize(n, erp_sdk::money::RoundingMode::HalfAwayFromZero)? != n {
-                return Err(invalid("Use cash amounts that are multiples of the cash rounding step."));
+                return Err(invalid(
+                    "Use cash amounts that are multiples of the cash rounding step.",
+                ));
             }
         }
         paid = add(paid, n)?;
@@ -228,7 +230,10 @@ async fn record(
         .set_cell("state", Cell::Str(status.into()));
     if let Some(value) = q.get("cash_rounding") {
         let n = decimal(value)?;
-        v.insert("cash_rounding".into(), Cell::Decimal(if status == "refund" { -n } else { n }));
+        v.insert(
+            "cash_rounding".into(),
+            Cell::Decimal(if status == "refund" { -n } else { n }),
+        );
     }
     for f in ["total", "tax", "discount"] {
         let n = decimal(&q[f])?;
@@ -384,8 +389,10 @@ pub(crate) async fn settle_late(tx: &mut Transaction, r: &Records, to: &Records)
     let q = pricing::quote(&from, tx, &cart, Some(&name)).await?;
     let stored: J = erp_sdk::serde_json::from_str(&text(r.sudo(true).cell(tx, "pricing").await?)?)
         .map_err(|_| invalid("Invalid stored receipt."))?;
-    if q["lines"] != stored["lines"] || q["cash_rounding"] != stored["cash_rounding"]
-        || q["cash_rule"] != stored["cash_rule"] {
+    if q["lines"] != stored["lines"]
+        || q["cash_rounding"] != stored["cash_rounding"]
+        || q["cash_rule"] != stored["cash_rule"]
+    {
         return Err(invalid(
             "Offline receipt allocations differ from its original quote.",
         ));
@@ -483,7 +490,8 @@ impl PosOrder {
                 .map_err(|_| invalid("Invalid stored receipt."))?;
         let mut display = pricing::public_quote(data)?;
         if display.get("cash_rounding").is_some() {
-            display["cash_rounding"] = json!(amount(r.cell(tx, "cash_rounding").await?)?.to_string());
+            display["cash_rounding"] =
+                json!(amount(r.cell(tx, "cash_rounding").await?)?.to_string());
         }
         display["order_id"] = json!(r.int()?);
         display["receipt"] = json!(text(r.cell(tx, "name").await?)?);
@@ -714,8 +722,14 @@ async fn refund(orig: &Records, tx: &mut Transaction, mut cart: J) -> Result<J> 
         if issue {
             return Err(invalid("Refund a cash-rounded receipt in cash."));
         }
-        let refunds = env.sudo(true).records("pos.order")?
-            .search(tx, &Domain::condition("original_id", Operator::Eq, orig.int()?)?).await?;
+        let refunds = env
+            .sudo(true)
+            .records("pos.order")?
+            .search(
+                tx,
+                &Domain::condition("original_id", Operator::Eq, orig.int()?)?,
+            )
+            .await?;
         let mut prior = Decimal::ZERO;
         for previous in refunds.iter() {
             prior = add(prior, -amount(previous.cell(tx, "total").await?)?)?;
@@ -736,7 +750,8 @@ async fn refund(orig: &Records, tx: &mut Transaction, mut cart: J) -> Result<J> 
             return Err(invalid("Choose cash or bank for an automatic refund."));
         }
         if !total.is_zero() {
-            cart["payments"] = json!([{"method_id":method_id,"amount":crate::rounding::payable(&q)?.to_string()}]);
+            cart["payments"] =
+                json!([{"method_id":method_id,"amount":crate::rounding::payable(&q)?.to_string()}]);
         }
     }
     let (pay, change) = if issue {

@@ -63,12 +63,25 @@ pub(crate) async fn validate(taxes: &Records, tx: &mut Transaction) -> Result<()
     let limit = settings::limit(tx).await?;
     for tax in taxes.iter() {
         let rows = lines(&tax, tx).await?;
-        if matches!(tax.cell(tx, "capitalize_stock_tax").await?, Cell::Bool(true)) {
-            let accounts = tax.related(tx, "repartition_line_ids").await?.related(tx, "account_id").await?;
+        if matches!(
+            tax.cell(tx, "capitalize_stock_tax").await?,
+            Cell::Bool(true)
+        ) {
+            let accounts = tax
+                .related(tx, "repartition_line_ids")
+                .await?
+                .related(tx, "account_id")
+                .await?;
             if !matches!(tax.cell(tx, "type_tax_use").await?, Cell::Str(kind) if kind.as_ref() == "purchase")
                 || !matches!(tax.cell(tx, "amount").await?, Cell::Decimal(rate) if rate >= Decimal::ZERO)
-                || rows.iter().any(|line| line.kind == "tax" && (line.closing || line.percent < Decimal::ZERO))
-                || accounts.cells(tx, "internal_group").await?.iter().any(|group| !matches!(group, Cell::Str(name) if name.as_ref() == "expense"))
+                || rows.iter().any(|line| {
+                    line.kind == "tax" && (line.closing || line.percent < Decimal::ZERO)
+                })
+                || accounts
+                    .cells(tx, "internal_group")
+                    .await?
+                    .iter()
+                    .any(|group| !matches!(group, Cell::Str(name) if name.as_ref() == "expense"))
             {
                 return Err(Error::validation(
                     "Only a fully non-recoverable purchase tax can enter inventory cost. Use a non-negative rate, no reverse charge and only blank or expense accounts outside tax closing on both distributions.",
