@@ -7,6 +7,7 @@ erp_sdk::addon!(
     depends = ["base", "mrp", "purchase_stock"]
 );
 use erp_sdk::Operation;
+erp_sdk::model_ref!(Bom = "mrp.bom");
 erp_sdk::model_ref!(Routing = "mrp.routing.operation");
 erp_sdk::model_ref!(Work = "mrp.workorder");
 erp_sdk::model_ref!(Production = "mrp.production");
@@ -151,6 +152,18 @@ struct Transfer {
     move_id: Option<RecId>,
 }
 
+/// What an outside operation needs whichever warehouse makes the order. `op` is the operation, `b` its bill.
+const VENDOR_JOINS: &str = "LEFT JOIN res_partner vendor ON vendor.id=op.mrp_vendor_id LEFT JOIN stock_location custody ON custody.id=op.mrp_custody_id
+          LEFT JOIN product_product s ON s.id=op.mrp_service_id LEFT JOIN product_template st ON st.id=s.product_tmpl_id
+          LEFT JOIN product_product p ON p.id=op.mrp_vendor_output_id LEFT JOIN product_template mt ON mt.id=p.product_tmpl_id";
+const VENDOR_FITS: &str = "COALESCE(vendor.id IS NOT NULL AND custody.usage='internal' AND custody.company_id=b.company_id AND st.type='service' AND mt.is_storable AND st.uom_id=mt.uom_id
+          AND (st.company_id IS NULL OR st.company_id=b.company_id) AND (mt.company_id IS NULL OR mt.company_id=b.company_id) AND (vendor.company_id IS NULL OR vendor.company_id=b.company_id),false)";
+fn unfit(operation: &str) -> Error {
+    Error::validation(format!(
+        "The outside operation {operation} is not complete. Choose the vendor, a purchased service in the unit of the returned item, the stored item that comes back, and an internal bin of this company for the goods at the vendor. The products and the vendor must belong to this company or be shared."
+    ))
+}
+
 struct Setup {
     company: i64,
     vendor: i64,
@@ -177,47 +190,38 @@ async fn setup(r: &Records, tx: &mut Transaction) -> Result<Setup> {
         &[&order.int()?],
     )
     .await?;
-    let rows=tx.query("SELECT o.company_id,op.mrp_vendor_id,op.mrp_service_id,op.mrp_vendor_output_id,op.mrp_custody_id,o.stock_location_id,wh.int_type_id,
-          COALESCE((SELECT SUM(mat.planned_qty) FROM mrp_material mat WHERE mat.workorder_id=w.id AND mat.role<>'component' AND mat.product_id=op.mrp_vendor_output_id),o.quantity),w.mrp_service_line_id,
-          custody.usage,custody.company_id,custody.warehouse_id,o.warehouse_id,st.type,mt.is_storable,st.uom_id=mt.uom_id,
-          (st.company_id IS NULL OR st.company_id=o.company_id) AND (mt.company_id IS NULL OR mt.company_id=o.company_id) AND (vendor.company_id IS NULL OR vendor.company_id=o.company_id),COALESCE(w.mrp_vendor_short_qty,0)
-          FROM mrp_workorder w JOIN mrp_production o ON o.id=w.production_id JOIN mrp_routing_operation op ON op.id=w.operation_id JOIN stock_warehouse wh ON wh.id=o.warehouse_id
-          JOIN res_partner vendor ON vendor.id=op.mrp_vendor_id JOIN stock_location custody ON custody.id=op.mrp_custody_id
-          JOIN product_product s ON s.id=op.mrp_service_id JOIN product_template st ON st.id=s.product_tmpl_id
-          JOIN product_product p ON p.id=op.mrp_vendor_output_id JOIN product_template mt ON mt.id=p.product_tmpl_id
-          WHERE w.id=$1 FOR UPDATE OF w",&[&r.int()?]).await?;
-    let row=rows.first().ok_or_else(||Error::user("Configure the vendor, purchased service, subassembly and vendor custody bin on this operation's revision."))?;
-    let company: i64 = row.try_get(0).map_err(db)?;
-    let custody: i64 = row.try_get(4).map_err(db)?;
-    let stock: i64 = row.try_get(5).map_err(db)?;
-    if custody == stock
-        || row.try_get::<_, &str>(9).map_err(db)? != "internal"
-        || row.try_get::<_, Option<i64>>(10).map_err(db)? != Some(company)
-        || row.try_get::<_, Option<i64>>(11).map_err(db)?
-            != row.try_get::<_, Option<i64>>(12).map_err(db)?
-        || row.try_get::<_, &str>(13).map_err(db)? != "service"
-        || !row.try_get::<_, bool>(14).map_err(db)?
-        || !row.try_get::<_, bool>(15).map_err(db)?
-        || !row.try_get::<_, bool>(16).map_err(db)?
-    {
-        return Err(Error::validation(
-            "Use a separate company-owned custody bin in the order warehouse and a service in the returned item's unit. The products and vendor must belong to this company or be shared.",
-        ));
+    let rows=tx.query(&format!("SELECT {VENDOR_FITS},op.name,COALESCE(custody.warehouse_id=o.warehouse_id AND custody.id<>o.stock_location_id,false),custody.name,wh.name,
+          o.company_id,op.mrp_vendor_id,op.mrp_service_id,op.mrp_vendor_output_id,op.mrp_custody_id,o.stock_location_id,wh.int_type_id,
+          COALESCE((SELECT SUM(mat.planned_qty) FROM mrp_material mat WHERE mat.workorder_id=w.id AND mat.role<>'component' AND mat.product_id=op.mrp_vendor_output_id),o.quantity),
+          COALESCE(w.mrp_vendor_short_qty,0),w.mrp_service_line_id
+          FROM mrp_workorder w JOIN mrp_production o ON o.id=w.production_id JOIN mrp_routing_operation op ON op.id=w.operation_id JOIN mrp_bom b ON b.id=op.bom_id
+          JOIN stock_warehouse wh ON wh.id=o.warehouse_id {VENDOR_JOINS} WHERE w.id=$1 FOR UPDATE OF w"),&[&r.int()?]).await?;
+    let row = &rows[0];
+    let operation: &str = row.try_get(1).map_err(db)?;
+    if !row.try_get::<_, bool>(0).map_err(db)? {
+        return Err(unfit(operation));
+    }
+    if !row.try_get::<_, bool>(2).map_err(db)? {
+        return Err(Error::validation(format!(
+            "The bin {} of the outside operation {operation} must lie in the warehouse {} of the order and differ from its stock bin. Make the order in the warehouse of that bin, or publish a revision whose bin lies in this warehouse.",
+            row.try_get::<_, &str>(3).map_err(db)?,
+            row.try_get::<_, &str>(4).map_err(db)?
+        )));
     }
     Ok(Setup {
-        company,
-        vendor: row.try_get(1).map_err(db)?,
-        service: row.try_get(2).map_err(db)?,
-        product: row.try_get(3).map_err(db)?,
-        custody,
-        stock,
+        company: row.try_get(5).map_err(db)?,
+        vendor: row.try_get(6).map_err(db)?,
+        service: row.try_get(7).map_err(db)?,
+        product: row.try_get(8).map_err(db)?,
+        custody: row.try_get(9).map_err(db)?,
+        stock: row.try_get(10).map_err(db)?,
         op_type: row
-            .try_get::<_, Option<i64>>(6)
+            .try_get::<_, Option<i64>>(11)
             .map_err(db)?
             .ok_or_else(|| Error::user("Configure the warehouse's internal transfer operation."))?,
-        quantity: row.try_get(7).map_err(db)?,
-        short: row.try_get(17).map_err(db)?,
-        po_line: row.try_get(8).map_err(db)?,
+        quantity: row.try_get(12).map_err(db)?,
+        short: row.try_get(13).map_err(db)?,
+        po_line: row.try_get(14).map_err(db)?,
     })
 }
 async fn confirmed(s: &Setup, tx: &mut Transaction) -> Result<i64> {
@@ -251,6 +255,14 @@ async fn open_order(work: &Records, tx: &mut Transaction) -> Result<Records> {
         ));
     }
     Ok(order)
+}
+/// The outside operations of a production order.
+async fn vendor_work(order: &Records, tx: &mut Transaction) -> Result<Vec<Records>> {
+    let rows=tx.query("SELECT w.id FROM mrp_workorder w JOIN mrp_routing_operation op ON op.id=w.operation_id WHERE w.production_id=$1 AND op.mrp_vendor_id IS NOT NULL ORDER BY w.id",&[&order.int()?]).await?;
+    let works = order.env().records("mrp.workorder")?;
+    rows.iter()
+        .map(|row| works.browse([row.try_get::<_, i64>(0).map_err(db)?]))
+        .collect()
 }
 async fn vendor(r: &Records, tx: &mut Transaction) -> Result<bool> {
     Ok(!tx.query("SELECT 1 FROM mrp_workorder w JOIN mrp_routing_operation op ON op.id=w.operation_id WHERE w.id=$1 AND op.mrp_vendor_id IS NOT NULL",&[&r.int()?]).await?.is_empty())
@@ -446,10 +458,45 @@ impl CustodyEvents {
         Ok(s.custody)
     }
 }
+#[extend(Bom, addon = "mrp_subcontracting")]
+struct VendorBom {}
+#[methods(Bom, addon = "mrp_subcontracting")]
+impl VendorBom {
+    /// Publication locks the operations, so an incomplete one is refused before.
+    #[method(override)]
+    #[rpc(effect=write)]
+    async fn action_publish(this: &RecordSet<Bom>, tx: &mut Transaction, sup: Super) -> Result<()> {
+        let r = this.ensure_one()?.as_records();
+        tx.savepoint(async |tx| {
+            let (): () = sup.call(tx, r, ()).await?;
+            let rows=tx.query(&format!("SELECT op.name FROM mrp_routing_operation op JOIN mrp_bom b ON b.id=op.bom_id {VENDOR_JOINS}
+                WHERE b.id=$1 AND op.mrp_vendor_id IS NOT NULL AND NOT {VENDOR_FITS} ORDER BY op.sequence,op.id LIMIT 1"),&[&r.int()?]).await?;
+            match rows.first() {
+                Some(row) => Err(unfit(row.try_get(0).map_err(db)?)),
+                None => Ok(()),
+            }
+        })
+        .await
+    }
+}
 #[extend(Production, addon = "mrp_subcontracting")]
 struct VendorOrder {}
 #[methods(Production, addon = "mrp_subcontracting")]
 impl VendorOrder {
+    /// A bin that does not fit is found while the order is still a draft.
+    #[method(override)]
+    async fn _mrp_after_release(
+        this: &RecordSet<Production>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        let r = this.ensure_one()?.as_records();
+        let (): () = sup.call(tx, r, ()).await?;
+        for work in vendor_work(r, tx).await? {
+            setup(&work, tx).await?;
+        }
+        Ok(())
+    }
     #[method(override)]
     async fn _mrp_before_cancel(
         this: &RecordSet<Production>,
@@ -476,13 +523,14 @@ impl VendorOrder {
     ) -> Result<()> {
         let r = this.ensure_one()?.as_records();
         let (): () = sup.call(tx, r, ()).await?;
-        for row in tx.query("SELECT w.id FROM mrp_workorder w JOIN mrp_routing_operation op ON op.id=w.operation_id WHERE w.production_id=$1 AND op.mrp_vendor_id IS NOT NULL ORDER BY w.id",&[&r.int()?]).await? {
-            let id:i64=row.try_get(0).map_err(db)?;
-            let work=r.env().records("mrp.workorder")?.browse([id])?;
-            let s=setup(&work,tx).await?; let line=confirmed(&s,tx).await?;
-            let accepted=refresh(&work,tx,&s,line).await?;
+        for work in vendor_work(r, tx).await? {
+            let s = setup(&work, tx).await?;
+            let line = confirmed(&s, tx).await?;
+            let accepted = refresh(&work, tx, &s, line).await?;
             if !s.complete(accepted) {
-                return Err(Error::validation("Resolve outstanding outside-processing receipts, or accept the vendor shortage on the operation, before closing production."));
+                return Err(Error::validation(
+                    "Resolve outstanding outside-processing receipts, or accept the vendor shortage on the operation, before closing production.",
+                ));
             }
         }
         Ok(())
