@@ -258,6 +258,12 @@ fn db(error: impl std::fmt::Display) -> Error {
 /// onchange the dialog's documents are in-memory records: callers pass their origin.
 async fn documents(tx: &mut Transaction, moves: &Records) -> Result<Vec<Document>> {
     moves.check_access(tx, Operation::Read).await?;
+    // A recipient may have been archived in this transaction before opening the dialog.
+    let banks = moves.env().records("res.partner.bank")?;
+    let active = banks.spec().field_id("active").ok_or_else(|| {
+        Error::programming("Payment registration requires res.partner.bank.active.")
+    })?;
+    tx.flush_fields(banks.model_id(), &[active]).await?;
     let ids = moves.ids();
     let rows = tx
         .query(

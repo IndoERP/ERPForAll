@@ -1092,6 +1092,7 @@ async fn recipient_body() {
         )
         .await
         .unwrap();
+    // The SQL that chooses the recipient must see this unflushed archive.
     let one = dialog(&mut tx, company, &[&late], RawVals::new()).await;
     assert_eq!(
         one.cell(&mut tx, "partner_bank_id").await.unwrap(),
@@ -1111,6 +1112,17 @@ async fn recipient_body() {
         error.message()
     );
     assert_eq!(string(&late, &mut tx, "payment_state").await, "not_paid");
+    accounts
+        .browse([first])
+        .unwrap()
+        .write(&mut tx, RawVals::new().set_cell("active", Cell::Bool(true)))
+        .await
+        .unwrap();
+    let reopened = dialog(&mut tx, company, &[&late], RawVals::new()).await;
+    assert_eq!(
+        reopened.cell(&mut tx, "partner_bank_id").await.unwrap(),
+        Cell::Id(first)
+    );
     tx.rollback().await.unwrap();
     drop(orm);
     db.cleanup().await.unwrap();
