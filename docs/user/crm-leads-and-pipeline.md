@@ -57,6 +57,7 @@ When `sale_crm` is installed, salespeople convert active opportunities directly 
 2. ERPForAll opens a pre-filled **Sales Quotation** linked to the opportunity's customer, sales team, and salesperson.
 3. Add product lines, apply pricelists or quotation templates, and confirm the order when won (see [Sales Quotations, Order Fulfillment, Invoicing, and Returns](work-with-customers.md)).
 4. Return to the opportunity at any time to monitor linked quotations via its smart button and mark the deal **Won** or record a structured loss reason when **Lost**.
+5. A quotation keeps its salesperson when the opportunity is assigned to somebody else. Change the **Salesperson** on the quotation too if the new owner should continue with it; until then the previous one can still confirm or cancel it, and the deal follows.
 
 <a id="rules-and-reporting"></a>
 ## Assignment Rules, Quotas, and CRM Reporting

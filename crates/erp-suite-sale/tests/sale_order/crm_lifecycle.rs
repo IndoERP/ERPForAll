@@ -2,7 +2,7 @@
 //! Installation, workflow rollback, repeated qualification and two-session sales ownership.
 use super::*;
 
-async fn install_crm() -> (TestDb, Orm) {
+pub(super) async fn install_crm() -> (TestDb, Orm) {
     let (db, system, _) = cloned_sale_system().await;
     let installed = Box::pin(system.button_immediate_install(
         &system.system_env(Context::new()),

@@ -1638,6 +1638,21 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "reads the one declared global base.report_barcode_dpi setting for the renderer and returns the validated module grid",
     ),
     (
+        "sale_crm/order.rs::write",
+        1,
+        "locks and versions the opportunity that an editable quotation is linked to before that link changes, after checking the caller's write right on the quotation; a new link is checked with the caller's own rights on the opportunity, and nothing is returned",
+    ),
+    (
+        "sale_crm/order.rs::_action_confirm",
+        1,
+        "records the win on the opportunities linked to orders whose confirmation and write right were checked for the caller, also when a deal belongs to another salesperson by now; the order supplies only its number and salesperson, and nothing is returned",
+    ),
+    (
+        "sale_crm/order.rs::_action_cancel",
+        1,
+        "locks the opportunities of the confirmed orders that the caller may write and cancels, and gives the salesperson of a deal without any booking left one review activity; its text, date and assignee come from the server, and nothing is returned",
+    ),
+    (
         "sale_stock/delivery.rs::delivery_env",
         1,
         "creates the admitted quotation's outgoing transfer and exact moves, or reduces only the open shipment linked to a writable, row-locked sales line in the same company, product and unit. The private company-scoped environment drops default overrides, retains the caller identity, and returns no Stock records or new access rights to the caller",

@@ -134,7 +134,9 @@ impl SalesOpportunity {
                 }
                 let previous = order.related(tx, "opportunity_id").await?;
                 if !previous.is_empty() {
-                    fence_linked_opportunities(tx, &previous).await?;
+                    // The right to edit the quotation covers its present link, also when the
+                    // deal has moved to a colleague since.
+                    fence_linked_opportunities(tx, &previous.sudo(true)).await?;
                 }
             }
         }
@@ -153,8 +155,11 @@ impl SalesOpportunity {
         if links.is_empty() {
             return Ok(());
         }
+        // Whoever may confirm the order also records its result on the deal, which can belong to
+        // a colleague by now.
         let leads = orders
             .env()
+            .sudo(true)
             .records("crm.lead")?
             .browse(links.keys().copied())?;
         fence_linked_opportunities(tx, &leads).await?;
@@ -181,6 +186,7 @@ impl SalesOpportunity {
             }
             let leads = orders
                 .env()
+                .sudo(true)
                 .records("crm.lead")?
                 .browse(links.keys().copied())?;
             fence_linked_opportunities(tx, &leads).await?;
@@ -229,9 +235,9 @@ async fn schedule_reviews(tx: &mut Transaction, leads: &Records) -> Result<()> {
         .ok_or_else(|| Error::invariant("The cancelled booking review activity type is missing."))?
         .try_get(0)
         .map_err(decode)?;
-    // Count all linked bookings, independent of individual order visibility. Only already
-    // authorized opportunities can produce a task. Serialize multiple cancellations on the
-    // lead and keep a single pending review when a deal changes hands.
+    // Count all linked bookings, independent of individual order visibility. Only the deals of
+    // orders that the caller may cancel can produce a task. Serialize multiple cancellations on
+    // the lead and keep a single pending review when a deal changes hands.
     let due = tx.query("SELECT l.id::int8, COALESCE(l.user_id,l.won_user_id,t.user_id)::int8, a.id::int8, a.user_id::int8
             FROM crm_lead l LEFT JOIN crm_team t ON t.id=l.team_id
             LEFT JOIN LATERAL (

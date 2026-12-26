@@ -307,6 +307,144 @@ fn confirming_and_cancelling_multiple_linked_orders_updates_the_deal_once() {
     });
 }
 
+/// An opportunity of `seller` over 300 for the customer of `world`, with a draft quotation.
+async fn quoted_deal(
+    tx: &mut Transaction,
+    world: &World,
+    name: &str,
+    seller: i64,
+    team: i64,
+) -> (Records, Records) {
+    let env = tx.env().with_company(world.company).unwrap();
+    let lead = env
+        .records("crm.lead")
+        .unwrap()
+        .create(
+            tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", Cell::Str(name.into()))
+                    .set_cell("kind", Cell::Str("opportunity".into()))
+                    .set_cell("user_id", Cell::Id(seller))
+                    .set_cell("team_id", Cell::Id(team))
+                    .set_cell("partner_id", Cell::Id(world.customer))
+                    .set_cell("deal_amount", Cell::Decimal(300.into())),
+            ],
+        )
+        .await
+        .unwrap();
+    let action: Value = lead.call(tx, "action_create_quotation", ()).await.unwrap();
+    let order = env
+        .records("sale.order")
+        .unwrap()
+        .browse([returned_form(&action, "sale.order")])
+        .unwrap();
+    (lead, order)
+}
+
+#[test]
+fn a_salesperson_finishes_quotations_after_their_deals_moved_to_a_colleague() {
+    run(async {
+        let (db, installed) = crm_lifecycle::install_crm().await;
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let world = world(&mut setup).await;
+        admin(&mut setup).await;
+        let previous = user(&mut setup, "crm.previous.owner", "group_sale_salesman").await;
+        let owner = user(&mut setup, "crm.new.owner", "group_sale_salesman").await;
+        let team = team(&mut setup, "Handover", previous).await;
+        let mut deals = Vec::new();
+        for name in ["Signed", "Unlinked", "Cancelled"] {
+            deals.push(quoted_deal(&mut setup, &world, name, previous, team).await);
+        }
+        let (booked, booking) = &deals[2];
+        act(&mut setup, booking, "action_confirm").await.unwrap();
+        let _: () = booked.call(&mut setup, "action_reopen", ()).await.unwrap();
+        for (lead, _) in &deals {
+            lead.write(
+                &mut setup,
+                RawVals::new().set_cell("user_id", Cell::Id(owner)),
+            )
+            .await
+            .unwrap();
+        }
+        let deals: Vec<(i64, i64)> = deals
+            .iter()
+            .map(|(lead, order)| (lead.int().unwrap(), order.int().unwrap()))
+            .collect();
+        setup.commit().await.unwrap();
+        drop(setup);
+
+        let policy = policy_orm(&db, &installed).await;
+        let mut tx = policy
+            .begin_with(
+                erp_orm::UserId::new(previous).unwrap(),
+                Context::new().with_company_id(world.company),
+            )
+            .await
+            .unwrap();
+        let env = tx.env();
+        let orders = env.records("sale.order").unwrap();
+        let leads = env.records("crm.lead").unwrap();
+        let hidden = leads.browse([deals[0].0]).unwrap();
+        assert_eq!(
+            hidden
+                .check_access(&mut tx, erp_sdk::Operation::Read)
+                .await
+                .unwrap_err()
+                .kind()
+                .http_status(),
+            403
+        );
+
+        let signed = orders.browse([deals[0].1]).unwrap();
+        act(&mut tx, &signed, "action_confirm").await.unwrap();
+        assert_eq!(text(&mut tx, &signed, "state").await, "sale");
+        let won = hidden.sudo(true);
+        assert_eq!(text(&mut tx, &won, "state").await, "won");
+        assert_eq!(many2one(&mut tx, &won, "won_user_id").await, Some(owner));
+        assert_eq!(
+            won.cell(&mut tx, "won_amount").await.unwrap(),
+            Cell::Decimal(300.into())
+        );
+
+        let unlinked = orders.browse([deals[1].1]).unwrap();
+        write(
+            &mut tx,
+            &unlinked,
+            RawVals::new().set_cell("opportunity_id", Cell::Null),
+        )
+        .await
+        .unwrap();
+        assert_eq!(many2one(&mut tx, &unlinked, "opportunity_id").await, None);
+        // Only the present link may be given up: the colleague's deal cannot be chosen again.
+        let chosen = write(
+            &mut tx,
+            &unlinked,
+            RawVals::new().set_cell("opportunity_id", Cell::Id(deals[1].0)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(chosen.kind().http_status(), 403);
+
+        let cancelled = orders.browse([deals[2].1]).unwrap();
+        act(&mut tx, &cancelled, "action_cancel").await.unwrap();
+        assert_eq!(text(&mut tx, &cancelled, "state").await, "cancel");
+        assert_eq!(review_count(&mut tx, deals[2].0).await, 1);
+        let reviewer: i64 = tx
+            .query(
+                "SELECT user_id::int8 FROM mail_activity WHERE res_model='crm.lead' AND res_id=$1 AND active",
+                &[&deals[2].0],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(reviewer, owner);
+        tx.commit().await.unwrap();
+    });
+}
+
 #[test]
 fn a_sales_manager_uses_the_team_directory_for_quotas_under_private_account_rules() {
     run(async {
