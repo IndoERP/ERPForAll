@@ -34,7 +34,7 @@ When your organization operates a holding company and one or more subsidiariesâ€
    * **Reporting Currency**: The functional currency in which consolidated statements are presented.
    * **IC Variance Tolerance**: The largest difference between two companies with which a run can be locked. The default is 0.
 3. On the **Entities** tab, add the parent and each subsidiary with:
-   * **Consolidation Method**: *Full Consolidation* (controlled subsidiaries), *Proportional*, or *Equity Method*.
+   * **Consolidation Method**: *Full Consolidation* (controlled subsidiaries), *Proportional*, or *Equity Method*. With a proportional entity, only the group's share of mutual invoices is eliminated; the share of the other owners stays in receivables, payables, revenue and cost. Balances with an equity-method associate stay completely, as with an outside company.
    * **Ownership Percentage**: Used automatically to calculate **Non-Controlling Interest (NCI)** when ownership is below 100%.
 4. Click **Bootstrap Group FS Chart** to generate a standard group-level financial statement structure (Assets, Liabilities, Equity, Revenue, Expenses, CTA, and NCI lines) and map each entity's local accounts to the corresponding group FS lines.
 

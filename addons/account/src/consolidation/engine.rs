@@ -520,7 +520,9 @@ impl AccountConsolidationRun {
             .map(|c| c.get())
             .collect();
         let mut units = Vec::with_capacity(unit_rows.len());
-        let mut group_company_ids = BTreeSet::new();
+        // The part of each company that is consolidated: nothing of an associate, the group's
+        // share of a joint venture.
+        let mut consolidated_share = BTreeMap::<i64, Decimal>::new();
         for urow in unit_rows {
             let cid: i64 = urow.try_get(0).map_err(db)?;
             if !run.env().su() && !allowed_companies.contains(&cid) {
@@ -534,14 +536,22 @@ impl AccountConsolidationRun {
                     "Unsupported consolidation method '{method}' for company {cid}."
                 )));
             }
-            group_company_ids.insert(cid);
+            let ownership_pct: Decimal = urow.try_get(5).map_err(db)?;
+            consolidated_share.insert(
+                cid,
+                match method.as_str() {
+                    "equity" => Decimal::ZERO,
+                    "proportional" => ownership_pct / Decimal::from(100),
+                    _ => Decimal::ONE,
+                },
+            );
             units.push(UnitInfo {
                 company_id: cid,
                 company_name: urow.try_get(1).map_err(db)?,
                 local_currency_id: urow.try_get(2).map_err(db)?,
                 is_parent: urow.try_get(3).map_err(db)?,
                 method,
-                ownership_pct: urow.try_get(5).map_err(db)?,
+                ownership_pct,
                 investment_account_id: urow.try_get(6).map_err(db)?,
             });
         }
@@ -846,11 +856,7 @@ impl AccountConsolidationRun {
                 // Equity method associates do not consolidate line-by-line (handled via manual or investment).
                 continue;
             }
-            let scale_factor = if unit.method == "proportional" {
-                unit.ownership_pct / Decimal::from(100)
-            } else {
-                Decimal::ONE
-            };
+            let scale_factor = consolidated_share[&unit.company_id];
             let local_inc = rounding_table
                 .get(real_id(unit.local_currency_id)?)?
                 .increment();
@@ -905,29 +911,34 @@ impl AccountConsolidationRun {
                 let scaled_local = quantize_inc(main_local * scale_factor, local_inc)?;
 
                 // Resolve Trading Partner only when it is another company inside this consolidation group.
-                let tp_co =
-                    raw_tp.filter(|tp| *tp != unit.company_id && group_company_ids.contains(tp));
+                let tp_co = raw_tp
+                    .filter(|tp| *tp != unit.company_id && consolidated_share.contains_key(tp));
 
                 // Determine Group FS Item. Respect explicit IC/investment mappings; auto-route
                 // standard third-party AR/AP/Rev/Exp accounts when tagged with an intercompany TP.
                 let explicit_id = explicit_map.get(&(unit.company_id, acc_id)).copied();
-                let base_fs_id = if Some(acc_id) == unit.investment_account_id {
-                    fs_by_role
-                        .get("investment_in_sub")
-                        .copied()
-                        .or_else(|| fs_by_code.get("1550").copied())
-                } else if let Some(eid) = explicit_id {
-                    Some(eid)
-                } else {
-                    let def_code = default_fs_code_for_account_type(&atype)?;
-                    fs_by_code.get(def_code).copied()
-                };
-                let mut fs_id = base_fs_id.ok_or_else(|| {
+                let no_item = || {
                     Error::validation(format!(
                         "No Group FS Item mapping found for account {acc_id} (type '{atype}') in company '{}'.",
                         unit.company_name
                     ))
-                })?;
+                };
+                let default_fs_id = || -> Result<i64> {
+                    let code = default_fs_code_for_account_type(&atype)?;
+                    fs_by_code.get(code).copied().ok_or_else(no_item)
+                };
+                let base_fs_id = if Some(acc_id) == unit.investment_account_id {
+                    fs_by_role
+                        .get("investment_in_sub")
+                        .or_else(|| fs_by_code.get("1550"))
+                        .copied()
+                        .ok_or_else(no_item)?
+                } else if let Some(eid) = explicit_id {
+                    eid
+                } else {
+                    default_fs_id()?
+                };
+                let mut fs_id = base_fs_id;
 
                 let explicit_has_role = explicit_id
                     .and_then(|id| fs_by_id.get(&id))
@@ -958,90 +969,121 @@ impl AccountConsolidationRun {
                     }
                 }
 
-                let fs_item = fs_by_id
-                    .get(&fs_id)
-                    .ok_or_else(|| Error::invariant("Missing Group FS item in map"))?;
-                let (grp_amt, eff_rate) =
-                    translate_amount(unit.local_currency_id, scaled_local, &fs_item.rate_method)?;
-
-                unit_translated_sum += grp_amt;
-
-                // Track P&L vs Equity components for NCI & Investment Elimination.
-                if matches!(fs_item.section.as_str(), "income" | "cogs" | "expense") {
-                    *unit_translated_pnl
-                        .entry(unit.company_id)
-                        .or_insert(Decimal::ZERO) += grp_amt;
-                }
-                if matches!(
-                    fs_item.section.as_str(),
-                    "equity_capital" | "equity_retained" | "equity_cta"
-                ) {
-                    *unit_equity_components
-                        .entry(unit.company_id)
-                        .or_default()
-                        .entry(fs_id)
-                        .or_insert(Decimal::ZERO) += grp_amt;
-                }
-                if fs_item.section == "equity_capital" && !unit.is_parent {
-                    let entry = unit_share_capital_group
-                        .entry(unit.company_id)
-                        .or_insert((fs_id, Decimal::ZERO));
-                    entry.1 += -grp_amt; // credit magnitude
-                }
-                if fs_item.ic_role == "investment_in_sub" && unit.is_parent {
-                    parent_investment_fs_id = Some(fs_id);
-                    if let Some(tp) = tp_co {
-                        let e = parent_inv_by_sub
-                            .entry(tp)
-                            .or_insert((fs_id, Decimal::ZERO));
-                        e.1 += grp_amt;
-                    } else {
-                        parent_inv_untagged += grp_amt;
-                    }
-                }
-
-                // Collect Intercompany Elimination buckets (all non-zero balances including contra notes).
-                if let Some(tp) = tp_co {
-                    match fs_item.ic_role.as_str() {
-                        "ic_receivable" if !grp_amt.is_zero() => {
-                            let e = ic_ar_by_pair
-                                .entry((unit.company_id, tp))
-                                .or_insert((fs_id, Decimal::ZERO));
-                            e.1 += grp_amt;
-                        }
-                        "ic_payable" if !grp_amt.is_zero() => {
-                            let e = ic_ap_by_pair
-                                .entry((unit.company_id, tp))
-                                .or_insert((fs_id, Decimal::ZERO));
-                            e.1 += -grp_amt;
-                        }
-                        "ic_revenue" if !grp_amt.is_zero() => {
-                            let e = ic_rev_by_pair
-                                .entry((unit.company_id, tp))
-                                .or_insert((fs_id, Decimal::ZERO));
-                            e.1 += -grp_amt;
-                        }
-                        "ic_expense" if !grp_amt.is_zero() => {
-                            let e = ic_exp_by_pair
-                                .entry((unit.company_id, tp))
-                                .or_insert((fs_id, Decimal::ZERO));
-                            e.1 += grp_amt;
-                        }
-                        _ => {}
-                    }
-                }
-
-                out_lines.push(OutLine {
-                    fs_id,
-                    company_id: Some(unit.company_id),
-                    trading_partner_company_id: tp_co,
-                    posting_level: "00_translated",
-                    local_currency_id: unit.local_currency_id,
-                    local_amount: scaled_local,
-                    exchange_rate: eff_rate,
-                    group_amount: grp_amt,
-                    label: format!("{} ({})", unit.company_name, fs_item.code),
+                // Both sides of a pair hold the part that both companies bring into the group. The
+                // rest is owed by or to outside owners and stays on the ordinary item.
+                let intercompany = fs_by_id.get(&fs_id).is_some_and(|item| {
+                    matches!(
+                        item.ic_role.as_str(),
+                        "ic_receivable" | "ic_payable" | "ic_revenue" | "ic_expense"
+                    )
                 });
+                let inside = match tp_co {
+                    Some(tp) if intercompany => quantize_inc(
+                        main_local * scale_factor * consolidated_share[&tp],
+                        local_inc,
+                    )?,
+                    _ => scaled_local,
+                };
+                let outside = scaled_local - inside;
+                let mut parts = vec![(fs_id, inside)];
+                if !outside.is_zero() {
+                    let ordinary = if fs_id == base_fs_id {
+                        default_fs_id()?
+                    } else {
+                        base_fs_id
+                    };
+                    parts.push((ordinary, outside));
+                }
+
+                for (fs_id, part_local) in parts {
+                    if part_local.is_zero() {
+                        continue;
+                    }
+                    let fs_item = fs_by_id
+                        .get(&fs_id)
+                        .ok_or_else(|| Error::invariant("Missing Group FS item in map"))?;
+                    let (grp_amt, eff_rate) =
+                        translate_amount(unit.local_currency_id, part_local, &fs_item.rate_method)?;
+
+                    unit_translated_sum += grp_amt;
+
+                    // Track P&L vs Equity components for NCI & Investment Elimination.
+                    if matches!(fs_item.section.as_str(), "income" | "cogs" | "expense") {
+                        *unit_translated_pnl
+                            .entry(unit.company_id)
+                            .or_insert(Decimal::ZERO) += grp_amt;
+                    }
+                    if matches!(
+                        fs_item.section.as_str(),
+                        "equity_capital" | "equity_retained" | "equity_cta"
+                    ) {
+                        *unit_equity_components
+                            .entry(unit.company_id)
+                            .or_default()
+                            .entry(fs_id)
+                            .or_insert(Decimal::ZERO) += grp_amt;
+                    }
+                    if fs_item.section == "equity_capital" && !unit.is_parent {
+                        let entry = unit_share_capital_group
+                            .entry(unit.company_id)
+                            .or_insert((fs_id, Decimal::ZERO));
+                        entry.1 += -grp_amt; // credit magnitude
+                    }
+                    if fs_item.ic_role == "investment_in_sub" && unit.is_parent {
+                        parent_investment_fs_id = Some(fs_id);
+                        if let Some(tp) = tp_co {
+                            let e = parent_inv_by_sub
+                                .entry(tp)
+                                .or_insert((fs_id, Decimal::ZERO));
+                            e.1 += grp_amt;
+                        } else {
+                            parent_inv_untagged += grp_amt;
+                        }
+                    }
+
+                    // Collect Intercompany Elimination buckets (all non-zero balances including contra notes).
+                    if let Some(tp) = tp_co {
+                        match fs_item.ic_role.as_str() {
+                            "ic_receivable" if !grp_amt.is_zero() => {
+                                let e = ic_ar_by_pair
+                                    .entry((unit.company_id, tp))
+                                    .or_insert((fs_id, Decimal::ZERO));
+                                e.1 += grp_amt;
+                            }
+                            "ic_payable" if !grp_amt.is_zero() => {
+                                let e = ic_ap_by_pair
+                                    .entry((unit.company_id, tp))
+                                    .or_insert((fs_id, Decimal::ZERO));
+                                e.1 += -grp_amt;
+                            }
+                            "ic_revenue" if !grp_amt.is_zero() => {
+                                let e = ic_rev_by_pair
+                                    .entry((unit.company_id, tp))
+                                    .or_insert((fs_id, Decimal::ZERO));
+                                e.1 += -grp_amt;
+                            }
+                            "ic_expense" if !grp_amt.is_zero() => {
+                                let e = ic_exp_by_pair
+                                    .entry((unit.company_id, tp))
+                                    .or_insert((fs_id, Decimal::ZERO));
+                                e.1 += grp_amt;
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    out_lines.push(OutLine {
+                        fs_id,
+                        company_id: Some(unit.company_id),
+                        trading_partner_company_id: tp_co,
+                        posting_level: "00_translated",
+                        local_currency_id: unit.local_currency_id,
+                        local_amount: part_local,
+                        exchange_rate: eff_rate,
+                        group_amount: grp_amt,
+                        label: format!("{} ({})", unit.company_name, fs_item.code),
+                    });
+                }
             }
 
             // Prior-year P&L rolls into Retained Earnings at historical rate.

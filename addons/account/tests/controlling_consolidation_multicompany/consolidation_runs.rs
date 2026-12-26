@@ -341,3 +341,44 @@ async fn an_internal_sale_of_goods_is_settled_with_an_adjustment() {
     drop(tx);
     h.cleanup().await.unwrap();
 }
+
+#[tokio::test]
+async fn invoices_to_joint_ventures_and_associates_keep_the_outside_share() {
+    let (h, idr) = start().await;
+    let mut tx = h.begin().await.unwrap();
+    let holding = member(&mut tx, "Holding", idr).await;
+    let venture = member(&mut tx, "Venture", idr).await;
+    let associate = member(&mut tx, "Associate", idr).await;
+    for partner in [&venture, &associate] {
+        let (debit, credit) = (holding.receivable, holding.revenue);
+        book(&mut tx, &holding, debit, credit, Some(partner), "100").await;
+        let (debit, credit) = (partner.expense, partner.payable);
+        book(&mut tx, partner, debit, credit, Some(&holding), "100").await;
+    }
+    let (debit, credit) = (holding.investment, holding.cash);
+    book(&mut tx, &holding, debit, credit, Some(&associate), "30").await;
+    let units = vec![
+        parent(&holding),
+        unit(&venture, "proportional", "50"),
+        unit(&associate, "equity", "30"),
+    ];
+    let (_, run) = group_run(&mut tx, idr, units).await;
+    call(&mut tx, &run, "action_execute_run").await;
+    let expected = [
+        ("1200", "150"), // 50 of the venture's other owners, 100 of the associate
+        ("1250", "0"),
+        ("1550", "30"),
+        ("2100", "0"),
+        ("2150", "0"),
+        ("4100", "-150"),
+        ("4150", "0"),
+        ("5150", "0"),
+        ("5200", "0"),
+        ("5900", "0"),
+    ];
+    assert_items(&mut tx, &run, &expected).await;
+    call(&mut tx, &run, "action_lock_run").await;
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
