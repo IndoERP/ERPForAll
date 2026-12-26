@@ -474,10 +474,10 @@ async fn audit_group_selection_refreshes_database_membership() {
     h.cleanup().await.unwrap();
 }
 
-/// Whoever may make a user need not hold rights on contacts. The user still gets a contact, and
-/// contacts stay closed to whoever made the user.
+/// Whoever may make or change a user need not hold rights on contacts. The user still gets a contact,
+/// which follows the user's name and email address, and contacts stay closed to whoever did it.
 #[tokio::test]
-async fn a_user_made_without_rights_on_contacts_gets_a_contact() {
+async fn the_contact_of_a_user_needs_no_rights_on_contacts() {
     let h = harness().await;
     let client = connect(&h).await;
     let internal = group(&client, "Internal User", "base.group_user").await;
@@ -487,6 +487,8 @@ async fn a_user_made_without_rights_on_contacts_gets_a_contact() {
     let companies = model(&client, "res.company", "Companies").await;
     company_rows_support::insert_generated(&client, h.registry(), &["res.users"]).await;
     access(&client, "make users", users_model, system, "crud", None).await;
+    let own = Some("[('id', '=', user.id)]");
+    access(&client, "change oneself", users_model, internal, "ru", own).await;
     access(&client, "read groups", groups_model, system, "r", None).await;
     access(&client, "read companies", companies, system, "r", None).await;
     let company = company_rows_support::fixture_company(&client).await;
@@ -512,8 +514,122 @@ async fn a_user_made_without_rights_on_contacts_gets_a_contact() {
     tx.commit().await.unwrap();
     drop(tx);
     let sql = "SELECT count(*) FROM res_users u JOIN res_partner p ON p.id = u.partner_id \
-               WHERE u.id = $1 AND p.name = 'New'";
-    assert_eq!(one(&client, sql, &[&made]).await, 1);
+               WHERE u.id = $1 AND p.name = $2 AND p.email IS NOT DISTINCT FROM $3";
+    let none = None::<&str>;
+    assert_eq!(one(&client, sql, &[&made, &"New", &none]).await, 1);
+
+    // an administrator, then the user on their own record
+    for (who, name, email) in [
+        (maker, "Renamed", "renamed@example.test"),
+        (made, "Own Choice", "own@example.test"),
+    ] {
+        let mut tx = begin(&orm, who).await;
+        let user = tx.env().records("res.users").unwrap();
+        user.browse([made])
+            .unwrap()
+            .write_values(&mut tx, &map(&[("name", s(name)), ("email", s(email))]))
+            .await
+            .unwrap();
+        let contacts = tx.env().records("res.partner").unwrap();
+        let refused = contacts.check_access(&mut tx, Operation::Write).await;
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::Access);
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(one(&client, sql, &[&made, &name, &email]).await, 1);
+    }
+    drop(client);
+    h.cleanup().await.unwrap();
+}
+
+/// An addon whose group makes an account one that only its steward may manage.
+static VAULT: erp_registry::AddonDescriptor = erp_registry::AddonDescriptor {
+    name: "vault",
+    depends: &["base"],
+    exact_only: false,
+};
+
+#[erp_sdk::__private::linkme::distributed_slice(erp_sdk::access::GOVERNANCE)]
+#[linkme(crate = erp_sdk::__private::linkme)]
+static VAULT_ACCOUNTS: erp_sdk::access::GovernanceDecl = erp_sdk::access::GovernanceDecl {
+    addon: "vault",
+    groups: &[("vault.member", "vault.steward")],
+    models: false,
+};
+
+/// The address of a protected account's contact is as guarded as the account's own, also against a
+/// change that would reach it over another user with the same contact.
+#[tokio::test]
+async fn only_who_may_manage_a_protected_account_reaches_the_address_of_its_contact() {
+    let h = Harness::builder([&erp_addon_base::ADDON, &erp_data::model_data::ADDON, &VAULT])
+        .identify_transactions()
+        .with_decls([erp_data::ir_model_data_decl()])
+        .build()
+        .await
+        .unwrap();
+    let client = connect(&h).await;
+    let internal = group(&client, "Internal User", "base.group_user").await;
+    let system = group(&client, "Administrator", "base.group_system").await;
+    let member = group(&client, "Vault member", "vault.member").await;
+    group(&client, "Vault steward", "vault.steward").await;
+    let users_model = model(&client, "res.users", "User").await;
+    company_rows_support::insert_generated(&client, h.registry(), &["res.users"]).await;
+    access(&client, "change users", users_model, system, "ru", None).await;
+    let own = Some("[('id', '=', user.id)]");
+    access(&client, "change oneself", users_model, internal, "ru", own).await;
+    let company = company_rows_support::fixture_company(&client).await;
+    let admin = fixture_user(&client, "admin", &[internal, system], Internal, company).await;
+    let (keeper, contact) = company_rows_support::fixture_user_with_partner(
+        &client,
+        "keeper",
+        &[internal, member],
+        Internal,
+        company,
+    )
+    .await;
+    let other = fixture_user(&client, "other", &[internal], Internal, company).await;
+    exec(
+        &client,
+        "UPDATE res_users SET partner_id = $1 WHERE id = $2",
+        &[&contact, &other],
+    )
+    .await;
+    exec(
+        &client,
+        "INSERT INTO ir_access_protection (id, enabled, fence) VALUES (1, true, false)",
+        &[],
+    )
+    .await;
+    let orm = production_orm(&h).await;
+
+    for (who, user) in [(admin, keeper), (admin, other), (other, other)] {
+        let mut tx = begin(&orm, who).await;
+        let users = tx.env().records("res.users").unwrap();
+        let changed = users
+            .browse([user])
+            .unwrap()
+            .write_values(&mut tx, &map(&[("email", s("taken@example.test"))]))
+            .await;
+        let Err(err) = changed else {
+            panic!("user {who} gave user {user} another address");
+        };
+        assert_error(
+            &err,
+            ErrorKind::Access,
+            "Only the account itself, a steward, or System may manage a protected account.",
+        );
+    }
+    let mut tx = begin(&orm, keeper).await;
+    let users = tx.env().records("res.users").unwrap();
+    users
+        .browse([keeper])
+        .unwrap()
+        .write_values(&mut tx, &map(&[("email", s("keeper@example.test"))]))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let sql = "SELECT count(*) FROM res_partner WHERE id = $1 AND email = 'keeper@example.test'";
+    assert_eq!(one(&client, sql, &[&contact]).await, 1);
     drop(client);
     h.cleanup().await.unwrap();
 }

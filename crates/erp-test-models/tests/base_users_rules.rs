@@ -1089,6 +1089,69 @@ async fn new_users_get_a_contact_unless_the_caller_gives_one() {
     h.cleanup().await.unwrap();
 }
 
+/// A contact follows the name and the email address of its user, each for as long as it still says
+/// what the user said. The user never follows the contact.
+#[tokio::test]
+async fn a_contact_follows_its_user_until_it_says_something_else() {
+    async fn set(tx: &mut Transaction, model: &str, ids: &[i64], pairs: &[(&str, Value)]) {
+        let rs = records(tx, model, ids);
+        rs.write_values(tx, &map(pairs)).await.unwrap();
+    }
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = base(&mut tx).await;
+    let ann = user(&mut tx, "ann", &[b.internal]).await;
+    let bob = user(&mut tx, "bob", &[b.internal]).await;
+    let made = contact(&mut tx, ann).await.unwrap().id;
+    for (change, name, email) in [
+        (vec![("name", s("Ann Lee"))], "Ann Lee", None),
+        (vec![("email", s("a@b.test"))], "Ann Lee", Some("a@b.test")),
+        (
+            vec![("name", s("Ann")), ("email", s("c@d.test"))],
+            "Ann",
+            Some("c@d.test"),
+        ),
+        // a contact refuses a blank name: the login stands in, and is followed as well
+        (vec![("name", s("\t"))], "ann", Some("c@d.test")),
+        (vec![("login", s("ann.lee"))], "ann.lee", Some("c@d.test")),
+        (
+            vec![("name", s("Ann")), ("email", Value::False)],
+            "Ann",
+            None,
+        ),
+    ] {
+        set(&mut tx, "res.users", &[ann], &change).await;
+        let held = contact(&mut tx, ann).await.unwrap();
+        assert_eq!(held.id, made);
+        assert_eq!(
+            (held.name.as_str(), held.email.as_deref()),
+            (name, email),
+            "{change:?}"
+        );
+    }
+
+    // changed on purpose, one value at a time
+    set(&mut tx, "res.partner", &[made], &[("name", s("Sales"))]).await;
+    let both = [("name", s("Cat")), ("email", s("e@f.test"))];
+    set(&mut tx, "res.users", &[ann, bob], &both).await;
+    let held = contact(&mut tx, ann).await.unwrap();
+    assert_eq!(held.name, "Sales");
+    assert_eq!(held.email.as_deref(), Some("e@f.test"));
+    set(&mut tx, "res.partner", &[made], &[("email", s("g@h.test"))]).await;
+    let users = records(&tx, "res.users", &[ann]);
+    assert_eq!(users.value(&mut tx, "name").await.unwrap(), s("Cat"));
+    assert_eq!(users.value(&mut tx, "email").await.unwrap(), s("e@f.test"));
+    set(&mut tx, "res.users", &[ann], &[("email", s("i@j.test"))]).await;
+    let held = contact(&mut tx, ann).await.unwrap();
+    assert_eq!(held.email.as_deref(), Some("g@h.test"));
+    // the other user of the same change has a contact that still followed
+    let held = contact(&mut tx, bob).await.unwrap();
+    assert_eq!(held.name, "Cat");
+    assert_eq!(held.email.as_deref(), Some("e@f.test"));
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
 /// The step of base 1.39 for the users from before, run again as a second upgrade would.
 #[tokio::test]
 async fn users_from_before_get_a_contact_with_the_upgrade_or_when_reactivated() {
@@ -1779,7 +1842,7 @@ fn vmap(pairs: &[(&str, Value)]) -> erp_sdk::ValueMap {
 }
 
 /// A prefetch chunk smaller than the batches below, so a statement per chunk would show.
-// Eight chunks exercise each of the five bulk calls in one transaction. Leave room
+// Eight chunks exercise each of the six bulk calls in one transaction. Leave room
 // for their membership and policy events under the 512-event audit row limit.
 const CHUNK: usize = 8;
 
@@ -1801,6 +1864,7 @@ async fn chunked_harness() -> Harness {
 struct Costs {
     user_create: u64,
     user_write: u64,
+    user_rename: u64,
     group_create: u64,
     group_members: u64,
     group_implied: u64,
@@ -1842,6 +1906,17 @@ async fn bulk_cost(n: usize, tag: &str) -> Costs {
         .unwrap();
     tx.flush().await.unwrap();
     let user_write = tx.query_count() - before;
+    // reaches the contact of each user
+    let before = tx.query_count();
+    created
+        .write_values(
+            &mut tx,
+            &map(&[("name", s(tag)), ("email", s("all@example.test"))]),
+        )
+        .await
+        .unwrap();
+    tx.flush().await.unwrap();
+    let user_rename = tx.query_count() - before;
 
     // the group side: n groups with members, then members and implied groups written on all
     let gvals: Vec<_> = (0..n)
@@ -1881,6 +1956,7 @@ async fn bulk_cost(n: usize, tag: &str) -> Costs {
     Costs {
         user_create,
         user_write,
+        user_rename,
         group_create,
         group_members,
         group_implied,
