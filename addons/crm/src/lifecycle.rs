@@ -717,10 +717,13 @@ async fn close(tx: &mut Transaction, lead: &Records, outcome: Outcome, reason: &
         locked(tx, lead).await?;
         let target = if won { "won" } else { "lost" };
         let state = lead.cell(tx, "state").await?;
-        if state == Cell::Str(target.into()) || (from_order && state == Cell::Str("lost".into())) {
+        if state == Cell::Str(target.into()) {
             return Ok(());
         }
-        if state != Cell::Str("open".into()) {
+        if from_order && state == Cell::Str("lost".into()) {
+            // The customer took the offer after all: the sale counts, not the earlier loss.
+            let _: () = lead.call(tx, "action_reopen", ()).await?;
+        } else if state != Cell::Str("open".into()) {
             return Err(Error::user("Reopen the deal before changing its outcome."));
         }
         if won

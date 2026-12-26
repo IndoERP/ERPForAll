@@ -446,6 +446,89 @@ fn a_salesperson_finishes_quotations_after_their_deals_moved_to_a_colleague() {
 }
 
 #[test]
+fn confirming_the_quotation_of_a_lost_deal_records_the_win() {
+    run(async {
+        let (_db, orm) = crm_lifecycle::install_crm().await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let world = world(&mut tx).await;
+        admin(&mut tx).await;
+        let seller = user(&mut tx, "crm.late.signature", "group_sale_salesman").await;
+        let team = team(&mut tx, "Late signatures", seller).await;
+        let env = tx.env().with_company(world.company).unwrap();
+        let today = env.context_today().unwrap();
+        let (year, month, _) = today.ymd();
+        let quota = env
+            .records("crm.quota")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("user_id", Cell::Id(seller))
+                        .set_cell("team_id", Cell::Id(team))
+                        .set_cell("company_id", Cell::Id(world.company))
+                        .set_cell(
+                            "month",
+                            Cell::Date(erp_fields::Date::from_ymd(year, month, 1).unwrap()),
+                        )
+                        .set_cell("amount", Cell::Decimal(1_000.into())),
+                ],
+            )
+            .await
+            .unwrap();
+        let (lead, order) = quoted_deal(&mut tx, &world, "Silent buyer", seller, team).await;
+        let _: () = lead
+            .call(&mut tx, "action_lose", ("No answer".to_owned(),))
+            .await
+            .unwrap();
+        assert_eq!(text(&mut tx, &lead, "state").await, "lost");
+        assert_eq!(
+            quota.cell(&mut tx, "achieved_amount").await.unwrap(),
+            Cell::Decimal(0.into())
+        );
+
+        act(&mut tx, &order, "action_confirm").await.unwrap();
+        assert_eq!(text(&mut tx, &order, "state").await, "sale");
+        assert_eq!(text(&mut tx, &lead, "state").await, "won");
+        assert_eq!(
+            lead.cell(&mut tx, "closed_date").await.unwrap(),
+            Cell::Date(today)
+        );
+        assert_eq!(many2one(&mut tx, &lead, "won_user_id").await, Some(seller));
+        assert_eq!(
+            text(&mut tx, &lead, "forecast_category").await,
+            "closed_won"
+        );
+        let order_name = text(&mut tx, &order, "name").await;
+        assert!(
+            text(&mut tx, &lead, "close_reason")
+                .await
+                .contains(&order_name)
+        );
+        assert_eq!(
+            quota.cell(&mut tx, "achieved_amount").await.unwrap(),
+            Cell::Decimal(300.into())
+        );
+        // The loss stays in the history: every opening has its own closed visit.
+        tx.flush().await.unwrap();
+        let visits: Vec<Option<String>> = tx
+            .query(
+                "SELECT outcome FROM crm_stage_history WHERE lead_id=$1 ORDER BY id",
+                &[&lead.int().unwrap()],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(visits, [Some("lost".to_owned()), Some("won".to_owned())]);
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
 fn a_sales_manager_uses_the_team_directory_for_quotas_under_private_account_rules() {
     run(async {
         let (db, system, _) = cloned_sale_system().await;
