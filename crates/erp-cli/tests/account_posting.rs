@@ -248,13 +248,14 @@ async fn account(tx: &mut Transaction, company: i64, code: &str, kind: &str) -> 
 }
 
 struct Ledger {
+    journal: i64,
     bank: i64,
     income: i64,
 }
 
 async fn ledger(tx: &mut Transaction, company: i64) -> Ledger {
-    journal(tx, company, "MISC", "general", None).await;
     Ledger {
+        journal: journal(tx, company, "MISC", "general", None).await,
         bank: account(tx, company, "1000", "asset_current").await,
         income: account(tx, company, "4000", "asset_current").await,
     }
@@ -2442,6 +2443,8 @@ async fn reset_number_body() {
     periods(&orm, company).await;
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
     let l = ledger(&mut tx, company).await;
+    // ADJ sorts before MISC. Choose the original journal on each draft explicitly.
+    let original = |date, amount| balanced(&l, date, amount).set_cell("journal_id", Cell::Id(l.journal));
     let other = journal(&mut tx, company, "ADJ", "general", None).await;
     tx.execute(
         "UPDATE res_company SET allow_posted_reset = true WHERE id = $1",
@@ -2454,8 +2457,8 @@ async fn reset_number_body() {
         .create(
             &mut tx,
             vec![
-                balanced(&l, d(2024, 1, 10), 5),
-                balanced(&l, d(2024, 1, 20), 6),
+                original(d(2024, 1, 10), 5),
+                original(d(2024, 1, 20), 6),
             ],
         )
         .await
@@ -2464,6 +2467,8 @@ async fn reset_number_body() {
     let first = entries.browse([entries.ids()[0]]).unwrap();
     try_call(&first, &mut tx, "button_draft").await.unwrap();
     let number = "MISC/2024/01/0001";
+    assert_eq!(cell(&first, &mut tx, "name").await, text(number));
+    assert_ne!(cell(&first, &mut tx, "journal_id").await, Cell::Id(other));
     let set = |field: &'static str, value: Cell| RawVals::new().set_cell(field, value);
     for (vals, reason) in [
         (set("date", Cell::Date(d(2024, 3, 5))), "period"),
@@ -2475,19 +2480,7 @@ async fn reset_number_body() {
             "comes from its journal",
         ),
     ] {
-        let Err(error) = try_write(&first, &mut tx, vals).await else {
-            let row = tx
-                .query(
-                    "SELECT concat_ws(' ', m.name, m.state, m.date, m.journal_id, m.move_type, \
-                            j.sequence_reset, c.parent_path, c.allow_posted_reset) \
-                     FROM account_move m JOIN account_journal j ON j.id = m.journal_id \
-                     JOIN res_company c ON c.id = m.company_id WHERE m.id = $1",
-                    &[&first.ids()[0]],
-                )
-                .await
-                .unwrap();
-            panic!("{reason}: accepted, now {}", row[0].get::<_, String>(0));
-        };
+        let error = try_write(&first, &mut tx, vals).await.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::UserError, "{}", error.message());
         assert!(error.message().contains(reason), "{}", error.message());
     }
@@ -2511,7 +2504,7 @@ async fn reset_number_body() {
         .unwrap();
     // a draft that got the same number by hand under an earlier version
     let copied = model
-        .create(&mut tx, vec![balanced(&l, d(2024, 1, 11), 7)])
+        .create(&mut tx, vec![original(d(2024, 1, 11), 7)])
         .await
         .unwrap();
     write_number(&mut tx, &copied, number).await;
@@ -2540,7 +2533,7 @@ async fn reset_number_body() {
     );
     try_call(&first, &mut tx, "button_cancel").await.unwrap();
     let next = model
-        .create(&mut tx, vec![balanced(&l, d(2024, 2, 1), 8)])
+        .create(&mut tx, vec![original(d(2024, 2, 1), 8)])
         .await
         .unwrap();
     try_call(&next, &mut tx, "action_post").await.unwrap();
