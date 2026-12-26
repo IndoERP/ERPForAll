@@ -1267,20 +1267,23 @@ fn a_manager_assigns_a_colleague_and_the_team_sees_the_name() {
         assert!(outcome.is_err(), "a foreign user was assigned");
 
         // an exported list carries the name, and no other column of the account
-        let export = async |tx: &mut Transaction, columns: &[&str]| {
-            let own = records(tx, "project.task", task);
+        let export = async |tx: &mut Transaction, compat: bool, columns: &[&str]| {
+            let own = records(tx, "project.task", task)
+                .with_context([("import_compat", Value::Bool(compat))]);
             let columns = Value::list(columns.iter().map(|column| Value::str(*column)));
             let args = erp_sdk::ValueMap::from_iter([("fields_to_export".into(), columns)]);
             rpc_on(tx, own, "export_data", args).await
         };
+        for compat in [true, false] {
+            let sheet = attempt(&orm, seed.manager, async |tx: &mut Transaction| {
+                export(tx, compat, &["name", "user_ids"]).await
+            })
+            .await
+            .unwrap();
+            assert_eq!(sheet["datas"], json!([["Own Task", "project-user"]]));
+        }
         let sheet = attempt(&orm, seed.manager, async |tx: &mut Transaction| {
-            export(tx, &["name", "user_ids"]).await
-        })
-        .await
-        .unwrap();
-        assert_eq!(sheet["datas"], json!([["Own Task", "project-user"]]));
-        let sheet = attempt(&orm, seed.manager, async |tx: &mut Transaction| {
-            export(tx, &["name", "user_ids/login"]).await
+            export(tx, false, &["user_ids", "user_ids/login"]).await
         })
         .await;
         refused(sheet, "exporting a colleague's login");
