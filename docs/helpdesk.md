@@ -206,7 +206,7 @@ python3 integrations/helpdesk/mailbox_worker.py connect /private/support.toml
 message needs review. A ticket from a new email shows its agent the unverified sender address under
 **Reporter** until a contact is linked. Verify the reporter before linking a portal contact.
 Automatic routing of replies checks the reference to an outgoing notification and its recipient
-against the current reporter and team, and requires an aligned DMARC pass in the first
+against the current reporter, also after the ticket moved to another team, and requires an aligned DMARC pass in the first
 Authentication-Results header from the configured trusted receiving MTA. Leave trusted_authserv_id
 unset when that boundary cannot be verified. Those replies go to the manager's review queue.
 After checking an ambiguous message, use **Review and Route** to publish it to a ticket.

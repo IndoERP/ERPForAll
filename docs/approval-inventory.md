@@ -252,7 +252,7 @@ The addon link opens the reviewed implementation or manifest. **Test** links ide
 | [membership](../addons/membership/src/vouchers.rs) | Issue a refund voucher | POS refund hook | Tie the voucher to the original refund | Linked | [#296][296] | [Test](../crates/erp-suite-pos/tests/membership.rs) |
 | [membership](../addons/membership/src/ledger.rs) | Restore a reward on refund | Receipt reversal | Use the source POS reversal | Linked | [#296][296] | [Test](../crates/erp-suite-pos/tests/membership.rs) |
 | [promotion](../addons/promotion/src/service.rs) | Use a promotion | Campaign and quota checks | Keep pricing authorization at basket evaluation | Control | [#296][296] | Source |
-| [helpdesk](../addons/helpdesk/src/inbound/review.rs) | Publish quarantined mail | Manager triage | Require a ticket belonging to the receiving team | Control | [#296][296] | Source |
+| [helpdesk](../addons/helpdesk/src/inbound/review.rs) | Publish quarantined mail | Manager triage | Require a ticket belonging to the receiving company | Control | [#296][296] | Source |
 | [helpdesk](../addons/helpdesk/src/workflow.rs) | Resolve and reopen tickets | Team and service rules | Retain the ticket lifecycle | Control | [#296][296] | Source |
 | [helpdesk_account](../addons/helpdesk_account/src/lib.rs) | Prepare a customer credit note | Accounting follow-up | Accounting owns credit note posting and review | Linked | [#296][296] | [Test](../crates/erp-suite-account/tests/posting_review.rs) |
 | [helpdesk_sale](../addons/helpdesk_sale/src/lib.rs) | Prepare a quotation | Sales follow-up | Sales owns confirmation | Linked | [#296][296] | [Test](../crates/erp-suite-sale/tests/sale_order/portal.rs) |

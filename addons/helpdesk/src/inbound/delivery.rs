@@ -143,16 +143,17 @@ pub(super) async fn receive(
         reason = "The receiving mail server did not verify the sender. Review the message before routing.".into();
         "review"
     } else {
-        // Accept replies only to a message we sent to this reporter, still on this ticket and team.
+        // Accept replies only to a message we sent to this reporter, still on this ticket. The
+        // ticket may have moved to another team since then.
         let rows = tx
             .query(
                 "SELECT t.id::bigint FROM helpdesk_ticket t JOIN res_partner p ON p.id=t.partner_id
-             WHERE t.company_id=$1 AND t.team_id=$2 AND t.active AND NOT COALESCE(t.portal_named_only,false) AND lower(p.email)=lower($4::text)
+             WHERE t.company_id=$1 AND t.active AND NOT COALESCE(t.portal_named_only,false) AND lower(p.email)=lower($3::text)
              AND EXISTS (SELECT FROM mail_outgoing m WHERE m.source_model='helpdesk.ticket'
                  AND m.source_id=t.id AND m.company_id=$1 AND m.state='accepted'
-                 AND m.smtp_message_id=ANY($3::text[]) AND lower(m.recipient)=lower($4::text))
+                 AND m.smtp_message_id=ANY($2::text[]) AND lower(m.recipient)=lower($3::text))
              ORDER BY t.id LIMIT 2 FOR UPDATE OF t FOR SHARE OF p",
-                &[&company, &team, &d.references, &d.sender],
+                &[&company, &d.references, &d.sender],
             )
             .await?;
         if let [r] = &rows[..] {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! An operator can publish reviewed mail only to a ticket of the receiving mailbox's team.
+//! An operator can publish reviewed mail only to a ticket in the receiving mailbox's company.
 use super::*;
 use erp_sdk::serde_json::json;
 
@@ -73,8 +73,9 @@ impl Review {
             .await?;
         let rows = tx
             .query(
-                "SELECT i.disposition::text,b.team_id::bigint,i.sender::text FROM helpdesk_incoming i
-            JOIN helpdesk_mailbox b ON b.id=i.mailbox_id WHERE i.id=$1 FOR UPDATE OF i,b",
+                "SELECT i.disposition::text,t.company_id::bigint,i.sender::text FROM helpdesk_incoming i
+            JOIN helpdesk_mailbox b ON b.id=i.mailbox_id JOIN helpdesk_team t ON t.id=b.team_id
+            WHERE i.id=$1 FOR UPDATE OF i,b",
                 &[&receipt.int()?],
             )
             .await?;
@@ -89,9 +90,9 @@ impl Review {
             .check_access(tx, Operation::Write)
             .await?;
         ticket.lock_for_update(tx, true).await?;
-        if ticket.cell(tx, "team_id").await? != Cell::Id(row.try_get(1).map_err(|_| bad())?) {
+        if ticket.cell(tx, "company_id").await? != Cell::Id(row.try_get(1).map_err(|_| bad())?) {
             return Err(Error::validation(
-                "Choose a ticket in the receiving mailbox's team.",
+                "Choose a ticket in the mailbox's company.",
             ));
         }
         let Cell::Str(body) = w.cell(tx, "body").await? else {
