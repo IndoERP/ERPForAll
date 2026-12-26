@@ -3577,6 +3577,7 @@ dependencies = [
  "erp-addon-promotion",
  "erp-addon-purchase",
  "erp-addon-purchase_stock",
+ "erp-addon-quality_control",
  "erp-addon-report_designer",
  "erp-addon-reporting",
  "erp-addon-stock",

@@ -35,6 +35,7 @@ erp_sdk::addon!(
 );
 
 mod assistant_skills;
+pub mod automatic_transfer;
 mod barcode;
 pub mod batch;
 pub mod bundle;

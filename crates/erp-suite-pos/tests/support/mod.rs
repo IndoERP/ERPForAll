@@ -34,6 +34,7 @@ pub(super) fn system(pool: Pool) -> ModuleSystem {
         &erp_addon_stock_account::ADDON,
         &erp_addon_purchase::ADDON,
         &erp_addon_purchase_stock::ADDON,
+        &erp_addon_quality_control::ADDON,
         &erp_addon_membership::ADDON,
         &erp_addon_promotion::ADDON,
         &erp_addon_point_of_sale::ADDON,
@@ -146,7 +147,7 @@ fn installation_failure(error: impl std::error::Error) -> String {
     message
 }
 pub async fn demo() -> (TestDb, Orm) {
-    let db = TemplateDb::builder("erp-suite-pos:retail-demo:v7")
+    let db = TemplateDb::builder("erp-suite-pos:retail-demo:v8")
         .pool_size(8) // Parallel cashier, stock, policy resolver and durable worker transactions.
         .clone_or_init(|pool| async move {
             let system = system(pool);
@@ -179,6 +180,7 @@ pub async fn demo() -> (TestDb, Orm) {
                 &system.system_env(Context::new()),
                 &[
                     ModuleName::new("pos_restaurant").unwrap(),
+                    ModuleName::new("quality_control").unwrap(),
                     ModuleName::new("report_designer").unwrap(),
                     ModuleName::new("view_editor").unwrap(),
                 ],
