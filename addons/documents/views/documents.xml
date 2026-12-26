@@ -235,6 +235,18 @@
       </list>
     </field>
   </record>
+  <record id="rule_search" model="ir.ui.view">
+    <field name="name">documents.rule.search</field>
+    <field name="model">documents.rule</field>
+    <field name="arch" type="xml">
+      <search string="Search upload rules">
+        <field name="name"/>
+        <field name="folder_id"/>
+        <field name="destination_id"/>
+        <filter name="archived" string="Switched off" domain="[('active', '=', False)]"/>
+      </search>
+    </field>
+  </record>
   <record id="rule_form" model="ir.ui.view">
     <field name="name">documents.rule.form</field>
     <field name="model">documents.rule</field>
