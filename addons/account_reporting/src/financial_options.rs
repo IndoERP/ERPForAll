@@ -8,7 +8,10 @@ use erp_addon_reporting::{
     runtime::ReportOptionsHook,
 };
 use erp_sdk::prelude::*;
-use erp_sdk::{BoxFuture, FieldOp, Load, Operation, SearchOptions, serde_json::{Value as Json, json}};
+use erp_sdk::{
+    BoxFuture, FieldOp, Load, Operation, SearchOptions,
+    serde_json::{Value as Json, json},
+};
 
 static INIT: ReportOptionsHook = init;
 
@@ -45,12 +48,19 @@ fn init<'a>(
         let Some(row) = reports.first() else {
             return Ok(());
         };
-        let name = row.try_get::<_, &str>(0).map_err(|e| Error::db(format!("Reading the report identity: {e}")))?;
-        let ledger = matches!((name, report.provider.as_str()),
-            ("report_general_ledger", "account_reporting.general_ledger") |
-            ("report_ledger_trial_balance", "account_reporting.trial_balance") |
-            ("report_balance_sheet","account_reporting.balance_sheet") |
-            ("report_profit_loss","reporting.definition"));
+        let name = row
+            .try_get::<_, &str>(0)
+            .map_err(|e| Error::db(format!("Reading the report identity: {e}")))?;
+        let ledger = matches!(
+            (name, report.provider.as_str()),
+            ("report_general_ledger", "account_reporting.general_ledger")
+                | (
+                    "report_ledger_trial_balance",
+                    "account_reporting.trial_balance"
+                )
+                | ("report_balance_sheet", "account_reporting.balance_sheet")
+                | ("report_profit_loss", "reporting.definition")
+        );
         let mut filters = filters;
         if let Some(bar) = filters.as_deref_mut() {
             bar["fiscal_year"] = Json::Bool(true);
@@ -106,8 +116,9 @@ async fn init_ledger(
 ) -> Result<()> {
     let requested = match options.provider.remove("ledger_id") {
         None | Some(Json::Null) => None,
-        Some(value) => Some(value.as_i64().filter(|id| *id > 0)
-            .ok_or_else(|| Error::validation("Select one parallel ledger or leave ledger_id empty."))?),
+        Some(value) => Some(value.as_i64().filter(|id| *id > 0).ok_or_else(|| {
+            Error::validation("Select one parallel ledger or leave ledger_id empty.")
+        })?),
     };
     if requested.is_none() && filters.is_none() {
         return Ok(());
@@ -116,40 +127,70 @@ async fn init_ledger(
     let groups = env.records("account.journal.group")?;
     let denied = || Error::access("The selected reporting ledger is unavailable.");
     if !groups.has_access(cx.tx(), Operation::Read).await?
-        || !cx.tx().has_field_access(&env, "account.journal.group", "name", FieldOp::Read).await?
+        || !cx
+            .tx()
+            .has_field_access(&env, "account.journal.group", "name", FieldOp::Read)
+            .await?
     {
-        return if requested.is_some() { Err(denied()) } else { Ok(()) };
+        return if requested.is_some() {
+            Err(denied())
+        } else {
+            Ok(())
+        };
     }
     if let Some(bar) = filters {
         let limit = cx.bounds().max_screen_lines;
-        let available = groups.search_with(cx.tx(), &Domain::TRUE,
-            &SearchOptions::new().order("sequence, id").limit(limit as u64 + 1)).await?;
+        let available = groups
+            .search_with(
+                cx.tx(),
+                &Domain::TRUE,
+                &SearchOptions::new()
+                    .order("sequence, id")
+                    .limit(limit as u64 + 1),
+            )
+            .await?;
         if available.len() > limit {
-            return Err(Error::validation("Too many ledgers for the report filter (reporting.max_screen_lines)."));
+            return Err(Error::validation(
+                "Too many ledgers for the report filter (reporting.max_screen_lines).",
+            ));
         }
         if requested.is_some_and(|id| !available.ids().contains(&id)) {
             return Err(denied());
         }
         if !available.is_empty() {
-            let rows = available.read_rows(cx.tx(), &["id", "name"], Load::Raw).await?;
+            let rows = available
+                .read_rows(cx.tx(), &["id", "name"], Load::Raw)
+                .await?;
             let mut choices = Vec::with_capacity(rows.len());
             for row in rows.iter() {
                 let (Value::Int(id), Value::Str(name)) = (row.get("id")?, row.get("name")?) else {
-                    return Err(Error::invariant("A reporting ledger requires an id and a name."));
+                    return Err(Error::invariant(
+                        "A reporting ledger requires an id and a name.",
+                    ));
                 };
                 choices.push(json!({"id": id, "name": name.as_ref()}));
             }
             bar["ledgers"] = Json::Array(choices);
         }
     } else if let Some(id) = requested
-        && groups.search(cx.tx(), &Domain::field("id")?.eq(id)).await?.is_empty()
+        && groups
+            .search(cx.tx(), &Domain::field("id")?.eq(id))
+            .await?
+            .is_empty()
     {
         return Err(denied());
     }
     if let Some(id) = requested {
         options.extensions.insert("ledger_id".into(), json!(id));
-        if matches!(report.provider.as_str(), "reporting.definition" | "account_reporting.balance_sheet") {
-            report.replace_source_condition("account.move.line", &json!([JOURNAL_LEDGER, "=", false]), &ledger_domain(options)?)?;
+        if matches!(
+            report.provider.as_str(),
+            "reporting.definition" | "account_reporting.balance_sheet"
+        ) {
+            report.replace_source_condition(
+                "account.move.line",
+                &json!([JOURNAL_LEDGER, "=", false]),
+                &ledger_domain(options)?,
+            )?;
         }
     }
     Ok(())

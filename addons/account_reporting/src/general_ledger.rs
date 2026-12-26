@@ -139,7 +139,8 @@ fn base(options: &Options) -> Result<Domain> {
         ["bill_commercial_only", "!=", true],
         ["account_id", "!=", false],
         ["date", "<=", day(options.period.to)]
-    ])).map(|scope| scope & ledger)
+    ]))
+    .map(|scope| scope & ledger)
 }
 
 fn period(options: &Options) -> Result<Domain> {

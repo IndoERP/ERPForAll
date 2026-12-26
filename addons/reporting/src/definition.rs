@@ -223,8 +223,17 @@ impl ReportDef {
     /// Replace a required top-level condition in every aggregate of this loaded report.
     /// A customized definition with another model, a native source, a compound domain or
     /// a missing condition cannot safely support this filter and is refused.
-    pub fn replace_source_condition(&mut self, model: &str, condition: &Json, replacement: &Domain) -> Result<()> {
-        let invalid = || bad(format!("This report filter requires a single {condition} condition in every {model} source."));
+    pub fn replace_source_condition(
+        &mut self,
+        model: &str,
+        condition: &Json,
+        replacement: &Domain,
+    ) -> Result<()> {
+        let invalid = || {
+            bad(format!(
+                "This report filter requires a single {condition} condition in every {model} source."
+            ))
+        };
         for line in &mut self.lines {
             for expr in &mut line.exprs {
                 let agg = match &mut expr.engine {

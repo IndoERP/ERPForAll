@@ -89,7 +89,8 @@ fn base_domain(company: i64, options: &Options) -> Result<Domain> {
         ["parent_state", "=", "posted"],
         ["bill_commercial_only", "!=", true],
         ["account_id", "!=", false]
-    ])).map(|scope| scope & ledger)
+    ]))
+    .map(|scope| scope & ledger)
 }
 
 struct CurrencyCtx {

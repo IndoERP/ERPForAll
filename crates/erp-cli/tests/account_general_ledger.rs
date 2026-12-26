@@ -1207,16 +1207,31 @@ async fn rights() {
     // The extra ledger includes its bank item but cannot reveal the restricted income side.
     let mut combined = opts.clone();
     combined["provider"]["ledger_id"] = json!(alternate);
-    let stale = runtime::report_lines(&tx.env(), &mut tx, &combined).await.unwrap_err();
-    assert!(stale.message().contains("Refresh the General Ledger"), "{stale}");
-    let combined = runtime::report_options(&tx.env(), &mut tx, f.report, &combined).await.unwrap();
+    let stale = runtime::report_lines(&tx.env(), &mut tx, &combined)
+        .await
+        .unwrap_err();
+    assert!(
+        stale.message().contains("Refresh the General Ledger"),
+        "{stale}"
+    );
+    let combined = runtime::report_options(&tx.env(), &mut tx, f.report, &combined)
+        .await
+        .unwrap();
     let combined = &combined["options"];
     let (rows, total) = fiscal_accounts(&mut tx, combined).await;
     assert_eq!(rows.len(), 1);
     assert_eq!(amount(&total, c.debit), num("127"));
     assert_eq!(amount(&total, c.credit), num("10"));
     assert_eq!(amount(&total, c.balance), num("1117"));
-    let drill = runtime::report_drill(&tx.env(), &mut tx, combined, line_id(&rows[0]), &json!({"cell":c.balance})).await.unwrap();
+    let drill = runtime::report_drill(
+        &tx.env(),
+        &mut tx,
+        combined,
+        line_id(&rows[0]),
+        &json!({"cell":c.balance}),
+    )
+    .await
+    .unwrap();
     assert_eq!(drill_balance(&mut tx, &drill).await, num("1117"));
     for forged in [
         account_id(f.report, f.books.income),
@@ -1281,7 +1296,12 @@ async fn rights() {
 async fn parallel_statements(f: &Fixture, ledger: i64) {
     let mut tx = f.orm.begin(f.reader).await.unwrap();
     let env = tx.env();
-    for name in ["report_general_ledger", "report_ledger_trial_balance", "report_profit_loss", "report_balance_sheet"] {
+    for name in [
+        "report_general_ledger",
+        "report_ledger_trial_balance",
+        "report_profit_loss",
+        "report_balance_sheet",
+    ] {
         let report = xml_id(&mut tx, "account_reporting", name).await;
         let mut request = input(f);
         request["report"] = json!(report);
@@ -1290,33 +1310,60 @@ async fn parallel_statements(f: &Fixture, ledger: i64) {
         }
         for selected in [None, Some(ledger)] {
             request["provider"] = json!({"ledger_id":selected});
-            let reply = runtime::report_options(&env, &mut tx, report, &request).await.unwrap();
+            let reply = runtime::report_options(&env, &mut tx, report, &request)
+                .await
+                .unwrap();
             let options = &reply["options"];
             assert_eq!(options["provider"]["ledger_id"], json!(selected));
-            assert!(reply["filters"]["ledgers"].as_array().unwrap().iter().any(|row|
-                row["id"] == ledger && row["name"] == "GL management ledger"));
+            assert!(
+                reply["filters"]["ledgers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["id"] == ledger && row["name"] == "GL management ledger")
+            );
             let data = runtime::report_lines(&env, &mut tx, options).await.unwrap();
             let rows = data["lines"].as_array().unwrap();
-            let extra = if selected.is_some() { num("77") } else { Decimal::ZERO };
+            let extra = if selected.is_some() {
+                num("77")
+            } else {
+                Decimal::ZERO
+            };
             match name {
                 "report_general_ledger" | "report_ledger_trial_balance" => {
                     let total = rows.last().unwrap();
                     for label in ["debit", "credit"] {
-                        assert_eq!(amount(total, col(options, label)), num("220") + extra, "{name} {label}");
+                        assert_eq!(
+                            amount(total, col(options, label)),
+                            num("220") + extra,
+                            "{name} {label}"
+                        );
                     }
                 }
                 _ => {
-                    let (label, base) = if name == "report_profit_loss" { ("Net Profit", "80") } else { ("Assets", "1110") };
+                    let (label, base) = if name == "report_profit_loss" {
+                        ("Net Profit", "80")
+                    } else {
+                        ("Assets", "1110")
+                    };
                     let row = rows.iter().find(|row| row["name"] == label).unwrap();
-                    assert_eq!(amount(row, col(options, "amount")), num(base) + extra, "{name}");
+                    assert_eq!(
+                        amount(row, col(options, "amount")),
+                        num(base) + extra,
+                        "{name}"
+                    );
                 }
             }
         }
         request["provider"] = json!({"ledger_id": -1});
-        let invalid = runtime::report_options(&env, &mut tx, report, &request).await.unwrap_err();
+        let invalid = runtime::report_options(&env, &mut tx, report, &request)
+            .await
+            .unwrap_err();
         assert_eq!(invalid.kind(), erp_sdk::ErrorKind::Validation);
         request["provider"] = json!({"ledger_id": 999_999_999});
-        let missing = runtime::report_options(&env, &mut tx, report, &request).await.unwrap_err();
+        let missing = runtime::report_options(&env, &mut tx, report, &request)
+            .await
+            .unwrap_err();
         assert_eq!(missing.kind(), erp_sdk::ErrorKind::Access);
     }
     tx.rollback().await.unwrap();

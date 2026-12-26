@@ -22,8 +22,7 @@ async fn admit(cx: &mut ReportCx<'_>, options: &Options) -> Result<()> {
             ["date", "<=", format!("{y:04}-{m:02}-{d:02}")],
             ["account_id", "!=", false]
         ]))? & super::financial_options::ledger_domain(options)?;
-        let off = source.clone()
-            & Domain::field("account_id.account_type")?.eq("off_balance");
+        let off = source.clone() & Domain::field("account_id.account_type")?.eq("off_balance");
         if items.search_count(cx.tx(), &off, Some(1)).await? == 0 {
             continue;
         }
