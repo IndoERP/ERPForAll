@@ -61,7 +61,9 @@ async fn quote(
 fn conversion_respects_approved_demand_and_restores_only_an_open_request() {
     run(async {
         let (_db, orm, _) = installed().await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company: i64 = tx.query("SELECT res_id::int8 FROM ir_model_data WHERE module='base' AND name='main_company'", &[]).await.unwrap()[0].get(0);
         let unit: i64 = tx.query("SELECT res_id::int8 FROM ir_model_data WHERE module='uom' AND name='product_uom_unit'", &[]).await.unwrap()[0].get(0);
         let env = tx.env().with_company(company).unwrap();
@@ -267,8 +269,13 @@ fn conversion_respects_approved_demand_and_restores_only_an_open_request() {
             other.cell(&mut stale, "state").await.unwrap(),
             Cell::Str("draft".into())
         );
-        let _: () = first.call(&mut tx, "button_confirm", ()).await.unwrap();
-        tx.commit().await.unwrap();
+        let mut winner = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let accepted = first.with_env(winner.env().with_company(company).unwrap());
+        let _: () = accepted.call(&mut winner, "button_confirm", ()).await.unwrap();
+        winner.commit().await.unwrap();
+        drop(winner);
         let retry = other
             .call::<_, ()>(&mut stale, "button_confirm", ())
             .await
