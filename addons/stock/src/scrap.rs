@@ -153,7 +153,8 @@ pub struct StockScrap {
     /// Timestamp when the scrap was validated.
     #[field(datetime, readonly = true, copy = false, string = "Date")]
     pub date_done: Option<DateTime>,
-    /// Flag indicating whether downstream replenishment should replace the scrapped quantity.
+    /// Whether the scrapped quantity should be replaced. No form offers it, because nothing
+    /// replenishes it yet.
     #[field(boolean, default = false, string = "Replenish Quantities")]
     pub should_replenish: bool,
     /// Owning company.

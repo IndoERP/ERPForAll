@@ -103,6 +103,14 @@ fn forms_exist_and_quant_list_is_read_only() {
     assert!(quant.contains(r#"context="{'group_by': 'location_id'}""#));
 }
 
+/// Nothing replenishes scrapped goods yet, so the form must not promise it.
+#[test]
+fn the_scrap_form_offers_no_replenishment() {
+    let xml = read("views/stock_scrap_views.xml");
+    assert!(xml.contains(r#"<field name="scrap_qty""#));
+    assert!(!xml.contains("should_replenish"));
+}
+
 #[test]
 fn stock_locations_open_a_read_only_removal_strategy_detail() {
     let xml = read("views/stock_location_views.xml");
