@@ -1169,6 +1169,9 @@ async fn scenario() {
             "paid"
         );
     }
+    // The list of waiting receipts was read above; the next request reads it afresh.
+    tx.flush().await.unwrap();
+    tx.invalidate_all().await.unwrap();
     assert_eq!(held.related(&mut tx, "payment_ids").await.unwrap().len(), 1);
     let received = held
         .related(&mut tx, "settlement_session_id")
