@@ -131,7 +131,7 @@ it("opens a new file request in its folder and assigns an open request by accoun
     if (method === "erp_revoke_public") return revoked;
     if (model === "documents.folder" && JSON.stringify(args.domain).includes('"parent_id","=",false'))
       return { records: [{ id: 12, name: "Intake" }], length: 1 };
-    if (model === "documents.request") return { records: [{ id: 19, name: "Proof", state: "open" }], length: 1 };
+    if (model === "documents.request") return { records: [{ id: 19, name: "Proof", state: "open", assignee_id: { id: 4, display_name: "Budi" } }], length: 1 };
     return { records: [], length: 0 };
   });
   const handle = await workspace({
@@ -161,6 +161,7 @@ it("opens a new file request in its folder and assigns an open request by accoun
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("documents.request", "erp_assign_user", expect.objectContaining({
     ids: [19], login: "records@example.test",
   }), { write: true }));
+  expect(host.querySelector("tbody")!.textContent).toContain("Budi");
   for (const text of ["No link was revoked.", "Links revoked."]) {
     revoked = text === "Links revoked.";
     action("Revoke links").click();
