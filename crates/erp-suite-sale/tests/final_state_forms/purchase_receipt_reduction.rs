@@ -729,29 +729,31 @@ fn a_replaced_vendor_return_is_not_received_a_second_time() {
         let (db, orm, buyer) = installed().await;
         let fx = fixture(&orm).await;
         let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
-        let dozen: i64 = setup
-            .query(
-                "SELECT res_id FROM ir_model_data WHERE module='uom' AND name='product_uom_dozen'",
-                &[],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
-        setup
-            .env()
-            .records("product.product")
-            .unwrap()
-            .browse([fx.bolt])
-            .unwrap()
-            .write(
-                &mut setup,
-                RawVals::new().set_commands(
-                    "extra_uom_ids",
-                    [Command::link(RecId::from_real(dozen).unwrap())],
-                ),
-            )
-            .await
-            .unwrap();
+        let mut external = async |module: &str, name: &str| -> i64 {
+            setup
+                .query(
+                    "SELECT res_id::int8 FROM ir_model_data WHERE module=$1 AND name=$2",
+                    &[&module, &name],
+                )
+                .await
+                .unwrap()[0]
+                .get(0)
+        };
+        let dozen = external("uom", "product_uom_dozen").await;
+        let internal = external("base", "group_user").await;
+        let several_units = external("uom", "group_uom").await;
+        // The bolt is also bought by the dozen.
+        for (model, id, field, linked) in [
+            ("res.groups", internal, "implied_ids", several_units),
+            ("product.product", fx.bolt, "extra_uom_ids", dozen),
+        ] {
+            let linked = Command::link(RecId::from_real(linked).unwrap());
+            let record = setup.env().records(model).unwrap().browse([id]).unwrap();
+            record
+                .write(&mut setup, RawVals::new().set_commands(field, [linked]))
+                .await
+                .unwrap();
+        }
         setup.commit().await.unwrap();
         drop(setup);
         let mut tx = orm
