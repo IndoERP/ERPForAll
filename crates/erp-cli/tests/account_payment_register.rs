@@ -544,7 +544,9 @@ async fn last_rupiah_body() {
                     .await
                     .unwrap_err();
                 assert!(
-                    error.message().contains("no open receivable or payable amount left"),
+                    error
+                        .message()
+                        .contains("no open receivable or payable amount left"),
                     "{}",
                     error.message()
                 );
