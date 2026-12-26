@@ -661,6 +661,23 @@ async fn request_deadline(office: &Office) {
     tx.rollback().await.unwrap();
 }
 
+/// The private folders of one user do not take names away from another.
+async fn folder_names(office: &Office) {
+    let mut tx = office.begin(office.bob).await;
+    let private = || named("Private").set_cell("private", Cell::Bool(true));
+    make(&mut tx, "documents.folder", private()).await;
+    let error = refused(&mut tx, "documents.folder", None, private()).await;
+    assert!(error.contains("name already exists here"), "{error}");
+    tx.rollback().await.unwrap();
+    drop(tx);
+    let mut tx = office.begin(office.alice).await;
+    let error = refused(&mut tx, "documents.folder", None, named("Team")).await;
+    assert!(error.contains("name already exists here"), "{error}");
+    // Alice cannot see the confidential folder, so its name is free for a shared one.
+    make(&mut tx, "documents.folder", named("Confidential")).await;
+    tx.rollback().await.unwrap();
+}
+
 /// Upgrade a database that holds what version 1.0 could store.
 async fn upgrade() {
     let snapshot = tempfile::tempdir().unwrap();
@@ -704,6 +721,9 @@ async fn upgrade() {
             "ALTER TABLE documents_request DROP CONSTRAINT documents_request_document_id_fkey;
              ALTER TABLE documents_request ADD CONSTRAINT documents_request_document_id_fkey
                  FOREIGN KEY (document_id) REFERENCES documents_document(id) ON DELETE RESTRICT;
+             ALTER TABLE documents_folder ADD CONSTRAINT documents_folder_sibling_name
+                 UNIQUE NULLS NOT DISTINCT (company_id, parent_id, name);
+             DROP INDEX documents_folder_name_in_scope;
              UPDATE ir_module_module SET latest_version='1.0.0' WHERE name='documents'",
         )
         .await
@@ -737,6 +757,16 @@ async fn upgrade() {
         .unwrap();
     let link: String = link.get(0);
     assert!(link.contains("ON DELETE SET NULL"), "{link}");
+    let names = client
+        .query(
+            "SELECT indexrelid::regclass::text FROM pg_index
+             WHERE indrelid='documents_folder'::regclass AND indisunique AND NOT indisprimary",
+            &[],
+        )
+        .await
+        .unwrap();
+    let names: Vec<String> = names.iter().map(|row| row.get(0)).collect();
+    assert_eq!(names, ["documents_folder_name_in_scope"]);
 }
 
 async fn scenario() {
@@ -1309,4 +1339,5 @@ async fn scenario() {
     revoked_links(&office).await;
     merged_files(&office).await;
     request_deadline(&office).await;
+    folder_names(&office).await;
 }
