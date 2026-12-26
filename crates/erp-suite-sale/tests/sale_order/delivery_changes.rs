@@ -168,6 +168,50 @@ impl Sale {
         }
     }
 
+    /// The transfer that Return or Exchange opens on a transfer.
+    async fn reverse(&self, picking: i64, action: &'static str) -> i64 {
+        let mut tx = self.inventory().await;
+        let picking = self.record(&tx, "stock.picking", picking);
+        let opened: Value = picking.call(&mut tx, action, ()).await.unwrap();
+        tx.commit().await.unwrap();
+        let Value::Map(opened) = opened else {
+            panic!("{action} opens a transfer");
+        };
+        let Value::Int(id) = opened["res_id"] else {
+            panic!("{action} opens a saved transfer");
+        };
+        id
+    }
+
+    /// The customer sends `quantity` units of a finished transfer back.
+    async fn take_back(&self, picking: i64, quantity: i64) -> i64 {
+        let returned = self.reverse(picking, "action_return").await;
+        let mut tx = self.inventory().await;
+        let moves = self
+            .record(&tx, "stock.picking", returned)
+            .related(&mut tx, "move_ids")
+            .await
+            .unwrap();
+        write(
+            &mut tx,
+            &moves,
+            RawVals::new().set_cell("product_uom_qty", units(quantity)),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        self.ship(returned).await;
+        returned
+    }
+
+    /// Whether the order offers Create Delivery, read in a request of its own.
+    async fn missing(&self) -> bool {
+        let mut tx = self.sales().await;
+        let order = self.record(&tx, "sale.order", self.order);
+        flag(&mut tx, &order, "delivery_missing").await
+    }
+
     /// State and demand of each move that ships a line, oldest first.
     async fn moves(&self, line: i64) -> Vec<(String, Decimal)> {
         let mut tx = self.inventory().await;
@@ -399,6 +443,77 @@ fn raising_a_finished_delivery_sends_only_the_missing_units() {
         );
         assert!(!flag(&mut tx, &order, "delivery_missing").await);
         drop(tx);
+        sale.finish().await;
+    });
+}
+
+/// The customer has the replacement of the goods that came back: the order sends them once only.
+#[test]
+fn a_replaced_return_is_not_sent_a_second_time() {
+    run(async {
+        let sale = Sale::confirmed("ship_only").await;
+        sale.order_quantity(sale.line, 10).await.unwrap();
+        let first = sale.deliveries().await[0];
+        sale.stock(sale.goods, 6).await;
+        sale.ship(first).await;
+        assert_eq!(open(&sale.moves(sale.line).await), [Decimal::from(4)]);
+        sale.stock(sale.goods, 20).await;
+
+        // Two of the six units come back while four wait on the backorder.
+        let returned = sale.take_back(first, 2).await;
+        assert!(sale.missing().await, "nobody plans to send the two again");
+        let replacement = sale.reverse(returned, "action_exchange").await;
+        assert!(!sale.missing().await, "the open replacement sends them");
+        sale.ship(replacement).await;
+        assert!(!sale.missing().await);
+        assert_eq!(sale.delivered(sale.line).await, units(4));
+        sale.order_quantity(sale.line, 11).await.unwrap();
+        assert_eq!(
+            open(&sale.moves(sale.line).await),
+            [Decimal::from(5)],
+            "one more unit, not the two that were replaced"
+        );
+
+        // The same once everything is delivered.
+        let mut tx = sale.inventory().await;
+        let backorder: i64 = tx
+            .query(
+                "SELECT id FROM stock_picking WHERE backorder_id=$1",
+                &[&first],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        drop(tx);
+        sale.ship(backorder).await;
+        assert!(!sale.missing().await);
+        sale.order_quantity(sale.line, 12).await.unwrap();
+        assert_eq!(open(&sale.moves(sale.line).await), [Decimal::from(1)]);
+        assert_eq!(sale.deliveries().await.len(), 2);
+
+        // The replacement comes back too. Its own replacement counts until it is cancelled.
+        let returned = sale.take_back(replacement, 2).await;
+        assert!(sale.missing().await);
+        let replacement = sale.reverse(returned, "action_exchange").await;
+        assert!(!sale.missing().await);
+        let mut tx = sale.inventory().await;
+        let replacement = sale.record(&tx, "stock.picking", replacement);
+        act(&mut tx, &replacement, "action_cancel").await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert!(sale.missing().await);
+        let mut tx = sale.sales().await;
+        let order = sale.record(&tx, "sale.order", sale.order);
+        act(&mut tx, &order, "action_create_delivery")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(
+            open(&sale.moves(sale.line).await),
+            [Decimal::from(1), Decimal::from(2)]
+        );
+        assert!(!sale.missing().await);
         sale.finish().await;
     });
 }

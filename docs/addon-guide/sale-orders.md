@@ -323,7 +323,8 @@ preserves any attached route. Sales cancellation requires its linked transfer to
 Inventory. `SPEC-SALEDEL` defines the acceptance cases.
 
 A confirmed, unlocked order keeps its transfers in line with its lines. What is ordered, less what is
-delivered (without returns) and what is on an open transfer, gets a transfer:
+delivered (without returns) and what is on an open transfer, gets a transfer. A replacement made with
+**Exchange** on a return counts for the goods that came back, although `qty_delivered` leaves it out:
 
 - A new goods line and a raised quantity extend the open transfer of the line, in every step of a
   staged warehouse. When the line has none, or a step of it is finished, the save creates one further

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use erp_addon_sale::SaleOrderLine;
 use erp_addon_stock::stock_move_line::StockMoveLine;
+use erp_addon_stock::trade_steps::REPLACED;
 use erp_sdk::Operation;
 use erp_sdk::migrations::SemverVersion;
 use erp_sdk::prelude::*;
@@ -32,8 +33,8 @@ async fn linked(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<i64>> {
         .collect()
 }
 
-/// Per delivered line slot of the lines `$1`: the units shipped (`gross`), returned, and still
-/// planned on open transfers, all in the line's unit or the component's own.
+/// Per delivered line slot of the lines `$1`: the units shipped (`gross`), returned, and `planned`,
+/// which are on open transfers or replace returned ones, all in the line's unit or the component's own.
 fn slots_cte() -> Result<String> {
     let convert =
         erp_addon_uom::stock::product_quantity_sql("qty", "source_factor", "dest_factor", "digits")
@@ -58,9 +59,7 @@ fn slots_cte() -> Result<String> {
                  AND m.company_id=s.company_id AND m.product_id=s.product_id
          ), actual AS (
              SELECT s.id,s.move,s.target_factor AS dest_factor,m.uom_factor AS source_factor,
-                    CASE WHEN m.state='done' THEN m.quantity ELSE m.product_uom_qty END AS qty,
-                    m.product_unit_digits AS digits,m.uom_id=s.unit AS same_unit,
-                    CASE WHEN m.id<>s.shipment THEN -1 WHEN m.state='done' THEN 1 ELSE 0 END AS sign
+                    part.qty,m.product_unit_digits AS digits,m.uom_id=s.unit AS same_unit,part.sign
              FROM shipments s
              JOIN stock_move m ON (m.id=s.shipment OR m.origin_returned_move_id=s.shipment)
                               AND (m.state='done' OR (m.id=s.shipment AND m.state<>'cancel'))
@@ -69,6 +68,11 @@ fn slots_cte() -> Result<String> {
              JOIN stock_picking p ON p.id=m.picking_id AND p.company_id=s.company_id
              JOIN stock_location src ON src.id=m.location_id
              JOIN stock_location dst ON dst.id=m.location_dest_id
+             CROSS JOIN LATERAL (
+                 SELECT CASE WHEN m.state='done' THEN m.quantity ELSE m.product_uom_qty END AS qty,
+                        CASE WHEN m.id<>s.shipment THEN -1 WHEN m.state='done' THEN 1 ELSE 0 END AS sign
+                 UNION ALL SELECT {REPLACED},0 WHERE m.id<>s.shipment
+             ) part
              WHERE (m.id=s.shipment AND src.usage='internal' AND dst.usage='customer')
                 OR (m.origin_returned_move_id=s.shipment AND p.return_id=s.transfer
                     AND src.usage='customer' AND dst.usage='internal')
@@ -105,7 +109,7 @@ pub(super) struct Coverage {
     /// The first move of the slot; later demand is linked to it.
     pub(super) root: i64,
     pub(super) product: i64,
-    /// Shipped less returned, plus what is planned on open transfers.
+    /// Shipped less returned, plus what replaces returned goods or is planned on open transfers.
     pub(super) quantity: Decimal,
 }
 
