@@ -125,7 +125,7 @@ impl Prior {
             .iter()
             .filter(|(other, _)| *other != recipient)
             .flat_map(|(_, paid)| &paid.months)
-            .filter(|paid| **paid < month && !own.contains(paid))
+            .filter(|paid| **paid < month && !own.contains(*paid))
             .max()
             .map_or(first, |last| first.max(last + 1))
     }
