@@ -533,8 +533,8 @@ edited under **Extra Prices** on the product form (`attribute_value_ids` of `pro
 values themselves come from the attribute lines). A change reaches `price_extra` and `lst_price` of the
 variants that have the value at once, and replaces a sales price typed on such a variant, as a change
 of the product's `list_price` does. `default_extra_price` of a value is only copied to products that
-get the value later. A value of an attribute with `create_variant="no_variant"` belongs to no variant, so
-its `price_extra` changes no price.
+get the value later. The list leaves out the values of an attribute with `create_variant="no_variant"`:
+they belong to no variant, so their `price_extra` changes no price.
 
 <a id="attribute-upgrade-1-2"></a>
 ### Upgrade to product 1.4

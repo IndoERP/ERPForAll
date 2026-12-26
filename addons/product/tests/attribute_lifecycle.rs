@@ -361,6 +361,17 @@ async fn an_extra_price_entered_on_the_product_changes_the_price_of_its_variants
         )
         .await
         .unwrap();
+    // no variant has the value of an attribute that never creates variants: it has no extra price
+    let engraving = named(&mut tx, &env, "product.attribute", "Engraving").await;
+    engraving
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("create_variant", Cell::Str("no_variant".into())),
+        )
+        .await
+        .unwrap();
+    let engraved = value(&mut tx, &env, engraving.ids()[0], "Yes").await;
+    line(&mut tx, &env, shirt.ids()[0], engraving.ids()[0], &engraved).await;
     let own = Domain::condition("product_tmpl_id", Operator::Eq, shirt.ids()[0]).unwrap();
     let variants = env
         .records("product.product")

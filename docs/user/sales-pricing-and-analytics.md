@@ -27,7 +27,7 @@ Commercial teams use **Pricelists**, **Discounts & Loyalty**, **Quotation Templa
    * **Price Rules**: Add rules by product, variant, or category with **Minimum Quantity** thresholds, **Validity Dates**, and pricing computation (**Fixed Price**, **Percentage Discount**, or **Formula / Surcharge**). The last two start from the sales price, the cost, or another pricelist, and can be rounded and kept between a **Minimum Margin** and a **Maximum Margin**. For cost plus 25%, choose **Formula / Surcharge**, based on **Cost**, with 25 as **Price Markup**.
      A rule with validity dates wins during its period over a permanent rule for the same products and quantity.
 3. Assign a default pricelist on each customer contact or pick one per quotation.
-4. For a size or colour that costs more, open the product and enter the amount under **Attributes & Variants → Extra Prices**. It is added to the sales price of the variants with that value. An attribute that never creates variants has no variants to price, so amounts for its values are not charged.
+4. For a size or colour that costs more, open the product and enter the amount under **Attributes & Variants → Extra Prices**. It is added to the sales price of the variants with that value. Values of an attribute that never creates variants are not listed, because no variant has them.
 
 ![Pricelists manage wholesale, VIP, reseller, and foreign-currency pricing tiers automatically on quotations.](../assets/user-manual/sales/pricelists.webp)
 
