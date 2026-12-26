@@ -5,7 +5,7 @@
 //! The rules, in our words:
 //! - a record-bound attachment is allowed when the caller may read (or, for write, create and
 //!   unlink, write) the record it is attached to; the parent's own rules decide, archived
-//!   parents included;
+//!   parents included. A model in [`PRIVATE_FILES`] asks for write to read its files too;
 //! - a field-bound one (`res_field`) also needs access to that field of the parent, except for
 //!   the system group; a field the model does not have denies;
 //! - a standalone one (no `res_id`) is allowed to the system group and to its creator;
@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use erp_sdk::attachments::PRIVATE_FILES;
 use erp_sdk::prelude::*;
 use erp_sdk::{Env, FieldOp, Operation, Transaction};
 
@@ -63,6 +64,15 @@ pub(crate) fn denied(op: Operation, ids: &[i64], uid: i64) -> Error {
     ))
 }
 
+/// What reading the files of `model` needs on the record they are attached to.
+pub(crate) fn read_operation(model: &str) -> Operation {
+    if PRIVATE_FILES.contains(&model) {
+        Operation::Write
+    } else {
+        Operation::Read
+    }
+}
+
 fn operation_name(op: Operation) -> &'static str {
     match op {
         Operation::Read => "read",
@@ -74,7 +84,8 @@ fn operation_name(op: Operation) -> &'static str {
 
 /// Which targets the caller may `op`, in order.
 ///
-/// `op` selects the parent check: reading needs read on the parent, every other operation write.
+/// `op` selects the parent check: reading needs [`read_operation`] on the parent, every other
+/// operation write.
 pub(crate) async fn allowed(
     tx: &mut Transaction,
     env: &Env,
@@ -85,11 +96,6 @@ pub(crate) async fn allowed(
         return Ok(vec![true; targets.len()]);
     }
     let uid = env.uid();
-    let parent_op = if op == Operation::Read {
-        Operation::Read
-    } else {
-        Operation::Write
-    };
     let field_op = if op == Operation::Read {
         FieldOp::Read
     } else {
@@ -134,6 +140,11 @@ pub(crate) async fn allowed(
     }
     let mut permitted: BTreeMap<&str, BTreeSet<i64>> = BTreeMap::new();
     for (model, ids) in &by_model {
+        let parent_op = if op == Operation::Read {
+            read_operation(model)
+        } else {
+            Operation::Write
+        };
         let known = env
             .registry()
             .model(model)

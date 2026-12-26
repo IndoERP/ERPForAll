@@ -846,10 +846,27 @@ fn form_intake_and_assigned_interview_have_distinct_access() {
             ("Recruitment admin", "base", "group_system"),
             ("Form intake", "hr_recruitment", "group_intake"),
             ("Interviewer", "hr_recruitment", "group_interviewer"),
+            ("Hiring officer", "hr", "group_hr_user"),
         ] {
             let group = xid(&db, module, group).await;
             users.push(recruitment_user(&mut tx, login, company, group).await);
         }
+        // An interviewer is an ordinary employee, who reads the messages of readable records.
+        let employee_group = xid(&db, "base", "group_user").await;
+        records(&tx, "res.users", users[2])
+            .write(
+                &mut tx,
+                RawVals::new().set_commands(
+                    "group_ids",
+                    [Command::Link(RecId::from_real(employee_group).unwrap())],
+                ),
+            )
+            .await
+            .unwrap();
+        let partner = cell(&mut tx, "res.users", users[2], "partner_id").await;
+        let Cell::Id(partner) = partner else {
+            panic!("the interviewer has no contact: {partner:?}")
+        };
         // Settings administrators inherit the HR manager role. An interviewer
         // must have only the assignment role to exercise its record and field rules.
         let job = create(
@@ -862,6 +879,7 @@ fn form_intake_and_assigned_interview_have_distinct_access() {
         .await;
         let intake = erp_sdk::UserId::new(users[1]).unwrap();
         let interview = erp_sdk::UserId::new(users[2]).unwrap();
+        let officer = erp_sdk::UserId::new(users[3]).unwrap();
         tx.commit().await.unwrap();
         drop(tx);
         let vals = || named("Public candidate").set_cell("job_id", Cell::Id(job));
@@ -954,6 +972,116 @@ fn form_intake_and_assigned_interview_have_distinct_access() {
                 .await
                 .is_err()
         );
-        assert!(stage(&mut tx, internal, "action_screen").await.is_err());
+        assert!(
+            tx.savepoint(async |tx| stage(tx, internal, "action_screen").await)
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+
+        // What HR writes, plans and attaches on the application is not for the interviewer,
+        // except a message addressed to that person.
+        let mut tx = orm.begin(officer).await.unwrap();
+        let note = post(&mut tx, internal, "Asks for a higher salary.", vec![]).await;
+        let invitation = post(&mut tx, internal, "Interview on Monday.", vec![partner]).await;
+        let terms = erp_sdk::attachments::store(
+            &mut tx,
+            APP,
+            internal,
+            "terms.txt",
+            b"Salary offer".to_vec(),
+        )
+        .await
+        .unwrap()
+        .id;
+        let mut call_back = erp_addon_mail::ScheduleRequest::new();
+        call_back.summary = Some("Discuss the salary".into());
+        call_back.user_id = Some(users[3]);
+        let planned: Option<Records> = records(&tx, APP, internal)
+            .call(&mut tx, "activity_schedule", (call_back,))
+            .await
+            .unwrap();
+        let planned = planned.unwrap().int().unwrap();
+        assert!(
+            on_application(&mut tx, "mail.message", "model", internal)
+                .await
+                .contains(&note)
+        );
+        assert!(thread(&mut tx, internal).await.contains("terms.txt"));
+        assert_eq!(
+            erp_sdk::attachments::read(&mut tx, terms, 1024)
+                .await
+                .unwrap(),
+            b"Salary offer"
+        );
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = orm.begin(interview).await.unwrap();
+        assert_eq!(
+            on_application(&mut tx, "mail.message", "model", internal).await,
+            vec![invitation]
+        );
+        assert!(
+            !on_application(&mut tx, "mail.activity", "res_model", internal)
+                .await
+                .contains(&planned)
+        );
+        assert!(
+            tx.savepoint(async |tx| erp_sdk::attachments::read(tx, terms, 1024).await)
+                .await
+                .is_err()
+        );
+        let shown = thread(&mut tx, internal).await;
+        assert!(shown.contains("Interview on Monday."), "{shown}");
+        assert!(!shown.contains("terms.txt"), "{shown}");
+        assert!(!shown.contains("higher salary"), "{shown}");
+        tx.rollback().await.unwrap();
     });
+}
+
+async fn post(tx: &mut Transaction, application: i64, text: &str, to: Vec<i64>) -> i64 {
+    let mut request = erp_addon_mail::PostRequest::new(erp_addon_mail::Body::Text(text.into()));
+    request.partner_ids = to;
+    let posted: erp_addon_mail::Posted = records(tx, APP, application)
+        .call(tx, "message_post", (request,))
+        .await
+        .unwrap();
+    posted.message_id
+}
+
+/// The records of `model` on the application that the user may read.
+async fn on_application(
+    tx: &mut Transaction,
+    model: &str,
+    parent: &str,
+    application: i64,
+) -> Vec<i64> {
+    use erp_sdk::prelude::Domain;
+    let domain =
+        Domain::field(parent).unwrap().eq(APP) & Domain::field("res_id").unwrap().eq(application);
+    let found = tx.env().records(model).unwrap();
+    found.search(tx, &domain).await.unwrap().ids()
+}
+
+/// What the chatter of the application receives.
+async fn thread(tx: &mut Transaction, application: i64) -> String {
+    let map = |items: Vec<(&str, Value)>| {
+        let items = items.into_iter().map(|(name, value)| (name.into(), value));
+        Value::Map(Arc::new(erp_sdk::ValueMap::from_iter(items)))
+    };
+    let params = map(vec![
+        ("model", Value::str(APP)),
+        ("id", Value::Int(application)),
+        ("attachments", Value::Bool(true)),
+    ]);
+    let topic = map(vec![("name", Value::str("thread")), ("params", params)]);
+    let answer: Value = tx
+        .env()
+        .records("mail.store")
+        .unwrap()
+        .call(tx, "store_fetch", (1_u64, Value::list([topic])))
+        .await
+        .unwrap();
+    format!("{answer:?}")
 }

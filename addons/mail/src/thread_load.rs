@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use erp_sdk::Operation;
+use erp_sdk::attachments::PRIVATE_FILES;
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{Value as Json, json};
 use erp_sdk::store_wire::FieldValue as Wire;
@@ -809,13 +810,19 @@ fn run_thread<'a>(
         facts.set("id", json!(id))?;
         let mut document = json!({});
         if flag(params, "attachments", false)? {
-            // the thread read was checked by the access check: its files follow
+            // the thread read was checked by the access check: its files follow, unless the model
+            // keeps them from its readers
             let limit = params
                 .opt_int("attachments_limit")?
                 .unwrap_or(MAX_PANEL_ATTACHMENTS);
             let mut fields = StoreFields::new();
-            let (panel, count) =
-                message_attachments::stage_of_record(tx, model, id, limit, &mut fields).await?;
+            let (panel, count) = if PRIVATE_FILES.contains(&model)
+                && !record.has_access(tx, Operation::Write).await?
+            {
+                (json!({"attachment_ids": [], "has_more": false}), 0)
+            } else {
+                message_attachments::stage_of_record(tx, model, id, limit, &mut fields).await?
+            };
             fields.apply(out);
             facts.set("attachment_count", json!(count))?;
             document["attachments"] = panel;

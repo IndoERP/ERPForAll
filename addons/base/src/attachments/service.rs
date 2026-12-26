@@ -803,7 +803,10 @@ pub async fn for_record(
             return Ok(Vec::new());
         }
         let records = env.records(model)?.browse(res_ids.iter().copied())?;
-        visible = records.filtered_access(tx, Operation::Read).await?.ids();
+        visible = records
+            .filtered_access(tx, access::read_operation(model))
+            .await?
+            .ids();
     }
     if visible.is_empty() {
         return Ok(Vec::new());
