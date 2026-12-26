@@ -1283,9 +1283,9 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "Applies the internal team membership operation after validation of the team, active internal candidate and salesperson role; the caller does not acquire user administration access.",
     ),
     (
-        "documents_sign/lib.rs::action_request_signature",
+        "documents_sign/lib.rs::link",
         1,
-        "After checking the sealed version is readable and its document writable, asks Sign under the caller's rights to create the request, then inserts only the request/document/version link with cleared defaults.",
+        "Inserts only the request/document/version link of a request that Sign made under the caller's rights. Both callers, a new request and its duplicate, first check that the caller may write the document.",
     ),
     (
         "helpdesk/bridge.rs::_helpdesk_finish_followup",

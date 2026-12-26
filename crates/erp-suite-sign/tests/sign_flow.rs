@@ -96,20 +96,21 @@ fn run_scenario(bridge: bool) {
                 RawVals::new().set_cell("name",Cell::Str("Selected Sign Company".into())).set_cell("currency_id",Cell::Id(currency)),
             ]).await.unwrap().ensure_one().unwrap().int().unwrap();
             let system_group:i64=client.query_one("SELECT res_id::bigint FROM ir_model_data WHERE module='base' AND name='group_system'",&[]).await.unwrap().get(0);
-            let admin = bootstrap.env().records("res.users").unwrap().create(&mut bootstrap,vec![
-                RawVals::new().set_cell("name",Cell::Str("Signing Administrator".into()))
-                    .set_cell("login",Cell::Str("signing.administrator".into()))
+            let person = |name: &str, companies: &[i64], group: i64| {
+                let companies = companies.iter().map(|id| RecId::from_real(*id).unwrap()).collect();
+                RawVals::new().set_cell("name",Cell::Str(name.into()))
+                    .set_cell("login",Cell::Str(name.to_lowercase().replace(' ',".").into()))
                     .set_cell("company_id",Cell::Id(home))
-                    .set_commands("company_ids",[Command::Set(vec![RecId::from_real(home).unwrap(),RecId::from_real(company).unwrap()])])
-                    .set_commands("group_ids",[Command::Set(vec![RecId::from_real(system_group).unwrap()])]),
-            ]).await.unwrap().ensure_one().unwrap().int().unwrap();
-            let sender = bootstrap.env().records("res.users").unwrap().create(&mut bootstrap,vec![
-                RawVals::new().set_cell("name",Cell::Str("Signing Staff".into()))
-                    .set_cell("login",Cell::Str("signing.staff".into()))
-                    .set_cell("company_id",Cell::Id(home))
-                    .set_commands("company_ids",[Command::Set(vec![RecId::from_real(home).unwrap(),RecId::from_real(company).unwrap()])])
-                    .set_commands("group_ids",[Command::Set(vec![RecId::from_real(group).unwrap()])]),
-            ]).await.unwrap().ensure_one().unwrap().int().unwrap();
+                    .set_commands("company_ids",[Command::Set(companies)])
+                    .set_commands("group_ids",[Command::Set(vec![RecId::from_real(group).unwrap()])])
+            };
+            let people = bootstrap.env().records("res.users").unwrap().create(&mut bootstrap,vec![
+                person("Signing Administrator",&[home,company],system_group),
+                person("Signing Staff",&[home,company],group),
+                person("Signing Clerk",&[home,company],group),
+                person("Home Clerk",&[home],group),
+            ]).await.unwrap().ids();
+            let [admin, sender, clerk, outsider] = people[..].try_into().unwrap();
             bootstrap.commit().await.unwrap();
             drop(bootstrap);
 
@@ -191,12 +192,13 @@ fn run_scenario(bridge: bool) {
                 Box::pin(quick_upload(&orm, company, sender, home)).await;
             }
             Box::pin(delivery_and_completion(&orm,company,sender,home,&outside.mailbox,bridge)).await;
-            let office = office::Office { db: &db, orm: &orm, outside: &outside, runner: job_runner(&orm), company, home, sender, admin };
+            let office = office::Office { db: &db, orm: &orm, outside: &outside, runner: job_runner(&orm), company, home, sender, admin, clerk, outsider };
             if !bridge {
                 Box::pin(office::refusals_come_before_the_last_signature(&office)).await;
                 Box::pin(office::mail_leaves_for_the_second_company(&office)).await;
                 Box::pin(office::sealing_ends_or_goes_on(&office)).await;
                 Box::pin(office::a_busy_mail_server_is_asked_less_often(&office)).await;
+                Box::pin(office::a_request_starts_again_as_a_copy(&office)).await;
             } else {
                 Box::pin(office::filing_waits_for_its_folder(&office)).await;
             }

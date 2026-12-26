@@ -24,6 +24,9 @@ pub(super) struct Office<'a> {
     pub home: i64,
     pub sender: i64,
     pub admin: i64,
+    /// A colleague of the sender, and an employee of `home` only.
+    pub clerk: i64,
+    pub outsider: i64,
 }
 
 /// One row of the committed state.
@@ -53,6 +56,11 @@ fn place(key: String, role: &str, kind: FieldKind, options: Vec<String>) -> Plac
         kind,
         options,
     }
+}
+
+/// What a request holds: its state, PDFs, fields, recipients that wait and evidence.
+fn contents(row: &erp_orm::Row) -> (String, i64, i64, i64, i64) {
+    (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4))
 }
 
 /// A signature and a text field for every recipient.
@@ -143,6 +151,39 @@ impl Office<'_> {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+    }
+
+    /// Add another PDF to a request or a template of the signing company.
+    pub async fn add_pdf(&self, user: i64, model: &str, owner: i64, name: &str) -> i64 {
+        let upload = stage_pdf(self.orm, self.company, user, ORIGINAL_PDF).await;
+        let mut tx = self.begin(user, &[self.company]).await;
+        let records = tx.env().records(model).unwrap();
+        let document = records
+            .browse([owner])
+            .unwrap()
+            .call(&mut tx, "erp_add_document", (name.to_owned(), upload))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        Uploader::flush_outcomes().await;
+        document
+    }
+
+    /// Duplicate a record as `user`.
+    pub async fn duplicate(&self, user: i64, model: &str, id: i64) -> Result<i64> {
+        let mut tx = self.begin(user, &[self.company]).await;
+        let record = tx.env().records(model)?.browse([id])?;
+        match record.copy(&mut tx, None).await {
+            Ok(copy) => {
+                tx.commit().await?;
+                copy.int()
+            }
+            Err(error) => {
+                tx.rollback().await?;
+                Err(error)
+            }
+        }
     }
 
     /// Press a button of the request form.
@@ -530,6 +571,23 @@ pub(super) async fn filing_waits_for_its_folder(office: &Office<'_>) {
         source.folder
     );
     assert_eq!(filed.get::<_, i64>(0), 2);
+
+    // A duplicate signs the same version again, and its copies are filed at the same place.
+    let copy = office
+        .duplicate(office.sender, "sign.request", request)
+        .await
+        .unwrap();
+    office.send_and_sign(copy, address).await;
+    assert_eq!(office.state(copy).await, ("completed".into(), None));
+    let filed = row!(
+        office,
+        "SELECT (SELECT count(*) FROM documents_document WHERE source_version_id=$1 AND folder_id=$2),
+                (SELECT count(*) FROM documents_sign_link WHERE version_id=$1 AND document_id=$3)",
+        source.version,
+        source.folder,
+        source.document
+    );
+    assert_eq!((filed.get::<_, i64>(0), filed.get::<_, i64>(1)), (4, 2));
 }
 
 /// A mail server that is busy gets five attempts with growing waits, then the request says that
@@ -572,4 +630,75 @@ pub(super) async fn a_busy_mail_server_is_asked_less_often(office: &Office<'_>) 
         office.subjects(address),
         ["Document awaiting your signature"]
     );
+}
+
+/// Duplicate gives a draft with the same files, fields and recipients, new secrets and no history.
+pub(super) async fn a_request_starts_again_as_a_copy(office: &Office<'_>) {
+    let company = [office.company];
+    let people = ["hana@example.invalid", "indra@example.invalid"];
+    let request = office.draft("Supply contract", &people).await;
+    office
+        .add_pdf(office.sender, "sign.request", request, "Price list.pdf")
+        .await;
+    office
+        .press(office.sender, &company, request, "action_send")
+        .await
+        .unwrap();
+    office.run_jobs().await;
+    let session = office.open(people[0]).await;
+    let decline = PublicAction::Decline {
+        reason: "Wrong price on page 2".into(),
+    };
+    assert_eq!(
+        json(office.portal(&session, decline).await.unwrap())["status"],
+        "declined"
+    );
+    office.run_jobs().await;
+
+    let error = office
+        .duplicate(office.clerk, "sign.request", request)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Access);
+    let copy = office
+        .duplicate(office.sender, "sign.request", request)
+        .await
+        .unwrap();
+    let held = row!(
+        office,
+        "SELECT r.state::text,
+                (SELECT count(*) FROM sign_document WHERE request_id=r.id),
+                (SELECT sum(jsonb_array_length(fields::jsonb))::bigint FROM sign_document
+                 WHERE request_id=r.id),
+                (SELECT count(*) FROM sign_recipient WHERE request_id=r.id AND state='pending'
+                 AND invitation_nonce NOT IN (SELECT invitation_nonce FROM sign_recipient
+                                              WHERE request_id=$2)),
+                (SELECT count(*) FROM sign_evidence WHERE request_id=r.id),
+                r.name::text, r.validity_days, r.expires_epoch, r.company_id::bigint
+         FROM sign_request r WHERE r.id=$1",
+        copy,
+        request
+    );
+    assert_eq!(contents(&held), ("draft".into(), 2, 4, 2, 0));
+    assert_eq!(held.get::<_, String>(5), "Supply contract (copy)");
+    assert_eq!(held.get::<_, i32>(6), 14);
+    assert_eq!(held.get::<_, Option<i64>>(7), None);
+    assert_eq!(held.get::<_, i64>(8), office.company);
+
+    office
+        .press(office.sender, &company, copy, "action_send")
+        .await
+        .unwrap();
+    office.run_jobs().await;
+    for (index, address) in people.iter().enumerate() {
+        let session = office.open(address).await;
+        assert_eq!(office.submit(&session, index, "Agreed").await, "signed");
+        office.run_jobs().await;
+    }
+    assert_eq!(office.state(copy).await, ("completed".into(), None));
+    assert_eq!(office.state(request).await.0, "declined");
+    office
+        .duplicate(office.sender, "sign.request", copy)
+        .await
+        .unwrap();
 }
