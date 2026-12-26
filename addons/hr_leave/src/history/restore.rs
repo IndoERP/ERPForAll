@@ -537,5 +537,10 @@ pub(super) async fn activate(tx: &mut Transaction, env: &Env, input: String) -> 
             data.remaining_minutes
         )));
     }
+    // The balance stays readable while leave is uncovered. An original debit still needs its grant.
+    let mut short =
+        crate::entitlement::shortages(tx, s.employee_id, s.company_id, s.type_id, at).await?;
+    short.retain(|day, _| *day <= at);
+    crate::entitlement::refuse_shortage(&Default::default(), &short)?;
     Ok(id)
 }

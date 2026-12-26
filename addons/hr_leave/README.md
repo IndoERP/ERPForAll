@@ -14,6 +14,8 @@ Changing the reviewer updates pending first steps in both the form and inbox. Co
 2. Configure **Leave types** separately for each company. Annual leave, sick leave and unpaid leave are seeded in the main company. Select whether a type requires an allocation and an additional HR approver.
 3. Under **Allocations and accruals**, enter the employee, type, inclusive validity dates, and number of minutes. A one-time grant vests on its start date. A monthly grant vests on the first day of each month. On January 1, unused monthly entitlement carries forward up to that grant’s configured cap before the January credit. The balance consumes the earliest-expiring grants first and excludes expired unused grants.
 
+Collective leave that is deducted from an allocation applies to everybody, so it can fall before enough has accrued. The balance then goes below zero and the next grants repay it first. This debt also remains after January 1 and after the end of the grant that ran short. Personal leave always needs cover: a request on a day without enough balance is refused with the missing minutes.
+
 ## Import holidays
 
 An HR administrator opens **Leave → Import holidays**, chooses the company and optional work location, and selects an Indonesian government calendar or CSV source. Choose whether collective leave consumes an allocated leave type, **Preview rows**, then **Apply calendar**. Repeated imports skip identical entries. If an existing date has a different name, kind, or deduction policy, resolve the conflict before importing.
