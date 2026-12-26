@@ -505,7 +505,7 @@ async fn late_cost(
         let original = Method::parse(row.try_get::<_, &str>(6).map_err(db)?)?;
         if !matches!(mode, Method::MovingAverage | Method::Fifo)
             || original != mode
-            || d.landed_line.is_some()
+            || d.landed_line.is_some_and(|line| line > 0)
             || ap_account.is_some()
         {
             return Err(Error::validation(
