@@ -116,12 +116,13 @@ pub struct ProjectProject {
         ],
         default = "to_define",
         required = true,
+        copy = false,
         tracking = true,
         string = "Status"
     )]
     pub last_update_status: Option<Arc<str>>,
     /// Completion percentage mirrored from the latest project update (0 to 100).
-    #[field(integer, default = 0, string = "Progress (%)")]
+    #[field(integer, default = 0, copy = false, string = "Progress (%)")]
     pub last_update_progress: i32,
     /// Project milestones.
     #[field(
@@ -538,7 +539,6 @@ impl ProjectProject {
                         .await?;
                 }
             }
-            Ok(())
             let tasks = env
                 .sudo(true)
                 .records("project.task")?
@@ -550,6 +550,7 @@ impl ProjectProject {
                     .write(tx, RawVals::new().set_cell("company_id", company))
                     .await?;
             }
+            Ok(())
         })
         .await
     }
