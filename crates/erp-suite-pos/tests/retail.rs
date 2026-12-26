@@ -159,6 +159,21 @@ fn issued_bundle_selection_posts_once_and_refunds_the_original_component() {
             .unwrap()
             .browse([shift])
             .unwrap();
+        // Every transfer of the company is inspected, but a receipt completes its own transfer.
+        let company = s.cell(&mut tx, "company_id").await.unwrap();
+        tx.env()
+            .records("quality.point")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    erp_orm::RawVals::new()
+                        .set_cell("title", Cell::Str("Outgoing seal inspection".into()))
+                        .set_cell("company_id", company),
+                ],
+            )
+            .await
+            .unwrap();
         let legacy = body(s.call::<_, Value>(&mut tx, "catalog_v1", ()).await.unwrap());
         assert!(
             !legacy["products"]
@@ -254,6 +269,23 @@ fn issued_bundle_selection_posts_once_and_refunds_the_original_component() {
             returned,
             call(&receipt, &mut tx, "refund_v1", &request).await
         );
+        let refund = tx
+            .env()
+            .records("pos.order")
+            .unwrap()
+            .browse([returned["order_id"].as_i64().unwrap()])
+            .unwrap();
+        for order in [&receipt, &refund] {
+            let transfer = order.related(&mut tx, "picking_id").await.unwrap();
+            assert_eq!(
+                transfer.cell(&mut tx, "state").await.unwrap(),
+                Cell::Str("done".into())
+            );
+            assert_eq!(
+                transfer.cell(&mut tx, "quality_check_count").await.unwrap(),
+                Cell::Int(0)
+            );
+        }
         tx.rollback().await.unwrap();
         drop(tx);
         db.cleanup().await.unwrap();

@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use erp_addon_stock::StockPicking;
+use erp_addon_stock::automatic_transfer::is_automatic;
 use erp_sdk::sequence::draw_by_code;
 use erp_sdk::{CompanyId, ErrorKind, GroupValue, Operation, ReadGroup, ValueMap, prelude::*};
 
@@ -114,7 +115,8 @@ pub struct QualityPoint {
         many2one,
         comodel = "stock.picking.type",
         check_company = true,
-        string = "Operation Type"
+        string = "Operation Type",
+        help = "Leave it empty to inspect every type of transfer. Point of sale receipts, production postings and bundles complete their transfer at once and are not inspected."
     )]
     pub picking_type_id: Option<RecId>,
     /// Specific product covered (empty = all products on matching transfers).
@@ -1062,6 +1064,14 @@ pub struct StockPickingQuality {
     pub quality_check_count: i32,
 }
 
+/// The transfers a person can still work on: a register sale, a production posting or a bundle
+/// creates its transfer and completes it at once, so nobody could record an inspection on it.
+fn inspected_pickings(tx: &mut Transaction, records: &Records) -> Vec<i64> {
+    let mut ids = records.ids();
+    ids.retain(|id| !is_automatic(tx, *id));
+    ids
+}
+
 /// Create the missing checks of the open transfers `ids` and return how many were created.
 async fn generate_quality_checks_for_pickings(
     env: &Env,
@@ -1334,7 +1344,7 @@ impl StockPickingQuality {
         sup: Super,
     ) -> Result<()> {
         sup.call(tx, this.as_records(), ()).await?;
-        let ids = this.ids();
+        let ids = inspected_pickings(tx, this.as_records());
         generate_quality_checks_for_pickings(this.env(), tx, &ids).await?;
         Ok(())
     }
@@ -1348,7 +1358,7 @@ impl StockPickingQuality {
         tx: &mut Transaction,
         sup: Super,
     ) -> Result<()> {
-        let ids = this.ids();
+        let ids = inspected_pickings(tx, this.as_records());
         if generate_quality_checks_for_pickings(this.env(), tx, &ids).await? > 0 {
             return Err(Error::user(
                 "A quality control point asks for an inspection of this transfer. Open the transfer and click Validate to create its Quality Checks, record their results and validate it again.",
@@ -1367,7 +1377,7 @@ impl StockPickingQuality {
         sup: Super,
     ) -> Result<Value> {
         this.as_records().check_access(tx, Operation::Write).await?;
-        let ids = this.ids();
+        let ids = inspected_pickings(tx, this.as_records());
         if generate_quality_checks_for_pickings(this.env(), tx, &ids).await? > 0 {
             return this
                 .as_records()

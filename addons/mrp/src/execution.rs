@@ -337,7 +337,9 @@ async fn stock(event: &Records, tx: &mut Transaction, m: &Movement) -> Result<()
             ],
         )
         .await?;
-    picking.call::<(), ()>(tx, "button_validate", ()).await?;
+    picking
+        .call::<(), ()>(tx, "_validate_automatic_transfer", ())
+        .await?;
     if picking.cell(tx, "state").await? != Cell::Str("done".into()) {
         return Err(invalid(
             "The warehouse did not complete the production transfer.",

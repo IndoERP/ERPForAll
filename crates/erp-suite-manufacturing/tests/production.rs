@@ -49,7 +49,7 @@ async fn check(case: Case<'_>) {
         if case.trace {
             &["mrp", "product_expiry", "mrp_reporting"][..]
         } else {
-            &["mrp"]
+            &["mrp", "quality_control"]
         },
         false,
     )
@@ -144,6 +144,17 @@ async fn check(case: Case<'_>) {
     )
     .await
     .unwrap();
+    if !case.trace {
+        // A control point for every transfer must not hold a posting that completes its own.
+        create(
+            &mut setup,
+            "quality.point",
+            RawVals::new()
+                .set_cell("title", Cell::Str("Warehouse inspection".into()))
+                .set_cell("company_id", Cell::Id(company)),
+        )
+        .await;
+    }
     setup.commit().await.unwrap();
     let orm = policy_orm(&db, &installed_orm).await;
     let mut tx = orm.begin(UserId::new(admin).unwrap()).await.unwrap();

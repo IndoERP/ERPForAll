@@ -30,6 +30,8 @@ ERPForAll integrates **Quality Control**, **Fleet Vehicle** management, **Delive
 
 A transfer gets its checks when it is confirmed. A backorder gets its own checks for the goods that arrive later. When you add a control point while a transfer is already open, clicking **Validate** on that transfer creates the missing checks and opens them; record their results and validate the transfer again.
 
+Point of sale receipts and refunds, production postings and bundles create and complete their stock transfer in one step. No one could inspect it in between, so control points for transfers do not apply to them. Production has its own inspections.
+
 <a id="quality-checks-and-alerts"></a>
 ## Running Quality Checks and Managing Quality Alerts
 

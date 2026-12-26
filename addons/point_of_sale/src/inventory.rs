@@ -298,7 +298,9 @@ pub(crate) async fn fulfil(
         }
         env.records("stock.move.line")?.create(tx, lines).await?;
     }
-    picking.call::<(), ()>(tx, "button_validate", ()).await?;
+    picking
+        .call::<(), ()>(tx, "_validate_automatic_transfer", ())
+        .await?;
     // Check the settled source balances while Stock still holds its quant row locks. This
     // handles competing offline receipts even on a location that allows negative stock.
     if !refund {
