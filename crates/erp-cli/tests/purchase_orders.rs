@@ -660,10 +660,24 @@ fn order_lifecycle_as_purchase_user_and_administrator() {
         write(
             &mut tx,
             &first,
-            RawVals::new().set_cell("origin", text("SO042")),
+            RawVals::new()
+                .set_cell("origin", text("SO042"))
+                .set_cell("partner_ref", text("SO-7781")),
         )
         .await
         .unwrap();
+        assert_eq!(cell(&mut tx, &first, "partner_ref").await, text("SO-7781"));
+        let result = write(
+            &mut tx,
+            &first,
+            RawVals::new().set_cell("payment_term_id", Cell::Null),
+        )
+        .await;
+        refused(
+            result,
+            ErrorKind::Validation,
+            &["PO00001", "payment_term_id"],
+        );
 
         // lock: only a confirmed order; twice is no error; the buyer cannot unlock
         refused(
@@ -674,6 +688,12 @@ fn order_lifecycle_as_purchase_user_and_administrator() {
         act(&mut tx, &first, "button_lock").await.unwrap();
         assert_eq!(cell(&mut tx, &first, "locked").await, Cell::Bool(true));
         act(&mut tx, &first, "button_lock").await.unwrap();
+        let reference = || RawVals::new().set_cell("partner_ref", text("SO-7782"));
+        refused(
+            write(&mut tx, &first, reference()).await,
+            ErrorKind::Validation,
+            &["PO00001", "partner_ref"],
+        );
         refused(
             act(&mut tx, &first, "button_unlock").await,
             ErrorKind::Access,
@@ -703,6 +723,11 @@ fn order_lifecycle_as_purchase_user_and_administrator() {
         )
         .await;
         refused(result, ErrorKind::Validation, &["PO00002", "origin"]);
+        refused(
+            write(&mut tx, &second, reference()).await,
+            ErrorKind::Validation,
+            &["PO00002", "partner_ref"],
+        );
         let third = order(&mut tx, &[main], by_vendor()).await;
         let mixed = model.browse([third.ids()[0], second.ids()[0]]).unwrap();
         refused(

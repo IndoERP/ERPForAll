@@ -92,6 +92,7 @@ If received goods are damaged or rejected after validation:
 * **Warehouse Configuration Error on PO Confirmation**: Ensure the company has an active warehouse with a valid incoming operation type configured under **Inventory → Configuration → Warehouses** and **Operation Types**.
 * **Changing the Quantity of a Confirmed Order**: Change the quantity on the order line and save. The open **Receipt** follows; if it is already done, ERPForAll creates another one for the extra units. Order other products on a new request for quotation.
 * **Receipt Cancelled by Mistake**: Click **Create Receipt** on the confirmed order to receive the goods that are neither received nor on an open receipt. After **Cancel** and **Set to Draft**, confirming the order again creates a new receipt.
+* **Vendor's Order Number**: Enter it in **Vendor Reference**, also after the order was confirmed.
 * **One Line Billed Too High**: The other lines can still be billed with **Bill Remaining**. Correct the draft bill, or use **Credit Note** on the posted one, for the units above the receipt.
 * **One Vendor Invoice for Several Orders**: Create a bill from each order, enter the same vendor invoice number on each, and add the other bills to the **Register Payment** dialog of one of them.
 * **Short-Receipt Billing**: When **Received Quantities** control is enabled, ERPForAll bills only the quantities actually validated on warehouse receipts. Validate pending backorders before billing the remainder.
