@@ -225,10 +225,13 @@ company, editable), and `amount_untaxed`, `amount_tax`, `amount_total`.
   (`purchase_price`). The price the line was priced at is kept in `technical_price_unit`; a typed price keeps
   the technical price sent with it, so it counts as set by hand. A later change of product, unit or
   quantity prices the line again unless the same write gives a price, its price differs from
-  `technical_price_unit` (set by hand), it has an invoiced quantity, or it is a down payment. A
-  pricelist change within one currency keeps hand-set prices and prices the other lines again; a
-  pricelist in another currency prices every product line again and converts the prices of lines
-  without product and of optional products not yet added. The rule's minimum quantity is read in the product's unit, the line's quantity rounded at the Product Unit precision.
+  `technical_price_unit` (set by hand), it has an invoiced quantity, or it is a down payment. On a
+  quotation, a new pricelist or order date within one currency keeps hand-set prices and prices the
+  other lines again; a new currency prices every product line again and converts the prices of lines
+  without product. Optional products not yet added follow in the same way: a price that is not the one
+  of the former pricelist and date counts as set by hand, and is converted to a new currency.
+  `action_update_prices` gives product lines and these options the list price, whoever set theirs.
+  The rule's minimum quantity is read in the product's unit, the line's quantity rounded at the Product Unit precision.
 - **The form.** A new quotation starts with the active company (`default_get`) and a new line does
   not need a typed description: it takes the product's (an empty or null description counts as not
   typed). A new line created without `tax_ids` takes the product's taxes; a given set, the empty one
@@ -237,7 +240,14 @@ company, editable), and `amount_untaxed`, `amount_tax`, `amount_total`.
   form shows them read-only.
 - **Taxes.** Not given: the product's `taxes_id` of the order company or a parent; for a line without
   product and display type, the company's `account_sale_tax_id`; then mapped with the order's fiscal
-  position (`map_tax`). A new product takes its taxes again unless they are given.
+  position (`map_tax`). A new product takes its taxes again unless they are given. So does a new fiscal
+  position of a quotation, chosen or found from a new customer or delivery address: its product lines
+  take their taxes again, also taxes changed by hand; a line without product takes those of the
+  products that were taxed like it (a discount on them), else the company's; a line without taxes
+  stays without. A confirmed order keeps its taxes.
+- **One save.** `write` applies the header first and the commands of `order_line` and
+  `sale_order_option_ids` after it, so prices and taxes given with a new pricelist, date or fiscal
+  position stay. The form shows the same prices and taxes before it is saved.
 - **Amounts.** `erp_addon_account::tax::compute` on price, quantity, discount and taxes, rounded per
   line in the order currency; the order sums its lines. A group of taxes and a reverse-charge tax are
   refused by name, as on invoices; the company's "round globally" choice is not applied yet.
