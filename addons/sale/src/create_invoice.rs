@@ -52,22 +52,8 @@ impl SaleOrder {
     }
 }
 
-pub(super) async fn create_draft(
-    tx: &mut Transaction,
-    order: &Records,
-    order_id: i64,
-    requested: Option<Decimal>,
-) -> Result<Value> {
-    tx.flush().await?;
-    order.lock_for_update(tx, true).await?;
-    if order.cell(tx, "state").await? != Cell::Str("sale".into()) {
-        return Err(Error::user(
-            "Confirm the sales order before creating its invoice.",
-        ));
-    }
-    if order.cell(tx, "invoicing_closed").await? == Cell::Bool(true) {
-        return Err(Error::user("Reopen invoicing on the sales order first."));
-    }
+/// Check the selected company on the original caller, including for an automatic draft.
+pub(super) async fn admitted_company(tx: &mut Transaction, order: &Records) -> Result<i64> {
     let company = order.cell(tx, "company_id").await?;
     let Cell::Id(company_id) = company else {
         return Err(Error::invariant("The sales order requires a company."));
@@ -84,6 +70,27 @@ pub(super) async fn create_draft(
             "Select the sales order's company before creating its invoice.",
         ));
     }
+    Ok(company_id)
+}
+
+pub(super) async fn create_draft(
+    tx: &mut Transaction,
+    order: &Records,
+    order_id: i64,
+    requested: Option<Decimal>,
+) -> Result<Value> {
+    tx.flush().await?;
+    order.lock_for_update(tx, true).await?;
+    if order.cell(tx, "state").await? != Cell::Str("sale".into()) {
+        return Err(Error::user(
+            "Confirm the sales order before creating its invoice.",
+        ));
+    }
+    if order.cell(tx, "invoicing_closed").await? == Cell::Bool(true) {
+        return Err(Error::user("Reopen invoicing on the sales order first."));
+    }
+    let company_id = admitted_company(tx, order).await?;
+    let caller = order.env();
     // Carry only the admitted company and principal into Accounting, so a caller cannot
     // inject defaults or internal accounting validation switches into the derived document.
     let env = caller.with_context_replaced(Context::new().with_company_id(company_id));
@@ -102,7 +109,7 @@ pub(super) async fn create_draft(
     let name = order.cell(tx, "name").await?;
     let mut vals = RawVals::new()
         .set_cell("move_type", Cell::Str(move_type.into()))
-        .set_cell("company_id", company)
+        .set_cell("company_id", Cell::Id(company_id))
         .set_cell("ref", name.clone())
         .set_cell("invoice_origin", name)
         .set_cell("partner_id", order.cell(tx, "partner_invoice_id").await?)

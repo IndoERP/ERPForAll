@@ -240,6 +240,50 @@ async fn billing(tx: &mut Transaction, world: &World) -> erp_sdk::Env {
 }
 
 #[test]
+fn automatic_draft_for_an_own_order_does_not_grant_manual_invoicing() {
+    run(async {
+        let (db, installed) = cloned_sale().await;
+        let mut tx = audited(&installed).await;
+        let world = world(&mut tx).await;
+        billing(&mut tx, &world).await;
+        let seller = user(&mut tx, "automatic-draft-seller", "group_sale_salesman").await;
+        let service = super::lines::product(&mut tx, "Installation", "service", "order").await;
+        let quote = async |tx: &mut Transaction| {
+            let order = order(tx, &world, RawVals::new().set_cell("user_id", Cell::Id(seller))).await;
+            line(tx, &order, 2, "1000000", &[], of(service)).await;
+            order
+        };
+        let manual = quote(&mut tx).await;
+        act(&mut tx, &manual, "action_confirm").await.unwrap();
+        let automatic = quote(&mut tx).await;
+        set_setting(&mut tx, "sale.automatic_invoice", Value::Bool(true)).await;
+        tx.commit().await.unwrap();
+        let orm = policy_orm(&db, &installed).await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let env = tx.env().with_company(world.company).unwrap();
+        let orders = env.records("sale.order").unwrap();
+        let seller_env = env.with_user(seller).with_company(world.company).unwrap();
+        let order = orders.browse(automatic.ids()).unwrap();
+        let own = order.with_env(seller_env.clone());
+        act(&mut tx, &own, "action_confirm").await.unwrap();
+        assert_eq!(text(&mut tx, &own, "state").await, "sale");
+        assert!(act(&mut tx, &own, "action_confirm").await.is_err());
+        let draft = automatic_bill(&mut tx, &order).await;
+        assert_eq!(draft.len(), 1);
+        assert_eq!(text(&mut tx, &draft, "move_type").await, "out_invoice");
+        assert_eq!(text(&mut tx, &draft, "state").await, "draft");
+        assert_eq!(amount(&mut tx, &draft, "amount_total").await, dec("2000000"));
+        assert_eq!(many2one(&mut tx, &draft, "invoice_user_id").await, Some(seller));
+
+        let manual = orders.browse(manual.ids()).unwrap();
+        let denied = press(&mut tx, &manual.with_env(seller_env), "action_create_draft_invoice").await.unwrap_err();
+        assert_eq!(denied.kind(), ErrorKind::Access, "{denied}");
+        assert!(automatic_bill(&mut tx, &manual).await.is_empty());
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
 fn every_kind_of_discount_reaches_the_invoice() {
     run(async {
         let (_db, orm) = cloned_sale().await;
