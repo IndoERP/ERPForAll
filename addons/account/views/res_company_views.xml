@@ -12,6 +12,14 @@
           <button name="action_activate_chart_template" type="object" string="Activate Chart of Accounts" class="oe_highlight"/>
         </header>
         <sheet>
+          <div class="oe_button_box" name="button_box">
+            <button name="action_open_lock_drafts" type="object" class="oe_stat_button" icon="lucide:file-text" groups="account.group_account_manager" invisible="lock_draft_count == 0">
+              <field name="lock_draft_count" widget="statinfo" string="Drafts in Closed Months"/>
+            </button>
+            <button name="action_open_lock_bank_lines" type="object" class="oe_stat_button" icon="lucide:banknote" groups="account.group_account_manager" invisible="lock_bank_line_count == 0">
+              <field name="lock_bank_line_count" widget="statinfo" string="Bank Lines in Closed Months"/>
+            </button>
+          </div>
           <div class="oe_title">
             <h1><field name="name" readonly="1"/></h1>
           </div>

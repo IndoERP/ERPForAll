@@ -187,11 +187,13 @@ Sale, purchase and tax changes do not close fiscal periods. Company dates, perio
 change record in the audit trail commit together; audit failure rolls everything back. A no-op records no change event.
 The operation uses a savepoint, so a caught refusal does not leave partial dates or audit events.
 
-`LockField::Hard` only moves later and is refused while a draft entry is dated on or before it. The date binds
-postings but does not harden the fiscal periods it covers. That operation is explicitly unavailable to users until the
+`LockField::Hard` only moves later and is refused while a draft entry or an unreconciled bank transaction of the
+company or a branch is dated on or before it. The other dates accept both: the computed company fields `lock_draft_count` and
+`lock_bank_line_count` count them for the saved `fiscalyear_lock_date`, and the company accounting form opens the lists.
+The hard date binds postings but does not harden the fiscal periods it covers. That operation is explicitly unavailable to users until the
 maintenance drain, ledger/bank checks, activation audit and applicable valuation-close checks are proven: the status
-primitives above are low-level building blocks, not a safe user-facing coordinator. Unreconciled-line checks,
-exceptions and the lock-date wizard remain incomplete. Existing repeatable-read
+primitives above are low-level building blocks, not a safe user-facing coordinator. Exceptions and the lock-date wizard
+remain incomplete. Existing repeatable-read
 writers retain their snapshots; this foundation adds no soft-lock drain.
 
 The multi-company foundation verifies the native policy across root, branch, grandchild and

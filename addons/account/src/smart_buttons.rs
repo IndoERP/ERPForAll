@@ -48,7 +48,7 @@ fn decode(error: impl std::error::Error + Send + Sync + 'static) -> Error {
     Error::db("Reading linked accounting documents failed.").with_source(error)
 }
 
-fn row_of(id: &RecId) -> Option<i64> {
+pub(crate) fn row_of(id: &RecId) -> Option<i64> {
     id.as_real().or(id.origin()).map(|id| id.get())
 }
 
