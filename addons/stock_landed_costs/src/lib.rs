@@ -1342,7 +1342,7 @@ impl StockLandedCost {
             tx.flush().await?;
             let header = tx
                 .query(
-                    "SELECT state, company_id::int8, currency_id::int8 \
+                    "SELECT state, company_id::int8 \
                      FROM stock_landed_cost WHERE id = $1 FOR UPDATE",
                     &[&id],
                 )
@@ -1352,11 +1352,9 @@ impl StockLandedCost {
             };
             let state: String = row.try_get(0).map_err(db_err)?;
             let company_id: i64 = row.try_get(1).map_err(db_err)?;
-            let currency_id: Option<i64> = row.try_get(2).map_err(db_err)?;
             if state != "draft" {
                 return Err(Error::user("Only draft landed costs can be validated."));
             }
-            let scale=currency_increment(tx,currency_id).await?.scale();
 
             // Always recompute adjustments against the current cost lines and transfers before posting.
             let _ = recompute_adjustments(&env, tx, id).await?;
@@ -1404,6 +1402,8 @@ impl StockLandedCost {
             }
 
             let company_env = env.with_company(company_id)?;
+            // The freight total is in currency units. A product price can have more decimals.
+            let scale = erp_addon_base::decimal_precision::precision_get(&company_env, tx, "Product Price").await?;
             for arow in adj_rows {
                 let product_id: i64 = arow.try_get(0).map_err(db_err)?;
                 let moved_qty: Decimal = arow.try_get(1).map_err(db_err)?;
@@ -1436,7 +1436,7 @@ impl StockLandedCost {
                     moved_qty
                 };
                 if denom <= Decimal::ZERO {
-                    continue;
+                    return Err(Error::user("A non-zero landed cost needs a positive product quantity."));
                 }
                 let prod_rec = company_env
                     .records("product.product")?
@@ -1451,8 +1451,17 @@ impl StockLandedCost {
                         )));
                     }
                 };
-                let unit_uplift = (add_cost / denom).round_dp(scale);
-                let new_price = (cur_price + unit_uplift).round_dp(scale);
+                let unit_uplift = add_cost.checked_div(denom)
+                    .ok_or_else(|| Error::validation("The landed cost per unit is too large."))?
+                    .round_dp(scale);
+                if unit_uplift == Decimal::ZERO {
+                    return Err(Error::user(
+                        "The landed cost per unit rounds to zero. Increase the Product Price precision before validating.",
+                    ));
+                }
+                let new_price = cur_price.checked_add(unit_uplift)
+                    .ok_or_else(|| Error::validation("The adjusted product price is too large."))?
+                    .round_dp(scale);
                 prod_rec
                     .write(
                         tx,

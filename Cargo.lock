@@ -2453,6 +2453,7 @@ name = "erp-addon-stock_landed_costs"
 version = "1.2.1"
 dependencies = [
  "erp-addon-account",
+ "erp-addon-base",
  "erp-addon-product",
  "erp-addon-purchase_stock",
  "erp-addon-stock",
