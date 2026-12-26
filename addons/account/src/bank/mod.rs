@@ -1177,7 +1177,7 @@ impl AccountBankStatementLine {
                 if matched_move_id.is_some() || counterpart_account_opt.is_some() {
                     return Err(Error::validation("Select only the payment batch for a combined deposit."));
                 }
-                Some(batch::prepare(tx, line.as_records(), id, amount, company_amount, bank_account).await?)
+                Some(batch::prepare(tx, line.as_records(), id, amount, company_amount, company_currency_id, bank_account).await?)
             } else {
                 None
             };

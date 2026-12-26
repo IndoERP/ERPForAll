@@ -15,7 +15,7 @@ fn an_inbound_deposit_settles_its_original_batch_and_can_be_rematched_after_undo
 }
 
 #[test]
-fn a_foreign_deposit_checks_both_currency_amounts_and_matches_distinct_clearing_accounts() {
+fn a_foreign_deposit_at_another_rate_books_the_exchange_difference_of_each_payment() {
     installed::big_stack(|| match_combined_deposit(true));
 }
 
@@ -256,7 +256,7 @@ async fn match_combined_deposit(foreign: bool) {
                 .set_cell("rounding", Cell::Decimal(dec("0.01"))),
         )
         .await;
-        for (on, value) in [(d(2026, 6, 1), "0.5"), (d(2026, 6, 16), "0.4")] {
+        for (on, value) in [(d(2026, 6, 1), "0.5"), (d(2026, 6, 16), "0.3")] {
             create(
                 &mut tx,
                 &env,
@@ -345,14 +345,12 @@ async fn match_combined_deposit(foreign: bool) {
         )
         .await
         .unwrap();
-    for (name, amount, method) in [
-        ("First", "70", methods[0]),
-        (
-            "Second",
-            "30",
-            if foreign { methods[1] } else { methods[0] },
-        ),
-    ] {
+    let payments = if foreign {
+        [("First", "50", methods[0]), ("Second", "50", methods[1])]
+    } else {
+        [("First", "70", methods[0]), ("Second", "30", methods[0])]
+    };
+    for (name, amount, method) in payments {
         let partner = create(
             &mut tx,
             &env,
@@ -451,7 +449,9 @@ async fn match_combined_deposit(foreign: bool) {
         )
         .await
         .unwrap();
+    let mut gain = 0;
     if foreign {
+        // the payments are worth 100 each, and the bank books their 100 at 333.33 two days later
         deposit
             .write(
                 &mut tx,
@@ -459,21 +459,67 @@ async fn match_combined_deposit(foreign: bool) {
             )
             .await
             .unwrap();
-        let mismatch = deposit
+        let unset = deposit
             .call::<_, ()>(&mut tx, actions, ())
             .await
             .unwrap_err();
         assert!(
-            mismatch
-                .message()
-                .contains("both bank and company currencies"),
-            "{mismatch}"
+            unset.message().contains("Exchange difference journal"),
+            "{unset}"
         );
-        deposit
-            .write(&mut tx, RawVals::new().set_cell("date", Cell::Date(date)))
+        let exchange = create(
+            &mut tx,
+            &env,
+            "account.journal",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Exchange difference".into()))
+                .set_cell("code", Cell::Str("EXCH".into()))
+                .set_cell("type", Cell::Str("general".into())),
+        )
+        .await;
+        gain = create(
+            &mut tx,
+            &env,
+            "account.account",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Exchange gain".into()))
+                .set_cell("code", Cell::Str("491".into()))
+                .set_cell("account_type", Cell::Str("income_other".into())),
+        )
+        .await;
+        env.records("res.company")
+            .unwrap()
+            .browse([company])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new()
+                    .set_cell("currency_exchange_journal_id", Cell::Id(exchange))
+                    .set_cell("income_currency_exchange_account_id", Cell::Id(gain)),
+            )
             .await
             .unwrap();
     }
+    let booked = async |tx: &mut Transaction| -> Decimal {
+        tx.query(
+            "SELECT -COALESCE(sum(balance),0) FROM account_move_line WHERE account_id=$1 AND parent_state='posted'",
+            &[&gain],
+        )
+        .await
+        .unwrap()[0]
+            .get(0)
+    };
+    let difference = |amount: &str| if foreign { dec(amount) } else { Decimal::ZERO };
+    let matched = async |tx: &mut Transaction| -> i64 {
+        tx.query(
+            "SELECT count(*) FROM account_partial_reconcile p JOIN account_bank_batch_item b
+             ON b.payment_item_id=p.debit_move_id AND b.deposit_item_id=p.credit_move_id",
+            &[],
+        )
+        .await
+        .unwrap()[0]
+            .get(0)
+    };
     let other = create(
         &mut tx,
         &env,
@@ -556,12 +602,18 @@ async fn match_combined_deposit(foreign: bool) {
         .unwrap()
         .int()
         .unwrap();
+    assert_eq!(matched(&mut tx).await, 2);
+    assert_eq!(booked(&mut tx).await, difference("133.33"));
     assert_eq!(
-        tx.query("SELECT count(*) FROM account_partial_reconcile", &[])
-            .await
-            .unwrap()[0]
+        tx.query(
+            "SELECT count(*) FROM account_move_line WHERE account_id=ANY($1) AND parent_state='posted' AND full_reconcile_id IS NULL",
+            &[&vec![accounts[1], accounts[3]]],
+        )
+        .await
+        .unwrap()[0]
             .get::<_, i64>(0),
-        2
+        0,
+        "nothing stays open between the payments and the bank"
     );
     let move_count = tx
         .query("SELECT count(*) FROM account_move", &[])
@@ -622,6 +674,8 @@ async fn match_combined_deposit(foreign: bool) {
             .count(),
         1
     );
+    // 166.67 went to the first payment and the exact rest to the second
+    assert_eq!(booked(&mut tx).await, difference("66.66"));
     // Even after one pair reopens, another deposit cannot take the original clearing items.
     let second = env
         .records("account.bank.statement.line")
@@ -671,15 +725,11 @@ async fn match_combined_deposit(foreign: bool) {
             .await
             .unwrap()[0]
             .get::<_, i64>(0),
-        move_count
+        // the reversal of the first exchange entry and the new entry
+        move_count + if foreign { 2 } else { 0 }
     );
-    assert_eq!(
-        tx.query("SELECT count(*) FROM account_partial_reconcile", &[])
-            .await
-            .unwrap()[0]
-            .get::<_, i64>(0),
-        2
-    );
+    assert_eq!(matched(&mut tx).await, 2);
+    assert_eq!(booked(&mut tx).await, difference("133.33"));
     // A bank transaction keeps the date of the bank. Matched after that day was hard locked, its
     // entry takes a later date, because nobody can give the transaction another one.
     let late = env

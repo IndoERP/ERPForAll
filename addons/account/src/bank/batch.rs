@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Match each original payment clearing item against its own item on one bank deposit.
 use super::{db, reconcile_lines, refresh_statement_totals};
+use crate::reconcile::plan::share;
+use erp_addon_base::money::RoundingTable;
 use erp_sdk::{Operation, prelude::*};
 use std::collections::BTreeSet;
 
@@ -107,6 +109,7 @@ pub(super) async fn prepare(
     id: i64,
     amount: Decimal,
     company_amount: Decimal,
+    company_currency: i64,
     bank_account: i64,
 ) -> Result<Deposit> {
     let batch = sent(tx, line, id).await?;
@@ -146,11 +149,25 @@ pub(super) async fn prepare(
     if items.is_empty()
         || payments.ids().into_iter().collect::<BTreeSet<_>>() != payment_ids
         || amount != foreign
-        || company_amount != total
     {
         return Err(Error::user(
-            "The deposit must exactly cover every original open payment, in both bank and company currencies.",
+            "The deposit must exactly cover every original open payment of the batch.",
         ));
+    }
+    // The bank booked at another rate than the payments: each payment gets its share of the deposit,
+    // and its match posts the exchange difference.
+    if company_amount != total {
+        let currency = RecId::from_real(company_currency)
+            .ok_or_else(|| Error::invariant("Invalid company currency id."))?;
+        let rounding = RoundingTable::load(line.env(), tx, &[currency]).await?;
+        let unit = rounding.get(currency)?.increment();
+        let (mut covered, mut booked) = (Decimal::ZERO, Decimal::ZERO);
+        for item in &mut items {
+            covered += item.amount;
+            let value = share(covered, amount, company_amount, unit)?;
+            item.balance = value - booked;
+            booked = value;
+        }
     }
     line.env()
         .records("account.move.line")?

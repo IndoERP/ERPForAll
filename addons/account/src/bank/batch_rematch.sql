@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 SELECT b.payment_id,d.id,c.id,
     EXISTS(SELECT FROM account_partial_reconcile r WHERE r.debit_move_id=d.id AND r.credit_move_id=c.id
-           AND r.amount=d.balance AND r.debit_amount_currency=d.amount_currency AND r.credit_amount_currency=-c.amount_currency),
+           AND r.amount=least(d.balance,-c.balance) AND r.debit_amount_currency=d.amount_currency AND r.credit_amount_currency=-c.amount_currency),
     NOT EXISTS(SELECT FROM account_partial_reconcile r WHERE r.debit_move_id IN (d.id,c.id) OR r.credit_move_id IN (d.id,c.id))
     AND coalesce(od.amount_residual,d.balance)=d.balance AND coalesce(oc.amount_residual,c.balance)=c.balance
     AND coalesce(od.amount_residual_currency,d.amount_currency)=d.amount_currency
@@ -17,5 +17,5 @@ JOIN account_move original ON original.id=d.move_id AND original.state='posted' 
 LEFT JOIN account_open_item od ON od.line_id=d.id LEFT JOIN account_open_item oc ON oc.line_id=c.id
 WHERE b.statement_line_id=$1 AND d.company_id=c.company_id AND d.company_id=p.company_id
   AND d.currency_id=c.currency_id AND d.currency_id=p.currency_id AND d.amount_currency=p.amount
-  AND d.balance=-c.balance AND d.amount_currency=-c.amount_currency AND d.balance>0
+  AND d.amount_currency=-c.amount_currency AND d.balance>0
 ORDER BY p.id FOR UPDATE OF d,c

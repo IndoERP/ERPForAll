@@ -98,7 +98,7 @@ impl Side {
 }
 
 /// The part of `of` that goes with `part` of `whole`: all of it once the whole is taken.
-fn share(part: Decimal, whole: Decimal, of: Decimal, to: &Increment) -> Result<Decimal> {
+pub(crate) fn share(part: Decimal, whole: Decimal, of: Decimal, to: &Increment) -> Result<Decimal> {
     if part >= whole {
         return Ok(of);
     }
