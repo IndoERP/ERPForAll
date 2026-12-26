@@ -1124,6 +1124,8 @@ async fn validate_session(
                 }
                 count_scope.add_to(&mut av);
                 av.insert("counted_quantity".into(), Cell::Decimal(counted));
+                // the scans were checked above, before any of them changed the stock
+                av.insert("exact_scope".into(), Cell::Bool(true));
                 av.insert("note".into(), Cell::Str("Barcode Inventory Count".into()));
                 if policy == "serial" && !serials.insert((product_id, lot_id)) {
                     return Err(Error::user(

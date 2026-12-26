@@ -237,3 +237,124 @@ async fn a_count_is_refused_when_the_stock_moved_after_it() {
     assert_eq!(f.quant(&mut tx, f.p).await, Some((dec("5"), Decimal::ZERO)));
     tx.rollback().await.unwrap();
 }
+
+/// Record Stock Count for `product` at L, with the extra values a person fills in.
+async fn record_count(
+    f: &Fixture,
+    tx: &mut Transaction,
+    product: i64,
+    counted: &str,
+    extra: RawVals,
+) -> Result<()> {
+    let wizard = f
+        .env(tx)
+        .records("stock.inventory.adjustment.new")?
+        .create(
+            tx,
+            vec![
+                extra
+                    .set_cell("company_id", Cell::Id(f.company))
+                    .set_cell("product_id", Cell::Id(product))
+                    .set_cell("location_id", Cell::Id(f.l))
+                    .set_cell("counted_quantity", Cell::Decimal(dec(counted))),
+            ],
+        )
+        .await?;
+    tx.savepoint(async move |tx| {
+        wizard
+            .call::<(), Value>(tx, "action_apply", ())
+            .await
+            .map(drop)
+    })
+    .await
+}
+
+/// The balances of `product` at L as `(package, owner, quantity)`.
+async fn balances(
+    f: &Fixture,
+    tx: &mut Transaction,
+    product: i64,
+) -> Vec<(Option<i64>, Option<i64>, Decimal)> {
+    tx.query(
+        "SELECT package_id, owner_id, quantity FROM stock_quant \
+         WHERE product_id = $1 AND location_id = $2 ORDER BY id",
+        &[&product, &f.l],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| (row.get(0), row.get(1), row.get(2)))
+    .collect()
+}
+
+#[tokio::test]
+async fn a_recorded_count_asks_for_the_package_and_owner_of_the_goods() {
+    let f = fixture().await;
+    let mut tx = f.h.begin().await.unwrap();
+    count_groups(&mut tx).await;
+    let package = create(
+        &mut tx,
+        "stock.package",
+        RawVals::new().set_cell("name", text("PACK-1")),
+    )
+    .await;
+    let consignor = create(
+        &mut tx,
+        "res.partner",
+        RawVals::new().set_cell("name", text("Consignor")),
+    )
+    .await;
+    let consigned = product(&mut tx, f.company, "Consigned", true).await;
+    let key = |item| QuantKey::new(f.company, item, f.l);
+    apply_quant_changes(
+        &mut tx,
+        &[
+            QuantChange::new(key(f.p).package_id(Some(package)), dec("10"), Decimal::ZERO),
+            QuantChange::new(
+                key(consigned).owner_id(Some(consignor)),
+                dec("4"),
+                Decimal::ZERO,
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    let exact = || RawVals::new().set_cell("exact_scope", Cell::Bool(true));
+
+    for (item, counted, chosen, needle, stored) in [
+        (
+            f.p,
+            "10",
+            RawVals::new().set_cell("package_id", Cell::Id(package)),
+            "P in L also has goods in packages. Select the package that you counted.",
+            (Some(package), None, dec("10")),
+        ),
+        (
+            consigned,
+            "4",
+            RawVals::new().set_cell("owner_id", Cell::Id(consignor)),
+            "Consigned in L also has goods of other owners. Select the owner that you counted.",
+            (None, Some(consignor), dec("4")),
+        ),
+    ] {
+        let error = record_count(&f, &mut tx, item, counted, RawVals::new())
+            .await
+            .unwrap_err();
+        user_error(&error, needle);
+        // the right balance has nothing to correct, and no loose piece was found beside it
+        record_count(&f, &mut tx, item, counted, chosen)
+            .await
+            .unwrap();
+        record_count(&f, &mut tx, item, "0", exact()).await.unwrap();
+        assert_eq!(balances(&f, &mut tx, item).await, vec![stored]);
+        assert!(adjustments(&mut tx, item).await.is_empty());
+        // two loose pieces that were really there
+        record_count(&f, &mut tx, item, "2", exact()).await.unwrap();
+        assert_eq!(
+            balances(&f, &mut tx, item).await,
+            vec![stored, (None, None, dec("2"))]
+        );
+        assert_eq!(adjustments(&mut tx, item).await, vec![dec("2")]);
+    }
+    tx.rollback().await.unwrap();
+}

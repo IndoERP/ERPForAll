@@ -139,6 +139,7 @@
               <field name="lot_id" groups="stock.group_production_lot" feature_group="stock.group_production_lot"/>
               <field name="package_id" groups="stock.group_tracking_lot" feature_group="stock.group_tracking_lot"/>
               <field name="owner_id" groups="stock.group_tracking_owner" feature_group="stock.group_tracking_owner"/>
+              <field name="exact_scope" groups="stock.group_tracking_lot,stock.group_tracking_owner"/>
               <field name="company_id"/>
             </group>
           </group>

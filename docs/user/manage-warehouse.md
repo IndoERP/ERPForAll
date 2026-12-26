@@ -58,6 +58,7 @@ In a warehouse that receives or ships in two or three steps, the next transfer c
 1. Open **Inventory → Operations → Record Stock Count** (guided cycle-count wizard) to adjust stock quantities:
    * Select the **Location**, **Product**, optional **Lot/Serial Number**, and **Counted Quantity**.
    * Enter a descriptive **Adjustment Note** (for example, `Monthly Cycle Count`) and apply the count.
+   * With packages or consignment stock, a count covers one package and one owner. If the location holds other packed or consigned goods of the product, the count is refused. Select the package and owner that you counted, or tick **Count Only the Selected Package and Owner** when you left the other goods out.
 2. Alternatively, open **Inventory → Operations → Physical Inventory**, open any quant row, enter the **Counted Quantity** (updating **Difference** live), and click **Apply Count** directly. Inspect updated **On Hand**, **Reserved**, and **Available** quantities per location and lot.
 
 ![Physical Inventory displays live On Hand, Reserved, and Available quantities per product, warehouse location, and lot.](../assets/user-manual/inventory/physical-inventory.webp)
