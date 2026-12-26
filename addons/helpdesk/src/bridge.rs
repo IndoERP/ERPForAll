@@ -319,11 +319,12 @@ impl Followup {
         // before reading the trigger history in this transaction.
         tx.flush().await?;
         let mut events = Vec::new();
-        let rows=tx.query("SELECT f.kind, f.target_model, f.document_id, e.document_state, e.happened_at
+        let rows=tx.query("SELECT f.kind, f.target_model, f.document_id, e.document_state, e.happened_at, f.id
             FROM helpdesk_followup f JOIN helpdesk_followup_event e ON e.followup_id=f.id
             WHERE f.ticket_id=$1 AND f.company_id=$2 AND f.organization_id=$3 ORDER BY e.happened_at,e.id",
             &[&ticket.ids()[0],&company,&org]).await?;
         let mut docs = std::collections::BTreeMap::new();
+        let mut shown = std::collections::BTreeSet::new();
         for row in rows {
             let kind: String = row.try_get(0).map_err(db)?;
             let model: String = row.try_get(1).map_err(db)?;
@@ -347,10 +348,16 @@ impl Followup {
                 continue;
             }
             let state: String = row.try_get(3).map_err(db)?;
+            let link: i64 = row.try_get(5).map_err(db)?;
+            // A draft that was cancelled before the customer saw anything stays private.
+            if state == "cancel" && !shown.contains(&link) {
+                continue;
+            }
             let public: Option<(String, bool)> = doc
                 .call(tx, "_helpdesk_progress_label", (kind.clone(), state))
                 .await?;
             if let Some((body, show_reference)) = public {
+                shown.insert(link);
                 // Accounting assigns the credit number after posting, in the same transaction.
                 // Publish the committed number from the already scope-checked source document.
                 let reference = if show_reference {
