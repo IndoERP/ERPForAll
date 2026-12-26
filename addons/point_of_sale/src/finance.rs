@@ -52,7 +52,7 @@ pub(crate) async fn invoice(
     refund: bool,
 ) -> Result<i64> {
     let env = cfg.env().sudo(true);
-    let price = decimals(&env, tx, "Product Price").await?;
+    let price = Increment::from_places(decimals(&env, tx, "Product Price").await?)?;
     let currency = Increment::new(decimal(&q["rounding"])?)?;
     let mut lines = Vec::new();
     for (i, l) in array(&q["lines"], 512)?.iter().enumerate() {

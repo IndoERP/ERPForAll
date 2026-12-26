@@ -852,7 +852,7 @@ pub(crate) async fn quote(
     // Refuse here what the invoice cannot show, before the customer pays.
     let invoice = if j["invoice"] == true {
         let price = crate::operations::decimals(env, tx, "Product Price").await?;
-        Some((price, Increment::new(rounding)?))
+        Some((Increment::from_places(price)?, Increment::new(rounding)?))
     } else {
         None
     };

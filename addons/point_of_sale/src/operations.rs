@@ -13,27 +13,21 @@ pub(crate) async fn business_date(row: &Records, tx: &mut Transaction) -> Result
         .ok_or_else(|| Error::invariant("Missing register company calendar."))
 }
 
-/// The rounding step of a decimal precision such as "Product Price"; two decimals when it has
-/// no record, as for the fields that use it.
-pub(crate) async fn decimals(
-    env: &Env,
-    tx: &mut Transaction,
-    usage: &str,
-) -> Result<erp_sdk::money::Increment> {
+/// The digits of a decimal precision such as "Product Price"; two when it has no record, as for
+/// the fields that use it.
+pub(crate) async fn decimals(env: &Env, tx: &mut Transaction, usage: &str) -> Result<u32> {
     let found = env
         .sudo(true)
         .records("decimal.precision")?
         .search(tx, &Domain::condition("name", Operator::Eq, usage)?)
         .await?;
-    let places = if found.is_empty() {
-        2
-    } else {
-        match found.cell(tx, "digits").await? {
-            Cell::Int(n) => u32::try_from(n).map_err(|_| invalid("Invalid decimal precision."))?,
-            _ => return Err(invalid("Invalid decimal precision.")),
-        }
-    };
-    Ok(erp_sdk::money::Increment::from_places(places)?)
+    if found.is_empty() {
+        return Ok(2);
+    }
+    match found.cell(tx, "digits").await? {
+        Cell::Int(n) => u32::try_from(n).map_err(|_| invalid("Invalid decimal precision.")),
+        _ => Err(invalid("Invalid decimal precision.")),
+    }
 }
 
 pub(crate) async fn scope(row: &Records, tx: &mut Transaction, manager: bool) -> Result<Env> {
