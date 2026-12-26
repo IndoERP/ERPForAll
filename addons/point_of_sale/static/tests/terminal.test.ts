@@ -764,6 +764,60 @@ test("Resume holds the cart on screen, and tenders keep their cart", async () =>
   }
 });
 
+test("a refused offline receipt shows its items and comes back as a cart, or is closed with a reason", async () => {
+  let refuse = true;
+  const shift = await openTestShift({
+    alreadyOpen: true,
+    submit: () => refuse
+      ? Response.json({ message: "The product is archived." }, { status: 422 })
+      : Response.json(JAKARTA_SUBMIT_FIXTURE),
+  });
+  const sellOffline = async (id: string) => {
+    window.dispatchEvent(new Event("offline"));
+    await press(shift, "Sell");
+    await scan(shift, id);
+    await press(shift, "Pay Rp50,000");
+    await press(shift, "Add Tender");
+    await press(shift, "Receive Rp50,000");
+    window.dispatchEvent(new Event("online"));
+    await shift.flush();
+    await press(shift, "Sync Queue");
+  };
+  try {
+    await sellOffline("r1");
+    const [refused] = await shift.storage.getQueue(partition);
+    expect(refused?.status).toBe("rejected");
+    expect(shift.host.textContent).toContain("1 × Kelas Seduh Kopi");
+    expect(shift.host.textContent).toContain("Tunai: Rp50,000");
+
+    await press(shift, "Reopen as Cart");
+    expect(shift.host.textContent).toContain("The customer paid Rp50,000 for this receipt.");
+    expect(lines(shift)[0]).toContain("Kelas Seduh Kopi");
+    const draft = (await shift.storage.getDrafts(partition)).find(d => d.id === "active");
+    expect(draft?.cartKey).toBe(refused!.cartKey);
+    await press(shift, "Pay Rp90,000");
+    expect(shift.host.querySelector(".pos-tender-row")?.textContent).toContain("Tunai: Rp50,000");
+    refuse = false;
+    await press(shift, "Add Tender");
+    await press(shift, "Receive Rp90,000");
+    const settled = await shift.storage.getQueue(partition);
+    expect(settled.map(item => [item.cartKey, item.status])).toEqual([[refused!.cartKey, "acknowledged"]]);
+    // The money of the first attempt counts; the customer paid only the rest.
+    expect(JSON.parse(settled[0]!.payloadJson).payments.map((p: { amount: string }) => p.amount)).toEqual(["50000", "40000"]);
+
+    refuse = true;
+    await sellOffline("r2");
+    await press(shift, "Close with Reason");
+    expect(shift.host.querySelector('[role="alert"]')?.textContent).toContain("Enter why this receipt will not be recorded.");
+    type(shift, "Why it will not be recorded", "Uang dikembalikan");
+    await press(shift, "Close with Reason");
+    expect(shift.host.textContent).toContain("Closed: Uang dikembalikan");
+    expect([...shift.host.querySelectorAll("button")].some(b => b.textContent === "Reopen as Cart")).toBe(false);
+  } finally {
+    shift.handle.dispose();
+  }
+});
+
 test("the shift closes only after its paid receipts arrived in ERP", async () => {
   let answer = () => Response.json({}, { status: 503 });
   const shift = await openTestShift({

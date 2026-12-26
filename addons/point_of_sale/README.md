@@ -23,7 +23,7 @@ Use the optional [Report Designer](../report_designer/README.md#design-a-pos-rec
 3. In **Restaurant**, use the width control on the floor plan before sending the first kitchen ticket. Browser printing uses the system dialog for tickets and receipts. A configured device bridge can route kitchen jobs by station.
 4. Check the paper before using **Reprint**. The system dialog can be cancelled after handoff. A reprint is marked as a duplicate and leaves the drawer closed. A failure before handoff allows retrying the original.
 
-Installation does not make a shared restaurant check available offline. Check the queue and complete pending sales before clearing browser storage.
+Installation does not make a shared restaurant check available offline. Check the queue and complete pending sales before clearing browser storage. The queue, refused receipts with the reason they were closed, and refunds without an answer live only on that device.
 
 ## Set up a register
 

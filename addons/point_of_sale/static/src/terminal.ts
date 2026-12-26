@@ -601,6 +601,64 @@ export async function terminal(
     await storage.putDraft(activeDraft);
   }
 
+  /** Show a refused receipt as a cart. It keeps its key: paying it again replaces the refused receipt. */
+  async function reopenAsCart(item: QueuedTransaction): Promise<void> {
+    if (activeDraft?.cartKey !== item.cartKey || activeDraft.lines.length === 0) {
+      if (tendersBlock()) return;
+      const cart = JSON.parse(item.payloadJson) as CartPayloadInput;
+      const partnerId = cart.partner_id ?? null;
+      const partnerName = item.partnerName ?? (partnerId === null ? null : `#${partnerId}`);
+      const memberId = cart.member_id ?? null;
+      tenders = cart.payments.map((p): ActiveTender => {
+        const method = activeCatalog?.payment_methods.find(m => m.id === p.method_id);
+        return { ...p, methodName: method?.name ?? `#${p.method_id}`, kind: method?.kind ?? "bank" };
+      });
+      await switchCart({
+        ...newEmptyDraft(item.partition),
+        cartKey: item.cartKey,
+        lines: cart.lines.map(l => {
+          const prod = activeCatalog?.products.find(p => p.product_id === l.product_id);
+          return {
+            key: l.key,
+            productId: l.product_id,
+            name: prod?.name ?? `#${l.product_id}`,
+            qty: l.qty,
+            unitPrice: prod ? unitPriceOf(prod, Decimal.parse(l.qty), l.key, l.bundle) : "0",
+            barcode: prod?.barcode ?? null,
+            ...(l.lot_name ? { lotName: l.lot_name } : {}),
+            ...(l.bundle ? { bundle: l.bundle } : {}),
+          };
+        }),
+        partnerId,
+        partnerName,
+        memberId,
+        memberMaskedCard: memberId === null ? null : item.memberMaskedCard ?? `#${memberId}`,
+        memberOwnerId: memberId === null ? null : partnerId,
+        memberOwnerName: memberId === null ? null : partnerName,
+        promoCode: cart.code ?? "",
+        invoice: cart.invoice === true,
+      });
+    }
+    tab = "sell";
+    alertMessage = {
+      kind: "warn",
+      text: t("The customer paid {amount} for this receipt. Correct the cart, then receive it again.", { amount: money(item.expectedTotal) }),
+    };
+    render();
+  }
+
+  async function closeRefused(id: string, reason: string): Promise<void> {
+    if (!reason.trim()) {
+      setError(new Error(t("Enter why this receipt will not be recorded.")));
+      return;
+    }
+    const item = await storage.getQueueItem(id);
+    if (item?.status === "rejected") {
+      await storage.putQueueItem({ ...item, closedReason: reason.trim(), updatedAtMs: Date.now() });
+    }
+    await queueCoordinator?.recoverOnBoot();
+  }
+
   /**
    * Send a request that changes money or points. When its answer is lost it may have been saved, so it stays
    * on the device and the next attempt repeats it unchanged: the server then answers with the first result.
@@ -617,6 +675,10 @@ export async function terminal(
       if (isRefusal(err)) await forget();
       throw err;
     }
+  }
+
+  function unitPriceOf(product: CatalogProduct, qty: Decimal, key: string, bundle?: BundleSelection): string {
+    return (resolveBundle(product, qty, key, bundle)?.unit ?? frozenUnitPrice(product, qty)).toString();
   }
 
   function mutateDraft(updater: (draft: StoredDraft) => StoredDraft, requote = true): void {
@@ -711,9 +773,7 @@ export async function terminal(
         const prod = activeCatalog?.products.find(p => p.product_id === l.productId);
         if (prod?.tracking === "serial" && !nextQty.eq(Decimal.ONE))
           throw new Error(t("Scan a different serial number for each unit."));
-        const unitPrice = prod
-          ? (resolveBundle(prod, nextQty, lineKey, l.bundle)?.unit ?? frozenUnitPrice(prod, nextQty)).toString()
-          : l.unitPrice;
+        const unitPrice = prod ? unitPriceOf(prod, nextQty, lineKey, l.bundle) : l.unitPrice;
         return { ...l, qty: nextQty.normalize().toString(), unitPrice };
       });
       mutateDraft(d => ({ ...d, lines: nextLines }));
@@ -1054,6 +1114,8 @@ export async function terminal(
         businessDate: latestQuote.business_date,
         catalogId: !online && activeCatalog ? activeCatalog.catalog_id : null,
         offline: !online,
+        partnerName: submittedDraft.partnerName,
+        memberMaskedCard: submittedDraft.memberMaskedCard,
       });
 
       const savedTenders = [...tenders];
@@ -2328,7 +2390,8 @@ export async function terminal(
     const payBtn = button("", () => {
       if (!activeDraft || activeDraft.lines.length === 0) return;
       tab = "pay";
-      tenderAmountInput = totalVal;
+      const received = tenders.reduce((sum, item) => sum.add(Decimal.parse(item.amount)), Decimal.ZERO);
+      tenderAmountInput = Decimal.parse(totalVal).sub(received).max(Decimal.ZERO).toString();
       void refreshQuoteNow();
     }, "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
     payBtn.disabled = itemCount === 0 || drainModePaused;
@@ -2956,13 +3019,25 @@ export async function terminal(
           el("div", new Date(item.createdAtMs).toLocaleTimeString(locale), "pos-subtitle"),
         );
         if (item.lastError) refCell.append(el("div", item.lastError, "pos-subtitle"));
+        if (item.status === "rejected") {
+          const cart = JSON.parse(item.payloadJson) as CartPayloadInput;
+          for (const l of cart.lines) {
+            const name = activeCatalog?.products.find(p => p.product_id === l.product_id)?.name ?? `#${l.product_id}`;
+            refCell.append(el("div", `${l.qty} × ${name}${l.lot_name ? ` (${l.lot_name})` : ""}`));
+          }
+          for (const p of cart.payments) {
+            const name = activeCatalog?.payment_methods.find(m => m.id === p.method_id)?.name ?? `#${p.method_id}`;
+            refCell.append(el("div", `${name}: ${money(p.amount)}`));
+          }
+          if (item.closedReason) refCell.append(el("div", `${t("Closed")}: ${item.closedReason}`, "pos-subtitle"));
+        }
         const badgeCls = item.status === "acknowledged"
           ? "pos-badge pos-badge-ok"
           : item.status === "rejected"
             ? "pos-badge pos-badge-err"
             : "pos-badge pos-badge-warn";
         const stCell = el("td");
-        stCell.append(el("span", statusLabel(item.status), badgeCls));
+        stCell.append(el("span", item.closedReason ? t("Closed") : statusLabel(item.status), badgeCls));
         const actCell = el("td");
         if (item.status === "queued" || item.status === "unknown" || item.status === "sending") {
           actCell.append(button(t("Check Status"), () => env.run(async () => {
@@ -2970,6 +3045,17 @@ export async function terminal(
             if (!online) await probeServer();
             render();
           }), "pos-btn pos-btn-sm"));
+        } else if (item.status === "rejected" && !item.closedReason) {
+          const reopen = button(t("Reopen as Cart"), () => env.run(() => reopenAsCart(item)), "pos-btn pos-btn-sm");
+          reopen.disabled = activeSession?.state !== "open";
+          actCell.append(reopen);
+          if (canManager) {
+            const why = document.createElement("input");
+            why.className = "pos-input";
+            why.placeholder = t("Why it will not be recorded");
+            why.setAttribute("aria-label", why.placeholder);
+            actCell.append(why, button(t("Close with Reason"), () => env.run(() => closeRefused(item.id, why.value)), "pos-btn pos-btn-sm"));
+          }
         } else if (item.orderId !== null) {
           actCell.append(button(t("Receipt"), () => env.run(async () => {
             if (!activeRegister || !activeSession) return;

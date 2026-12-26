@@ -76,6 +76,11 @@ export interface QueuedTransaction {
   readonly expectedTotal: string;
   readonly cashReceived: string;
   readonly payloadJson: string; // exact frozen bytes sent to submit_v1
+  // The names behind the ids of the payload, to show the cart again after a refusal.
+  readonly partnerName?: string;
+  readonly memberMaskedCard?: string;
+  /** Why a manager gave up a refused receipt. */
+  readonly closedReason?: string;
   readonly status: LocalQueueStatus;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
