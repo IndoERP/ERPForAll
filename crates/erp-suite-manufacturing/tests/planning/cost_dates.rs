@@ -581,18 +581,18 @@ fn opening_list_actions_keep_each_review_separate_when_a_count_is_wrong() {
 #[test]
 fn prepare_period_closes_only_for_missing_periodic_pools() {
     run(|| async {
-        let (_db,mut b,mut tx) = costed("periodic_average").await;
+        let (_db, mut b, mut tx) = costed("periodic_average").await;
         let end = b.f.today;
-        let mut products=Vec::new();
+        let mut products = Vec::new();
         for _ in 0..3 {
-            b.f.item=item(&mut tx).await;
+            b.f.item = item(&mut tx).await;
             products.push(b.f.item);
-            b.purchase(&mut tx,10,100_000).await;
+            b.purchase(&mut tx, 10, 100_000).await;
         }
-        b.close(&mut tx,end).await;
-        b.f.item=products[1];
-        b.draft(&mut tx,"period_close",end,0,0).await;
-        assert!(fiscal_close(&mut tx,b.f.company,end).await.is_err());
+        b.close(&mut tx, end).await;
+        b.f.item = products[1];
+        b.draft(&mut tx, "period_close", end, 0, 0).await;
+        assert!(fiscal_close(&mut tx, b.f.company, end).await.is_err());
         let period:i64=tx.query(
             "UPDATE account_fiscal_period SET date_to=$2
              WHERE company_id=$1 AND kind='regular' AND $2 BETWEEN date_from AND date_to RETURNING id",
@@ -600,16 +600,34 @@ fn prepare_period_closes_only_for_missing_periodic_pools() {
         ).await.unwrap()[0].get(0);
         tx.invalidate_all().await.unwrap();
         for _ in 0..2 {
-            selected(&mut tx,"action_prepare_inventory_closes","account.fiscal.period",&[period]).await;
+            selected(
+                &mut tx,
+                "action_prepare_inventory_closes",
+                "account.fiscal.period",
+                &[period],
+            )
+            .await;
         }
         let drafts=tx.query("SELECT id,product_id FROM stock_cost_adjustment WHERE kind='period_close' AND date=$1 AND state='draft' ORDER BY product_id",&[&end]).await.unwrap();
-        assert_eq!(drafts.len(),2);
-        assert_eq!(drafts[0].get::<_,i64>(1),products[0]);
-        assert_eq!(drafts[1].get::<_,i64>(1),products[1]);
-        let ids=[drafts[0].get(0),drafts[1].get(0)];
-        selected(&mut tx,"action_submit_inventory","stock.cost.adjustment",&ids).await;
-        b.hand_over(&mut tx,b.reviewer).await;
-        selected(&mut tx,"action_approve_inventory","stock.cost.adjustment",&ids).await;
-        fiscal_close(&mut tx,b.f.company,end).await.unwrap();
+        assert_eq!(drafts.len(), 2);
+        assert_eq!(drafts[0].get::<_, i64>(1), products[0]);
+        assert_eq!(drafts[1].get::<_, i64>(1), products[1]);
+        let ids = [drafts[0].get(0), drafts[1].get(0)];
+        selected(
+            &mut tx,
+            "action_submit_inventory",
+            "stock.cost.adjustment",
+            &ids,
+        )
+        .await;
+        b.hand_over(&mut tx, b.reviewer).await;
+        selected(
+            &mut tx,
+            "action_approve_inventory",
+            "stock.cost.adjustment",
+            &ids,
+        )
+        .await;
+        fiscal_close(&mut tx, b.f.company, end).await.unwrap();
     });
 }

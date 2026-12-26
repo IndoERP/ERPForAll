@@ -110,40 +110,61 @@ fn prepare(mut ctx: RunnerCtx<'_>) -> BoxFuture<'_, Result<Option<ActionResult>>
             return Err(Error::validation("Choose regular fiscal periods first."));
         }
         let tx = ctx.tx();
-        periods.check_access(tx,Operation::Read).await?;
-        let open = tx.query(
-            "SELECT company_id FROM account_fiscal_period
+        periods.check_access(tx, Operation::Read).await?;
+        let open = tx
+            .query(
+                "SELECT company_id FROM account_fiscal_period
              WHERE id=ANY($1) AND kind='regular' AND status='open' AND stock_lock_status='open'
              ORDER BY company_id,date_to FOR UPDATE",
-            &[&periods.ids()],
-        ).await?;
+                &[&periods.ids()],
+            )
+            .await?;
         if open.len() != periods.ids().len() {
-            return Err(Error::validation("Choose open regular periods with stock still open."));
+            return Err(Error::validation(
+                "Choose open regular periods with stock still open.",
+            ));
         }
         // Fence concurrent preparations and physical movements under repeatable read.
         for period in open {
             crate::profile::lock_policy_epoch(tx, period.try_get(0).map_err(db)?, true).await?;
         }
-        let pools = tx.query(include_str!("prepare_closes.sql"), &[&periods.ids()]).await?;
+        let pools = tx
+            .query(include_str!("prepare_closes.sql"), &[&periods.ids()])
+            .await?;
         let mut drafts = Vec::with_capacity(pools.len());
         for pool in pools {
-            let (company,book,product,site,end):(i64,i64,i64,Option<i64>,Date)=(
-                pool.try_get(0).map_err(db)?,pool.try_get(1).map_err(db)?,
-                pool.try_get(2).map_err(db)?,pool.try_get(3).map_err(db)?,pool.try_get(4).map_err(db)?
+            let (company, book, product, site, end): (i64, i64, i64, Option<i64>, Date) = (
+                pool.try_get(0).map_err(db)?,
+                pool.try_get(1).map_err(db)?,
+                pool.try_get(2).map_err(db)?,
+                pool.try_get(3).map_err(db)?,
+                pool.try_get(4).map_err(db)?,
             );
-            drafts.push(RawVals::new()
-                .set_cell("company_id",Cell::Id(company))
-                .set_cell("product_id",Cell::Id(product))
-                .set_cell("site_id",site.map_or(Cell::Null,Cell::Id))
-                .set_cell("target_book_id",Cell::Id(book))
-                .set_cell("date",Cell::Date(end))
-                .set_cell("kind",Cell::Str("period_close".into()))
-                .set_cell("name",Cell::Str(format!("Period close {end} / #{product}").into()))
-                .set_cell("reason",Cell::Str("Periodic weighted average for the fiscal period".into())));
+            drafts.push(
+                RawVals::new()
+                    .set_cell("company_id", Cell::Id(company))
+                    .set_cell("product_id", Cell::Id(product))
+                    .set_cell("site_id", site.map_or(Cell::Null, Cell::Id))
+                    .set_cell("target_book_id", Cell::Id(book))
+                    .set_cell("date", Cell::Date(end))
+                    .set_cell("kind", Cell::Str("period_close".into()))
+                    .set_cell(
+                        "name",
+                        Cell::Str(format!("Period close {end} / #{product}").into()),
+                    )
+                    .set_cell(
+                        "reason",
+                        Cell::Str("Periodic weighted average for the fiscal period".into()),
+                    ),
+            );
         }
-        let count=drafts.len();
+        let count = drafts.len();
         if !drafts.is_empty() {
-            periods.env().records("stock.cost.adjustment")?.create(tx,drafts).await?;
+            periods
+                .env()
+                .records("stock.cost.adjustment")?
+                .create(tx, drafts)
+                .await?;
         }
         Ok(Some(ActionResult::new(json!({
             "type":"ir.actions.client","tag":"display_notification","params":{
