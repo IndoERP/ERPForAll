@@ -36,9 +36,9 @@ pub async fn drop_replaced_taxes(
     .await
 }
 
-/// Fields only this module writes: the amounts, the quantity in the product unit, the vendor
+/// Fields only this module writes: the amounts, the quantities in the product unit, the vendor
 /// price the line was priced from, and the billed quantities with their private bill links.
-pub(crate) const COMPUTED: [&str; 8] = [
+pub(crate) const COMPUTED: [&str; 11] = [
     "price_subtotal",
     "price_tax",
     "price_total",
@@ -47,6 +47,9 @@ pub(crate) const COMPUTED: [&str; 8] = [
     "direct_bill_line_ids",
     "qty_invoiced",
     "qty_to_invoice",
+    "product_qty_received",
+    "product_qty_invoiced",
+    "price_subtotal_cc",
 ];
 
 /// The received quantity and its method, filled by the receipt slices.
@@ -345,6 +348,43 @@ pub struct PurchaseOrderLine {
         string = "Quantity to Bill"
     )]
     pub qty_to_invoice: Decimal,
+    /// The received quantity in the product's own unit, next to `product_uom_qty`, for reports that
+    /// add lines in several units.
+    #[field(
+        float,
+        digits = "Product Unit",
+        compute = "_compute_product_quantities",
+        store = true,
+        string = "Received in Product Unit"
+    )]
+    pub product_qty_received: Decimal,
+    /// The billed quantity in the product's own unit.
+    #[field(
+        float,
+        digits = "Product Unit",
+        compute = "_compute_product_quantities",
+        store = true,
+        string = "Billed in Product Unit"
+    )]
+    pub product_qty_invoiced: Decimal,
+    /// The currency of the order's company.
+    #[field(
+        many2one,
+        comodel = "res.currency",
+        related = "company_id.currency_id",
+        string = "Company Currency"
+    )]
+    pub company_currency_id: Option<RecId>,
+    /// `price_subtotal` in the company currency at the order's stored rate, for reports that add
+    /// orders in several currencies.
+    #[field(
+        monetary,
+        currency_field = "company_currency_id",
+        compute = "_compute_price_subtotal_cc",
+        store = true,
+        string = "Subtotal in Company Currency"
+    )]
+    pub price_subtotal_cc: Decimal,
     /// Non-blocking notice from the line product. Computed elevated, but empty when the caller's own
     /// rights cannot read the product.
     #[field(
