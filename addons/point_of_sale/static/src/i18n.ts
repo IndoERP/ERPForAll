@@ -29,6 +29,7 @@ const ID_CATALOG: Readonly<Record<string, string>> = {
   "Restaurant": "Restoran",
   "Back to Registers": "Kembali ke Gerai",
   "Switch register": "Ganti gerai",
+  "Finish the payment or remove its tenders first.": "Selesaikan pembayaran atau hapus metode pembayarannya terlebih dahulu.",
   "Send Refund Again": "Kirim Ulang Refund",
   "The refund of {receipt} is not confirmed yet. Send it again to finish it. ERP records it only once.": "Refund {receipt} belum dikonfirmasi. Kirim ulang untuk menyelesaikannya. ERP hanya mencatatnya satu kali.",
   "Open Returns and send the refund of {receipt} again before you close the shift.": "Buka Retur dan kirim ulang refund {receipt} sebelum menutup shift.",

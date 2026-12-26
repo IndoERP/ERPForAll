@@ -731,6 +731,39 @@ test("after a lost request the terminal finds the server again by itself and sen
   }
 });
 
+test("Resume holds the cart on screen, and tenders keep their cart", async () => {
+  const shift = await openTestShift({ alreadyOpen: true });
+  try {
+    await scan(shift, "a");
+    const hold = shift.findBtn("Hold Draft");
+    hold.click();
+    hold.click();
+    await shift.flush();
+    expect((await shift.storage.getDrafts(partition)).filter(d => d.id !== "active")).toHaveLength(1);
+    await scan(shift, "b", "8990000000025");
+    const resume = shift.findBtn("Resume");
+    resume.click();
+    resume.click();
+    await shift.flush();
+    expect(lines(shift)).toHaveLength(1);
+    expect(lines(shift)[0]).toContain("Kelas Seduh Kopi");
+    const drafts = await shift.storage.getDrafts(partition);
+    expect(drafts.find(d => d.id === "active")?.lines[0]?.productId).toBe(47);
+    expect(drafts.filter(d => d.id !== "active").map(d => d.lines[0]?.productId)).toEqual([48]);
+
+    await press(shift, "Pay Rp90,000");
+    await press(shift, "Add Tender");
+    await press(shift, "Back to Cart");
+    for (const label of ["Hold Draft", "Resume", "Clear Cart"]) {
+      await press(shift, label);
+      expect(shift.host.querySelector('[role="alert"]')?.textContent).toContain("Finish the payment or remove its tenders first.");
+      expect(lines(shift)[0]).toContain("Kelas Seduh Kopi");
+    }
+  } finally {
+    shift.handle.dispose();
+  }
+});
+
 test("the shift closes only after its paid receipts arrived in ERP", async () => {
   let answer = () => Response.json({}, { status: 503 });
   const shift = await openTestShift({

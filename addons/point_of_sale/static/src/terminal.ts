@@ -566,6 +566,41 @@ export async function terminal(
     else watchServer();
   }
 
+  /** Tenders belong to the cart on screen, so that cart stays until they are used or removed. */
+  function tendersBlock(): boolean {
+    if (tenders.length === 0) return false;
+    setError(new Error(t("Finish the payment or remove its tenders first.")));
+    return true;
+  }
+
+  async function holdActive(): Promise<void> {
+    if (!activeDraft) return;
+    const held: StoredDraft = {
+      ...activeDraft,
+      id: `held:${newRequestId().slice(0, 8)}`,
+      label: activeDraft.partnerName ?? activeDraft.lines[0]?.name ?? activeDraft.cartKey,
+      updatedAtMs: Date.now(),
+    };
+    // Change the screen before waiting for the storage: a second tap must not hold the cart twice.
+    heldDrafts = [held, ...heldDrafts];
+    activeDraft = newEmptyDraft(held.partition);
+    activeQuote = null;
+    activeMemberCard = null;
+    pendingOwnerSwap = null;
+    await storage.putDraft(held);
+  }
+
+  /** Bring a cart to the screen and hold the one that is there. */
+  async function switchCart(draft: StoredDraft): Promise<void> {
+    const held = activeDraft?.lines.length ? holdActive() : null;
+    activeMemberCard = null;
+    pendingOwnerSwap = null;
+    activeDraft = { ...draft, id: "active", updatedAtMs: Date.now() };
+    scheduleQuote(true);
+    await held;
+    await storage.putDraft(activeDraft);
+  }
+
   /**
    * Send a request that changes money or points. When its answer is lost it may have been saved, so it stays
    * on the device and the next attempt repeats it unchanged: the server then answers with the first result.
@@ -666,6 +701,7 @@ export async function terminal(
     if (!activeDraft || submittingPayment) return;
     latestLine = lineKey;
     if (!nextQty.isPositive()) {
+      if (activeDraft.lines.length === 1 && tendersBlock()) return;
       mutateDraft(d => ({ ...d, lines: d.lines.filter(l => l.key !== lineKey) }));
       return;
     }
@@ -1943,17 +1979,8 @@ export async function terminal(
     cartPane.setAttribute("aria-busy", String(quoteUpdating));
     const cartHeadActions = el("div", undefined, "pos-pane-head-actions");
     const holdBtn = button(t("Hold Draft"), () => env.run(async () => {
-      if (!activeDraft || activeDraft.lines.length === 0) return;
-      const pk = currentPartitionKey()!;
-      const held: StoredDraft = {
-        ...activeDraft,
-        id: `held:${newRequestId().slice(0, 8)}`,
-        label: activeDraft.partnerName ?? activeDraft.lines[0]?.name ?? activeDraft.cartKey,
-        updatedAtMs: Date.now(),
-      };
-      await storage.putDraft(held);
-      heldDrafts = [held, ...heldDrafts];
-      activeDraft = newEmptyDraft(pk);
+      if (!activeDraft || activeDraft.lines.length === 0 || tendersBlock()) return;
+      await holdActive();
       await storage.putDraft(activeDraft);
       scheduleQuote();
     }), "pos-btn pos-btn-sm");
@@ -1962,8 +1989,9 @@ export async function terminal(
     if (confirmClearCart && itemCount > 0) {
       const yesClear = button(t("Confirm Clear?"), () => {
         confirmClearCart = false;
-        if (!activeDraft) return;
-        mutateDraft(d => ({ ...d, lines: [], promoCode: "", invoice: false }));
+        if (!activeDraft || tendersBlock()) return;
+        // A new key: the old one can still name a refused receipt in the queue.
+        mutateDraft(d => ({ ...d, cartKey: generateCartKey(activeRegister?.code ?? "pos"), lines: [], promoCode: "", invoice: false }));
       }, "pos-btn pos-btn-sm pos-btn-danger");
       const noClear = button(t("Cancel"), () => {
         confirmClearCart = false;
@@ -1972,7 +2000,7 @@ export async function terminal(
       cartHeadActions.append(yesClear, noClear);
     } else {
       const clearBtn = button(t("Clear Cart"), () => {
-        if (!activeDraft || itemCount === 0) return;
+        if (!activeDraft || itemCount === 0 || tendersBlock()) return;
         confirmClearCart = true;
         render();
       }, "pos-btn pos-btn-sm pos-btn-ghost");
@@ -1993,12 +2021,10 @@ export async function terminal(
         const actGrp = el("div", undefined, "pos-row");
         actGrp.append(
           button(t("Resume"), () => env.run(async () => {
-            const pk = currentPartitionKey()!;
-            await storage.deleteDraft(pk, hd.id);
+            if (!heldDrafts.includes(hd) || tendersBlock()) return;
             heldDrafts = heldDrafts.filter(x => x.id !== hd.id);
-            activeDraft = { ...hd, id: "active", updatedAtMs: Date.now() };
-            await storage.putDraft(activeDraft);
-            scheduleQuote(true);
+            await switchCart(hd);
+            await storage.deleteDraft(hd.partition, hd.id);
           }), "pos-btn pos-btn-sm"),
           button(t("Discard"), () => env.run(async () => {
             const pk = currentPartitionKey()!;
