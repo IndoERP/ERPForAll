@@ -326,9 +326,10 @@ impl AccountMoveLine {
                 sale,
                 head.journal,
                 head.date.or(head.invoice_date),
-                product,
+                &BTreeSet::from([product]),
             )
             .await?
+            .remove(&product)
         {
             assign.insert("account_id".into(), Cell::Id(account));
         }

@@ -406,6 +406,7 @@ impl Fallbacks {
     }
 }
 
+/// The account that a line of each product gets on a document of this company, journal and date.
 pub(crate) async fn propose(
     tx: &mut Transaction,
     env: &Env,
@@ -413,25 +414,23 @@ pub(crate) async fn propose(
     sale: bool,
     journal: Option<i64>,
     date: Option<Date>,
-    product: i64,
-) -> Result<Option<i64>> {
-    let found = product_accounts(tx, env, company, sale, &BTreeSet::from([product])).await?;
-    if let Some(account) = found.get(&product) {
-        return Ok(Some(*account));
+    products: &BTreeSet<i64>,
+) -> Result<BTreeMap<i64, i64>> {
+    let mut found = product_accounts(tx, env, company, sale, products).await?;
+    if found.len() < products.len() {
+        let document = Document {
+            company,
+            sale,
+            journal,
+            date,
+        };
+        if let Some(account) = Fallbacks::default().get(tx, env, document, true).await? {
+            for product in products {
+                found.entry(*product).or_insert(account);
+            }
+        }
     }
-    Fallbacks::default()
-        .get(
-            tx,
-            env,
-            Document {
-                company,
-                sale,
-                journal,
-                date,
-            },
-            true,
-        )
-        .await
+    Ok(found)
 }
 
 fn needs_account(line: &RawVals, default_product_line: bool) -> bool {
