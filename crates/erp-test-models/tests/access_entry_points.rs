@@ -2905,7 +2905,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "hr_payroll/approval.rs::advance",
         1,
-        "Private helper that only upserts the per-company, per-employee, per-year payroll revision counter and adds one to it, with defaults stripped. `_approve_computed` reaches it for the employees of the locked batch after the payroll-manager check; the private `_advance_tax_basis_revision` reaches it for the history addon, which derives company, year and employees from locked historical payslips the reviewer can read.",
+        "Private helper that only upserts the per-company, per-employee, per-year payroll revision counter and adds one to it, with defaults stripped. `_approve_computed` reaches it for the employees of the locked batch after the payroll-manager check; the private `_advance_tax_basis_revision` reaches it for the history addon, which derives company, year and employees from locked historical payslips the reviewer can read, or from the finalized payslips that the caller has just imported with create access.",
     ),
     (
         "hr_payroll/approval.rs::revisions",
