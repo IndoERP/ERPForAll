@@ -32,7 +32,7 @@ async fn stage(tx: &mut Transaction, id: i64, action: &'static str) -> erp_field
 fn position_applicant_subviews_load_with_role_scoped_cv_download() {
     use erp_views::wire::ViewNode;
     run(|| async {
-        let (db, orm) = installed("erp-suite-hr:recruitment:v2", "hr_recruitment").await;
+        let (db, orm) = installed("erp-suite-hr:recruitment:v3", "hr_recruitment").await;
         let company = xid(&db, "base", "main_company").await;
         let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
             .await
@@ -79,7 +79,7 @@ fn position_applicant_subviews_load_with_role_scoped_cv_download() {
 #[test]
 fn hiring_consumes_one_opening_and_creates_one_employee_and_checklist() {
     run(|| async {
-        let (db, orm) = installed("erp-suite-hr:recruitment:v2", "hr_recruitment").await;
+        let (db, orm) = installed("erp-suite-hr:recruitment:v3", "hr_recruitment").await;
         let company = xid(&db, "base", "main_company").await;
         let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
             .await
@@ -96,10 +96,26 @@ fn hiring_consumes_one_opening_and_creates_one_employee_and_checklist() {
         let group = xid(&db, "hr", "group_hr_user").await;
         let officer = recruitment_user(&mut tx, "Hiring officer", company, group).await;
         let outside = recruitment_user(&mut tx, "Second company officer", foreign, group).await;
+        let manager = create(
+            &mut tx,
+            "hr.employee",
+            employee("Warehouse manager", company, None),
+        )
+        .await;
+        let department = create(
+            &mut tx,
+            "hr.department",
+            named("Warehouse").set_cell("manager_id", Cell::Id(manager)),
+        )
+        .await;
+        let seasonal = create(&mut tx, "hr.employee.type", named("Seasonal")).await;
         let id = create(
             &mut tx,
             JOB,
-            named("Warehouse planner").set_cell("company_id", Cell::Id(company)),
+            named("Warehouse planner")
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("department_id", Cell::Id(department))
+                .set_cell("employee_type_id", Cell::Id(seasonal)),
         )
         .await;
         let job = records(&tx, JOB, id);
@@ -122,7 +138,14 @@ fn hiring_consumes_one_opening_and_creates_one_employee_and_checklist() {
                 .await
                 .is_err()
         );
-        let first = create(&mut tx, APP, vals("First candidate")).await;
+        let first = create(
+            &mut tx,
+            APP,
+            vals("First candidate")
+                .set_cell("email", Cell::Str("first@erpforall.example.id".into()))
+                .set_cell("phone", Cell::Str("+62 811 0000 0001".into())),
+        )
+        .await;
         let second = create(&mut tx, APP, vals("Second candidate")).await;
         assert!(
             tx.savepoint(async |tx| stage(tx, first, "action_hire").await)
@@ -215,10 +238,24 @@ fn hiring_consumes_one_opening_and_creates_one_employee_and_checklist() {
                 .int()
                 .unwrap()
         );
-        assert_eq!(
-            employee.cell(&mut tx, "company_id").await.unwrap(),
-            Cell::Id(company)
-        );
+        for (field, expected) in [
+            ("company_id", Cell::Id(company)),
+            ("department_id", Cell::Id(department)),
+            ("parent_id", Cell::Id(manager)),
+            ("employee_type_id", Cell::Id(seasonal)),
+            ("job_title", Cell::Str("Warehouse planner".into())),
+            (
+                "private_email",
+                Cell::Str("first@erpforall.example.id".into()),
+            ),
+            ("private_phone", Cell::Str("+62 811 0000 0001".into())),
+        ] {
+            assert_eq!(
+                employee.cell(&mut tx, field).await.unwrap(),
+                expected,
+                "{field}"
+            );
+        }
         checklist
             .call::<(), ()>(&mut tx, "action_done", ())
             .await
@@ -277,6 +314,213 @@ fn hiring_consumes_one_opening_and_creates_one_employee_and_checklist() {
     });
 }
 
+async fn offered(tx: &mut Transaction, vals: RawVals) -> i64 {
+    let id = create(tx, APP, vals).await;
+    for action in ["action_screen", "action_interview", "action_offer"] {
+        stage(tx, id, action).await.unwrap();
+    }
+    id
+}
+
+/// Hiring somebody who has a record gives that record the new position. A person who left comes
+/// back active and keeps the end of the old contract.
+#[test]
+fn hiring_a_known_person_updates_the_existing_employee() {
+    run(|| async {
+        let (db, orm) = installed("erp-suite-hr:recruitment:v3", "hr_recruitment").await;
+        let company = xid(&db, "base", "main_company").await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let admin = xid(&db, "base", "group_system").await;
+        recruitment_user(&mut tx, "Recruitment administrator", company, admin).await;
+        let group = xid(&db, "hr", "group_hr_user").await;
+        let officer = recruitment_user(&mut tx, "Hiring officer", company, group).await;
+        let currency = cell(&mut tx, "res.company", company, "currency_id").await;
+        let foreign = create(
+            &mut tx,
+            "res.company",
+            named("Second recruitment company").set_cell("currency_id", currency),
+        )
+        .await;
+        let outsider = create(&mut tx, "hr.employee", employee("Outsider", foreign, None)).await;
+        let person = create(
+            &mut tx,
+            "hr.employee",
+            employee("Returning person", company, None).set_cell(
+                "private_email",
+                Cell::Str("own@erpforall.example.id".into()),
+            ),
+        )
+        .await;
+        let contract = create(
+            &mut tx,
+            "hr.employee.version",
+            named("First employment")
+                .set_cell("employee_id", Cell::Id(person))
+                .set_cell("date_start", Cell::Date(date(2025, 1, 1))),
+        )
+        .await;
+        let reason = xid(&db, "hr", "hr_departure_reason_resigned").await;
+        let dialog = create(
+            &mut tx,
+            "hr.departure.wizard",
+            RawVals::new()
+                .set_cell("employee_id", Cell::Id(person))
+                .set_cell("departure_reason_id", Cell::Id(reason))
+                .set_cell("departure_date", Cell::Date(date(2026, 6, 30))),
+        )
+        .await;
+        call(
+            &mut tx,
+            "hr.departure.wizard",
+            dialog,
+            "action_register_departure",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            cell(&mut tx, "hr.employee", person, "active").await,
+            Cell::Bool(false)
+        );
+        let job = create(
+            &mut tx,
+            JOB,
+            named("Planner")
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("no_of_recruitment", Cell::Int(3)),
+        )
+        .await;
+        records(&tx, JOB, job)
+            .call::<(), ()>(&mut tx, "action_open_recruitment", ())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = orm
+            .begin(erp_orm::UserId::new(officer).unwrap())
+            .await
+            .unwrap();
+        let vals = || {
+            named("Returning person")
+                .set_cell("job_id", Cell::Id(job))
+                .set_cell("email", Cell::Str("new@erpforall.example.id".into()))
+                .set_cell("phone", Cell::Str("+62 811 0000 0002".into()))
+        };
+        let back = offered(&mut tx, vals()).await;
+        let application = records(&tx, APP, back);
+        let people = |tx: &Transaction| {
+            tx.env()
+                .with_context([("active_test", Value::Bool(false))])
+                .records("hr.employee")
+                .unwrap()
+        };
+        let all = erp_sdk::prelude::Domain::TRUE;
+        let before = people(&tx).search(&mut tx, &all).await.unwrap().ids();
+        assert!(
+            tx.savepoint(async |tx| {
+                application
+                    .write(
+                        tx,
+                        RawVals::new().set_cell("existing_employee_id", Cell::Id(outsider)),
+                    )
+                    .await?;
+                stage(tx, back, "action_hire").await
+            })
+            .await
+            .is_err()
+        );
+        application
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("existing_employee_id", Cell::Id(person)),
+            )
+            .await
+            .unwrap();
+        stage(&mut tx, back, "action_hire").await.unwrap();
+        assert_eq!(
+            people(&tx).search(&mut tx, &all).await.unwrap().ids(),
+            before
+        );
+        assert_eq!(
+            application.cell(&mut tx, "employee_id").await.unwrap(),
+            Cell::Id(person)
+        );
+        for (field, expected) in [
+            ("active", Cell::Bool(true)),
+            ("departure_date", Cell::Null),
+            ("departure_reason_id", Cell::Null),
+            ("job_id", Cell::Id(job)),
+            ("job_title", Cell::Str("Planner".into())),
+            (
+                "private_email",
+                Cell::Str("own@erpforall.example.id".into()),
+            ),
+            ("private_phone", Cell::Str("+62 811 0000 0002".into())),
+        ] {
+            assert_eq!(
+                cell(&mut tx, "hr.employee", person, field).await,
+                expected,
+                "{field}"
+            );
+        }
+        assert_eq!(
+            terms(&mut tx, contract).await,
+            (Cell::Date(date(2026, 6, 30)), Cell::Str("running".into()))
+        );
+        assert_eq!(
+            cell(&mut tx, JOB, job, "no_of_recruitment").await,
+            Cell::Int(2)
+        );
+        // A later application can hire the same person again.
+        let promoted = offered(
+            &mut tx,
+            vals().set_cell("existing_employee_id", Cell::Id(person)),
+        )
+        .await;
+        stage(&mut tx, promoted, "action_hire").await.unwrap();
+        assert_eq!(
+            cell(&mut tx, APP, promoted, "employee_id").await,
+            Cell::Id(person)
+        );
+        tx.rollback().await.unwrap();
+    });
+}
+
+/// Version 1.0 allowed one application per employee.
+#[test]
+fn an_upgrade_lets_a_second_application_name_the_same_employee() {
+    run(|| async {
+        let (db, orm) = installed("erp-suite-hr:recruitment:v3", "hr_recruitment").await;
+        drop(orm);
+        let client = db.client().await.unwrap();
+        client
+            .batch_execute(
+                "ALTER TABLE hr_applicant ADD CONSTRAINT hr_applicant_hired_employee UNIQUE (employee_id); \
+                 UPDATE ir_module_module SET latest_version = '1.0.0' WHERE name = 'hr_recruitment'",
+            )
+            .await
+            .unwrap();
+        let system = system_for_pool(db.pool().clone());
+        let module = [ModuleName::new("hr_recruitment").unwrap()];
+        let outcome =
+            Box::pin(system.button_immediate_upgrade(&system.system_env(Context::new()), &module))
+                .await
+                .unwrap();
+        assert!(outcome.post_commit.is_clean(), "{:?}", outcome.post_commit);
+        let left: i64 = client
+            .query_one(
+                "SELECT count(*) FROM pg_constraint WHERE conname = 'hr_applicant_hired_employee'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(left, 0);
+    });
+}
+
 async fn with_cv_store(orm: &Orm) -> Orm {
     use erp_addon_base::attachments::{StageRequest, Uploader};
     use erp_sdk::blob::{AttachmentLimits, AttachmentRuntime, MemoryStore};
@@ -316,7 +560,7 @@ async fn with_cv_store(orm: &Orm) -> Orm {
 #[test]
 fn form_intake_and_assigned_interview_have_distinct_access() {
     run(|| async {
-        let (db, orm) = installed("erp-suite-hr:recruitment:v2", "hr_recruitment").await;
+        let (db, orm) = installed("erp-suite-hr:recruitment:v3", "hr_recruitment").await;
         let orm = with_cv_store(&orm).await;
         let company = xid(&db, "base", "main_company").await;
         let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
