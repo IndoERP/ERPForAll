@@ -273,7 +273,10 @@ fn conversion_respects_approved_demand_and_restores_only_an_open_request() {
             .await
             .unwrap();
         let accepted = first.with_env(winner.env().with_company(company).unwrap());
-        let _: () = accepted.call(&mut winner, "button_confirm", ()).await.unwrap();
+        let _: () = accepted
+            .call(&mut winner, "button_confirm", ())
+            .await
+            .unwrap();
         winner.commit().await.unwrap();
         drop(winner);
         let retry = other

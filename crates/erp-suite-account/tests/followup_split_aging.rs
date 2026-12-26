@@ -584,8 +584,12 @@ async fn settled_overdue_installment(tx: &mut Transaction) -> Result<()> {
         .call::<_, ()>(tx, "reconcile", ())
         .await?;
 
-    books.env.records("account.followup.report")?.browse([report])?
-        .call::<_, ()>(tx, "action_compute_overdue", ()).await?;
+    books
+        .env
+        .records("account.followup.report")?
+        .browse([report])?
+        .call::<_, ()>(tx, "action_compute_overdue", ())
+        .await?;
     let f = read_followup(tx, report).await?;
     assert_eq!(f.total_due, dec("50"));
     assert_eq!(f.total_overdue, dec("0"));

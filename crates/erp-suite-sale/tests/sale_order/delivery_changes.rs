@@ -495,10 +495,16 @@ fn a_replaced_return_is_not_sent_a_second_time() {
         let mut tx = sale.inventory().await;
         let reversal = sale.record(&tx, "stock.picking", returned);
         assert!(!flag(&mut tx, &reversal, "can_exchange").await);
-        let retry = reversal.call::<(), Value>(&mut tx, "action_exchange", ()).await.unwrap_err();
+        let retry = reversal
+            .call::<(), Value>(&mut tx, "action_exchange", ())
+            .await
+            .unwrap_err();
         assert_eq!(retry.kind(), ErrorKind::Validation);
         assert!(retry.message().contains("already replaced"), "{retry}");
-        assert_eq!(reversal.related(&mut tx, "return_ids").await.unwrap().ids(), [replacement]);
+        assert_eq!(
+            reversal.related(&mut tx, "return_ids").await.unwrap().ids(),
+            [replacement]
+        );
         tx.commit().await.unwrap();
         drop(tx);
         assert!(!sale.missing().await, "the open replacement sends them");
@@ -527,7 +533,8 @@ fn a_replaced_return_is_not_sent_a_second_time() {
                 ("stock", "link_replacements_to_demand", "1.21"),
                 ("sale_stock", "count_replacements", "1.4"),
             ] {
-                let from = erp_modules::migrations::parse_migration_folder_version(version).unwrap();
+                let from =
+                    erp_modules::migrations::parse_migration_folder_version(version).unwrap();
                 let step = erp_modules::MIGRATIONS
                     .iter()
                     .find(|step| step.addon() == addon && step.name() == name)

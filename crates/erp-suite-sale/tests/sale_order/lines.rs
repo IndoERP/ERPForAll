@@ -194,12 +194,17 @@ fn the_invoice_status_follows_the_lines_and_the_close_flag() {
             "to invoice"
         );
 
-        act(&mut tx, &quotation, "action_close_invoicing").await.unwrap();
+        act(&mut tx, &quotation, "action_close_invoicing")
+            .await
+            .unwrap();
         act(&mut tx, &quotation, "action_cancel").await.unwrap();
         act(&mut tx, &quotation, "action_draft").await.unwrap();
         assert!(!flag(&mut tx, &quotation, "invoicing_closed").await);
         act(&mut tx, &quotation, "action_confirm").await.unwrap();
-        assert_eq!(text(&mut tx, &quotation, "invoice_status").await, "to invoice");
+        assert_eq!(
+            text(&mut tx, &quotation, "invoice_status").await,
+            "to invoice"
+        );
         tx.rollback().await.unwrap();
     });
 }

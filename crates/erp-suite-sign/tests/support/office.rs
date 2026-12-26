@@ -659,7 +659,10 @@ pub(super) async fn filing_waits_for_its_folder(office: &Office<'_>) {
         tx.rollback().await.unwrap();
         moved
     };
-    assert_eq!(hide(office.sender).await.unwrap_err().kind(), ErrorKind::Access);
+    assert_eq!(
+        hide(office.sender).await.unwrap_err().kind(),
+        ErrorKind::Access
+    );
     let open = "A signing request of this file is not finished";
     let error = hide(office.admin).await.unwrap_err().to_string();
     assert!(error.contains(open), "{error}");
@@ -716,7 +719,9 @@ pub(super) async fn filing_waits_for_its_folder(office: &Office<'_>) {
         source.document
     );
     assert_eq!((filed.get::<_, i64>(0), filed.get::<_, i64>(1)), (4, 2));
-    hide(office.admin).await.expect("both requests are finished");
+    hide(office.admin)
+        .await
+        .expect("both requests are finished");
 }
 
 /// A mail server that is busy gets five attempts with growing waits, then the request says that

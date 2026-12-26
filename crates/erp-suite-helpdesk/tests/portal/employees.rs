@@ -413,10 +413,16 @@ fn a_manager_opens_the_helpdesk_forms_and_sees_agents_without_reading_their_acco
         ] {
             let mut views = vec![Value::list([Value::False, Value::str("form")])];
             if model == "helpdesk.incoming" {
-                views.extend(["list", "search"].map(|kind| Value::list([Value::False, Value::str(kind)])));
+                views.extend(
+                    ["list", "search"].map(|kind| Value::list([Value::False, Value::str(kind)])),
+                );
             }
             erp_addon_web::metadata_test_support::test_get_views(
-                &tx.env(), &mut tx, model, views, 32 * 1024 * 1024,
+                &tx.env(),
+                &mut tx,
+                model,
+                views,
+                32 * 1024 * 1024,
             )
             .await
             .unwrap();
@@ -433,8 +439,12 @@ fn a_manager_opens_the_helpdesk_forms_and_sees_agents_without_reading_their_acco
         assert_eq!(names.len(), 2);
         for (id, name) in [(w.agent.0, "agent"), (other, "other")] {
             assert!(names.contains(&json!({"id": id, "display_name": name})));
-            assert!(!browse(&tx, "res.users", id)
-                .has_access(&mut tx, Operation::Read).await.unwrap());
+            assert!(
+                !browse(&tx, "res.users", id)
+                    .has_access(&mut tx, Operation::Read)
+                    .await
+                    .unwrap()
+            );
         }
     });
 }
@@ -556,8 +566,12 @@ fn only_members_and_managers_read_the_tickets_of_a_private_team() {
         tx.commit().await.unwrap();
         drop(tx);
         let mut tx = start(&w.orm, w.agent.0).await;
-        assert!(!browse(&tx, "mail.message", private.message_id)
-            .has_access(&mut tx, Operation::Read).await.unwrap());
+        assert!(
+            !browse(&tx, "mail.message", private.message_id)
+                .has_access(&mut tx, Operation::Read)
+                .await
+                .unwrap()
+        );
         drop(tx);
 
         let mut tx = start(&w.orm, manager).await;
@@ -629,7 +643,12 @@ fn making_a_team_private_and_removing_a_member_stop_their_ticket_notifications()
         drop(tx);
 
         let mut tx = start(&w.orm, member.0).await;
-        assert!(comment(&mut tx, ticket).await.notified_partner_ids.contains(&manager.1));
+        assert!(
+            comment(&mut tx, ticket)
+                .await
+                .notified_partner_ids
+                .contains(&manager.1)
+        );
         tx.commit().await.unwrap();
         drop(tx);
 

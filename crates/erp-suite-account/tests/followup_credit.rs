@@ -422,58 +422,99 @@ async fn exercise(tx: &mut Transaction) -> Result<()> {
             report.cell(tx, "next_reminder_date").await?,
             Cell::Date(shift(today, 7))
         );
-        report.call::<_, ()>(tx, "action_compute_overdue", ()).await?;
+        report
+            .call::<_, ()>(tx, "action_compute_overdue", ())
+            .await?;
         assert_eq!(report.cell(tx, "status").await?, text("no_action_needed"));
         assert_eq!(report.cell(tx, "summary").await?, text(&e.summary));
         assert_eq!(
             report.cell(tx, "reminder_log").await?,
-            text(&format!("Reminder logged on {today} — Net Overdue: {}", e.total_overdue))
+            text(&format!(
+                "Reminder logged on {today} — Net Overdue: {}",
+                e.total_overdue
+            ))
         );
     }
     let reminder_log = report.cell(tx, "reminder_log").await?;
-    let refused = report.write(tx, RawVals::new().set_cell("reminder_log", Cell::Null)).await;
+    let refused = report
+        .write(tx, RawVals::new().set_cell("reminder_log", Cell::Null))
+        .await;
     assert!(refused.unwrap_err().message().contains("reminder_log"));
     // Changing the next date or reaching a higher level brings the customer back.
-    for (date, status) in [(today, "in_need_of_action"), (shift(today, 7), "no_action_needed")] {
-        report.write(tx, RawVals::new().set_cell("next_reminder_date", Cell::Date(date))).await?;
+    for (date, status) in [
+        (today, "in_need_of_action"),
+        (shift(today, 7), "no_action_needed"),
+    ] {
+        report
+            .write(
+                tx,
+                RawVals::new().set_cell("next_reminder_date", Cell::Date(date)),
+            )
+            .await?;
         assert_eq!(report.cell(tx, "status").await?, text(status));
     }
     let higher = create(
-        tx, &env, "account.followup.level",
+        tx,
+        &env,
+        "account.followup.level",
         RawVals::new()
             .set_cell("name", text("Second reminder"))
             .set_cell("delay", Cell::Int(10))
             .set_cell("company_id", Cell::Id(company)),
-    ).await?;
+    )
+    .await?;
     let customer = customer(tx, &env, "New overdue customer", receivable).await?;
-    post_invoice(tx, &env, sale(customer, "25", shift(today, -40), shift(today, -10))).await?;
-    let refresh = env.records("account.followup.refresh")?
-        .create(tx, vec![RawVals::new().set_cell("company_id", Cell::Id(company))]).await?;
+    post_invoice(
+        tx,
+        &env,
+        sale(customer, "25", shift(today, -40), shift(today, -10)),
+    )
+    .await?;
+    let refresh = env
+        .records("account.followup.refresh")?
+        .create(
+            tx,
+            vec![RawVals::new().set_cell("company_id", Cell::Id(company))],
+        )
+        .await?;
     for _ in 0..2 {
         refresh.call::<_, Value>(tx, "action_refresh", ()).await?;
-        let added = env.records("account.followup.report")?
-            .search(tx, &Domain::field("partner_id")?.eq(customer)).await?;
+        let added = env
+            .records("account.followup.report")?
+            .search(tx, &Domain::field("partner_id")?.eq(customer))
+            .await?;
         assert_eq!(added.len(), 1);
         assert_eq!(added.cell(tx, "total_overdue").await?, amount("25"));
         assert_eq!(added.cell(tx, "as_of").await?, Cell::Date(today));
-        assert_eq!(report.cell(tx, "followup_level_id").await?, Cell::Id(higher));
+        assert_eq!(
+            report.cell(tx, "followup_level_id").await?,
+            Cell::Id(higher)
+        );
         assert_eq!(report.cell(tx, "status").await?, text("in_need_of_action"));
         assert_eq!(report.cell(tx, "reminder_log").await?, reminder_log);
     }
     // Older installations could have separate reports on a company and its contact.
     let contact = create(
-        tx, &env, "res.partner",
-        RawVals::new().set_cell("name", text("Billing")).set_cell("parent_id", Cell::Id(p)),
-    ).await?;
+        tx,
+        &env,
+        "res.partner",
+        RawVals::new()
+            .set_cell("name", text("Billing"))
+            .set_cell("parent_id", Cell::Id(p)),
+    )
+    .await?;
     tx.flush().await?;
-    let archived: i64 = tx.query(
-        "INSERT INTO account_followup_report
+    let archived: i64 = tx
+        .query(
+            "INSERT INTO account_followup_report
          (name, partner_id, company_id, active, status, summary, last_reminder_date)
          VALUES ('Prior', $1, $2, true, 'no_action_needed',
                  E'Previous statement\\n[Reminder logged on 2024-01-01 — Net Overdue: 10]', $3)
          RETURNING id::int8",
-        &[&contact, &company, &shift(today, -1)],
-    ).await?[0].get(0);
+            &[&contact, &company, &shift(today, -1)],
+        )
+        .await?[0]
+        .get(0);
     let prior = erp_sdk::migrations::SemverVersion::new(1, 50, 0);
     for _ in 0..2 {
         erp_addon_account::followup::merge_followup_reports(tx, &prior).await?;
@@ -484,7 +525,10 @@ async fn exercise(tx: &mut Transaction) -> Result<()> {
         ).await?;
         assert!(!rows[0].get::<_, bool>(0));
         assert_eq!(rows[0].get::<_, String>(1), "Previous statement");
-        assert_eq!(rows[0].get::<_, String>(2), "Reminder logged on 2024-01-01 — Net Overdue: 10");
+        assert_eq!(
+            rows[0].get::<_, String>(2),
+            "Reminder logged on 2024-01-01 — Net Overdue: 10"
+        );
         assert_eq!(report.cell(tx, "reminder_log").await?, reminder_log);
     }
     Ok(())

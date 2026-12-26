@@ -313,8 +313,13 @@ fn portal_customer_reviews_and_signs_only_their_sent_quotation_once() {
         else {
             panic!("expected list")
         };
-        assert!(index["items"].as_array().unwrap().iter().all(|item| item["id"] != qid));
-
+        assert!(
+            index["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["id"] != qid)
+        );
     });
 }
 
@@ -519,7 +524,10 @@ fn quotation_workflow(automatic: bool) {
                 ErrorKind::UserError,
                 "needs another review",
             );
-            assert_eq!(confirmed.cell(&mut tx, "amount_total").await.unwrap(), approved);
+            assert_eq!(
+                confirmed.cell(&mut tx, "amount_total").await.unwrap(),
+                approved
+            );
             assert_eq!(line.cell(&mut tx, "discount").await.unwrap(), number(9));
         }
         let extra = discount(10)
@@ -530,11 +538,19 @@ fn quotation_workflow(automatic: bool) {
                 &mut tx,
                 &confirmed,
                 RawVals::new().set_commands("order_line", [Command::create(extra)]),
-            ).await,
+            )
+            .await,
             ErrorKind::UserError,
             "needs another review",
         );
-        assert_eq!(confirmed.related(&mut tx, "order_line").await.unwrap().ids(), line.ids());
+        assert_eq!(
+            confirmed
+                .related(&mut tx, "order_line")
+                .await
+                .unwrap()
+                .ids(),
+            line.ids()
+        );
         write(&mut tx, &line, discount(5)).await.unwrap();
         assert_eq!(line.cell(&mut tx, "discount").await.unwrap(), number(5));
         assert!(

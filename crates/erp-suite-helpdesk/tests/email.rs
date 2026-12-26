@@ -211,7 +211,10 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
         // The agent who must verify the sender sees the address, and nobody can change it.
         let sender = Cell::Str("reporter@example.org".into());
         assert_eq!(record.cell(&mut tx, "email_from").await.unwrap(), sender);
-        assert_eq!(record.cell(&mut tx, "customer_replied").await.unwrap(), Cell::Bool(false));
+        assert_eq!(
+            record.cell(&mut tx, "customer_replied").await.unwrap(),
+            Cell::Bool(false)
+        );
         let forged = RawVals::new().set_cell("email_from", Cell::Str("a@example.org".into()));
         let refused = tx
             .savepoint(async |tx| record.write(tx, forged).await)
@@ -480,26 +483,60 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
             &mut tx,
             "helpdesk.ticket",
             named("Printer offline").set_cell("team_id", Cell::Id(team)),
-        ).await;
-        let fresh = tx.env().records("helpdesk.ticket").unwrap().browse([opened]).unwrap();
+        )
+        .await;
+        let fresh = tx
+            .env()
+            .records("helpdesk.ticket")
+            .unwrap()
+            .browse([opened])
+            .unwrap();
         for (key, replied) in [("4/8", false), ("4/11", true)] {
-            let incoming: i64 = tx.query(
-                "SELECT id::bigint FROM helpdesk_incoming WHERE delivery_key=$1",
-                &[&key],
-            ).await.unwrap()[0].get(0);
-            review.write(&mut tx, choose(opened).set_cell("incoming_id", Cell::Id(incoming))).await.unwrap();
-            review.call::<_, Value>(&mut tx, "action_publish", ()).await.unwrap();
-            assert_eq!(fresh.cell(&mut tx, "customer_replied").await.unwrap(), Cell::Bool(replied));
-            let refused = tx.savepoint(async |tx| review.call::<_, Value>(tx, "action_publish", ()).await).await.unwrap_err();
+            let incoming: i64 = tx
+                .query(
+                    "SELECT id::bigint FROM helpdesk_incoming WHERE delivery_key=$1",
+                    &[&key],
+                )
+                .await
+                .unwrap()[0]
+                .get(0);
+            review
+                .write(
+                    &mut tx,
+                    choose(opened).set_cell("incoming_id", Cell::Id(incoming)),
+                )
+                .await
+                .unwrap();
+            review
+                .call::<_, Value>(&mut tx, "action_publish", ())
+                .await
+                .unwrap();
+            assert_eq!(
+                fresh.cell(&mut tx, "customer_replied").await.unwrap(),
+                Cell::Bool(replied)
+            );
+            let refused = tx
+                .savepoint(async |tx| review.call::<_, Value>(tx, "action_publish", ()).await)
+                .await
+                .unwrap_err();
             assert!(refused.message().contains("already been processed"));
             tx.flush().await.unwrap();
-            tx.execute("UPDATE helpdesk_ticket SET customer_replied=false WHERE id=$1", &[&opened]).await.unwrap();
-            let migration = include_str!("../../../addons/helpdesk/migrations/1.10/post-tickets.sql");
+            tx.execute(
+                "UPDATE helpdesk_ticket SET customer_replied=false WHERE id=$1",
+                &[&opened],
+            )
+            .await
+            .unwrap();
+            let migration =
+                include_str!("../../../addons/helpdesk/migrations/1.10/post-tickets.sql");
             for step in migration.split_inclusive(";\n") {
                 tx.execute(step, &[]).await.unwrap();
             }
             tx.invalidate_all().await.unwrap();
-            assert_eq!(fresh.cell(&mut tx, "customer_replied").await.unwrap(), Cell::Bool(replied));
+            assert_eq!(
+                fresh.cell(&mut tx, "customer_replied").await.unwrap(),
+                Cell::Bool(replied)
+            );
         }
         assert!(waiting(&mut tx).await.is_empty());
         let ticket = tx

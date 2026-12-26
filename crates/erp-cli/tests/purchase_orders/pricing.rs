@@ -1064,16 +1064,30 @@ async fn quotation_action(tx: &mut Transaction, record: &Records, action: &'stat
     let Value::Json(result) = record.call(tx, action, ()).await.unwrap() else {
         panic!("expected a quotation action");
     };
-    record.env().records("purchase.order").unwrap().browse([result["res_id"].as_i64().unwrap()]).unwrap()
+    record
+        .env()
+        .records("purchase.order")
+        .unwrap()
+        .browse([result["res_id"].as_i64().unwrap()])
+        .unwrap()
 }
 
 async fn alternative(tx: &mut Transaction, po: &Records, vendor: i64) -> Records {
-    let wizard = po.env().records("purchase.alternative.wizard").unwrap()
-        .create(tx, vec![RawVals::new()
-            .set_cell("origin_po_id", Cell::Id(po.ids()[0]))
-            .set_cell("partner_id", Cell::Id(vendor))
-            .set_cell("copy_products", Cell::Bool(true))])
-        .await.unwrap();
+    let wizard = po
+        .env()
+        .records("purchase.alternative.wizard")
+        .unwrap()
+        .create(
+            tx,
+            vec![
+                RawVals::new()
+                    .set_cell("origin_po_id", Cell::Id(po.ids()[0]))
+                    .set_cell("partner_id", Cell::Id(vendor))
+                    .set_cell("copy_products", Cell::Bool(true)),
+            ],
+        )
+        .await
+        .unwrap();
     quotation_action(tx, &wizard, "action_create_alternative").await
 }
 
@@ -1084,43 +1098,142 @@ fn blanket_orders_are_valid_for_one_vendor_and_only_the_remaining_quantities() {
         let mut tx = w.orm.begin(SUPERUSER_ID).await.unwrap();
         let tx = &mut tx;
         let env = tx.env().with_company(w.main).unwrap();
-        let other = made(tx, w.main, "res.partner", RawVals::new().set_cell("name", text("Other supplier"))).await;
+        let other = made(
+            tx,
+            w.main,
+            "res.partner",
+            RawVals::new().set_cell("name", text("Other supplier")),
+        )
+        .await;
         let eur = foreign(tx, w.main, "EUR", "2").await;
-        let agreement = env.records("purchase.requisition").unwrap().create(tx, vec![
-            RawVals::new().set_cell("currency_id", Cell::Id(eur))
-                .set_commands("line_ids", [
-                    Command::Create(line_vals(w.k.nut).set_cell("product_qty", decimal("20")).set_cell("price_unit", decimal("9"))),
-                    Command::Create(line_vals(w.k.bolt).set_cell("product_qty", decimal("2"))),
-                ]),
-        ]).await.unwrap();
+        let agreement = env
+            .records("purchase.requisition")
+            .unwrap()
+            .create(
+                tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("currency_id", Cell::Id(eur))
+                        .set_commands(
+                            "line_ids",
+                            [
+                                Command::Create(
+                                    line_vals(w.k.nut)
+                                        .set_cell("product_qty", decimal("20"))
+                                        .set_cell("price_unit", decimal("9")),
+                                ),
+                                Command::Create(
+                                    line_vals(w.k.bolt).set_cell("product_qty", decimal("2")),
+                                ),
+                            ],
+                        ),
+                ],
+            )
+            .await
+            .unwrap();
         let vendor = |id| RawVals::new().set_cell("vendor_id", Cell::Id(id));
         let link = || RawVals::new().set_cell("requisition_id", Cell::Id(agreement.ids()[0]));
         let (po, _) = draft(tx, &w, vec![line_vals(w.k.nut)]).await;
-        refused(write(tx, &po, link()).await, ErrorKind::Validation, &["confirmed"]);
-        refused(act(tx, &agreement, "action_confirm").await, ErrorKind::Validation, &["Vendor"]);
+        refused(
+            write(tx, &po, link()).await,
+            ErrorKind::Validation,
+            &["confirmed"],
+        );
+        refused(
+            act(tx, &agreement, "action_confirm").await,
+            ErrorKind::Validation,
+            &["Vendor"],
+        );
         write(tx, &agreement, vendor(w.k.vendor)).await.unwrap();
-        refused(write(tx, &agreement, RawVals::new().set_commands("line_ids", [
-            Command::Create(line_vals(w.k.nut))
-        ])).await, ErrorKind::Validation, &["only once"]);
+        refused(
+            write(
+                tx,
+                &agreement,
+                RawVals::new().set_commands("line_ids", [Command::Create(line_vals(w.k.nut))]),
+            )
+            .await,
+            ErrorKind::Validation,
+            &["only once"],
+        );
         act(tx, &agreement, "action_confirm").await.unwrap();
-        refused(write(tx, &agreement, vendor(other)).await, ErrorKind::Validation, &["vendor_id"]);
-        refused(write(tx, &agreement, RawVals::new().set_cell("currency_id", Cell::Id(eur))).await, ErrorKind::Validation, &["currency_id"]);
+        refused(
+            write(tx, &agreement, vendor(other)).await,
+            ErrorKind::Validation,
+            &["vendor_id"],
+        );
+        refused(
+            write(
+                tx,
+                &agreement,
+                RawVals::new().set_cell("currency_id", Cell::Id(eur)),
+            )
+            .await,
+            ErrorKind::Validation,
+            &["currency_id"],
+        );
         let start = |date| RawVals::new().set_cell("date_start", date);
-        write(tx, &agreement, start(Cell::Date(Date::from_ymd(2099,1,1).unwrap()))).await.unwrap();
-        refused(agreement.call::<_, Value>(tx, "action_create_rfq", ()).await, ErrorKind::Validation, &["2099-01-01"]);
-        write(tx, &agreement, start(Cell::Null).set_cell("date_end", Cell::Date(Date::from_ymd(2000,1,1).unwrap()))).await.unwrap();
-        refused(write(tx, &po, link()).await, ErrorKind::Validation, &["2000-01-01"]);
-        write(tx, &agreement, RawVals::new().set_cell("date_end", Cell::Null)).await.unwrap();
+        write(
+            tx,
+            &agreement,
+            start(Cell::Date(Date::from_ymd(2099, 1, 1).unwrap())),
+        )
+        .await
+        .unwrap();
+        refused(
+            agreement
+                .call::<_, Value>(tx, "action_create_rfq", ())
+                .await,
+            ErrorKind::Validation,
+            &["2099-01-01"],
+        );
+        write(
+            tx,
+            &agreement,
+            start(Cell::Null).set_cell("date_end", Cell::Date(Date::from_ymd(2000, 1, 1).unwrap())),
+        )
+        .await
+        .unwrap();
+        refused(
+            write(tx, &po, link()).await,
+            ErrorKind::Validation,
+            &["2000-01-01"],
+        );
+        write(
+            tx,
+            &agreement,
+            RawVals::new().set_cell("date_end", Cell::Null),
+        )
+        .await
+        .unwrap();
 
         let called = quotation_action(tx, &agreement, "action_create_rfq").await;
         assert_eq!(cell(tx, &called, "currency_id").await, Cell::Id(eur));
-        refused(write(tx, &called, RawVals::new().set_cell("partner_id", Cell::Id(other))).await, ErrorKind::Validation, &["vendor"]);
+        refused(
+            write(
+                tx,
+                &called,
+                RawVals::new().set_cell("partner_id", Cell::Id(other)),
+            )
+            .await,
+            ErrorKind::Validation,
+            &["vendor"],
+        );
         let alt = alternative(tx, &called, other).await;
         assert_eq!(cell(tx, &alt, "requisition_id").await, Cell::Null);
         for action in ["action_done", "action_cancel"] {
-            refused(act(tx, &agreement, action).await, ErrorKind::Validation, &["open quotations"]);
+            refused(
+                act(tx, &agreement, action).await,
+                ErrorKind::Validation,
+                &["open quotations"],
+            );
         }
-        refused(agreement.call::<_, Value>(tx, "action_create_rfq", ()).await, ErrorKind::Validation, &["No quantity"]);
+        refused(
+            agreement
+                .call::<_, Value>(tx, "action_create_rfq", ())
+                .await,
+            ErrorKind::Validation,
+            &["No quantity"],
+        );
         let nut = lines_of(tx, &[w.main], &called).await.remove(0);
         write(tx, &nut, quantity("5")).await.unwrap();
         let second = quotation_action(tx, &agreement, "action_create_rfq").await;
@@ -1129,9 +1242,22 @@ fn blanket_orders_are_valid_for_one_vendor_and_only_the_remaining_quantities() {
         assert_eq!(num(tx, &lines[0], "product_qty").await, dec("15"));
         act(tx, &second, "button_cancel").await.unwrap();
         act(tx, &called, "button_confirm").await.unwrap();
-        refused(write(tx, &called, RawVals::new().set_cell("requisition_id", Cell::Null)).await, ErrorKind::Validation, &["requisition_id"]);
+        refused(
+            write(
+                tx,
+                &called,
+                RawVals::new().set_cell("requisition_id", Cell::Null),
+            )
+            .await,
+            ErrorKind::Validation,
+            &["requisition_id"],
+        );
         act(tx, &agreement, "action_done").await.unwrap();
-        refused(act(tx, &second, "button_draft").await, ErrorKind::Validation, &["confirmed"]);
+        refused(
+            act(tx, &second, "button_draft").await,
+            ErrorKind::Validation,
+            &["confirmed"],
+        );
     });
 }
 
@@ -1142,15 +1268,40 @@ fn a_call_for_tenders_can_issue_the_same_items_to_different_vendors() {
         let mut tx = w.orm.begin(SUPERUSER_ID).await.unwrap();
         let tx = &mut tx;
         let env = tx.env().with_company(w.main).unwrap();
-        let other = made(tx, w.main, "res.partner", RawVals::new().set_cell("name", text("Other supplier"))).await;
-        let agreement = env.records("purchase.requisition").unwrap().create(tx, vec![
-            RawVals::new()
-                .set_cell("requisition_type", text("purchase_template"))
-                .set_commands("line_ids", [Command::Create(line_vals(w.k.nut).set_cell("product_qty", decimal("20")))]),
-        ]).await.unwrap();
+        let other = made(
+            tx,
+            w.main,
+            "res.partner",
+            RawVals::new().set_cell("name", text("Other supplier")),
+        )
+        .await;
+        let agreement = env
+            .records("purchase.requisition")
+            .unwrap()
+            .create(
+                tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("requisition_type", text("purchase_template"))
+                        .set_commands(
+                            "line_ids",
+                            [Command::Create(
+                                line_vals(w.k.nut).set_cell("product_qty", decimal("20")),
+                            )],
+                        ),
+                ],
+            )
+            .await
+            .unwrap();
         act(tx, &agreement, "action_confirm").await.unwrap();
         for vendor in [w.k.vendor, other] {
-            write(tx, &agreement, RawVals::new().set_cell("vendor_id", Cell::Id(vendor))).await.unwrap();
+            write(
+                tx,
+                &agreement,
+                RawVals::new().set_cell("vendor_id", Cell::Id(vendor)),
+            )
+            .await
+            .unwrap();
             let order = quotation_action(tx, &agreement, "action_create_rfq").await;
             assert_eq!(cell(tx, &order, "partner_id").await, Cell::Id(vendor));
             let line = lines_of(tx, &[w.main], &order).await.remove(0);
@@ -1167,34 +1318,86 @@ fn selecting_an_agreement_prices_the_form_and_saved_lines_in_order_units_and_cur
         let tx = &mut tx;
         let env = tx.env().with_company(w.main).unwrap();
         let eur = foreign(tx, w.main, "EUR", "2").await;
-        let agreement = env.records("purchase.requisition").unwrap().create(tx, vec![
-            RawVals::new().set_cell("currency_id", Cell::Id(eur))
-                .set_cell("vendor_id", Cell::Id(w.k.vendor))
-                .set_commands("line_ids", [
-                    Command::Create(line_vals(w.k.nut).set_cell("product_qty", decimal("30")).set_cell("price_unit", decimal("9"))),
-                    Command::Create(line_vals(w.k.bolt).set_cell("product_qty", decimal("2"))
-                        .set_cell("product_uom_id", Cell::Id(w.k.dozen))
-                        .set_cell("price_unit", decimal("96"))),
-                ]),
-        ]).await.unwrap();
+        let agreement = env
+            .records("purchase.requisition")
+            .unwrap()
+            .create(
+                tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("currency_id", Cell::Id(eur))
+                        .set_cell("vendor_id", Cell::Id(w.k.vendor))
+                        .set_commands(
+                            "line_ids",
+                            [
+                                Command::Create(
+                                    line_vals(w.k.nut)
+                                        .set_cell("product_qty", decimal("30"))
+                                        .set_cell("price_unit", decimal("9")),
+                                ),
+                                Command::Create(
+                                    line_vals(w.k.bolt)
+                                        .set_cell("product_qty", decimal("2"))
+                                        .set_cell("product_uom_id", Cell::Id(w.k.dozen))
+                                        .set_cell("price_unit", decimal("96")),
+                                ),
+                            ],
+                        ),
+                ],
+            )
+            .await
+            .unwrap();
         act(tx, &agreement, "action_confirm").await.unwrap();
         let id = agreement.ids()[0];
-        let (po, lines) = draft(tx, &w, vec![line_vals(w.k.nut).set_cell("product_qty", decimal("12"))]).await;
+        let (po, lines) = draft(
+            tx,
+            &w,
+            vec![line_vals(w.k.nut).set_cell("product_qty", decimal("12"))],
+        )
+        .await;
         let nut = &lines[0];
         let shown = preview(tx, &po, "requisition_id", Value::Int(id)).await;
         assert_eq!(shown[&nut.ids()[0]]["price_unit"], number("4.5"));
-        write(tx, &po, RawVals::new().set_cell("requisition_id", Cell::Id(id))).await.unwrap();
+        write(
+            tx,
+            &po,
+            RawVals::new().set_cell("requisition_id", Cell::Id(id)),
+        )
+        .await
+        .unwrap();
         assert_eq!(priced(tx, nut).await, p("4.5", "0", "54"));
         assert_eq!(cell(tx, nut, "selected_seller_id").await, Cell::Null);
-        let bolt = env.records("purchase.order.line").unwrap().create(tx, vec![
-            line_vals(w.k.bolt).set_cell("order_id", Cell::Id(po.ids()[0]))
-                .set_cell("uom_id", Cell::Id(w.k.unit)).set_cell("product_qty", decimal("3"))
-        ]).await.unwrap();
+        let bolt = env
+            .records("purchase.order.line")
+            .unwrap()
+            .create(
+                tx,
+                vec![
+                    line_vals(w.k.bolt)
+                        .set_cell("order_id", Cell::Id(po.ids()[0]))
+                        .set_cell("uom_id", Cell::Id(w.k.unit))
+                        .set_cell("product_qty", decimal("3")),
+                ],
+            )
+            .await
+            .unwrap();
         assert_eq!(priced(tx, &bolt).await, p("4", "0", "12"));
-        write(tx, &po, RawVals::new().set_cell("currency_id", Cell::Id(eur))).await.unwrap();
+        write(
+            tx,
+            &po,
+            RawVals::new().set_cell("currency_id", Cell::Id(eur)),
+        )
+        .await
+        .unwrap();
         assert_eq!(priced(tx, nut).await, p("9", "0", "108"));
         assert_eq!(priced(tx, &bolt).await, p("8", "0", "24"));
-        write(tx, &po, RawVals::new().set_cell("requisition_id", Cell::Null)).await.unwrap();
+        write(
+            tx,
+            &po,
+            RawVals::new().set_cell("requisition_id", Cell::Null),
+        )
+        .await
+        .unwrap();
         assert_eq!(priced(tx, nut).await, p("6", "10", "64.8"));
     });
 }
@@ -1205,31 +1408,67 @@ fn only_the_winning_order_can_cancel_its_open_alternatives() {
         let w = world().await;
         let mut tx = w.orm.begin(SUPERUSER_ID).await.unwrap();
         let tx = &mut tx;
-        let other = made(tx, w.main, "res.partner", RawVals::new().set_cell("name", text("Other supplier"))).await;
+        let other = made(
+            tx,
+            w.main,
+            "res.partner",
+            RawVals::new().set_cell("name", text("Other supplier")),
+        )
+        .await;
         let (winner, _) = draft(tx, &w, vec![line_vals(w.k.nut)]).await;
         let (unrelated, _) = draft(tx, &w, vec![line_vals(w.k.nut)]).await;
         let open = alternative(tx, &winner, other).await;
         let placed = alternative(tx, &winner, other).await;
         let key = cell(tx, &winner, "rfq_group_key").await;
-        refused(write(tx, &unrelated, RawVals::new().set_cell("rfq_group_key", key)).await, ErrorKind::Validation, &["rfq_group_key"]);
-        refused(act(tx, &winner, "action_cancel_alternatives").await, ErrorKind::Validation, &["Confirm"]);
+        refused(
+            write(
+                tx,
+                &unrelated,
+                RawVals::new().set_cell("rfq_group_key", key),
+            )
+            .await,
+            ErrorKind::Validation,
+            &["rfq_group_key"],
+        );
+        refused(
+            act(tx, &winner, "action_cancel_alternatives").await,
+            ErrorKind::Validation,
+            &["Confirm"],
+        );
         act(tx, &placed, "button_confirm").await.unwrap();
         act(tx, &winner, "button_confirm").await.unwrap();
-        assert_eq!(cell(tx, &winner, "has_open_alternatives").await, Cell::Bool(true));
+        assert_eq!(
+            cell(tx, &winner, "has_open_alternatives").await,
+            Cell::Bool(true)
+        );
         assert_eq!(cell(tx, &winner, "alternative_count").await, Cell::Int(2));
         for _ in 0..2 {
-            act(tx, &winner, "action_cancel_alternatives").await.unwrap();
+            act(tx, &winner, "action_cancel_alternatives")
+                .await
+                .unwrap();
             assert_eq!(state(tx, &open).await, "cancel");
             assert_eq!(state(tx, &unrelated).await, "draft");
             assert_eq!(state(tx, &placed).await, "purchase");
             assert_eq!(state(tx, &winner).await, "purchase");
         }
-        assert_eq!(cell(tx, &winner, "has_open_alternatives").await, Cell::Bool(false));
+        assert_eq!(
+            cell(tx, &winner, "has_open_alternatives").await,
+            Cell::Bool(false)
+        );
         assert_eq!(cell(tx, &winner, "alternative_count").await, Cell::Int(1));
-        let Value::Json(result) = winner.call(tx, "action_compare_alternatives", ()).await.unwrap() else {
+        let Value::Json(result) = winner
+            .call(tx, "action_compare_alternatives", ())
+            .await
+            .unwrap()
+        else {
             panic!("expected a comparison");
         };
-        let ids: BTreeSet<i64> = result["domain"][0][2].as_array().unwrap().iter().map(|id| id.as_i64().unwrap()).collect();
+        let ids: BTreeSet<i64> = result["domain"][0][2]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_i64().unwrap())
+            .collect();
         assert_eq!(ids, BTreeSet::from([winner.ids()[0], placed.ids()[0]]));
     });
 }
@@ -1334,7 +1573,11 @@ fn an_agreed_or_approved_price_stays_on_its_rfq() {
             p("2.5", "0", "10"),
             "without an agreed price the line costs what the product does"
         );
-        assert_ne!(requested.ids(), called.ids(), "a request does not consume an unrelated agreement");
+        assert_ne!(
+            requested.ids(),
+            called.ids(),
+            "a request does not consume an unrelated agreement"
+        );
         found.extend(lines_of(tx, &[w.main], &requested).await);
         assert_eq!(found.len(), 2);
         let upgrade = erp_modules::migrations::MIGRATIONS
