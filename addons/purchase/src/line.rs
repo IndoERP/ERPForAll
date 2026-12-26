@@ -1379,6 +1379,30 @@ async fn other_row(tx: &mut Transaction, line: &Records, row: Option<i64>) -> Re
     Ok(former.is_some() && former != row)
 }
 
+/// Whether the saved line `id`, priced by hand in `currency`, still has the price of its purchase
+/// agreement or approved request. Both are in the company currency, so in another one the price
+/// was converted before; a price typed over the agreed one is like any other set by hand.
+async fn agreed_in(tx: &mut Transaction, id: i64, currency: i64) -> Result<bool> {
+    tx.flush().await?;
+    let rows = tx
+        .query(
+            "SELECT 1 FROM purchase_order_line l
+             JOIN purchase_order o ON o.id=l.order_id
+             JOIN res_company c ON c.id=o.company_id
+             LEFT JOIN purchase_request_line r ON r.id=l.request_line_id
+             LEFT JOIN purchase_requisition_line a
+               ON a.requisition_id=o.requisition_id AND a.product_id=l.product_id
+             WHERE l.id=$1::int8 AND l.price_unit>0 AND l.technical_price_unit=0
+               AND COALESCE(r.id, a.id) IS NOT NULL
+               AND (l.price_unit IN (r.price_unit, a.price_unit) OR r.uom_id<>l.uom_id
+                    OR c.currency_id<>$2::int8)
+             LIMIT 1",
+            &[&id, &currency],
+        )
+        .await?;
+    Ok(!rows.is_empty())
+}
+
 /// Whether a person set the arrival date of a saved `line`: it is not the one that the `former`
 /// vendor and deadline of its order propose.
 async fn hand_dated(
@@ -1692,6 +1716,17 @@ async fn reprice_line(
         }
         if proposed && !by_hand {
             vals.insert("technical_price_unit".into(), Cell::Decimal(price));
+        }
+        // a price agreed or approved is an amount in a known currency
+        if let Some(currency) = former_currency
+            && by_hand
+            && !typed
+            && let [id] = saved.ids()[..]
+            && agreed_in(tx, id, currency).await?
+        {
+            let agreed = ExactRatio::from_decimal(amount(&kept, "price_unit")?)?;
+            let converted = in_order_currency(tx, &env, head, agreed, currency).await?;
+            vals.insert("price_unit".into(), Cell::Decimal(converted));
         }
     }
     if change.vendor || change.deadline {
