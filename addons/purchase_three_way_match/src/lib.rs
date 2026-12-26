@@ -22,7 +22,7 @@ struct Bill {
         compute_sudo = false,
         readonly = true,
         copy = false,
-        groups = "purchase.group_purchase_user",
+        groups = "purchase.group_purchase_user,account.group_account_readonly",
         string = "Purchase Match"
     )]
     purchase_match_status: Option<Arc<str>>,
@@ -60,7 +60,7 @@ struct BillItem {
         compute_sudo = false,
         readonly = true,
         copy = false,
-        groups = "purchase.group_purchase_user",
+        groups = "purchase.group_purchase_user,account.group_account_readonly",
         string = "Purchase Match"
     )]
     purchase_match_status: Option<Arc<str>>,
