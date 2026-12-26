@@ -139,7 +139,7 @@
     <field name="view_mode">pivot,graph,list</field>
     <field name="view_id" ref="view_purchase_order_analysis_pivot"/>
     <field name="search_view_id" ref="view_purchase_order_analysis_search"/>
-    <field name="domain">[('product_id', '!=', False)]</field>
+    <field name="domain">[('product_id', '!=', False), ('state', '=', 'purchase')]</field>
   </record>
   <record id="action_purchase_order_analysis_pivot" model="ir.actions.act_window.view">
     <field name="act_window_id" ref="action_purchase_order_analysis"/>
