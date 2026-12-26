@@ -664,6 +664,8 @@ fn a_second_price_difference_leaves_the_first_corrected_receipt_settled() {
             b.deliver(&mut tx, &receipt).await;
         }
         assert_eq!(posted(&mut tx, b.cost).await, whole(550_000));
+        // Commit the deliveries before planning the next incoming stock locks.
+        b.hand_over(&mut tx, b.operator).await;
         rest.call::<_, ()>(&mut tx, "button_validate", ())
             .await
             .unwrap();
