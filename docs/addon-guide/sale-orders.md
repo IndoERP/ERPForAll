@@ -270,7 +270,7 @@ screen does and does not do yet: `docs/design/sale-orders-views-matrix.md`.
 | Value | Home | Default |
 |---|---|---|
 | Order number prefix, padding, next number, step | fields of the `sale.order` sequence record; a record per company may be added | `S`, 5, 1, 1 |
-| Default invoicing policy | field `sale_invoice_policy` of the company; per product `invoice_policy` | ordered quantities |
+| Default invoicing policy | field `sale_invoice_policy` of the company, on its form; per product `invoice_policy` | ordered quantities |
 | Lock confirmed sales | declared setting `sale.lock_confirmed_sales`, global, read by internal users, written by the system administrator | off |
 
 <a id="access"></a>
