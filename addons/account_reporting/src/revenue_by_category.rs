@@ -428,6 +428,13 @@ mod tests {
     }
 
     #[test]
+    fn category_instructions_fit_the_assistant_catalog() {
+        // One oversized declaration prevents every assistant turn from loading the catalog.
+        let instruction = include_str!("../skills/category_revenue/SKILL.md");
+        assert!(instruction.len() <= 900, "{} bytes", instruction.len());
+    }
+
+    #[test]
     fn a_missing_link_is_distinct_from_a_null_category_at_each_hop() {
         let dims = Categories {
             templates: BTreeMap::from([(10, id(11)), (20, id(21)), (30, id(31)), (40, id(41))]),
