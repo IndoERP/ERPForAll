@@ -48,11 +48,6 @@
               <field name="replenishment_uom_id"/>
             </group>
           </group>
-          <group string="Forecast Based Limits">
-            <field name="min_max_based_on"/>
-            <field name="min_max_based_on_factor"/>
-            <field name="daily_demand"/>
-          </group>
         </sheet>
       </form>
     </field>

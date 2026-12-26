@@ -103,6 +103,19 @@ fn forms_exist_and_quant_list_is_read_only() {
     assert!(quant.contains(r#"context="{'group_by': 'location_id'}""#));
 }
 
+/// Only the configured minimum, maximum and explicit routes drive replenishment.
+#[test]
+fn replenishment_forms_only_offer_limits_and_routes_that_take_effect() {
+    let rule = read("views/stock_orderpoint_views.xml");
+    assert!(rule.contains(r#"<field name="product_min_qty"/>"#));
+    assert!(rule.contains(r#"<field name="product_max_qty"/>"#));
+    assert!(!rule.contains("daily_demand"));
+    assert!(!rule.contains("min_max_based_on"));
+    let warehouse = read("views/stock_warehouse_views.xml");
+    assert!(warehouse.contains(r#"<field name="route_ids""#));
+    assert!(!warehouse.contains("resupply_wh_ids"));
+}
+
 /// Nothing replenishes scrapped goods yet, so the form must not promise it.
 #[test]
 fn the_scrap_form_offers_no_replenishment() {
