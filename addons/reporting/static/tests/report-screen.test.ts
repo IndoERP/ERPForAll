@@ -385,6 +385,27 @@ test("ledger date changes and Refresh renew scoped options before fetching lines
   expect(r.env.host.querySelector(".report-error")).toBeNull();
 });
 
+test("Retry after the ledger changed renews its options and unfolds the account that was asked for", async () => {
+  let epoch = 1;
+  const r = mount(standard({
+    erp_report_options: args => optionsAnswer({ ...(args["previous"] || wireOptions({ unfolded: [], loaded_pages: {} })) as Record<string, unknown>, provider: { epoch: String(epoch) } }),
+    erp_report_lines: args => {
+      const options = args["options"] as Record<string, unknown>;
+      if ((options["provider"] as Record<string, unknown>)["epoch"] !== String(epoch)) throw new Error("The ledger source or access changed.");
+      const open = (options["unfolded"] as string[]).includes(root);
+      return linesAnswer(open ? [top({ unfolded: true }), country(belgium, "Belgium", "4")] : [top()], options);
+    }
+  }));
+  await settle();
+  epoch++;
+  click(rows(r)[0]?.querySelector(".report-toggle")); await settle();
+  expect(r.env.host.querySelector(".report-error")?.textContent).toContain("The ledger source or access changed.");
+  click([...r.env.host.querySelectorAll(".report-status button")].find(node => node.textContent === "Retry")); await settle();
+  expect(r.env.host.querySelector(".report-error")).toBeNull();
+  expect(names(r)).toEqual(["Contacts", "Belgium"]);
+  expect(r.calls.at(-1)).toMatchObject({ method: "erp_report_lines", args: { options: { provider: { epoch: "2" }, unfolded: [root] } } });
+});
+
 /// (partial: single-date reports offer Today)
 test("a single-date report offers Today", async () => {
   const single = wireOptions({ date: { mode: "single", preset: "today", from: null, to: "2026-11-19" }, column_groups: [{ from: null, to: "2026-11-19" }] });

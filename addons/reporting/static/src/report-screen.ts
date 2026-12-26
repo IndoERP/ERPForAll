@@ -137,7 +137,7 @@ export class ReportScreen implements ClientActionHandle {
       this.commit({ ...base, ...resolved, ...data.decodeLines(raw) });
     };
     void load().catch((error: unknown) => {
-      if (gen === this.generation && !this.disposed) this.fail(error, () => this.reload(options, renewScope));
+      if (gen === this.generation && !this.disposed) this.fail(error, () => this.reload(options, true));
     });
   }
   private commit(next: Shown): void {
