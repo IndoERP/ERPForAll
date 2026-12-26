@@ -999,7 +999,8 @@ async fn reconcile_invoiced_quantities(
 }
 
 /// Discount lines are billed with the goods since 1.24: confirmed orders kept them back as
-/// undelivered, or asked to bill them before any goods.
+/// undelivered, or asked to bill them before any goods. A line that stays the same tells its order
+/// nothing, so the status of the order is named too.
 #[erp_sdk::migration(addon = "sale", version = "1.24", stage = post)]
 async fn bill_discounts_with_goods(
     tx: &mut Transaction,
@@ -1022,7 +1023,7 @@ async fn bill_discounts_with_goods(
     for batch in ids.chunks(512) {
         lines
             .browse(batch.iter().copied())?
-            .modified_external(tx, &["price_unit"])
+            .modified_external(tx, &["price_unit", "invoice_status"])
             .await?;
         tx.flush().await?;
     }

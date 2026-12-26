@@ -327,6 +327,7 @@ fn a_discount_is_billed_and_credited_with_delivered_goods() {
         let world = world(&mut tx).await;
         let env = billing(&mut tx, &world).await;
         let desk = super::lines::product(&mut tx, "Desk", "consu", "delivery").await;
+        let packing = super::lines::product(&mut tx, "Packing", "service", "order").await;
         promotion(&mut tx, "OFF150", "per_order", "150", "0").await;
         set_setting(&mut tx, "sale.automatic_invoice", Value::Bool(true)).await;
         let company = env
@@ -334,7 +335,44 @@ fn a_discount_is_billed_and_credited_with_delivered_goods() {
             .unwrap()
             .browse([world.company])
             .unwrap();
-        for policy in ["order", "delivery"] {
+        for (policy, fee, steps) in [
+            (
+                "order",
+                false,
+                [
+                    // one desk costs less than the coupon takes off: the coupon waits
+                    (1, "out_invoice", 100, 0, "no"),
+                    (10, "out_invoice", 750, 1, "invoiced"),
+                    (7, "out_refund", 300, 1, "no"),
+                    (0, "out_refund", 550, 0, "no"),
+                    (10, "out_invoice", 850, 1, "invoiced"),
+                ],
+            ),
+            (
+                "delivery",
+                false,
+                [
+                    (2, "out_invoice", 50, 1, "no"),
+                    (10, "out_invoice", 800, 1, "invoiced"),
+                    // the desk that stays costs less than the coupon took off
+                    (1, "out_refund", 750, 0, "no"),
+                    (0, "out_refund", 100, 0, "no"),
+                    (10, "out_invoice", 850, 1, "invoiced"),
+                ],
+            ),
+            (
+                "order",
+                true,
+                [
+                    (10, "out_invoice", 850, 1, "invoiced"),
+                    (0, "out_refund", 850, 0, "no"),
+                    (3, "out_invoice", 150, 1, "no"),
+                    // the fee and one desk still carry the coupon, the fee alone does not
+                    (1, "out_refund", 200, 1, "no"),
+                    (0, "out_invoice", 50, 0, "no"),
+                ],
+            ),
+        ] {
             write(
                 &mut tx,
                 &company,
@@ -344,10 +382,20 @@ fn a_discount_is_billed_and_credited_with_delivered_goods() {
             .unwrap();
             let order = new_order(&mut tx, &world).await.with_env(env.clone());
             let goods = line(&mut tx, &order, 10, "100", &[], of(desk)).await;
+            if fee {
+                line(&mut tx, &order, 1, "50", &[], of(packing)).await;
+            }
             redeem(&mut tx, &order, "OFF150").await.unwrap();
             let coupon = reductions(&mut tx, &order).await.remove(0);
             // neither the confirmation nor the button bills a coupon before the goods
             act(&mut tx, &order, "action_confirm").await.unwrap();
+            if fee {
+                let document = automatic_bill(&mut tx, &order).await;
+                assert_eq!(
+                    amount(&mut tx, &document, "amount_untaxed").await,
+                    dec("50")
+                );
+            }
             assert_eq!(text(&mut tx, &order, "invoice_status").await, "no");
             nothing_to_bill(&mut tx, &order).await;
 
@@ -361,14 +409,7 @@ fn a_discount_is_billed_and_credited_with_delivered_goods() {
                 .await
                 .unwrap();
             };
-            // one desk costs less than the coupon takes off: the coupon waits
-            for (delivered, kind, untaxed, billed, status) in [
-                (1, "out_invoice", 100, 0, "no"),
-                (10, "out_invoice", 750, 1, "invoiced"),
-                (7, "out_refund", 300, 1, "no"),
-                (0, "out_refund", 550, 0, "no"),
-                (10, "out_invoice", 850, 1, "invoiced"),
-            ] {
+            for (delivered, kind, untaxed, billed, status) in steps {
                 deliver(&mut tx, delivered).await;
                 assert_eq!(text(&mut tx, &order, "invoice_status").await, "to invoice");
                 let document = bill(&mut tx, &order).await;
@@ -388,29 +429,34 @@ fn a_discount_is_billed_and_credited_with_delivered_goods() {
                     status,
                     "{policy} {delivered}"
                 );
+                if fee && delivered == 0 && kind == "out_invoice" {
+                    act(&mut tx, &document, "action_post").await.unwrap();
+                }
             }
         }
 
-        // orders confirmed before the upgrade kept the discount back, or asked to bill it alone
-        let order = new_order(&mut tx, &world).await.with_env(env.clone());
-        line(&mut tx, &order, 10, "100", &[], of(desk)).await;
-        redeem(&mut tx, &order, "OFF150").await.unwrap();
-        act(&mut tx, &order, "action_confirm").await.unwrap();
-        let (order, coupon) = (
-            order.ids()[0],
-            reductions(&mut tx, &order).await[0].ids()[0],
-        );
+        // undelivered orders confirmed before the upgrade asked to bill the discount alone; where
+        // the company bills delivered quantities, they kept it back
+        let mut stored = Vec::new();
+        for _ in 0..2 {
+            let order = new_order(&mut tx, &world).await.with_env(env.clone());
+            line(&mut tx, &order, 10, "100", &[], of(desk)).await;
+            redeem(&mut tx, &order, "OFF150").await.unwrap();
+            act(&mut tx, &order, "action_confirm").await.unwrap();
+            let coupon = reductions(&mut tx, &order).await[0].ids()[0];
+            stored.push((order.ids()[0], coupon));
+        }
         tx.commit().await.unwrap();
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
         tx.execute(
-            "UPDATE sale_order_line SET qty_to_invoice = 0, invoice_status = 'no' WHERE id = $1",
-            &[&coupon],
+            "UPDATE sale_order SET invoice_status = 'to invoice' WHERE id = $1",
+            &[&stored[0].0],
         )
         .await
         .unwrap();
         tx.execute(
-            "UPDATE sale_order SET invoice_status = 'to invoice' WHERE id = $1",
-            &[&order],
+            "UPDATE sale_order_line SET qty_to_invoice = 0, invoice_status = 'no' WHERE id = $1",
+            &[&stored[1].1],
         )
         .await
         .unwrap();
@@ -421,12 +467,14 @@ fn a_discount_is_billed_and_credited_with_delivered_goods() {
         let from = erp_modules::migrations::parse_migration_folder_version("1.23.2").unwrap();
         for _ in 0..2 {
             (upgrade.run())(&mut tx, &from).await.unwrap();
-            let line = tx.env().records("sale.order.line").unwrap();
-            let line = line.browse([coupon]).unwrap();
-            assert_eq!(amount(&mut tx, &line, "qty_to_invoice").await, Decimal::ONE);
-            let orders = tx.env().records("sale.order").unwrap();
-            let kept = orders.browse([order]).unwrap();
-            assert_eq!(text(&mut tx, &kept, "invoice_status").await, "no");
+            for (order, coupon) in &stored {
+                let line = tx.env().records("sale.order.line").unwrap();
+                let line = line.browse([*coupon]).unwrap();
+                assert_eq!(amount(&mut tx, &line, "qty_to_invoice").await, Decimal::ONE);
+                let orders = tx.env().records("sale.order").unwrap();
+                let kept = orders.browse([*order]).unwrap();
+                assert_eq!(text(&mut tx, &kept, "invoice_status").await, "no");
+            }
         }
         tx.rollback().await.unwrap();
     });

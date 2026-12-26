@@ -184,9 +184,10 @@ source to `stock_move`, refuses manual edits on linked lines and notifies depend
 fields in the same transaction. Existing linked transfers are refreshed when upgrading
 `sale_stock` to 1.1. A manual service line retains its normal delivery entry.
 
-Discount lines are billed with the goods: on the first invoice that stays positive with them, and on
-the credit note that returns all goods. An order whose goods all wait for delivery has nothing to
-invoice.
+Discount lines are billed with the goods: on the first invoice that stays positive with them. They
+come back with returned goods as soon as the lines that stay billed cost less than the discount. When
+the returned goods cost less than the discount too, the draft is an invoice for the difference. An
+order whose goods all wait for delivery has nothing to invoice.
 
 A customer invoice product line can supply `sale_line_id` when created or edited in draft.
 Sales stores its source in `sale.invoice.item`, unique per invoice item. The link contributes
