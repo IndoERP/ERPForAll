@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Taking a customer charge back, the net price of a rebilled cost and a used-up advance.
+//! Taking a customer charge back, the net price of a rebilled cost, a used-up advance, and what the
+//! claimant and Finance may do with a claim and its project.
 use super::*;
 use erp_fields::{RecId, Result};
-use erp_orm::{BeginOptions, Command};
+use erp_orm::{BeginOptions, Command, OperationIdentity, UserId};
+use erp_sdk::prelude::Domain;
 
 const CLAIM: &str = "hr.expense";
 
@@ -442,4 +444,131 @@ async fn used_up_advance(tx: &mut Transaction, office: &Office) {
             amount(left)
         );
     }
+}
+
+/// The same office through the access rules, one transaction per person.
+struct Team {
+    orm: Orm,
+    office: Office,
+}
+
+impl Team {
+    fn as_user(&self, user: i64) -> BeginOptions {
+        BeginOptions::new(UserId::new(user).unwrap())
+            .operation_identity(OperationIdentity::generate().unwrap())
+            .context(Context::new().with_company_id(self.office.company))
+    }
+    async fn actor(&self, user: i64) -> Transaction {
+        self.orm.begin_opts(self.as_user(user)).await.unwrap()
+    }
+    async fn draft(&self, user: i64, model: &str, vals: RawVals) -> i64 {
+        let mut tx = self.actor(user).await;
+        let id = create(&mut tx, model, vals).await.int().unwrap();
+        tx.commit().await.unwrap();
+        id
+    }
+    async fn act(&self, user: i64, model: &str, id: i64, action: &'static str) {
+        let mut tx = self.actor(user).await;
+        let document = record(&tx, model, id);
+        step(&mut tx, &document, action).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+}
+
+#[test]
+fn a_claimant_and_finance_complete_a_claim_with_their_own_rights() {
+    run(|| async {
+        let (db, installed) = installed(&["hr_expense", "sale_expense"], true).await;
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
+        let company = external(&mut tx, "base", "main_company").await;
+        drop(tx);
+        let mut tx = system(&installed, company).await;
+        let office = Office::open(&mut tx, company).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        let orm = ui_orm(&db, &installed).await;
+        let team = Team { orm, office };
+        customer_project(&team).await;
+    });
+}
+
+/// The claimant without a Project role chooses the project, and the accountant bills one that he
+/// may not open.
+async fn customer_project(team: &Team) {
+    let (office, people) = (&team.office, &team.office.people);
+    let customer = Some(office.customer);
+    let mut tx = system(&team.orm, office.company).await;
+    let private = office
+        .project(&mut tx, "Private works", customer, "followers")
+        .await;
+    let inside = office.project(&mut tx, "Own office", None, "company").await;
+    let hidden = office
+        .claim(people.employee, "Private supplies", 40)
+        .set_cell("billable", Cell::Bool(true))
+        .set_cell("project_id", Cell::Id(private));
+    let hidden = office.posted(&mut tx, hidden).await.int().unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let mut tx = team.actor(people.claimant).await;
+    let found = tx
+        .env()
+        .records("project.project")
+        .unwrap()
+        .search(&mut tx, &Domain::TRUE)
+        .await
+        .unwrap()
+        .ids();
+    assert!(found.contains(&office.project));
+    assert!(!found.contains(&private) && !found.contains(&inside));
+    let project = record(&tx, "project.project", office.project);
+    refusal(&mut tx, async |tx| {
+        project
+            .write(tx, RawVals::new().set_cell("name", text("Mine")))
+            .await
+    })
+    .await;
+    let vals = office
+        .claim(people.employee, "Site boots", 70)
+        .set_cell("billable", Cell::Bool(true));
+    let claim = create(&mut tx, CLAIM, vals).await;
+    let refused = refusal(&mut tx, async |tx| step(tx, &claim, "action_submit").await).await;
+    assert!(refused.contains("Choose the customer project"), "{refused}");
+    assert_eq!(claim.cell(&mut tx, "state").await.unwrap(), text("draft"));
+    claim
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("project_id", Cell::Id(office.project)),
+        )
+        .await
+        .unwrap();
+    step(&mut tx, &claim, "action_submit").await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let mut tx = team.actor(people.accountant).await;
+    let project = record(&tx, "project.project", private);
+    refusal(&mut tx, async |tx| project.cell(tx, "name").await).await;
+    let claim = record(&tx, CLAIM, hidden);
+    for _ in 0..2 {
+        open(&mut tx, &claim, "action_release_to_sales")
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    drop(tx);
+    let mut tx = system(&team.orm, office.company).await;
+    let charged = tx
+        .query(
+            "SELECT customer_id::bigint, project_id::bigint, cost FROM sale_expense_charge
+             WHERE expense_id=$1",
+            &[&hidden],
+        )
+        .await
+        .unwrap();
+    assert_eq!(charged.len(), 1);
+    assert_eq!(charged[0].get::<_, i64>(0), office.customer);
+    assert_eq!(charged[0].get::<_, i64>(1), private);
+    assert_eq!(charged[0].get::<_, Decimal>(2), Decimal::from(40));
+    tx.rollback().await.unwrap();
 }
