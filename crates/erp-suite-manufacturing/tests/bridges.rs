@@ -1710,7 +1710,6 @@ fn weight_labels_use_product_units_for_receipts_and_physical_counts() {
     });
 }
 
-
 #[test]
 fn a_scanned_count_is_refused_when_the_stock_moved_after_the_scan() {
     common::run(|| async {

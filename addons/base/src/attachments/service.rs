@@ -804,7 +804,10 @@ pub async fn for_record(
         }
         let records = env.records(model)?.browse(res_ids.iter().copied())?;
         visible = records
-            .filtered_access(tx, access::read_operation(model, options.res_field.is_some()))
+            .filtered_access(
+                tx,
+                access::read_operation(model, options.res_field.is_some()),
+            )
             .await?
             .ids();
     }

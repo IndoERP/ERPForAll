@@ -370,8 +370,15 @@ fn only_a_route_that_pulls_the_goods_from_elsewhere_refuses_a_sale() {
         let salesperson = user(&mut tx, "route-choice", "group_sale_salesman").await;
         let world = world(&mut tx).await;
         let goods = product(&mut tx, "Bought pump", "consu").await;
-        let variant = tx.env().records("product.product").unwrap().browse([goods]).unwrap();
-        let template = many2one(&mut tx, &variant, "product_tmpl_id").await.unwrap();
+        let variant = tx
+            .env()
+            .records("product.product")
+            .unwrap()
+            .browse([goods])
+            .unwrap();
+        let template = many2one(&mut tx, &variant, "product_tmpl_id")
+            .await
+            .unwrap();
         let parent = xmlid(&mut tx, "product", "product_category_goods").await;
         let category = tx
             .env()

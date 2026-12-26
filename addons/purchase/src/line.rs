@@ -952,9 +952,10 @@ async fn write_lines(
     };
     let products = lines.cells(tx, "product_id").await?;
     if let Some(product) = vals.get("product_id")
-        && products.iter().zip(lines.cells(tx, "request_line_id").await?).any(|(old, source)| {
-            old != product && matches!(source, Cell::Id(_))
-        })
+        && products
+            .iter()
+            .zip(lines.cells(tx, "request_line_id").await?)
+            .any(|(old, source)| old != product && matches!(source, Cell::Id(_)))
     {
         return Err(Error::validation(
             "Keep the product of the purchase request. Add a separate line for another product.",

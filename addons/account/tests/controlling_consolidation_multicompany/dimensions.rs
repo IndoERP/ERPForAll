@@ -308,7 +308,12 @@ async fn split_by_three_dimensions_conserves_one_total_and_reverses_immutable_fa
         .savepoint(async |tx| draft_reversal.call::<_, ()>(tx, "button_draft", ()).await)
         .await
         .unwrap_err();
-    assert!(error.message().contains("requires a posted original document"), "{error}");
+    assert!(
+        error
+            .message()
+            .contains("requires a posted original document"),
+        "{error}"
+    );
     let archived_ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
     let archived=tx.query("SELECT f.active,f.amount,f.move_line_id,f.source_journal_item_number FROM account_analytic_line f WHERE f.id=ANY($1::int8[]) ORDER BY amount",&[&archived_ids]).await.unwrap();
     let current = current_item_ids(&mut tx, &project_account).await;
@@ -360,11 +365,14 @@ async fn split_by_three_dimensions_conserves_one_total_and_reverses_immutable_fa
         .call::<_, ()>(&mut tx, "action_post", ())
         .await
         .unwrap();
-    let recorded = tx.query(
-        "SELECT SUM(f.amount) FROM account_analytic_line f \
+    let recorded = tx
+        .query(
+            "SELECT SUM(f.amount) FROM account_analytic_line f \
          JOIN account_move_line l ON l.id=f.move_line_id WHERE f.active AND l.move_id=$1",
-        &[&pending],
-    ).await.unwrap();
+            &[&pending],
+        )
+        .await
+        .unwrap();
     assert_eq!(recorded[0].get::<_, Decimal>(0), dec("100.01"));
     let sums=tx.query("SELECT d.account_id,SUM(f.amount) FROM account_analytic_line_dimension d JOIN account_analytic_line f ON f.id=d.line_id WHERE f.active GROUP BY d.account_id ORDER BY d.account_id",&[]).await.unwrap();
     assert_eq!(sums.len(), 4);

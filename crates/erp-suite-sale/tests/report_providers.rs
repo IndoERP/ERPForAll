@@ -713,7 +713,12 @@ fn sales_and_purchase_convert_foreign_orders_at_their_recorded_rates() {
             .modified_external(&mut tx, &["currency_rate"])
             .await
             .unwrap();
-        let order = tx.env().records("sale.order").unwrap().browse([f.o_own]).unwrap();
+        let order = tx
+            .env()
+            .records("sale.order")
+            .unwrap()
+            .browse([f.o_own])
+            .unwrap();
         let line = order.related(&mut tx, "order_line").await.unwrap();
         assert_eq!(
             line.cell(&mut tx, "purchase_price").await.unwrap(),

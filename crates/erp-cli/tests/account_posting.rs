@@ -2444,7 +2444,8 @@ async fn reset_number_body() {
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
     let l = ledger(&mut tx, company).await;
     // ADJ sorts before MISC. Choose the original journal on each draft explicitly.
-    let original = |date, amount| balanced(&l, date, amount).set_cell("journal_id", Cell::Id(l.journal));
+    let original =
+        |date, amount| balanced(&l, date, amount).set_cell("journal_id", Cell::Id(l.journal));
     let other = journal(&mut tx, company, "ADJ", "general", None).await;
     tx.execute(
         "UPDATE res_company SET allow_posted_reset = true WHERE id = $1",
@@ -2456,10 +2457,7 @@ async fn reset_number_body() {
     let entries = model
         .create(
             &mut tx,
-            vec![
-                original(d(2024, 1, 10), 5),
-                original(d(2024, 1, 20), 6),
-            ],
+            vec![original(d(2024, 1, 10), 5), original(d(2024, 1, 20), 6)],
         )
         .await
         .unwrap();

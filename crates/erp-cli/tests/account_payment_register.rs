@@ -676,9 +676,18 @@ async fn branch_writeoff_body() {
         let paying = dialog(&mut tx, branch, &[&invoice], vals).await;
         pay(&paying, &mut tx).await.unwrap();
         let payment = all_payments(&mut tx, branch).await;
-        let methods = payment.related(&mut tx, "payment_method_line_id").await.unwrap();
-        assert_eq!(methods.cells(&mut tx, "journal_id").await.unwrap(), [Cell::Id(bank)]);
-        assert_eq!(methods.cells(&mut tx, "company_id").await.unwrap(), [Cell::Id(parent)]);
+        let methods = payment
+            .related(&mut tx, "payment_method_line_id")
+            .await
+            .unwrap();
+        assert_eq!(
+            methods.cells(&mut tx, "journal_id").await.unwrap(),
+            [Cell::Id(bank)]
+        );
+        assert_eq!(
+            methods.cells(&mut tx, "company_id").await.unwrap(),
+            [Cell::Id(parent)]
+        );
         assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
         assert_eq!(
             decimal(&invoice, &mut tx, "amount_residual").await,
