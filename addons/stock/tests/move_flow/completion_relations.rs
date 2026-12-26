@@ -195,6 +195,7 @@ async fn a_second_reservation_grows_the_line_in_its_bin() {
     let bin = ruled_bin(&f, &mut tx, showroom).await;
     f.stock(&mut tx, f.p, "4").await;
     tx.commit().await.unwrap();
+    drop(tx);
     let mut tx = f.h.begin().await.unwrap();
     let picking = f.picking(&mut tx, f.manual_type, f.l, showroom).await;
     let mv = f
@@ -216,10 +217,12 @@ async fn a_second_reservation_grows_the_line_in_its_bin() {
     assert_eq!(first.len(), 1);
     assert_eq!((first[0].1, first[0].2), (dec("4"), bin));
     tx.commit().await.unwrap();
+    drop(tx);
 
     let mut tx = f.h.begin().await.unwrap();
     f.stock(&mut tx, f.p, "3").await;
     tx.commit().await.unwrap();
+    drop(tx);
     let mut tx = f.h.begin().await.unwrap();
     f.call(&mut tx, picking, "action_assign").await.unwrap();
     assert_eq!(rows(&mut tx).await, vec![(first[0].0, dec("7"), bin)]);
@@ -232,9 +235,11 @@ async fn a_second_reservation_grows_the_line_in_its_bin() {
     .await
     .unwrap();
     tx.commit().await.unwrap();
+    drop(tx);
     let mut tx = f.h.begin().await.unwrap();
     f.stock(&mut tx, f.p, "3").await;
     tx.commit().await.unwrap();
+    drop(tx);
     let mut tx = f.h.begin().await.unwrap();
     f.call(&mut tx, picking, "action_assign").await.unwrap();
     assert_eq!(rows(&mut tx).await, vec![(first[0].0, dec("10"), bin)]);
