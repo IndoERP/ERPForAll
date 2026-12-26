@@ -437,6 +437,69 @@ async fn writeoff_rate_body() {
 }
 
 #[test]
+fn a_branch_writes_off_a_rest_in_the_journal_of_its_parent() {
+    big_stack(branch_writeoff_body);
+}
+
+async fn branch_writeoff_body() {
+    let (db, orm) = install().await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let parent = main_company(&mut tx).await;
+    let vals = RawVals::new()
+        .set_cell("name", text("Branch"))
+        .set_cell("parent_id", Cell::Id(parent));
+    let companies = tx.env().records("res.company").unwrap();
+    let branch = companies.create(&mut tx, vec![vals]).await.unwrap().ids()[0];
+    tx.commit().await.unwrap();
+    periods(&orm, branch).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let b = books(&mut tx, parent).await;
+    let bank = bank_journal(&mut tx, parent, "BNK9").await;
+    let b = Books {
+        company: branch,
+        ..b
+    };
+    // the parent's journal, until the branch has one of its own
+    for used in ["MISC", "BRMI"] {
+        if used == "BRMI" {
+            journal(&mut tx, branch, used, "general", None).await;
+        }
+        let day = d(2024, 2, 1);
+        let invoice = posted_invoice(&mut tx, &b, "out_invoice", b.customer, "1000", day).await;
+        let vals = RawVals::new()
+            .set_cell("journal_id", Cell::Id(bank))
+            .set_cell("amount", Cell::Decimal(num("990")))
+            .set_cell("payment_difference_handling", text("reconcile"))
+            .set_cell("writeoff_account_id", Cell::Id(b.expense));
+        let paying = dialog(&mut tx, branch, &[&invoice], vals).await;
+        pay(&paying, &mut tx).await.unwrap();
+        assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+        assert_eq!(
+            decimal(&invoice, &mut tx, "amount_residual").await,
+            num("0")
+        );
+        tx.flush().await.unwrap();
+        let last = tx
+            .query(
+                "SELECT l.balance, j.code::text, m.company_id::int8, m.state::text \
+                 FROM account_move_line l JOIN account_move m ON m.id = l.move_id \
+                 JOIN account_journal j ON j.id = m.journal_id \
+                 WHERE l.account_id = $1 ORDER BY l.id DESC LIMIT 1",
+                &[&b.expense],
+            )
+            .await
+            .unwrap();
+        assert_eq!(last[0].get::<_, Decimal>(0), num("10"));
+        assert_eq!(last[0].get::<_, String>(1), used);
+        assert_eq!(last[0].get::<_, i64>(2), branch);
+        assert_eq!(last[0].get::<_, String>(3), "posted");
+    }
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+#[test]
 fn the_last_rupiah_of_an_invoice_in_dollar_books_can_be_settled() {
     big_stack(last_rupiah_body);
 }
