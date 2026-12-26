@@ -785,6 +785,127 @@ async fn deferred_bill() {
     tx.rollback().await.unwrap();
 }
 
+/// The requester alone uses the signatures. While that person is away, a manager returns the
+/// document to the draft and a colleague submits it again.
+#[test]
+fn a_manager_releases_a_review_so_that_a_colleague_can_carry_on() {
+    big_stack(carry_on);
+}
+
+async fn carry_on() {
+    let (db, installed) = install("account_approvals").await;
+    let b = setup(&installed, false).await;
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let group = xml_id(&mut tx, "account", "group_account_user").await;
+    let colleague = user(&mut tx, b.company, group, "colleague").await;
+    tx.commit().await.unwrap();
+    drop(tx);
+    let orm = policy_orm(&db, &installed).await;
+    let mut tx = begin(&orm, b.accountant).await;
+    let credit = tx
+        .env()
+        .records("account.move")
+        .unwrap()
+        .create(&mut tx, vec![document(&b, "out_refund", 100)])
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    let credit_of = |tx: &Transaction| {
+        tx.env()
+            .records("account.move")
+            .unwrap()
+            .browse([credit])
+            .unwrap()
+    };
+    let doc = credit_of(&tx);
+    submit(&mut tx, &doc).await.unwrap();
+    let title = async |tx: &mut Transaction| -> String {
+        tx.query(
+            "SELECT document_title FROM ir_approval_request WHERE target_model='account.move'
+               AND document_id=$1 ORDER BY id DESC LIMIT 1",
+            &[&credit],
+        )
+        .await
+        .unwrap()[0]
+            .get(0)
+    };
+    assert!(!title(&mut tx).await.contains("created by"));
+    tx.commit().await.unwrap();
+    drop(tx);
+    decide(&orm, b.manager, credit, true).await;
+
+    let mut tx = begin(&orm, colleague).await;
+    let doc = credit_of(&tx);
+    let error = submit(&mut tx, &doc).await.unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("Another user submitted this review"),
+        "{error}"
+    );
+    assert_eq!(
+        doc.cell(&mut tx, "posting_review_withdrawable")
+            .await
+            .unwrap(),
+        Cell::Bool(false)
+    );
+    let error = doc
+        .call::<_, ()>(&mut tx, "action_withdraw_posting_review", ())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), erp_sdk::ErrorKind::Access, "{error}");
+    tx.rollback().await.unwrap();
+    drop(tx);
+    // Finance signs nothing on a credit note of 100 and does not see its request.
+    let mut tx = begin(&orm, b.finance).await;
+    let doc = credit_of(&tx);
+    assert_eq!(
+        doc.cell(&mut tx, "posting_review_visible").await.unwrap(),
+        Cell::Bool(false)
+    );
+    assert_eq!(
+        doc.cell(&mut tx, "posting_review_withdrawable")
+            .await
+            .unwrap(),
+        Cell::Bool(true)
+    );
+    doc.call::<_, ()>(&mut tx, "action_withdraw_posting_review", ())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let mut tx = begin(&orm, colleague).await;
+    let closed = tx
+        .query(
+            "SELECT state,decider_id,cancellation_reason FROM ir_approval_request
+             WHERE target_model='account.move' AND document_id=$1",
+            &[&credit],
+        )
+        .await
+        .unwrap();
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].get::<_, &str>(0), "cancelled");
+    assert_eq!(closed[0].get::<_, i64>(1), b.finance);
+    assert_eq!(closed[0].get::<_, &str>(2), "Withdrawn by a manager");
+    let doc = credit_of(&tx);
+    submit(&mut tx, &doc).await.unwrap();
+    assert_eq!(request(&mut tx, credit).await.1, "pending");
+    // The reviewer sees who prepared the credit note that the colleague submits.
+    assert!(title(&mut tx).await.ends_with(" · created by posting"));
+    tx.commit().await.unwrap();
+    drop(tx);
+    decide(&orm, b.manager, credit, true).await;
+    let mut tx = begin(&orm, colleague).await;
+    let doc = credit_of(&tx);
+    submit(&mut tx, &doc).await.unwrap();
+    assert_eq!(doc.cell(&mut tx, "state").await.unwrap(), text("posted"));
+    assert_eq!(request(&mut tx, credit).await.1, "executed");
+    tx.rollback().await.unwrap();
+}
+
 #[test]
 fn budget_review_is_company_scoped_and_survives_deactivation() {
     big_stack(budgets);

@@ -8,6 +8,8 @@ use erp_addon_approvals::{
 use erp_addon_base::money::convert;
 use erp_sdk::{Operation, ValueMap, prelude::*, serde_json::json};
 
+const MANAGER_GROUP: &str = "account.group_account_manager";
+
 #[extend(AccountMove, addon = "account_approvals", inherit = [erp_addon_approvals::documents::DocumentMixin])]
 struct PostingReview {
     #[field(
@@ -118,18 +120,9 @@ impl PostingReview {
         tx: &mut Transaction,
         out: &mut Assign<'_, AccountMove>,
     ) -> Result<()> {
-        let visible = documents::visible_sources(tx, &this.as_records().origin()).await?;
-        let mut owned = std::collections::BTreeSet::<i64>::new();
-        if !visible.is_empty() {
-            let ids: Vec<_> = visible.iter().copied().collect();
-            for row in tx.query(
-                "SELECT document_id FROM ir_approval_request WHERE target_model='account.move'
-                   AND document_id=ANY($1::bigint[]) AND requester_id=$2 AND state IN ('pending','approved')",
-                &[&ids, &this.env().uid()],
-            ).await? {
-                owned.insert(row.try_get(0).map_err(db)?);
-            }
-        }
+        let entries = this.as_records().origin();
+        let visible = documents::visible_sources(tx, &entries).await?;
+        let open = routing::withdrawable(tx, &entries, MANAGER_GROUP).await?;
         for (index, id) in this.as_records().rec_ids().iter().enumerate() {
             out.set(
                 index,
@@ -139,7 +132,7 @@ impl PostingReview {
             out.set(
                 index,
                 Self::POSTING_REVIEW_WITHDRAWABLE,
-                owned.contains(&id.get()),
+                open.contains(&id.get()),
             )?;
         }
         Ok(())
@@ -160,9 +153,7 @@ impl PostingReview {
         this: &RecordSet<AccountMove>,
         tx: &mut Transaction,
     ) -> Result<()> {
-        let source = this.as_records();
-        source.check_access(tx, Operation::Write).await?;
-        routing::withdraw(tx, source).await
+        routing::withdraw(tx, this.as_records(), MANAGER_GROUP).await
     }
 
     /// Workflow decisions never run accounting as the reviewer.

@@ -56,6 +56,7 @@ fn db(e: impl std::fmt::Display) -> Error {
 }
 
 const CONFIRM: &str = "action_confirm";
+const MANAGER_GROUP: &str = "sales_team.group_sale_manager";
 
 #[extend(SaleOrder, addon = "sale_approvals", inherit = [erp_addon_approvals::documents::DocumentMixin])]
 struct QuotationReview {
@@ -152,21 +153,7 @@ impl QuotationReview {
     ) -> Result<()> {
         let orders = this.as_records().origin();
         let visible = documents::visible_sources(tx, &orders).await?;
-        let mut own = std::collections::BTreeSet::new();
-        if !visible.is_empty() {
-            let ids: Vec<_> = visible.iter().copied().collect();
-            let rows = tx
-                .query(
-                    "SELECT document_id FROM ir_approval_request
-                     WHERE target_model='sale.order' AND document_id=ANY($1)
-                     AND requester_id=$2 AND state IN ('pending','approved')",
-                    &[&ids, &this.env().uid()],
-                )
-                .await?;
-            for row in rows {
-                own.insert(row.try_get::<_, i64>(0).map_err(db)?);
-            }
-        }
+        let open = routing::withdrawable(tx, &orders, MANAGER_GROUP).await?;
         for (i, record) in this.as_records().rec_ids().iter().enumerate() {
             let id = record.as_real().map(|id| id.get());
             out.set(
@@ -177,7 +164,7 @@ impl QuotationReview {
             out.set(
                 i,
                 Self::CAN_WITHDRAW_REVIEW,
-                id.is_some_and(|id| own.contains(&id)),
+                id.is_some_and(|id| open.contains(&id)),
             )?;
         }
         Ok(())
@@ -198,7 +185,7 @@ impl QuotationReview {
         this: &RecordSet<SaleOrder>,
         tx: &mut Transaction,
     ) -> Result<()> {
-        routing::withdraw(tx, this.as_records()).await
+        routing::withdraw(tx, this.as_records(), MANAGER_GROUP).await
     }
 
     #[method]
