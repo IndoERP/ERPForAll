@@ -41,8 +41,8 @@ order is born a draft, unlocked, without approval date) and keeps a number it is
 these fields and the order amounts as `default_<field>` context keys, since the base create applies those after
 the checks; the lines refuse their amounts, the received quantity, `state` and `date_approve` the same way, also
 when they are created through the order's `order_line` commands. A confirmed order keeps
-its vendor, currency and company; a cancelled order keeps every field; a locked order keeps the fields of
-`_protected_fields`. Each refusal is a validation error naming the field, and the order when there is one.
+its vendor, currency, company, deadline and payment terms; a cancelled order keeps every field; a locked order
+keeps the fields of `_protected_fields`, the vendor's reference among them. Each refusal is a validation error naming the field, and the order when there is one.
 A `default_<field>` context key for a field `create` refuses (the three above and the amounts) is refused by
 name too, also with sudo, so a create or a copy cannot go around the refusal. Only a cancelled order is deleted.
 
@@ -149,12 +149,16 @@ Subtotal, tax
 and total come from `erp_addon_account::tax::compute` and are written after every create, write and delete of a
 line, with the order's untaxed amount, taxes, total, total in the company currency and earliest planned date. A
 client never writes these amounts, the selected vendor price row or the received quantity (that one comes with
-receipts), neither in the values nor as a `default_<field>` context key. A tax with a negative distribution
+receipts), neither in the values nor as a `default_<field>` context key. For reports that add lines of several
+orders, `price_subtotal_cc` is the subtotal in the company currency at the order's stored rate, and
+`product_uom_qty`, `product_qty_received` and `product_qty_invoiced` are the ordered, received and billed
+quantities in the product's own unit. A tax with a negative distribution
 (reverse charge) is refused by name until the tax computation supports it. Confirming an order with a line without a product is refused. Lines of a locked or cancelled order
 do not change, and lines of a confirmed order are added but not deleted. A change of the lines of an approved order
 that takes its total in the company currency above the limit the caller may approve is refused naming the order;
 managers, a lower total and a raise inside the limit pass, and the lines of an order waiting for approval stay
-editable. A company change is refused on an order that has lines; the deadline is refused once the order is approved. The total in the company currency converts at the UTC calendar day of the deadline (a rate dated that day does not count yet), whoever saves the order; the user's time zone is not used for stored amounts. A line created without `tax_ids` takes the product's vendor taxes; a given set, the empty one included, is kept.
+editable. A raise of either order also asks `_check_raise`: with the purchase approvals addon it is refused when a
+review workflow applies to the new figures, and so is a new vendor or currency of a waiting order. A company change is refused on an order that has lines; the deadline is refused once the order is approved. The total in the company currency converts at the UTC calendar day of the deadline (a rate dated that day does not count yet), whoever saves the order; the user's time zone is not used for stored amounts. A line created without `tax_ids` takes the product's vendor taxes; a given set, the empty one included, is kept.
 
 To change how a line is priced, extend the seller service of `product` (ADR 0197 D6, worked example), not the
 line.
@@ -204,10 +208,11 @@ these methods with `#[method(override)]`, calling `sup` exactly once (ADR 0197 D
 | Method | Called | Use it to |
 |---|---|---|
 | `_approval_allowed` → `Vec<bool>` (one answer per order, id order) | by confirm and approve | add an approval rule |
+| `_check_raise` | after a raised total of a confirmed or waiting order, or a new vendor or currency of a waiting one | refuse figures that your approval did not see |
 | `_approve` | for the orders that become purchase orders | create receipts, start follow-up work |
 | `_action_cancel` | for the orders being cancelled, never twice for one order | cancel what the order started |
 | `_mark_rfqs_as_sent` | after an RFQ is sent or printed | react to sending |
-| `_protected_fields` → `Vec<String>` (vendor, currency, company, lines) | by `write` on a locked order | add your fields to what a locked order keeps |
+| `_protected_fields` → `Vec<String>` (what a confirmed order keeps, vendor reference, lines) | by `write` on a locked order | add your fields to what a locked order keeps |
 
 Override the step, never the button: the buttons do the state checks and call the steps once per order.
 
@@ -226,15 +231,15 @@ The mutating `purchase.order.action_create_vendor_bill` method takes one approve
 The database-scoped System Parameter `purchase.max_direct_bill_source_rows` defaults to 10,000 and admits values from 1 through 100,000. It bounds the original purchase memberships and tax associations separately. Each probe reads at most the configured limit plus one witness, with access checked before revealing a size error. Subsequent calls on the same PO open the existing first bill.
 
 
-The `purchase.order.action_bill_remaining` RPC uses the same native invoice creator and form. It subtracts active bill-line quantities in the original purchase unit from each purchase line's received quantity. The unique keys on `purchase.direct.bill.line` allow a source line once on each bill and an accounting item once globally. The bounded technical parameter also covers existing and proposed source associations. The first-bill action still opens the oldest existing bill for the order.
+The `purchase.order.action_bill_remaining` RPC uses the same native invoice creator and form. It subtracts active bill-line quantities in the original purchase unit from each purchase line's received quantity. A line billed above its bill control is left for its credit note while the other lines are billed; with nothing else to bill the call is refused and names the **Credit Note** button of the bill. The unique keys on `purchase.direct.bill.line` allow a source line once on each bill and an accounting item once globally. The bounded technical parameter also covers existing and proposed source associations. The first-bill action still opens the oldest existing bill for the order.
 
-Install the optional native addon `purchase_three_way_match` to add the non-stored, caller-scoped `purchase_match_status` on `account.move` and `account.move.line`. On linked vendor bills, the service compares complete source quantities across active linked items, original units, currency, product, agreed price and discount. It uses `purchase.max_direct_bill_source_rows` for the bill and history probes. Expanding this configured bound applies to the matching read and the direct creation workflow. Purchase dispatches its private `_invalidate_purchase_bill_review` hook when source links or purchase terms change.
+Install the optional native addon `purchase_three_way_match` to add the non-stored, caller-scoped `purchase_match_status` on `account.move` and `account.move.line`. On linked vendor bills, the service compares complete source quantities across active linked items, original units, currency, product, agreed price and discount. A service is compared with its ordered quantity, unless a delivery or an import recorded a received one. Purchase users and accounting users read the status. It uses `purchase.max_direct_bill_source_rows` for the bill and history probes. Expanding this configured bound applies to the matching read and the direct creation workflow. Purchase dispatches its private `_invalidate_purchase_bill_review` hook when source links or purchase terms change.
 
 <a id="direct-buy-replenishment"></a>
 ### Direct Buy replenishment
 
 Purchase Stock 1.3.0 registers the Buy action on stock rules and the shared route `purchase_stock.route_buy`. Module installation and upgrade provision receiving rules from each eligible warehouse's active incoming operation, supplier source and internal stock destination. New warehouse creation invokes the same provisioning after Inventory creates its topology. Stock stores the generated rule under the warehouse, addon and `buy_receipt` role. The lifecycle preserves administrator-modified, archived and existing rules. At shared destinations, a rule with the warehouse company or empty company prevents a duplicate. A company-specific Buy route provisions only warehouses of its owner. The manual action checks completeness against active rules in that same company or shared scope and reads the chosen rule as the caller.
 
-On one existing active `stock.warehouse.orderpoint`, the write RPC `action_replenish_buy` opens the exact purchase order form. The rule's own `qty_to_order` supplies the quantity, so the quotation asks for what the screen shows: the forecast of the location and everything below it within `stock.horizon_days`, rounded up to the rule's multiple, or the manual quantity, which is cleared once ordered. The product's seller selection supplies the vendor. `action_replenish` does the same for a rule without a route. Order and order-line creation use caller rights. The private `purchase.stock.replenishment.link` has a unique source orderpoint. It starts empty and is created only with a real draft. A pending quotation is reused across workers. Once the quotation leaves its pending states, a later request reevaluates the forecast.
+On one existing active `stock.warehouse.orderpoint`, the write RPC `action_replenish_buy` opens the exact purchase order form. The rule's own `qty_to_order` supplies the quantity, so the quotation asks for what the screen shows: the forecast of the location and everything below it within `stock.horizon_days`, rounded up to the rule's multiple, or the manual quantity, which is cleared once ordered. The product's seller selection supplies the vendor. `action_replenish` does the same for a rule without a route. Order and order-line creation use caller rights. The private `purchase.stock.replenishment.link` has a unique source orderpoint. It starts empty and is created only with a real draft. A pending quotation is reused across workers. Once the quotation leaves its pending states, a later request reevaluates the forecast. While goods of the confirmed order are due after the horizon, the forecast does not count them, so the order still counts as pending unless the rule has a manual quantity.
 
-The hourly job `stock.replenish_due` belongs to Inventory and runs as its service account, which joins every company with an active rule whose `trigger` is `auto`. It calls `stock.warehouse.orderpoint._replenish_due`, which Inventory alone leaves empty. Purchase Stock overrides it and drafts the quotation of each automatic Buy rule in a savepoint of its own, without a buyer. A rule is skipped up to and including `snoozed_until`. A refusal is kept in `replenish_error` and cleared by the next success; it does not stop the other rules.
+The hourly job `stock.replenish_due` belongs to Inventory and runs as its service account, which joins every company with an active rule whose `trigger` is `auto`. It calls `stock.warehouse.orderpoint._replenish_due`, which Inventory alone leaves empty. Purchase Stock overrides it and drafts the quotation of each automatic Buy rule whose forecast is below its minimum, in a savepoint of its own, without a buyer. The product must be active, storable and purchasable. A rule is skipped up to and including `snoozed_until`. A refusal is kept in `replenish_error` and cleared by the next success or when the rule leaves the run; it does not stop the other rules.

@@ -642,7 +642,9 @@ Read access to `mail.message` comes from the rows of `mail/security/ir.access.cs
 model that inherits `mail.thread`, decided in the same statement as the listing: the policy
 compiler adds one branch per such model, so a search over messages of many models is one query
 and a model that shows up only on a later page is never missed. Nothing to declare on your model:
-inherit the mixin and its read rules apply. Writing, posting and unlinking messages are not part
+inherit the mixin and its read rules apply. When more people read the record than may read its
+conversation, declare an operator on your model and add restrictions on `mail.message` and
+`mail.activity`, as `hr_recruitment` does for applications. Writing, posting and unlinking messages are not part
 of these rows yet (they map to the document's operations in a later slice).
 
 An addon that ships its own message-like model declares its own operator the same way, see

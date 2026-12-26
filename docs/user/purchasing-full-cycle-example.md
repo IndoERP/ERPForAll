@@ -92,7 +92,7 @@ Suppose only `6` of the `10` monitors arrive on the first truck:
 2. Choose **Journal**: `Main Bank`, verify **Amount**: `$500.00`, and click **Pay**.
 3. Verify the settled bill:
    * Status badge shows **PAID** with **Amount Due = `$0.00`**, linked to **`PBNK1/2026/00032`**.
-   * Accounting posts **Debit Accounts Payable `$500.00`** / **Credit Main Bank `$500.00`**.
+   * Accounting posts **Debit Accounts Payable `$500.00`** / **Credit Outstanding Payments `$500.00`**. The amount leaves `Main Bank` when you [match the payment with its bank statement line](accounting-bank-reconciliation.md).
 
 ![Settled Vendor Bill BILL/2026/11/0022 showing PAID badge, $0.00 Amount Due, and linked payment PBNK1/2026/00032.](../assets/user-manual/purchasing/vendor-bill-paid.webp)
 
@@ -104,7 +104,7 @@ If `1` monitor from the second shipment (`Main/IN/00027`) fails inspection:
 1. Open validated receipt **`Main/IN/00027`** (`Done`) and click **Return**.
 2. ERPForAll creates Draft outgoing transfer **`Main/OUT/00024`** (`Return of Main/IN/00027`, `Main/Stock → Vendors`).
 3. Set the stock move **Demand** to **`1`**, click **Confirm**, and click **Validate** to ship the defective unit back to the vendor (`-1` unit from `Main/Stock`).
-4. Issue a corresponding **Vendor Refund** (`Accounting → Vendors → Refunds`) if the supplier credits your account.
+4. When the supplier credits your account, open the posted bill **`BILL/2026/11/0022`**, click **Credit Note** and choose **Partial Refund**. Keep **`1`** unit and click **Confirm**. `PO00023` then shows **Billed Qty = `9`** and **Fully Billed**. A refund typed under `Accounting → Vendors → Refunds` does not reach the order.
 
 <a id="full-cycle-audit-table"></a>
 ## End-to-End Document Chain and Financial/Stock Impact
@@ -116,7 +116,7 @@ If `1` monitor from the second shipment (`Main/IN/00027`) fails inspection:
 | 3a. Partial Receipt | `Main/IN/00026` (Done) | Inventory | **`+6` units** | Inventory receipt |
 | 3b. Backorder Receipt | `Main/IN/00027` (Done) | Inventory | **`+4` units** | Inventory receipt |
 | 4. Vendor Bill | `BILL/2026/11/0022` (Posted) | Accounting | `0` | Dr Purchases/Stock `$500.00` / Cr Payable `$500.00` |
-| 5. Vendor Payment | `PBNK1/2026/00032` (Paid) | Accounting | `0` | Dr Payable `$500.00` / Cr Bank `$500.00` |
+| 5. Vendor Payment | `PBNK1/2026/00032` (Paid) | Accounting | `0` | Dr Payable `$500.00` / Cr Outstanding Payments `$500.00` |
 | 6. Return Delivery | `Main/OUT/00024` (Done) | Inventory | **`-1` unit** | Inventory return outflow |
 | **Net Final Position** | — | **All** | **`+9` net units kept** | **`$500.00` settled (pending `$50.00` vendor refund)** |
 

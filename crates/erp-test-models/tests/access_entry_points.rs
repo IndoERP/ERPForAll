@@ -1400,7 +1400,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "membership/ledger.rs::elevated",
         1,
-        "Private helper drops caller defaults for fixed ledger, reward, voucher and settlement operations. Their entry points check program and company participation, role or card admission before locks and service-owned writes; ledger rows are anchored to their sources.",
+        "Private helper drops caller defaults for fixed ledger, reward, voucher and settlement operations. Their entry points check program and company participation, role or card admission before locks and service-owned writes; ledger rows are anchored to their sources. A return and the cancellation of a redemption check the role and the company's own earlier entry instead, because the card, program or participation may have ended since; a register reads only the clearing account of its own company.",
     ),
     (
         "membership/settlement.rs::post",
@@ -1565,7 +1565,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "sale_expense/lib.rs::action_release_to_sales",
         1,
-        "After Accounting checks the locked posted billable claim and its project/customer, inserts the charge with only the authorized claim's identity and approved costs; caller defaults are stripped.",
+        "After Accounting is admitted to the locked posted billable claim, reads only the customer of its project, which the accountant may not be able to open, and inserts the charge with the claim's identity and approved costs; caller defaults are stripped.",
     ),
     (
         "sale_expense/lib.rs::existing",
@@ -1580,7 +1580,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "sale_expense/lib.rs::withdraw",
         2,
-        "After locking the admitted charge and order and checking invoice history, detaches only that source and removes its held charge. Sales quantity changes retain the caller's rights in the same savepoint.",
+        "After locking the admitted charge and order and checking that no invoice still bills the line, detaches only that source and removes its held charge. Sales quantity changes retain the caller's rights in the same savepoint.",
     ),
     (
         "sale_timesheet/release.rs::release",
@@ -2910,7 +2910,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "hr_payroll/approval.rs::advance",
         1,
-        "Private helper that only upserts the per-company, per-employee, per-year payroll revision counter and adds one to it, with defaults stripped. `_approve_computed` reaches it for the employees of the locked batch after the payroll-manager check; the private `_advance_tax_basis_revision` reaches it for the history addon, which derives company, year and employees from locked historical payslips the reviewer can read.",
+        "Private helper that only upserts the per-company, per-employee, per-year payroll revision counter and adds one to it, with defaults stripped. `_approve_computed` reaches it for the employees of the locked batch after the payroll-manager check; the private `_advance_tax_basis_revision` reaches it for the history addon, which derives company, year and employees from locked historical payslips the reviewer can read, or from the finalized payslips that the caller has just imported with create access.",
     ),
     (
         "hr_payroll/approval.rs::revisions",

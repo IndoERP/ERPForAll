@@ -69,6 +69,10 @@ pub const POSTED_MOVE_WRITABLE: [&str; 1] = ["ref"];
 /// price, discount, product, subtotals, taxes, amounts, accounts) is refused by the ORM.
 pub const POSTED_LINE_WRITABLE: [&str; 2] = ["name", "date_maturity"];
 
+/// An operation that creates and posts an entry in one step leaves no draft that somebody could
+/// submit for approval.
+const REVIEWED_ENTRY: &str = "An approval workflow for journal entries also covers the entry that this operation creates and posts at once, so nobody can review it. Ask an administrator to limit the workflow by Document type or Journal in its conditions.";
+
 #[methods(AccountMove, addon = "account")]
 impl AccountMove {
     /// Posts the draft entries: every check is collected and refused together, an entry dated in
@@ -96,15 +100,17 @@ impl AccountMove {
         }
         tx.savepoint(async |tx| {
             moves.call::<_, ()>(tx, "action_post", ()).await?;
-            if moves.cells(tx, "state").await?.iter().any(|state| {
-                !matches!(state, Cell::Str(value) if value.as_ref() == "posted")
-            }) {
-                return Err(Error::user(
-                    "This operation requires an immediately posted journal entry. Review the accounting workflow for this source.",
-                ));
+            if moves
+                .cells(tx, "state")
+                .await?
+                .iter()
+                .any(|state| !matches!(state, Cell::Str(value) if value.as_ref() == "posted"))
+            {
+                return Err(Error::user(REVIEWED_ENTRY));
             }
             Ok(())
-        }).await
+        })
+        .await
     }
 
     /// [`_post_required`](Self::_post_required) for an entry that takes its date from a source
@@ -581,17 +587,19 @@ async fn post_authorized(
             .map(|h| h.id)
             .zip(dates.iter().copied())
             .collect();
-        // Review the recomputed, locked document at its final accounting date, before
-        // numbering, budget consumption, reconciliation or any other posting effects.
+        // Review the recomputed, locked document before numbering, budget consumption,
+        // reconciliation or any other posting effects.
         if tx.exposure().get(moves.model_id(), "_review_posting").is_some() {
-            let posting_dates: erp_sdk::ValueMap = pairs.iter()
-                .map(|(id,date)| (id.to_string(), Value::Date(*date)))
-                .collect();
-            let ready: bool = moves.call(tx, "_review_posting", (posting_dates,)).await?;
+            let ready: bool = moves.call(tx, "_review_posting", ()).await?;
             if !ready {
                 let generated = tx.scoped_ids::<GeneratedEntry>();
-                if let Some(entry) = headers.iter().find(|h| generated.binary_search(&h.id).is_ok()) {
-                    // its draft goes with the refused step, so nobody could submit it
+                // the original journals of an adopted schedule or asset have a draft to submit; the
+                // draft of any other generated entry goes with the refused step
+                if let Some(entry) = headers.iter().find(|h| {
+                    !h.issued_recognition
+                        && !h.historical_depreciation
+                        && generated.binary_search(&h.id).is_ok()
+                }) {
                     let named = entry.reference.as_deref().unwrap_or("this step");
                     return Err(Error::user(format!(
                         "The approval workflow for journal entries covers the entry that is generated for \
@@ -600,9 +608,12 @@ async fn post_authorized(
                         entry.journal_code
                     )));
                 }
-                if !allow_pending || pairs.len() != 1 {
+                if !allow_pending {
+                    return Err(Error::user(REVIEWED_ENTRY));
+                }
+                if pairs.len() != 1 {
                     return Err(Error::user(
-                        "This entry requires approval. Submit it separately from its draft before posting.",
+                        "At least one of these entries requires approval. Post the entries one at a time: Post on its form submits an entry for approval.",
                     ));
                 }
                 return Ok(());
@@ -774,17 +785,18 @@ async fn stamp_trading_partners_for_moves(tx: &mut Transaction, move_ids: &[i64]
     }
     let updated = tx
         .execute(
-            "UPDATE account_move_line l \
-             SET trading_partner_company_id = COALESCE(p.trading_partner_company_id, c.id) \
-             FROM res_partner p \
-             LEFT JOIN LATERAL ( \
-                 SELECT rc.id FROM res_company rc WHERE rc.partner_id = p.id ORDER BY rc.id LIMIT 1 \
-             ) c ON TRUE \
-             WHERE l.move_id = ANY($1::int8[]) \
-               AND l.partner_id = p.id \
-               AND l.trading_partner_company_id IS NULL \
-               AND COALESCE(p.trading_partner_company_id, c.id) IS NOT NULL \
-               AND COALESCE(p.trading_partner_company_id, c.id) <> l.company_id",
+            &format!(
+                "UPDATE account_move_line l SET trading_partner_company_id = t.company_id \
+                 FROM (SELECT x.move_id, x.partner_id, {} AS company_id \
+                       FROM (SELECT DISTINCT l.move_id, l.partner_id, {} AS contact_id \
+                             FROM account_move_line l JOIN account_move m ON m.id = l.move_id \
+                             LEFT JOIN res_partner h ON h.id = m.partner_id \
+                             WHERE l.move_id = ANY($1::int8[]) AND l.partner_id IS NOT NULL) x) t \
+                 WHERE l.move_id = t.move_id AND l.partner_id = t.partner_id \
+                   AND l.trading_partner_company_id IS NULL AND t.company_id <> l.company_id",
+                crate::consolidation::partner_company_sql("x.contact_id"),
+                crate::consolidation::ITEM_CONTACT
+            ),
             &[&move_ids],
         )
         .await?;
@@ -1287,7 +1299,8 @@ async fn consequences(
                                 JOIN account_move_line r ON r.analytic_reversal_line_id=o.id \
                                 JOIN account_move c ON c.id=r.move_id \
                                 WHERE o.move_id=m.id AND c.state IN ('posted','draft') \
-                                  AND (m.move_type='entry' OR (o.display_type='product' AND r.display_type='product'))) \
+                                  AND (m.move_type='entry' OR (o.display_type='product' AND r.display_type='product'))), \
+                        m.state='posted' AND m.payment_state='blocked' \
                  FROM account_move m LEFT JOIN account_payment p ON p.id = m.origin_payment_id \
                  WHERE m.id = ANY($1::int8[]) \
                  ORDER BY m.id"
@@ -1311,6 +1324,9 @@ async fn consequences(
         let mut reasons = Vec::new();
         if row.try_get::<_, bool>(11).map_err(db)? {
             reasons.push("it has a draft or posted credit or reversal".to_owned());
+        }
+        if row.try_get(12).map_err(db)? {
+            reasons.push("it is blocked for payment (use Release Payment first)".to_owned());
         }
         if has_recognition {
             reasons.push("it belongs to a recognition schedule".to_owned());
@@ -1954,7 +1970,7 @@ pub(super) async fn reverse_with_method(
                         COALESCE(ARRAY(SELECT r.account_tax_id::int8 FROM account_move_line_account_tax_rel r \
                                        WHERE r.account_move_line_id = l.id ORDER BY r.account_tax_id), '{}'), \
                         l.analytic_account_id::int8, l.trading_partner_company_id::int8, \
-                        CASE WHEN a.asset_type = 'cip' AND a.state IN ('draft', 'cip') THEN l.asset_id::int8 ELSE NULL END, l.analytic_distribution, l.bill_dimension_allocation, l.sequence, \
+                        CASE WHEN a.asset_type = 'cip' THEN l.asset_id::int8 ELSE NULL END, l.analytic_distribution, l.bill_dimension_allocation, l.sequence, \
                         l.service_start_date, l.service_end_date, \
                         l.tax_repartition_line_id::int8, l.date_maturity \
                  FROM account_move_line l \
@@ -2109,7 +2125,7 @@ pub(super) async fn reverse_with_method(
     .await
 }
 
-async fn authorize(tx: &mut Transaction, moves: &Records, what: &str) -> Result<()> {
+pub(super) async fn authorize(tx: &mut Transaction, moves: &Records, what: &str) -> Result<()> {
     let env = moves.env().clone();
     if !env.su() && !tx.has_group(&env, POSTER_GROUP).await? {
         return Err(Error::access(format!(
@@ -2624,7 +2640,7 @@ async fn lock_headers(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<(i64, Str
         .collect()
 }
 
-fn text_cell(text: &str) -> Cell {
+pub(super) fn text_cell(text: &str) -> Cell {
     Cell::Str(text.into())
 }
 

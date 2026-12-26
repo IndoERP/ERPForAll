@@ -173,6 +173,51 @@ async fn currency_scale(tx: &mut Transaction, currency_id: i64) -> Result<u32> {
         .map_err(|_| Error::validation(format!("Invalid currency decimal_places {scale_i32}.")))
 }
 
+/// What an asset has lost in value so far: the depreciation before its board and what is posted.
+async fn depreciated(tx: &mut Transaction, asset: i64) -> Result<Decimal> {
+    let rows = tx
+        .query(
+            "SELECT COALESCE(a.opening_depreciation, 0) \
+                    + COALESCE((SELECT SUM(l.amount) FROM account_asset_depreciation_line l \
+                                WHERE l.asset_id = a.id AND l.state = 'posted'), 0) \
+             FROM account_asset a WHERE a.id = $1",
+            &[&asset],
+        )
+        .await?;
+    rows.first()
+        .ok_or_else(|| Error::missing("Fixed asset no longer exists."))?
+        .try_get(0)
+        .map_err(db)
+}
+
+/// Rebuilds the draft installments after the cost of an asset changed; none are left when the
+/// depreciation so far covers the cost.
+async fn rebuild_board(tx: &mut Transaction, asset: &RecordSet<AccountAsset>) -> Result<()> {
+    let id = asset.as_records().ids()[0];
+    let taken = depreciated(tx, id).await?;
+    let left: Decimal = tx
+        .query(
+            "SELECT original_value - COALESCE(salvage_value, 0) FROM account_asset WHERE id = $1",
+            &[&id],
+        )
+        .await?[0]
+        .try_get(0)
+        .map_err(db)?;
+    if left > taken {
+        return AccountAsset::action_compute_depreciation_board(asset, tx).await;
+    }
+    tx.execute(
+        "DELETE FROM account_asset_depreciation_line WHERE asset_id = $1 AND state = 'draft'",
+        &[&id],
+    )
+    .await?;
+    tx.invalidate_records(
+        asset.as_records(),
+        Some(&["depreciation_line_ids", "value_residual"]),
+    )
+    .await
+}
+
 /// `account.asset.category`: reusable Asset Class defining accounts, CIP vs depreciable behavior,
 /// and default depreciation parameters.
 #[model(
@@ -961,11 +1006,8 @@ impl AccountAsset {
                     .as_real()
                     .and_then(|r| cip_unsettled.get(&r.get()).copied())
                     .unwrap_or(Decimal::ZERO);
-                out.set(
-                    i,
-                    AccountAsset::VALUE_RESIDUAL,
-                    unsettled.max(Decimal::ZERO),
-                )?;
+                // a credit after the settlement is below zero, as on the account of the project
+                out.set(i, AccountAsset::VALUE_RESIDUAL, unsettled)?;
                 continue;
             }
             let posted = rid
@@ -1827,6 +1869,7 @@ pub struct AccountAssetDepreciationRun {
     #[field(
         integer,
         readonly = true,
+        copy = false,
         default = 0,
         string = "Entries Posted",
         help = "A run posts up to 500 entries at a time. It stays a draft while more are due; click Post Remaining Depreciations until it is posted."
@@ -1837,6 +1880,7 @@ pub struct AccountAssetDepreciationRun {
         monetary,
         currency_field = "currency_id",
         readonly = true,
+        copy = false,
         string = "Total Posted"
     )]
     pub total_depreciation: Decimal,
@@ -1949,6 +1993,22 @@ async fn started(
         .await?;
     Ok(states.iter().any(|state| state.as_deref() != Some("draft"))
         || entries.iter().any(|count| *count != 0))
+}
+
+/// Before 1.51 a duplicated run kept the totals of its source, and only a posted run had entries.
+/// Since then a draft with entries is a run whose first part is posted.
+#[erp_sdk::migration(addon = "account", version = "1.51", stage = post)]
+pub async fn clear_copied_run_totals(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE account_asset_depreciation_run SET entries_posted = 0, total_depreciation = 0 \
+         WHERE state = 'draft' AND (entries_posted <> 0 OR total_depreciation <> 0)",
+        &[],
+    )
+    .await?;
+    Ok(())
 }
 
 /// Posts at most `limit` of the installments that a run covers and adds them to its totals. The run

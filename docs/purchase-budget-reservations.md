@@ -27,7 +27,9 @@ A request or PO line has no account of its own. The budget check uses the accoun
 
 A budget line with only a cost center or other dimensions counts expenses in an operating budget, and expenses and assets in a capital budget. Its availability check, preview and actual amount use the same rule. A fixed asset bought for that cost center does not consume the operating budget.
 
-The date of the check is the order date in the time zone of the company, or the budget date of the request. A PO from a request that selected a budget line keeps the request's budget date. When the year ends in between, its commitment follows the reservation to the line it was carried forward to, or stays on the original line if nothing was carried forward. A commitment stays on its line when the budget is closed, but no further order can use that line.
+The date of the check is the order date in the time zone of the company, or the budget date of the request. A PO from a request that selected a budget line keeps the request's budget date. When the year ends in between, its commitment follows the reservation to the line it was carried forward to, or stays on the original line if nothing was carried forward. A commitment stays on its line when the budget is closed, but no further order can use that line. When a budget was cancelled or reset to draft, a later change of a billed PO counts on the budgets that are active then.
+
+The selected budget line of a request is checked when the PO is confirmed. A confirmed PO can still be changed after Accounting gave the product another account. Its commitment then leaves a line that no longer counts that account.
 
 ## Preview budget impact
 
@@ -40,6 +42,8 @@ The projection uses a temporary transaction snapshot for draft synchronization a
 Released funds less open request reservations, open PO commitments and actuals gives the remaining availability. The control profile's procurement tracking setting applies to the first two stages. Informational mode records the balances. Warning mode flags a threshold breach. Hard-stop mode refuses additional exposure beyond the blocking threshold unless the operator holds the configured budget override. Calculations use the budget's company currency. An edit, retry or cancellation must leave each source portion counted once.
 
 Approving a budget first counts the confirmed POs, approved requests and bills that already exist in its period. This works for an accountant without purchase rights. Approval succeeds even when they exceed the limit: the line then shows **Exceeded** and a negative available amount, and a hard stop refuses the next purchase. **Refresh Availability** repeats the count. The upgrade to this version runs it once for every active budget.
+
+An open PO that is moved in from another system counts in the active budget of its order date as soon as it is restored. Because the order exists already, a hard stop does not refuse it: the budget line shows **Exceeded** and the next purchase is refused. Orders that were restored before this version are counted by **Refresh Availability**.
 
 Open Budget Availability Control in Accounting Reporting and expand the budget. **Reserved (PR)** opens the request reservations behind a budget line. **Committed (PO)** opens its remaining PO commitments. **Actual** opens the journal items or analytic items used by the line's dimensions. The date selector chooses budgets and lines whose dates overlap the report window. Each line's actuals cover its own budget period. **Revisions** opens the approved amendment lines targeting that line. The original, released and available amounts open the budget line itself. Record and company permissions apply when opening these details.
 

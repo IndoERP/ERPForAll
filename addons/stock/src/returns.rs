@@ -73,7 +73,7 @@ async fn create_reversal(
     )
     .await?;
     tx.flush().await?;
-    crate::bundle::guard_return(tx, &[source]).await?;
+    records.call::<(), ()>(tx, "_guard_return", ()).await?;
     let env = records.env().without_default_overrides();
     let types = env.records("stock.picking.type")?;
     let Cell::Id(original) = records.cell(tx, "picking_type_id").await? else {
@@ -350,14 +350,13 @@ pub(crate) async fn completion_origins(
         &[&pickings],
     ).await?.iter().map(|row| row.try_get(0).map_err(decode)).collect::<Result<Vec<i64>>>()?;
     if !ids.is_empty() {
-        records
+        let sources = records
             .env()
             .records("stock.picking")?
-            .browse(ids.clone())?
-            .check_access(tx, Operation::Read)
-            .await?;
+            .browse(ids.clone())?;
+        sources.check_access(tx, Operation::Read).await?;
+        sources.call::<(), ()>(tx, "_guard_return", ()).await?;
     }
-    crate::bundle::guard_return(tx, &ids).await?;
     Ok(ids)
 }
 
@@ -509,6 +508,13 @@ impl StockPicking {
             out.set(index, StockPicking::RETURN_COUNT, count)?;
         }
         Ok(())
+    }
+
+    /// Refuses the return of transfers that belong to another document, which has to be corrected
+    /// itself. An addon that posts transfers for its own documents extends this.
+    #[method]
+    async fn _guard_return(this: &RecordSet<StockPicking>, tx: &mut Transaction) -> Result<()> {
+        crate::bundle::guard_return(tx, &this.ids()).await
     }
 
     /// Open a new draft return of a completed transfer.

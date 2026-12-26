@@ -533,6 +533,13 @@ async fn handover() {
     assert!(again.to_string().contains("no open restaurant checks"));
     let dinner = record(&tx, company, "pos.restaurant.check", dinner.int().unwrap());
     assert_eq!(revision(&mut tx, &dinner).await, before + 1);
+    // The kitchen still shows the moved takeaway, so the next one gets another number.
+    let late = open(&mut tx, &session, "", None).await;
+    assert_eq!(name(&mut tx, &late).await, "Takeaway #2");
+    let _: i64 = late
+        .call(&mut tx, "cancel_check_v1", (1i64,))
+        .await
+        .unwrap();
     let (): () = session
         .call(&mut tx, "close_v1", (paid.to_string(), String::new()))
         .await
@@ -543,7 +550,10 @@ async fn handover() {
     // The evening cashier serves the takeaway and is paid for the dinner.
     let mut tx = acting(&app, budi).await;
     let session = record(&tx, company, "pos.session", evening);
-    let (): () = session.call(&mut tx, "action_open", ()).await.unwrap();
+    let (): () = session
+        .call(&mut tx, "open_v1", (paid.to_string(), String::new()))
+        .await
+        .unwrap();
     let dinner = record(&tx, company, "pos.restaurant.check", dinner.int().unwrap());
     let bill = pay(&mut tx, &dinner, cash).await;
     assert!(bill > paid);

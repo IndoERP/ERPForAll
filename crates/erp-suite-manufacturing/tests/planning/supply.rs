@@ -388,3 +388,71 @@ fn a_planner_withdraws_a_draft_order_and_the_plan_forgets_it() {
         assert_eq!(requirements(&mut tx, &plan).await, []);
     });
 }
+
+#[test]
+fn a_cancelled_order_is_no_supply_and_its_demand_is_planned_again() {
+    run(|| async {
+        let shop = shop().await;
+        let mut tx = shop.begin(shop.admin).await;
+        let plan = shop.plan(&mut tx).await;
+        shop.rule(&mut tx, shop.made, "make", 1).await;
+        shop.rule(&mut tx, shop.bought, "buy", 1).await;
+        let bom = create(
+            &mut tx,
+            "mrp.bom",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Table".into()))
+                .set_cell("company_id", Cell::Id(shop.company))
+                .set_cell("product_id", Cell::Id(shop.made))
+                .set_cell("revision", Cell::Str("1".into()))
+                .set_cell(
+                    "effective_from",
+                    Cell::Date(Date::from_ymd(2024, 1, 1).unwrap()),
+                ),
+        )
+        .await;
+        for (product, role, quantity) in [(shop.bought, "component", 4), (shop.made, "primary", 1)]
+        {
+            create(
+                &mut tx,
+                "mrp.bom.line",
+                RawVals::new()
+                    .set_cell("bom_id", Cell::Id(bom.int().unwrap()))
+                    .set_cell("product_id", Cell::Id(product))
+                    .set_cell("role", Cell::Str(role.into()))
+                    .set_cell("quantity", Cell::Decimal(quantity.into())),
+            )
+            .await;
+        }
+        bom.call::<(), ()>(&mut tx, "action_publish", ())
+            .await
+            .unwrap();
+        shop.forecast(&mut tx, shop.made, 1, 1000).await;
+        let quantities =
+            |open: &[(i64, i64, Decimal, i64)]| open.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>();
+        let expected = [
+            (shop.bought, Decimal::from(4000)),
+            (shop.made, Decimal::from(1000)),
+        ];
+        let open = requirements(&mut tx, &plan).await;
+        assert_eq!(quantities(&open), expected);
+        let accepted = proposal(&tx, open[1].0);
+        action(&accepted, &mut tx, "action_approve").await;
+        let order = accepted.related(&mut tx, "production_id").await.unwrap();
+        order
+            .call::<(), ()>(&mut tx, "action_release", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            quantities(&requirements(&mut tx, &plan).await),
+            [(shop.bought, 4000.into())]
+        );
+        order
+            .call::<_, ()>(&mut tx, "action_cancel", ("Wrong week".to_owned(),))
+            .await
+            .unwrap();
+        // Neither its output nor its boards count any more, and the demand comes back once.
+        assert_eq!(quantities(&requirements(&mut tx, &plan).await), expected);
+        assert_eq!(quantities(&requirements(&mut tx, &plan).await), expected);
+    });
+}

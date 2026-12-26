@@ -826,6 +826,29 @@ fn closed_sale_history_refuses_missing_or_changed_identities_without_mutation() 
             assert_eq!(order.cell(&mut tx, "state").await.unwrap(), text("draft"));
             assert_eq!(footprint(&mut tx).await, before);
         }
+        // Two of four and one of two units are delivered: an order that is still open.
+        for (route, with_stock) in [
+            ("restore_invoiced_sale", true),
+            ("restore_fulfilled_sale", true),
+            ("restore_service_order", true),
+            ("restore_service_order", false),
+        ] {
+            let mut open = evidence(&w, Edit::Sound);
+            open.insert("state".into(), Value::str("sale"));
+            open.insert("source_has_stock_moves".into(), Value::Bool(with_stock));
+            let refused = import
+                .call::<_, i64>(&mut tx, route, call(open))
+                .await
+                .unwrap_err();
+            assert!(
+                refused
+                    .message()
+                    .contains("import a new order with only the quantity still to deliver"),
+                "{route}: {refused}"
+            );
+            assert_eq!(order.cell(&mut tx, "state").await.unwrap(), text("draft"));
+            assert_eq!(footprint(&mut tx).await, before);
+        }
 
         let line = env
             .records("sale.order.line")

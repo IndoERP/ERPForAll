@@ -72,6 +72,20 @@ If files stay queued, ask the administrator to check that a job runner processes
 4. Select, add, remove, or reorder the fields you want included in the exported file.
 5. Click **Export** to download the file immediately.
 
+<a id="open-orders-at-the-cut-over"></a>
+## Open orders at the cut-over
+
+A sales order that is partly delivered or partly invoiced on the day you change systems cannot be taken over with its earlier deliveries and invoices. Import what is still to be done:
+
+1. Import a new quotation with only the quantity still to deliver. Enter the old order number as the **Customer Reference** and confirm the order. For a purchase order, enter the quantity still to receive and use the **Vendor Reference**.
+2. Do not enter the quantity that was already delivered or received. The opening stock already reflects it, and the order would move and invoice it a second time.
+3. Put goods that are invoiced but not delivered on a line of their own with a unit price of 0, so that the customer is not invoiced twice. Do the same for goods that are billed but not received.
+4. Enter unpaid invoices and bills, the value of the goods in step 3, and customer or vendor advances through the opening balances.
+
+An order without any delivery, receipt or invoice needs none of this: import it with its full quantity and confirm it.
+
+A migration tool can also restore a partly received purchase order together with its original receipt, if the goods are not tracked in stock. An open order then keeps its received quantity and gets an open receipt for the goods that are still to come.
+
 <a id="best-practices"></a>
 ## Import & Export Best Practices and Troubleshooting
 

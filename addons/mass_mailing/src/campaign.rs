@@ -407,7 +407,7 @@ impl Mailing {
             // campaign to draft. After the first delivery it must start again.
             if !started {
                 tx.execute(
-                    "UPDATE mailing_mailing SET write_date=now() WHERE id=$1",
+                    "UPDATE mailing_mailing SET write_date=now() AT TIME ZONE 'UTC' WHERE id=$1",
                     &[&id],
                 )
                 .await?;

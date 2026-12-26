@@ -238,4 +238,29 @@ async fn a_warehouse_route_pushes_only_what_arrives_there() {
             .unwrap_err();
         user_error(&error, needle);
     }
+    tx.rollback().await.unwrap();
+    drop(tx);
+
+    // a rule that was saved with them earlier can still be duplicated, without them
+    let mut tx = s.f.h.begin().await.unwrap();
+    let old = create(&mut tx, "stock.rule", s.rule(route, s.f.l)).await;
+    tx.flush().await.unwrap();
+    tx.execute(
+        "UPDATE stock_rule SET auto = 'transparent', push_domain = '[]' WHERE id = $1",
+        &[&old],
+    )
+    .await
+    .unwrap();
+    tx.invalidate_model("stock.rule", None).await.unwrap();
+    let copy =
+        s.f.env(&tx)
+            .records("stock.rule")
+            .unwrap()
+            .browse([old])
+            .unwrap()
+            .copy(&mut tx, None)
+            .await
+            .unwrap();
+    assert_eq!(copy.cell(&mut tx, "auto").await.unwrap(), text("manual"));
+    assert_eq!(copy.cell(&mut tx, "push_domain").await.unwrap(), Cell::Null);
 }

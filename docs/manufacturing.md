@@ -5,10 +5,22 @@ Install the **Manufacturing Suite** (`manufacturing`) for planning, production, 
 ## Prepare a definition and release an order
 
 1. In **Manufacturing → Configuration → Work Centers**, enter each center's company and capacity. Use **Planning → Shifts and Downtime** to define when the center can be scheduled.
-2. Under **Bills of Materials and Recipes**, create a revision for the finished product. Choose discrete assembly or process manufacturing, enter its effective dates and base output, and add ordered operations. Enter components and outputs in each product's stock unit. Include one primary output matching the product and the base quantity. Enter the expected minutes of each operation for one base output. The planned time of an order grows with its quantity: 10 minutes for a base output of 1 become 400 minutes for an order of 40. Set **Time basis** to **Fixed per order** when the time does not depend on the quantity, for example for an oven or a set-up.
+2. Under **Bills of Materials and Recipes**, create a revision for the finished product. Choose discrete assembly or process manufacturing, enter its effective dates and base output, and add ordered operations. Enter components and outputs in each product's stock unit. Include one primary output matching the product and the base quantity. Enter the expected minutes of each operation for one base output. The planned time of an order grows with its quantity: 10 minutes for a base output of 1 become 400 minutes for an order of 40. Set **Time basis** to **Fixed per order** when the time does not depend on the quantity, for example for an oven or a set-up. An operation done by a vendor needs the vendor, the purchased service, the item that comes back and an internal bin for the goods at the vendor. That bin must lie in the warehouse of the order.
 3. Publish the revision. **BoM Overview** shows material requirements and current material costs through subassemblies. The date selects the applicable revisions. Fixed inputs retain their quantity when the batch size changes. Inspect a component row to see its unit and product.
-4. Under **Operations → Manufacturing Orders**, select the revision, warehouse, locations, quantity and scheduled date. Release the order to generate its operations and material requirements. Each released order retains the requirements of its revision.
+4. Under **Operations → Manufacturing Orders**, select the revision, warehouse, locations, quantity and scheduled date. Release the order to generate its operations and material requirements. Each released order retains the requirements of its revision. Planned quantities have as many decimals as the **Product Unit** precision allows, so that they can be posted in full.
 5. On **Shop Floor**, start the assigned operation, record material consumption and output, and finish each operation. Specify the lot or serial for tracked materials. Post a correction against its original transaction to retain the audit trail. The manufacturing order links to the resulting inventory and cost records.
+
+## Correct, finish or cancel an order
+
+Correct a posting on the order itself: an **Unbuild** or **Rework** transaction names the original one and takes its quantity back. The stock transfer of a posting cannot be returned, because the order would keep the old quantity.
+
+When a batch yields more than the order quantity, a Manufacturing Manager posts the extra output as a production transaction with a reason. It takes no more material than the plan, and the settlement divides the cost of the order over everything that was received. When it yields less, the manager selects **Accept Actual Yield**.
+
+When a vendor returns fewer good pieces for good, a Manufacturing Manager selects **Accept Vendor Shortage** on the operation after the last receipt and enters the reason. The operation and the order can then be finished. The service purchase order may stay as it is or be lowered to the quantity that came back.
+
+An output that failed its inspection waits until a retest passes or its hold is released. An Inventory Administrator who is also a Manufacturing Quality Inspector writes the reason on the inspection and selects **Release Quality Hold**. The inspection stays failed in the history, and the output can be received.
+
+A Manufacturing Manager stops an order that will not be made with **Cancel Order** and enters the reason. First take back everything that is posted, the outputs before the components, and pause a running operation. The open operations then leave the shop floor and the schedule, and the next plan proposes the demand again. If an outside operation has a service purchase order, cancel that first. If a batch gave no usable output, take its components back with **Unbuild**, record them as **Scrap** and cancel the order. Delete an order that is still a draft.
 
 ## Cost an order
 
@@ -20,7 +32,7 @@ While an order is open, each receipt takes the cost of its own units: the materi
 
 First post the wages, overhead or vendor bill as a debit on the work in progress account. When production is finished, select **Add conversion charge** on the order and choose that debit. **Allocate to receipts** divides the charge over the finished goods. **Submit allocations** sends all of them for approval, and another Accounting Manager uses **Approve and post allocations**. If one allocation cannot be posted, none of them is. One debit can serve several orders until its amount is used.
 
-If only a part of a charge is posted and the rest must change, withdraw the submitted allocations and reset the drafts. The posted part stays. Correct the date or the amount and allocate again: only the open part is divided, over the receipts that have none of it yet. A bill that arrives after the order was closed is charged in the same way, and the order stays closed.
+If only a part of a charge is posted and the rest must change, withdraw the submitted allocations and reset the drafts. The posted part stays. Correct the date or the amount and allocate again: only the open part is divided, over the receipts that have none of it yet. A bill that arrives after the order was closed is charged in the same way, and the order stays closed. If output of that order was reworked or unbuilt, a part of the bill comes back to work in progress. Use **Prepare settlement** once more, then submit and approve it, to move that part to the finished goods.
 
 ### Settle and close
 

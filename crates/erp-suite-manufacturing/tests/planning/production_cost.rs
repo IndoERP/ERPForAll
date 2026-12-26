@@ -564,6 +564,80 @@ fn every_batch_enters_stock_at_the_cost_of_its_units() {
 }
 
 #[test]
+fn a_batch_without_yield_is_scrapped_and_its_order_cancelled() {
+    run(|| async {
+        let (_db, p, mut tx) = plant().await;
+        p.material(&mut tx, 20).await;
+        let order = p.order(&mut tx, "manual", 10).await;
+        let issue = order.consume(&mut tx, 20).await;
+        assert_eq!(p.wip_balance(&mut tx).await, 1_000_000.into());
+        order
+            .post(&mut tx, "unbuild", order.component, 20, Some(issue))
+            .await;
+        order
+            .post(&mut tx, "scrap", order.component, 20, None)
+            .await;
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+
+        let wages = p.debit_wip(&mut tx, 300_000, p.f.today).await;
+        let charge = p
+            .charge(&mut tx, &order, wages, 300_000, p.f.today)
+            .await
+            .unwrap();
+        for charged in [true, false] {
+            let cancelled = tx
+                .savepoint(async |tx| {
+                    order
+                        .record
+                        .call::<_, ()>(tx, "action_cancel", ("The glue did not set".to_owned(),))
+                        .await
+                })
+                .await;
+            if charged {
+                let refused = cancelled.unwrap_err().to_string();
+                assert!(refused.contains("Conversion charges"), "{refused}");
+                charge.unlink(&mut tx).await.unwrap();
+            } else {
+                cancelled.unwrap();
+            }
+        }
+        assert_eq!(
+            order.record.cell(&mut tx, "state").await.unwrap(),
+            text("cancel")
+        );
+        let refused = p
+            .charge(&mut tx, &order, wages, 300_000, p.f.today)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("cancelled"), "{refused}");
+    });
+}
+
+#[test]
+fn output_above_the_order_quantity_shares_the_cost_of_the_order() {
+    run(|| async {
+        let (_db, p, mut tx) = plant().await;
+        p.material(&mut tx, 24).await;
+        let order = p.order(&mut tx, "manual", 10).await;
+        order.consume(&mut tx, 24).await;
+        order.produce(&mut tx, 10).await;
+        order.produce(&mut tx, 2).await;
+        assert_eq!(
+            order.receipts(&mut tx).await,
+            [1_200_000.into(), Decimal::ZERO]
+        );
+        assert_eq!(
+            p.settle(&mut tx, &order).await,
+            [(-200_000).into(), 200_000.into()]
+        );
+        assert_eq!(order.stock_value(&mut tx).await, 1_200_000.into());
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        order.close(&mut tx).await;
+    });
+}
+
+#[test]
 fn output_received_again_after_rework_or_unbuild_keeps_its_cost() {
     run(|| async {
         let (_db, p, mut tx) = plant().await;
@@ -623,6 +697,28 @@ fn output_received_again_after_rework_or_unbuild_keeps_its_cost() {
         assert_eq!(order.stock_value(&mut tx).await, 1_600_000.into());
         assert!(p.settle(&mut tx, &order).await.is_empty());
         order.close(&mut tx).await;
+
+        // The repaired pumps take their part of a late bill back into the closed order, and one more
+        // settlement moves it to the stock.
+        let bill = p.debit_wip(&mut tx, 300_000, p.f.today).await;
+        let charge = p
+            .charge(&mut tx, &order, bill, 300_000, p.f.today)
+            .await
+            .unwrap();
+        for (user, action) in [
+            (p.preparer, "action_allocate"),
+            (p.preparer, "action_submit_allocations"),
+            (p.manager, "action_approve_allocations"),
+        ] {
+            step(&mut tx, &charge.with_user(user), action).await;
+        }
+        assert_eq!(p.wip_balance(&mut tx).await, 50_000.into());
+        assert_eq!(
+            p.settle(&mut tx, &order).await,
+            [50_000.into(), 10_000.into()]
+        );
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        assert_eq!(order.stock_value(&mut tx).await, 1_900_000.into());
 
         let order = p.order(&mut tx, "manual", 10).await;
         let issue = order.consume(&mut tx, 20).await;

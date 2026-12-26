@@ -14,6 +14,12 @@ A new book needs a **Cost variance** account under every costing method. A vendo
 
 The first implementation deliberately checks open inventory, allowance and work in progress conservatively across the book or company. Reconcile these accounts before a change. Change a balance-bearing account on the company business date so a balance cannot accumulate between validation and a future switch. The immutable log shows the actor, UTC time, changed fields, effective date and reason. Unpublishing is available only while the configuration is unused. Resolve any outstanding clearing amounts and review future assignments before enabling a new posting policy.
 
+## Stock account and cost method of goods on hand
+
+Goods on hand stay on the stock account and cost method with which they were booked. A new category of a product, a new parent of a category, and the start or end of a posting rule are therefore refused while they would give goods on hand another stock account or cost method. The message names the products. Make the change when no stock is on hand, or first publish a posting rule for the product that keeps the present account and method. A rule can start on the day after the latest posting of the product. A change between average and periodic average on the same account is allowed, and **Cost Method Transitions** carries the balance over.
+
+If an earlier version accepted such a change, every receipt and delivery of the product is refused with both accounts or methods in the message. Restore the category, or publish the posting rule for the product.
+
 ## Openings and dates of cost adjustments
 
 The opening stock of a product can be entered after its first standard price and still have the first day of the book as its date. The stock is valued at the standard price, and the difference to the opening amount goes to the cost variance account. An opening that is imported from the general ledger keeps the amount of the ledger: post **New standard cost** again to move its difference. A product with an opening or a movement in the book takes no further opening.
@@ -39,6 +45,8 @@ A vendor return leaves the clearing account at the price that was billed, with t
 Tax that you cannot reclaim is not part of a price difference. A tax without an account, or with an expense account, stays in the expense of the bill. To add it to the cost of the goods, create a landed cost for the receipt and select the same expense account on its cost line.
 
 Goods that you received or delivered before the start date of the book have no entries in it. You can still return them. They leave or enter stock at the present unit cost. A vendor return is posted against the account of the original bill, or against the receipt clearing account if there is no bill. A customer return is posted against the cost of sales.
+
+A customer can bring goods back to another warehouse than the one that sold them, also when each warehouse has its own cost pool. They enter that warehouse at the cost of the original delivery, on the stock account of that warehouse. A cost correction that is approved later does not follow them. Its share for the returned goods stays in the cost of sales. A vendor return leaves from the warehouse that received the goods.
 
 ## Invoice-date expenses
 

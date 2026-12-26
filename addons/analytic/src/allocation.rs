@@ -340,6 +340,7 @@ pub struct AccountCostAllocationRun {
         monetary,
         currency_field = "currency_id",
         readonly = true,
+        copy = false,
         string = "Total Allocated"
     )]
     pub total_allocated: Decimal,

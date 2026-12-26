@@ -14,6 +14,7 @@ import {
 import { field, meetingEditor, select, type CalendarForm } from "./editor.js";
 import {
   dateAt,
+  dayStart,
   defaultSlotRange,
   instant,
   shiftDay,
@@ -332,7 +333,7 @@ export function meetingCalendar(
     panel.addEventListener("input", invalidateResults);
     panel.addEventListener("change", invalidateResults);
     panel.append(
-      el("p", t("Only meetings in the companies you have selected count as busy. A colleague may have other meetings in another company.")),
+      el("p", t("Meetings in the companies you have selected count as busy, and leave and holidays of the current company. A colleague may have other meetings or leave in another company.")),
       field(t("Colleagues"), who),
       field(t("Date"), when),
       range,
@@ -364,8 +365,8 @@ export function meetingCalendar(
             Number(duration.value) === minutes &&
             Array.from(who.selectedOptions, (o) => Number(o.value)).join(",") === users.join(",");
           const bounds = {
-            start: utc(dateAt(day, 0, zone)),
-            end: utc(dateAt(shiftDay(day, 1), 0, zone)),
+            start: utc(dayStart(day, zone)),
+            end: utc(dayStart(shiftDay(day, 1), zone)),
           };
           const busy = (await call("availability", { ...bounds, users })) as {
             start: string;

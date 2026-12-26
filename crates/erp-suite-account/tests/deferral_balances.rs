@@ -183,7 +183,6 @@ async fn credited_dimensions(tx: &mut Transaction, report: i64, company: i64) {
         "report": report,
         "companies": [company],
         "date": {"preset": "custom", "to": "2024-01-31"},
-        "unfold_all": true,
     });
     let options = runtime::report_options(&env, tx, report, &request)
         .await

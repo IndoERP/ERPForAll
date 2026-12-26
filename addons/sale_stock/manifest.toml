@@ -6,7 +6,7 @@ license = "MIT OR Apache-2.0"
 version = "1.5.0"
 required_migrations = [
     "migrations/1.3/pre-bundle-delivery-slots.sql",
-    "migrations/1.5/pre-follow-up-deliveries.sql",
+    "migrations/1.5/post-follow-up-deliveries.sql",
 ]
 depends = ["base", "sale", "stock", "stock_account"]
 auto_install = true

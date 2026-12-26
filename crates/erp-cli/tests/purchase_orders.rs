@@ -660,10 +660,24 @@ fn order_lifecycle_as_purchase_user_and_administrator() {
         write(
             &mut tx,
             &first,
-            RawVals::new().set_cell("origin", text("SO042")),
+            RawVals::new()
+                .set_cell("origin", text("SO042"))
+                .set_cell("partner_ref", text("SO-7781")),
         )
         .await
         .unwrap();
+        assert_eq!(cell(&mut tx, &first, "partner_ref").await, text("SO-7781"));
+        let result = write(
+            &mut tx,
+            &first,
+            RawVals::new().set_cell("payment_term_id", Cell::Null),
+        )
+        .await;
+        refused(
+            result,
+            ErrorKind::Validation,
+            &["PO00001", "payment_term_id"],
+        );
 
         // lock: only a confirmed order; twice is no error; the buyer cannot unlock
         refused(
@@ -674,6 +688,12 @@ fn order_lifecycle_as_purchase_user_and_administrator() {
         act(&mut tx, &first, "button_lock").await.unwrap();
         assert_eq!(cell(&mut tx, &first, "locked").await, Cell::Bool(true));
         act(&mut tx, &first, "button_lock").await.unwrap();
+        let reference = || RawVals::new().set_cell("partner_ref", text("SO-7782"));
+        refused(
+            write(&mut tx, &first, reference()).await,
+            ErrorKind::Validation,
+            &["PO00001", "partner_ref"],
+        );
         refused(
             act(&mut tx, &first, "button_unlock").await,
             ErrorKind::Access,
@@ -703,6 +723,11 @@ fn order_lifecycle_as_purchase_user_and_administrator() {
         )
         .await;
         refused(result, ErrorKind::Validation, &["PO00002", "origin"]);
+        refused(
+            write(&mut tx, &second, reference()).await,
+            ErrorKind::Validation,
+            &["PO00002", "partner_ref"],
+        );
         let third = order(&mut tx, &[main], by_vendor()).await;
         let mixed = model.browse([third.ids()[0], second.ids()[0]]).unwrap();
         refused(
@@ -759,7 +784,7 @@ fn order_lifecycle_as_purchase_user_and_administrator() {
 }
 
 #[test]
-fn the_request_for_quotation_names_the_currency_of_its_total() {
+fn without_mail_a_request_is_not_sent_and_its_text_keeps_our_estimate() {
     run(async {
         let (_db, orm) = installed(&["purchase"]).await;
         let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
@@ -809,9 +834,36 @@ fn the_request_for_quotation_names_the_currency_of_its_total() {
         let Some(Value::Str(body)) = defaults.get("body") else {
             panic!("no message: {defaults:?}")
         };
-        assert!(
-            body.contains("estimated total: Rp\u{a0}11,100,000.00"),
-            "{body}"
+        assert!(body.contains("our Request for Quotation PO"), "{body}");
+        assert!(!body.contains("11,100,000"), "{body}");
+        let request = tx
+            .env()
+            .records("purchase.order")
+            .unwrap()
+            .browse([order])
+            .unwrap();
+        let draft = RawVals::new().set_cell("email_to", text("sales@vendor.test"));
+        let wizard = tx
+            .env()
+            .with_context([("default_order_id", Value::Int(order))])
+            .records("purchase.rfq.send")
+            .unwrap()
+            .create(&mut tx, vec![draft])
+            .await
+            .unwrap();
+        let sent = wizard
+            .call::<_, Value>(&mut tx, "action_send_rfq", ())
+            .await;
+        refused(sent, ErrorKind::UserError, &["Mail application"]);
+        assert_eq!(state(&mut tx, &request).await, "draft");
+        let () = request.call(&mut tx, "button_confirm", ()).await.unwrap();
+        let reminded = request
+            .call::<_, Value>(&mut tx, "action_send_receipt_reminder", ())
+            .await;
+        refused(reminded, ErrorKind::UserError, &["Mail application"]);
+        assert_eq!(
+            cell(&mut tx, &request, "mail_reminder_confirmed").await,
+            Cell::Bool(false)
         );
         tx.rollback().await.unwrap();
     });

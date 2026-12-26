@@ -1283,6 +1283,37 @@ async fn exchange_unmatch_body() {
         .await
         .unwrap();
     }
+
+    // a month closed for good after the match: the reversal goes to the first open one
+    reconcile(&mut tx, &both).await.unwrap();
+    let entry = exchange_entries(&mut tx, &receipt).await;
+    assert_eq!(
+        entry.cell(&mut tx, "date").await.unwrap(),
+        Cell::Date(d(2024, 2, 10))
+    );
+    tx.execute(
+        "UPDATE res_company SET hard_lock_date = $2 WHERE id = $1",
+        &[&b.company, &d(2024, 2, 29)],
+    )
+    .await
+    .unwrap();
+    tx.invalidate_all().await.unwrap();
+    try_call(&both, &mut tx, "remove_move_reconcile")
+        .await
+        .unwrap();
+    assert_eq!(account_balance(&mut tx, r.loss).await, num("500000"));
+    let reversed: Date = tx
+        .query(
+            "SELECT date FROM account_move WHERE full_reversal_of_id = $1 AND state = 'posted'",
+            &[&entry.ids()[0]],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert!(
+        reversed > d(2024, 2, 29) && reversed <= d(2024, 3, 31),
+        "{reversed}"
+    );
     tx.rollback().await.unwrap();
     drop(orm);
     db.cleanup().await.unwrap();

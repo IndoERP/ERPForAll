@@ -8,8 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use erp_sdk::ValueMap;
 use erp_sdk::prelude::*;
+use erp_sdk::{Operation, ValueMap};
 
 use crate::project::{fence, publish_row_versions};
 use crate::stage::first_stage;
@@ -817,8 +817,8 @@ impl ProjectTask {
     }
 
     /// Choosing a project suggests its first stage (when the current stage is not one of the
-    /// project's), its company, and its customer (when the task has none). Clearing the project
-    /// clears the stage. A milestone of another project is cleared.
+    /// project's), its company, and, when the task has no customer, the parent's or else the
+    /// project's. Clearing the project clears the stage. A milestone of another project is cleared.
     #[onchange("project_id")]
     async fn _onchange_project(
         this: &RecordSet<ProjectTask>,
@@ -845,10 +845,17 @@ impl ProjectTask {
         let record = env.records("project.project")?.browse([project])?;
         let company = field_id(tx, &record, "company_id").await?;
         result = result.value("company_id", company.map_or(Value::False, Value::Int));
-        if field_id(tx, task, "partner_id").await?.is_none()
-            && let Some(customer) = field_id(tx, &record, "partner_id").await?
-        {
-            result = result.value("partner_id", Value::Int(customer));
+        if field_id(tx, task, "partner_id").await?.is_none() {
+            // a new line sends its project before its parent; an assignee may not see the parent
+            let parent = task.related(tx, "parent_id").await?;
+            let parent = parent.filtered_access(tx, Operation::Read).await?;
+            let mut customer = field_id(tx, &parent, "partner_id").await?;
+            if customer.is_none() {
+                customer = field_id(tx, &record, "partner_id").await?;
+            }
+            if let Some(id) = customer {
+                result = result.value("partner_id", Value::Int(id));
+            }
         }
         Ok(result)
     }

@@ -236,7 +236,7 @@
     <field name="name">purchase.rfq.send.form</field>
     <field name="model">purchase.rfq.send</field>
     <field name="arch" type="xml">
-      <form string="Send RFQ by Email" record_mode="record">
+      <form string="Send by Email" record_mode="record">
         <group>
           <field name="order_id" readonly="1"/>
           <field name="partner_id"/>

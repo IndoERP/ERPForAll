@@ -23,7 +23,7 @@ fn db_err(e: impl std::error::Error + Send + Sync + 'static) -> Error {
 }
 
 /// Read the company's configured replenishment horizon in days (`stock.horizon_days`).
-pub(crate) async fn company_horizon_days(tx: &mut Transaction, company_id: i64) -> Result<i64> {
+pub async fn company_horizon_days(tx: &mut Transaction, company_id: i64) -> Result<i64> {
     let env = tx.env().sudo(true).with_company(company_id)?;
     let wire_company = u64::try_from(company_id)
         .ok()

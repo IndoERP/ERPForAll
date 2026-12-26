@@ -87,6 +87,7 @@
       <list edit="1">
         <field name="name" string="Reference"/>
         <field name="partner_ref" readonly="0"/>
+        <field name="locked" invisible="1"/>
         <field name="partner_id"/>
         <field name="date_order"/>
         <field name="date_approve"/>
@@ -110,13 +111,11 @@
       <form string="Purchase Order">
         <header>
           <button name="button_confirm" type="object" string="Confirm Order" data-hotkey="q" class="btn-primary" invisible="state not in ('draft', 'sent')"/>
-          <button name="action_open_rfq_send" type="object" string="Send by Email" invisible="state not in ('draft', 'sent')"/>
           <button name="action_open_alternative_wizard" type="object" string="Alternative" invisible="state not in ('draft', 'sent')"/>
           <button name="button_approve" type="object" string="Approve Order" class="btn-primary" invisible="state != 'to approve'" groups="purchase.group_purchase_manager"/>
           <button name="action_register_deposit" type="object" string="Register Deposit" groups="account.group_account_user" invisible="state != 'purchase'"/>
           <button name="action_create_vendor_bill" type="object" string="Create Bill" groups="account.group_account_user" invisible="state != 'purchase'"/>
           <button name="action_bill_remaining" type="object" string="Bill Remaining" groups="account.group_account_user" invisible="state != 'purchase'"/>
-          <button name="action_send_receipt_reminder" type="object" string="Reminder" invisible="state != 'purchase' or mail_reminder_confirmed"/>
           <button name="button_lock" type="object" string="Lock" invisible="state != 'purchase' or locked"/>
           <button name="button_unlock" type="object" string="Unlock" invisible="not locked" groups="purchase.group_purchase_manager"/>
           <button name="button_draft" type="object" string="Set to Draft" invisible="state != 'cancel'"/>
@@ -148,7 +147,7 @@
             <group>
               <field name="partner_id" readonly="state in ('purchase', 'cancel')"/>
               <field name="requisition_id" readonly="state in ('purchase', 'cancel')"/>
-              <field name="partner_ref" readonly="state in ('purchase', 'cancel')"/>
+              <field name="partner_ref" readonly="state == 'cancel' or locked"/>
               <field name="payment_term_id" readonly="state in ('purchase', 'cancel')"/>
               <field name="origin" readonly="state == 'cancel'"/>
               <field name="currency_id" readonly="state in ('purchase', 'cancel')"/>
@@ -190,11 +189,6 @@
             </page>
             <page string="Other Info" name="other_info">
               <group>
-                <group string="Receipt Reminder">
-                  <field name="receipt_reminder_email" readonly="state == 'cancel'"/>
-                  <field name="reminder_date_before_receipt" readonly="state == 'cancel'"/>
-                  <field name="mail_reminder_confirmed" readonly="1"/>
-                </group>
                 <group string="Alternatives">
                   <field name="rfq_group_key" readonly="1"/>
                 </group>

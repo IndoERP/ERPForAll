@@ -1110,6 +1110,8 @@ pub struct AccountBankStatementLine {
     )]
     pub matched_payment_id: Option<RecId>,
     /// Further open documents that the same transaction settles, beside the matched one.
+    // The form offers open documents only. A condition on their state here would also hide a
+    // document that was paid elsewhere, and what a read hides cannot be removed.
     #[field(
         many2many,
         comodel = "account.move",
@@ -1118,11 +1120,7 @@ pub struct AccountBankStatementLine {
         column2 = "move_id",
         check_company = true,
         copy = false,
-        domain = [
-            ("state", "=", "posted"),
-            ("payment_state", "in", ["not_paid", "partial"]),
-            ("move_type", "in", ["out_invoice", "out_refund", "in_invoice", "in_refund", "out_receipt", "in_receipt"]),
-        ],
+        domain = [("move_type", "in", ["out_invoice", "out_refund", "in_invoice", "in_refund", "out_receipt", "in_receipt"])],
         string = "More Invoices/Bills"
     )]
     pub more_move_ids: Vec<RecId>,
@@ -1431,7 +1429,9 @@ impl AccountBankStatementLine {
                 .query(
                     "SELECT l.statement_id::int8, l.journal_id::int8, j.company_id::int8, \
                             j.default_account_id::int8, COALESCE(j.currency_id, c.currency_id)::int8, \
-                            c.currency_id::int8, l.date, l.payment_ref::text, l.partner_id::int8, \
+                            c.currency_id::int8, l.date, l.payment_ref::text, \
+                            (SELECT COALESCE(p.commercial_partner_id, p.id) FROM res_partner p \
+                             WHERE p.id = l.partner_id)::int8, \
                             COALESCE(l.amount, 0), l.matched_move_id::int8, \
                             l.counterpart_account_id::int8, COALESCE(l.is_reconciled, false), l.move_id::int8,
                             (l.history_adoption->>'suspense_item')::int8, l.matched_batch_id::int8, \

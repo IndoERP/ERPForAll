@@ -5,6 +5,42 @@ use erp_sdk::Env;
 use erp_sdk::prelude::*;
 use std::collections::BTreeMap;
 
+// What the preceding warehouse step brought for the move `m` and its finished siblings did not
+// take yet, in the unit of the move; zero outside the later steps. Later demand of the same order
+// line has its own operation, so its moves are no siblings here.
+macro_rules! arrived {
+    () => {
+        "COALESCE((SELECT sum(moved.quantity) FROM stock_warehouse_transfer_stage own \
+           CROSS JOIN LATERAL ( \
+             SELECT o.quantity FROM stock_move_move_rel r \
+               JOIN stock_move o ON o.id = r.move_orig_id AND o.state = 'done' \
+               WHERE r.move_dest_id = m.id \
+             UNION ALL SELECT -taken.quantity FROM stock_move taken \
+               JOIN stock_warehouse_transfer_stage used ON used.picking_id = taken.picking_id \
+                 AND used.root_id = own.root_id \
+               WHERE taken.state = 'done' AND (taken.id = m.backorder_root_move_id \
+                 OR taken.backorder_root_move_id = COALESCE(m.backorder_root_move_id, m.id)) \
+           ) moved WHERE own.picking_id = m.picking_id AND own.step > 1), 0)"
+    };
+}
+pub(crate) use arrived;
+/// [`arrived`] for the statements of other addons.
+pub const ARRIVED: &str = arrived!();
+
+// An open move still brings goods for the move `m`, and nothing it could work with is there.
+macro_rules! awaits_goods {
+    () => {
+        concat!(
+            "(EXISTS (SELECT 1 FROM stock_move_move_rel r JOIN stock_move o ON o.id = r.move_orig_id \
+               WHERE r.move_dest_id = m.id AND o.product_uom_qty > 0 \
+                 AND o.state NOT IN ('done', 'cancel')) AND ",
+            $crate::trade_steps::arrived!(),
+            " <= 0)"
+        )
+    };
+}
+pub(crate) use awaits_goods;
+
 #[model(name = "stock.warehouse.transfer.stage", description = "Warehouse Transfer Stage",
     rec_name = "picking_id", company_access = parent(edge = "picking_id"), constraints = [
         ("_picking", "UNIQUE (picking_id)", "A transfer belongs to one warehouse operation."),
@@ -283,13 +319,32 @@ pub(crate) async fn supply(
     Ok(result)
 }
 
-pub(crate) async fn guard_ready(tx: &mut Transaction, pickings: &[i64]) -> Result<()> {
-    let pending=tx.query("SELECT 1 FROM stock_move d JOIN stock_warehouse_transfer_stage stage ON stage.picking_id=d.picking_id
-        JOIN stock_move_move_rel r ON r.move_dest_id=d.id JOIN stock_move o ON o.id=r.move_orig_id
-        WHERE d.picking_id=ANY($1) AND d.state NOT IN ('done','cancel') AND o.state NOT IN ('done','cancel') LIMIT 1",&[&pickings]).await?;
-    if !pending.is_empty() {
+macro_rules! all_wait {
+    ($by:literal) => {
+        concat!(
+            "SELECT 1 FROM stock_move m \
+             JOIN stock_warehouse_transfer_stage stage ON stage.picking_id = m.picking_id \
+               AND stage.step > 1 \
+             WHERE ",
+            $by,
+            " = ANY($1) AND m.state NOT IN ('done', 'cancel') GROUP BY ",
+            $by,
+            " HAVING bool_and(",
+            awaits_goods!(),
+            ") LIMIT 1"
+        )
+    };
+}
+/// Transfers of `$1` for which the preceding warehouse step brought nothing yet.
+pub(crate) const WAITING_TRANSFERS: &str = all_wait!("m.picking_id");
+/// Moves of `$1` for which the preceding warehouse step brought nothing yet.
+pub(crate) const WAITING_MOVES: &str = all_wait!("m.id");
+
+/// Refuse work on the records `ids` when `waiting` finds one that has nothing to work with.
+pub(crate) async fn guard_ready(tx: &mut Transaction, waiting: &str, ids: &[i64]) -> Result<()> {
+    if !tx.query(waiting, &[&ids]).await?.is_empty() {
         return Err(Error::user(
-            "Complete the preceding warehouse transfer and its backorders before validating this step.",
+            "Complete the preceding warehouse transfer first: it has not brought any goods for this step yet.",
         ));
     }
     Ok(())
@@ -665,8 +720,8 @@ async fn increase_demand(
     Ok(finished)
 }
 
-/// A short-closed upstream step limits downstream demand to what actually arrived. A zero
-/// supply cancels just that demand, which may in turn remove demand on the next step.
+/// A short-closed upstream step limits open downstream demand to what arrived and was not moved on
+/// yet. Nothing left cancels just that demand, which may in turn remove demand on the next step.
 pub(crate) async fn settle_short_supply(
     records: &Records,
     tx: &mut Transaction,
@@ -675,15 +730,25 @@ pub(crate) async fn settle_short_supply(
     let mut settled = origins.to_vec();
     let mut frontier = origins.to_vec();
     while !frontier.is_empty() {
-        let rows=tx.query("WITH downstream AS (
-            SELECT DISTINCT d.id,d.product_uom_qty FROM stock_move d
-            JOIN stock_warehouse_transfer_stage s ON s.picking_id=d.picking_id
-            JOIN stock_move_move_rel r ON r.move_dest_id=d.id WHERE r.move_orig_id=ANY($1) AND d.state='waiting'
-        ) SELECT d.id,GREATEST(SUM(o.quantity) FILTER(WHERE o.state='done'),0) AS supplied
-          FROM downstream d JOIN stock_move_move_rel r ON r.move_dest_id=d.id JOIN stock_move o ON o.id=r.move_orig_id
-          GROUP BY d.id,d.product_uom_qty HAVING bool_and(o.state IN ('done','cancel'))
-            AND GREATEST(SUM(o.quantity) FILTER(WHERE o.state='done'),0)<d.product_uom_qty ORDER BY d.id",
-            &[&frontier]).await?;
+        let rows = tx
+            .query(
+                concat!(
+                    "SELECT DISTINCT m.id, GREATEST(",
+                    arrived!(),
+                    ", 0) FROM stock_move_move_rel link JOIN stock_move m ON m.id = link.move_dest_id \
+                     JOIN stock_warehouse_transfer_stage stage ON stage.picking_id = m.picking_id \
+                       AND stage.step > 1 \
+                     WHERE link.move_orig_id = ANY($1) AND m.state NOT IN ('draft', 'done', 'cancel') \
+                       AND NOT EXISTS (SELECT 1 FROM stock_move_move_rel r \
+                         JOIN stock_move o ON o.id = r.move_orig_id \
+                         WHERE r.move_dest_id = m.id AND o.state NOT IN ('done', 'cancel')) \
+                       AND ",
+                    arrived!(),
+                    " < m.product_uom_qty ORDER BY m.id"
+                ),
+                &[&frontier],
+            )
+            .await?;
         frontier.clear();
         for row in rows {
             let id: i64 = row.try_get(0).map_err(decode)?;

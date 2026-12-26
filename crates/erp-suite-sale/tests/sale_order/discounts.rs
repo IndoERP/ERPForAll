@@ -102,7 +102,13 @@ async fn discount(tx: &mut Transaction, order: &Records, kind: &str, value: &str
 }
 
 /// A promotion of the main company behind the code `code`.
-async fn promotion(tx: &mut Transaction, code: &str, mode: &str, value: &str, minimum: &str) {
+pub(super) async fn promotion(
+    tx: &mut Transaction,
+    code: &str,
+    mode: &str,
+    value: &str,
+    minimum: &str,
+) {
     let company = xmlid(tx, "base", "main_company").await;
     let program = create(
         tx,
@@ -142,7 +148,11 @@ async fn promotion(tx: &mut Transaction, code: &str, mode: &str, value: &str, mi
     .await;
 }
 
-async fn redeem(tx: &mut Transaction, order: &Records, code: &str) -> erp_fields::Result<()> {
+pub(super) async fn redeem(
+    tx: &mut Transaction,
+    order: &Records,
+    code: &str,
+) -> erp_fields::Result<()> {
     let dialog = create(
         tx,
         "sale.loyalty.coupon.wizard",
@@ -809,16 +819,31 @@ fn a_coupon_is_free_again_when_its_discount_leaves_the_order() {
         act(&mut tx, &confirmed, "action_cancel").await.unwrap();
         assert_eq!(card(&mut tx, "CARD-TEN").await, free);
 
-        // a cancelled invoice keeps the lines of the coupon, without a quantity
-        let billed = quote(&mut tx).await.with_env(env);
-        redeem(&mut tx, &billed, "CARD-TEN").await.unwrap();
-        act(&mut tx, &billed, "action_confirm").await.unwrap();
-        bill(&mut tx, &billed).await;
-        act(&mut tx, &billed, "action_cancel").await.unwrap();
-        assert_eq!(card(&mut tx, "CARD-TEN").await, free);
-        act(&mut tx, &billed, "action_draft").await.unwrap();
-        assert_eq!(reductions(&mut tx, &billed).await.len(), 2);
-        assert_eq!(amount(&mut tx, &billed, "amount_untaxed").await, dec("200"));
+        // a cancelled invoice keeps the lines of the coupon, without a quantity; a delivered
+        // quantity typed on them does not keep the order cancelled
+        for (billed, left) in [(false, 0), (true, 2)] {
+            let order = quote(&mut tx).await.with_env(env.clone());
+            redeem(&mut tx, &order, "CARD-TEN").await.unwrap();
+            act(&mut tx, &order, "action_confirm").await.unwrap();
+            if billed {
+                bill(&mut tx, &order).await;
+            }
+            for line in reductions(&mut tx, &order).await {
+                let delivered = RawVals::new().set_cell("qty_delivered", Cell::Decimal(dec("1")));
+                write(&mut tx, &line, delivered).await.unwrap();
+            }
+            act(&mut tx, &order, "action_cancel").await.unwrap();
+            assert_eq!(card(&mut tx, "CARD-TEN").await, free);
+            act(&mut tx, &order, "action_draft").await.unwrap();
+            assert_eq!(text(&mut tx, &order, "state").await, "draft");
+            let lines = reductions(&mut tx, &order).await;
+            assert_eq!(lines.len(), left);
+            for line in lines {
+                assert_eq!(amount(&mut tx, &line, "product_uom_qty").await, dec("0"));
+                assert_eq!(amount(&mut tx, &line, "qty_delivered").await, dec("0"));
+            }
+            assert_eq!(amount(&mut tx, &order, "amount_untaxed").await, dec("200"));
+        }
 
         let (first, second) = (quote(&mut tx).await.ids()[0], quote(&mut tx).await.ids()[0]);
         tx.commit().await.unwrap();
@@ -917,6 +942,8 @@ fn a_changed_quotation_is_confirmed_only_while_it_earns_its_coupon() {
         let (_db, orm) = cloned_sale().await;
         let mut tx = audited(&orm).await;
         let world = world(&mut tx).await;
+        billing(&mut tx, &world).await;
+        let vat = tax(&mut tx, world.company, "Coupon VAT", "11").await;
         let desk = desk(&mut tx).await;
         promotion(&mut tx, "BIG", "per_order", "100", "500").await;
         promotion(&mut tx, "GIFT", "per_order", "300", "0").await;
@@ -960,6 +987,60 @@ fn a_changed_quotation_is_confirmed_only_while_it_earns_its_coupon() {
                 "{code}"
             );
         }
+
+        // a discount on all lines, the coupon included, leaves only rounding between the coupon
+        // and its percentage of the goods
+        promotion(&mut tx, "FIVE", "percent", "5", "0").await;
+        for (code, prices, percent, given, untaxed) in [
+            ("FIVE", &["99900"][..], "12.25", "-4383.11", "83279.14"),
+            ("TEN", &["333.33"], "15", "-28.33", "255.00"),
+            // 10% of the goods is 17.01 now
+            ("TEN", &["100.08", "100.08"], "15", "-17.02", "153.12"),
+        ] {
+            let order = new_order(&mut tx, &world).await;
+            for price in prices {
+                line(&mut tx, &order, 1, price, &[], of(desk)).await;
+            }
+            redeem(&mut tx, &order, code).await.unwrap();
+            discount(&mut tx, &order, "sol_discount", percent).await;
+            let coupon = reductions(&mut tx, &order).await.remove(0);
+            assert_eq!(amount(&mut tx, &coupon, "price_subtotal").await, dec(given));
+            act(&mut tx, &order, "action_confirm").await.unwrap();
+            assert_eq!(
+                amount(&mut tx, &order, "amount_untaxed").await,
+                dec(untaxed)
+            );
+        }
+        // more than rounding
+        let order = new_order(&mut tx, &world).await;
+        let goods = line(&mut tx, &order, 1, DESK, &[], of(desk)).await;
+        redeem(&mut tx, &order, "TEN").await.unwrap();
+        let cheaper = RawVals::new().set_cell("price_unit", Cell::Decimal(dec("99.5")));
+        write(&mut tx, &goods, cheaper).await.unwrap();
+        refused(
+            act(&mut tx, &order, "action_confirm").await,
+            ErrorKind::Validation,
+            "is 10, but 10% of the goods is 9.95 now",
+        );
+
+        // the part of the coupon for taxed goods does not lower the tax of an order without them
+        let order = new_order(&mut tx, &world).await;
+        let plain = line(&mut tx, &order, 1, DESK, &[], of(desk)).await;
+        let taxed = line(&mut tx, &order, 1, DESK, &[vat], of(desk)).await;
+        redeem(&mut tx, &order, "TEN").await.unwrap();
+        taxed.unlink(&mut tx).await.unwrap();
+        write(&mut tx, &plain, quantity(2)).await.unwrap();
+        refused(
+            act(&mut tx, &order, "action_confirm").await,
+            ErrorKind::Validation,
+            "larger than the price of the goods with the same taxes",
+        );
+        for line in reductions(&mut tx, &order).await {
+            line.unlink(&mut tx).await.unwrap();
+        }
+        redeem(&mut tx, &order, "TEN").await.unwrap();
+        act(&mut tx, &order, "action_confirm").await.unwrap();
+        assert_eq!(totals(&mut tx, &order).await, ["180", "0", "180"].map(dec));
 
         // a personal coupon stays with its customer
         let other = partner(

@@ -212,7 +212,10 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
         let sender = Cell::Str("reporter@example.org".into());
         assert_eq!(record.cell(&mut tx, "email_from").await.unwrap(), sender);
         let forged = RawVals::new().set_cell("email_from", Cell::Str("a@example.org".into()));
-        let refused = record.write(&mut tx, forged).await.unwrap_err();
+        let refused = tx
+            .savepoint(async |tx| record.write(tx, forged).await)
+            .await
+            .unwrap_err();
         assert!(refused.message().contains("email_from"), "{refused}");
         record
             .write(

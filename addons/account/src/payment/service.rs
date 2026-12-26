@@ -23,6 +23,54 @@ fn sorted(records: &Records) -> Vec<i64> {
     ids
 }
 
+/// The currency of a payment on `journal`: the journal's, else its company's.
+pub(super) async fn journal_currency(
+    tx: &mut Transaction,
+    env: &Env,
+    journal: i64,
+) -> Result<Option<i64>> {
+    let journal = env.records("account.journal")?.browse([journal])?;
+    let own = journal.cell(tx, "currency_id").await?;
+    if let Some(currency) = crate::moves::id_cell(Some(&own), "currency_id")? {
+        return Ok(Some(currency));
+    }
+    let company = journal.cell(tx, "company_id").await?;
+    let Some(company) = crate::moves::id_cell(Some(&company), "company_id")? else {
+        return Ok(None);
+    };
+    let currency = env
+        .records("res.company")?
+        .browse([company])?
+        .cell(tx, "currency_id")
+        .await?;
+    crate::moves::id_cell(Some(&currency), "currency_id")
+}
+
+/// The method line of a payment on `journal`: `held` while it is one of the journal's lines of
+/// the direction, else the first of them.
+pub(super) async fn method_line(
+    tx: &mut Transaction,
+    env: &Env,
+    journal: i64,
+    direction: &str,
+    held: Option<i64>,
+) -> Result<Option<i64>> {
+    let lines = env
+        .records("account.payment.method.line")?
+        .search(
+            tx,
+            &Domain::and([
+                Domain::condition("journal_id", Operator::Eq, journal)?,
+                Domain::condition("payment_type", Operator::Eq, direction)?,
+            ]),
+        )
+        .await?
+        .ids();
+    Ok(held
+        .filter(|line| lines.contains(line))
+        .or_else(|| lines.first().copied()))
+}
+
 /// Fills a new draft's date (today), company (the journal's), currency (the journal's, else the
 /// company's) and method line (the journal's first line of the direction).
 pub(super) async fn fill_defaults(
@@ -35,15 +83,15 @@ pub(super) async fn fill_defaults(
         Some(Cell::Int(id)) => i64::from(*id),
         _ => return Ok(()), // the required check names the missing journal
     };
-    let journal_records = env.records("account.journal")?.browse([journal])?;
-    let company = crate::moves::id_cell(
-        Some(&journal_records.cell(tx, "company_id").await?),
-        "company_id",
-    )?;
-    if !vals.contains("company_id")
-        && let Some(company) = company
-    {
-        vals.insert("company_id".into(), Cell::Id(company));
+    if !vals.contains("company_id") {
+        let company = env
+            .records("account.journal")?
+            .browse([journal])?
+            .cell(tx, "company_id")
+            .await?;
+        if let Some(company) = crate::moves::id_cell(Some(&company), "company_id")? {
+            vals.insert("company_id".into(), Cell::Id(company));
+        }
     }
     if !vals.contains("date") {
         let company =
@@ -56,46 +104,18 @@ pub(super) async fn fill_defaults(
             .ok_or_else(|| Error::missing(format!("Company {company} is unavailable.")))?;
         vals.insert("date".into(), Cell::Date(day.date));
     }
-    if !vals.contains("currency_id") {
-        let currency = match crate::moves::id_cell(
-            Some(&journal_records.cell(tx, "currency_id").await?),
-            "currency_id",
-        )? {
-            Some(currency) => Some(currency),
-            None => match company {
-                Some(company) => crate::moves::id_cell(
-                    Some(
-                        &env.records("res.company")?
-                            .browse([company])?
-                            .cell(tx, "currency_id")
-                            .await?,
-                    ),
-                    "currency_id",
-                )?,
-                None => None,
-            },
-        };
-        if let Some(currency) = currency {
-            vals.insert("currency_id".into(), Cell::Id(currency));
-        }
+    if !vals.contains("currency_id")
+        && let Some(currency) = journal_currency(tx, env, journal).await?
+    {
+        vals.insert("currency_id".into(), Cell::Id(currency));
     }
     if !vals.contains("payment_method_line_id") {
         let direction = match vals.get("payment_type") {
             Some(Cell::Str(kind)) => kind.to_string(),
             _ => "inbound".to_owned(),
         };
-        let lines = env
-            .records("account.payment.method.line")?
-            .search(
-                tx,
-                &Domain::and([
-                    Domain::condition("journal_id", Operator::Eq, journal)?,
-                    Domain::condition("payment_type", Operator::Eq, direction.as_str())?,
-                ]),
-            )
-            .await?;
-        if let Some(first) = lines.ids().first() {
-            vals.insert("payment_method_line_id".into(), Cell::Id(*first));
+        if let Some(line) = method_line(tx, env, journal, &direction, None).await? {
+            vals.insert("payment_method_line_id".into(), Cell::Id(line));
         }
     }
     Ok(())
@@ -280,6 +300,8 @@ struct Draft {
     line_name: Option<String>,
     line_account: Option<i64>,
     destination: Option<i64>,
+    /// The number of the recipient bank account when it is archived.
+    archived_bank: Option<String>,
 }
 
 async fn authorize(tx: &mut Transaction, payments: &Records) -> Result<()> {
@@ -324,7 +346,8 @@ async fn read_drafts(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<Draft>> {
              p.partner_type = 'customer', COALESCE(pa.commercial_partner_id, pa.id)::int8, \
              p.memo::text, p.payment_method_line_id::int8, ml.journal_id::int8, \
              pm.payment_type::text, ml.name::text, ml.payment_account_id::int8, \
-             p.destination_account_id::int8 \
+             p.destination_account_id::int8, \
+             (CASE WHEN bank.active IS NOT TRUE THEN bank.account_number END)::text \
              FROM account_payment p \
              JOIN account_journal j ON j.id = p.journal_id \
              JOIN res_company co ON co.id = p.company_id \
@@ -333,6 +356,7 @@ async fn read_drafts(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<Draft>> {
              LEFT JOIN res_partner pa ON pa.id = p.partner_id \
              LEFT JOIN account_payment_method_line ml ON ml.id = p.payment_method_line_id \
              LEFT JOIN account_payment_method pm ON pm.id = ml.payment_method_id \
+             LEFT JOIN res_partner_bank bank ON bank.id = p.partner_bank_id \
              WHERE p.id = ANY($1::int8[]) ORDER BY p.id",
             &[&ids],
         )
@@ -358,6 +382,7 @@ async fn read_drafts(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<Draft>> {
             line_name: row.try_get(15).map_err(db)?,
             line_account: row.try_get(16).map_err(db)?,
             destination: row.try_get(17).map_err(db)?,
+            archived_bank: row.try_get(18).map_err(db)?,
         });
     }
     Ok(drafts)
@@ -374,8 +399,8 @@ async fn read_drafts(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<Draft>> {
 /// # Errors
 ///
 /// `Access` without [`POSTER_GROUP`] or write access; `UserError` naming the payment for a missing
-/// or foreign method line, a missing outstanding or destination account, a cancelled or rejected
-/// payment; the posting refusals.
+/// or foreign method line, an archived recipient bank account, a missing outstanding or destination
+/// account, a cancelled or rejected payment; the posting refusals.
 pub async fn post_payments(tx: &mut Transaction, payments: &Records) -> Result<()> {
     if payments.is_empty() {
         return Ok(());
@@ -481,6 +506,12 @@ async fn entry_vals(tx: &mut Transaction, env: &Env, d: &Draft) -> Result<(RawVa
              choose the method again."
         )));
     }
+    if let Some(number) = &d.archived_bank {
+        return Err(Error::user(format!(
+            "The recipient bank account {number} of the {label} is archived: choose an active one, \
+             or leave it empty, before confirming the payment."
+        )));
+    }
     let Some(outstanding) = d.line_account.or(d.root_transfer) else {
         return Err(Error::user(format!(
             "No outstanding account could be found to make the {label}: set one on the journal's \
@@ -555,19 +586,48 @@ async fn entry_vals(tx: &mut Transaction, env: &Env, d: &Draft) -> Result<(RawVa
 
 /// Cancels the payments of `payments` (partial): a draft, rejected or cancelled
 /// payment becomes cancelled; a confirmed one is refused (its posted entry is undone by
-/// a reversal, not by cancelling it).
+/// a reversal, not by cancelling it). A draft leaves its draft batch first, so the batch neither
+/// counts it nor is held up by it.
 ///
 /// # Errors
 ///
 /// As [`post_payments`]; `UserError` for a confirmed payment.
 pub async fn cancel_payments(tx: &mut Transaction, payments: &Records) -> Result<()> {
-    set_states(
-        tx,
-        payments,
-        "canceled",
-        &["draft", "rejected", "canceled"],
-        "cancelling it",
-    )
+    if payments.is_empty() {
+        return Ok(());
+    }
+    authorize(tx, payments).await?;
+    tx.savepoint(async |tx| {
+        tx.flush().await?;
+        let rows = tx
+            .query(
+                "SELECT p.id::int8 FROM account_payment p \
+                 JOIN account_batch_payment b ON b.id = p.batch_payment_id \
+                 WHERE p.id = ANY($1::int8[]) AND p.state = 'draft' AND b.state = 'draft' \
+                 ORDER BY p.id",
+                &[&payments.ids()],
+            )
+            .await?;
+        let batched: Vec<i64> = rows
+            .iter()
+            .map(|row| row.try_get(0).map_err(db))
+            .collect::<Result<_>>()?;
+        if !batched.is_empty() {
+            // locks the batch before the payments, as validating the batch does
+            payments
+                .browse(batched)?
+                .write(tx, RawVals::new().set_cell("batch_payment_id", Cell::Null))
+                .await?;
+        }
+        set_states(
+            tx,
+            payments,
+            "canceled",
+            &["draft", "rejected", "canceled"],
+            "cancelling it",
+        )
+        .await
+    })
     .await
 }
 

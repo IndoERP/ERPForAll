@@ -22,6 +22,12 @@ fn too_deep(depth: usize) -> Error {
     ))
 }
 
+/// Whether the contract end on the employee is the one that the departure wrote.
+async fn ends_with_departure(tx: &mut Transaction, employee: &Records) -> Result<bool> {
+    let left = employee.cell(tx, "departure_date").await?;
+    Ok(left != Cell::Null && employee.cell(tx, "contract_date_end").await? == left)
+}
+
 /// Random codes tried before giving up on a company whose codes are nearly all taken.
 const BADGE_ATTEMPTS: usize = 8;
 
@@ -686,12 +692,26 @@ impl HrEmployee {
                 }
             }
         }
-        let stays = vals.get("departure_date") == Some(&Cell::Null);
-        let _: () = sup.call(tx, employees, (vals,)).await?;
         let saved = employees.rec_ids().iter().all(|id| !id.is_new());
-        if stays && saved {
+        let stays = saved && vals.get("departure_date") == Some(&Cell::Null);
+        let mut ended = Vec::new();
+        if stays && !vals.contains("contract_date_end") {
+            for employee in employees.iter() {
+                if ends_with_departure(tx, &employee).await? {
+                    ended.push(employee.int()?);
+                }
+            }
+        }
+        let _: () = sup.call(tx, employees, (vals,)).await?;
+        if stays {
             // Without a departure the contracts that it closed run on.
             reopen_contracts(tx, employees).await?;
+            if !ended.is_empty() {
+                employees
+                    .browse(ended)?
+                    .write(tx, RawVals::new().set_cell("contract_date_end", Cell::Null))
+                    .await?;
+            }
         }
         if routes_changed && saved {
             tx.flush().await?;
@@ -970,6 +990,11 @@ impl HrEmployee {
             {
                 vals = vals.set_cell("department_id", Cell::Id(dept_id));
             }
+            if matches!(row.cell(tx, "employee_type_id").await?, Cell::Null)
+                && let kind @ Cell::Id(_) = job.cell(tx, "employee_type_id").await?
+            {
+                vals = vals.set_cell("employee_type_id", kind);
+            }
             if !vals.is_empty() {
                 row.write_base(tx, vals).await?;
             }
@@ -1137,15 +1162,12 @@ impl HrEmployee {
         let rec = this.as_records();
         rec.ensure_one()?;
         rec.check_access(tx, Operation::Write).await?;
-        let mut vals = RawVals::new()
+        let vals = RawVals::new()
             .set_cell("active", Cell::Bool(true))
             .set_cell("departure_reason_id", Cell::Null)
             .set_cell("departure_date", Cell::Null)
             .set_cell("departure_description", Cell::Null);
-        let left = rec.cell(tx, "departure_date").await?;
-        if left != Cell::Null && rec.cell(tx, "contract_date_end").await? == left {
-            vals = vals.set_cell("contract_date_end", Cell::Null);
-        }
+        let ended = ends_with_departure(tx, rec).await?;
         let contracts = reopen_contracts(tx, rec).await?;
         rec.write(tx, vals).await?;
         let mut message = "Employee has been reactivated and departure details cleared.".to_owned();
@@ -1154,6 +1176,9 @@ impl HrEmployee {
                 " Contracts open again: {}. Check their end dates in Contract History.",
                 contracts.join(", ")
             ));
+        }
+        if ended {
+            message.push_str(" The contract end date is empty again. Enter it if one was agreed.");
         }
         Ok(Value::Map(Arc::new(ValueMap::from([
             ("type".into(), Value::str("ir.actions.client")),

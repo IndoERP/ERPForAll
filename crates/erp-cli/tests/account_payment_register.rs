@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The Register Payment dialog on a full install: the Register Payment button of an invoice, what
 //! the dialog proposes, a partial payment that leaves the rest due, one grouped payment for several
-//! documents of a customer (a credit note netted), one payment per document when not grouped, and
-//! the refusals by name.
+//! documents of a customer (a credit note netted), one payment per document when not grouped, the
+//! recipient bank account of each payment, and the refusals by name.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -243,6 +243,134 @@ async fn grouped_body() {
     db.cleanup().await.unwrap();
 }
 
+/// An invoice to the billing contact of a customer, its payment and a bank receipt from that contact
+/// are all items of the customer, also after an upgrade from the version that split them.
+#[test]
+fn an_invoice_to_a_contact_and_its_payments_belong_to_the_same_customer() {
+    big_stack(contact_body);
+}
+
+async fn contact_body() {
+    let (db, orm) = install().await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let company = main_company(&mut tx).await;
+    tx.commit().await.unwrap();
+    periods(&orm, company).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let b = books(&mut tx, company).await;
+    let bank = bank_journal(&mut tx, company, "BNK7").await;
+    let contact = partner(&mut tx, "Finance").await;
+    let env = tx.env().with_company(company).unwrap();
+    env.records("res.partner")
+        .unwrap()
+        .browse([contact])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("parent_id", Cell::Id(b.customer))
+                .set_cell("type", text("invoice")),
+        )
+        .await
+        .unwrap();
+    let invoice = posted_invoice(&mut tx, &b, "out_invoice", contact, "100", d(2024, 1, 10)).await;
+    let part = RawVals::new().set_cell("amount", Cell::Decimal(num("60")));
+    let part = dialog(&mut tx, company, &[&invoice], part).await;
+    pay(&part, &mut tx).await.unwrap();
+    let receipt = RawVals::new()
+        .set_cell("journal_id", Cell::Id(bank))
+        .set_cell("date", Cell::Date(d(2024, 3, 2)))
+        .set_cell("payment_ref", text("Transfer"))
+        .set_cell("amount", Cell::Decimal(num("40")))
+        .set_cell("partner_id", Cell::Id(contact))
+        .set_cell("matched_move_id", Cell::Id(invoice.ids()[0]));
+    let receipt = env
+        .records("account.bank.statement.line")
+        .unwrap()
+        .create(&mut tx, vec![receipt])
+        .await
+        .unwrap();
+    try_call(&receipt, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    // a journal entry keeps the partner that somebody wrote
+    let by_hand = Command::create(
+        RawVals::new()
+            .set_cell("account_id", Cell::Id(b.receivable))
+            .set_cell("partner_id", Cell::Id(contact))
+            .set_cell("balance", Cell::Decimal(num("5"))),
+    );
+    let against = Command::create(
+        RawVals::new()
+            .set_cell("account_id", Cell::Id(b.income))
+            .set_cell("balance", Cell::Decimal(num("-5"))),
+    );
+    let entry = RawVals::new()
+        .set_cell("date", Cell::Date(d(2024, 3, 3)))
+        .set_commands("line_ids", vec![by_hand, against]);
+    let entry = moves(&tx, company)
+        .create(&mut tx, vec![entry])
+        .await
+        .unwrap();
+    entry
+        .call::<(), ()>(&mut tx, "action_post", ())
+        .await
+        .unwrap();
+
+    for upgraded in [false, true] {
+        if upgraded {
+            for sql in [
+                "UPDATE account_move_line l SET partner_id = $1 FROM account_move m \
+                 WHERE m.id = l.move_id AND m.partner_id IN ($1, $2) AND m.origin_payment_id IS NULL",
+                "UPDATE account_open_item o SET partner_id = l.partner_id \
+                 FROM account_move_line l WHERE l.id = o.line_id AND $1::int8 <> $2::int8",
+            ] {
+                tx.execute(sql, &[&contact, &b.customer]).await.unwrap();
+            }
+            erp_addon_account::moves::book_items_on_firms(
+                &mut tx,
+                &erp_sdk::migrations::SemverVersion::new(1, 50, 0),
+            )
+            .await
+            .unwrap();
+        }
+        tx.flush().await.unwrap();
+        let rows = tx
+            .query(
+                "SELECT l.partner_id::int8, SUM(l.balance)::text, count(*)::int8, \
+                        bool_and(o.id IS NULL OR o.partner_id = l.partner_id) \
+                 FROM account_move_line l LEFT JOIN account_open_item o ON o.line_id = l.id \
+                 WHERE l.account_id = $1 GROUP BY 1 ORDER BY 1",
+                &[&b.receivable],
+            )
+            .await
+            .unwrap();
+        let found: Vec<(i64, Decimal, i64, bool)> = rows
+            .iter()
+            .map(|row| {
+                let balance: String = row.get(1);
+                (row.get(0), num(&balance), row.get(2), row.get(3))
+            })
+            .collect();
+        let mut expected = vec![
+            (b.customer, num("0"), 3, true),
+            (contact, num("5"), 1, true),
+        ];
+        expected.sort();
+        assert_eq!(found, expected, "upgraded: {upgraded}");
+    }
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+    for document in [&invoice, &receipt] {
+        assert_eq!(
+            document.cell(&mut tx, "partner_id").await.unwrap(),
+            Cell::Id(contact)
+        );
+    }
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
 #[test]
 fn a_dollar_document_is_paid_in_full_whatever_the_rate_of_the_payment() {
     big_stack(exchange_body);
@@ -430,6 +558,69 @@ async fn writeoff_rate_body() {
             "one for the payment and one for the write-off"
         );
         assert_eq!(unsettled_items(&mut tx, b.receivable).await, 0);
+    }
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+#[test]
+fn a_branch_writes_off_a_rest_in_the_journal_of_its_parent() {
+    big_stack(branch_writeoff_body);
+}
+
+async fn branch_writeoff_body() {
+    let (db, orm) = install().await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let parent = main_company(&mut tx).await;
+    let vals = RawVals::new()
+        .set_cell("name", text("Branch"))
+        .set_cell("parent_id", Cell::Id(parent));
+    let companies = tx.env().records("res.company").unwrap();
+    let branch = companies.create(&mut tx, vec![vals]).await.unwrap().ids()[0];
+    tx.commit().await.unwrap();
+    periods(&orm, branch).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let b = books(&mut tx, parent).await;
+    let bank = bank_journal(&mut tx, parent, "BNK9").await;
+    let b = Books {
+        company: branch,
+        ..b
+    };
+    // the parent's journal, until the branch has one of its own
+    for used in ["MISC", "BRMI"] {
+        if used == "BRMI" {
+            journal(&mut tx, branch, used, "general", None).await;
+        }
+        let day = d(2024, 2, 1);
+        let invoice = posted_invoice(&mut tx, &b, "out_invoice", b.customer, "1000", day).await;
+        let vals = RawVals::new()
+            .set_cell("journal_id", Cell::Id(bank))
+            .set_cell("amount", Cell::Decimal(num("990")))
+            .set_cell("payment_difference_handling", text("reconcile"))
+            .set_cell("writeoff_account_id", Cell::Id(b.expense));
+        let paying = dialog(&mut tx, branch, &[&invoice], vals).await;
+        pay(&paying, &mut tx).await.unwrap();
+        assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+        assert_eq!(
+            decimal(&invoice, &mut tx, "amount_residual").await,
+            num("0")
+        );
+        tx.flush().await.unwrap();
+        let last = tx
+            .query(
+                "SELECT l.balance, j.code::text, m.company_id::int8, m.state::text \
+                 FROM account_move_line l JOIN account_move m ON m.id = l.move_id \
+                 JOIN account_journal j ON j.id = m.journal_id \
+                 WHERE l.account_id = $1 ORDER BY l.id DESC LIMIT 1",
+                &[&b.expense],
+            )
+            .await
+            .unwrap();
+        assert_eq!(last[0].get::<_, Decimal>(0), num("10"));
+        assert_eq!(last[0].get::<_, String>(1), used);
+        assert_eq!(last[0].get::<_, i64>(2), branch);
+        assert_eq!(last[0].get::<_, String>(3), "posted");
     }
     tx.rollback().await.unwrap();
     drop(orm);
@@ -678,6 +869,176 @@ async fn separate_body() {
 }
 
 #[test]
+fn the_money_goes_to_the_recipient_bank_account_of_each_bill() {
+    big_stack(recipient_body);
+}
+
+async fn recipient_body() {
+    let (db, orm) = install().await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let company = main_company(&mut tx).await;
+    tx.commit().await.unwrap();
+    periods(&orm, company).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let b = books(&mut tx, company).await;
+    bank_journal(&mut tx, company, "BNK6").await;
+    let accounts = tx
+        .env()
+        .records("res.partner.bank")
+        .unwrap()
+        .create(
+            &mut tx,
+            ["VENDOR-A", "VENDOR-B"]
+                .map(|number| {
+                    RawVals::new()
+                        .set_cell("partner_id", Cell::Id(b.vendor))
+                        .set_cell("account_number", text(number))
+                })
+                .to_vec(),
+        )
+        .await
+        .unwrap();
+    let [first, second]: [i64; 2] = accounts.ids().try_into().unwrap();
+    let bill = async |tx: &mut Transaction, amount: &str, account: i64| {
+        let vals = RawVals::new().set_cell("partner_bank_id", Cell::Id(account));
+        let day = d(2024, 1, 10);
+        posted_document(tx, &b, "in_invoice", b.vendor, amount, day, vals).await
+    };
+    // the amount and the recipient bank account of the payments made after `known`
+    let made = async |tx: &mut Transaction, known: &Records| -> Vec<(Decimal, Cell)> {
+        let mut found = Vec::new();
+        for id in all_payments(tx, company).await.ids() {
+            if known.ids().contains(&id) {
+                continue;
+            }
+            let payment = payments(tx, company).browse([id]).unwrap();
+            found.push((
+                decimal(&payment, tx, "amount").await,
+                payment.cell(tx, "partner_bank_id").await.unwrap(),
+            ));
+        }
+        found.sort_by_key(|(amount, _)| *amount);
+        found
+    };
+
+    // grouped, the bills of two accounts make two payments; the credit note lowers the highest
+    let documents = [
+        bill(&mut tx, "1000", first).await,
+        bill(&mut tx, "2000", second).await,
+        bill(&mut tx, "500", first).await,
+        posted_invoice(&mut tx, &b, "in_refund", b.vendor, "300", d(2024, 1, 12)).await,
+    ];
+    let known = all_payments(&mut tx, company).await;
+    let all: Vec<&Records> = documents.iter().collect();
+    let grouped = dialog(&mut tx, company, &all, RawVals::new()).await;
+    assert_eq!(decimal(&grouped, &mut tx, "amount_due").await, num("3200"));
+    assert_eq!(
+        grouped.cell(&mut tx, "single_payment").await.unwrap(),
+        Cell::Bool(false)
+    );
+    assert_eq!(
+        grouped.cell(&mut tx, "partner_bank_id").await.unwrap(),
+        Cell::Null
+    );
+    pay(&grouped, &mut tx).await.unwrap();
+    assert_eq!(
+        made(&mut tx, &known).await,
+        [
+            (num("1500"), Cell::Id(first)),
+            (num("1700"), Cell::Id(second))
+        ]
+    );
+    for document in &documents {
+        assert_eq!(string(document, &mut tx, "payment_state").await, "paid");
+    }
+
+    // one payment: the dialog shows the account of the bill, and the user may change or empty it
+    for (chosen, paid_to) in [
+        (None, Cell::Id(first)),
+        (Some(Cell::Id(second)), Cell::Id(second)),
+        (Some(Cell::Null), Cell::Null),
+    ] {
+        let single = bill(&mut tx, "100", first).await;
+        let known = all_payments(&mut tx, company).await;
+        let mut vals = RawVals::new();
+        if let Some(chosen) = chosen {
+            vals.insert("partner_bank_id".into(), chosen);
+        }
+        let one = dialog(&mut tx, company, &[&single], vals).await;
+        assert_eq!(one.cell(&mut tx, "partner_bank_id").await.unwrap(), paid_to);
+        pay(&one, &mut tx).await.unwrap();
+        assert_eq!(made(&mut tx, &known).await, [(num("100"), paid_to)]);
+    }
+
+    // one payment per bill: each to the account of its bill
+    let apart = [
+        bill(&mut tx, "10", first).await,
+        bill(&mut tx, "20", second).await,
+    ];
+    let known = all_payments(&mut tx, company).await;
+    let separate = RawVals::new().set_cell("group_payment", Cell::Bool(false));
+    let separate = dialog(&mut tx, company, &[&apart[0], &apart[1]], separate).await;
+    pay(&separate, &mut tx).await.unwrap();
+    assert_eq!(
+        made(&mut tx, &known).await,
+        [(num("10"), Cell::Id(first)), (num("20"), Cell::Id(second))]
+    );
+    // a confirmed payment keeps the account its money went to
+    let confirmed = all_payments(&mut tx, company).await;
+    let confirmed = confirmed.browse([confirmed.ids()[0]]).unwrap();
+    let error = tx
+        .savepoint(async |tx| {
+            confirmed
+                .write(
+                    tx,
+                    RawVals::new().set_cell("partner_bank_id", Cell::Id(first)),
+                )
+                .await
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        error.message().contains("partner_bank_id is not possible"),
+        "{}",
+        error.message()
+    );
+
+    // nothing is sent to an archived account: the dialog leaves it out and Confirm refuses it
+    let late = bill(&mut tx, "30", first).await;
+    accounts
+        .browse([first])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("active", Cell::Bool(false)),
+        )
+        .await
+        .unwrap();
+    let one = dialog(&mut tx, company, &[&late], RawVals::new()).await;
+    assert_eq!(
+        one.cell(&mut tx, "partner_bank_id").await.unwrap(),
+        Cell::Null
+    );
+    let chosen = RawVals::new().set_cell("partner_bank_id", Cell::Id(first));
+    let archived = dialog(&mut tx, company, &[&late], chosen).await;
+    let error = pay(&archived, &mut tx).await.unwrap_err();
+    assert!(
+        error
+            .message()
+            .starts_with("The recipient bank account VENDOR-A of the payment of")
+            && error
+                .message()
+                .contains("is archived: choose an active one"),
+        "{}",
+        error.message()
+    );
+    assert_eq!(string(&late, &mut tx, "payment_state").await, "not_paid");
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+#[test]
 fn what_cannot_be_registered_is_refused_by_name() {
     big_stack(refusals_body);
 }
@@ -722,29 +1083,34 @@ async fn refusals_body() {
     let blocked = dialog(&mut tx, company, &[&invoice], RawVals::new()).await;
     let full = dialog(&mut tx, company, &[&invoice], RawVals::new()).await;
     let again = dialog(&mut tx, company, &[&invoice], RawVals::new()).await;
-    tx.execute(
-        "UPDATE account_move SET payment_state = 'blocked' WHERE id = $1",
-        &[&invoice.ids()[0]],
-    )
-    .await
-    .unwrap();
-    tx.invalidate_model("account.move", None).await.unwrap();
+    let error = try_call(&invoice, &mut tx, "action_release_payment").await;
+    refused(error.unwrap_err(), "is not blocked for payment");
+    try_call(&invoice, &mut tx, "action_block_payment")
+        .await
+        .unwrap();
     refused(
         pay(&blocked, &mut tx).await.unwrap_err(),
         "blocked for payment",
     );
+    // resetting a posted document does not lift the block
     tx.execute(
-        "UPDATE account_move SET payment_state = 'not_paid' WHERE id = $1",
-        &[&invoice.ids()[0]],
+        "UPDATE res_company SET allow_posted_reset = true WHERE id = $1",
+        &[&company],
     )
     .await
     .unwrap();
-    tx.invalidate_model("account.move", None).await.unwrap();
+    let error = try_call(&invoice, &mut tx, "button_draft").await;
+    refused(error.unwrap_err(), "use Release Payment first");
+    try_call(&invoice, &mut tx, "action_release_payment")
+        .await
+        .unwrap();
     pay(&full, &mut tx).await.unwrap();
     refused(
         pay(&again, &mut tx).await.unwrap_err(),
         "nothing left to pay",
     );
+    let error = try_call(&invoice, &mut tx, "action_block_payment").await;
+    refused(error.unwrap_err(), "not paid yet can be blocked");
 
     let zero = dialog(&mut tx, company, &[&bill], RawVals::new()).await;
     zero.write(
@@ -754,6 +1120,27 @@ async fn refusals_body() {
     .await
     .unwrap();
     refused(pay(&zero, &mut tx).await.unwrap_err(), "more than zero");
+    // the client creates the dialog with the documents and the typed zero in one call
+    let made = all_payments(&mut tx, company).await.len();
+    let typed = dialog(
+        &mut tx,
+        company,
+        &[&bill],
+        RawVals::new()
+            .set_cell("amount", Cell::Decimal(num("0.00")))
+            .set_cell("payment_difference_handling", text("reconcile"))
+            .set_cell("writeoff_account_id", Cell::Id(b.income)),
+    )
+    .await;
+    assert_eq!(decimal(&typed, &mut tx, "amount").await, num("0"));
+    assert_eq!(
+        decimal(&typed, &mut tx, "payment_difference").await,
+        num("100")
+    );
+    refused(pay(&typed, &mut tx).await.unwrap_err(), "more than zero");
+    assert_eq!(all_payments(&mut tx, company).await.len(), made);
+    assert_eq!(string(&bill, &mut tx, "payment_state").await, "not_paid");
+    assert_eq!(decimal(&bill, &mut tx, "amount_residual").await, num("100"));
 
     let draft = moves(&tx, company)
         .create(
@@ -766,6 +1153,8 @@ async fn refusals_body() {
         )
         .await
         .unwrap();
+    let error = try_call(&draft, &mut tx, "action_block_payment").await;
+    refused(error.unwrap_err(), "only a confirmed invoice");
     let error = tx
         .savepoint(async |tx| {
             draft
@@ -818,6 +1207,10 @@ async fn access_body() {
     let colleague = user(&mut tx, "register-colleague", company, &[accounting]).await;
     let reader = user(&mut tx, "register-reader", company, &[readonly]).await;
     let outsider = user(&mut tx, "register-outsider", second, &[accounting]).await;
+    let managing = xml_id(&mut tx, "account", "group_account_manager").await;
+    let manager = user(&mut tx, "register-manager", company, &[managing]).await;
+    let bill = posted_invoice(&mut tx, &b, "in_invoice", b.vendor, "100", d(2024, 1, 10)).await;
+    let refund = posted_invoice(&mut tx, &b, "in_refund", b.vendor, "20", d(2024, 1, 12)).await;
     tx.commit().await.unwrap();
     let policy = policy_orm(&db, &orm).await;
     let begin = async |who: i64| {
@@ -901,6 +1294,77 @@ async fn access_body() {
     pay(&mine, &mut tx).await.unwrap();
     let invoice = moves(&tx, company).browse(invoice.ids()).unwrap();
     assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+    tx.rollback().await.unwrap();
+
+    // An accountant blocks a disputed bill that is paid in part. A credit note lowers its amount
+    // due in the meantime, and only a manager lets the rest be paid.
+    let mut tx = begin(owner).await;
+    let of = |tx: &Transaction| moves(tx, company).browse(bill.ids()).unwrap();
+    let held = of(&tx);
+    let part = RawVals::new().set_cell("amount", Cell::Decimal(num("30")));
+    let part = dialog(&mut tx, company, &[&held], part).await;
+    pay(&part, &mut tx).await.unwrap();
+    let rest = dialog(&mut tx, company, &[&held], RawVals::new()).await;
+    try_call(&held, &mut tx, "action_block_payment")
+        .await
+        .unwrap();
+    let error = pay(&rest, &mut tx).await.unwrap_err();
+    assert!(
+        error.message().contains("is blocked for payment"),
+        "{}",
+        error.message()
+    );
+    let items = items_on(&mut tx, &[&bill, &refund], b.payable).await;
+    try_call(&items, &mut tx, "reconcile").await.unwrap();
+    assert_eq!(string(&held, &mut tx, "payment_state").await, "blocked");
+    assert_eq!(decimal(&held, &mut tx, "amount_residual").await, num("50"));
+    let error = try_call(&held, &mut tx, "action_release_payment").await;
+    assert_eq!(error.unwrap_err().kind(), ErrorKind::Access);
+    tx.commit().await.unwrap();
+
+    let mut tx = begin(reader).await;
+    let held = of(&tx);
+    let error = try_call(&held, &mut tx, "action_block_payment").await;
+    assert_eq!(error.unwrap_err().kind(), ErrorKind::Access);
+    tx.rollback().await.unwrap();
+
+    let mut tx = begin(manager).await;
+    let held = of(&tx);
+    try_call(&held, &mut tx, "action_release_payment")
+        .await
+        .unwrap();
+    assert_eq!(string(&held, &mut tx, "payment_state").await, "partial");
+    assert_eq!(decimal(&held, &mut tx, "amount_residual").await, num("50"));
+    let rest = dialog(&mut tx, company, &[&held], RawVals::new()).await;
+    pay(&rest, &mut tx).await.unwrap();
+    assert_eq!(string(&held, &mut tx, "payment_state").await, "paid");
+    let mut views = Vec::new();
+    for (name, kind) in [
+        ("view_invoice_form", "form"),
+        ("view_invoice_list", "list"),
+        ("view_invoice_search", "search"),
+    ] {
+        let id = xml_id(&mut tx, "account", name).await;
+        views.push(Value::list([Value::Int(id), Value::str(kind)]));
+    }
+    let env = tx.env().with_company(company).unwrap();
+    let served = erp_addon_web::metadata_test_support::test_get_views(
+        &env,
+        &mut tx,
+        "account.move",
+        views,
+        32 * 1024 * 1024,
+    )
+    .await
+    .unwrap();
+    let served = erp_sdk::serde_json::to_value(served).unwrap().to_string();
+    for part in [
+        "action_block_payment",
+        "action_release_payment",
+        "payment_blocked",
+    ] {
+        assert!(served.contains(part), "{part}");
+    }
     tx.rollback().await.unwrap();
     drop(policy);
     drop(orm);

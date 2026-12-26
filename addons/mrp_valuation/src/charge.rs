@@ -209,10 +209,18 @@ async fn open_order(r: &Records, tx: &mut Transaction) -> Result<()> {
                 &[&id],
             )
             .await?;
-        if state[0].try_get::<_, &str>(0).map_err(db)? == "draft" {
-            return Err(Error::validation(
-                "Release the production order before you record conversion charges.",
-            ));
+        match state[0].try_get::<_, &str>(0).map_err(db)? {
+            "draft" => {
+                return Err(Error::validation(
+                    "Release the production order before you record conversion charges.",
+                ));
+            }
+            "cancel" => {
+                return Err(Error::validation(
+                    "A cancelled production order cannot take conversion charges.",
+                ));
+            }
+            _ => {}
         }
     }
     Ok(())

@@ -47,6 +47,73 @@ fn request_orm_checks_job_admin_for_queue_monitoring_after_module_install() {
 }
 
 #[test]
+fn the_server_tells_the_sender_of_an_email_whose_job_was_cancelled() {
+    use std::time::{Duration, Instant};
+    run(|f| {
+        let call = |model, method, body| success(&f.rpc(Subject::Admin, model, method, body));
+        let customer = call(
+            "res.partner",
+            "create",
+            json!({"vals_list":[{"name":"Customer"}]}),
+        )[0]
+        .as_i64()
+        .unwrap();
+        let draft = call(
+            "mail.external.compose",
+            "create",
+            json!({"vals_list":[{"model":"res.partner","res_id":customer,
+                "email_to":"customer@example.test","subject":"Offer 7","body":"See our offer."}]}),
+        )[0]
+        .as_i64()
+        .unwrap();
+        call(
+            "mail.external.compose",
+            "action_send_email",
+            json!({"ids":[draft]}),
+        );
+        // No runner works in this server, so the job waits until the administrator cancels it.
+        let jobs = call(
+            "ir.job",
+            "search",
+            json!({"domain":[["kind","=","mail.send_external"]]}),
+        );
+        assert_eq!(jobs.as_array().unwrap().len(), 1);
+        call("ir.job", "action_cancel", json!({"ids":jobs}));
+
+        // The server looks for stopped jobs once a minute.
+        let deadline = Instant::now() + Duration::from_secs(100);
+        let notes = loop {
+            let notes = call(
+                "mail.activity",
+                "search_read",
+                json!({"domain":[["res_model","=","res.partner"],["res_id","=",customer],
+                    ["user_id","=",f.user(Subject::Admin).id]], "fields":["summary"]}),
+            );
+            if !notes.as_array().unwrap().is_empty() {
+                break notes;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "nobody was told: {}",
+                std::fs::read_to_string(&f.native.stderr_path).unwrap()
+            );
+            std::thread::sleep(Duration::from_secs(1));
+        };
+        assert_eq!(notes.as_array().unwrap().len(), 1);
+        assert_eq!(
+            notes[0]["summary"],
+            "Email \"Offer 7\" to customer@example.test was not delivered"
+        );
+        let deliveries = call(
+            "mail.outgoing",
+            "search_read",
+            json!({"domain":[],"fields":["state"]}),
+        );
+        assert_eq!(deliveries[0]["state"], "failed");
+    });
+}
+
+#[test]
 fn discuss_workspace_menu_and_action_use_the_session_company() {
     run(|f| {
         let menu = f.xmlid("mail", "discuss_workspace_menu");

@@ -26,7 +26,7 @@ Advanced warehouses require batch and serial traceability, shelf-life monitoring
    * **Company-wide lot tracking** (Traceability): Unlocks **Products → Lots/Serial Numbers** and lot/serial entry on transfers.
    * **Packages**: Unlocks **Products → Packages** and **Configuration → Package Types** for pallet and carton handling.
    * **Multiple locations**: Unlocks **Configuration → Locations**, **Storage Categories**, and **Putaway Rules**.
-   * **Advanced routes**: Unlocks **Configuration → Routes** and **Rules** for multi-step receiving, delivery, and Make-to-Order (MTO) flows.
+   * **Advanced routes**: Unlocks **Configuration → Routes** and **Rules** for multi-step receiving and delivery.
 3. Click **Save** and reload the page so the newly unlocked configuration menus appear under **Inventory → Products** and **Inventory → More → Configuration**.
 
 ![Inventory Settings toggles unlock Lot & Serial Traceability, Packages, Multiple Locations, Advanced Routes, and Valuation controls.](../assets/user-manual/inventory/inventory-settings.webp)
@@ -52,6 +52,7 @@ Under **Inventory → More → Configuration**:
 * **Locations**: Define physical storage zones (such as Receiving Dock, Cold Storage, Aisle A, Packing Zone) as child locations under your warehouse stock location.
 * **Storage Categories & Putaway Rules**: Restrict maximum weight or package capacity per storage category and automatically direct incoming products to their optimal bin/aisle on arrival. A quantity that no single bin can hold is still planned; before you validate, split its line over several bins in **Detailed Operations**.
 * **Routes & Rules**: Configure pull and push rules across locations (for example, *Buy*, *Replenish on Order (MTO)*, or multi-step *Input → Quality → Stock* and *Pick → Pack → Ship*). A push rule creates the next transfer for goods that arrive at its source location. It applies to the products, product categories (with their subcategories), package types or warehouses its route is assigned to; a route without any assignment applies to all goods. If several routes match, the most specific one wins, in that order. **Lead Time** on the rule sets how many days later the next transfer is due.
+  * A sales order always ships from the stock of its warehouse. Assign *Buy* or push routes to goods that you sell. An order for a product whose route has a pull rule, such as *Replenish on Order (MTO)*, cannot be confirmed; the message names the product and the route.
 
 ![Routes define how products move between suppliers, warehouse zones, and customers.](../assets/user-manual/inventory/routes-config.webp)
 

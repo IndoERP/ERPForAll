@@ -299,6 +299,115 @@ async fn priced_receipt(
     order.related(tx, "direct_receipt_id").await.unwrap()
 }
 
+/// A receipt books its value at once. When a posting workflow covers that entry, the refusal names
+/// the workflow and not the accounting period.
+#[test]
+fn a_posting_workflow_that_covers_stock_entries_is_named_when_it_stops_a_receipt() {
+    run(|| async {
+        let (db, initial) =
+            installed(&["valuation", "purchase_stock", "account_approvals"], false).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&initial, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut tx, "base", "main_company").await;
+        ensure_admin(&mut tx, company).await;
+        let system = xid(&mut tx, "base", "group_system").await;
+        let receiver = staff(&mut tx, company, system, "goods-receiver").await;
+        let managers = xid(&mut tx, "account", "group_account_manager").await;
+        let reviewer = staff(&mut tx, company, managers, "posting-reviewer").await;
+        let item = product(&mut tx, "Incoming component", true).await;
+        let today = erp_addon_base::company_calendar::business_date(&mut tx, company)
+            .await
+            .unwrap();
+        book(&mut tx, company, today, "average").await;
+        create(
+            &mut tx,
+            "ir.approval.policy",
+            RawVals::new()
+                .set_cell("name", text("Large amounts"))
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("principal_kind", text("user"))
+                .set_cell("effect", text("write"))
+                .set_cell("model", text("account.move"))
+                .set_cell("method", text("action_post"))
+                .set_cell("outcome", text("approve"))
+                .set_cell("review_mode", text("workflow"))
+                .set_cell("applies_when", text(r#"[["company_amount",">=",100]]"#))
+                .set_cell(
+                    "review_steps",
+                    Cell::Json(std::sync::Arc::new(
+                        json!([{"name":"Accounting","user_ids":[reviewer]}]),
+                    )),
+                ),
+        )
+        .await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        let orm = policy_orm(&db, &initial).await;
+        let start = async || {
+            orm.begin_with(
+                UserId::new(receiver).unwrap(),
+                Context::new().with_company_id(company),
+            )
+            .await
+            .unwrap()
+        };
+        let mut tx = start().await;
+        let transfer = purchase_receipt(&mut tx, company, item).await;
+        let receipt = transfer.int().unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = start().await;
+        let transfer = tx
+            .env()
+            .records("stock.picking")
+            .unwrap()
+            .browse([receipt])
+            .unwrap();
+        let refused = tx
+            .savepoint(async |tx| transfer.call::<_, ()>(tx, "button_validate", ()).await)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message().contains("approval workflow")
+                && !refused.message().contains("accounting date"),
+            "{refused}"
+        );
+        assert_ne!(transfer.cell(&mut tx, "state").await.unwrap(), text("done"));
+        tx.rollback().await.unwrap();
+        drop(tx);
+        // The administrator limits the workflow by document type, as the message says.
+        let mut tx = erp_testkit::begin_audited_fixture(&initial, SUPERUSER_ID)
+            .await
+            .unwrap();
+        tx.execute(
+            "UPDATE ir_approval_policy SET applies_when=$2 WHERE company_id=$1",
+            &[
+                &company,
+                &r#"[["move_type","=","in_invoice"],["company_amount",">=",100]]"#,
+            ],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = start().await;
+        let transfer = tx
+            .env()
+            .records("stock.picking")
+            .unwrap()
+            .browse([receipt])
+            .unwrap();
+        transfer
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        assert_eq!(transfer.cell(&mut tx, "state").await.unwrap(), text("done"));
+        tx.commit().await.unwrap();
+    });
+}
+
 #[test]
 fn specific_cost_requires_an_identifier_and_follows_the_received_lot_on_delivery() {
     run(|| async {

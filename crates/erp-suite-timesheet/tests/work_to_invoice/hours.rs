@@ -903,6 +903,48 @@ fn approved_weeks_are_reopened_valued_and_closed_for_people_who_left() {
         tx.rollback().await.unwrap();
         drop(tx);
 
+        // Approved hours wait for their release in this company, so their project does not leave it.
+        let mut tx = office.system().await;
+        let to = |company: i64| RawVals::new().set_cell("company_id", Cell::Id(company));
+        let currency = record(&tx, "res.company", office.company)
+            .cell(&mut tx, "currency_id")
+            .await
+            .unwrap();
+        let elsewhere = create(
+            &mut tx,
+            "res.company",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Sister company".into()))
+                .set_cell("currency_id", currency),
+        )
+        .await
+        .int()
+        .unwrap();
+        let project = record(&tx, "project.project", office.project);
+        let refused = refusal(&mut tx, async |tx| project.write(tx, to(elsewhere)).await).await;
+        assert!(
+            refused.contains("time entries of another company"),
+            "{refused}"
+        );
+        for (model, id) in [
+            ("project.project", office.project),
+            ("project.task", office.task),
+        ] {
+            let company = record(&tx, model, id).cell(&mut tx, "company_id").await;
+            assert_eq!(company.unwrap(), Cell::Id(office.company), "{model}");
+        }
+        // Every company may share it, and it may go back to the company of the time.
+        let shared = RawVals::new().set_cell("company_id", Cell::Null);
+        for vals in [shared, to(office.company)] {
+            project.write(&mut tx, vals).await.unwrap();
+        }
+        // A project without time moves freely.
+        let unused = to(office.company).set_cell("name", Cell::Str("Not started".into()));
+        let unused = create(&mut tx, "project.project", unused).await;
+        unused.write(&mut tx, to(elsewhere)).await.unwrap();
+        tx.rollback().await.unwrap();
+        drop(tx);
+
         // Hours on an order, and hours that a later correction builds on, stay approved.
         let mut tx = office.begin(seller).await;
         contract(&mut tx, &office, office.project, office.orders[0].1).await;

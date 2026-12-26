@@ -36,9 +36,9 @@ pub async fn drop_replaced_taxes(
     .await
 }
 
-/// Fields only this module writes: the amounts, the quantity in the product unit, the vendor
+/// Fields only this module writes: the amounts, the quantities in the product unit, the vendor
 /// price the line was priced from, and the billed quantities with their private bill links.
-pub(crate) const COMPUTED: [&str; 8] = [
+pub(crate) const COMPUTED: [&str; 11] = [
     "price_subtotal",
     "price_tax",
     "price_total",
@@ -47,6 +47,9 @@ pub(crate) const COMPUTED: [&str; 8] = [
     "direct_bill_line_ids",
     "qty_invoiced",
     "qty_to_invoice",
+    "product_qty_received",
+    "product_qty_invoiced",
+    "price_subtotal_cc",
 ];
 
 /// The received quantity and its method, filled by the receipt slices.
@@ -345,6 +348,43 @@ pub struct PurchaseOrderLine {
         string = "Quantity to Bill"
     )]
     pub qty_to_invoice: Decimal,
+    /// The received quantity in the product's own unit, next to `product_uom_qty`, for reports that
+    /// add lines in several units.
+    #[field(
+        float,
+        digits = "Product Unit",
+        compute = "_compute_product_quantities",
+        store = true,
+        string = "Received in Product Unit"
+    )]
+    pub product_qty_received: Decimal,
+    /// The billed quantity in the product's own unit.
+    #[field(
+        float,
+        digits = "Product Unit",
+        compute = "_compute_product_quantities",
+        store = true,
+        string = "Billed in Product Unit"
+    )]
+    pub product_qty_invoiced: Decimal,
+    /// The currency of the order's company.
+    #[field(
+        many2one,
+        comodel = "res.currency",
+        related = "company_id.currency_id",
+        string = "Company Currency"
+    )]
+    pub company_currency_id: Option<RecId>,
+    /// `price_subtotal` in the company currency at the order's stored rate, for reports that add
+    /// orders in several currencies.
+    #[field(
+        monetary,
+        currency_field = "company_currency_id",
+        compute = "_compute_price_subtotal_cc",
+        store = true,
+        string = "Subtotal in Company Currency"
+    )]
+    pub price_subtotal_cc: Decimal,
     /// Non-blocking notice from the line product. Computed elevated, but empty when the caller's own
     /// rights cannot read the product.
     #[field(
@@ -551,7 +591,7 @@ impl PurchaseOrderLine {
         }
         let heads = order_heads(tx, &env, &order_ids).await?;
         refuse_closed(&heads, &order_ids, "add lines to", false)?;
-        let before = approved_totals(tx, &env, &heads).await?;
+        let before = decided_totals(tx, &env, &heads).await?;
         for vals in &mut vals_list {
             let order = id_of(vals.get("order_id"), "order_id")?.unwrap_or_default();
             if !vals.contains("display_type")
@@ -700,8 +740,11 @@ impl PurchaseOrderLine {
         let order_ids: BTreeSet<i64> = line_orders(tx, &lines).await?.into_values().collect();
         let heads = order_heads(tx, &env, &order_ids).await?;
         refuse_closed(&heads, &order_ids, "delete lines of", true)?;
+        let before = decided_totals(tx, &env, &heads).await?;
         sup.call(tx, &lines, ()).await?;
-        sync_orders(tx, &env, &order_ids).await
+        sync_orders(tx, &env, &order_ids).await?;
+        // without a discount line the order costs more
+        refuse_unapproved_raise(tx, &env, &heads, &before).await
     }
 
     /// Notify installed purchase review extensions when their relational source changes.
@@ -796,24 +839,25 @@ fn db_error(error: impl std::error::Error + Send + Sync + 'static) -> Error {
     Error::db("Reading what a purchase order line received and billed failed.").with_source(error)
 }
 
-/// The totals, in the order currency, of the approved orders of `heads`, before a line change.
-/// The order currency of an approved order is frozen, so these totals compare like with like.
-async fn approved_totals(
+/// The totals, in the order currency, of the approved orders of `heads` and of those that wait for
+/// their approval, before a line change. A line change leaves the currency of the order, so these
+/// totals compare like with like.
+async fn decided_totals(
     tx: &mut Transaction,
     env: &Env,
     heads: &BTreeMap<i64, OrderHead>,
 ) -> Result<BTreeMap<i64, Decimal>> {
-    let approved: Vec<i64> = heads
+    let decided: Vec<i64> = heads
         .iter()
-        .filter(|(_, head)| head.state == "purchase")
+        .filter(|(_, head)| matches!(&*head.state, "purchase" | "to approve"))
         .map(|(id, _)| *id)
         .collect();
-    if approved.is_empty() {
+    if decided.is_empty() {
         return Ok(BTreeMap::new());
     }
     let orders = env
         .records("purchase.order")?
-        .browse(approved.iter().copied())?;
+        .browse(decided.iter().copied())?;
     let cells = orders.cells(tx, "amount_total").await?;
     orders
         .ids()
@@ -827,6 +871,7 @@ async fn approved_totals(
 /// approve: the approval read the total as it was, so a raise past the limit needs a user who
 /// may approve it (V11). A raise is a higher total in the order currency; the question
 /// itself converts into the company currency. A lower total, and a raise inside the limit, pass.
+/// An order that waits is still asked at its approval; `_check_raise` sees the raise of both.
 async fn refuse_unapproved_raise(
     tx: &mut Transaction,
     env: &Env,
@@ -851,25 +896,32 @@ async fn refuse_unapproved_raise(
     if raised.is_empty() {
         return Ok(());
     }
-    // one answer per order, in id order, as the approval question gives them
-    let allowed: Vec<bool> = orders
-        .browse(raised.iter().copied())?
-        .call(tx, "_approval_allowed", ())
-        .await?;
-    let refused: Vec<String> = raised
+    let approved: Vec<i64> = raised
         .iter()
-        .zip(allowed)
-        .filter(|(_, ok)| !ok)
-        .filter_map(|(id, _)| heads.get(id).map(|h| h.name.clone()))
+        .copied()
+        .filter(|id| heads.get(id).is_some_and(|h| h.state == "purchase"))
         .collect();
-    if refused.is_empty() {
-        return Ok(());
+    if !approved.is_empty() {
+        // one answer per order, in id order, as the approval question gives them
+        let allowed: Vec<bool> = orders
+            .browse(approved.iter().copied())?
+            .call(tx, "_approval_allowed", ())
+            .await?;
+        let refused: Vec<String> = approved
+            .iter()
+            .zip(allowed)
+            .filter(|(_, ok)| !ok)
+            .filter_map(|(id, _)| heads.get(id).map(|h| h.name.clone()))
+            .collect();
+        if !refused.is_empty() {
+            return Err(Error::access(format!(
+                "These purchase orders are approved, and this change takes their total above what \
+                 you may approve; ask a purchase administrator to make it: {}.",
+                refused.join(", ")
+            )));
+        }
     }
-    Err(Error::access(format!(
-        "These purchase orders are approved, and this change takes their total above what you may \
-         approve; ask a purchase administrator to make it: {}.",
-        refused.join(", ")
-    )))
+    orders.browse(raised)?.call(tx, "_check_raise", ()).await
 }
 
 /// Apply the ordinary purchase-line changes, including the product's dependent defaults.
@@ -909,7 +961,7 @@ async fn write_lines(
             }
         }
     }
-    let before = approved_totals(tx, &env, &heads).await?;
+    let before = decided_totals(tx, &env, &heads).await?;
     sup.call(tx, lines, (vals,)).await?;
     let replaced: Vec<bool> = lines
         .cells(tx, "product_id")
@@ -1088,6 +1140,7 @@ pub(crate) async fn reprice_orders(
     }
     let owners = line_orders(tx, &lines).await?;
     let heads = order_heads(tx, env, &orders.keys().copied().collect()).await?;
+    let before = decided_totals(tx, env, &heads).await?;
     for id in lines.ids() {
         let order = owners[&id];
         let line = env.records("purchase.order.line")?.browse([id])?;
@@ -1097,7 +1150,23 @@ pub(crate) async fn reprice_orders(
         };
         reprice_line(tx, &line, &heads[&order].pricing(), orders[&order], given).await?;
     }
-    sync_lines(tx, env, &lines).await
+    sync_lines(tx, env, &lines).await?;
+    refuse_unapproved_raise(tx, env, &heads, &before).await?;
+    // another vendor or currency is another decision, also at the same or a lower figure
+    let moved: Vec<i64> = before
+        .into_keys()
+        .filter(|id| {
+            let currency = orders[id].former.map(|(_, currency, _)| currency);
+            orders[id].vendor || currency != Some(heads[id].currency)
+        })
+        .collect();
+    if moved.is_empty() {
+        return Ok(());
+    }
+    env.records("purchase.order")?
+        .browse(moved)?
+        .call(tx, "_check_raise", ())
+        .await
 }
 
 /// What a line reads of its order.

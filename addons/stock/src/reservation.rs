@@ -51,7 +51,8 @@ use crate::warehouse_setup::without_defaults;
 
 /// The moves of `$1` that may reserve, in the order they reserve:
 /// unpicked, confirmed, waiting or partially available. A receipt-linked return may reserve
-/// from the completed source's destination. Other origin edges require chained reservation.
+/// from the completed source's destination, and a later warehouse step takes what the step before
+/// it brought. Other origin edges require chained reservation.
 const READ_CANDIDATES: &str = "SELECT m.id, m.company_id, m.product_id, m.location_id, \
        m.location_dest_id, m.uom_id, m.product_uom_qty - m.quantity, \
        m.product_qty - COALESCE((SELECT sum(held.quantity_product_uom) FROM stock_move_line held \
@@ -63,7 +64,9 @@ const READ_CANDIDATES: &str = "SELECT m.id, m.company_id, m.product_id, m.locati
        EXISTS (SELECT 1 FROM stock_move_move_rel r \
                JOIN stock_move o ON o.id = r.move_orig_id \
                WHERE r.move_dest_id = m.id AND o.state NOT IN ('done', 'cancel') \
-                 AND (source.id IS NULL OR r.move_orig_id <> source.id)), \
+                 AND (source.id IS NULL OR r.move_orig_id <> source.id)) \
+         AND NOT EXISTS (SELECT 1 FROM stock_warehouse_transfer_stage stage \
+                         WHERE stage.picking_id = m.picking_id AND stage.step > 1), \
        l.usage IN ('supplier', 'customer', 'inventory', 'production') OR NOT pt.is_storable, \
        COALESCE(pt.tracking, 'none')::text, m.product_qty, \
        COALESCE(pt.tracking, 'none') <> 'none' AND EXISTS ( \
@@ -481,6 +484,7 @@ pub(crate) async fn assign_moves_from(
         .collect::<Result<BTreeSet<_>>>()?;
     let snapshots = snapshots(env, tx, pairs).await?;
 
+    let staged_supply = crate::trade_steps::supply(tx, moves, true).await?;
     let mut takes: Vec<Take> = Vec::new();
     let mut groups: Vec<Group> = Vec::new();
     let mut group_of: BTreeMap<Group, usize> = BTreeMap::new();
@@ -489,13 +493,27 @@ pub(crate) async fn assign_moves_from(
             continue;
         }
         if c.bypass {
-            takes.push(Take {
-                candidate: index,
-                slot: None,
-                unit: c.unit,
-                quantity: c.missing_unit,
-                product: c.missing,
-            });
+            let arrived = staged_supply
+                .get(&c.id)
+                .map(|slots| slots.values().sum::<Decimal>());
+            let (quantity, product) = match arrived.filter(|arrived| *arrived < c.missing) {
+                Some(arrived) => {
+                    let snapshot = snapshots
+                        .get(&unit_of(c)?)
+                        .ok_or_else(|| Error::internal("A unit snapshot was not captured."))?;
+                    fit(snapshot, arrived.max(Decimal::ZERO))?
+                }
+                None => (c.missing_unit, c.missing),
+            };
+            if quantity > Decimal::ZERO {
+                takes.push(Take {
+                    candidate: index,
+                    slot: None,
+                    unit: c.unit,
+                    quantity,
+                    product,
+                });
+            }
             continue;
         }
         if c.mto {
@@ -512,7 +530,6 @@ pub(crate) async fn assign_moves_from(
         mut free,
         least_packages,
     } = probe(tx, &groups).await?;
-    let staged_supply = crate::trade_steps::supply(tx, moves, true).await?;
     for (candidate, c) in candidates.iter().enumerate() {
         if c.missing <= Decimal::ZERO || c.chained || c.bypass || c.mto {
             continue;

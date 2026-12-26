@@ -3,6 +3,7 @@
 //! (`account.consolidation.adjustment`), and Posting-Level Lines (`account.consolidation.line`):
 //! 4-stage Multi-Rate Translation + CTA, IC Eliminations, Manual Adjustments, and NCI Carve-Out.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable};
@@ -12,8 +13,8 @@ use erp_sdk::prelude::*;
 
 use super::rates::{EARLIER_PROFIT, RunRates};
 use super::{
-    AccountConsolidationGroup, db, default_fs_code_for_account_type, ensure_group_company_access,
-    reopen_runs, strip_default_context,
+    AccountConsolidationGroup, ITEM_CONTACT, db, default_fs_code_for_account_type,
+    ensure_group_company_access, partner_company_sql, reopen_runs, strip_default_context,
 };
 
 fn quantize_inc(value: Decimal, inc: &Increment) -> Result<Decimal> {
@@ -721,6 +722,44 @@ impl AccountConsolidationRun {
             ));
         }
 
+        // The entity of each company whose entries are consolidated. A branch belongs to the nearest
+        // company above it that is an entity.
+        let mut entity_of: BTreeMap<i64, i64> =
+            units.iter().map(|u| (u.company_id, u.company_id)).collect();
+        let branches = tx
+            .query(
+                "SELECT c.id::int8, c.name::text, COALESCE(c.active, true), e.company_id::int8 \
+                 FROM res_company c \
+                 JOIN LATERAL ( \
+                     SELECT u.company_id FROM account_consolidation_unit u \
+                     JOIN res_company uc ON uc.id = u.company_id \
+                     WHERE u.group_id = $1 AND c.parent_path LIKE uc.parent_path || '%' \
+                     ORDER BY length(uc.parent_path) DESC LIMIT 1 \
+                 ) e ON e.company_id <> c.id ORDER BY c.id",
+                &[&group_id],
+            )
+            .await?;
+        for row in branches {
+            let branch: i64 = row.try_get(0).map_err(db)?;
+            let active: bool = row.try_get(2).map_err(db)?;
+            let entity: i64 = row.try_get(3).map_err(db)?;
+            // Nobody can work in an archived branch, and its entries still belong to the entity.
+            if active
+                && !run.env().su()
+                && !allowed_companies.contains(&branch)
+                && units
+                    .iter()
+                    .any(|u| u.company_id == entity && u.method != "equity")
+            {
+                return Err(Error::access(format!(
+                    "The run includes the entries of {}, a branch of {}. Select this branch in the company switcher too, or ask for access to it.",
+                    row.try_get::<_, String>(1).map_err(db)?,
+                    company_name[&entity]
+                )));
+            }
+            entity_of.insert(branch, entity);
+        }
+
         // Ensure Group FS Chart exists.
         let grp_rec: RecordSet<AccountConsolidationGroup> = run
             .env()
@@ -981,6 +1020,9 @@ impl AccountConsolidationRun {
         // =====================================================================
         // STAGE 1 (Posting Level 00): Local Extraction, Multi-Rate Translation & CTA
         // =====================================================================
+        let mut notes: Vec<String> = Vec::new();
+        // Debts to group companies outside the intercompany items: (debtor, creditor, account)
+        let mut other_debts = BTreeMap::<(i64, i64, i64), Decimal>::new();
         for unit in &units {
             if unit.method == "equity" {
                 // Equity method associates do not consolidate line-by-line (handled via manual or investment).
@@ -991,9 +1033,8 @@ impl AccountConsolidationRun {
                 .get(real_id(unit.local_currency_id)?)?
                 .increment();
 
-            // Read posted journal item balances for this unit:
+            // Read posted journal item balances for this unit and its branches:
             // - Exclude journal groups (e.g. tax-only/excluded journals) via j.journal_group_id IS NULL
-            // - Use LATERAL LIMIT 1 on res_company.partner_id to prevent duplicate-row fan-out
             // - Balance sheet accounts (include_initial_balance = true): cumulative <= date_to
             // - P&L accounts (include_initial_balance = false): period [date_from, date_to]
             // - Prior-year P&L (date < date_from) rolls into Retained Earnings!
@@ -1015,31 +1056,41 @@ impl AccountConsolidationRun {
                     daily.push(*account);
                 }
             }
+            let companies: Vec<i64> = entity_of
+                .iter()
+                .filter(|(_, entity)| **entity == unit.company_id)
+                .map(|(company, _)| *company)
+                .collect();
             let rows = tx
                 .query(
-                    "SELECT l.account_id::int8, a.account_type::text, \
-                            COALESCE(l.trading_partner_company_id, p.trading_partner_company_id, rc.id)::int8, \
-                            CASE WHEN l.account_id = ANY($4::int8[]) THEN l.date \
-                                 WHEN $5 AND NOT COALESCE(a.include_initial_balance, true) \
-                                 THEN date_trunc('month', l.date)::date \
-                                 ELSE $3 END, \
-                            SUM(CASE WHEN COALESCE(a.include_initial_balance, true) THEN l.balance \
-                                     WHEN l.date >= $2 THEN l.balance ELSE 0 END), \
-                            SUM(CASE WHEN NOT COALESCE(a.include_initial_balance, true) AND l.date < $2 \
-                                     THEN l.balance ELSE 0 END) \
-                     FROM account_move_line l \
-                     JOIN account_move m ON m.id = l.move_id \
-                     JOIN account_journal j ON j.id = m.journal_id \
-                     JOIN account_account a ON a.id = l.account_id \
-                     LEFT JOIN res_partner p ON p.id = l.partner_id \
-                     LEFT JOIN LATERAL ( \
-                         SELECT id FROM res_company WHERE partner_id = l.partner_id ORDER BY id LIMIT 1 \
-                     ) rc ON TRUE \
-                     WHERE l.company_id = $1 AND l.parent_state = 'posted' \
-                       AND j.journal_group_id IS NULL \
-                       AND l.date <= $3 AND a.account_type <> 'off_balance' \
-                     GROUP BY 1, 2, 3, 4",
-                    &[&unit.company_id, &date_from, &date_to, &daily, &foreign],
+                    &format!(
+                        "SELECT t.account_id::int8, t.account_type::text, \
+                                COALESCE(t.tagged, {})::int8, t.day, SUM(t.balance), SUM(t.earlier) \
+                         FROM ( \
+                             SELECT l.account_id, a.account_type, \
+                                    l.trading_partner_company_id AS tagged, \
+                                    {ITEM_CONTACT} AS contact_id, \
+                                    CASE WHEN l.account_id = ANY($4::int8[]) THEN l.date \
+                                         WHEN $5 AND NOT COALESCE(a.include_initial_balance, true) \
+                                         THEN date_trunc('month', l.date)::date \
+                                         ELSE $3 END AS day, \
+                                    SUM(CASE WHEN COALESCE(a.include_initial_balance, true) \
+                                                  OR l.date >= $2 THEN l.balance ELSE 0 END) AS balance, \
+                                    SUM(CASE WHEN NOT COALESCE(a.include_initial_balance, true) \
+                                                  AND l.date < $2 THEN l.balance ELSE 0 END) AS earlier \
+                             FROM account_move_line l \
+                             JOIN account_move m ON m.id = l.move_id \
+                             LEFT JOIN res_partner h ON h.id = m.partner_id \
+                             JOIN account_journal j ON j.id = m.journal_id \
+                             JOIN account_account a ON a.id = l.account_id \
+                             WHERE l.company_id = ANY($1::int8[]) AND l.parent_state = 'posted' \
+                               AND j.journal_group_id IS NULL \
+                               AND l.date <= $3 AND a.account_type <> 'off_balance' \
+                             GROUP BY 1, 2, 3, 4, 5 \
+                         ) t GROUP BY 1, 2, 3, 4",
+                        partner_company_sql("t.contact_id")
+                    ),
+                    &[&companies, &date_from, &date_to, &daily, &foreign],
                 )
                 .await?;
             // Per account and trading partner: the balance of each day that has its own rate.
@@ -1047,7 +1098,10 @@ impl AccountConsolidationRun {
                 BTreeMap::<(i64, Option<i64>), (String, BTreeMap<Date, Decimal>)>::new();
             let mut earlier_profit = BTreeMap::<Date, Decimal>::new();
             for row in rows {
-                let key = (row.try_get(0).map_err(db)?, row.try_get(2).map_err(db)?);
+                let partner: Option<i64> = row.try_get(2).map_err(db)?;
+                // A branch as the partner stands for its entity.
+                let partner = partner.map(|tp| entity_of.get(&tp).copied().unwrap_or(tp));
+                let key = (row.try_get(0).map_err(db)?, partner);
                 let atype: String = row.try_get(1).map_err(db)?;
                 let day: Date = row.try_get(3).map_err(db)?;
                 let (_, days) = balances
@@ -1060,6 +1114,7 @@ impl AccountConsolidationRun {
 
             let mut unit_translated_sum = Decimal::ZERO;
             let mut equity_accounts = BTreeSet::<i64>::new();
+            let mut own_branch = false;
 
             for ((acc_id, raw_tp), (atype, days)) in balances {
                 if days.values().all(Decimal::is_zero) {
@@ -1080,6 +1135,8 @@ impl AccountConsolidationRun {
                 let (item, ic_item) = items_of(unit, acc_id, &atype)?;
                 let base_fs_id = item.ok_or_else(no_item)?;
                 let fs_id = tp_co.and(ic_item).unwrap_or(base_fs_id);
+                own_branch |=
+                    companies.len() > 1 && raw_tp == Some(unit.company_id) && ic_item.is_some();
 
                 // Both sides of a pair hold the part that both companies bring into the group. The
                 // rest is owed by or to outside owners and stays on the ordinary item.
@@ -1132,6 +1189,17 @@ impl AccountConsolidationRun {
                     let (grp_amt, eff_rate) = translate(part_local, rate.as_ref(), group_inc)?;
 
                     unit_translated_sum += grp_amt;
+
+                    if let Some(tp) = tp_co
+                        && fs_item.section.starts_with("liability_")
+                        && fs_item.ic_role == "none"
+                        && partner_share == Decimal::ONE
+                        && !consolidated_share[&tp].is_zero()
+                    {
+                        *other_debts
+                            .entry((unit.company_id, tp, acc_id))
+                            .or_default() -= grp_amt;
+                    }
 
                     // Track P&L vs Equity components for NCI & Investment Elimination.
                     if matches!(fs_item.section.as_str(), "income" | "cogs" | "expense") {
@@ -1224,6 +1292,12 @@ impl AccountConsolidationRun {
                 }
             }
 
+            if own_branch {
+                notes.push(format!(
+                    "Invoices between {} and its branches are not eliminated. To eliminate them, add the branch as an entity of its own with the same method and ownership. Then execute the run again.",
+                    unit.company_name
+                ));
+            }
             // The account type does not tell share capital, which is eliminated, from earnings.
             if equity_accounts.len() > 1 {
                 let unmapped: Vec<i64> = equity_accounts
@@ -1328,6 +1402,37 @@ impl AccountConsolidationRun {
                 "Share capital is eliminated against the investment and retained earnings are not, so companies with several equity accounts need a choice. On the Entity Account Mappings tab of the group, map each of these accounts to Share Capital or to Retained Earnings & Reserves: {}.",
                 unmapped_equity.join("; ")
             )));
+        }
+
+        // Loans, dividends and advances can be on any account, so only the accountant can tell which
+        // accounts are intercompany. The tax on an invoice names the customer, not the creditor.
+        let accounts: Vec<i64> = other_debts.keys().map(|(_, _, account)| *account).collect();
+        let tax_accounts = tx
+            .query(
+                "SELECT DISTINCT account_id::int8 FROM account_tax_repartition_line \
+                 WHERE account_id = ANY($1::int8[])",
+                &[&accounts],
+            )
+            .await?
+            .iter()
+            .map(|row| row.try_get(0).map_err(db))
+            .collect::<Result<BTreeSet<i64>>>()?;
+        let mut debts = BTreeMap::<(i64, i64), (Decimal, Vec<i64>)>::new();
+        for ((debtor, creditor, account), amount) in other_debts {
+            if amount > Decimal::ZERO && !tax_accounts.contains(&account) {
+                let (total, accounts) = debts.entry((debtor, creditor)).or_default();
+                *total += amount;
+                accounts.push(account);
+            }
+        }
+        for ((debtor, creditor), (amount, accounts)) in debts {
+            notes.push(format!(
+                "{0} owes {1} {2} on {3}, which is not eliminated. For a loan, a dividend or an advance, map this account of {0} to Intercompany Payables and the account of {1} to Intercompany Receivables on the Entity Account Mappings tab of the group. Then execute the run again.",
+                company_name[&debtor],
+                company_name[&creditor],
+                amount.normalize(),
+                account_names(run.env(), tx, debtor, accounts).await?
+            ));
         }
 
         // =====================================================================
@@ -1546,7 +1651,7 @@ impl AccountConsolidationRun {
 
         // 2c. Investments vs subsidiary share capital + goodwill, per subsidiary so that goodwill of
         // one entity never nets against a bargain purchase of another. Associates are left alone.
-        let mut notes: Vec<String> = rates.note().into_iter().collect();
+        notes.extend(rates.note());
         for (company, accounts) in &unit_capital_accounts {
             if accounts.len() > 1 {
                 notes.push(format!(
@@ -1966,6 +2071,144 @@ impl AccountConsolidationRun {
         .await
     }
 
+    /// Copies the posted adjustments of the last locked run before this one as drafts, so that they
+    /// are reviewed and posted here. The profit and loss of an earlier period is part of retained
+    /// earnings by now. Adjustments that this run already has from there are left out.
+    #[method]
+    #[rpc(effect = write)]
+    pub async fn action_carry_adjustments(
+        this: &RecordSet<AccountConsolidationRun>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        crate::require_feature(tx, crate::CONSOLIDATION_GROUP).await?;
+        let run = this.ensure_one()?;
+        run.as_records().check_access(tx, Operation::Write).await?;
+        tx.flush().await?;
+        let id = run.as_records().ids()[0];
+        // The lock keeps a second click from copying the same adjustments.
+        let rows = tx
+            .query(
+                "SELECT group_id::int8, state::text, date_from, date_to \
+                 FROM account_consolidation_run WHERE id = $1 FOR UPDATE",
+                &[&id],
+            )
+            .await?;
+        let Some(row) = rows.first() else {
+            return Err(Error::missing("Consolidation run does not exist."));
+        };
+        let group_id: i64 = row.try_get(0).map_err(db)?;
+        let state: String = row.try_get(1).map_err(db)?;
+        let date_from: Date = row.try_get(2).map_err(db)?;
+        let date_to: Date = row.try_get(3).map_err(db)?;
+        ensure_group_company_access(tx, run.env(), group_id).await?;
+        if state == "locked" {
+            return Err(Error::user(
+                "Cannot add consolidation adjustments to a locked run.",
+            ));
+        }
+        // An earlier run that began before this period and ends in it mixes both periods.
+        let rows = tx
+            .query(
+                "SELECT id::int8, name::text, date_to < $3 FROM account_consolidation_run \
+                 WHERE group_id = $1 AND state = 'locked' AND id <> $2 AND date_to <= $4 \
+                   AND (date_to < $3 OR date_from >= $3) \
+                 ORDER BY date_to DESC, date_from, id DESC LIMIT 1",
+                &[&group_id, &id, &date_from, &date_to],
+            )
+            .await?;
+        let Some(row) = rows.first() else {
+            return Err(Error::user(
+                "This group has no locked run before this one. Lock the run of the earlier period first; its adjustments can then be carried forward.",
+            ));
+        };
+        let source: i64 = row.try_get(0).map_err(db)?;
+        let source_name: String = row.try_get(1).map_err(db)?;
+        let earlier: bool = row.try_get(2).map_err(db)?;
+        let rows = tx
+            .query(
+                "SELECT id::int8 FROM account_consolidation_account \
+                 WHERE group_id = $1 AND section = 'equity_retained' \
+                 ORDER BY sequence, code, id LIMIT 1",
+                &[&group_id],
+            )
+            .await?;
+        let retained: i64 = rows
+            .first()
+            .ok_or_else(|| Error::validation("Group FS Chart requires an equity_retained item."))?
+            .try_get(0)
+            .map_err(db)?;
+        let rows = tx
+            .query(
+                "SELECT a.id::int8, a.name::text, a.memo::text, \
+                        x.item::int8, x.company_id::int8, x.name::text, x.amount \
+                 FROM account_consolidation_adjustment a \
+                 JOIN LATERAL ( \
+                     SELECT CASE WHEN $3 AND f.section IN ('income', 'cogs', 'expense', 'nci_profit') \
+                                 THEN $4::int8 ELSE f.id END AS item, \
+                            l.company_id, string_agg(DISTINCT l.name, ', ') AS name, \
+                            SUM(l.amount) AS amount \
+                     FROM account_consolidation_adjustment_line l \
+                     JOIN account_consolidation_account f ON f.id = l.consolidation_account_id \
+                     WHERE l.adjustment_id = a.id \
+                     GROUP BY 1, 2 HAVING SUM(l.amount) <> 0 \
+                 ) x ON TRUE \
+                 WHERE a.run_id = $1 AND a.state = 'posted' AND NOT EXISTS ( \
+                     SELECT 1 FROM account_consolidation_adjustment c \
+                     WHERE c.run_id = $2 AND c.carried_from_id = a.id) \
+                 ORDER BY a.id, x.item, x.company_id",
+                &[&source, &id, &earlier, &retained],
+            )
+            .await?;
+        let mut copies = BTreeMap::<i64, (RawVals, Vec<Command>)>::new();
+        for row in rows {
+            let adjustment: i64 = row.try_get(0).map_err(db)?;
+            if let Entry::Vacant(entry) = copies.entry(adjustment) {
+                let name: String = row.try_get(1).map_err(db)?;
+                let memo: Option<String> = row.try_get(2).map_err(db)?;
+                let mut copy = RawVals::new()
+                    .set_cell("name", Cell::Str(name.into()))
+                    .set_cell("run_id", Cell::Id(id))
+                    .set_cell("date", Cell::Date(date_to))
+                    .set_cell("carried_from_id", Cell::Id(adjustment));
+                if let Some(memo) = memo {
+                    copy.insert("memo".into(), Cell::Str(memo.into()));
+                }
+                entry.insert((copy, Vec::new()));
+            }
+            let company: Option<i64> = row.try_get(4).map_err(db)?;
+            let name: Option<String> = row.try_get(5).map_err(db)?;
+            let line = RawVals::new()
+                .set_cell(
+                    "consolidation_account_id",
+                    Cell::Id(row.try_get(3).map_err(db)?),
+                )
+                .set_cell("company_id", company.map_or(Cell::Null, Cell::Id))
+                .set_cell(
+                    "name",
+                    name.map_or(Cell::Null, |name| Cell::Str(name.into())),
+                )
+                .set_cell("amount", Cell::Decimal(row.try_get(6).map_err(db)?));
+            if let Some((_, lines)) = copies.get_mut(&adjustment) {
+                lines.push(Command::create(line));
+            }
+        }
+        if copies.is_empty() {
+            return Err(Error::user(format!(
+                "{source_name} has no posted adjustments left to carry forward to this run."
+            )));
+        }
+        let copies: Vec<RawVals> = copies
+            .into_values()
+            .map(|(copy, lines)| copy.set_commands("line_ids", lines))
+            .collect();
+        strip_default_context(run.env())
+            .records("account.consolidation.adjustment")?
+            .create(tx, copies)
+            .await?;
+        tx.invalidate_records(run.as_records(), Some(&["adjustment_ids"]))
+            .await
+    }
+
     /// Locks an executed consolidation run after verifying exact double-entry balance (`diff == 0.00`).
     #[method]
     #[rpc(effect = write)]
@@ -2079,6 +2322,17 @@ pub struct AccountConsolidationAdjustment {
         string = "Status"
     )]
     pub state: Option<Arc<str>>,
+    /// The adjustment of an earlier run that this one repeats.
+    #[field(
+        many2one,
+        comodel = "account.consolidation.adjustment",
+        readonly = true,
+        copy = false,
+        ondelete = "set null",
+        index = "btree_not_null",
+        string = "Carried Forward From"
+    )]
+    pub carried_from_id: Option<RecId>,
     /// Balanced adjustment lines.
     #[field(
         one2many,
@@ -2167,13 +2421,19 @@ impl AccountConsolidationAdjustment {
             let ids: Vec<i64> = this.as_records().ids().to_vec();
             if !ids.is_empty() {
                 tx.flush().await?;
+                let target = match vals.get("run_id") {
+                    Some(Cell::Id(run)) => Some(*run),
+                    _ => None,
+                };
                 let rows = tx
                     .query(
-                        "SELECT a.state::text, r.group_id::int8, r.state::text \
+                        "SELECT a.state::text, r.group_id::int8, r.state::text, \
+                                COALESCE(t.state::text, ''), COALESCE(t.group_id <> r.group_id, false) \
                          FROM account_consolidation_adjustment a \
                          JOIN account_consolidation_run r ON r.id = a.run_id \
+                         LEFT JOIN account_consolidation_run t ON t.id = $2 \
                          WHERE a.id = ANY($1::int8[])",
-                        &[&ids],
+                        &[&ids, &target],
                     )
                     .await?;
                 for r in rows {
@@ -2181,6 +2441,16 @@ impl AccountConsolidationAdjustment {
                     let gid: i64 = r.try_get(1).map_err(db)?;
                     let rst: String = r.try_get(2).map_err(db)?;
                     ensure_group_company_access(tx, this.env(), gid).await?;
+                    if r.try_get(4).map_err(db)? {
+                        return Err(Error::user(
+                            "An adjustment can only move to another run of the same consolidation group.",
+                        ));
+                    }
+                    if r.try_get::<_, String>(3).map_err(db)? == "locked" {
+                        return Err(Error::user(
+                            "Cannot add consolidation adjustments to a locked run.",
+                        ));
+                    }
                     if ast != "draft" {
                         return Err(Error::user(
                             "A posted consolidation adjustment cannot be modified.",
@@ -2466,7 +2736,7 @@ impl AccountConsolidationAdjustmentLine {
                 tx.flush().await?;
                 let rows = tx
                     .query(
-                        "SELECT a.state::text, r.group_id::int8, r.state::text \
+                        "SELECT a.state::text, r.group_id::int8, r.state::text, a.id::int8 \
                          FROM account_consolidation_adjustment_line l \
                          JOIN account_consolidation_adjustment a ON a.id = l.adjustment_id \
                          JOIN account_consolidation_run r ON r.id = a.run_id \
@@ -2479,6 +2749,13 @@ impl AccountConsolidationAdjustmentLine {
                     let gid: i64 = r.try_get(1).map_err(db)?;
                     let rst: String = r.try_get(2).map_err(db)?;
                     ensure_group_company_access(tx, this.env(), gid).await?;
+                    if let Some(Cell::Id(target)) = vals.get("adjustment_id")
+                        && *target != r.try_get::<_, i64>(3).map_err(db)?
+                    {
+                        return Err(Error::user(
+                            "A line cannot move to another adjustment. Delete it and add it there.",
+                        ));
+                    }
                     if ast != "draft" || rst == "locked" {
                         return Err(Error::user(
                             "Cannot edit lines of a posted adjustment or locked consolidation run.",

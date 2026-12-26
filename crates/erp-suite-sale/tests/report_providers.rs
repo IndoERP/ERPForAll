@@ -2,7 +2,7 @@
 //! The Sales Report and the Purchase Report providers: they read as the caller (record rules and
 //! column groups), report amounts in the company currency, check every line id and drill target,
 //! page the orders of a partner, and agree with "Sales by Product" and "Purchases by Product" on
-//! the orders they count.
+//! the orders, the amounts and the quantities they count.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -491,7 +491,7 @@ fn partner_suffix(partner: i64) -> String {
 
 /// The group of `product` in a report by product, under the line `section` of "Sales by Product".
 fn product_suffix(section: &str, product: i64) -> String {
-    format!("{section}|group:product_id~product.product~{product}")
+    format!("|line:{section}~~|group:product_id~product.product~{product}")
 }
 
 /// The lines of `report` in March 2026, with its options.
@@ -678,7 +678,8 @@ fn margin_columns_follow_their_group() {
     });
 }
 
-/// Both providers reconcile mixed-currency detail rows to partner and grand totals.
+/// Both providers reconcile mixed-currency detail rows to partner and grand totals, and the reports
+/// by product add the same amounts.
 #[test]
 fn sales_and_purchase_convert_foreign_orders_at_their_recorded_rates() {
     run(async {
@@ -699,6 +700,14 @@ fn sales_and_purchase_convert_foreign_orders_at_their_recorded_rates() {
         )
         .await
         .unwrap();
+        tx.env()
+            .records("sale.order")
+            .unwrap()
+            .browse([f.o_own])
+            .unwrap()
+            .modified_external(&mut tx, &["currency_rate"])
+            .await
+            .unwrap();
         let dated_rate = create(
             &mut tx,
             f.company,
@@ -753,6 +762,16 @@ fn sales_and_purchase_convert_foreign_orders_at_their_recorded_rates() {
                 .unwrap(),
         );
         let fx = ends_with(&detail, &order_suffix("sale.order", f.o_own)).unwrap();
+        let (product_opts, products) = march(&f, &env, &mut tx, f.sales_by_product).await;
+        let desk = ends_with(&products, &product_suffix("CONFIRMED", f.desk)).unwrap();
+        // 200 and 80 at 0.80, next to 300 and 120 in the company currency
+        for (col, expected) in [("untaxed", "550"), ("margin", "220")] {
+            assert_eq!(amount(&desk, column(&product_opts, col)), dec(expected));
+            assert_eq!(
+                amount(top.last().unwrap(), column(&opts, col)),
+                dec(expected)
+            );
+        }
         for (col, field) in [
             ("untaxed", "amount_untaxed"),
             ("total", "amount_total"),
@@ -778,6 +797,17 @@ fn sales_and_purchase_convert_foreign_orders_at_their_recorded_rates() {
                 .unwrap(),
         );
         let fx = ends_with(&detail, &order_suffix("purchase.order", f.po_draft)).unwrap();
+        let (product_opts, products) = march(&f, &env, &mut tx, f.purchases_by_product).await;
+        let bolt = ends_with(&products, &product_suffix("PRODUCTS", f.bolt)).unwrap();
+        // 110 at 0.80, next to 80 in the company currency
+        assert_eq!(
+            amount(&bolt, column(&product_opts, "untaxed")),
+            dec("217.50")
+        );
+        assert_eq!(
+            amount(top.last().unwrap(), column(&opts, "untaxed")),
+            dec("217.50")
+        );
         for (col, field) in [("untaxed", "amount_untaxed"), ("total", "amount_total")] {
             let index = column(&opts, col);
             let converted = (orm_sum(&mut tx, "purchase.order", &[f.po_draft], field).await
@@ -791,6 +821,82 @@ fn sales_and_purchase_convert_foreign_orders_at_their_recorded_rates() {
             assert_eq!(amount(top.last().unwrap(), index), domestic + converted);
         }
         tx.rollback().await.unwrap();
+        f.db.cleanup().await.unwrap();
+    });
+}
+
+/// A company currency of small value, such as the rupiah, has rates with many digits: the report
+/// converts an order at the whole rate.
+#[test]
+fn an_order_is_reported_at_every_digit_of_its_exchange_rate() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let foreign = tx
+            .query(
+                "SELECT c.id::int8 FROM res_currency c, res_company k \
+                 WHERE k.id = $1 AND c.id <> k.currency_id ORDER BY c.id LIMIT 1",
+                &[&f.company],
+            )
+            .await
+            .unwrap();
+        let foreign: i64 = foreign.first().expect("a second currency").get(0);
+        // 16,300 to one
+        create(
+            &mut tx,
+            f.company,
+            "res.currency.rate",
+            RawVals::new()
+                .set_cell(
+                    "name",
+                    Cell::Date(erp_fields::Date::from_ymd(2026, 3, 9).unwrap()),
+                )
+                .set_cell("company_id", Cell::Id(f.company))
+                .set_cell("currency_id", Cell::Id(foreign))
+                .set_cell("rate", Cell::Decimal(dec("0.00006134969325"))),
+        )
+        .await;
+        tx.execute(
+            "UPDATE sale_order SET currency_id = $1 WHERE id = $2",
+            &[&foreign, &f.o_own],
+        )
+        .await
+        .unwrap();
+        let env = tx.env().with_company(f.company).unwrap();
+        let orders = env.records("sale.order").unwrap();
+        let order = orders.browse([f.o_own]).unwrap();
+        order
+            .modified_external(&mut tx, &["currency_id"])
+            .await
+            .unwrap();
+        assert_eq!(
+            order.cell(&mut tx, "currency_rate").await.unwrap(),
+            Cell::Decimal(dec("0.000061349693"))
+        );
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let (mut tx, env) = as_user(&f, f.seller).await;
+        let opts = options(&f, &env, &mut tx, f.sales).await;
+        let top = lines(&runtime::report_lines(&env, &mut tx, &opts).await.unwrap());
+        let customer = ends_with(&top, &partner_suffix(f.azure)).unwrap();
+        let detail = lines(
+            &runtime::report_expand(&env, &mut tx, &opts, customer["id"].as_str().unwrap(), 0)
+                .await
+                .unwrap(),
+        );
+        let row = ends_with(&detail, &order_suffix("sale.order", f.o_own)).unwrap();
+        let untaxed = orm_sum(&mut tx, "sale.order", &[f.o_own], "amount_untaxed").await;
+        let reported = amount(&row, column(&opts, "untaxed"));
+        // less than one unit of the company currency away in 16,300,000
+        let exact = untaxed * dec("16300");
+        assert!(exact >= dec("1630000"), "{exact}");
+        assert!(
+            (reported - exact).abs() < Decimal::ONE,
+            "{reported} {exact}"
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
         f.db.cleanup().await.unwrap();
     });
 }
@@ -1109,6 +1215,163 @@ fn sales_by_product_counts_an_order_on_its_order_date() {
     });
 }
 
+/// Quantities in cartons and in pieces add up in the unit of the product, in the reports by partner
+/// and by product.
+#[test]
+fn quantities_in_several_units_add_up_in_the_unit_of_the_product() {
+    run(async {
+        let f = setup().await;
+        let mut tx = erp_testkit::begin_audited_fixture(&f.installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let piece = xmlid(&mut tx, "uom", "product_uom_unit").await;
+        let carton = create(
+            &mut tx,
+            f.company,
+            "uom.uom",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Carton of 24".into()))
+                .set_cell("relative_uom_id", Cell::Id(piece))
+                .set_cell("relative_factor", Cell::Decimal(dec("24"))),
+        )
+        .await;
+        let internal = xmlid(&mut tx, "base", "group_user").await;
+        let packaging = xmlid(&mut tx, "uom", "group_uom").await;
+        for (model, record, field, linked) in [
+            ("res.groups", internal, "implied_ids", packaging),
+            ("product.product", f.bolt, "uom_ids", carton),
+            ("product.product", f.desk, "uom_ids", carton),
+        ] {
+            tx.env()
+                .records(model)
+                .unwrap()
+                .browse([record])
+                .unwrap()
+                .write(
+                    &mut tx,
+                    RawVals::new().set_commands(field, [Command::link(id(linked))]),
+                )
+                .await
+                .unwrap();
+        }
+        let bought = |unit: i64, qty: &str, price: &str| {
+            Command::create(
+                RawVals::new()
+                    .set_cell("product_id", Cell::Id(f.bolt))
+                    .set_cell("name", Cell::Str("Bolt".into()))
+                    .set_cell("uom_id", Cell::Id(unit))
+                    .set_cell("product_qty", Cell::Decimal(dec(qty)))
+                    .set_cell("price_unit", Cell::Decimal(dec(price)))
+                    .set_cell("date_planned", at("2026-03-20 08:00:00")),
+            )
+        };
+        let purchase = create(
+            &mut tx,
+            f.company,
+            "purchase.order",
+            RawVals::new()
+                .set_cell("partner_id", Cell::Id(f.vendor))
+                .set_cell("company_id", Cell::Id(f.company))
+                .set_cell("date_order", at("2026-03-10 09:00:00"))
+                .set_commands(
+                    "order_line",
+                    [bought(carton, "2", "240"), bought(piece, "10", "10")],
+                ),
+        )
+        .await;
+        purchase_transition(&mut tx, f.company, purchase, "button_confirm").await;
+        // one carton has arrived and is billed
+        let cartons = tx
+            .env()
+            .records("purchase.order.line")
+            .unwrap()
+            .search(
+                &mut tx,
+                &Domain::from_json(&json!([
+                    ["order_id", "=", purchase],
+                    ["uom_id", "=", carton]
+                ]))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        cartons
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("qty_received", Cell::Decimal(Decimal::ONE)),
+            )
+            .await
+            .unwrap();
+        tx.flush().await.unwrap();
+        tx.execute(
+            "UPDATE purchase_order_line SET qty_invoiced = 1 WHERE id = $1",
+            &[&cartons.ids()[0]],
+        )
+        .await
+        .unwrap();
+        cartons
+            .modified_external(&mut tx, &["qty_invoiced"])
+            .await
+            .unwrap();
+
+        let sold = |unit: i64, qty: &str| {
+            Command::create(
+                RawVals::new()
+                    .set_cell("product_id", Cell::Id(f.desk))
+                    .set_cell("product_uom_id", Cell::Id(unit))
+                    .set_cell("product_uom_qty", Cell::Decimal(dec(qty)))
+                    .set_cell("price_unit", Cell::Decimal(dec("100"))),
+            )
+        };
+        let sale = create(
+            &mut tx,
+            f.company,
+            "sale.order",
+            RawVals::new()
+                .set_cell("partner_id", Cell::Id(f.azure))
+                .set_cell("company_id", Cell::Id(f.company))
+                .set_cell("user_id", Cell::Id(f.seller))
+                .set_commands("order_line", [sold(carton, "1"), sold(piece, "5")]),
+        )
+        .await;
+        confirm_sale(&mut tx, f.company, sale).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // 48 + 10, next to the 8 of the other two orders
+        let expected = [("ordered", "66"), ("received", "24"), ("billed", "24")];
+        let (mut tx, env) = as_user(&f, f.buyer).await;
+        for (report, line) in [
+            (f.purchases, partner_suffix(f.vendor)),
+            (f.purchases_by_product, product_suffix("PRODUCTS", f.bolt)),
+        ] {
+            let (opts, rows) = march(&f, &env, &mut tx, report).await;
+            let row = ends_with(&rows, &line).unwrap();
+            for (label, value) in expected {
+                assert_eq!(amount(&row, column(&opts, label)), dec(value), "{label}");
+            }
+        }
+        tx.rollback().await.unwrap();
+        drop(tx);
+        // 24 + 5, next to the 5 of the seller's other orders
+        let (mut tx, env) = as_user(&f, f.seller).await;
+        for (report, line) in [
+            (f.sales, partner_suffix(f.azure)),
+            (f.sales_by_product, product_suffix("CONFIRMED", f.desk)),
+        ] {
+            let (opts, rows) = march(&f, &env, &mut tx, report).await;
+            let row = ends_with(&rows, &line).unwrap();
+            assert_eq!(amount(&row, column(&opts, "qty")), dec("34"), "{line}");
+        }
+        let (opts, rows) = march(&f, &env, &mut tx, f.sales).await;
+        let order = ends_with(&rows, &order_suffix("sale.order", sale)).unwrap();
+        assert_eq!(amount(&order, column(&opts, "qty")), dec("29"));
+        tx.rollback().await.unwrap();
+        drop(tx);
+        f.db.cleanup().await.unwrap();
+    });
+}
+
 /// An order that waits for a manager is not bought yet: both purchase reports and the analysis
 /// leave it out, like a request for quotation and a cancelled order.
 #[test]
@@ -1198,6 +1461,61 @@ fn an_order_waiting_for_approval_is_not_in_the_purchase_reports() {
     });
 }
 
+/// The pivots and graphs open for the users who read them.
+#[test]
+fn the_analysis_views_open_with_amounts_in_the_company_currency() {
+    run(async {
+        let f = setup().await;
+        for (user, module, model, view, measures) in [
+            (
+                f.seller,
+                "sale",
+                "sale.order.line",
+                "view_sale_order_analysis",
+                ["product_qty", "price_subtotal_cc", "margin_cc"].as_slice(),
+            ),
+            (
+                f.buyer,
+                "purchase",
+                "purchase.order.line",
+                "view_purchase_order_analysis",
+                [
+                    "product_uom_qty",
+                    "product_qty_received",
+                    "product_qty_invoiced",
+                    "price_subtotal_cc",
+                ]
+                .as_slice(),
+            ),
+        ] {
+            let (mut tx, env) = as_user(&f, user).await;
+            let mut requests = Vec::new();
+            for kind in ["pivot", "graph"] {
+                let view = xmlid(&mut tx, module, &format!("{view}_{kind}")).await;
+                requests.push(Value::list([Value::Int(view), Value::str(kind)]));
+            }
+            let views = erp_addon_web::metadata_test_support::test_get_views(
+                &env,
+                &mut tx,
+                model,
+                requests,
+                32 * 1024 * 1024,
+            )
+            .await
+            .unwrap();
+            let text = serde_json::to_string(&views).unwrap();
+            for measure in measures {
+                assert!(
+                    text.contains(&format!("\"{measure}\"")),
+                    "{model} {measure}"
+                );
+            }
+            tx.rollback().await.unwrap();
+        }
+        f.db.cleanup().await.unwrap();
+    });
+}
+
 /// Databases that installed the reports by product before get the corrected definitions, and what an
 /// administrator chose instead stays.
 #[test]
@@ -1222,10 +1540,16 @@ fn an_upgrade_corrects_the_installed_reports_by_product() {
         let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
         let mut expected = definitions(&mut tx).await;
         for sql in [
-            "UPDATE reporting_report_expression SET date_field = 'create_date' \
+            "UPDATE reporting_report_expression SET date_field = 'create_date', \
+                 field = CASE field WHEN 'product_qty' THEN 'product_uom_qty' \
+                     WHEN 'price_subtotal_cc' THEN 'price_subtotal' WHEN 'margin_cc' THEN 'margin' END \
              WHERE model = 'sale.order.line'",
             "UPDATE reporting_report_expression SET \
-                 domain = '[[\"product_id\",\"!=\",false],[\"state\",\"not in\",[\"draft\",\"sent\",\"cancel\"]]]' \
+                 domain = '[[\"product_id\",\"!=\",false],[\"state\",\"not in\",[\"draft\",\"sent\",\"cancel\"]]]', \
+                 field = CASE field WHEN 'product_uom_qty' THEN 'product_qty' \
+                     WHEN 'product_qty_received' THEN 'qty_received' \
+                     WHEN 'product_qty_invoiced' THEN 'qty_invoiced' \
+                     WHEN 'price_subtotal_cc' THEN 'price_subtotal' END \
              WHERE model = 'purchase.order.line'",
             "UPDATE reporting_report_expression e SET date_field = 'write_date' FROM ir_model_data d \
              WHERE d.res_id = e.id AND d.model = 'reporting.report.expression' \
@@ -1244,7 +1568,18 @@ fn an_upgrade_corrects_the_installed_reports_by_product() {
             .find(|row| row.0 == "sale_prod_conf_qty")
             .unwrap()
             .2 = Some("write_date".into());
+        // an older database also has its margins calculated again, one of them of a foreign order
+        for sql in [
+            "UPDATE sale_order_line SET margin = 1, margin_cc = 1",
+            "UPDATE sale_order o SET currency_rate = 0.80, currency_id = c.id \
+             FROM res_company k, LATERAL (SELECT id FROM res_currency \
+                 WHERE id <> k.currency_id ORDER BY id LIMIT 1) c \
+             WHERE k.id = o.company_id AND o.id = (SELECT min(id) FROM sale_order)",
+        ] {
+            assert!(tx.execute(sql, &[]).await.unwrap() > 0);
+        }
         for (addon, name, from) in [
+            ("sale", "align_sales_by_product_margin", "1.10.0"),
             ("sale", "correct_sales_by_product", "1.23.2"),
             ("purchase", "correct_purchases_by_product", "1.22.0"),
         ] {
@@ -1258,6 +1593,16 @@ fn an_upgrade_corrects_the_installed_reports_by_product() {
             }
         }
         assert_eq!(definitions(&mut tx).await, expected);
+        for (order, margin) in [(f.o_own, "100"), (f.o_none, "120")] {
+            let row = &tx
+                .query(
+                    "SELECT margin_cc FROM sale_order_line WHERE order_id = $1",
+                    &[&order],
+                )
+                .await
+                .unwrap()[0];
+            assert_eq!(row.get::<_, Decimal>(0), dec(margin));
+        }
         tx.rollback().await.unwrap();
         drop(tx);
         f.db.cleanup().await.unwrap();

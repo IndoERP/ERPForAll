@@ -120,6 +120,7 @@ pub(super) async fn post(
             None
         };
         let source_id = r.try_get("id").map_err(decode)?;
+        let site: Option<i64> = r.try_get("cost_site_id").map_err(decode)?;
         let part = ReturnedPart {
             foreign,
             original: costing::Layer {
@@ -128,7 +129,12 @@ pub(super) async fn post(
                 value,
             },
             source_value: cost,
-            asset: r.try_get("asset_account_id").map_err(decode)?,
+            // Goods that enter another warehouse belong on the stock account of that warehouse.
+            asset: if site == u.site {
+                r.try_get("asset_account_id").map_err(decode)?
+            } else {
+                p.asset_id
+            },
             analytic: r.try_get("analytic_account_id").map_err(decode)?,
             counterpart: r.try_get("counterpart_account_id").map_err(decode)?,
             grni: r.try_get("grni_account_id").map_err(decode)?,
@@ -141,9 +147,11 @@ pub(super) async fn post(
         }
     }
     if !remaining.is_zero() {
-        return Err(Error::validation(
-            "The return exceeds the unreturned quantity on the original financial distributions, or the valuation site differs.",
-        ));
+        return Err(Error::validation(if customer {
+            "The return is more than what is left to return from the original delivery. Check the earlier returns of that delivery and lower the quantity."
+        } else {
+            "The return is more than what is left to return from the original receipt in this warehouse. Return the goods from the warehouse that received them, or lower the quantity."
+        }));
     }
     let first = parts
         .first()

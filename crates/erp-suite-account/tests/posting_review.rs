@@ -152,7 +152,7 @@ async fn setup(orm: &Orm, automatic: bool) -> Books {
 
 fn document(b: &Books, kind: &str, amount: i64) -> RawVals {
     let (journal, account) = match kind {
-        "in_invoice" | "in_refund" => (b.purchase, b.expense),
+        "in_invoice" | "in_refund" | "in_receipt" => (b.purchase, b.expense),
         _ => (b.journal, b.income),
     };
     RawVals::new()
@@ -667,10 +667,88 @@ async fn changed_bank_account() {
 }
 
 /// The deferral entry of a bill is posted with it, so a workflow that covers journal entries of its
-/// journal stops the bill: the refusal says which journal to leave out.
+/// journal stops the bill: the refusal says which journal to leave out. The original journal of an
+/// adopted schedule has a draft of its own, so it is submitted from there.
 #[test]
 fn an_approved_bill_with_a_service_period_names_the_entry_that_a_workflow_stops() {
     big_stack(deferred_bill);
+}
+
+/// A schedule of one period of 48,000,000 that was adopted with its original draft journal.
+async fn adopted_schedule(tx: &mut Transaction, b: &Books, prepaid: i64) -> (i64, i64) {
+    let env = tx.env().with_company(b.company).unwrap();
+    let total = Decimal::from(48_000_000);
+    let leg = |account: i64, side: &'static str| {
+        Command::create(
+            RawVals::new()
+                .set_cell("name", text("Original period"))
+                .set_cell("account_id", Cell::Id(account))
+                .set_cell(side, Cell::Decimal(total)),
+        )
+    };
+    let journal = RawVals::new()
+        .set_cell("move_type", text("entry"))
+        .set_cell("journal_id", Cell::Id(b.general))
+        .set_cell("date", Cell::Date(day()))
+        .set_commands(
+            "line_ids",
+            [leg(b.expense, "debit"), leg(prepaid, "credit")],
+        );
+    let original = env
+        .records("account.move")
+        .unwrap()
+        .create(tx, vec![journal])
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    let vals = RawVals::new()
+        .set_cell("name", text("Original rent"))
+        .set_cell("entry_kind", text("deferred_expense"))
+        .set_cell("company_id", Cell::Id(b.company))
+        .set_cell("journal_id", Cell::Id(b.general))
+        .set_cell("debit_account_id", Cell::Id(b.expense))
+        .set_cell("credit_account_id", Cell::Id(prepaid))
+        .set_cell("start_date", Cell::Date(day()))
+        .set_cell("total_periods", Cell::Int(1))
+        .set_cell("total_amount", Cell::Decimal(total));
+    let schedule = env
+        .records("account.recurring.entry")
+        .unwrap()
+        .create(tx, vec![vals])
+        .await
+        .unwrap();
+    let id = schedule.int().unwrap();
+    tx.execute(
+        "INSERT INTO ir_model_data(module, name, model, res_id, noupdate) \
+         VALUES ('posting_test', 'schedule', 'account.recurring.entry', $1, true), \
+                ('posting_test', 'journal', 'account.move', $2, true)",
+        &[&id, &original],
+    )
+    .await
+    .unwrap();
+    schedule
+        .call::<_, ()>(
+            tx,
+            "action_adopt_issued_schedule",
+            (
+                "posting_test.schedule".to_owned(),
+                vec!["posting_test.journal".to_owned()],
+                vec![day().to_string()],
+                vec![total.to_string()],
+                0i64,
+                "open".to_owned(),
+                total.to_string(),
+                total.to_string(),
+                1i64,
+                b.expense,
+                prepaid,
+                Vec::<String>::new(),
+            ),
+        )
+        .await
+        .unwrap();
+    (id, original)
 }
 
 async fn deferred_bill() {
@@ -706,6 +784,7 @@ async fn deferred_bill() {
         .unwrap();
     };
     conditions(&mut tx, format!("[{amount}]")).await;
+    let (adopted, original) = adopted_schedule(&mut tx, &b, prepaid).await;
     tx.commit().await.unwrap();
     drop(tx);
 
@@ -738,12 +817,59 @@ async fn deferred_bill() {
     submit(&mut tx, &bill).await.unwrap();
     let id = bill.int().unwrap();
     assert_eq!(request(&mut tx, id).await.2, 2);
+    let schedule = |tx: &Transaction| {
+        tx.env()
+            .records("account.recurring.entry")
+            .unwrap()
+            .browse([adopted])
+            .unwrap()
+    };
+    let refused = tx
+        .savepoint(async |tx| {
+            let schedule = schedule(tx);
+            schedule
+                .call::<_, ()>(tx, "action_post_next_entry", ())
+                .await
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("Submit it separately from its draft"),
+        "{refused}"
+    );
+    let journal = tx
+        .env()
+        .records("account.move")
+        .unwrap()
+        .browse([original])
+        .unwrap();
+    submit(&mut tx, &journal).await.unwrap();
+    assert_eq!(request(&mut tx, original).await.1, "pending");
     tx.commit().await.unwrap();
     drop(tx);
-    decide(&orm, b.manager, id, true).await;
-    decide(&orm, b.finance, id, true).await;
+    for document in [id, original] {
+        decide(&orm, b.manager, document, true).await;
+        decide(&orm, b.finance, document, true).await;
+    }
 
     let mut tx = begin(&orm, b.accountant).await;
+    schedule(&tx)
+        .call::<_, ()>(&mut tx, "action_post_next_entry", ())
+        .await
+        .unwrap();
+    let posted = tx
+        .query(
+            "SELECT e.state::text, m.state::text FROM account_recurring_entry e \
+             JOIN account_move m ON m.id = e.last_move_id WHERE e.id = $1 AND m.id = $2",
+            &[&adopted, &original],
+        )
+        .await
+        .unwrap();
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0].get::<_, String>(0), "done");
+    assert_eq!(posted[0].get::<_, String>(1), "posted");
     let bill = tx
         .env()
         .records("account.move")
@@ -783,6 +909,405 @@ async fn deferred_bill() {
     assert_eq!(schedule[0].get::<_, Decimal>(1), Decimal::from(48_000_000));
     assert_eq!(schedule[0].get::<_, String>(2), "posted");
     tx.rollback().await.unwrap();
+}
+
+/// The requester alone uses the signatures. While that person is away, a manager returns the
+/// document to the draft and a colleague submits it again.
+#[test]
+fn a_manager_releases_a_review_so_that_a_colleague_can_carry_on() {
+    big_stack(carry_on);
+}
+
+async fn carry_on() {
+    let (db, installed) = install("account_approvals").await;
+    let b = setup(&installed, false).await;
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let group = xml_id(&mut tx, "account", "group_account_user").await;
+    let colleague = user(&mut tx, b.company, group, "colleague").await;
+    tx.commit().await.unwrap();
+    drop(tx);
+    let orm = policy_orm(&db, &installed).await;
+    let mut tx = begin(&orm, b.accountant).await;
+    let credit = tx
+        .env()
+        .records("account.move")
+        .unwrap()
+        .create(&mut tx, vec![document(&b, "out_refund", 100)])
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    let credit_of = |tx: &Transaction| {
+        tx.env()
+            .records("account.move")
+            .unwrap()
+            .browse([credit])
+            .unwrap()
+    };
+    let doc = credit_of(&tx);
+    submit(&mut tx, &doc).await.unwrap();
+    let title = async |tx: &mut Transaction| -> String {
+        tx.query(
+            "SELECT document_title FROM ir_approval_request WHERE target_model='account.move'
+               AND document_id=$1 ORDER BY id DESC LIMIT 1",
+            &[&credit],
+        )
+        .await
+        .unwrap()[0]
+            .get(0)
+    };
+    assert!(!title(&mut tx).await.contains("created by"));
+    tx.commit().await.unwrap();
+    drop(tx);
+    decide(&orm, b.manager, credit, true).await;
+
+    let mut tx = begin(&orm, colleague).await;
+    let doc = credit_of(&tx);
+    let error = submit(&mut tx, &doc).await.unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("Another user submitted this review"),
+        "{error}"
+    );
+    assert_eq!(
+        doc.cell(&mut tx, "posting_review_withdrawable")
+            .await
+            .unwrap(),
+        Cell::Bool(false)
+    );
+    let error = doc
+        .call::<_, ()>(&mut tx, "action_withdraw_posting_review", ())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), erp_sdk::ErrorKind::Access, "{error}");
+    tx.rollback().await.unwrap();
+    drop(tx);
+    // Finance signs nothing on a credit note of 100 and does not see its request.
+    let mut tx = begin(&orm, b.finance).await;
+    let doc = credit_of(&tx);
+    assert_eq!(
+        doc.cell(&mut tx, "posting_review_visible").await.unwrap(),
+        Cell::Bool(false)
+    );
+    assert_eq!(
+        doc.cell(&mut tx, "posting_review_withdrawable")
+            .await
+            .unwrap(),
+        Cell::Bool(true)
+    );
+    doc.call::<_, ()>(&mut tx, "action_withdraw_posting_review", ())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let mut tx = begin(&orm, colleague).await;
+    let closed = tx
+        .query(
+            "SELECT state,decider_id,cancellation_reason FROM ir_approval_request
+             WHERE target_model='account.move' AND document_id=$1",
+            &[&credit],
+        )
+        .await
+        .unwrap();
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].get::<_, &str>(0), "cancelled");
+    assert_eq!(closed[0].get::<_, i64>(1), b.finance);
+    assert_eq!(closed[0].get::<_, &str>(2), "Withdrawn by a manager");
+    let doc = credit_of(&tx);
+    submit(&mut tx, &doc).await.unwrap();
+    assert_eq!(request(&mut tx, credit).await.1, "pending");
+    // The reviewer sees who prepared the credit note that the colleague submits.
+    assert!(title(&mut tx).await.ends_with(" · created by posting"));
+    tx.commit().await.unwrap();
+    drop(tx);
+    decide(&orm, b.manager, credit, true).await;
+    let mut tx = begin(&orm, colleague).await;
+    let doc = credit_of(&tx);
+    submit(&mut tx, &doc).await.unwrap();
+    assert_eq!(doc.cell(&mut tx, "state").await.unwrap(), text("posted"));
+    assert_eq!(request(&mut tx, credit).await.1, "executed");
+    tx.rollback().await.unwrap();
+}
+
+/// A document of a locked month takes its date on the day it posts. The review covers the draft,
+/// so the decision still holds on the next day.
+#[test]
+fn a_decision_on_a_document_of_a_locked_month_holds_on_a_later_day() {
+    big_stack(locked_month);
+}
+
+async fn locked_month() {
+    let (db, installed) = install("account_approvals").await;
+    let b = setup(&installed, true).await;
+    let orm = policy_orm(&db, &installed).await;
+    let mut tx = begin(&orm, b.accountant).await;
+    let invoice = tx
+        .env()
+        .records("account.move")
+        .unwrap()
+        .create(&mut tx, vec![document(&b, "out_invoice", 100)])
+        .await
+        .unwrap();
+    submit(&mut tx, &invoice).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let zone = async |name: &str| {
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        tx.execute(
+            "UPDATE res_company SET tz=$2 WHERE id=$1",
+            &[&b.company, &name],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    };
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
+    tx.execute(
+        "UPDATE account_journal SET sequence_reset='year' WHERE id=$1",
+        &[&b.journal],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE res_company SET fiscalyear_lock_date=
+           date_trunc('year', now() AT TIME ZONE 'Pacific/Pago_Pago')::date - 1 WHERE id=$1",
+        &[&b.company],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let runner = erp_orm::jobs::JobRunner::builder(
+        orm.clone(),
+        erp_security::jobs::SecurityJobPrincipalResolver,
+    )
+    .exclude_elevated()
+    .build()
+    .unwrap();
+    for approve in [true, false] {
+        zone("Pacific/Pago_Pago").await;
+        let mut tx = begin(&orm, b.accountant).await;
+        let draft = tx
+            .env()
+            .records("account.move")
+            .unwrap()
+            .create(&mut tx, vec![document(&b, "out_refund", 100)])
+            .await
+            .unwrap();
+        let id = draft.int().unwrap();
+        submit(&mut tx, &draft).await.unwrap();
+        assert_eq!(request(&mut tx, id).await.1, "pending");
+        tx.commit().await.unwrap();
+        drop(tx);
+        decide(&orm, b.manager, id, approve).await;
+        // The calendar is a day or more further here at any moment.
+        zone("Pacific/Kiritimati").await;
+        let job = runner
+            .claim(8)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|job| job.kind().name == "base.approval_action")
+            .unwrap();
+        runner.run_claimed(job).await.unwrap();
+        let mut tx = begin(&orm, b.accountant).await;
+        let row = tx
+            .query(
+                "SELECT m.state,m.date>c.fiscalyear_lock_date,
+                    (SELECT r.automatic_action FROM ir_approval_request r
+                     WHERE r.target_model='account.move' AND r.document_id=m.id)
+                 FROM account_move m JOIN res_company c ON c.id=m.company_id WHERE m.id=$1",
+                &[&id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row[0].get::<_, &str>(2), "Completed");
+        assert_eq!(
+            row[0].get::<_, &str>(0),
+            if approve { "posted" } else { "cancel" }
+        );
+        assert_eq!(row[0].get::<_, bool>(1), approve);
+        tx.rollback().await.unwrap();
+    }
+}
+
+async fn applies_when(orm: &Orm, company: i64, rule: &str) {
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
+    tx.execute(
+        "UPDATE ir_approval_policy SET applies_when=$2 WHERE company_id=$1",
+        &[&company, &rule],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// A receipt is a document type of its own. An amount rule without a document type also covers
+/// the entry of a payment, which is posted at once: the refusal says how to correct the rule.
+#[test]
+fn amount_rules_reach_receipts_and_explain_themselves_on_payments() {
+    big_stack(amount_rules);
+}
+
+async fn amount_rules() {
+    let (db, installed) = install("account_approvals").await;
+    let b = setup(&installed, false).await;
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let cash = account(&mut tx, b.company, "1010", "asset_cash").await;
+    let customers = account(&mut tx, b.company, "1220", "asset_receivable").await;
+    let env = tx.env().with_company(b.company).unwrap();
+    let mut ids = Vec::new();
+    for (model, values) in [
+        (
+            "account.journal",
+            RawVals::new()
+                .set_cell("name", text("Operating Bank"))
+                .set_cell("code", text("BNK"))
+                .set_cell("type", text("bank"))
+                .set_cell("company_id", Cell::Id(b.company))
+                .set_cell("default_account_id", Cell::Id(cash)),
+        ),
+        (
+            "account.payment.method",
+            RawVals::new()
+                .set_cell("name", text("Transfer"))
+                .set_cell("code", text("transfer"))
+                .set_cell("payment_type", text("inbound")),
+        ),
+    ] {
+        let record = env
+            .records(model)
+            .unwrap()
+            .create(&mut tx, vec![values])
+            .await
+            .unwrap();
+        ids.push(record.int().unwrap());
+    }
+    let line = env
+        .records("account.payment.method.line")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("journal_id", Cell::Id(ids[0]))
+                    .set_cell("payment_method_id", Cell::Id(ids[1]))
+                    .set_cell("payment_account_id", Cell::Id(cash)),
+            ],
+        )
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let orm = policy_orm(&db, &installed).await;
+
+    applies_when(
+        &installed,
+        b.company,
+        r#"[["move_type","=","in_receipt"],["company_amount",">=",50000000]]"#,
+    )
+    .await;
+    let mut tx = begin(&orm, b.accountant).await;
+    for (kind, amount, state) in [
+        ("in_receipt", 50_000_000, "draft"),
+        ("in_receipt", 49_999_999, "posted"),
+        ("in_invoice", 50_000_000, "posted"),
+    ] {
+        let doc = tx
+            .env()
+            .records("account.move")
+            .unwrap()
+            .create(&mut tx, vec![document(&b, kind, amount)])
+            .await
+            .unwrap();
+        submit(&mut tx, &doc).await.unwrap();
+        assert_eq!(
+            doc.cell(&mut tx, "state").await.unwrap(),
+            text(state),
+            "{kind} {amount}"
+        );
+        if state == "draft" {
+            assert_eq!(request(&mut tx, doc.int().unwrap()).await.1, "pending");
+        }
+    }
+    let payment = tx
+        .env()
+        .records("account.payment")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("company_id", Cell::Id(b.company))
+                    .set_cell("partner_id", Cell::Id(b.partner))
+                    .set_cell("amount", Cell::Decimal(Decimal::from(15_000_000)))
+                    .set_cell("journal_id", Cell::Id(ids[0]))
+                    .set_cell("date", Cell::Date(day()))
+                    .set_cell("payment_type", text("inbound"))
+                    .set_cell("partner_type", text("customer"))
+                    .set_cell("payment_method_line_id", Cell::Id(line))
+                    .set_cell("destination_account_id", Cell::Id(customers)),
+            ],
+        )
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    for (rule, paid) in [
+        (r#"[["company_amount",">=",10000000]]"#, false),
+        (
+            r#"[["move_type","=","in_invoice"],["company_amount",">=",10000000]]"#,
+            true,
+        ),
+    ] {
+        applies_when(&installed, b.company, rule).await;
+        let mut tx = begin(&orm, b.accountant).await;
+        let doc = tx
+            .env()
+            .records("account.payment")
+            .unwrap()
+            .browse([payment])
+            .unwrap();
+        let result = tx
+            .savepoint(async |tx| doc.call::<_, ()>(tx, "action_post", ()).await)
+            .await;
+        if paid {
+            result.unwrap();
+            assert_eq!(doc.cell(&mut tx, "state").await.unwrap(), text("paid"));
+        } else {
+            let error = result.unwrap_err();
+            for hint in ["approval workflow", "Document type"] {
+                assert!(error.message().contains(hint), "{error}");
+            }
+            assert_eq!(doc.cell(&mut tx, "state").await.unwrap(), text("draft"));
+            assert!(
+                tx.query(
+                    "SELECT 1 FROM account_move WHERE origin_payment_id=$1",
+                    &[&payment]
+                )
+                .await
+                .unwrap()
+                .is_empty()
+            );
+        }
+        tx.commit().await.unwrap();
+    }
 }
 
 #[test]

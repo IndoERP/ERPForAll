@@ -136,10 +136,15 @@ impl Sale {
     }
 
     async fn stock(&self, product: i64, quantity: i64) {
+        self.stock_in("lot_stock_id", product, quantity).await;
+    }
+
+    /// Goods at a place of the warehouse.
+    async fn stock_in(&self, place: &str, product: i64, quantity: i64) {
         let mut tx = self.installed.begin(SUPERUSER_ID).await.unwrap();
         let location: i64 = tx
             .query(
-                "SELECT lot_stock_id FROM stock_warehouse WHERE id=$1",
+                &format!("SELECT {place} FROM stock_warehouse WHERE id=$1"),
                 &[&self.warehouse],
             )
             .await
@@ -161,11 +166,34 @@ impl Sale {
     /// The warehouse checks the availability of a transfer and validates what is reserved.
     async fn ship(&self, picking: i64) {
         for step in ["action_assign", "button_validate"] {
-            let mut tx = self.inventory().await;
-            let picking = self.record(&tx, "stock.picking", picking);
-            act(&mut tx, &picking, step).await.unwrap();
+            self.press(picking, step).await.unwrap();
+        }
+    }
+
+    /// The warehouse uses a button of a transfer, as a request of its own.
+    async fn press(&self, picking: i64, button: &'static str) -> erp_fields::Result<()> {
+        let mut tx = self.inventory().await;
+        let picking = self.record(&tx, "stock.picking", picking);
+        let done = act(&mut tx, &picking, button).await;
+        if done.is_ok() {
             tx.commit().await.unwrap();
         }
+        done
+    }
+
+    /// Transfer, state and demand of each move of a warehouse operation, by step and age.
+    async fn steps(&self, root: i64) -> Vec<(i64, String, Decimal)> {
+        let mut tx = self.inventory().await;
+        tx.query(
+            "SELECT s.picking_id,m.state,m.product_uom_qty FROM stock_warehouse_transfer_stage s
+             JOIN stock_move m ON m.picking_id=s.picking_id WHERE s.root_id=$1 ORDER BY s.step,m.id",
+            &[&root],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect()
     }
 
     /// The transfer that Return or Exchange opens on a transfer.
@@ -700,7 +728,7 @@ fn an_order_reset_before_the_upgrade_can_be_confirmed_again() {
         .await
         .unwrap();
         tx.batch(include_str!(
-            "../../../../addons/sale_stock/migrations/1.5/pre-follow-up-deliveries.sql"
+            "../../../../addons/sale_stock/migrations/1.5/post-follow-up-deliveries.sql"
         ))
         .await
         .unwrap();
@@ -723,20 +751,6 @@ fn an_order_reset_before_the_upgrade_can_be_confirmed_again() {
 fn a_changed_quantity_reaches_every_step_of_a_staged_delivery() {
     run(async {
         let sale = Sale::confirmed("pick_ship").await;
-        // Demand per step of the transfers of one chain, cancelled ones included.
-        let steps = async |root: i64| -> Vec<(i64, String, Decimal)> {
-            let mut tx = sale.inventory().await;
-            tx.query(
-                "SELECT s.picking_id,m.state,m.product_uom_qty FROM stock_warehouse_transfer_stage s
-                 JOIN stock_move m ON m.picking_id=s.picking_id WHERE s.root_id=$1 ORDER BY s.step,m.id",
-                &[&root],
-            )
-            .await
-            .unwrap()
-            .iter()
-            .map(|row| (row.get(0), row.get(1), row.get(2)))
-            .collect()
-        };
         let demand = |steps: &[(i64, String, Decimal)]| -> Vec<Decimal> {
             steps.iter().map(|(_, _, quantity)| *quantity).collect()
         };
@@ -744,7 +758,7 @@ fn a_changed_quantity_reaches_every_step_of_a_staged_delivery() {
         for quantity in [5, 2] {
             sale.order_quantity(sale.line, quantity).await.unwrap();
             assert_eq!(
-                demand(&steps(first).await),
+                demand(&sale.steps(first).await),
                 [Decimal::from(quantity), Decimal::from(quantity)],
                 "picking and shipping change together"
             );
@@ -752,21 +766,21 @@ fn a_changed_quantity_reaches_every_step_of_a_staged_delivery() {
 
         // Once the goods are picked, more of them need a pick of their own.
         sale.stock(sale.goods, 6).await;
-        let pick = steps(first).await[0].0;
+        let pick = sale.steps(first).await[0].0;
         sale.ship(pick).await;
         sale.order_quantity(sale.line, 6).await.unwrap();
         let deliveries = sale.deliveries().await;
         assert_eq!(deliveries.len(), 2);
         assert_eq!(
-            demand(&steps(first).await),
+            demand(&sale.steps(first).await),
             [Decimal::from(2), Decimal::from(2)]
         );
         assert_eq!(
-            demand(&steps(deliveries[1]).await),
+            demand(&sale.steps(deliveries[1]).await),
             [Decimal::from(4), Decimal::from(4)]
         );
         sale.order_quantity(sale.line, 5).await.unwrap();
-        let second = steps(deliveries[1]).await;
+        let second = sale.steps(deliveries[1]).await;
         assert_eq!(demand(&second), [Decimal::from(3), Decimal::from(3)]);
 
         for picking in [first, second[0].0, deliveries[1]] {
@@ -777,6 +791,116 @@ fn a_changed_quantity_reaches_every_step_of_a_staged_delivery() {
         let order = sale.record(&tx, "sale.order", sale.order);
         assert!(!flag(&mut tx, &order, "delivery_missing").await);
         drop(tx);
+        sale.finish().await;
+    });
+}
+
+/// Each step of the warehouse works with what the step before it finished; only the rest waits.
+#[test]
+fn picked_goods_ship_while_the_rest_is_still_to_be_picked() {
+    run(async {
+        let sale = Sale::confirmed("pick_ship").await;
+        let states = |steps: &[(i64, String, Decimal)]| -> Vec<(String, Decimal)> {
+            steps
+                .iter()
+                .map(|(_, state, demand)| (state.clone(), *demand))
+                .collect()
+        };
+        let is = |expected: &[(&str, i64)]| -> Vec<(String, Decimal)> {
+            expected
+                .iter()
+                .map(|(state, demand)| ((*state).to_owned(), (*demand).into()))
+                .collect()
+        };
+        sale.order_quantity(sale.line, 10).await.unwrap();
+        let first = sale.deliveries().await[0];
+        let pick = sale.steps(first).await[0].0;
+        refused(
+            sale.press(first, "button_validate").await,
+            ErrorKind::UserError,
+            "Complete the preceding warehouse transfer first",
+        );
+
+        // Six of the ten are there: they are picked, and can go out at once.
+        sale.stock(sale.goods, 6).await;
+        sale.ship(pick).await;
+        let steps = sale.steps(first).await;
+        assert_eq!(
+            states(&steps),
+            is(&[("done", 6), ("confirmed", 4), ("confirmed", 10)])
+        );
+        // A seventh unit at the gate belongs to another customer.
+        sale.stock_in("wh_output_stock_loc_id", sale.goods, 1).await;
+        sale.press(first, "action_assign").await.unwrap();
+        let mut tx = sale.inventory().await;
+        let reserved = tx
+            .query(
+                "SELECT id,quantity FROM stock_move_line WHERE picking_id=$1",
+                &[&first],
+            )
+            .await
+            .unwrap();
+        assert_eq!(reserved.len(), 1);
+        assert_eq!(reserved[0].get::<_, Decimal>(1), Decimal::from(6));
+        let line = sale.record(&tx, "stock.move.line", reserved[0].get(0));
+        write(
+            &mut tx,
+            &line,
+            RawVals::new().set_cell("quantity", units(7)),
+        )
+        .await
+        .unwrap();
+        let transfer = sale.record(&tx, "stock.picking", first);
+        refused(
+            act(&mut tx, &transfer, "button_validate").await,
+            ErrorKind::UserError,
+            "was not supplied by the preceding warehouse step",
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+        sale.ship(first).await;
+        assert_eq!(sale.delivered(sale.line).await, units(6));
+        assert!(!sale.missing().await);
+        let steps = sale.steps(first).await;
+        assert_eq!(
+            states(&steps),
+            is(&[("done", 6), ("confirmed", 4), ("done", 6), ("waiting", 4)])
+        );
+        let rest = steps[3].0;
+        refused(
+            sale.press(rest, "button_validate").await,
+            ErrorKind::UserError,
+            "Complete the preceding warehouse transfer first",
+        );
+        sale.stock(sale.goods, 4).await;
+        for picking in [steps[1].0, rest] {
+            sale.ship(picking).await;
+        }
+        assert_eq!(sale.delivered(sale.line).await, units(10));
+        assert!(open(&sale.moves(sale.line).await).is_empty());
+
+        // Two of five more are picked and the rest is given up, once after the two went out and
+        // once before: no transfer stays open for units that never come.
+        for (ordered, delivered, shipped_first) in [(15, 12, true), (17, 14, false)] {
+            sale.order_quantity(sale.line, ordered).await.unwrap();
+            let root = *sale.deliveries().await.last().unwrap();
+            sale.stock(sale.goods, 2).await;
+            sale.ship(sale.steps(root).await[0].0).await;
+            if shipped_first {
+                sale.ship(root).await;
+            } else {
+                sale.press(root, "action_assign").await.unwrap();
+            }
+            let given_up = sale.steps(root).await[1].0;
+            sale.press(given_up, "action_cancel").await.unwrap();
+            if !shipped_first {
+                sale.ship(root).await;
+            }
+            assert_eq!(sale.delivered(sale.line).await, units(delivered));
+            let steps = states(&sale.steps(root).await);
+            assert!(open(&steps).is_empty(), "{steps:?}");
+            assert!(sale.missing().await, "the order offers another delivery");
+        }
         sale.finish().await;
     });
 }

@@ -305,6 +305,49 @@ async fn request(
     request
 }
 
+/// Carry `amount` and everything open on a budget line forward: the new line in `target`.
+async fn carry(
+    tx: &mut Transaction,
+    shop: &Shop,
+    (source, line): (&Records, i64),
+    target: &Records,
+    amount: i64,
+) -> i64 {
+    let vals = RawVals::new()
+        .set_cell("name", text("Year end"))
+        .set_cell("budget_id", Cell::Id(source.ids()[0]))
+        .set_cell("target_budget_id", Cell::Id(target.ids()[0]))
+        .set_cell("amendment_type", text("carryforward"))
+        .set_cell("date", Cell::Date(d(2026, 12, 31)))
+        .set_commands(
+            "line_ids",
+            [Command::create(
+                RawVals::new()
+                    .set_cell("budget_line_id", Cell::Id(line))
+                    .set_cell("amount", number(amount)),
+            )],
+        );
+    let carry = create(tx, &shop.env(tx), "account.budget.amendment", vals).await;
+    call(tx, &carry, "action_approve").await.unwrap();
+    tx.query(
+        "SELECT max(id)::int8 FROM account_budget_line WHERE budget_id=$1",
+        &[&target.ids()[0]],
+    )
+    .await
+    .unwrap()[0]
+        .get(0)
+}
+
+/// Change the quantity of a one-item order.
+async fn reorder(tx: &mut Transaction, order: &Records, quantity: i64) -> Result<()> {
+    let line = order.related(tx, "order_line").await?;
+    tx.savepoint(async |tx| {
+        line.write(tx, RawVals::new().set_cell("product_qty", number(quantity)))
+            .await
+    })
+    .await
+}
+
 async fn call(tx: &mut Transaction, records: &Records, method: &'static str) -> Result<()> {
     tx.savepoint(async |tx| records.call::<(), ()>(tx, method, ()).await)
         .await
@@ -535,6 +578,52 @@ fn orders_and_requests_use_the_budget_of_the_account_that_their_bill_will_use() 
         call(&mut tx, &credit, "button_draft").await.unwrap();
         assert_eq!(commitment(&mut tx, &cheap).await, row("closed", 0, 9500));
         assert_eq!(stages(&mut tx, office).await, amounts(0, 100, 9500));
+
+        // a confirmed order can still change after its product went to an account outside the group
+        shop.record(&tx, "product.product", shop.printing)
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("property_account_expense_id", Cell::Id(shop.expense)),
+            )
+            .await
+            .unwrap();
+        reorder(&mut tx, &ordered, 8).await.unwrap();
+        assert!(commitment(&mut tx, &ordered).await.is_empty());
+        assert_eq!(stages(&mut tx, office).await, amounts(0, 0, 9500));
+
+        // a cancelled budget holds no order: the one that replaced it decides on a raise
+        call(&mut tx, &head, "action_budget_cancel").await.unwrap();
+        let limit: [(&[(&'static str, i64)], i64); 1] = [(
+            &[("account_id", shop.expense), ("analytic_account_id", it)],
+            5000,
+        )];
+        let (second, lines) = budget(&mut tx, &shop, always(), &limit).await;
+        let replaced = lines[0];
+        call(&mut tx, &second, "action_budget_validate")
+            .await
+            .unwrap();
+        assert_eq!(stages(&mut tx, replaced).await, amounts(0, 0, 600));
+        reorder(&mut tx, &first, 2).await.unwrap();
+        assert_eq!(
+            commitment(&mut tx, &first).await,
+            row("partially_billed", 600, 600)
+        );
+        assert_eq!(stages(&mut tx, replaced).await, amounts(0, 600, 600));
+        assert_eq!(stages(&mut tx, services).await, amounts(0, 0, 600));
+
+        // the same when the order was carried into the budget that is cancelled
+        let (third, _) = budget(&mut tx, &shop, always(), &[]).await;
+        let carried = carry(&mut tx, &shop, (&second, replaced), &third, 1).await;
+        assert_eq!(stages(&mut tx, carried).await, amounts(0, 600, 600));
+        bill(&mut tx, &first, 1, 600).await;
+        call(&mut tx, &third, "action_budget_cancel").await.unwrap();
+        reorder(&mut tx, &first, 3).await.unwrap();
+        assert_eq!(
+            commitment(&mut tx, &first).await,
+            row("partially_billed", 600, 1200)
+        );
+        assert_eq!(stages(&mut tx, replaced).await, amounts(0, 600, 1200));
+        assert_eq!(stages(&mut tx, carried).await, amounts(0, 0, 1200));
         tx.rollback().await.unwrap();
     });
 }
@@ -579,36 +668,7 @@ fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_comp
         }
         assert_eq!(stages(&mut tx, old_lines[0]).await, amounts(200, 0, 0));
         assert_eq!(stages(&mut tx, old_lines[1]).await, amounts(120, 0, 0));
-        let env = shop.env(&tx);
-        let carry = create(
-            &mut tx,
-            &env,
-            "account.budget.amendment",
-            RawVals::new()
-                .set_cell("name", text("Year end"))
-                .set_cell("budget_id", Cell::Id(old.ids()[0]))
-                .set_cell("target_budget_id", Cell::Id(new.ids()[0]))
-                .set_cell("amendment_type", text("carryforward"))
-                .set_cell("date", Cell::Date(d(2026, 12, 31)))
-                .set_commands(
-                    "line_ids",
-                    [Command::create(
-                        RawVals::new()
-                            .set_cell("budget_line_id", Cell::Id(old_lines[0]))
-                            .set_cell("amount", number(0)),
-                    )],
-                ),
-        )
-        .await;
-        call(&mut tx, &carry, "action_approve").await.unwrap();
-        let carried: i64 = tx
-            .query(
-                "SELECT max(id)::int8 FROM account_budget_line WHERE budget_id=$1",
-                &[&new.ids()[0]],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
+        let carried = carry(&mut tx, &shop, (&old, old_lines[0]), &new, 0).await;
         assert_eq!(stages(&mut tx, carried).await, amounts(200, 0, 0));
 
         // ordered in January, in two parts: the reservation becomes a commitment where it is now
@@ -620,12 +680,7 @@ fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_comp
         )
         .await
         .unwrap();
-        part.related(&mut tx, "order_line")
-            .await
-            .unwrap()
-            .write(&mut tx, RawVals::new().set_cell("product_qty", number(3)))
-            .await
-            .unwrap();
+        reorder(&mut tx, &part, 3).await.unwrap();
         call(&mut tx, &part, "button_confirm").await.unwrap();
         assert_eq!(stages(&mut tx, carried).await, amounts(80, 120, 0));
         let rest = quote(&mut tx, &requests[0]).await;
@@ -692,12 +747,7 @@ fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_comp
             .await
             .unwrap();
         assert_eq!(stages(&mut tx, old_lines[1]).await, amounts(20, 130, 0));
-        late.related(&mut tx, "order_line")
-            .await
-            .unwrap()
-            .write(&mut tx, RawVals::new().set_cell("product_qty", number(1)))
-            .await
-            .unwrap();
+        reorder(&mut tx, &late, 1).await.unwrap();
         assert_eq!(stages(&mut tx, old_lines[1]).await, amounts(20, 80, 0));
         let blocked = quote(&mut tx, &requests[2]).await;
         let refused = call(&mut tx, &blocked, "button_confirm").await.unwrap_err();

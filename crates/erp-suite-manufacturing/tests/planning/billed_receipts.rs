@@ -190,7 +190,7 @@ impl Buyer {
         bill
     }
 
-    /// Bill an order together with one unit of a service, all with this tax.
+    /// Bill an order together with one unit of a service that has this tax, as the goods can have.
     async fn bill_with_service(
         &self,
         tx: &mut Transaction,
@@ -198,15 +198,18 @@ impl Buyer {
         service: i64,
         account: i64,
         tax: i64,
+        taxed_goods: bool,
     ) -> Records {
         let taxed = || Command::Set(vec![RecId::from_real(tax).unwrap()]);
         let bill = document(tx, order, "action_create_vendor_bill", "account.move").await;
-        bill.related(tx, "invoice_line_ids")
-            .await
-            .unwrap()
-            .write(tx, RawVals::new().set_commands("tax_ids", [taxed()]))
-            .await
-            .unwrap();
+        if taxed_goods {
+            bill.related(tx, "invoice_line_ids")
+                .await
+                .unwrap()
+                .write(tx, RawVals::new().set_commands("tax_ids", [taxed()]))
+                .await
+                .unwrap();
+        }
         bill.write(
             tx,
             RawVals::new().set_commands(
@@ -677,7 +680,7 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
             .await
             .unwrap();
         let bill = b
-            .bill_with_service(&mut tx, &order, service, handling, tax)
+            .bill_with_service(&mut tx, &order, service, handling, tax, true)
             .await;
         b.balances(
             &mut tx,
@@ -733,7 +736,7 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
             .await
             .unwrap();
         let bill = b
-            .bill_with_service(&mut tx, &order, service, b.expense, tax)
+            .bill_with_service(&mut tx, &order, service, b.expense, tax, true)
             .await;
         b.balances(
             &mut tx,
@@ -762,6 +765,18 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
             )
             .await;
         }
+
+        // Tax of the service on the same bill is no cost of the goods.
+        let (order, receipt) = b.order(&mut tx, 1).await;
+        receipt
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        let bill = b
+            .bill_with_service(&mut tx, &order, service, handling, tax, false)
+            .await;
+        let hint = b.settled(&mut tx, &bill).await;
+        assert!(!hint.contains("landed cost"), "{hint}");
     });
 }
 
@@ -1001,5 +1016,94 @@ fn goods_moved_before_the_book_started_return_at_their_present_cost() {
         b.deliver(&mut tx, &billed).await;
         assert_eq!(posted(&mut tx, b.cost).await, Decimal::ZERO);
         assert_eq!(posted(&mut tx, b.stock).await, whole(10 * 90_000));
+    });
+}
+
+#[test]
+fn goods_brought_back_to_another_warehouse_enter_it_at_their_original_cost() {
+    run(|| async {
+        let (_db, b, mut tx) = Buyer::setup().await;
+        // One cost pool for each warehouse, and a stock account of its own for the second one.
+        tx.execute(
+            "UPDATE stock_posting_book SET cost_scope='site' WHERE id=$1",
+            &[&b.f.book],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+        // An order takes the only warehouse by itself, so it comes before the second one.
+        let (order, receipt) = b.order(&mut tx, 10).await;
+        let store = create(
+            &mut tx,
+            "stock.warehouse",
+            RawVals::new()
+                .set_cell("name", text("Second store"))
+                .set_cell("code", text("WH2"))
+                .set_cell("company_id", Cell::Id(b.f.company)),
+        )
+        .await;
+        let second = account(&mut tx, b.f.company, "INV1503", "asset_current").await;
+        b.f.publish(
+            &mut tx,
+            b.f.rule("Second store")
+                .set_cell("site_id", Cell::Id(store.int().unwrap()))
+                .set_cell("asset_id", Cell::Id(second)),
+        )
+        .await;
+        receipt
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        let sold = b.deliver(&mut tx, &receipt).await;
+        let back = document(&mut tx, &sold, "action_return", "stock.picking").await;
+        let shelf = store.cell(&mut tx, "lot_stock_id").await.unwrap();
+        back.write(&mut tx, RawVals::new().set_cell("location_dest_id", shelf))
+            .await
+            .unwrap();
+        back.call::<_, ()>(&mut tx, "action_return_all", ())
+            .await
+            .unwrap();
+        back.call::<_, ()>(&mut tx, "action_assign", ())
+            .await
+            .unwrap();
+        back.call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        b.balances(
+            &mut tx,
+            [
+                ("first store", b.stock, 900_000),
+                ("second store", second, 100_000),
+                ("goods received", b.clearing, -1_000_000),
+                ("cost of sales", b.cost, 0),
+            ],
+        )
+        .await;
+        let held = tx
+            .query(
+                "SELECT quantity,value FROM stock_cost_pool
+                 WHERE book_id=$1 AND product_id=$2 AND cost_site_id=$3",
+                &[&b.f.book, &b.f.item, &store.int().unwrap()],
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(held.get::<_, Decimal>(0), whole(1));
+        assert_eq!(held.get::<_, Decimal>(1), whole(100_000));
+
+        // A lower bill still settles. Its share of the returned unit stays in the cost of sales.
+        let bill = b.bill(&mut tx, &order, 90_000).await;
+        let request = b.review(&mut tx, &bill).await;
+        b.approve(&mut tx, &request).await;
+        b.balances(
+            &mut tx,
+            [
+                ("first store", b.stock, 810_000),
+                ("second store", second, 100_000),
+                ("goods received", b.clearing, 0),
+                ("cost of sales", b.cost, -10_000),
+            ],
+        )
+        .await;
     });
 }

@@ -133,7 +133,11 @@ async fn post_entry(
     let env = source
         .env()
         .with_context_replaced(erp_sdk::Context::new().with_company_id(company));
-    let currency = source.cell(tx, "company_currency_id").await?;
+    let currency = source
+        .related(tx, "company_id")
+        .await?
+        .cell(tx, "currency_id")
+        .await?;
     let prefix = source.cell(tx, "name").await?;
     let Cell::Str(description) = prefix else {
         return Err(Error::validation("Enter a description."));
@@ -249,11 +253,15 @@ fn split_amount(
     }
     Ok(result)
 }
-async fn journal_line(tx: &mut Transaction, entry: &Records, account_id: i64) -> Result<Records> {
+async fn account_items(tx: &mut Transaction, entry: &Records, account_id: i64) -> Result<Records> {
     entry
         .related(tx, "line_ids")
         .await?
         .filtered_domain(tx, &Domain::field("account_id")?.eq(account_id))
+        .await
+}
+async fn journal_line(tx: &mut Transaction, entry: &Records, account_id: i64) -> Result<Records> {
+    account_items(tx, entry, account_id)
         .await?
         .ensure_one()
         .cloned()
@@ -287,8 +295,8 @@ pub(crate) async fn expense(tx: &mut Transaction, claim: &Records, post: bool) -
     let gross = amount(tx, claim, "amount_total").await?;
     let tax = amount(tx, claim, "recoverable_tax").await?;
     let currency = claim.related(tx, "currency_id").await?;
-    let home = claim.related(tx, "company_currency_id").await?;
     let company = claim.related(tx, "company_id").await?;
+    let home = company.related(tx, "currency_id").await?;
     let Cell::Date(day) = claim.cell(tx, "date").await? else {
         return Err(Error::user("Choose the expense date."));
     };
@@ -364,13 +372,13 @@ pub(crate) async fn expense(tx: &mut Transaction, claim: &Records, post: bool) -
         }
         let original = advance.related(tx, "asset_line_id").await?;
         let applied = remaining.min(amount(tx, &original, "amount_residual").await?);
-        if applied <= Decimal::ZERO {
-            return Err(Error::user("This advance has no available balance."));
+        // Earlier claims may have used all of it: the whole claim is then payable to the employee.
+        if applied > Decimal::ZERO {
+            let acc = id(tx, &original, "account_id").await?;
+            lines.push(JournalLine::new(acc, -applied, "Advance settlement"));
+            remaining -= applied;
+            matching = Some((original, acc));
         }
-        let acc = id(tx, &original, "account_id").await?;
-        lines.push(JournalLine::new(acc, -applied, "Advance settlement"));
-        remaining -= applied;
-        matching = Some((original, acc));
     }
     let mut payable = None;
     if !remaining.is_zero() {
@@ -686,13 +694,16 @@ pub(crate) async fn reverse(tx: &mut Transaction, claim: &Records) -> Result<Val
     }
     let original = claim.related(tx, "move_id").await?;
     let advance = claim.related(tx, "advance_id").await?;
-    let applied = if advance.is_empty() {
-        None
-    } else {
+    let mut applied = None;
+    if !advance.is_empty() {
         locked(tx, &advance).await?;
         let acc = id(tx, &advance, "asset_id").await?;
-        Some(journal_line(tx, &original, acc).await?)
-    };
+        // A claim on an advance that was already used up has no item on its account.
+        let line = account_items(tx, &original, acc).await?;
+        if !line.is_empty() {
+            applied = Some(line.ensure_one()?.clone());
+        }
+    }
     for item in original.related(tx, "line_ids").await?.iter() {
         if let Some(advance_item) = &applied
             && advance_item.ids() == item.ids()
@@ -751,11 +762,7 @@ async fn publish_actuals(
     expense_account: i64,
     department: Cell,
 ) -> Result<()> {
-    let items = entry
-        .related(tx, "line_ids")
-        .await?
-        .filtered_domain(tx, &Domain::field("account_id")?.eq(expense_account))
-        .await?;
+    let items = account_items(tx, entry, expense_account).await?;
     // Only this service can publish. The journal was posted with the accountant's principal.
     let rows = items
         .ids()

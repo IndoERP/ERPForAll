@@ -23,7 +23,7 @@ Dynamic financial reports provide interactive, multi-level statements computed d
 
 * **Permissions**: Opening financial reports requires at least `Accounting Read-Only` permissions. Reports respect your company and account access rules automatically.
 * **Posted Entries Only**: Standard statutory statements aggregate **Posted** journal entries in company currency. Draft entries do not affect balances until posted.
-* **Multi-Company Currency Consistency**: When combining multiple companies in a single dynamic report, select companies that share the same functional currency (or use [Multi-Company Consolidation](accounting-consolidation.md) for cross-currency groups).
+* **One Company per Report**: Every accounting report covers one company at a time. Use [Multi-Company Consolidation](accounting-consolidation.md) for the statements of a group.
 
 <a id="navigate-and-scope"></a>
 ## Available Reports and Filter Controls
@@ -45,7 +45,7 @@ Open **Accounting → More → Reporting** to access the complete statutory and 
 
 Use the top filter bar to refine any report:
 
-* **Companies**: Choose one or more authorized companies (**Cash Flow Statement** runs one company at a time).
+* **Companies**: Choose the company the report covers.
 * **Period**: Choose presets (*This month*, *Last month*, *This quarter*, *This year*, *Today*) or enter a **Custom** date range.
 * **Compare**: Add prior-period or same-period-last-year comparison columns to track variances side by side.
 * **Options**: Toggle **Unfold all lines** to expand every hierarchy level, **Hide lines at zero** to suppress zero-balance accounts, or **Use fiscal-year opening** in General Ledger.

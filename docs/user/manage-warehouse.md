@@ -48,6 +48,8 @@ The **Inventory** application gives warehouse operators real-time visibility int
    * **Always**: Automatically creates the backorder transfer without prompting. A return has no backorder: it asks you to close the remaining demand, and you can return the rest later with a new return.
    * **Never**: Closes the transfer at the received count with no backorder.
 
+In a warehouse that receives or ships in two or three steps, the next transfer can work with what the step before it finished. With `6` of `10` units received or picked, use **Check Availability** on the next transfer, validate the `6` and create a backorder. That backorder waits for the other `4`. While they are still on their way, the next transfer cannot close its remaining demand: finish or cancel the transfer that brings them first. Cancelling it also closes what waits for it.
+
 <a id="physical-inventory-and-scrap"></a>
 ## Physical Inventory Counts and Scrap Orders
 
@@ -74,7 +76,8 @@ The **Inventory** application gives warehouse operators real-time visibility int
 3. Click **Request Quotation** or **Order Once**. ERPForAll drafts a Request for Quotation for the quantity shown in **To Order**, or opens the rule's pending one:
    * When forecasted stock (on-hand + incoming − outgoing) drops below **Min Quantity**, **To Order** is the quantity required to restore stock to **Max Quantity**, rounded up to whole units of the **Multiple**.
    * If forecasted stock is already at or above **Min Quantity**, nothing is ordered unless you enter a quantity in **To Order Manual**. That quantity is ordered once and then cleared.
-4. Leave **Trigger** on **Auto** to have the quotation drafted for you. An hourly run handles every active rule that buys. A buyer still reviews and confirms each quotation. Choose **Manual** for a rule that you order yourself, or **Snooze 7 Days** to pause it.
+   * **Forecast** looks as many days ahead as **Replenishment horizon (days)** in the Inventory settings. When the goods of the rule's last order are due after that, the button opens this order instead of a second quotation. Enter a quantity in **To Order Manual** to order more.
+4. Leave **Trigger** on **Auto** to have the quotation drafted for you. An hourly run handles every active rule that buys when **Forecast** is below **Min Quantity**. It leaves out products that are archived, cannot be purchased or do not track inventory. A quantity in **To Order Manual** above the minimum waits for the button. A buyer still reviews and confirms each quotation. Choose **Manual** for a rule that you order yourself, or **Snooze 7 Days** to pause it.
 5. When the hourly run cannot order a rule, for example because the product has no vendor price, the rule shows the reason under **Not Ordered**. The filter with the same name lists these rules.
 
 Without the **Purchase Stock** addon, and for a rule whose route does not buy, **Order Once** creates a receipt instead. It follows the receiving steps of the warehouse. The hourly run leaves these rules alone.

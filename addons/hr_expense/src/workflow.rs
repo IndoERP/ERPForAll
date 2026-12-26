@@ -18,6 +18,8 @@ const MANAGED: &[&str] = &[
     "exchange_factor",
     "settlement_ids",
     "expense_ids",
+    "company_currency_id",
+    "department_id",
 ];
 #[derive(Default)]
 struct Updating(bool);
@@ -142,6 +144,31 @@ async fn draft(tx: &mut Transaction, r: &Records) -> Result<()> {
     if get_state(tx, r).await?.as_ref() != "draft" {
         return Err(Error::user(
             "Return this record to Draft before editing it.",
+        ));
+    }
+    Ok(())
+}
+/// A decision or a journal needs its document. Only a draft that was never submitted may go.
+async fn deletable(tx: &mut Transaction, records: &Records) -> Result<()> {
+    records.check_access(tx, Operation::Unlink).await?;
+    records.lock_for_update(tx, true).await?;
+    for r in records.iter() {
+        if get_state(tx, &r).await?.as_ref() != "draft" {
+            return Err(Error::user(
+                "Only a draft that was never submitted can be deleted. Withdraw or reverse this record instead.",
+            ));
+        }
+    }
+    let reviewed = tx
+        .query(
+            "SELECT 1 FROM ir_approval_request
+             WHERE target_model=$1 AND document_id=ANY($2::bigint[]) LIMIT 1",
+            &[&records.model_name(), &records.ids()],
+        )
+        .await?;
+    if !reviewed.is_empty() {
+        return Err(Error::user(
+            "This draft was submitted before and keeps its approval history, so it cannot be deleted.",
         ));
     }
     Ok(())
@@ -296,6 +323,16 @@ impl Expense {
         }
         sup.call(tx, this.as_records(), (vals,)).await
     }
+    #[method(override)]
+    async fn unlink(this: &RecordSet<Expense>, tx: &mut Transaction, sup: Super) -> Result<()> {
+        let records = this.as_records();
+        deletable(tx, records).await?;
+        for r in records.iter() {
+            owner(tx, &r).await?;
+        }
+        records.related(tx, "split_ids").await?.unlink(tx).await?;
+        sup.call(tx, records, ()).await
+    }
     #[method]
     #[rpc(effect=write)]
     async fn action_submit(this: &RecordSet<Expense>, tx: &mut Transaction) -> Result<()> {
@@ -320,8 +357,8 @@ impl Expense {
             }
             accounting::distribution(tx, r).await?;
             let currency = r.related(tx, "currency_id").await?;
-            let home = r.related(tx, "company_currency_id").await?;
             let company = r.related(tx, "company_id").await?;
+            let home = company.related(tx, "currency_id").await?;
             let Cell::Date(date) = r.cell(tx, "date").await? else {
                 return Err(Error::validation("Enter the receipt date."));
             };
@@ -570,6 +607,11 @@ impl Advance {
         }
         sup.call(tx, this.as_records(), (vals,)).await
     }
+    #[method(override)]
+    async fn unlink(this: &RecordSet<Advance>, tx: &mut Transaction, sup: Super) -> Result<()> {
+        deletable(tx, this.as_records()).await?;
+        sup.call(tx, this.as_records(), ()).await
+    }
     #[method]
     #[rpc(effect=write)]
     async fn action_issue(this: &RecordSet<Advance>, tx: &mut Transaction) -> Result<Value> {
@@ -619,6 +661,11 @@ impl Settlement {
             }
         }
         sup.call(tx, this.as_records(), (vals,)).await
+    }
+    #[method(override)]
+    async fn unlink(this: &RecordSet<Settlement>, tx: &mut Transaction, sup: Super) -> Result<()> {
+        deletable(tx, this.as_records()).await?;
+        sup.call(tx, this.as_records(), ()).await
     }
     #[method]
     #[rpc(effect=write)]
@@ -673,6 +720,65 @@ impl Expense {
             out.set(index, Expense::OUTSTANDING, unpaid.max(Decimal::ZERO))?;
         }
         Ok(())
+    }
+}
+#[methods(Expense, addon = "hr_expense")]
+impl Expense {
+    /// Two equal receipts can both be real, so this warns and refuses nothing. The search has the
+    /// rights of the reader: Finance sees the claim of a colleague, the claimant does not.
+    #[compute(depends=["company_id","date","currency_id","amount_total","merchant","state"],depends_context=["uid","allowed_company_ids"])]
+    async fn _duplicate_warning(
+        this: &RecordSet<Expense>,
+        tx: &mut Transaction,
+        out: &mut Assign<'_, Expense>,
+    ) -> Result<()> {
+        for (index, r) in this.as_records().iter().enumerate() {
+            let mut same = Vec::new();
+            if let (Cell::Id(company), Cell::Date(date), Cell::Id(currency)) = (
+                r.cell(tx, "company_id").await?,
+                r.cell(tx, "date").await?,
+                r.cell(tx, "currency_id").await?,
+            ) && r.cell(tx, "state").await? != Cell::Str("reversed".into())
+            {
+                let others = this
+                    .env()
+                    .records("hr.expense")?
+                    .search(
+                        tx,
+                        &(Domain::field("company_id")?.eq(company)
+                            & Domain::field("date")?.eq(date.to_string())
+                            & Domain::field("currency_id")?.eq(currency)
+                            & Domain::field("state")?.in_(vec!["submitted", "approved", "posted"])
+                            & !Domain::field("id")?.in_(r.ids())),
+                    )
+                    .await?;
+                let total = r.cell(tx, "amount_total").await?;
+                let shop = merchant(&r.cell(tx, "merchant").await?);
+                for other in others.iter() {
+                    if other.cell(tx, "amount_total").await? == total
+                        && merchant(&other.cell(tx, "merchant").await?) == shop
+                        && let Cell::Str(name) = other.cell(tx, "name").await?
+                    {
+                        same.push(format!("{name} (Expense #{})", other.int()?));
+                    }
+                }
+            }
+            let warning = (!same.is_empty()).then(|| {
+                format!(
+                    "Another claim has the same date, merchant and total: {}. Check that the receipt is not claimed twice.",
+                    same.join(", ")
+                )
+                .into()
+            });
+            out.set(index, Expense::DUPLICATE_WARNING, warning)?;
+        }
+        Ok(())
+    }
+}
+fn merchant(name: &Cell) -> String {
+    match name {
+        Cell::Str(name) => name.trim().to_lowercase(),
+        _ => String::new(),
     }
 }
 #[methods(Advance, addon = "hr_expense")]

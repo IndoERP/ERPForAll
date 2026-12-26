@@ -755,6 +755,29 @@ async fn multicompany_cost_center_isolation_locks_and_skf_allocation() {
         "the receiving OPEX budget includes posted assessment facts"
     );
 
+    // The next period starts as an accountant's copy of the posted run, without its total.
+    tx.execute(
+        "INSERT INTO res_users (id, name, login, active, share) \
+         VALUES (447755, 'Accountant', 'accountant', true, false)",
+        &[],
+    )
+    .await
+    .unwrap();
+    let copy = run.with_user(447755).copy(&mut tx, None).await.unwrap();
+    tx.flush().await.unwrap();
+    let copied = &tx
+        .query(
+            "SELECT state::text, COALESCE(total_allocated, 0), cycle_id::int8 \
+             FROM account_cost_allocation_run WHERE id = $1",
+            &[&copy.ids()[0]],
+        )
+        .await
+        .unwrap()[0];
+    assert_eq!(
+        (copied.get(0), copied.get(1), copied.get(2)),
+        ("draft", Decimal::ZERO, cycle)
+    );
+
     // Reverse allocation -> sender back to -2000, receivers back to 0.
     run.call::<(), ()>(&mut tx, "action_reverse_allocation", ())
         .await

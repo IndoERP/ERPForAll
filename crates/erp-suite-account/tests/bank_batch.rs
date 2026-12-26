@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 #![allow(clippy::unwrap_used, clippy::panic, reason = "integration fixture")]
+use erp_sdk::expr::{EvalContext, ExprValue, eval_ast, parse, wire::ValidatedAst};
 use erp_sdk::prelude::*;
 #[path = "../../erp-cli/tests/support/accounting.rs"]
 mod accounting;
@@ -42,6 +43,11 @@ fn one_transaction_settles_several_documents_and_a_charge() {
 #[test]
 fn a_vendor_batch_and_single_payments_meet_their_bank_transactions() {
     accounting::big_stack(match_registered_payments);
+}
+
+#[test]
+fn a_cancelled_payment_leaves_its_draft_batch() {
+    accounting::big_stack(cancel_in_a_batch);
 }
 
 /// A bank journal of `company` whose payments wait on the clearing account, if there is one.
@@ -251,6 +257,62 @@ async fn keep_statements_apart() {
         statement.call::<_, ()>(&mut tx, lock, ()).await.unwrap();
         let moved = RawVals::new().set_cell("journal_id", Cell::Id(first));
         assert!(write(&statement, &mut tx, moved).await.is_err(), "{lock}");
+    }
+
+    // The payment and batch pickers also open on a row whose amount is not typed yet.
+    for name in ["inline", "reconcile"] {
+        let form = xml_id(
+            &mut tx,
+            "account",
+            &format!("view_bank_statement_line_{name}_form"),
+        )
+        .await;
+        let views = erp_addon_web::metadata_test_support::test_get_views(
+            &env,
+            &mut tx,
+            "account.bank.statement.line",
+            vec![Value::list([Value::Int(form), Value::str("form")])],
+            32 * 1024 * 1024,
+        )
+        .await
+        .unwrap();
+        let views = erp_sdk::serde_json::to_value(views).unwrap();
+        let nodes = views["views"][0]["nodes"].as_array().unwrap();
+        for (amount, direction, size) in [
+            (ExprValue::None, "outbound", 0),
+            (ExprValue::Int(5), "inbound", 5),
+            (ExprValue::Int(-5), "outbound", 5),
+        ] {
+            let values = EvalContext::standard()
+                .with_var("amount", amount)
+                .with_var("journal_id", ExprValue::Int(second));
+            for (field, expected) in [
+                (
+                    "matched_payment_id",
+                    format!(
+                        "[('state','in',['paid','reconciled']),('is_matched','=',False),\
+                         ('batch_payment_id','=',False),('payment_type','=','{direction}'),\
+                         ('journal_id','=',{second}),('amount','=',{size})]"
+                    ),
+                ),
+                (
+                    "matched_batch_id",
+                    format!(
+                        "[('state','=','sent'),('batch_type','=','{direction}'),\
+                         ('journal_id','=',{second})]"
+                    ),
+                ),
+            ] {
+                let node = nodes.iter().find(|n| n["field"]["name"] == field).unwrap();
+                let domain = erp_sdk::serde_json::to_vec(&node["options"]["domain"]).unwrap();
+                let domain = ValidatedAst::from_json(&domain).unwrap();
+                assert_eq!(
+                    eval_ast(domain.as_expr(), &values).unwrap(),
+                    eval_ast(&parse(&expected).unwrap(), &values).unwrap(),
+                    "{name} {field}"
+                );
+            }
+        }
     }
 
     // The next statement starts where this one closed. With another start it waits for a person.
@@ -557,6 +619,24 @@ async fn settle_several_documents() {
         left_over.message()
     );
 
+    // Later the paid document is still on the transaction, where the user can remove it.
+    tx.commit().await.unwrap();
+    let mut tx = orm.begin(erp_orm::SUPERUSER_ID).await.unwrap();
+    assert_eq!(
+        paid.related(&mut tx, "more_move_ids").await.unwrap().ids(),
+        one.ids()
+    );
+    let removed = RawVals::new()
+        .set_cell("matched_move_id", Cell::Id(two.ids()[0]))
+        .set_cell("counterpart_account_id", Cell::Null)
+        .set_commands("more_move_ids", vec![Command::set([])]);
+    write(&paid, &mut tx, removed).await.unwrap();
+    try_call(&paid, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(states(&mut tx, &[&one, &two]).await, ["paid"; 2]);
+    assert_eq!(unsettled_items(&mut tx, b.receivable).await, 0);
+
     // A bill is paid less the tax that the company withholds.
     let bill = posted_invoice(&mut tx, b, "in_invoice", b.vendor, "1000000", january).await;
     let receipt = transaction(&mut tx, rupiah, "980000", &[&bill], Some(withheld)).await;
@@ -583,7 +663,8 @@ async fn settle_several_documents() {
             .push(posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, amount, january).await);
     }
     let both: Vec<&Records> = foreign.iter().collect();
-    let mixed = transaction(&mut tx, rupiah, "1", &[&two, &foreign[0]], Some(charges)).await;
+    let local = posted_invoice(&mut tx, b, "out_invoice", b.customer, "1", january).await;
+    let mixed = transaction(&mut tx, rupiah, "1", &[&local, &foreign[0]], Some(charges)).await;
     let currencies = try_call(&mixed, &mut tx, "action_reconcile_line")
         .await
         .unwrap_err();
@@ -603,6 +684,91 @@ async fn settle_several_documents() {
     assert_eq!(account_balance(&mut tx, charges).await, num("41600"));
     assert_eq!(account_balance(&mut tx, r.loss).await, num("30000"));
     tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+async fn cancel_in_a_batch() {
+    use accounting::*;
+    let (db, orm) = install().await;
+    let (mut tx, r) = rupiah_books(&orm, &[(d(2024, 1, 1), "16000")]).await;
+    let b = &r.books;
+    let clearing = account(&mut tx, b.company, "106000", "asset_current").await;
+    let (journal, _) = bank(&mut tx, b.company, "IDRB", None, Some(clearing)).await;
+    let env = tx.env().with_company(b.company).unwrap();
+    let vals = RawVals::new()
+        .set_cell("date", Cell::Date(d(2024, 1, 10)))
+        .set_cell("journal_id", Cell::Id(journal));
+    let batch = create(&mut tx, &env, "account.batch.payment", vals.clone()).await;
+    let mut ids = Vec::new();
+    for amount in ["100", "200", "400"] {
+        let vals = vals
+            .clone()
+            .set_cell("partner_id", Cell::Id(b.customer))
+            .set_cell("amount", Cell::Decimal(num(amount)))
+            .set_cell("batch_payment_id", Cell::Id(batch));
+        ids.push(create(&mut tx, &env, "account.payment", vals).await);
+    }
+    let batch = env
+        .records("account.batch.payment")
+        .unwrap()
+        .browse([batch])
+        .unwrap();
+    let payments = env.records("account.payment").unwrap();
+    let holds = async |tx: &mut Transaction, amount: &str, count: i32| {
+        assert_eq!(decimal(&batch, tx, "amount").await, num(amount));
+        assert_eq!(
+            batch.cell(tx, "payment_count").await.unwrap(),
+            Cell::Int(count)
+        );
+    };
+    holds(&mut tx, "700", 3).await;
+
+    let dropped = payments.browse([ids[1]]).unwrap();
+    try_call(&dropped, &mut tx, "action_cancel").await.unwrap();
+    assert_eq!(string(&dropped, &mut tx, "state").await, "canceled");
+    assert_eq!(
+        dropped.cell(&mut tx, "batch_payment_id").await.unwrap(),
+        Cell::Null
+    );
+    holds(&mut tx, "500", 2).await;
+
+    // a payment that was cancelled inside its batch before: the refusal names it and the way out
+    let earlier = payments.browse([ids[2]]).unwrap();
+    tx.execute(
+        "UPDATE account_payment SET state = 'canceled' WHERE id = $1",
+        &[&ids[2]],
+    )
+    .await
+    .unwrap();
+    tx.invalidate_all().await.unwrap();
+    let error = try_call(&batch, &mut tx, "validate_batch")
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .message()
+            .starts_with("The payment of 2024-01-10 with ")
+            && error.message().contains("Reset it to draft first."),
+        "{}",
+        error.message()
+    );
+    for step in ["action_draft", "action_cancel"] {
+        try_call(&earlier, &mut tx, step).await.unwrap();
+    }
+    holds(&mut tx, "100", 1).await;
+    try_call(&batch, &mut tx, "validate_batch").await.unwrap();
+    assert_eq!(string(&batch, &mut tx, "state").await, "sent");
+    let sent = payments.browse([ids[0]]).unwrap();
+    let error = try_call(&sent, &mut tx, "action_cancel").await.unwrap_err();
+    assert!(
+        error.message().contains("is confirmed: cancelling it"),
+        "{}",
+        error.message()
+    );
+    holds(&mut tx, "100", 1).await;
+    tx.rollback().await.unwrap();
+    drop(tx);
     drop(orm);
     db.cleanup().await.unwrap();
 }

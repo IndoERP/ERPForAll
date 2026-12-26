@@ -44,6 +44,9 @@ mod moves;
 #[path = "sale_order/prices.rs"]
 mod prices;
 
+#[path = "sale_order/saved_edits.rs"]
+mod saved_edits;
+
 #[path = "support/report_access.rs"]
 mod report_access;
 #[path = "support/report_frame.rs"]
@@ -120,6 +123,8 @@ fn system_for_pool(pool: erp_testkit::deadpool_postgres::Pool, stock: bool) -> M
                 &erp_addon_sales_team::ADDON,
                 &erp_addon_sale::ADDON,
                 &erp_addon_sale_stock::ADDON,
+                &erp_addon_delivery::ADDON,
+                &erp_addon_stock_delivery::ADDON,
                 &erp_addon_purchase::ADDON,
                 &erp_addon_purchase_stock::ADDON,
                 &erp_addon_purchase_mail::ADDON,

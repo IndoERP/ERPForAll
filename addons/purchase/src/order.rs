@@ -26,15 +26,15 @@ pub const SEQUENCE_CODE: &str = "purchase.order";
 /// The number a caller gives to ask for the next one, as the reference's default does.
 pub const NEW_NAME: &str = "New";
 
-/// The deadline too: it
+/// What a confirmed order keeps: the terms it was approved with. The deadline too: it
 /// sets the day the company-currency total converts at, which the approval question reads.
-pub const CONFIRMED_FIELDS: [&str; 6] = [
+/// The vendor's reference is not among them: it arrives after the order was sent.
+pub const CONFIRMED_FIELDS: [&str; 5] = [
     "partner_id",
     "currency_id",
     "company_id",
     "date_order",
     "payment_term_id",
-    "partner_ref",
 ];
 
 /// The posted vendor bills of the orders (a linked bill is always a vendor bill: the source guard
@@ -851,6 +851,15 @@ impl PurchaseOrder {
             .collect())
     }
 
+    /// Called in the transaction of a change that raises the total of confirmed or waiting orders,
+    /// or gives a waiting order another vendor or currency, after the amounts were written. An
+    /// addon whose approval does not cover the new figures refuses here; never callable over RPC.
+    #[method]
+    async fn _check_raise(this: &RecordSet<PurchaseOrder>, tx: &mut Transaction) -> Result<()> {
+        let _ = (this, tx);
+        Ok(())
+    }
+
     /// The approval step: the orders become purchase orders with today's approval date, and are
     /// locked when their company locks confirmed orders. The one extension
     /// point for what happens when an order is confirmed (receipts: `purchase_stock`).
@@ -1011,8 +1020,8 @@ impl PurchaseOrder {
             .await
     }
 
-    /// The fields a locked order keeps (5). The base holds vendor, currency and
-    /// company; the lines slice and the bridges add theirs by overriding this method.
+    /// The fields a locked order keeps (5). The base holds those of a confirmed order, the vendor's
+    /// reference and the lines; the bridges add theirs by overriding this method.
     #[method]
     async fn _protected_fields(
         this: &RecordSet<PurchaseOrder>,
@@ -1021,7 +1030,7 @@ impl PurchaseOrder {
         let _ = (this, tx);
         Ok(CONFIRMED_FIELDS
             .iter()
-            .chain(&["order_line"])
+            .chain(&["partner_ref", "order_line"])
             .map(|f| (*f).to_owned())
             .collect())
     }
@@ -1481,18 +1490,19 @@ async fn reconcile_procurement(
         request_reservations(tx, env, &request_lines, confirming, cancelling).await?;
     erp_addon_account::budget::avc::sync_procurement_exposure(tx, env, &reservations, &requests)
         .await?;
-    if !reservations.is_empty() {
+    // A confirmed order stays editable when its account or budget changed since then.
+    if !confirming.is_empty() && !reservations.is_empty() {
         tx.flush().await?;
         let missing = tx.query("SELECT o.name::text FROM purchase_order_line l
             JOIN purchase_order o ON o.id=l.order_id
             JOIN purchase_request_line s ON s.id=l.request_line_id
-            WHERE l.order_id=ANY($1) AND NOT (l.order_id=ANY($2)) AND l.price_subtotal>0
+            WHERE l.order_id=ANY($1) AND l.price_subtotal>0
             AND s.budget_line_id IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM account_budget_commitment c
                 WHERE c.source_model='purchase.order.line' AND c.source_id=l.id AND c.company_id=s.company_id
                 AND COALESCE(c.matched_budget_line_id,c.budget_line_id)=s.budget_line_id
                 AND c.state IN ('open','partially_billed','closed'))
-            ORDER BY l.id LIMIT 1", &[&order_ids, &cancelling]).await?;
+            ORDER BY l.id LIMIT 1", &[&confirming]).await?;
         if let Some(row) = missing.first() {
             let order: String = row.try_get(0).map_err(db)?;
             return Err(Error::validation(format!(

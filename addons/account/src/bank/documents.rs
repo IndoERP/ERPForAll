@@ -44,7 +44,7 @@ pub(super) async fn offsets(
     // an item can be open in its own currency only; just a transfer in that currency settles it
     let rows = tx
         .query(
-            "SELECT l.id::int8, l.account_id::int8, l.partner_id::int8, m.partner_id::int8, \
+            "SELECT l.id::int8, l.account_id::int8, l.partner_id::int8, \
                     m.state::text, m.company_id::int8, l.currency_id::int8, \
                     COALESCE(NULLIF(COALESCE(o.amount_residual, l.balance), 0), \
                              o.amount_residual_currency, l.amount_currency), \
@@ -64,20 +64,19 @@ pub(super) async fn offsets(
     let mut open = BTreeSet::new();
     let mut opposed = false;
     let mut same_currency = true;
-    let mut document_partner = None;
     let mut groups: BTreeMap<(i64, Option<i64>), (Decimal, Vec<i64>)> = BTreeMap::new();
     for row in &rows {
-        if row.try_get::<_, String>(4).map_err(db)? != "posted" {
+        if row.try_get::<_, String>(3).map_err(db)? != "posted" {
             return Err(Error::user(
                 "Only posted invoices or bills can be matched on a bank statement line.",
             ));
         }
-        if row.try_get::<_, i64>(5).map_err(db)? != transfer.company {
+        if row.try_get::<_, i64>(4).map_err(db)? != transfer.company {
             return Err(Error::user(
                 "The matched invoice or bill belongs to another company.",
             ));
         }
-        let currency: i64 = row.try_get(6).map_err(db)?;
+        let currency: i64 = row.try_get(5).map_err(db)?;
         if currency != transfer.currency {
             same_currency = false;
             if currency != transfer.company_currency
@@ -88,17 +87,16 @@ pub(super) async fn offsets(
                 ));
             }
         }
-        let residual: Decimal = row.try_get(7).map_err(db)?;
+        let residual: Decimal = row.try_get(6).map_err(db)?;
         opposed |= residual.is_sign_positive() == transfer.amount.is_sign_positive();
-        document_partner = document_partner.or(row.try_get(3).map_err(db)?);
-        open.insert(row.try_get::<_, i64>(9).map_err(db)?);
+        open.insert(row.try_get::<_, i64>(8).map_err(db)?);
         let group = groups
             .entry((
                 row.try_get(1).map_err(db)?,
                 row.try_get::<_, Option<i64>>(2).map_err(db)?,
             ))
             .or_default();
-        group.0 += row.try_get::<_, Decimal>(8).map_err(db)?;
+        group.0 += row.try_get::<_, Decimal>(7).map_err(db)?;
         group.1.push(row.try_get(0).map_err(db)?);
     }
     if let Some(&settled) = documents.iter().find(|id| !open.contains(*id)) {
@@ -114,9 +112,9 @@ pub(super) async fn offsets(
         }
         return Ok(groups
             .into_iter()
-            .map(|((account, _), (_, settles))| Offset {
+            .map(|((account, partner), (_, settles))| Offset {
                 account,
-                partner: transfer.partner.or(document_partner),
+                partner: transfer.partner.or(partner),
                 amount: -transfer.amount,
                 settles,
             })

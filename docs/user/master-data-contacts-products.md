@@ -53,7 +53,7 @@ Products can be opened from **Sales → Products → Products**, **Purchase → 
 4. Use the dedicated commercial, procurement, warehouse, and tax tabs on the product notebook:
    * **Sales**: Configure the **Invoicing Policy** (ordered vs. delivered quantities) and sales options.
    * **Purchase**: Configure vendor billing control (**Purchase Method**), vendor pricelists, and purchase notice warnings.
-   * **Inventory**: Configure **Traceability** (`No Tracking`, `By Lots`, `By Unique Serial Number`), **Expiration Date** settings (when expiry is enabled), routes (`Buy`, `Manufacture`, `Replenish on Order`), and logistics weight/volume.
+   * **Inventory**: Configure **Traceability** (`No Tracking`, `By Lots`, `By Unique Serial Number`), **Expiration Date** settings (when expiry is enabled), the **Buy** route to replenish the product with purchase orders, and logistics weight/volume.
    * **Accounting**: Set default **Customer Taxes** and **Vendor Taxes** applied automatically on orders and invoices.
 5. Use the top smart buttons (**On Hand**, **Forecasted**, **Moves**, **Reordering**) to inspect live warehouse stock directly from the product card.
 

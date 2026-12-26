@@ -31,7 +31,7 @@ Verify the following before recording AR/AP documents:
 ## Creating and Posting a Customer Invoice
 
 1. Navigate to **Accounting → Customers → Invoices**. The top dashboard strip displays live icon cards for **Draft**, **Posted**, and **Unpaid** documents with an inline period selector—click any card to filter immediately. Click **+ New** to draft an invoice.
-2. Select the **Customer**, confirm **Invoice Date**, **Payment Terms** (or explicit **Due Date**), **Journal**, and **Currency** (default journal, company, and date populate automatically).
+2. Select the **Customer**, confirm **Invoice Date**, **Payment Terms** (or explicit **Due Date**), **Journal**, and **Currency** (default journal, company, and date populate automatically). The customer can be a contact or an invoice address of a company. The invoice then goes to that contact, and its amounts belong to the company, together with the payments.
 3. Under **Invoice Lines**, click **Add a line** to select the **Product** (or enter a description), **Quantity**, **Unit Price**, optional **Discount (%)**, and **Taxes** (for example, `VAT 11% (Sales)`).
 4. Click **Save** and review **Untaxed Amount**, **Tax**, and **Total**.
 5. Click **Confirm** (or **Post**). ERPForAll assigns the official invoice number (for example, `INV/2026/00025`), posts the receivable and revenue/tax journal items, and displays **Send by Email** (with **Preview PDF**), **Register Payment**, and **Credit Note**.
@@ -56,6 +56,13 @@ You can settle an invoice or vendor bill in one payment or across multiple insta
 
 ![Once settled in full, the invoice displays the PAID badge, zero Amount Due, and a Payments smart button linking every payment entry.](../assets/user-manual/accounting/customer-invoice-paid.webp)
 
+<a id="block-payment"></a>
+### Hold a Disputed Document Back from Payment
+
+Click **Block Payment** on a posted invoice, bill or credit note that should not be paid yet, for example a bill for more units than were received. Its **Payment Status** becomes **Blocked**, and **Register Payment** refuses it. You can still issue a credit note: the **Amount Due** goes down and the rest stays blocked. An accounting manager clicks **Release Payment** when the document may be paid. To find these documents, use the filter **Blocked for Payment** in the list of invoices or bills.
+
+The block does not stop a payment that you create under **Payments** without choosing the bill, nor one that already exists. Check the vendor's blocked bills before you match such a payment by hand.
+
 <a id="credit-notes"></a>
 ## Issuing Credit Notes and Refunds
 
@@ -75,7 +82,7 @@ Posting checks the remaining quantities and amounts again after approval, includ
 1. Navigate to **Accounting → Vendors → Bills** and click **New** (or create a draft bill directly from a confirmed Purchase Order—see [Purchasing and Receipts](buy-and-receive.md)).
 2. Select the **Vendor**, enter the **Bill Date** and vendor invoice **Reference**, and verify the **Journal** and **Accounting Date**.
 3. Add expense or inventory lines under **Invoice Lines**, verify purchase taxes and total, click **Save**, and click **Confirm** to post (assigning a sequence such as `BILL/2026/11/0021`).
-4. Click **Register Payment** when paying the vendor to post the outgoing payment and update the bill status to **PAID**.
+4. Click **Register Payment** when paying the vendor to post the outgoing payment and update the bill status to **PAID**. The payment goes to the **Recipient Bank** of the bill, which you can change in the dialog. Bills of one vendor that name different bank accounts get one payment per account.
 
 ![A posted Vendor Bill records the payable liability and exposes Register Payment and vendor refund actions.](../assets/user-manual/accounting/vendor-bill-posted.webp)
 
@@ -116,7 +123,7 @@ The tax in company currency is calculated and rounded for each line. Ask your ta
 <a id="batch-followups-recurring"></a>
 ## Batch Payments, Follow-Ups, and Recurring Entries
 
-* **Batch Payments** (**Customers → Batch Payments** / **Vendors → Batch Payments**): Group multiple individual payments from the same journal into one deposit slip or bank payment batch so a single bank statement line can reconcile multiple invoices or bills. Open each payment and choose the draft batch in **Batch Payment**. A payment made with **Register Payment** is **Reconciled** with its invoice at once and can still join a batch until it is matched with the bank. **Validate** the batch, then select it in **Match Payment Batch** on the bank transaction.
+* **Batch Payments** (**Customers → Batch Payments** / **Vendors → Batch Payments**): Group multiple individual payments from the same journal into one deposit slip or bank payment batch so a single bank statement line can reconcile multiple invoices or bills. Open each payment and choose the draft batch in **Batch Payment**. A payment made with **Register Payment** is **Reconciled** with its invoice at once and can still join a batch until it is matched with the bank. **Cancel** on a draft payment also takes it out of its draft batch. **Validate** the batch, then select it in **Match Payment Batch** on the bank transaction.
 * **Follow-up Reports** (**Customers → Follow-up Reports**): Review overdue customer receivables grouped by configured **Follow-up Levels** (**Configuration → Follow-up Levels**) so finance teams can track reminders and overdue balances systematically.
 * **Recurring & Deferred Entries** (**Accounting → More → Accounting → Recurring & Deferred**): Automate periodic revenue recognition, prepaid expense amortization, or recurring monthly journal schedules.
 

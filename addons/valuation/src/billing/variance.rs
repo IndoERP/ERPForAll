@@ -290,7 +290,7 @@ impl BillClearing {
                     "Previous review superseded · purchase line is settled",
                 ));
             }
-            let expensed_tax = tx.query("SELECT 1 FROM stock_cost_bill_clearing b JOIN account_move_line t ON t.move_id=b.bill_id AND t.display_type='tax' JOIN account_account a ON a.id=t.account_id AND a.account_type LIKE 'expense%' WHERE b.company_id=$1 AND b.purchase_line_id=$2 LIMIT 1",&[&company,&po]).await?;
+            let expensed_tax = tx.query("SELECT 1 FROM stock_cost_bill_clearing b JOIN account_move_line t ON t.move_id=b.bill_id AND t.display_type='tax' JOIN account_account a ON a.id=t.account_id AND a.account_type LIKE 'expense%' JOIN account_tax_repartition_line r ON r.id=t.tax_repartition_line_id JOIN account_move_line_account_tax_rel x ON x.account_move_line_id=b.bill_line_id AND x.account_tax_id=r.tax_id WHERE b.company_id=$1 AND b.purchase_line_id=$2 LIMIT 1",&[&company,&po]).await?;
             return Err(Error::user(if expensed_tax.is_empty() {
                 "The purchase line has no unsettled price difference."
             } else {

@@ -1481,6 +1481,7 @@ impl AccountMoveLine {
                 "tax_ids",
                 "analytic_account_id",
                 "analytic_distribution",
+                "asset_id",
             ]
             .iter()
             .any(|field| vals.contains(field))

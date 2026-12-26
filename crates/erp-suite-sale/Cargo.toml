@@ -17,6 +17,7 @@ erp-addon-analytic = { workspace = true }
 erp-addon-barcodes = { workspace = true }
 erp-addon-barcodes_gs1_nomenclature = { workspace = true }
 erp-addon-base = { workspace = true }
+erp-addon-delivery = { workspace = true }
 erp-addon-link-tracker = { workspace = true }
 erp-addon-mail = { workspace = true }
 erp-addon-mass-mailing = { workspace = true }
@@ -43,6 +44,7 @@ erp-addon-sale_stock = { workspace = true }
 erp-addon-sales_team = { workspace = true }
 erp-addon-stock = { workspace = true }
 erp-addon-stock_account = { workspace = true }
+erp-addon-stock_delivery = { workspace = true }
 erp-addon-stock-mail = { workspace = true }
 erp-addon-uom = { workspace = true }
 erp-addon-valuation = { workspace = true }

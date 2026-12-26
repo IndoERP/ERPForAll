@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use erp_addon_product::{ProductProduct, ProductTemplate};
+use erp_sdk::ValueMap;
 use erp_sdk::prelude::*;
 
 use crate::order::{Header, ProtectedFields, given, given_id, headers, refuse_context_defaults};
@@ -16,7 +17,7 @@ pub const DISPLAY_TYPES: [&str; 3] = ["line_section", "line_subsection", "line_n
 /// quantities and status. Refused
 /// on create and write for every caller, also with sudo, through the order's line commands and as
 /// `default_<field>` context keys.
-const DERIVED_FIELDS: [&str; 20] = [
+const DERIVED_FIELDS: [&str; 23] = [
     "bundle_snapshot",
     "bundle_confirmed",
     "bundle_contents",
@@ -37,6 +38,9 @@ const DERIVED_FIELDS: [&str; 20] = [
     "qty_invoiced",
     "qty_to_invoice",
     "invoice_status",
+    "product_qty",
+    "price_subtotal_cc",
+    "margin_cc",
 ];
 
 /// Refuse a value for one of the [`DERIVED_FIELDS`].
@@ -514,6 +518,43 @@ pub struct SaleOrderLine {
         string = "Margin (%)"
     )]
     pub margin_percent: Decimal,
+    /// The ordered quantity in the product's own unit, for reports that add lines in several units.
+    #[field(
+        float,
+        digits = "Product Unit",
+        compute = "_compute_product_qty",
+        store = true,
+        string = "Quantity in Product Unit"
+    )]
+    pub product_qty: Decimal,
+    /// The currency of the order's company.
+    #[field(
+        many2one,
+        comodel = "res.currency",
+        related = "company_id.currency_id",
+        string = "Company Currency"
+    )]
+    pub company_currency_id: Option<RecId>,
+    /// `price_subtotal` in the company currency at the order's stored rate, for reports that add
+    /// orders in several currencies.
+    #[field(
+        monetary,
+        currency_field = "company_currency_id",
+        compute = "_compute_price_subtotal_cc",
+        store = true,
+        string = "Subtotal in Company Currency"
+    )]
+    pub price_subtotal_cc: Decimal,
+    /// `margin` in the company currency at the order's stored rate.
+    #[field(
+        monetary,
+        currency_field = "company_currency_id",
+        compute = "_compute_margin_cc",
+        store = true,
+        groups = "sales_team.group_sale_salesman",
+        string = "Margin in Company Currency"
+    )]
+    pub margin_cc: Decimal,
 }
 
 /// What the rules read of one line.
@@ -774,8 +815,8 @@ impl SaleOrderLine {
         tx: &mut Transaction,
         names: Vec<String>,
         sup: Super,
-    ) -> Result<erp_sdk::ValueMap> {
-        let mut values: erp_sdk::ValueMap = sup.call(tx, this.as_records(), (names,)).await?;
+    ) -> Result<ValueMap> {
+        let mut values: ValueMap = sup.call(tx, this.as_records(), (names,)).await?;
         if values.contains_key("purchase_price")
             && !crate::settings::read_bool(tx, crate::settings::DISPLAY_MARGINS).await?
         {
@@ -1361,7 +1402,7 @@ impl SaleOrderLine {
                 &env,
                 vals,
                 "sale.order.line",
-                &crate::amounts::LINE_DERIVED_ON_CREATE,
+                &crate::amounts::LINE_DERIVED_BUT_TECHNICAL,
             )?;
             orders.extend(given_id(&env, vals, "order_id")?);
             products.extend(given_id(&env, vals, "product_id")?);
@@ -1434,7 +1475,14 @@ impl SaleOrderLine {
             this.env(),
             &vals,
             "sale.order.line",
-            &crate::amounts::LINE_DERIVED,
+            if crate::amounts::LINE_PRICED
+                .iter()
+                .any(|field| vals.contains(field))
+            {
+                &crate::amounts::LINE_DERIVED_BUT_TECHNICAL
+            } else {
+                &crate::amounts::LINE_DERIVED
+            },
         )?;
         let records = this.as_records();
         if records.is_empty() || vals.is_empty() {
@@ -1520,20 +1568,15 @@ impl SaleOrderLine {
             .await?;
         }
         refuse_closed(&line_orders(tx, &env, &lines).await?, "changed", false)?;
-        // a new product, unit or quantity prices the line again unless its price is given or was
-        // set by hand; a new product takes its taxes unless they are given
-        let reprice = !vals.contains("price_unit")
-            && ["product_id", "product_uom_id", "product_uom_qty"]
+        // a new product, unit or quantity prices the line again unless its price is typed now or
+        // was set by hand; a new product takes its taxes unless they are given
+        let reprice = !crate::amounts::price_given(&vals)?
+            && crate::amounts::LINE_PRICED
                 .iter()
                 .any(|field| vals.contains(field));
         let retax = vals.contains("product_id")
             && !vals.contains("tax_ids")
             && vals.commands("tax_ids").is_none();
-        let manual = if reprice {
-            crate::amounts::manual_prices(tx, records).await?
-        } else {
-            BTreeSet::new()
-        };
         if let Some(new_type) = vals.get("display_type") {
             let new_type = match new_type {
                 Cell::Str(kind) => Some(kind.to_string()),
@@ -1704,6 +1747,8 @@ impl SaleOrderLine {
             crate::loyalty::release(tx, records).await?;
         }
         if reprice || retax {
+            // the price a form proposed is not one set by hand, also where the old price was
+            let manual = crate::amounts::manual_prices(tx, records).await?;
             crate::amounts::reprice(tx, &env, records, &manual, reprice, retax).await?;
         }
         if edit_bundle {
@@ -1712,21 +1757,28 @@ impl SaleOrderLine {
         crate::amounts::sync_lines(tx, &env, records).await
     }
 
-    /// The discount of a coupon or promo code stays on the order it was applied to: the duplicate
-    /// of an order starts without it.
+    /// A copied order leaves out what belongs to the original alone: its down payments and the
+    /// discount of a coupon or promo code. A price set by hand is one on the copy too.
     #[method(override)]
     async fn copy_data(
         this: &RecordSet<SaleOrderLine>,
         tx: &mut Transaction,
-        defaults: Option<erp_sdk::ValueMap>,
+        defaults: Option<ValueMap>,
         sup: Super,
-    ) -> Result<Vec<Option<erp_sdk::ValueMap>>> {
-        let mut copies: Vec<Option<erp_sdk::ValueMap>> =
+    ) -> Result<Vec<Option<ValueMap>>> {
+        let mut copies: Vec<Option<ValueMap>> =
             sup.call(tx, this.as_records(), (defaults,)).await?;
         let codes = this.mapped(tx, SaleOrderLine::LOYALTY_CODE).await?;
-        for (copy, code) in copies.iter_mut().zip(codes) {
-            if code.is_some() {
+        let advances = this.mapped(tx, SaleOrderLine::IS_DOWNPAYMENT).await?;
+        let listed = this.mapped(tx, SaleOrderLine::TECHNICAL_PRICE_UNIT).await?;
+        let manual = crate::amounts::manual_prices(tx, this.as_records()).await?;
+        for (i, (copy, id)) in copies.iter_mut().zip(this.ids()).enumerate() {
+            if codes[i].is_some() || advances[i] {
                 *copy = None;
+            } else if manual.contains(&id)
+                && let Some(values) = copy
+            {
+                values.insert("technical_price_unit".into(), Value::Decimal(listed[i]));
             }
         }
         Ok(copies)
@@ -1764,9 +1816,8 @@ impl SaleOrderLine {
             })
             .await?;
         }
-        let orders: BTreeSet<i64> = facts(this, tx)
-            .await?
-            .into_iter()
+        let orders: BTreeSet<i64> = lines
+            .iter()
             .filter_map(|line| line.order.map(RecId::get))
             .collect();
         this.as_records()
@@ -1774,6 +1825,7 @@ impl SaleOrderLine {
             .await?;
         crate::loyalty::release(tx, this.as_records()).await?;
         sup.call(tx, this.as_records(), ()).await?;
+        crate::template::release_options(tx, &env, &lines).await?;
         crate::amounts::sync_orders(tx, this.env(), &orders).await
     }
 }

@@ -650,7 +650,8 @@ impl SaleLoyaltyCouponWizard {
                     .ok_or_else(|| Error::invariant("Invalid order currency id."))?;
                 let rounding = RoundingTable::load(&env, tx, &[cur_rec]).await?;
                 let inc = rounding.get(cur_rec)?.increment();
-                let prices = crate::discount::price_by_taxes(tx, order_id, inc, false).await?;
+                let prices =
+                    crate::discount::price_by_taxes(tx, order_id, inc, false, None).await?;
                 let raw_disc =
                     compute_loyalty_reward_discount(prices.values().sum(), disc_val, &mode)?;
                 let disc_amount = inc.quantize(raw_disc, CURRENCY_ROUNDING_MODE)?;
@@ -807,7 +808,8 @@ async fn unmet(
 
 /// Why a coupon on one of `orders` stops its confirmation, if so: the goods, the prices or the
 /// customer may have changed since it was applied. Its dates are not asked again, as it was
-/// redeemed in time.
+/// redeemed in time. Its minimum and percentage are those of the promotion today: the order keeps
+/// no copy of them.
 pub(crate) async fn confirmation_refusal(
     tx: &mut Transaction,
     orders: &Records,
@@ -816,8 +818,7 @@ pub(crate) async fn confirmation_refusal(
     let coupons = tx
         .query(
             "SELECT o.id::int8, o.name, l.loyalty_code, l.loyalty_program_id::int8, \
-                    l.loyalty_card_id::int8, \
-                    -SUM(l.product_uom_qty * l.price_unit * (100 - COALESCE(l.discount, 0)) * 0.01) \
+                    l.loyalty_card_id::int8, ARRAY_AGG(l.id::int8) \
              FROM sale_order_line l JOIN sale_order o ON o.id = l.order_id \
              WHERE l.order_id = ANY($1) AND l.loyalty_code IS NOT NULL AND l.product_uom_qty <> 0 \
              GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 3",
@@ -830,7 +831,7 @@ pub(crate) async fn confirmation_refusal(
         let name: String = row.try_get(1).map_err(db)?;
         let code: String = row.try_get(2).map_err(db)?;
         let program: Option<i64> = row.try_get(3).map_err(db)?;
-        let given: Decimal = row.try_get(5).map_err(db)?;
+        let lines: Vec<i64> = row.try_get(5).map_err(db)?;
         let Some(program) = program else { continue };
         let head = crate::amounts::heads(tx, env, &BTreeSet::from([order]))
             .await?
@@ -839,7 +840,7 @@ pub(crate) async fn confirmation_refusal(
         let card = row.try_get(4).map_err(db)?;
         let why = match unmet(tx, env, &head, order, program, card, &code).await? {
             Some(why) => Some(why),
-            None => excess(tx, env, &head, order, program, given)
+            None => excess(tx, env, &head, order, program, &lines)
                 .await?
                 .map(|why| format!("The discount of '{code}' {why}.")),
         };
@@ -852,47 +853,62 @@ pub(crate) async fn confirmation_refusal(
     Ok(None)
 }
 
-/// How a coupon that takes `given` off `order` exceeds what the goods allow now, if it does.
+/// How the coupon on `lines` of `order` exceeds what the goods allow now, if it does.
 async fn excess(
     tx: &mut Transaction,
     env: &Env,
     head: &Head,
     order: i64,
     program: i64,
-    given: Decimal,
+    lines: &[i64],
 ) -> Result<Option<String>> {
     let currency = RecId::from_real(head.currency)
         .ok_or_else(|| Error::invariant("Invalid order currency id."))?;
     let rounding = RoundingTable::load(env, tx, &[currency]).await?;
     let inc = rounding.get(currency)?.increment();
-    let prices = crate::discount::price_by_taxes(tx, order, inc, false).await?;
+    let prices = crate::discount::price_by_taxes(tx, order, inc, false, None).await?;
     if prices.values().sum::<Decimal>() < Decimal::ZERO {
         return Ok(Some("is larger than the price of the goods".to_owned()));
     }
-    let reward = tx
+    // without the other discounts, which may be newer than this one
+    let goods = crate::discount::price_by_taxes(tx, order, inc, true, None).await?;
+    let coupon = crate::discount::price_by_taxes(tx, order, inc, false, Some(lines)).await?;
+    let terms = tx
         .query(
-            "SELECT discount FROM (SELECT discount_mode, discount FROM loyalty_reward \
-             WHERE program_id = $1 ORDER BY id LIMIT 1) r WHERE discount_mode = 'percent'",
-            &[&program],
+            "SELECT (SELECT COUNT(*) FROM sale_order_line \
+                     WHERE order_id = $1 AND display_type IS NULL), \
+                    (SELECT CASE discount_mode WHEN 'percent' THEN discount END \
+                     FROM loyalty_reward WHERE program_id = $2 ORDER BY id LIMIT 1)",
+            &[&order, &program],
         )
         .await?;
-    let Some(row) = reward.first() else {
+    let terms = terms
+        .first()
+        .ok_or_else(|| Error::invariant("Missing row for the terms of a coupon."))?;
+    // a discount on all lines rounds each of them again; a reward is rounded to hundredths first
+    let slack = inc.as_decimal().max(Decimal::new(1, 2))
+        * Decimal::from(terms.try_get::<_, i64>(0).map_err(db)?);
+    if coupon.iter().any(|(taxes, part)| {
+        goods.get(taxes).copied().unwrap_or_default() + *part + slack < Decimal::ZERO
+    }) {
+        return Ok(Some(
+            "is larger than the price of the goods with the same taxes".to_owned(),
+        ));
+    }
+    let percent: Option<Decimal> = terms.try_get(1).map_err(db)?;
+    let Some(percent) = percent else {
         return Ok(None);
     };
-    // without the other discounts, which may be newer than this one
-    let goods: Decimal = crate::discount::price_by_taxes(tx, order, inc, true)
-        .await?
-        .values()
-        .sum();
+    let goods: Decimal = goods.values().sum();
+    let given = -coupon.values().sum::<Decimal>();
     if given <= Decimal::ZERO || goods <= Decimal::ZERO {
         return Ok(None);
     }
-    let percent: Decimal = row.try_get(0).map_err(db)?;
     let allowed = inc.quantize(
         compute_loyalty_reward_discount(goods, percent, "percent")?,
         CURRENCY_ROUNDING_MODE,
     )?;
-    Ok((given > allowed).then(|| {
+    Ok((given > allowed + slack).then(|| {
         format!(
             "is {}, but {}% of the goods is {} now",
             given.normalize(),
@@ -919,9 +935,15 @@ pub(crate) async fn card_lines(tx: &mut Transaction, orders: &Records) -> Result
 
 /// Takes the coupons off cancelled `orders` that are quotations again: the cancellation gave their
 /// points back, and they may be on another order by now. A line on a cancelled invoice cannot be
-/// deleted, so its quantity becomes 0.
+/// deleted, so its quantity becomes 0. A delivered quantity typed on a coupon stops neither.
 pub(crate) async fn drop_cards(tx: &mut Transaction, orders: &Records) -> Result<()> {
     let lines = card_lines(tx, orders).await?;
+    lines
+        .write_base(
+            tx,
+            RawVals::new().set_cell("qty_delivered", Cell::Decimal(Decimal::ZERO)),
+        )
+        .await?;
     let billed = tx
         .query(
             "SELECT DISTINCT sale_line_id::int8 FROM sale_invoice_item WHERE sale_line_id = ANY($1)",

@@ -365,6 +365,30 @@ fn bill_control_drives_billed_quantities_the_status_and_the_bill_buttons() {
             "billed above receipt"
         );
         assert_eq!(status(&mut tx, &po).await, "to invoice");
+        // the other lines are billed while the bolts wait for their credit
+        let work = lines(&tx, &[company]).browse(work.ids()).unwrap();
+        write(
+            &mut tx,
+            &work,
+            RawVals::new().set_cell("product_qty", Cell::Decimal(dec("3"))),
+        )
+        .await
+        .unwrap();
+        assert_eq!(billed(&mut tx, &work).await, d("2/1"));
+        let fifth = bill(&mut tx, &po, "action_bill_remaining").await;
+        let work_item = item_of(&mut tx, company, fifth, &work).await;
+        assert_eq!(num(&mut tx, &work_item, "quantity").await, dec("1"));
+        let items: i64 = tx
+            .query(
+                "SELECT count(*) FROM account_move_line WHERE move_id=$1 AND display_type='product'",
+                &[&fifth],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(items, 1);
+        assert_eq!(billed(&mut tx, &goods).await, d("3/-1"));
+        assert_eq!(billed(&mut tx, &work).await, d("3/0"));
         let over_billed = po.clone();
         refused(
             tx.savepoint(async move |tx| {
@@ -630,7 +654,9 @@ fn the_setting_decides_new_products_and_an_upgrade_fills_existing_orders() {
         // a database of the previous release: none of the new columns, purchase at 1.3.0
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
         tx.execute(
-            "ALTER TABLE purchase_order_line DROP COLUMN qty_invoiced, DROP COLUMN qty_to_invoice",
+            "ALTER TABLE purchase_order_line DROP COLUMN qty_invoiced, DROP COLUMN qty_to_invoice,
+             DROP COLUMN product_qty_invoiced, DROP COLUMN product_qty_received,
+             DROP COLUMN price_subtotal_cc",
             &[],
         )
         .await
@@ -669,7 +695,8 @@ fn the_setting_decides_new_products_and_an_upgrade_fills_existing_orders() {
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
         let empty: i64 = tx
             .query(
-                "SELECT (SELECT count(*) FROM purchase_order_line WHERE qty_invoiced IS NULL OR qty_to_invoice IS NULL)
+                "SELECT (SELECT count(*) FROM purchase_order_line WHERE qty_invoiced IS NULL OR qty_to_invoice IS NULL
+                         OR product_qty_invoiced IS NULL OR product_qty_received IS NULL OR price_subtotal_cc IS NULL)
                       + (SELECT count(*) FROM purchase_order WHERE invoice_status IS NULL)
                       + (SELECT count(*) FROM product_template WHERE purchase_method IS NULL)",
                 &[],
@@ -687,6 +714,15 @@ fn the_setting_decides_new_products_and_an_upgrade_fills_existing_orders() {
         // products without a stored control take the setting's (now ordered quantities)
         assert_eq!(billed(&mut tx, &ordered).await, d("3/1"));
         assert_eq!(billed(&mut tx, &received).await, d("0/2"));
+        let amount = num(&mut tx, &ordered, "price_subtotal").await;
+        assert!(amount > Decimal::ZERO);
+        for (field, value) in [
+            ("product_qty_invoiced", dec("3")),
+            ("product_qty_received", Decimal::ZERO),
+            ("price_subtotal_cc", amount),
+        ] {
+            assert_eq!(num(&mut tx, &ordered, field).await, value, "{field}");
+        }
         assert_eq!(status(&mut tx, &po).await, "to invoice");
         // the ordered quantity edited after a bill exists: the quantity to bill follows
         write(

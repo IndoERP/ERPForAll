@@ -39,13 +39,26 @@ fn portal_customer_reviews_and_signs_only_their_sent_quotation_once() {
         let uid = portal_user(&mut setup, &buyer, "Demo Buyer").await;
         let draft = new_order(&mut setup, &buyer).await;
         let unrelated = new_order(&mut setup, &other).await;
-        let quote = order(
-            &mut setup,
-            &buyer,
-            RawVals::new().set_cell("require_signature", Cell::Bool(true)),
-        )
-        .await;
         let service = lines::product(&mut setup, "Consultation", "service", "order").await;
+        let signed_offer = RawVals::new().set_cell("require_signature", Cell::Bool(true));
+        // the coupon takes more than its percentage of the goods
+        let stale = order(&mut setup, &buyer, signed_offer.clone()).await;
+        let goods = lines::product_line(&mut setup, &stale, service, 1).await;
+        let price = |value: i32| {
+            RawVals::new().set_cell(
+                "price_unit",
+                Cell::Decimal(erp_fields::Decimal::from(value)),
+            )
+        };
+        goods.write(&mut setup, price(100)).await.unwrap();
+        discounts::promotion(&mut setup, "TEN", "percent", "10", "0").await;
+        discounts::redeem(&mut setup, &stale, "TEN").await.unwrap();
+        goods.write(&mut setup, price(50)).await.unwrap();
+        act(&mut setup, &stale, "action_quotation_sent")
+            .await
+            .unwrap();
+        let stale = stale.int().unwrap();
+        let quote = order(&mut setup, &buyer, signed_offer).await;
         lines::product_line(&mut setup, &quote, service, 1).await;
         let seller = user(&mut setup, "seller", "group_sale_manager").await;
         let qid = quote.int().unwrap();
@@ -89,6 +102,52 @@ fn portal_customer_reviews_and_signs_only_their_sent_quotation_once() {
         sending.commit().await.unwrap();
         drop(sending);
 
+        // The offer ends with the day of the company, wherever the database server stands.
+        for (zone, expired) in [("Pacific/Kiritimati", true), ("Pacific/Pago_Pago", false)] {
+            let mut office = orm.begin(SUPERUSER_ID).await.unwrap();
+            office
+                .execute(
+                    "UPDATE sale_order SET validity_date=(now() AT TIME ZONE 'Pacific/Pago_Pago')::date WHERE id=$1",
+                    &[&qid],
+                )
+                .await
+                .unwrap();
+            office
+                .execute(
+                    "UPDATE res_company SET tz=$2 WHERE id=$1",
+                    &[&buyer.company, &zone],
+                )
+                .await
+                .unwrap();
+            office.commit().await.unwrap();
+            let mut tx = orm.begin(UserId::new(uid).unwrap()).await.unwrap();
+            let orders = tx
+                .env()
+                .with_company(buyer.company)
+                .unwrap()
+                .records("sale.order")
+                .unwrap();
+            let Value::Json(offer) = orders
+                .call::<_, Value>(&mut tx, "portal_quotation", (qid,))
+                .await
+                .unwrap()
+            else {
+                panic!("expected quote")
+            };
+            assert_eq!(offer["expired"], expired, "{zone}");
+            if expired {
+                let revision = offer["revision"].as_str().unwrap().to_owned();
+                let refused = orders
+                    .call::<_, ()>(&mut tx, "portal_accept_quotation", (qid, revision, true))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    refused.message().contains("Contact your salesperson"),
+                    "{refused:?}"
+                );
+            }
+        }
+
         let mut tx = orm.begin(UserId::new(uid).unwrap()).await.unwrap();
         let orders = tx
             .env()
@@ -111,8 +170,9 @@ fn portal_customer_reviews_and_signs_only_their_sent_quotation_once() {
         else {
             panic!("expected list")
         };
-        assert_eq!(index["items"].as_array().unwrap().len(), 1);
+        assert_eq!(index["items"].as_array().unwrap().len(), 2);
         assert_eq!(index["items"][0]["id"], qid);
+        assert_eq!(index["items"][1]["id"], stale);
         for hidden in [draft.int().unwrap(), unrelated.int().unwrap()] {
             assert!(
                 orders
@@ -131,6 +191,22 @@ fn portal_customer_reviews_and_signs_only_their_sent_quotation_once() {
                     .is_err()
             );
         }
+        // the customer cannot do what the salesperson is told about a coupon
+        let Value::Json(offer) = orders
+            .call::<_, Value>(&mut tx, "portal_quotation", (stale,))
+            .await
+            .unwrap()
+        else {
+            panic!("expected quote")
+        };
+        let revision = offer["revision"].as_str().unwrap().to_owned();
+        refused(
+            orders
+                .call::<_, ()>(&mut tx, "portal_accept_quotation", (stale, revision, true))
+                .await,
+            ErrorKind::UserError,
+            "This quotation cannot be confirmed online. Contact your salesperson.",
+        );
         let Value::Json(detail) = orders
             .call::<_, Value>(&mut tx, "portal_quotation", (qid,))
             .await
@@ -248,7 +324,11 @@ fn quotation_workflow(automatic: bool) {
         let reviewer = user(&mut setup, "reviewer", "group_sale_manager").await;
         let service = lines::product(&mut setup, "Consultation", "service", "order").await;
         let mut quotes = Vec::new();
-        for discount in if automatic { [11, 10] } else { [9, 10] } {
+        for discount in if automatic {
+            vec![11, 10]
+        } else {
+            vec![9, 10, 10]
+        } {
             let quote = order(
                 &mut setup,
                 &buyer,
@@ -269,9 +349,12 @@ fn quotation_workflow(automatic: bool) {
             )
             .await
             .unwrap();
-            act(&mut setup, &quote, "action_quotation_sent")
-                .await
-                .unwrap();
+            // The third quotation is reviewed as a draft and sent afterwards.
+            if quotes.len() < 2 {
+                act(&mut setup, &quote, "action_quotation_sent")
+                    .await
+                    .unwrap();
+            }
             quotes.push(quote.int().unwrap());
         }
         let ordinary = quotes[0];
@@ -447,6 +530,55 @@ fn quotation_workflow(automatic: bool) {
             AND document_id=$1 AND requester_id=$2",&[&guarded,&seller]).await.unwrap().len(),1);
         tx.rollback().await.unwrap();
         drop(tx);
+
+        // Sending the approved offer does not change it, and the customer signs only a sent one.
+        let draft = quotes[2];
+        let offer = |tx: &Transaction| {
+            tx.env()
+                .records("sale.order")
+                .unwrap()
+                .browse([draft])
+                .unwrap()
+        };
+        let mut tx = start(seller).await;
+        let quote = offer(&tx);
+        act(&mut tx, &quote, "action_confirm").await.unwrap();
+        assert_eq!(text(&mut tx, &quote, "state").await, "draft");
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = start(reviewer).await;
+        let quote = offer(&tx);
+        assert!(flag(&mut tx, &quote, "can_withdraw_review").await);
+        erp_addon_approvals::documents::decide(&mut tx, &quote, true, "")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = start(seller).await;
+        let quote = offer(&tx);
+        act(&mut tx, &quote, "action_quotation_sent").await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = start(customer).await;
+        accept(&mut tx, draft).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = start(seller).await;
+        let quote = offer(&tx);
+        assert_eq!(text(&mut tx, &quote, "state").await, "sale");
+        assert_eq!(
+            tx.query(
+                "SELECT id FROM ir_approval_request WHERE target_model='sale.order'
+                   AND state='executed' AND document_id=$1 AND requester_id=$2",
+                &[&draft, &seller]
+            )
+            .await
+            .unwrap()
+            .len(),
+            1
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
         db.cleanup().await.unwrap();
     });
 }
@@ -461,6 +593,10 @@ fn quotation_email_names_the_currency_in_the_customers_number_format() {
         admin(&mut setup).await;
         let buyer = world(&mut setup).await;
         let order_id = new_order(&mut setup, &buyer).await.int().unwrap();
+        setup
+            .execute("UPDATE res_lang SET active=true WHERE code='id_ID'", &[])
+            .await
+            .unwrap();
         setup.commit().await.unwrap();
         drop(setup);
         for (currency, language, amount, expected) in [

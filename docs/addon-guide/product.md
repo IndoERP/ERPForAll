@@ -265,7 +265,7 @@ over template attribute lines (`product.template.attribute.line` and `product.te
 - **Generation modes**:
   - `always`: All valid variant combinations are generated immediately (`SPEC-PRODUCT-013`).
   - `dynamic`: Variant records are created on-demand during document entry (`SPEC-PRODUCT-014`).
-  - `no_variant`: Attributes alter pricing or document lines without creating variant rows.
+  - `no_variant`: The values never create variants, so they change neither the price nor the stock item.
 - **Exclusion rules**: Combinations matching `excluded_value_ids` are pruned (`SPEC-PRODUCT-021`). If all combinations are excluded, matrix generation raises a validation error (`SPEC-PRODUCT-028`).
 - **Dynamic limit**: Combination counts exceeding `product.dynamic_variant_limit` (default 1000) are rejected (`SPEC-PRODUCT-027`).
 - **Obsolete variant replacement**: When matrix generation executes on a template, any existing variant whose combination is no longer valid (e.g. initial blank variant `{}`) is automatically unlinked.
@@ -533,7 +533,8 @@ edited under **Extra Prices** on the product form (`attribute_value_ids` of `pro
 values themselves come from the attribute lines). A change reaches `price_extra` and `lst_price` of the
 variants that have the value at once, and replaces a sales price typed on such a variant, as a change
 of the product's `list_price` does. `default_extra_price` of a value is only copied to products that
-get the value later.
+get the value later. The list leaves out the values of an attribute with `create_variant="no_variant"`:
+they belong to no variant, so their `price_extra` changes no price.
 
 <a id="attribute-upgrade-1-2"></a>
 ### Upgrade to product 1.4

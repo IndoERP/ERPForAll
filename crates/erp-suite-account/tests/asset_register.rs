@@ -9,6 +9,8 @@
 )]
 #[path = "../../erp-cli/tests/support/accounting.rs"]
 mod accounting;
+#[path = "asset_register/projects.rs"]
+mod projects;
 
 use accounting::*;
 use erp_addon_reporting::runtime;
@@ -833,6 +835,44 @@ async fn accounting_user() {
         .call::<(), ()>(&mut tx, "action_post_due_depreciations", ())
         .await
         .unwrap();
+
+    // the run of the next month starts as a copy of the last one, without its entries
+    let february = january.copy(&mut tx, None).await.unwrap();
+    let new = ("draft".to_owned(), 0, Decimal::ZERO);
+    let posted = ("posted".to_owned(), 1, num("100"));
+    assert_eq!(run_totals(&mut tx, &february).await, new);
+    // a copy made before 1.51 kept them; the upgrade makes it an ordinary draft again
+    tx.execute(
+        "UPDATE account_asset_depreciation_run SET entries_posted = 1, total_depreciation = 100 \
+         WHERE id = $1",
+        &[&february.int().unwrap()],
+    )
+    .await
+    .unwrap();
+    erp_addon_account::asset::clear_copied_run_totals(
+        &mut tx,
+        &erp_sdk::migrations::SemverVersion::new(1, 50, 0),
+    )
+    .await
+    .unwrap();
+    tx.invalidate_model("account.asset.depreciation.run", None)
+        .await
+        .unwrap();
+    assert_eq!(run_totals(&mut tx, &february).await, new);
+    february
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("cutoff_date", Cell::Date(d(2024, 2, 29))),
+        )
+        .await
+        .unwrap();
+    february
+        .call::<(), ()>(&mut tx, "action_post_due_depreciations", ())
+        .await
+        .unwrap();
+    for run in [&january, &february] {
+        assert_eq!(run_totals(&mut tx, run).await, posted);
+    }
     press
         .call::<(), ()>(&mut tx, "action_post_next_depreciation", ())
         .await
@@ -995,6 +1035,20 @@ async fn accounting_user() {
         1
     );
     assert_eq!(balance_of(&mut tx, l.fixed).await, num("300"));
+    let copy = settlement.copy(&mut tx, None).await.unwrap();
+    tx.flush().await.unwrap();
+    let copied = &tx
+        .query(
+            "SELECT state::text, COALESCE(total_settled, 0), move_id::int8 \
+             FROM account_asset_settlement WHERE id = $1",
+            &[&copy.int().unwrap()],
+        )
+        .await
+        .unwrap()[0];
+    assert_eq!(
+        (copied.get(0), copied.get(1), copied.get(2)),
+        ("draft", Decimal::ZERO, None::<i64>)
+    );
     settlement
         .call::<(), ()>(&mut tx, "action_reverse_settlement", ())
         .await
@@ -1015,13 +1069,27 @@ async fn accounting_user() {
     )
     .await;
     let accum = balance_of(&mut tx, l.accum).await;
-    assert_eq!(accum, num("-100"));
+    assert_eq!(accum, num("-200"));
     tx.commit().await.unwrap();
     drop(tx);
 
-    // the register follows the ledger: one installment and no project cost settled
+    // the register follows the ledger: two installments and no project cost settled
     let (total, _) = register(&fx, "2024-12-31").await;
-    assert_eq!(total, [num("1500"), Decimal::ZERO, num("100"), num("1400")]);
+    assert_eq!(total, [num("1500"), Decimal::ZERO, num("200"), num("1300")]);
+}
+
+/// State, number of entries and total of a depreciation run.
+async fn run_totals(tx: &mut Transaction, run: &Records) -> (String, i32, Decimal) {
+    tx.flush().await.unwrap();
+    let row = &tx
+        .query(
+            "SELECT state::text, entries_posted, COALESCE(total_depreciation, 0) \
+             FROM account_asset_depreciation_run WHERE id = $1",
+            &[&run.int().unwrap()],
+        )
+        .await
+        .unwrap()[0];
+    (row.get(0), row.get(1), row.get(2))
 }
 
 #[test]

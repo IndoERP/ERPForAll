@@ -55,6 +55,8 @@
               <field name="payment_type" readonly="state != 'draft'"/>
               <field name="partner_type" readonly="state != 'draft'"/>
               <field name="partner_id" readonly="state != 'draft'"/>
+              <field name="commercial_partner_id" invisible="1"/>
+              <field name="partner_bank_id" readonly="state != 'draft'" invisible="payment_type != 'outbound'" domain="[('partner_id.commercial_partner_id', '=', commercial_partner_id)]"/>
               <field name="amount" readonly="state != 'draft'"/>
               <field name="currency_id" readonly="state != 'draft'"/>
               <field name="date" readonly="state != 'draft'"/>
@@ -72,6 +74,7 @@
                      domain="[('state', '=', 'draft'), ('journal_id', '=', journal_id), ('batch_type', '=', payment_type)]"/>
               <field name="company_id" readonly="1"/>
               <field name="move_id" readonly="1" invisible="not move_id"/>
+              <field name="accounting_date" readonly="1" invisible="not move_id"/>
               <field name="original_payment_evidence" string="Original payment evidence" readonly="1" invisible="not original_payment_evidence"/>
               <field name="outstanding_account_id" readonly="1" invisible="not move_id"/>
               <field name="destination_account_id" readonly="state != 'draft'"/>
@@ -209,6 +212,8 @@
                    context="{'hide_payment_journal_id': 1}"
                    options="{'no_open': True}"/>
             <field name="partner_id" readonly="1"/>
+            <field name="partner_bank_id" invisible="not single_payment or payment_type != 'outbound'"
+                   domain="[('partner_id.commercial_partner_id', '=', partner_id)]"/>
             <field name="group_payment"/>
           </group>
           <group>

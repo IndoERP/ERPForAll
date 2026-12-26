@@ -10,7 +10,9 @@ Link each claimant's employee record to a user, link that user to its contact an
 
 Open **Expenses → My expenses**, create a claim and enter the merchant, receipt date, category, currency and receipt total. The total includes recoverable tax. Select who paid, attach the receipt or choose **Take photo** on a mobile device. Save the draft. With Receipt Recognition installed, review the OCR suggestions and apply the fields after checking them against the original. This uses the local Documents worker and its configured model. Manual entry is available when recognition is unavailable.
 
-Assign a project for customer work. For management reporting, enter a percentage for each allocation and select one account per applicable dimension, such as cost center, project and region. The percentages across allocation rows must total 100. Select **Bill customer** before submission if Sales should recover the cost.
+**Possible duplicate** appears on a claim when another claim that you may read has the same date, merchant, currency and total. Compare the receipts before you approve or post it. A draft that was never submitted can be deleted. This also applies to draft advances and payments.
+
+Assign a project for customer work. Employees without a Project role can choose the projects of customers that are visible to the company or that they follow. For management reporting, enter a percentage for each allocation and select one account per applicable dimension, such as cost center, project and region. The percentages across allocation rows must total 100. Select **Bill customer** before submission if Sales should recover the cost. Such a claim needs a project before it can be submitted.
 
 Choose **Submit expense**. The line manager receives the claim in **Activity clock → My approvals → To review**. **Expenses → Team approvals** opens the same inbox filtered to expenses. Open the request to view its review stage, open the expense, approve it, or decline it with a reason. The claimant can inspect the decision under **Approval history** on the expense. A returned claim can be corrected and resubmitted for a new decision. Finance uses **Preview journal** to inspect the account, debit, credit and currency conversion before choosing **Post to Accounting**.
 
@@ -26,7 +28,7 @@ Approval rechecks the outstanding balance. Withdraw or return a payment to corre
 setting off leaves outstanding reviews in place. Cash returned against an employee advance follows
 its existing process.
 
-To issue an advance, open **Travel advances**, select the employee, a reconcilable employee advance asset, a bank or cash journal and the disbursement account. **Issue advance** records the transfer. The claimant selects the advance on an employee-paid expense. Posting uses the open advance first, and any excess becomes an employee payable.
+To issue an advance, open **Travel advances**, select the employee, a reconcilable employee advance asset, a bank or cash journal and the disbursement account. **Issue advance** records the transfer. The claimant selects the advance on an employee-paid expense. Posting uses the open advance first, and any excess becomes an employee payable. When earlier claims have used the whole advance, the full claim becomes payable.
 
 For an advance of 1,000,000 and a receipt of 800,000, the advance shows 200,000 outstanding. Create a cash return against the advance for 200,000 and choose **Post and reconcile**. The remaining balance becomes zero. Advance age counts calendar days while a balance remains outstanding.
 
@@ -38,7 +40,7 @@ Finance can reverse posted payments and cash returns from their source. Reverse 
 
 **Reporting → Expense analysis** opens the journal-backed pivot. Group posted costs by employee, department at posting, category, project or cost center. Open its underlying journal items to check an amount. Reversals offset the original cost. **Budget versus actual** opens Accounting budget lines, where authorized controllers review plan, actual and availability for the same cost centers.
 
-With Sales installed, Finance opens a posted billable expense and chooses **Release to Sales**. Sales selects a service and a confirmed order for the project's customer. **Add to order** creates a single charge at posted net cost converted to the order currency. **Prepare or open invoice** uses ordinary Sales invoicing, so approved time and other eligible order items can appear on the same document. Repeating the action opens the existing invoice. A charge can be withdrawn before invoicing. Use Accounting's customer credit-note workflow for billed corrections.
+With Sales installed, Finance opens a posted billable expense and chooses **Release to Sales**. Sales selects a service and a confirmed order for the project's customer. **Add to order** creates a single charge at posted net cost converted to the order currency. If the sales tax of the service is included in its price, the unit price is raised so that the amount before tax equals this cost. **Prepare or open invoice** uses ordinary Sales invoicing, so approved time and other eligible order items can appear on the same document. Repeating the action opens the existing invoice. **Withdraw charge** takes the cost off the order again, so that Finance can release it for another order or service, or reverse the claim. Cancel or delete a draft invoice first. For a posted invoice, post a credit note for the full charge first. The charge of a cancelled order can be withdrawn too.
 
 For cost centers, projects and other dimensions on the same receipt, see [Multidimensional analytic accounting](analytic-dimensions.md).
 

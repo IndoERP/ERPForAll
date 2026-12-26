@@ -4,7 +4,10 @@ category = "Manufacturing"
 author = "ERPForAll"
 license = "MIT OR Apache-2.0"
 version = "1.1.0"
-required_migrations = ["migrations/1.0.4/post-workorder-minute-precision.sql"]
+required_migrations = [
+    "migrations/1.0.4/post-workorder-minute-precision.sql",
+    "migrations/1.1.0/post-planned-quantity-precision.sql",
+]
 application = true
 icon = "lucide:factory"
 depends = ["base", "web", "stock", "web_gantt"]

@@ -222,11 +222,13 @@ pub struct ProductTemplate {
     )]
     pub attribute_line_ids: Vec<RecId>,
 
-    /// Values of the attribute lines, each with its extra price.
+    /// Values of the attribute lines, each with its extra price. Values of an attribute that never
+    /// creates variants are left out: no variant has them, so nothing charges their extra price.
     #[field(
         one2many,
         comodel = "product.template.attribute.value",
         inverse_name = "product_tmpl_id",
+        domain = [("attribute_id.create_variant", "!=", "no_variant")],
         string = "Extra Prices"
     )]
     pub attribute_value_ids: Vec<RecId>,

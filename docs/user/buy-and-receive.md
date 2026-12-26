@@ -24,7 +24,7 @@ This chapter covers the end-to-end **Procure-to-Pay** workflow in ERPForAll—fr
 * **Purchase User**: Creates RFQs, manages product lines, and confirms orders within the company approval threshold.
 * **Purchase Administrator**: Approves orders exceeding the double-approval threshold (**Approve Order**), locks/unlocks confirmed orders, and configures Purchase Settings.
 * **Inventory User**: Validates incoming receipts and backorders under **Inventory → Operations → Receipts**.
-* **Accounting User**: Creates draft vendor bills from confirmed purchase orders, sets the **Bill Date**, posts bills to the Purchase journal, and registers vendor payments.
+* **Accounting User**: Sets the **Bill Date**, posts bills to the Purchase journal, and registers vendor payments. Creating a bill from a purchase order also needs the **Purchase User** role.
 
 <a id="request-quotation"></a>
 ## Creating a Request for Quotation (RFQ)
@@ -33,6 +33,7 @@ This chapter covers the end-to-end **Procure-to-Pay** workflow in ERPForAll—fr
 2. Select the **Vendor** (to browse your supplier directory directly, open **Purchase → Orders → Vendors**, which activates the **Vendors** filter chip by default) and check **Order Deadline**, **Expected Arrival**, **Currency**, and **Buyer**.
 3. Under the **Products** tab, click **Add a line** and choose the product, **Quantity**, **Unit**, **Unit Price** (auto-filled when a Vendor Pricelist matches), and **Taxes**.
 4. Click **Save**. ERPForAll assigns a purchase sequence number (for example, `PO00023`) and computes untaxed, tax, and grand totals.
+5. Click **Send by Email** to send the request to the vendor with its PDF. Check the address and the text first. A confirmed order can be sent the same way.
 
 <a id="confirm-and-approve"></a>
 ## Confirming and Approving the Purchase Order
@@ -46,6 +47,8 @@ This chapter covers the end-to-end **Procure-to-Pay** workflow in ERPForAll—fr
 <a id="receive-goods"></a>
 ## Receiving Goods and Handling Partial Backorders
 
+To have the vendor reminded, tick **Ask Confirmation** under **Other Info** on the order and set **Days Before Receipt**. Once the order is confirmed, ERPForAll emails the vendor once when that day comes, unless the goods are already in. **Reminder** sends it at once. The vendor needs an email address.
+
 When the vendor agrees on another day, change **Expected Arrival** on the order line. The open receipt moves with it, and the vendor's **On-Time Delivery** rate counts against the new day.
 
 When goods arrive at the receiving dock:
@@ -56,6 +59,8 @@ When goods arrive at the receiving dock:
 4. When received quantity is less than planned demand, the **Remaining demand** dialog prompts you to:
    * **Create Backorder**: Generates a linked open receipt for the remaining `4` units (`Back Order of Main/IN/...`).
    * **Close Remaining Demand / No Backorder**: Closes the receipt at `6` units without expecting further delivery.
+
+   When your warehouse receives in two or three steps, you can put the `6` units away at once. The transfer to stock keeps the other `4` open until they arrive.
 5. Return to the Purchase Order: **Received Qty** reflects `6`, and once the backorder receipt is validated for the remaining `4` units, **Received Qty** updates to `10` and the billing status becomes **Waiting Bills**.
 
 ![When receiving fewer items than ordered, the Remaining demand dialog lets you create a linked backorder receipt for the balance.](../assets/user-manual/purchasing/backorder-dialog.webp)
@@ -78,7 +83,7 @@ If received goods are damaged or rejected after validation:
 1. Open the completed **Receipt** (`Done`) from the Purchase Order's **Receipt** smart button and click **Return**.
 2. ERPForAll creates a reverse outgoing transfer (`Return of Main/IN/...` from `Main/Stock` to `Vendors`).
 3. Click **Return All** to fill all received quantities at once, or enter a partial return **Demand** quantity on the move line (for example, `1` unit), then click **Confirm** and **Validate** to ship the returned items out of stock.
-4. Record a matching **Vendor Refund / Credit Note** in Accounting if the vendor bill was already posted.
+4. If the vendor bill was already posted, open it, click **Credit Note** and choose **Partial Refund**. Keep only the returned units and click **Confirm**. A refund typed under **Vendors → Refunds** is not linked to the order, so the order stays at **Waiting Bills**.
 
 <a id="handle-failure"></a>
 ## Troubleshooting Purchasing & Receipts
@@ -87,6 +92,9 @@ If received goods are damaged or rejected after validation:
 * **Warehouse Configuration Error on PO Confirmation**: Ensure the company has an active warehouse with a valid incoming operation type configured under **Inventory → Configuration → Warehouses** and **Operation Types**.
 * **Changing the Quantity of a Confirmed Order**: Change the quantity on the order line and save. The open **Receipt** follows; if it is already done, ERPForAll creates another one for the extra units. Order other products on a new request for quotation.
 * **Receipt Cancelled by Mistake**: Click **Create Receipt** on the confirmed order to receive the goods that are neither received nor on an open receipt. After **Cancel** and **Set to Draft**, confirming the order again creates a new receipt.
+* **Vendor's Order Number**: Enter it in **Vendor Reference**, also after the order was confirmed.
+* **One Line Billed Too High**: The other lines can still be billed with **Bill Remaining**. Correct the draft bill, or use **Credit Note** on the posted one, for the units above the receipt.
+* **One Vendor Invoice for Several Orders**: Create a bill from each order, enter the same vendor invoice number on each, and add the other bills to the **Register Payment** dialog of one of them.
 * **Short-Receipt Billing**: When **Received Quantities** control is enabled, ERPForAll bills only the quantities actually validated on warehouse receipts. Validate pending backorders before billing the remainder.
 
 For a complete worked walkthrough from Blanket Agreement and Alternative RFQs through backorders, 3-way billing, payment, and returns, see [Purchasing Full-Cycle Example: Procure-to-Pay End-to-End](purchasing-full-cycle-example.md).

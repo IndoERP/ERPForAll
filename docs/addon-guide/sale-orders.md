@@ -127,6 +127,7 @@ lead time (create clears them); the lead time is zero or more.
 | `price_unit` | From the order's pricelist, else the product's sales price; editable (see below). |
 | `discount`, `tax_ids` | Discount in percent; the taxes (see below). |
 | `price_subtotal`, `price_tax`, `price_total` | Computed amounts in the order currency; never written by a client. |
+| `price_subtotal_cc`, `margin_cc`, `product_qty` | The subtotal and the margin in the company currency at the order's stored rate, and the quantity in the product's own unit, for reports that add lines of several orders. |
 | `qty_delivered_method`, `qty_delivered` | `manual` in `sale`: the delivered quantity is entered by hand. |
 | `invoice_policy` | The product's `invoice_policy`, else the company's `sale_invoice_policy`; `order` on a discount line (no product and a negative unit price). |
 | `qty_invoiced`, `qty_to_invoice` | Signed quantity from linked draft and posted customer invoices and credit notes; to invoice is the ordered or delivered quantity less the invoiced one, on a confirmed order only. |
@@ -138,8 +139,8 @@ On the order: `order_line`, `invoicing_closed` (`action_close_invoicing` on conf
 `partial`, `full`).
 
 The derived line fields (`state`, `company_id`, `order_partner_id`, `salesman_id`, `is_downpayment`,
-`loyalty_*`, `qty_delivered_method`, `qty_invoiced`, `qty_to_invoice`, `invoice_status`) are refused on
-create and write for every caller, also with sudo, through the order's `order_line` commands and as
+`loyalty_*`, `qty_delivered_method`, `qty_invoiced`, `qty_to_invoice`, `invoice_status`, `product_qty`,
+`price_subtotal_cc`, `margin_cc`) are refused on create and write for every caller, also with sudo, through the order's `order_line` commands and as
 `default_<field>` context keys. A line is not added to a cancelled or locked order, not changed on a
 cancelled one, and not deleted from either. An addon that bills work agreed before the lock (released hours,
 a rebilled expense) creates its line between two calls of `order_ops::swap_lock` and removes the quantity
@@ -195,7 +196,8 @@ A coupon line (`loyalty_code` is set) gives its points back to its card once: wh
 coupon is deleted or set to quantity 0, or when its order is cancelled or deleted. Its quantity takes
 no other value, it is not copied with its order, and `action_draft` deletes the lines of a card from a
 cancelled order. `_confirmation_error_message` checks the minimum, the customer and the size of the
-discount again.
+discount again, also against the goods with the same taxes. A customer who signs online is then only
+told to contact the salesperson.
 
 A customer invoice product line can supply `sale_line_id` when created or edited in draft.
 Sales stores its source in `sale.invoice.item`, unique per invoice item. The link contributes
@@ -212,7 +214,7 @@ addons override with `#[compute(override)]`.
 
 On the order: `pricelist_id` (none: the products' sales prices; not changed once confirmed),
 `currency_id` (the pricelist's, else the company's), `currency_rate` (company currency to order
-currency on the order day, latest rate strictly before it), `fiscal_position_id` (computed from the
+currency on the order day, latest rate strictly before it, 12 decimals), `fiscal_position_id` (computed from the
 customer and delivery address with `account.fiscal.position._get_fiscal_position` in the order's
 company, editable), and `amount_untaxed`, `amount_tax`, `amount_total`.
 
@@ -224,10 +226,14 @@ company, editable), and `amount_untaxed`, `amount_tax`, `amount_total`.
   (`purchase_price`). The price the line was priced at is kept in `technical_price_unit`; a typed price keeps
   the technical price sent with it, so it counts as set by hand. A later change of product, unit or
   quantity prices the line again unless the same write gives a price, its price differs from
-  `technical_price_unit` (set by hand), it has an invoiced quantity, or it is a down payment. A
-  pricelist change within one currency keeps hand-set prices and prices the other lines again; a
-  pricelist in another currency prices every product line again and converts the prices of lines
-  without product and of optional products not yet added. The rule's minimum quantity is read in the product's unit, the line's quantity rounded at the Product Unit precision.
+  `technical_price_unit` (set by hand), it has an invoiced quantity, or it is a down payment. On a
+  quotation, a new pricelist or order date within one currency keeps hand-set prices and prices the
+  other lines again; a new currency prices every product line again and converts the prices of lines
+  without product. Optional products not yet added follow in the same way: a price that is not the one
+  of the former pricelist and date counts as set by hand, and is converted to a new currency.
+  `action_update_prices` gives product lines and these options the list price, whoever set theirs.
+  A copy of an order keeps the prices, and hand-set ones stay hand-set; it has no down payments.
+  The rule's minimum quantity is read in the product's unit, the line's quantity rounded at the Product Unit precision.
 - **The form.** A new quotation starts with the active company (`default_get`) and a new line does
   not need a typed description: it takes the product's (an empty or null description counts as not
   typed). A new line created without `tax_ids` takes the product's taxes; a given set, the empty one
@@ -236,16 +242,24 @@ company, editable), and `amount_untaxed`, `amount_tax`, `amount_total`.
   form shows them read-only.
 - **Taxes.** Not given: the product's `taxes_id` of the order company or a parent; for a line without
   product and display type, the company's `account_sale_tax_id`; then mapped with the order's fiscal
-  position (`map_tax`). A new product takes its taxes again unless they are given.
+  position (`map_tax`). A new product takes its taxes again unless they are given. So does a new fiscal
+  position of a quotation, chosen or found from a new customer or delivery address: its product lines
+  take their taxes again, also taxes changed by hand; a line without product takes those of the
+  products that were taxed like it (a discount on them), else the company's; a line without taxes
+  stays without. A confirmed order keeps its taxes.
+- **One save.** `write` applies the header first and the commands of `order_line` and
+  `sale_order_option_ids` after it, so prices and taxes given with a new pricelist, date or fiscal
+  position stay. The form shows the same prices and taxes before it is saved.
 - **Amounts.** `erp_addon_account::tax::compute` on price, quantity, discount and taxes, rounded per
   line in the order currency; the order sums its lines. A group of taxes and a reverse-charge tax are
   refused by name, as on invoices; the company's "round globally" choice is not applied yet.
 - **Derived fields.** `amount_*`, `currency_id` and `currency_rate` of the order, and
   `price_subtotal`, `price_tax`, `price_total`, `technical_price_unit` and `currency_id` of a line,
   are refused on `create` and `write`, also as `default_<field>` context keys and inside `order_line`
-  commands; `technical_price_unit` is accepted on a line `create` only, where it tells an untouched
-  price from a typed one (an untouched price is replaced by the computed one, a typed price keeps it,
-  so the line counts as priced by hand).
+  commands; `technical_price_unit` is accepted with the fields a line form changes together
+  (`price_unit`, product, unit, quantity), where it tells a price the form proposed from a typed one:
+  a `price_unit` equal to it is replaced by the computed price, a different one is kept with it, so
+  the line counts as priced by hand.
 
 <a id="screens"></a>
 ## Screens, menus and the Sales application
@@ -341,6 +355,9 @@ delivered (without returns) and what is on an open transfer, gets a transfer. A 
   the same for goods whose transfer was cancelled or closed short.
 - Setting a cancelled order back to a quotation detaches its lines from the cancelled transfers, and
   the next confirmation creates a new transfer. The cancelled ones stay listed on the order.
+- A later step of a staged warehouse reserves and moves at most what the step before it finished. The
+  rest stays on a backorder in state `waiting` until more arrives. When the step before it is closed
+  short, the open demand behind it is reduced to what arrived, or cancelled when nothing is left.
 - A new delivery address or promised date is written to the open transfers of the order. An address
   with another customer location is refused while a transfer to the old location is open.
 
