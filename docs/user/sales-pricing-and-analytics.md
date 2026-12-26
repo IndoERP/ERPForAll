@@ -52,9 +52,11 @@ Commercial teams use **Pricelists**, **Discounts & Loyalty**, **Quotation Templa
 
 Open **Sales → Reporting** to review commercial performance from three perspectives:
 
-1. **Sales Report**: Dynamic hierarchical report summarizing confirmed sales by customer and order with period filters, comparisons, drill-down to individual orders, and PDF/XLSX export. Foreign-currency orders convert at each order's stored exchange rate and round per order in the company currency so detail rows, customer subtotals, and the grand total always agree.
-2. **Sales by Product**: Breaks down confirmed sales and open quotations per product—including **Qty**, **Untaxed**, **Margin**, and **`Margin %`** reconciled directly with **Sales Report**—so merchandising and operations can track top sellers, profitability, and pipeline demand.
-3. **Sales Pivot & Graph (`Sales Analysis`)**: Interactive multidimensional **List**, **Pivot**, and **Graph** views (Bar, Line, and Pie charts with clean rotated X-axis labels) for slicing revenue, quantities, and margins by salesperson, sales team, customer, product, or month.
+1. **Sales Report**: Dynamic hierarchical report summarizing confirmed sales by customer and order with period filters, drill-down to individual orders, and PDF/XLSX export. Quotations and cancelled orders are left out. Foreign-currency orders convert at each order's stored exchange rate and round per order in the company currency so detail rows, customer subtotals, and the grand total always agree.
+2. **Sales by Product**: Breaks down confirmed sales and open quotations per product—including **Qty**, **Untaxed**, **Margin**, and **`Margin %`**—with comparisons between periods, so merchandising and operations can track top sellers, profitability, and pipeline demand. It counts the same confirmed orders as **Sales Report**, on the same order date. Foreign-currency orders are rounded per line here and per order there, so the two totals can differ by a few cents.
+3. **Sales Pivot & Graph (`Sales Analysis`)**: Interactive multidimensional **List**, **Pivot**, and **Graph** views (Bar, Line, and Pie charts with clean rotated X-axis labels) for slicing revenue, quantities, and margins by salesperson, sales team, customer, product, or month. Amounts are in the currency of the order's company; select one company when your companies use different currencies.
+
+Every quantity is in the product's own unit: a carton of 24 counts as 24 pieces. Only the **List** view shows the quantity and the amount as they are on the order.
 
 ![The Sales Report summarizes total sales by customer with period filters, order drill-down, and export options.](../assets/user-manual/sales/sales-report.webp)
 

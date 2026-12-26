@@ -71,9 +71,11 @@ To solicit competitive bids from multiple suppliers for the same requirement:
 
 Open **Purchase → Reporting** to monitor procurement performance across three built-in views:
 
-* **Purchase Report**: Dynamic hierarchical report summarizing total spend by vendor and purchase order with period filters, comparisons, drill-down, and PDF/XLSX export. Foreign-currency purchase orders convert at each order's stored exchange rate and round per order in the company currency so detail rows, vendor subtotals, and the grand total match accurately.
-* **Purchases by Product**: Tracks **Ordered**, **Received**, **Billed**, and **Untaxed** totals per product to highlight open receiving or billing backlogs.
-* **Purchase Pivot & Graph**: Interactive **List**, **Pivot**, and **Graph** analysis for slicing spend by vendor, buyer, product category, order date, or status.
+* **Purchase Report**: Dynamic hierarchical report summarizing total spend by vendor and purchase order with period filters, drill-down, and PDF/XLSX export. Foreign-currency purchase orders convert at each order's stored exchange rate and round per order in the company currency so detail rows, vendor subtotals, and the grand total match accurately.
+* **Purchases by Product**: Tracks **Ordered**, **Received**, **Billed**, and **Untaxed** totals per product, with comparisons between periods, to highlight open receiving or billing backlogs. Foreign-currency orders are rounded per line here and per order in **Purchase Report**, so the two totals can differ by a few cents.
+* **Purchase Pivot & Graph**: Interactive **List**, **Pivot**, and **Graph** analysis for slicing spend by vendor, product, order, or company. Select one company when your companies use different currencies.
+
+All three count confirmed purchase orders only. Requests for quotation, orders waiting for a manager's approval, and cancelled orders are left out. Amounts are in the company currency and quantities in the product's own unit: a carton of 24 counts as 24 pieces. Only the **List** view shows both as they are on the order.
 
 ![The Purchase Report rolls up total procurement spend by vendor and order with interactive filtering and export.](../assets/user-manual/purchasing/purchase-report.webp)
 
