@@ -161,6 +161,7 @@ pub async fn check(tx: &mut Transaction, currency: i64) {
             }
             an_adjustment_pays_only_its_inputs(tx, &office, &leaver, &colleague).await;
             departed_employees_are_paid_until_the_last_day(tx, &office, &leaver, &colleague).await;
+            a_new_contract_stays_on_the_payroll(tx, &office).await;
             Err::<(), _>(Error::user("undo the payroll office"))
         })
         .await
@@ -284,4 +285,66 @@ async fn departed_employees_are_paid_until_the_last_day(
     compute(tx, &july).await;
     assert!(paid(tx, &july, leaver).await.is_empty());
     assert_eq!(paid(tx, &july, colleague).await, [Decimal::from(9_000_000)]);
+}
+
+/// A raise from 16 September: the new contract takes the salary structure over, so the month pays
+/// 15 days of each wage. Without a structure the batch stops and names the employee.
+async fn a_new_contract_stays_on_the_payroll(tx: &mut Transaction, office: &Office) {
+    let raised = office.person(tx, "Raised in September").await;
+    office
+        .contract(tx, &raised, day(1, 1), Some(day(9, 15)), 10_000_000)
+        .await;
+    let contract = create(
+        tx,
+        "hr.employee.version",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Raise".into()))
+            .set_cell("employee_id", Cell::Id(raised.int().unwrap()))
+            .set_cell("date_start", Cell::Date(day(9, 16)))
+            .set_cell("wage", Cell::Decimal(Decimal::from(12_000_000))),
+    )
+    .await;
+    let structure = Cell::Id(office.structure);
+    assert_eq!(
+        contract.cell(tx, "payroll_structure_id").await.unwrap(),
+        structure
+    );
+    contract
+        .write(
+            tx,
+            RawVals::new().set_cell("payroll_structure_id", Cell::Null),
+        )
+        .await
+        .unwrap();
+    // a contractor who never was on the payroll does not stop it
+    let contractor = office.person(tx, "Contractor").await;
+    let outside = office
+        .contract(tx, &contractor, day(1, 1), None, 1_000_000)
+        .await;
+    outside
+        .write(
+            tx,
+            RawVals::new().set_cell("payroll_structure_id", Cell::Null),
+        )
+        .await
+        .unwrap();
+    let september = office.batch(tx, "regular", day(9, 1), day(9, 30)).await;
+    let error = refused(tx, &september).await;
+    assert!(
+        error.contains("Raised in September") && !error.contains("Contractor"),
+        "{error}"
+    );
+    contract
+        .write(
+            tx,
+            RawVals::new().set_cell("payroll_structure_id", structure),
+        )
+        .await
+        .unwrap();
+    compute(tx, &september).await;
+    assert_eq!(
+        paid(tx, &september, &raised).await,
+        [Decimal::from(5_000_000), Decimal::from(6_000_000)]
+    );
+    assert!(paid(tx, &september, &contractor).await.is_empty());
 }

@@ -361,7 +361,7 @@ pub struct ContractParameter {
     pub amount: Decimal,
 }
 
-erp_sdk::model_ref!(Contract = "hr.employee.version");
+erp_sdk::model_ref!(pub(crate) Contract = "hr.employee.version");
 erp_sdk::model_ref!(pub(crate) Employee = "hr.employee");
 
 #[extend(Contract, addon = "hr_payroll")]

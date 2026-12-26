@@ -205,6 +205,76 @@ impl Employee {
     }
 }
 
+#[methods(Contract, addon = "hr_payroll")]
+impl Contract {
+    /// A new contract keeps the salary structure of the employee's latest one. An HR officer does
+    /// not see that field, so nobody would notice that payroll leaves the new contract out.
+    #[method(override)]
+    async fn create(
+        this: &RecordSet<Contract>,
+        tx: &mut Transaction,
+        vals: Vec<RawVals>,
+        sup: Super,
+    ) -> Result<Records> {
+        let unset: Vec<bool> = vals
+            .iter()
+            .map(|row| !row.contains("payroll_structure_id"))
+            .collect();
+        let created: Records = sup.call(tx, this.as_records(), (vals,)).await?;
+        if !unset.contains(&true) {
+            return Ok(created);
+        }
+        let system = this.env().sudo(true);
+        let fields = ["id", "employee_id", "company_id", "payroll_structure_id"];
+        let rows = created
+            .with_env(system.clone())
+            .read_with(tx, &fields, Load::Raw)
+            .await?;
+        let missing: Vec<&Row> = rows
+            .iter()
+            .zip(unset)
+            .filter(|(row, unset)| *unset && optional_id(row, "payroll_structure_id").is_none())
+            .map(|(row, _)| row)
+            .collect();
+        let employees = missing
+            .iter()
+            .filter_map(|row| optional_id(row, "employee_id"))
+            .collect::<BTreeSet<_>>();
+        let earlier = system
+            .records("hr.employee.version")?
+            .search(
+                tx,
+                &Domain::from_json(&json!([
+                    ["employee_id", "in", employees],
+                    ["payroll_structure_id", "!=", false]
+                ]))?,
+            )
+            .await?
+            .read_with(tx, &fields, Load::Raw)
+            .await?;
+        for row in missing {
+            // the latest contract comes first
+            let latest = earlier.iter().find(|known| {
+                known.get("employee_id") == row.get("employee_id")
+                    && known.get("company_id") == row.get("company_id")
+            });
+            if let Some(structure) =
+                latest.and_then(|known| optional_id(known, "payroll_structure_id"))
+            {
+                system
+                    .records("hr.employee.version")?
+                    .browse([id(row, "id")?])?
+                    .write(
+                        tx,
+                        RawVals::new().set_cell("payroll_structure_id", Cell::Id(structure)),
+                    )
+                    .await?;
+            }
+        }
+        Ok(created)
+    }
+}
+
 struct EmployeePay {
     contract: i64,
     employee: i64,
@@ -267,6 +337,53 @@ async fn employee_names(tx: &mut Transaction, env: &Env, domain: Json) -> Result
     }
     Ok((!found.is_empty()).then_some(names))
 }
+/// A contract without a salary structure is outside payroll. When the same employee has a structure
+/// on another contract, the field was forgotten and part of the pay would be missing.
+async fn refuse_contracts_without_structure(
+    tx: &mut Transaction,
+    env: &Env,
+    company: i64,
+    first: Date,
+    last: Date,
+) -> Result<()> {
+    let unpaid = rows(
+        tx,
+        env,
+        "hr.employee.version",
+        json!([
+            ["company_id", "=", company],
+            ["state", "in", ["running", "expired"]],
+            ["date_start", "<=", last.to_string()],
+            ["payroll_structure_id", "=", false],
+            "|",
+            ["date_end", "=", false],
+            ["date_end", ">=", first.to_string()]
+        ]),
+        &["employee_id"],
+    )
+    .await?
+    .iter()
+    .map(|row| id(row, "employee_id"))
+    .collect::<Result<BTreeSet<_>>>()?;
+    if unpaid.is_empty() {
+        return Ok(());
+    }
+    let forgotten = json!([
+        ["id", "in", unpaid],
+        ["active", "in", [true, false]],
+        [
+            "version_ids",
+            "any",
+            [["payroll_structure_id", "!=", false]]
+        ]
+    ]);
+    if let Some(names) = employee_names(tx, env, forgotten).await? {
+        return Err(Error::validation(format!(
+            "These employees have a contract in this period without a salary structure: {names}. Set the Salary structure on that contract, or choose a Structure on the batch to pay only that structure."
+        )));
+    }
+    Ok(())
+}
 async fn load_contracts(
     tx: &mut Transaction,
     run: &Records,
@@ -284,7 +401,8 @@ async fn load_contracts(
         ["date_end", "=", false],
         ["date_end", ">=", first.to_string()]
     ]);
-    if let Some(scope) = optional_id(header, "structure_id") {
+    let scope = optional_id(header, "structure_id");
+    if let Some(scope) = scope {
         domain
             .as_array_mut()
             .ok_or_else(|| Error::invariant("Invalid payroll filter."))?
@@ -313,6 +431,9 @@ async fn load_contracts(
             .as_array_mut()
             .ok_or_else(|| Error::invariant("Invalid payroll filter."))?
             .push(json!(["employee_id", "in", corrected]));
+    }
+    if scope.is_none() && !adjustment {
+        refuse_contracts_without_structure(tx, run.env(), company, first, last).await?;
     }
     let mut pay = Vec::new();
     let mut open_ended = BTreeSet::new();
