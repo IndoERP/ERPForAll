@@ -205,7 +205,26 @@ fn conversion_respects_approved_demand_and_restores_only_an_open_request() {
         )
         .await
         .unwrap();
+        // Both buyers have seen the full quantity. Services draw no stock numbers and there is
+        // no budget, so the request itself must protect the quantity across their two orders.
+        tx.commit().await.unwrap();
+        let mut stale = orm.begin(SUPERUSER_ID).await.unwrap();
+        let other = competing.with_env(stale.env().with_company(company).unwrap());
+        assert_eq!(
+            other.cell(&mut stale, "state").await.unwrap(),
+            Cell::Str("draft".into())
+        );
         let _: () = first.call(&mut tx, "button_confirm", ()).await.unwrap();
+        tx.commit().await.unwrap();
+        let retry = other
+            .call::<_, ()>(&mut stale, "button_confirm", ())
+            .await
+            .unwrap_err();
+        assert_eq!(retry.sqlstate(), Some("40001"), "{retry}");
+        stale.rollback().await.unwrap();
+        drop(stale);
+
+        // Retrying with a fresh snapshot sees the three units now ordered.
         let err = competing
             .call::<_, ()>(&mut tx, "button_confirm", ())
             .await

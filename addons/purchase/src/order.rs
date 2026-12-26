@@ -1537,6 +1537,16 @@ async fn request_reservations(
     let lines: Vec<i64> = lines.iter().copied().collect();
     let demand =
         crate::request_exposure::load_demand(tx, env, &lines, confirming, cancelling).await?;
+    if !lines.is_empty() {
+        // Locking alone would let two buyers count the same unconsumed request quantity from
+        // their respective snapshots when no budget or stock posting serializes them.
+        tx.execute(
+            "UPDATE purchase_request SET write_date=write_date WHERE id IN (
+                SELECT request_id FROM purchase_request_line WHERE id=ANY($1))",
+            &[&lines],
+        )
+        .await?;
+    }
     Ok(demand.into_iter().map(|s| s.reservation).collect())
 }
 

@@ -277,8 +277,8 @@ pub(super) async fn load_demand(
         .browse(line_ids.iter().copied())?
         .check_access(tx, Operation::Read)
         .await?;
-    // Separate commands: a worker which waited on the lock must take a new READ COMMITTED
-    // snapshot to see the quantities confirmed by the preceding worker.
+    // Take the locks in request order. A change in the orders also writes these headers in
+    // request_reservations, so an older REPEATABLE READ snapshot will have to retry.
     tx.query("SELECT r.id FROM purchase_request r WHERE r.id IN (SELECT request_id FROM purchase_request_line WHERE id=ANY($1::int8[])) ORDER BY r.id FOR UPDATE", &[&line_ids]).await?;
     let rows = tx.query("SELECT l.id::int8, r.name::text, r.company_id::int8, r.currency_id::int8, r.date, r.state::text,
                 l.product_id::int8, l.uom_id::int8, l.product_qty, l.price_unit, l.analytic_account_id::int8,
