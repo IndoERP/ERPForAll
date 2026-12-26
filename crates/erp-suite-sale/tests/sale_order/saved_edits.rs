@@ -116,23 +116,30 @@ async fn shown(
     })
 }
 
-/// The taxes an onchange answers as the command that sets them; the answer links every tax.
-fn taxes_after(commands: &Value) -> Value {
+/// Apply the links and removals from an onchange to the taxes still in the form.
+fn taxes_after(ids: &mut Vec<i64>, commands: &Value) -> Value {
     let Value::List(commands) = commands else {
         panic!("invalid tax commands {commands:?}")
     };
-    let ids = commands.iter().filter_map(|command| match command {
-        Value::List(command) => match &command[..] {
-            [Value::Int(4), id, ..] => Some(id.clone()),
-            [Value::Int(5), ..] => None,
+    for command in commands.iter() {
+        let Value::List(command) = command else {
+            panic!("invalid tax command {command:?}")
+        };
+        match &command[..] {
+            [Value::Int(3), Value::Int(id), _] => ids.retain(|other| other != id),
+            [Value::Int(4), Value::Int(id), _] => {
+                if !ids.contains(id) {
+                    ids.push(*id);
+                }
+            }
+            [Value::Int(5), ..] => ids.clear(),
             other => panic!("unexpected tax command {other:?}"),
-        },
-        other => panic!("invalid tax command {other:?}"),
-    });
+        }
+    }
     Value::list([Value::list([
         Value::Int(6),
         Value::Int(0),
-        Value::list(ids.collect::<Vec<_>>()),
+        Value::list(ids.iter().copied().map(Value::Int)),
     ])])
 }
 
@@ -169,6 +176,7 @@ async fn edit(
         values.insert(field.into(), value);
         spec = spec.field(field);
     }
+    let mut tax_ids = taxes(tx, line).await;
     let mut sent = BTreeMap::new();
     for (field, value) in changes {
         values.insert(field.into(), value.clone());
@@ -185,7 +193,7 @@ async fn edit(
         };
         for (name, value) in set.iter() {
             let value = if name == "tax_ids" {
-                taxes_after(value)
+                taxes_after(&mut tax_ids, value)
             } else {
                 value.clone()
             };
@@ -285,6 +293,7 @@ fn an_edited_line_is_saved_as_its_form_shows_it() {
         let seen = edit(tx, &quotation, &line, back).await;
         assert_eq!(seen, [dec("90"), dec("900")]);
         assert_eq!(price(tx, &line).await, dec("90"));
+        assert!(taxes(tx, &line).await.is_empty());
         assert_eq!(totals(tx, &quotation).await, sums(["900", "0", "900"]));
 
         // a price typed before stays with a new quantity and gives way to a new product
