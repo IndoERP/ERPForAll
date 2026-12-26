@@ -325,9 +325,11 @@ async fn route(
     }
     // Purchase serializes all line mutations on the same header lock. Include addons'
     // stored line and header data (including receiving warehouse), tax links and FX basis.
+    // Sending an unchanged RFQ to the vendor only moves its state and the audit stamps.
     let rows = tx.query(
-        "SELECT o.name, c.name, encode(sha256(convert_to(jsonb_build_array(to_jsonb(o), $2::jsonb,
-            (SELECT jsonb_agg(jsonb_build_array(to_jsonb(l),
+        "SELECT o.name, c.name, encode(sha256(convert_to(jsonb_build_array(
+            to_jsonb(o) - ARRAY['state','write_date','write_uid'], $2::jsonb,
+            (SELECT jsonb_agg(jsonb_build_array(to_jsonb(l) - ARRAY['write_date','write_uid'],
                 (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id)
                  FROM account_tax_purchase_order_line_rel a JOIN account_tax t ON t.id=a.account_tax_id
                  WHERE a.purchase_order_line_id=l.id)) ORDER BY l.id)
