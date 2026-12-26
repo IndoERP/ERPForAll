@@ -623,7 +623,7 @@ fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
 }
 
 #[test]
-fn consent_keeps_the_latest_decision() {
+fn consent_keeps_the_latest_decision_and_events_count_on_the_company_day() {
     run(async {
         let world = World::new().await;
         world.relay(Mode::Accept);
@@ -726,6 +726,18 @@ fn consent_keeps_the_latest_decision() {
         assert_eq!(world.count(SUBSCRIBED, asked).await, 0);
 
         // The opt-out link of an email also withdraws a consent that was renewed after it.
+        let mut tx = erp_testkit::begin_audited_fixture(&world.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        // This company's calendar day differs from the UTC day at every hour of a test run.
+        tx.execute(
+            "UPDATE res_company SET tz=CASE WHEN extract(hour FROM now() AT TIME ZONE 'UTC')>=10
+                THEN 'Pacific/Kiritimati' ELSE 'Pacific/Pago_Pago' END WHERE id=$1::bigint",
+            &[&world.company],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
         world
             .press(world.author, campaign, "action_schedule")
             .await
@@ -750,8 +762,9 @@ fn consent_keeps_the_latest_decision() {
         assert_eq!(
             world
                 .count(
-                    "SELECT count(*) FROM mailing_performance p
-                      WHERE p.mailing_id=$1::bigint AND p.sent_count=1 AND p.unsubscribed_count=1",
+                    "SELECT count(*) FROM mailing_performance p JOIN res_company c ON c.id=p.company_id
+                      WHERE p.mailing_id=$1::bigint AND p.sent_count=1 AND p.unsubscribed_count=1
+                        AND p.date=(now() AT TIME ZONE c.tz)::date",
                     campaign,
                 )
                 .await,
