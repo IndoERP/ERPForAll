@@ -10,7 +10,7 @@ Link each claimant's employee record to a user, link that user to its contact an
 
 Open **Expenses → My expenses**, create a claim and enter the merchant, receipt date, category, currency and receipt total. The total includes recoverable tax. Select who paid, attach the receipt or choose **Take photo** on a mobile device. Save the draft. With Receipt Recognition installed, review the OCR suggestions and apply the fields after checking them against the original. This uses the local Documents worker and its configured model. Manual entry is available when recognition is unavailable.
 
-**Possible duplicate** appears on a claim when another claim that you may read has the same date, merchant, currency and total. Compare the receipts before you approve or post it.
+**Possible duplicate** appears on a claim when another claim that you may read has the same date, merchant, currency and total. Compare the receipts before you approve or post it. A draft that was never submitted can be deleted. This also applies to draft advances and payments.
 
 Assign a project for customer work. Employees without a Project role can choose the projects of customers that are visible to the company or that they follow. For management reporting, enter a percentage for each allocation and select one account per applicable dimension, such as cost center, project and region. The percentages across allocation rows must total 100. Select **Bill customer** before submission if Sales should recover the cost. Such a claim needs a project before it can be submitted.
 

@@ -148,6 +148,31 @@ async fn draft(tx: &mut Transaction, r: &Records) -> Result<()> {
     }
     Ok(())
 }
+/// A decision or a journal needs its document. Only a draft that was never submitted may go.
+async fn deletable(tx: &mut Transaction, records: &Records) -> Result<()> {
+    records.check_access(tx, Operation::Unlink).await?;
+    records.lock_for_update(tx, true).await?;
+    for r in records.iter() {
+        if get_state(tx, &r).await?.as_ref() != "draft" {
+            return Err(Error::user(
+                "Only a draft that was never submitted can be deleted. Withdraw or reverse this record instead.",
+            ));
+        }
+    }
+    let reviewed = tx
+        .query(
+            "SELECT 1 FROM ir_approval_request
+             WHERE target_model=$1 AND document_id=ANY($2::bigint[]) LIMIT 1",
+            &[&records.model_name(), &records.ids()],
+        )
+        .await?;
+    if !reviewed.is_empty() {
+        return Err(Error::user(
+            "This draft was submitted before and keeps its approval history, so it cannot be deleted.",
+        ));
+    }
+    Ok(())
+}
 
 #[methods(Expense, addon = "hr_expense")]
 impl Expense {
@@ -297,6 +322,16 @@ impl Expense {
             }
         }
         sup.call(tx, this.as_records(), (vals,)).await
+    }
+    #[method(override)]
+    async fn unlink(this: &RecordSet<Expense>, tx: &mut Transaction, sup: Super) -> Result<()> {
+        let records = this.as_records();
+        deletable(tx, records).await?;
+        for r in records.iter() {
+            owner(tx, &r).await?;
+        }
+        records.related(tx, "split_ids").await?.unlink(tx).await?;
+        sup.call(tx, records, ()).await
     }
     #[method]
     #[rpc(effect=write)]
@@ -572,6 +607,11 @@ impl Advance {
         }
         sup.call(tx, this.as_records(), (vals,)).await
     }
+    #[method(override)]
+    async fn unlink(this: &RecordSet<Advance>, tx: &mut Transaction, sup: Super) -> Result<()> {
+        deletable(tx, this.as_records()).await?;
+        sup.call(tx, this.as_records(), ()).await
+    }
     #[method]
     #[rpc(effect=write)]
     async fn action_issue(this: &RecordSet<Advance>, tx: &mut Transaction) -> Result<Value> {
@@ -621,6 +661,11 @@ impl Settlement {
             }
         }
         sup.call(tx, this.as_records(), (vals,)).await
+    }
+    #[method(override)]
+    async fn unlink(this: &RecordSet<Settlement>, tx: &mut Transaction, sup: Super) -> Result<()> {
+        deletable(tx, this.as_records()).await?;
+        sup.call(tx, this.as_records(), ()).await
     }
     #[method]
     #[rpc(effect=write)]
