@@ -1152,6 +1152,32 @@ async fn applies_when(orm: &Orm, company: i64, rule: &str) {
     tx.commit().await.unwrap();
 }
 
+#[test]
+fn a_vendor_bill_exception_rule_requires_review_without_the_matching_addon() {
+    big_stack(unavailable_match);
+}
+
+async fn unavailable_match() {
+    let (db, installed) = install("account_approvals").await;
+    let b = setup(&installed, false).await;
+    applies_when(
+        &installed,
+        b.company,
+        r#"[["move_type","=","in_invoice"],["purchase_match_status","!=","matched"]]"#,
+    )
+    .await;
+    let orm = policy_orm(&db, &installed).await;
+    let mut tx = begin(&orm, b.accountant).await;
+    let bill = tx.env().records("account.move").unwrap()
+        .create(&mut tx, vec![document(&b, "in_invoice", 100)])
+        .await
+        .unwrap();
+    submit(&mut tx, &bill).await.unwrap();
+    assert_eq!(bill.cell(&mut tx, "state").await.unwrap(), text("draft"));
+    assert_eq!(request(&mut tx, bill.int().unwrap()).await.1, "pending");
+    tx.rollback().await.unwrap();
+}
+
 /// A receipt is a document type of its own. An amount rule without a document type also covers
 /// the entry of a payment, which is posted at once: the refusal says how to correct the rule.
 #[test]

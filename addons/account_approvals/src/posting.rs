@@ -209,8 +209,28 @@ async fn review(
         )
         .await?
     };
+    let mut fingerprint = format!("{digest}/{date}/{home}/{home_amount}");
+    let purchase_match = if kind != "in_invoice" {
+        "not_applicable"
+    } else if tx.has_method(source.model_id(), "_purchase_match_for_approval")
+        && routing::uses_fact(tx, source, "action_post", company, "purchase_match_status").await?
+    {
+        // The receipt or another bill may change between submission and
+        // posting, even when the journal items themselves stay the same.
+        let status = match source.call::<(), Option<bool>>(tx, "_purchase_match_for_approval", ()).await? {
+            Some(true) => "matched",
+            Some(false) => "review",
+            None => "unavailable",
+        };
+        fingerprint.push('/');
+        fingerprint.push_str(status);
+        status
+    } else {
+        "unavailable"
+    };
     let facts = json!({
         "move_type":kind,
+        "purchase_match_status":purchase_match,
         "amount_total":amount.to_string(),
         "company_amount":home_amount.to_string(),
         "partner_id":partner,
@@ -218,7 +238,6 @@ async fn review(
         "currency_id":currency,
         "company_currency_id":home,
     });
-    let fingerprint = format!("{digest}/{date}/{home}/{home_amount}");
     let title = format!(
         "{} #{id} · {amount} {code}",
         match kind {

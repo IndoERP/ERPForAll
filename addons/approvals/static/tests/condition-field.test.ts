@@ -4,6 +4,7 @@ import { MessageServices, type WidgetEnvironment } from "@erpforall/client";
 import { conditionField } from "../src/condition-field.js";
 
 test.each([
+  ["action_post", "applies_when", ["purchase_match_status", "!=", "matched"], "Matched"],
   ["action_post", "applies_when", ["move_type", "=", "out_refund"], "Customer Credit Note"],
   ["action_post", "applies_when", ["move_type", "=", "in_receipt"], "Purchase Receipt"],
   ["action_post", "applies_when", ["move_type", "=", "out_receipt"], "Sales Receipt"],

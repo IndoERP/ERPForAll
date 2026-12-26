@@ -5,6 +5,11 @@ import {
 } from "@erpforall/client";
 
 registerTranslations("id", {
+  "Purchase Match": "Pencocokan pembelian",
+  "Matched": "Sesuai",
+  "Review purchase items": "Tinjau rincian pembelian",
+  "Match unavailable": "Pencocokan tidak tersedia",
+  "Not applicable": "Tidak berlaku",
   "Highest reduction from the pricelist (%)": "Penurunan tertinggi dari daftar harga (%)",
 });
 
@@ -31,7 +36,10 @@ export function conditionTokens(node: ConditionNode): unknown[] {
 const fields: DomainEditorOptions["fields"] = model => {
   const field = (name: string, label: string, kind: "float" | "integer" | "selection" = "float") => ({
     name, label, kind, relation: null, relationField: null, readonly: false, required: false,
-    selection: kind === "selection" ? [
+    selection: name === "purchase_match_status" ? [
+      ["matched", t("Matched")], ["review", t("Review purchase items")],
+      ["unavailable", t("Match unavailable")], ["not_applicable", t("Not applicable")],
+    ] as const : kind === "selection" ? [
       ["out_refund", t("Customer Credit Note")], ["out_invoice", t("Customer Invoice")],
       ["out_receipt", t("Sales Receipt")], ["in_invoice", t("Vendor Bill")], ["in_refund", t("Vendor Credit Note")],
       ["in_receipt", t("Purchase Receipt")], ["entry", t("Journal Entry")],
@@ -48,6 +56,7 @@ const fields: DomainEditorOptions["fields"] = model => {
     field("price_reduction", t("Highest reduction from the pricelist (%)")),
   );
   if (model === "account.move") list.unshift(field("move_type", t("Document type"), "selection"),
+    field("purchase_match_status", t("Purchase Match"), "selection"),
     field("journal_id", t("Journal ID"), "integer"), field("company_currency_id", t("Company currency ID"), "integer"));
   return new Map(list.map(item => [item.name, item]));
 };

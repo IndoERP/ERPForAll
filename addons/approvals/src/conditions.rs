@@ -59,6 +59,16 @@ fn compare(model: &str, term: &Json, facts: Option<&Json>) -> Result<bool> {
                 .ok_or_else(|| Error::validation("Missing accounting document type."))?
                 .cmp(expected)
         }
+        ("account.move", "purchase_match_status") if matches!(op.as_str(), "=" | "!=") => {
+            let status = |data: &Json| match data.as_str() {
+                Some("matched") => Ok("matched"),
+                Some("review") => Ok("review"),
+                Some("unavailable") => Ok("unavailable"),
+                Some("not_applicable") => Ok("not_applicable"),
+                _ => Err(Error::validation("Select a supported purchase match status.")),
+            };
+            status(actual)?.cmp(status(value)?)
+        }
         ("sale.order", "discount" | "price_reduction" | "amount_total")
         | ("account.move" | "purchase.order", "amount_total" | "company_amount") => {
             let expected = amount(value)?;
@@ -170,6 +180,31 @@ mod tests {
         assert!(matches("account.move", &rule("receipt"), None).is_err());
         Ok(())
     }
+    #[test]
+    fn purchase_exceptions_include_bills_that_cannot_be_compared() -> Result<()> {
+        let when = json!([
+            ["move_type", "=", "in_invoice"],
+            ["purchase_match_status", "!=", "matched"]
+        ]);
+        matches("account.move", &when, None)?;
+        for (kind, status, review) in [
+            ("in_invoice", "matched", false),
+            ("in_invoice", "review", true),
+            ("in_invoice", "unavailable", true),
+            ("out_invoice", "not_applicable", false),
+        ] {
+            let facts = json!({"move_type":kind,"purchase_match_status":status});
+            assert_eq!(matches("account.move", &when, Some(&facts))?, review);
+        }
+        let missing = json!({"move_type":"in_invoice"});
+        assert!(matches("account.move", &when, Some(&missing)).is_err());
+        for (op, status) in [("=", "unknown"), (">", "matched")] {
+            let invalid = json!([["purchase_match_status", op, status]]);
+            assert!(matches("account.move", &invalid, None).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn validate_all_branches_and_types() -> Result<()> {
         let fact = json!({"move_type":"out_refund","amount_total":"12.50","currency_id":3});

@@ -43,12 +43,18 @@ pub(super) struct Bill {
 }
 
 impl Bill {
+    pub(super) fn matched(&self) -> bool {
+        !self.cancelled
+            && !self.items.is_empty()
+            && self.items.values().all(|s| *s == Advice::Matched)
+    }
+
     pub(super) fn summary(&self) -> &'static str {
         if self.cancelled {
             "Cancelled bill"
         } else if self.items.is_empty() {
             "No bill items"
-        } else if self.items.values().all(|s| *s == Advice::Matched) {
+        } else if self.matched() {
             "Matched"
         } else {
             "Review purchase items"
