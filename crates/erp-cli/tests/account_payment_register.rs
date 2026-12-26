@@ -754,6 +754,27 @@ async fn refusals_body() {
     .await
     .unwrap();
     refused(pay(&zero, &mut tx).await.unwrap_err(), "more than zero");
+    // the client creates the dialog with the documents and the typed zero in one call
+    let made = all_payments(&mut tx, company).await.len();
+    let typed = dialog(
+        &mut tx,
+        company,
+        &[&bill],
+        RawVals::new()
+            .set_cell("amount", Cell::Decimal(num("0.00")))
+            .set_cell("payment_difference_handling", text("reconcile"))
+            .set_cell("writeoff_account_id", Cell::Id(b.income)),
+    )
+    .await;
+    assert_eq!(decimal(&typed, &mut tx, "amount").await, num("0"));
+    assert_eq!(
+        decimal(&typed, &mut tx, "payment_difference").await,
+        num("100")
+    );
+    refused(pay(&typed, &mut tx).await.unwrap_err(), "more than zero");
+    assert_eq!(all_payments(&mut tx, company).await.len(), made);
+    assert_eq!(string(&bill, &mut tx, "payment_state").await, "not_paid");
+    assert_eq!(decimal(&bill, &mut tx, "amount_residual").await, num("100"));
 
     let draft = moves(&tx, company)
         .create(
