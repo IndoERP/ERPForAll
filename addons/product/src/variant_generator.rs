@@ -683,7 +683,9 @@ async fn create_variants(
         }
         if only {
             vals = vals.set_cell("default_code", tmpl.cell(tx, "default_code").await?);
-            if source.is_empty() {
+            // A migration can restore a missing variant without a current company.
+            // Its template has no variant cost to copy into any company's books.
+            if source.is_empty() && tmpl.env().company_id()?.is_some() {
                 vals = vals.set_cell("standard_price", tmpl.cell(tx, "standard_price").await?);
             }
         }

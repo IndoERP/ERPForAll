@@ -125,6 +125,7 @@ async fn products_without_any_variant_get_one() {
     let h = support::base_harness().await;
     let mut tx = h.begin().await.unwrap();
     let env = tx.env();
+    assert_eq!(env.company_id().unwrap(), None);
     let mut create = async |model: &str, vals: RawVals| {
         env.records(model)
             .unwrap()
