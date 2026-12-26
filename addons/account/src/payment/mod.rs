@@ -475,6 +475,9 @@ pub struct AccountPayment {
         string = "Bank Account Holder"
     )]
     pub commercial_partner_id: Option<RecId>,
+    /// The date of the entry: later than the payment's when that is in a locked month.
+    #[field(date, related = "move_id.date", string = "Accounting Date")]
+    pub accounting_date: Option<Date>,
     /// The account the liquidity item books to, set at posting.
     #[field(
         many2one,

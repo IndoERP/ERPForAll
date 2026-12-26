@@ -51,7 +51,9 @@ A reconciled payment can join or leave a draft batch until `is_matched` is true,
 `state`, `name`, `move_id`, the reconciliation flags, the outstanding account and `is_sent` are written by these
 actions only: a value given to `create` or `write`, or a `default_*` context key, is refused by name (a new payment may
 say `state = "draft"`). `action_post` never books a payment that already has an entry. The reference resets a confirmed
-payment and its entry to draft; under the reversal-only policy (ADR 0146) that is refused here.
+payment and its entry to draft; under the reversal-only policy (ADR 0146) that is refused here. The entry of a payment
+in a locked month is dated in the first open month, like any other entry. The payment keeps its own `date`, and
+`accounting_date` shows the entry's.
 
 `action_draft` returns a cancelled or rejected payment to draft. A confirmed payment cannot be cancelled, reset or
 deleted, and its date, amount, partner, journal, method, accounts and recipient bank account cannot change: its posted
