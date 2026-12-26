@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use erp_addon_product::{ProductProduct, ProductTemplate};
+use erp_sdk::ValueMap;
 use erp_sdk::prelude::*;
 
 use crate::order::{Header, ProtectedFields, given, given_id, headers, refuse_context_defaults};
@@ -774,8 +775,8 @@ impl SaleOrderLine {
         tx: &mut Transaction,
         names: Vec<String>,
         sup: Super,
-    ) -> Result<erp_sdk::ValueMap> {
-        let mut values: erp_sdk::ValueMap = sup.call(tx, this.as_records(), (names,)).await?;
+    ) -> Result<ValueMap> {
+        let mut values: ValueMap = sup.call(tx, this.as_records(), (names,)).await?;
         if values.contains_key("purchase_price")
             && !crate::settings::read_bool(tx, crate::settings::DISPLAY_MARGINS).await?
         {
@@ -1716,21 +1717,28 @@ impl SaleOrderLine {
         crate::amounts::sync_lines(tx, &env, records).await
     }
 
-    /// The discount of a coupon or promo code stays on the order it was applied to: the duplicate
-    /// of an order starts without it.
+    /// A copied order leaves out what belongs to the original alone: its down payments and the
+    /// discount of a coupon or promo code. A price set by hand is one on the copy too.
     #[method(override)]
     async fn copy_data(
         this: &RecordSet<SaleOrderLine>,
         tx: &mut Transaction,
-        defaults: Option<erp_sdk::ValueMap>,
+        defaults: Option<ValueMap>,
         sup: Super,
-    ) -> Result<Vec<Option<erp_sdk::ValueMap>>> {
-        let mut copies: Vec<Option<erp_sdk::ValueMap>> =
+    ) -> Result<Vec<Option<ValueMap>>> {
+        let mut copies: Vec<Option<ValueMap>> =
             sup.call(tx, this.as_records(), (defaults,)).await?;
         let codes = this.mapped(tx, SaleOrderLine::LOYALTY_CODE).await?;
-        for (copy, code) in copies.iter_mut().zip(codes) {
-            if code.is_some() {
+        let advances = this.mapped(tx, SaleOrderLine::IS_DOWNPAYMENT).await?;
+        let listed = this.mapped(tx, SaleOrderLine::TECHNICAL_PRICE_UNIT).await?;
+        let manual = crate::amounts::manual_prices(tx, this.as_records()).await?;
+        for (i, (copy, id)) in copies.iter_mut().zip(this.ids()).enumerate() {
+            if codes[i].is_some() || advances[i] {
                 *copy = None;
+            } else if manual.contains(&id)
+                && let Some(values) = copy
+            {
+                values.insert("technical_price_unit".into(), Value::Decimal(listed[i]));
             }
         }
         Ok(copies)
@@ -1768,9 +1776,8 @@ impl SaleOrderLine {
             })
             .await?;
         }
-        let orders: BTreeSet<i64> = facts(this, tx)
-            .await?
-            .into_iter()
+        let orders: BTreeSet<i64> = lines
+            .iter()
             .filter_map(|line| line.order.map(RecId::get))
             .collect();
         this.as_records()
@@ -1778,6 +1785,7 @@ impl SaleOrderLine {
             .await?;
         crate::loyalty::release(tx, this.as_records()).await?;
         sup.call(tx, this.as_records(), ()).await?;
+        crate::template::release_options(tx, &env, &lines).await?;
         crate::amounts::sync_orders(tx, this.env(), &orders).await
     }
 }
