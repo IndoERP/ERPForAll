@@ -129,23 +129,29 @@ async fn check_installed_views(db: &TestDb, installed: &Orm) {
             .set_commands("group_ids", groups),
     )
     .await;
-    let readonly_group = xml_id(&mut setup, "account", "group_account_readonly").await;
-    let groups = [readonly_group, document_group]
-        .map(|g| Command::link(RecId::from_real(g).expect("group")));
-    let accountant = create_row(
-        &mut setup,
-        "res.users",
-        RawVals::new()
-            .set_cell("name", Cell::Str("Accounting reader".into()))
-            .set_cell("login", Cell::Str("accounting-document-reader".into()))
-            .set_cell("company_id", Cell::Id(company))
-            .set_commands(
-                "company_ids",
-                [Command::link(RecId::from_real(company).expect("company"))],
-            )
-            .set_commands("group_ids", groups),
-    )
-    .await;
+    let manager_group = xml_id(&mut setup, "documents", "group_documents_manager").await;
+    let mut managers = [0; 2];
+    for (manager, (name, module, group)) in managers.iter_mut().zip([
+        ("accounting-reader", "account", "group_account_readonly"),
+        ("purchasing-user", "purchase", "group_purchase_user"),
+    ]) {
+        let groups = [xml_id(&mut setup, module, group).await, manager_group]
+            .map(|g| Command::link(RecId::from_real(g).expect("group")));
+        *manager = create_row(
+            &mut setup,
+            "res.users",
+            RawVals::new()
+                .set_cell("name", Cell::Str(name.into()))
+                .set_cell("login", Cell::Str(name.into()))
+                .set_cell("company_id", Cell::Id(company))
+                .set_commands(
+                    "company_ids",
+                    [Command::link(RecId::from_real(company).expect("company"))],
+                )
+                .set_commands("group_ids", groups),
+        )
+        .await;
+    }
     setup.commit().await.expect("publish membership");
     drop(setup);
 
@@ -183,7 +189,7 @@ async fn check_installed_views(db: &TestDb, installed: &Orm) {
     request.rollback().await.expect("finish request");
     drop(request);
     check_restricted_project_documents(installed, &runtime, company, reader).await;
-    check_copy_of_a_readable_order(installed, &runtime, company, accountant).await;
+    check_copy_of_a_readable_order(installed, &runtime, company, managers).await;
     check_request_todo(installed, &runtime, company).await;
 }
 
@@ -312,12 +318,12 @@ async fn todos(tx: &mut Transaction, request: i64) -> Vec<(i64, String)> {
 }
 
 /// Accounting reads purchase orders. It may file a copy made from a document of an order, such as
-/// the signed one, but not link another file to that order.
+/// the signed one, but neither link another file to that order nor delete one of its files.
 async fn check_copy_of_a_readable_order(
     installed: &Orm,
     runtime: &Orm,
     company: i64,
-    accountant: i64,
+    managers: [i64; 2],
 ) {
     let mut setup = installed.begin(SUPERUSER_ID).await.expect("setup");
     let named = |label: &str| RawVals::new().set_cell("name", Cell::Str(label.into()));
@@ -345,7 +351,7 @@ async fn check_copy_of_a_readable_order(
     setup.commit().await.expect("publish");
     drop(setup);
 
-    let accountant = UserId::new(accountant).expect("accountant");
+    let [accountant, buyer] = managers.map(|user| UserId::new(user).expect("manager"));
     let mut scope = runtime.begin(accountant).await.expect("upload scope");
     let mut body: &[u8] = b"order terms";
     let upload = Uploader::new(runtime)
@@ -399,7 +405,28 @@ async fn check_copy_of_a_readable_order(
         .await
         .expect_err("a new link needs write access to the order");
     assert_eq!(refused.kind(), ErrorKind::Access);
+    for file in [copy, document] {
+        let file = documents.browse([file]).expect("document");
+        let kept = tx
+            .savepoint(async |tx| file.unlink(tx).await)
+            .await
+            .expect_err("deleting evidence needs write access to the order");
+        assert_eq!(kept.kind(), ErrorKind::Access, "{kept}");
+    }
     tx.commit().await.expect("publish the copy");
+    drop(tx);
+
+    let mut tx = runtime.begin(buyer).await.expect("buyer");
+    let documents = tx.env().records("documents.document").expect("documents");
+    for file in [copy, document] {
+        documents
+            .browse([file])
+            .expect("document")
+            .unlink(&mut tx)
+            .await
+            .expect("whoever may change the order deletes its files");
+    }
+    tx.rollback().await.expect("keep the files");
     drop(tx);
 
     // Once the version is sent for signing, neither the file nor the copies made from it can go.

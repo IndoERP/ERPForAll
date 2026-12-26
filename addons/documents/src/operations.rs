@@ -516,7 +516,8 @@ impl Document {
     }
 
     /// Delete files for good, with their versions, stored files, texts and links. A file that is
-    /// evidence of a release, a signature or a review stays.
+    /// evidence of a release or a signature stays, and no file goes while its release may be under
+    /// review.
     #[method(override)]
     async fn unlink(this: &RecordSet<Document>, tx: &mut Transaction, sup: Super) -> Result<()> {
         let documents = this.as_records();
@@ -751,19 +752,22 @@ async fn check_deletable(tx: &mut Transaction, documents: &Records) -> Result<()
             ));
         }
     }
-    let reviewed = tx
+    // The review of a release keeps only a digest of the call, so it cannot name its file.
+    let reviews = tx
         .query(
-            "SELECT FROM ir_approval_request r
-             WHERE r.target_model='documents.document' AND r.document_id=ANY($1::int8[])
-                OR r.target_model='documents.version' AND r.document_id IN
-                   (SELECT id FROM documents_version WHERE document_id=ANY($1::int8[]))
+            "SELECT FROM ir_approval_request r JOIN documents_document d
+                     ON r.companies @> to_jsonb(d.company_id)
+             WHERE d.id=ANY($1::int8[]) AND r.target_model='documents.version'
+               AND r.target_method='erp_release_document' AND r.state IN ('pending','approved')
+               AND r.expires_at > clock_timestamp()
              LIMIT 1",
             &[&ids],
         )
         .await?;
-    if !reviewed.is_empty() {
+    if !reviews.is_empty() {
         return Err(Error::validation(
-            "A file that went through a review cannot be deleted. Archive it instead.",
+            "A release is under review, and it may be the release of this file. Delete the file \
+             after that review. A review ends within a day.",
         ));
     }
     let copies = env

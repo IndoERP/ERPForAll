@@ -634,6 +634,34 @@ pub(super) async fn filing_waits_for_its_folder(office: &Office<'_>) {
         .remove_pdf(office.sender, "sign.request", request, other)
         .await
         .unwrap();
+    // The sender could not file the signed copies in a confidential folder.
+    let mut tx = office.begin(office.admin, &company).await;
+    let payroll = RawVals::new()
+        .set_cell("name", Cell::Str("Payroll".into()))
+        .set_cell("company_id", Cell::Id(office.company))
+        .set_cell("confidential", Cell::Bool(true));
+    let folders = tx.env().records("documents.folder").unwrap();
+    let payroll = folders.create(&mut tx, vec![payroll]).await.unwrap();
+    let payroll = payroll.int().unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let hide = async || {
+        let mut tx = office.begin(office.admin, &company).await;
+        let documents = tx.env().records("documents.document").unwrap();
+        let moved = documents
+            .browse([source.document])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("folder_id", Cell::Id(payroll)),
+            )
+            .await;
+        tx.rollback().await.unwrap();
+        moved
+    };
+    let open = "A signing request of this file is not finished";
+    let error = hide().await.unwrap_err().to_string();
+    assert!(error.contains(open), "{error}");
     let set_active = async |active: bool| {
         let mut tx = office.begin(office.sender, &company).await;
         let folders = tx.env().records("documents.folder").unwrap();
@@ -653,6 +681,8 @@ pub(super) async fn filing_waits_for_its_folder(office: &Office<'_>) {
     let (state, error) = office.state(request).await;
     assert_eq!(state, "sealing");
     assert_eq!(error.unwrap(), "Choose an active folder.");
+    let error = hide().await.unwrap_err().to_string();
+    assert!(error.contains(open), "{error}");
 
     set_active(true).await;
     office
@@ -685,6 +715,7 @@ pub(super) async fn filing_waits_for_its_folder(office: &Office<'_>) {
         source.document
     );
     assert_eq!((filed.get::<_, i64>(0), filed.get::<_, i64>(1)), (4, 2));
+    hide().await.expect("both requests are finished");
 }
 
 /// A mail server that is busy gets five attempts with growing waits, then the request says that

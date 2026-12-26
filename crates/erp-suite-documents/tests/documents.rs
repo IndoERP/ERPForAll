@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use erp_addon_base::approval_request::{Admission, Call, admit};
 use erp_addon_base::attachments::{StageRequest, Uploader};
 use erp_addon_documents::{VersionReceipt, append_file, create_file, public};
 use erp_modules::{AddonIndex, InitOptions, ModuleName, ModuleSystem};
@@ -12,6 +13,7 @@ use erp_sdk::BoxFuture;
 use erp_sdk::blob::{AttachmentLimits, AttachmentRuntime, MemoryStore};
 use erp_sdk::documents_worker::{Operation as WorkerOperation, Output, Processor, Service};
 use erp_sdk::prelude::*;
+use erp_sdk::rpc::Effect;
 use erp_sdk::{Load, Operation};
 use erp_security::{resolver::Resolver, source::PolicySource};
 use erp_testkit::{TemplateDb, TestDb};
@@ -501,18 +503,53 @@ async fn deleted_document(office: &Office) {
         .unwrap();
     let error = kept(&mut tx, released.document_id).await;
     assert!(error.contains("released version"), "{error}");
-    tx.execute(
-        "INSERT INTO ir_approval_request(requester_id,document_owner_id,document_id,
-             document_company_id,document_title,document_stages,payload,target_model,
-             target_method,companies,excluded,current_step,state)
-         VALUES($1,$1,$2,$3,'reviewed.txt','[{}]','0','documents.version','_approval_apply',
-             '[]','[]',1,'pending')",
-        &[&office.alice, &reviewed.version_id, &office.company],
-    )
-    .await
-    .unwrap();
-    let error = kept(&mut tx, reviewed.document_id).await;
-    assert!(error.contains("went through a review"), "{error}");
+    tx.rollback().await.unwrap();
+    drop(tx);
+
+    // Bob presses Release, which waits for a review. No file goes before that review ends.
+    let mut tx = office.begin(office.bob).await;
+    let release = Call {
+        model: "documents.version",
+        method: "erp_release_document",
+        effect: Effect::Write,
+        key: Some("release-reviewed"),
+        payload: Some(&[1; 32]),
+        binding: Some(&[2; 32]),
+    };
+    let admission = admit(&mut tx, release).await.unwrap();
+    assert!(matches!(admission, Admission::Defer(_)), "{admission:?}");
+    tx.commit().await.unwrap();
+    drop(tx);
+    let mut tx = office.begin(office.alice).await;
+    let review: i64 = tx
+        .query(
+            "SELECT id FROM ir_approval_request WHERE requester_id=$1 AND state='pending'",
+            &[&office.bob],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    for (approve, state) in [(true, "approved"), (false, "denied")] {
+        let error = kept(&mut tx, reviewed.document_id).await;
+        assert!(error.contains("release is under review"), "{error}");
+        let decision = (review, approve, None::<String>, None::<i64>);
+        let reviews = tx.env().records("ir.approval.request").unwrap();
+        let decided: Value = reviews.call(&mut tx, "erp_decide", decision).await.unwrap();
+        let Value::Json(decided) = decided else {
+            panic!("a decision returns its receipt");
+        };
+        assert_eq!(decided["state"], state);
+        if approve {
+            // The approved release is still to be carried out.
+            let error = kept(&mut tx, reviewed.document_id).await;
+            assert!(error.contains("release is under review"), "{error}");
+            tx.rollback().await.unwrap();
+        }
+    }
+    browse(&tx, "documents.document", reviewed.document_id)
+        .unlink(&mut tx)
+        .await
+        .unwrap();
     tx.rollback().await.unwrap();
     drop(tx);
 
