@@ -499,3 +499,233 @@ fn shared_destination_keeps_buy_rules_local_and_requires_complete_local_access()
         tx.rollback().await.unwrap();
     });
 }
+
+/// Open a confirmed transfer of `quantity` through the operation type in `kind` of the warehouse.
+async fn planned(
+    tx: &mut Transaction,
+    company: i64,
+    kind: &str,
+    (from, to): (i64, i64),
+    product: i64,
+    quantity: &str,
+) {
+    let kind: i64 = tx
+        .query(
+            &format!("SELECT {kind} FROM stock_warehouse WHERE company_id=$1 AND active"),
+            &[&company],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    let common = RawVals::new()
+        .set_cell("company_id", Cell::Id(company))
+        .set_cell("location_id", Cell::Id(from))
+        .set_cell("location_dest_id", Cell::Id(to));
+    let env = tx.env().with_company(company).unwrap();
+    let picking = env
+        .records("stock.picking")
+        .unwrap()
+        .create(
+            tx,
+            vec![common.clone().set_cell("picking_type_id", Cell::Id(kind))],
+        )
+        .await
+        .unwrap();
+    env.records("stock.move")
+        .unwrap()
+        .create(
+            tx,
+            vec![
+                common
+                    .set_cell("picking_id", Cell::Id(picking.ids()[0]))
+                    .set_cell("product_id", Cell::Id(product))
+                    .set_cell("product_uom_qty", Cell::Decimal(dec(quantity))),
+            ],
+        )
+        .await
+        .unwrap();
+    act(tx, &picking, "action_confirm").await.unwrap();
+}
+
+/// What the rule shows now: on hand, forecast and quantity to order.
+async fn shows(tx: &mut Transaction, point: &Records) -> [Decimal; 3] {
+    tx.invalidate_records(point, None).await.unwrap();
+    [
+        num(tx, point, "qty_on_hand").await,
+        num(tx, point, "qty_forecast").await,
+        num(tx, point, "qty_to_order").await,
+    ]
+}
+
+#[test]
+fn a_quotation_asks_for_exactly_what_the_rule_shows() {
+    run_body(|| async {
+        let (_db, orm) = installed(&["purchase_stock"]).await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let company = xmlid(&mut tx, "base", "main_company").await;
+        let customers = xmlid(&mut tx, "stock", "stock_location_customers").await;
+        let env = tx.env().with_company(company).unwrap();
+        let k = catalog(&mut tx, company).await;
+        env.records("product.product")
+            .unwrap()
+            .browse([k.nut])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("is_storable", Cell::Bool(true)),
+            )
+            .await
+            .unwrap();
+        let row = &tx
+            .query(
+                "SELECT id, lot_stock_id FROM stock_warehouse WHERE active AND company_id=$1",
+                &[&company],
+            )
+            .await
+            .unwrap()[0];
+        let (warehouse, stock): (i64, i64) = (row.get(0), row.get(1));
+        let shelf = env
+            .records("stock.location")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("name", text("Shelf A"))
+                        .set_cell("usage", text("internal"))
+                        .set_cell("location_id", Cell::Id(stock))
+                        .set_cell("company_id", Cell::Id(company)),
+                ],
+            )
+            .await
+            .unwrap()
+            .ids()[0];
+        erp_addon_stock::apply_quant_changes(
+            &mut tx,
+            &[erp_addon_stock::QuantChange::new(
+                erp_addon_stock::QuantKey::new(company, k.nut, shelf),
+                dec("50"),
+                Decimal::ZERO,
+            )],
+        )
+        .await
+        .unwrap();
+        let point = env
+            .records("stock.warehouse.orderpoint")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("product_id", Cell::Id(k.nut))
+                        .set_cell("company_id", Cell::Id(company))
+                        .set_cell("warehouse_id", Cell::Id(warehouse))
+                        .set_cell("location_id", Cell::Id(stock))
+                        .set_cell("product_min_qty", Cell::Decimal(dec("10")))
+                        .set_cell("product_max_qty", Cell::Decimal(dec("40"))),
+                ],
+            )
+            .await
+            .unwrap();
+        let documents = async |tx: &mut Transaction| -> (i64, i64) {
+            let row = &tx
+                .query(
+                    "SELECT (SELECT count(*) FROM purchase_order), (SELECT count(*) FROM stock_picking)",
+                    &[],
+                )
+                .await
+                .unwrap()[0];
+            (row.get(0), row.get(1))
+        };
+        // press a button; the quotation it opens and the quantity of its only line
+        let quote = async |tx: &mut Transaction, button: &'static str| -> (i64, Decimal) {
+            let Value::Json(action) = point.call::<(), Value>(tx, button, ()).await.unwrap() else {
+                panic!("expected a quotation")
+            };
+            assert_eq!(action["res_model"], "purchase.order");
+            let id = action["res_id"].as_i64().unwrap();
+            let order = orders(tx, &[company]).browse([id]).unwrap();
+            assert_eq!(state(tx, &order).await, "draft");
+            let line = order.related(tx, "order_line").await.unwrap();
+            assert_eq!(line.len(), 1);
+            (id, num(tx, &line, "product_qty").await)
+        };
+
+        // Goods on a shelf below the rule's location are on hand there.
+        assert_eq!(shows(&mut tx, &point).await, ["50", "50", "0"].map(dec));
+        let before = documents(&mut tx).await;
+        let refusal = point.clone();
+        refused(
+            tx.savepoint(async move |tx| {
+                refusal
+                    .call::<(), Value>(tx, "action_replenish_buy", ())
+                    .await
+            })
+            .await,
+            ErrorKind::UserError,
+            &["Stock already meets this rule's minimum."],
+        );
+        assert_eq!(documents(&mut tx).await, before);
+
+        // A move between the shelves changes nothing; a delivery takes goods away.
+        planned(&mut tx, company, "int_type_id", (stock, shelf), k.nut, "5").await;
+        assert_eq!(shows(&mut tx, &point).await, ["50", "50", "0"].map(dec));
+        planned(
+            &mut tx,
+            company,
+            "out_type_id",
+            (stock, customers),
+            k.nut,
+            "46",
+        )
+        .await;
+        assert_eq!(shows(&mut tx, &point).await, ["50", "4", "36"].map(dec));
+
+        let before = documents(&mut tx).await;
+        let first = quote(&mut tx, "action_replenish_buy").await;
+        assert_eq!(first.1, dec("36"));
+        assert_eq!(quote(&mut tx, "action_replenish_buy").await, first);
+        assert_eq!(documents(&mut tx).await, (before.0 + 1, before.1));
+
+        let cancel = async |tx: &mut Transaction, id: i64| {
+            let order = orders(tx, &[company]).browse([id]).unwrap();
+            act(tx, &order, "button_cancel").await.unwrap();
+        };
+        // The quotation asks for whole multiples, as the rule does.
+        cancel(&mut tx, first.0).await;
+        write(
+            &mut tx,
+            &point,
+            RawVals::new()
+                .set_cell("product_max_qty", Cell::Decimal(dec("34")))
+                .set_cell("replenishment_uom_id", Cell::Id(k.dozen)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(shows(&mut tx, &point).await, ["50", "4", "36"].map(dec));
+        let dozens = quote(&mut tx, "action_replenish_buy").await;
+        assert_ne!(dozens.0, first.0);
+        assert_eq!(dozens.1, dec("36"));
+
+        // A quantity set by hand is ordered above the minimum too, and only once.
+        cancel(&mut tx, dozens.0).await;
+        write(
+            &mut tx,
+            &point,
+            RawVals::new()
+                .set_cell("product_min_qty", Cell::Decimal(dec("2")))
+                .set_cell("qty_to_order_manual", Cell::Decimal(dec("100"))),
+        )
+        .await
+        .unwrap();
+        assert_eq!(shows(&mut tx, &point).await, ["50", "4", "100"].map(dec));
+        let before = documents(&mut tx).await;
+        let manual = quote(&mut tx, "action_replenish_buy").await;
+        assert_eq!(manual.1, dec("100"));
+        assert_eq!(num(&mut tx, &point, "qty_to_order_manual").await, dec("0"));
+        assert_eq!(shows(&mut tx, &point).await, ["50", "4", "0"].map(dec));
+        assert_eq!(quote(&mut tx, "action_replenish_buy").await, manual);
+        assert_eq!(documents(&mut tx).await, (before.0 + 1, before.1));
+        tx.rollback().await.unwrap();
+    });
+}

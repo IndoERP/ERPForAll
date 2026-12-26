@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Manual warehouse Buy replenishment (/016/080).
+//! Warehouse Buy replenishment (/016/080).
 use erp_addon_product::{SellerInfo, SellerQuery};
-use erp_addon_stock::position::{PositionMeasure, PositionRequest, PositionScope, stock_position};
 use erp_addon_stock::{StockRule, StockWarehouseOrderpoint};
 use erp_sdk::Operation;
 use erp_sdk::prelude::*;
@@ -72,7 +71,7 @@ struct BuyOrderpoint {}
 
 #[methods(StockWarehouseOrderpoint, addon = "purchase_stock")]
 impl BuyOrderpoint {
-    /// Create the vendor's draft quotation for a short manual Buy rule, or reopen its pending quotation.
+    /// Create the vendor's draft quotation for a short Buy rule, or reopen its pending quotation.
     #[method]
     #[rpc(effect=write)]
     async fn action_replenish_buy(
@@ -156,38 +155,13 @@ async fn replenish(tx: &mut Transaction, point: &Records) -> Result<Value> {
         "uom_id",
     )
     .await?;
-    if !matches!(point.cell(tx, "replenishment_uom_id").await?, Cell::Null) {
-        return Err(Error::user(
-            "Replenishment multiples require a later release. Clear the multiple for a direct Buy quotation.",
-        ));
-    }
-    let forecast = forecast(tx, &env, company, stock, product).await?;
-    let min = amount(tx, point, "product_min_qty").await?;
-    let max = amount(tx, point, "product_max_qty").await?;
-    if forecast >= min {
+    // The quantity the rule shows, read again under its lock.
+    tx.invalidate_records(point, Some(&["qty_to_order"]))
+        .await?;
+    let qty = amount(tx, point, "qty_to_order").await?;
+    if qty <= Decimal::ZERO {
         return Err(Error::user(
             "Stock already meets this rule's minimum. No request for quotation is needed.",
-        ));
-    }
-    let manual = match point.cell(tx, "qty_to_order_manual").await? {
-        Cell::Null => Decimal::ZERO,
-        Cell::Decimal(value) => value,
-        _ => {
-            return Err(Error::invariant(
-                "The manual replenishment quantity has an unexpected type.",
-            ));
-        }
-    };
-    let qty = if manual.is_zero() {
-        max.max(min)
-            .checked_sub(forecast)
-            .ok_or_else(|| Error::validation("Replenishment quantity is too large."))?
-    } else {
-        manual
-    };
-    if qty <= Decimal::ZERO {
-        return Err(Error::validation(
-            "The replenishment quantity must be positive.",
         ));
     }
     let product_record = env.records("product.product")?.browse([product])?;
@@ -223,6 +197,13 @@ async fn replenish(tx: &mut Transaction, point: &Records) -> Result<Value> {
     let order = orders.create(tx, vec![vals]).await?;
     let order_id = order.ensure_one()?.int()?;
     tx.execute("INSERT INTO purchase_stock_replenishment_link (company_id,orderpoint_id,order_id) VALUES ($1,$2,$3) ON CONFLICT (orderpoint_id) DO UPDATE SET order_id=EXCLUDED.order_id,company_id=EXCLUDED.company_id",&[&company,&point_id,&order_id]).await?;
+    // A manual quantity is ordered once.
+    point
+        .write(
+            tx,
+            RawVals::new().set_cell("qty_to_order_manual", Cell::Decimal(Decimal::ZERO)),
+        )
+        .await?;
     open_rfq(tx, &order).await
 }
 
@@ -327,46 +308,6 @@ async fn warehouse_buy_route(
         return Err(Error::access("The Buy rule belongs to another company."));
     }
     Ok(())
-}
-
-async fn forecast(
-    tx: &mut Transaction,
-    env: &Env,
-    company: i64,
-    stock: i64,
-    product: i64,
-) -> Result<Decimal> {
-    let request = PositionRequest::new(
-        [product],
-        Some(&[company]),
-        PositionScope::locations([stock], true)?,
-    )?;
-    let batch = stock_position(env, tx, &request).await?;
-    // A report can show a partial view. An RFQ must be sized from all facts in this admitted scope.
-    let all = env
-        .sudo(true)
-        .with_context([("active_test", Value::Bool(false))]);
-    let visible = env.with_context([("active_test", Value::Bool(false))]);
-    for source in batch.drill_sources(product, PositionMeasure::Forecasted)? {
-        let count = visible
-            .records(source.model())?
-            .search_count(tx, source.domain(), None)
-            .await?;
-        if all
-            .records(source.model())?
-            .search_count(tx, source.domain(), Some(count + 1))
-            .await?
-            != count
-        {
-            return Err(Error::access(
-                "Complete stock visibility is required to replenish this location.",
-            ));
-        }
-    }
-    batch
-        .position(product)
-        .map(|p| p.value(PositionMeasure::Forecasted))
-        .ok_or_else(|| Error::access("The replenishment product is unavailable."))
 }
 
 async fn open_rfq(tx: &mut Transaction, order: &Records) -> Result<Value> {
