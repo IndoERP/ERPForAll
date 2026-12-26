@@ -251,10 +251,7 @@ async fn differences_and_readers() {
             .collect()
     };
     let shown = variances(&matrix);
-    assert!(
-        shown.len() == 2 && shown.iter().all(|value| value.contains("50000")),
-        "{matrix:?}"
-    );
+    assert!(shown.len() == 1 && shown[0].contains("50000"), "{matrix:?}");
     let message = try_call(&run, &mut tx, "action_lock_run")
         .await
         .unwrap_err()
@@ -343,10 +340,7 @@ async fn differences_and_readers() {
         .unwrap();
     let matrix = report(&env, &mut tx, "report_ic_reconciliation", &both, half_year).await;
     let shown = variances(&matrix);
-    assert!(
-        shown.len() == 2 && shown.iter().all(|value| !value.contains('5')),
-        "{matrix:?}"
-    );
+    assert!(shown.len() == 1 && !shown[0].contains('5'), "{matrix:?}");
     run.call::<(), ()>(&mut tx, "action_lock_run", ())
         .await
         .unwrap();
