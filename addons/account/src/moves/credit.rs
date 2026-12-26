@@ -69,24 +69,36 @@ pub(super) fn settled(lines: &BTreeMap<i64, (Decimal, Decimal)>, advances: &BTre
         .all(|(id, (quantity, _))| quantity.is_sign_negative() && advances.contains(id))
 }
 
+/// `price` times `part` / `whole`.
+fn portion(price: Decimal, part: Decimal, whole: Decimal) -> Result<Decimal> {
+    price
+        .checked_mul(part)
+        .and_then(|value| value.checked_div(whole))
+        .ok_or_else(|| Error::validation("The remaining credit exceeds the decimal range."))
+}
+
 /// Default a return to the uncredited units, reducing the price if a prior
 /// adjustment already consumed some of their value. Never increase the price.
+/// `digits` are the decimals of a price.
 pub(super) async fn remaining(
     tx: &mut Transaction,
     source: i64,
     method: &str,
     advances: &BTreeSet<i64>,
+    digits: u32,
 ) -> Result<BTreeMap<i64, (Decimal, Decimal)>> {
     hold(tx, &[source]).await?;
     let rows = tx
         .query(
             "SELECT o.id, COALESCE(o.quantity,0), COALESCE(o.price_unit,0), COALESCE(o.price_subtotal,0),
                 COALESCE(sum(abs(r.quantity)),0), COALESCE(sum(abs(r.price_subtotal)),0),
-                count(r.id)
+                count(r.id), c.rounding
          FROM account_move_line o
+         JOIN account_move m ON m.id=o.move_id
+         JOIN res_currency c ON c.id=m.currency_id
          LEFT JOIN account_move_line r ON r.analytic_reversal_line_id=o.id
              AND r.display_type='product' AND r.parent_state='posted'
-         WHERE o.move_id=$1 AND o.display_type='product' GROUP BY o.id, o.quantity, o.price_unit, o.price_subtotal",
+         WHERE o.move_id=$1 AND o.display_type='product' GROUP BY o.id, o.quantity, o.price_unit, o.price_subtotal, c.rounding",
             &[&source],
         )
         .await?;
@@ -102,6 +114,7 @@ pub(super) async fn remaining(
         let units: Decimal = row.try_get(4).map_err(decode)?;
         let used: Decimal = row.try_get(5).map_err(decode)?;
         let prior: i64 = row.try_get(6).map_err(decode)?;
+        let rounding: Decimal = row.try_get(7).map_err(decode)?;
         if method == "cancel" && prior > 0 {
             return Err(Error::user(
                 "This document already has a posted credit. Use a partial refund for the remaining balance.",
@@ -127,15 +140,10 @@ pub(super) async fn remaining(
             continue;
         }
         let mut next_price = price;
-        if !subtotal.is_zero() && !used.is_zero() {
-            let ratio = value
-                .checked_div(subtotal.abs())
-                .and_then(|v| v.checked_mul(quantity.abs()))
-                .and_then(|v| v.checked_div(left))
-                .ok_or_else(|| {
-                    Error::validation("The remaining credit exceeds the decimal range.")
-                })?;
-            next_price = price * ratio.min(Decimal::ONE);
+        // The sync takes the exact rest when only the rounding of each document is missing.
+        let worth = portion(subtotal.abs(), left, quantity.abs())?;
+        if !subtotal.is_zero() && worth - value > rounding * Decimal::from(prior + 1) {
+            next_price = portion(price, value, worth)?.trunc_with_scale(digits);
         }
         lines.insert(
             id,
@@ -172,6 +180,7 @@ pub(super) async fn share_deductions(
     source: i64,
     advances: &BTreeSet<i64>,
     lines: &mut BTreeMap<i64, (Decimal, Decimal)>,
+    digits: u32,
 ) -> Result<()> {
     if !lines.keys().any(|id| advances.contains(id)) {
         return Ok(());
@@ -198,14 +207,14 @@ pub(super) async fn share_deductions(
         let open: Decimal = row.try_get(3).map_err(decode)?;
         if !advances.contains(&id) && units > Decimal::ZERO {
             let credited = lines.get(&id).map_or(Decimal::ZERO, |(quantity, _)| quantity.abs());
-            goods.push((own, open, (credited / units).min(Decimal::ONE) * open));
+            goods.push((own, open, portion(open, credited.min(units), units)?));
         } else {
             taxes.insert(id, own);
         }
     }
-    lines.retain(|id, (_, price)| {
+    for (id, (_, price)) in lines.iter_mut() {
         let Some(own) = taxes.get(id).filter(|_| advances.contains(id)) else {
-            return true;
+            continue;
         };
         let part = |same: bool| {
             goods
@@ -220,10 +229,10 @@ pub(super) async fn share_deductions(
             same => same,
         };
         if open > Decimal::ZERO && credited < open {
-            *price *= credited / open;
+            *price = portion(*price, credited, open)?.round_dp(digits);
         }
-        !price.is_zero()
-    });
+    }
+    lines.retain(|id, (_, price)| !advances.contains(id) || !price.is_zero());
     Ok(())
 }
 

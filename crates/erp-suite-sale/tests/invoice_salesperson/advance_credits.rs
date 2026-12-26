@@ -175,11 +175,11 @@ fn a_price_correction_leaves_the_deducted_advance_alone() {
         let f = setup().await;
         let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
         for (sale, item) in [(true, f.desk), (false, f.service)] {
-            let order = order_of(&f, &mut tx, sale, RawVals::new(), &[(item, 2, 50, None)]).await;
-            let deposit = draft_advance(&f, &mut tx, &order, sale, "percentage", 30).await;
+            let order = order_of(&f, &mut tx, sale, RawVals::new(), &[(item, 3, 50, None)]).await;
+            let deposit = draft_advance(&f, &mut tx, &order, sale, "percentage", 20).await;
             post(&mut tx, &deposit).await.unwrap();
             let document = regular(&f, &mut tx, &order, sale, None).await.unwrap();
-            shows(&mut tx, &document, "amount_total", "70").await;
+            shows(&mut tx, &document, "amount_total", "120").await;
             post(&mut tx, &document).await.unwrap();
             let note = credit(&f, &mut tx, &document, "price").await;
             let items = note.related(&mut tx, "invoice_line_ids").await.unwrap();
@@ -192,7 +192,13 @@ fn a_price_correction_leaves_the_deducted_advance_alone() {
             tx.flush().await.unwrap();
             let lines = order.related(&mut tx, "order_line").await.unwrap();
             let line = lines.browse([lines.ids()[0]]).unwrap();
-            shows(&mut tx, &line, "qty_invoiced", "2").await;
+            shows(&mut tx, &line, "qty_invoiced", "3").await;
+
+            // 145 is left for three units, which no price in cents gives
+            let rest = credit(&f, &mut tx, &document, "refund").await;
+            shows(&mut tx, &rest, "amount_total", "115").await;
+            post(&mut tx, &rest).await.unwrap();
+            shows(&mut tx, &order, "advance_open", "30").await;
         }
         tx.rollback().await.unwrap();
         drop(tx);

@@ -1677,9 +1677,11 @@ pub(super) async fn reverse_with_method(
             return Err(Error::user("A price-only credit requires an invoice, bill or receipt."));
         }
         let price_only = correction || hrow.try_get::<_, bool>(11).map_err(db)?;
+        let digits =
+            erp_addon_base::decimal_precision::precision_get(&env, tx, "Product Price").await?;
         let (mut remaining, advances) = if crate::invoice::is_invoice(rev_type) {
             let advances = super::credit::advances(tx, moves).await?;
-            let lines = super::credit::remaining(tx, source_id, method, &advances).await?;
+            let lines = super::credit::remaining(tx, source_id, method, &advances, digits).await?;
             (lines, advances)
         } else {
             (BTreeMap::new(), BTreeSet::new())
@@ -1731,7 +1733,8 @@ pub(super) async fn reverse_with_method(
             if settled {
                 return Err(Error::user("No returned goods remain to credit on this document."));
             }
-            super::credit::share_deductions(tx, source_id, &advances, &mut remaining).await?;
+            super::credit::share_deductions(tx, source_id, &advances, &mut remaining, digits)
+                .await?;
         }
         let mut mvals = RawVals::new();
         mvals.insert("move_type".into(), Cell::Str(rev_type.into()));
