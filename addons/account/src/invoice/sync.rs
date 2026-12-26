@@ -711,6 +711,7 @@ pub(super) async fn verify_issued_tax(tx: &mut Transaction, env: &Env, mid: i64)
 type TaxGroups<'a> = BTreeMap<InvoiceTaxKey, (Decimal, Arc<str>, Option<&'a Line>)>;
 
 mod historical_tax;
+mod rest;
 mod tax_rate;
 
 /// A price correction uses the entire line adjustment as its tax base. Keep
@@ -786,6 +787,7 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
             BTreeMap::new()
         };
     let mut own_rates = tax_rate::load(tx, env, &invoices, &lines, &repartitions).await?;
+    let rests = rest::load(tx, &invoices, &lines, &taxes, &repartitions, &increments).await?;
     let items = unchecked(&env.records("account.move.line")?);
     let mut creates = Vec::new();
     let mut deletes = Vec::new();
@@ -823,7 +825,7 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                         .ok_or_else(|| Error::invariant(format!("tax {t} was not loaded")))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let result = compute_line(
+            let mut result = compute_line(
                 invoice.price_only_credit,
                 BaseLine {
                     price_unit: line.price_unit,
@@ -833,6 +835,10 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                     increment,
                 },
             )?;
+            let rest = rests.get(&line.id);
+            if let Some(rest) = rest {
+                result.total_excluded = rest.net;
+            }
             let own_shares = own_rates.line(invoice, line, &defs, &repartitions, &increments)?;
             untaxed = total(untaxed, result.total_excluded)?;
             let base_account = line.account.ok_or_else(|| {
@@ -855,6 +861,9 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                     .iter()
                     .filter(|r| r.tax == tax.tax_id && r.refund == refund);
                 for (rep, part) in distribute(tax.amount, own_reps, increment)? {
+                    let part = rest
+                        .and_then(|rest| rest.taxes.get(&rep.id).copied())
+                        .unwrap_or(part);
                     effective_line_tax = total(effective_line_tax, part)?;
                     let source = (!allocation.is_empty() && analytic_taxes.contains(&tax.tax_id))
                         .then_some(*line);
