@@ -6,6 +6,9 @@ use erp_fields::{Cell, Decimal, Value};
 use erp_orm::{Records, SUPERUSER_ID, Transaction};
 use serde_json::{Value as Json, json};
 
+const CASH_ACCOUNT: &str =
+    include_str!("../../../addons/point_of_sale/migrations/1.9/post-register-cash-account.sql");
+
 fn body(value: Value) -> Json {
     if let Value::Json(v) = value {
         (*v).clone()
@@ -31,6 +34,136 @@ fn run(body: impl std::future::Future<Output = ()> + Send + 'static) {
         .join()
         .unwrap();
 }
+async fn decimal(row: &Records, tx: &mut Transaction, field: &'static str) -> Decimal {
+    let Cell::Decimal(value) = row.cell(tx, field).await.unwrap() else {
+        panic!("Missing {field}")
+    };
+    value
+}
+
+#[test]
+fn cash_methods_follow_the_cash_account_of_their_register() {
+    use erp_orm::RawVals;
+    run(async {
+        let (db, orm) = support::demo().await;
+        let config = support::xid(&db, "point_of_sale", "demo_register").await;
+        let company = support::xid(&db, "membership", "demo_operator").await;
+        let product = support::xid(&db, "point_of_sale", "demo_service").await;
+        let cash = support::xid(&db, "point_of_sale", "demo_cash").await;
+        let till = support::xid(&db, "point_of_sale", "demo_till").await;
+
+        // The cash methods of a register follow its cash account, an archived one as well.
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let env = tx.env().with_company(company).unwrap();
+        let drawer = env
+            .records("account.account")
+            .unwrap()
+            .browse([till])
+            .unwrap()
+            .copy(&mut tx, None)
+            .await
+            .unwrap()
+            .int()
+            .unwrap();
+        let methods = env.records("pos.payment.method").unwrap();
+        let archived = methods
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("name", Cell::Str("Old drawer".into()))
+                        .set_cell("code", Cell::Str("OLD".into()))
+                        .set_cell("config_id", Cell::Id(config))
+                        .set_cell("account_id", Cell::Id(till))
+                        .set_cell("active", Cell::Bool(false)),
+                ],
+            )
+            .await
+            .unwrap();
+        let active = methods.browse([cash]).unwrap();
+        env.records("pos.config")
+            .unwrap()
+            .browse([config])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("cash_account_id", Cell::Id(drawer)),
+            )
+            .await
+            .unwrap();
+        for method in [&active, &archived] {
+            assert_eq!(
+                method.cell(&mut tx, "account_id").await.unwrap(),
+                Cell::Id(drawer)
+            );
+        }
+        // The upgrade repairs a register whose method stayed behind.
+        tx.flush().await.unwrap();
+        tx.execute(
+            "UPDATE pos_payment_method SET account_id=$1 WHERE id=$2",
+            &[&till, &cash],
+        )
+        .await
+        .unwrap();
+        for changed in [1, 0] {
+            assert_eq!(tx.execute(CASH_ACCOUNT, &[]).await.unwrap(), changed);
+        }
+        tx.invalidate_all().await.unwrap();
+        assert_eq!(
+            active.cell(&mut tx, "account_id").await.unwrap(),
+            Cell::Id(drawer)
+        );
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let shift = support::shift(&orm, config).await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let s = tx
+            .env()
+            .records("pos.session")
+            .unwrap()
+            .browse([shift])
+            .unwrap();
+        let mut cart = json!({"key":"change","lines":[{"key":"service","product_id":product,"qty":"2"}],"payments":[]});
+        let total: Decimal = call(&s, &mut tx, "quote_v1", &cart).await["total"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let handed = total + Decimal::from(15_000);
+        cart["payments"] = json!([{"method_id":cash,"amount":handed.to_string()}]);
+        call(&s, &mut tx, "submit_v1", &cart).await;
+
+        // Tenders, change, a cash movement and the count meet on the new account only.
+        s.call::<_, i64>(
+            &mut tx,
+            "cash_movement_v1",
+            ("Bank drop".to_owned(), "-20000".to_owned()),
+        )
+        .await
+        .unwrap();
+        let left = total - Decimal::from(20_000);
+        s.call::<_, ()>(&mut tx, "close_v1", (left.to_string(), String::new()))
+            .await
+            .unwrap();
+        assert_eq!(decimal(&s, &mut tx, "expected_cash").await, left);
+        let entry = s.related(&mut tx, "move_id").await.unwrap();
+        let mut booked = Vec::new();
+        for item in entry.related(&mut tx, "line_ids").await.unwrap().iter() {
+            let Cell::Id(account) = item.cell(&mut tx, "account_id").await.unwrap() else {
+                panic!("Missing account")
+            };
+            if [till, drawer].contains(&account) {
+                booked.push((account, decimal(&item, &mut tx, "balance").await));
+            }
+        }
+        assert_eq!(booked, [(drawer, left)]);
+        tx.rollback().await.unwrap();
+        drop(tx);
+        db.cleanup().await.unwrap();
+    });
+}
+
 #[test]
 fn retail_manager_can_schedule_a_shift_but_cannot_rewrite_it() {
     use erp_fields::{DateTime, RecId};

@@ -174,7 +174,25 @@ impl PosConfig {
                 inactive_register(&register, tx).await?;
             }
         }
-        sup.call(tx, this.as_records(), (vals,)).await
+        let cash_account = vals.get("cash_account_id").cloned();
+        sup.call(tx, this.as_records(), (vals,)).await?;
+        // Cash tenders post to the account of their method; change, movements and differences post
+        // to the register's. An archived method may come back, so it follows as well.
+        if let Some(account) = cash_account {
+            let env = this
+                .env()
+                .with_context([("active_test", Value::Bool(false))]);
+            env.records("pos.payment.method")?
+                .search(
+                    tx,
+                    &(Domain::field("config_id")?.in_(this.ids())
+                        & Domain::field("kind")?.eq("cash")),
+                )
+                .await?
+                .write(tx, RawVals::new().set_cell("account_id", account))
+                .await?;
+        }
+        Ok(())
     }
 
     #[constrains(
