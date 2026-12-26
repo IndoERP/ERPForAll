@@ -47,6 +47,8 @@ This chapter covers the end-to-end **Procure-to-Pay** workflow in ERPForAll—fr
 <a id="receive-goods"></a>
 ## Receiving Goods and Handling Partial Backorders
 
+To have the vendor reminded, tick **Ask Confirmation** under **Other Info** on the order and set **Days Before Receipt**. Once the order is confirmed, ERPForAll emails the vendor once when that day comes, unless the goods are already in. **Reminder** sends it at once. The vendor needs an email address.
+
 When the vendor agrees on another day, change **Expected Arrival** on the order line. The open receipt moves with it, and the vendor's **On-Time Delivery** rate counts against the new day.
 
 When goods arrive at the receiving dock:
