@@ -639,6 +639,10 @@ fn an_order_receives_its_goods_again_after_its_receipt_was_cancelled() {
 
         // The warehouse cancels the receipt by mistake; the order stays confirmed.
         let _: () = created[1].call(&mut tx, "action_cancel", ()).await.unwrap();
+        // The next request reads the order anew.
+        tx.invalidate_model("purchase.order", Some(&["receipt_missing"]))
+            .await
+            .unwrap();
         assert_eq!(
             po.cell(&mut tx, "receipt_missing").await.unwrap(),
             Cell::Bool(true)
