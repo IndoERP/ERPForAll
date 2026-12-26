@@ -58,6 +58,8 @@ When a defect, supplier non-conformance, or packaging damage is discovered:
 
 * **Vehicle Categories & Fleet Vehicles** (**Inventory → More → Configuration → Vehicle Categories** and **Fleet Vehicles**): Maintain your internal delivery fleet (for example, *Delivery Van 01*), registration plate, driver assignment, capacity, and vehicle category for dispatch planning.
 * **Delivery Carriers & Shipping Settings** (**Inventory → More → Configuration → Settings**): Enable shipping/carrier options to attach delivery methods and shipping cost calculations to sales orders and outgoing deliveries.
+  * Enter the prices and limits of a shipping method in your company's currency. A sales order in another currency gets the converted charge.
+  * **Add Shipping** on a quotation keeps one shipping line. When you select another **Delivery Method** and click it again, the new charge replaces the old one.
 
 <a id="warehouse-barcodes"></a>
 ## Using Barcodes and GS1 Nomenclature
