@@ -20,6 +20,14 @@ The opening stock of a product can be entered after its first standard price and
 
 You can prepare a cost adjustment before its accounting date, but you can only submit and approve it from that day on. A posting on a later day would stop every movement of the product until then. If an earlier version posted such an adjustment, the product moves again on its date.
 
+## Closing a month after the next one started
+
+A **Period close** can be posted when the goods of the next month already moved, as long as the accounting period of its date is open. The close takes the quantity and value that the product had at the end of its date, and its entry has that date. Movements of later days keep their cost. **Preview Close** shows the closing stock of that day.
+
+With the periodic weighted average, close the months in their order. Goods that left after the closing date did so at the cost before the close, so the stock can be left with a small difference, also when nothing is on hand. The next close puts that difference on the goods issued in its own month. Units that a customer brought back after the closing date keep the cost at which they came back.
+
+The fiscal close accepts a product whose periodic average was closed on the last day of the month or on a later day, because a later close also settles the months before it.
+
 ## Differences between receipt and vendor bill
 
 A receipt enters stock at the unit price that the purchase line has at that moment. A price changed between two receipts applies to the goods that still arrive. Earlier receipts keep their value. A bill at another price leaves the difference in the receipt clearing account.

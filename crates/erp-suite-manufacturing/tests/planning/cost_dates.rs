@@ -25,13 +25,49 @@ impl Buyer {
         (row.get(0), row.get(1))
     }
 
-    async fn sell_one(&self, tx: &mut Transaction) {
+    async fn sell(&self, tx: &mut Transaction, quantity: i64) -> Records {
         let (bin, operation) = self.warehouse(tx).await;
         let customer = xid(tx, "stock", "stock_location_customers").await;
-        self.f
-            .transfer(tx, Cell::Id(operation), bin, customer)
-            .await;
+        let delivery = create(
+            tx,
+            "stock.picking",
+            RawVals::new()
+                .set_cell("company_id", Cell::Id(self.f.company))
+                .set_cell("picking_type_id", Cell::Id(operation))
+                .set_cell("location_id", Cell::Id(bin))
+                .set_cell("location_dest_id", Cell::Id(customer))
+                .set_commands(
+                    "move_ids",
+                    [Command::Create(
+                        RawVals::new()
+                            .set_cell("product_id", Cell::Id(self.f.item))
+                            .set_cell("product_uom_qty", Cell::Decimal(whole(quantity))),
+                    )],
+                ),
+        )
+        .await;
+        for step in ["action_assign", "button_validate"] {
+            delivery.call::<_, ()>(tx, step, ()).await.unwrap();
+        }
         self.hand_over(tx, self.operator).await;
+        delivery
+    }
+
+    async fn purchase(&self, tx: &mut Transaction, quantity: i64, price: i64) {
+        let (_, receipt) = self.f.buy(tx, quantity, price, RawVals::new()).await;
+        receipt
+            .call::<_, ()>(tx, "button_validate", ())
+            .await
+            .unwrap();
+        self.hand_over(tx, self.operator).await;
+    }
+
+    /// Close the period of the product through this day with two people.
+    async fn close(&self, tx: &mut Transaction, day: Date) -> Records {
+        let close = self.draft(tx, "period_close", day, 0, 0).await;
+        self.submit(tx, &close).await;
+        self.approve(tx, &close).await;
+        close
     }
 
     async fn draft(
@@ -97,13 +133,13 @@ impl Buyer {
     }
 }
 
-/// A company with standard costs that lives behind UTC, so that a test can reach the next day.
-async fn standard() -> (erp_testkit::TestDb, Buyer, Transaction) {
+/// A company with this costing method that lives behind UTC, so that a test can reach the next day.
+async fn costed(method: &str) -> (erp_testkit::TestDb, Buyer, Transaction) {
     let (db, mut b, mut tx) = Buyer::setup().await;
     let opening = account(&mut tx, b.f.company, "INV3000", "equity").await;
     tx.execute(
-        "UPDATE stock_posting_book SET method='standard',opening_id=$2 WHERE id=$1",
-        &[&b.f.book, &opening],
+        "UPDATE stock_posting_book SET method=$3,opening_id=$2 WHERE id=$1",
+        &[&b.f.book, &opening, &method],
     )
     .await
     .unwrap();
@@ -129,7 +165,7 @@ async fn item(tx: &mut Transaction) -> i64 {
 #[test]
 fn the_opening_stock_is_entered_after_the_standard_price() {
     run(|| async {
-        let (_db, mut b, mut tx) = standard().await;
+        let (_db, mut b, mut tx) = costed("standard").await;
         let start = Date::from_days(b.f.today.days() - 2);
         let mut sold = 0;
         // The count agrees with the standard price, and then it does not.
@@ -163,7 +199,7 @@ fn the_opening_stock_is_entered_after_the_standard_price() {
             let reason = b.denied(&mut tx, &again).await;
             assert!(reason.contains("only once"), "{reason}");
 
-            b.sell_one(&mut tx).await;
+            b.sell(&mut tx, 1).await;
             sold += 1;
             assert_eq!(b.pool(&mut tx).await, (whole(9), whole(450_000), b.f.today));
             assert_eq!(posted(&mut tx, b.cost).await, whole(sold * 50_000));
@@ -192,7 +228,7 @@ fn the_opening_stock_is_entered_after_the_standard_price() {
 #[test]
 fn an_adjustment_waits_for_its_date_and_the_goods_keep_moving() {
     run(|| async {
-        let (_db, b, mut tx) = standard().await;
+        let (_db, b, mut tx) = costed("standard").await;
         b.on_hand(&mut tx, 10).await;
         let opening = b.draft(&mut tx, "opening", b.f.today, 10, 500_000).await;
         b.submit(&mut tx, &opening).await;
@@ -221,14 +257,140 @@ fn an_adjustment_waits_for_its_date_and_the_goods_keep_moving() {
         tx.invalidate_all().await.unwrap();
         let early = b.denied(&mut tx, &price).await;
         assert!(early.contains("still ahead"), "{early}");
-        b.sell_one(&mut tx).await;
+        b.sell(&mut tx, 1).await;
         assert_eq!(b.pool(&mut tx).await, (whole(9), whole(450_000), b.f.today));
 
         let arrived = b.travel(&mut tx, "Pacific/Kiritimati").await;
         assert!(arrived >= ahead);
         b.approve(&mut tx, &price).await;
         assert_eq!(b.pool(&mut tx).await, (whole(9), whole(540_000), ahead));
-        b.sell_one(&mut tx).await;
+        b.sell(&mut tx, 1).await;
         assert_eq!(b.pool(&mut tx).await, (whole(8), whole(480_000), arrived));
+    });
+}
+
+#[test]
+fn a_period_is_closed_after_the_goods_moved_in_the_next_one() {
+    run(|| async {
+        let (_db, mut b, mut tx) = costed("periodic_average").await;
+        let end = b.f.today;
+        let kept = b.f.item;
+        let (gone, idle) = (item(&mut tx).await, item(&mut tx).await);
+        let mut sold = Vec::new();
+        // Twenty units cost 130,000 on average, and ten left at 100,000 before the price rose.
+        for product in [kept, gone] {
+            b.f.item = product;
+            b.purchase(&mut tx, 10, 100_000).await;
+            sold.push(b.sell(&mut tx, 10).await);
+            b.purchase(&mut tx, 10, 160_000).await;
+            assert_eq!(b.pool(&mut tx).await, (whole(10), whole(1_600_000), end));
+        }
+        b.f.item = idle;
+        b.purchase(&mut tx, 10, 100_000).await;
+
+        let next = b.travel(&mut tx, "Pacific/Kiritimati").await;
+        b.f.item = kept;
+        b.sell(&mut tx, 1).await;
+        b.give_back(&mut tx, &sold[0], 1).await;
+        b.hand_over(&mut tx, b.operator).await;
+        assert_eq!(b.pool(&mut tx).await, (whole(10), whole(1_540_000), next));
+        // The correction covers the nine units that stayed with the customer.
+        let settled = (whole(10), whole(1_270_000), next);
+        let close = b.draft(&mut tx, "period_close", end, 0, 0).await;
+        let Value::Json(notice) = action(&close, &mut tx, "action_preview_close").await else {
+            unreachable!("The preview is a notification")
+        };
+        let notice = notice["params"]["message"].as_str().unwrap().to_owned();
+        assert!(notice.contains("1330000"), "{notice}");
+        b.submit(&mut tx, &close).await;
+        b.approve(&mut tx, &close).await;
+        assert_eq!(b.pool(&mut tx).await, settled);
+        let entry: Date = tx
+            .query(
+                "SELECT m.date FROM stock_cost_adjustment a JOIN account_move m ON m.id=a.account_move_id
+                 WHERE a.id=$1 AND a.state='posted'",
+                &[&close.int().unwrap()],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(entry, end);
+        // Nothing else was posted, so the close can be taken back and repeated.
+        let undo = b.draft(&mut tx, "period_reopen", end, 0, 0).await;
+        undo.write(
+            &mut tx,
+            RawVals::new().set_cell("reverses_id", Cell::Id(close.int().unwrap())),
+        )
+        .await
+        .unwrap();
+        b.submit(&mut tx, &undo).await;
+        b.approve(&mut tx, &undo).await;
+        assert_eq!(b.pool(&mut tx).await, (whole(10), whole(1_540_000), next));
+        b.close(&mut tx, end).await;
+        assert_eq!(b.pool(&mut tx).await, settled);
+
+        // The second product is sold out before its close. The next close takes up the difference,
+        // and the product can be bought and sold until then.
+        b.f.item = gone;
+        b.sell(&mut tx, 10).await;
+        assert_eq!(b.pool(&mut tx).await, (Decimal::ZERO, Decimal::ZERO, next));
+        b.close(&mut tx, end).await;
+        assert_eq!(
+            b.pool(&mut tx).await,
+            (Decimal::ZERO, whole(-300_000), next)
+        );
+        b.purchase(&mut tx, 1, 100_000).await;
+        b.sell(&mut tx, 1).await;
+        b.close(&mut tx, next).await;
+        assert_eq!(b.pool(&mut tx).await, (Decimal::ZERO, Decimal::ZERO, next));
+        b.balances(
+            &mut tx,
+            [
+                ("stock", b.stock, 1_270_000 + 1_000_000),
+                ("cost of sales", b.cost, 1_330_000 + 2_700_000),
+                ("variance", b.variance, 0),
+                ("goods received", b.clearing, -6_300_000),
+            ],
+        )
+        .await;
+
+        // The third product has a movement in the old period and only a later close. The first day of
+        // this test ends the fiscal period.
+        let period: i64 = tx
+            .query(
+                "UPDATE account_fiscal_period SET date_to=$2
+                 WHERE company_id=$1 AND kind='regular' AND $2 BETWEEN date_from AND date_to RETURNING id",
+                &[&b.f.company, &end],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        tx.invalidate_all().await.unwrap();
+
+        let fiscal = tx
+            .env()
+            .records("account.fiscal.period")
+            .unwrap()
+            .browse([period])
+            .unwrap();
+        let open = tx
+            .savepoint(async |tx| fiscal.call::<_, ()>(tx, "_check_subledger_close", ()).await)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(open.contains("periodic weighted average"), "{open}");
+        b.f.item = idle;
+        b.close(&mut tx, next).await;
+        let late = b.draft(&mut tx, "period_close", end, 0, 0).await;
+        b.submit(&mut tx, &late).await;
+        let reason = b.denied(&mut tx, &late).await;
+        assert!(reason.contains("closed or measured through"), "{reason}");
+        late.call::<_, ()>(&mut tx, "action_withdraw", ())
+            .await
+            .unwrap();
+        fiscal
+            .call::<_, ()>(&mut tx, "_check_subledger_close", ())
+            .await
+            .unwrap();
     });
 }

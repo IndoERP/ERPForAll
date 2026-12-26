@@ -374,7 +374,7 @@ async fn process_book(
                 price
             } else if balance.qty > Decimal::ZERO {
                 balance
-                    .value
+                    .cost()
                     .checked_div(balance.qty)
                     .ok_or_else(arithmetic)?
             } else {
@@ -540,7 +540,7 @@ async fn deplete(
             left = left.checked_sub(q).ok_or_else(arithmetic)?;
         }
     }
-    costing::issue(method, m.qty, b.qty, b.value, &layers, &selections, inc)
+    costing::issue(method, m.qty, b.qty, b.cost(), &layers, &selections, inc)
 }
 
 async fn purchase_amount(
