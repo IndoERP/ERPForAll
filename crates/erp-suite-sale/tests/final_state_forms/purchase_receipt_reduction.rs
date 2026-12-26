@@ -893,7 +893,7 @@ fn an_order_reset_before_the_upgrade_can_be_confirmed_again() {
         .unwrap();
         for migration in [
             include_str!(
-                "../../../../addons/purchase_stock/migrations/1.8/pre-follow-up-receipts.sql"
+                "../../../../addons/purchase_stock/migrations/1.8/post-follow-up-receipts.sql"
             ),
             include_str!(
                 "../../../../addons/purchase_stock/migrations/1.8/post-release-reset-orders.sql"
