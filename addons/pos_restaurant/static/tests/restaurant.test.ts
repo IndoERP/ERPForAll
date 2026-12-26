@@ -714,6 +714,48 @@ test("A restaurant checkout re-quotes for the selected customer, card and invoic
   room.handle!.dispose();
 });
 
+test("A voucher reservation survives a lost reply, releases on cancellation and submits with its reference", async () => {
+  const references: unknown[] = [];
+  const releases: Row[] = [];
+  const room = await diningRoom({
+    "pos.restaurant.check/quote_bills_v1": () => ({ ...RESTAURANT_QUOTE_BILLS_FIXTURE, revision: 1 }),
+    "membership.voucher/reserve_v1": body => {
+      references.push(body["reference"]);
+      if (references.length === 1) throw new TypeError("Reply lost");
+      return 61;
+    },
+    "membership.voucher/release_v1": body => { releases.push(body); return null; },
+    "pos.restaurant.check/checkout_v1": () => RESTAURANT_CHECKOUT_FIXTURE,
+    "pos.order/receipt_v1": () => JAKARTA_RECEIPT_FIXTURE,
+  });
+  room.check(40, "Meja 01", [10, "Meja 01"]);
+  room.line(411, [40, "Meja 01"], rice, kitchen, "1");
+  await room.start();
+  await room.press("Meja 01");
+  const reserve = async () => {
+    room.host.querySelector<HTMLInputElement>('input[placeholder="Voucher code"]')!.value = "CONT-OH";
+    await room.press("Reserve Voucher");
+  };
+  await room.press("Split & Pay");
+  await room.press("Voucher Sahabat");
+  await reserve();
+  await reserve();
+  expect(references[1]).toEqual(references[0]);
+  await room.press("Cancel payment");
+  expect(releases).toMatchObject([{ ids: [61], reference: references[0] }]);
+  await room.press("Split & Pay");
+  await room.press("Voucher Sahabat");
+  await reserve();
+  expect(references[2]).not.toEqual(references[0]);
+  await room.press("Confirm Checkout");
+  const checkout = room.calls.find(call => call.path.endsWith("checkout_v1"))!;
+  expect(JSON.parse(String(checkout.body["options"]))).toMatchObject({
+    payments: [{ method_id: 10, voucher_id: 61, reservation: references[2] }],
+  });
+  expect(releases).toHaveLength(1);
+  room.handle!.dispose();
+});
+
 test("A waiter serves on a colleague's shift but leaves the payment to her", async () => {
   const room = await diningRoom({
     "pos.session/open_check_v1": body => {

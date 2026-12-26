@@ -45,7 +45,7 @@ import {
   type PaperWidthMm,
   type ReceiptDocument,
 } from "../../../point_of_sale/static/src/receipt.js";
-import type { QuotedLine, RestaurantQuoteBillsResponse, RestaurantSplitPlan, TenderInput } from "../../../point_of_sale/static/src/wire.js";
+import { MAX_TENDERS, type QuotedLine, type RestaurantQuoteBillsResponse, type RestaurantSplitPlan, type TenderInput } from "../../../point_of_sale/static/src/wire.js";
 import {
   RestaurantApi,
   type HandoverShift,
@@ -83,6 +83,8 @@ function ensureRestaurantTranslations(): void {
   if (restI18nRegistered) return;
   restI18nRegistered = true;
   registerTranslations("id", {
+    "Enter the voucher code and an amount up to the balance due.": "Masukkan kode voucer dan nominal hingga sebesar sisa tagihan.",
+    "Use at most {count} tenders.": "Gunakan paling banyak {count} pembayaran.",
     "No matching customer or member.": "Pelanggan atau member tidak ditemukan.",
     "Ask a Retail Manager to add a Preparation Station for this register.": "Minta Manajer Ritel menambahkan Stasiun Persiapan untuk kasir ini.",
     "No receipt printer is configured.": "Printer struk belum diatur.",
@@ -355,6 +357,7 @@ export async function restaurantTerminal(
   let checkoutTenders: (TenderInput & { methodName: string })[] = [];
   let checkoutMethodId: number | null = null;
   let checkoutAmountInput = "";
+  let reservation: string | null = null;
   let checkoutPromoCode = "";
   type Customer = { label: string; partnerId: number; memberId: number | null };
   let customer: Customer | null = null;
@@ -488,7 +491,6 @@ export async function restaurantTerminal(
     if (!menu) return;
     catalog = applyCatalogDelta(null, menu);
     selectedProductId = menuProducts()[0]?.product_id ?? null;
-    checkoutMethodId = catalog.payment_methods[0]?.id ?? null;
   }
 
   /** A check has no place for a lot, a serial number or bundle choices, so the server refuses such items. */
@@ -1612,7 +1614,7 @@ export async function restaurantTerminal(
 
   function checkoutOptions() {
     return {
-      payments: checkoutTenders.map(item => ({ method_id: item.method_id, amount: item.amount })),
+      payments: checkoutTenders.map(({ methodName: _, ...payment }) => payment),
       code: checkoutPromoCode.trim() || null,
       partner_id: customer?.partnerId ?? null,
       member_id: customer?.memberId ?? null,
@@ -1639,7 +1641,16 @@ export async function restaurantTerminal(
     return plan;
   }
 
+  async function removeTender(tender: (typeof checkoutTenders)[number]): Promise<void> {
+    if (tender.voucher_id && tender.reservation) {
+      await posApi.releaseVoucher(tender.voucher_id, tender.reservation, register!.company_id[0]);
+    }
+    checkoutTenders = checkoutTenders.filter(item => item !== tender);
+  }
+
   function resetCheckout(): void {
+    reservation = null;
+    checkoutMethodId = catalog?.payment_methods.find(m => m.kind !== "voucher" || register?.membership_program_id)?.id ?? null;
     customer = null;
     customerResults = null;
     invoice = false;
@@ -1813,10 +1824,16 @@ export async function restaurantTerminal(
     const left = el("div", undefined, "pos-card");
     const head = el("div", undefined, "pos-card-header");
     const headLeft = el("div", undefined, "pos-row");
-    const backCheck = button(t("Cancel payment"), () => {
-      if (operationPending || checkoutSubmitting) return;
-      resetCheckout(); view = "check"; alertMsg = null; render();
-    }, "pos-btn pos-btn-ghost");
+    const backCheck = button(t("Cancel payment"), () => runOperation(async () => {
+      try {
+        for (const tender of checkoutTenders) {
+          if (tender.voucher_id) await removeTender(tender);
+        }
+        resetCheckout(); view = "check"; alertMsg = null; render();
+      } catch (err) {
+        setError(err);
+      }
+    }), "pos-btn pos-btn-ghost");
     backCheck.prepend(icon("chevron-left"));
     headLeft.append(backCheck, el("h2", t("Split & Pay"), "pos-title"));
     head.append(headLeft);
@@ -1950,7 +1967,8 @@ export async function restaurantTerminal(
     }
 
     const mRow = el("div", undefined, "pos-row");
-    for (const m of (catalog?.payment_methods ?? []).filter(m => m.kind !== "voucher")) {
+    for (const m of catalog?.payment_methods ?? []) {
+      if (m.kind === "voucher" && !register.membership_program_id) continue;
       mRow.append(button(m.name, () => { checkoutMethodId = m.id; render(); }, checkoutMethodId === m.id ? "pos-btn pos-btn-active" : "pos-btn"));
     }
 
@@ -1971,25 +1989,52 @@ export async function restaurantTerminal(
     amtIn.className = "pos-input pos-input-grow pos-input-amount pos-num";
     amtIn.value = checkoutAmountInput;
     amtIn.addEventListener("input", () => { checkoutAmountInput = amtIn.value; });
-    const applyRestTender = () => {
-      const m = catalog?.payment_methods.find(x => x.id === checkoutMethodId);
-      const parsed = parseUserDecimal(amtIn.value, locale);
-      if (!m || !parsed || !parsed.isPositive()) return;
-      checkoutTenders = [...checkoutTenders, { method_id: m.id, methodName: m.name, amount: parsed.normalize().toString() }];
-      checkoutAmountInput = "";
-      render();
-    };
+    const method = catalog?.payment_methods.find(x => x.id === checkoutMethodId);
+    const voucher = method?.kind === "voucher";
+    const code = document.createElement("input");
+    code.className = "pos-input";
+    code.placeholder = t("Voucher code");
+    code.autocomplete = "off";
+    if (voucher) amtRow.append(code);
+    const applyRestTender = () => runOperation(async () => {
+      if (!method) return;
+      try {
+        if (checkoutTenders.length >= MAX_TENDERS) throw new Error(t("Use at most {count} tenders.", { count: MAX_TENDERS }));
+        const parsed = parseUserDecimal(amtIn.value, locale);
+        if (voucher && (!code.value.trim() || !parsed?.isPositive() || parsed.gt(remDec))) {
+          throw new Error(t("Enter the voucher code and an amount up to the balance due."));
+        }
+        if (!parsed?.isPositive()) return;
+        const amount = parsed.normalize().toString();
+        const payment = { method_id: method.id, methodName: method.name, amount };
+        if (voucher) {
+          previewedPlan();
+          // Reuse the reference if the server accepted the reservation but the reply was lost.
+          reservation ??= newRequestId();
+          const id = await posApi.reserveVoucher(code.value.trim(), reservation, amount, register!.company_id[0]);
+          checkoutTenders.push({ ...payment, voucher_id: id, reservation });
+          reservation = null;
+        } else {
+          checkoutTenders.push(payment);
+        }
+        checkoutAmountInput = "";
+        alertMsg = null;
+        render();
+      } catch (err) {
+        setError(err);
+      }
+    });
     amtIn.addEventListener("keydown", e => {
       if (e.key === "Enter") {
         e.preventDefault();
         applyRestTender();
       }
     });
-    const addTnd = button(t("Add Tender"), applyRestTender, "pos-btn pos-btn-primary pos-btn-lg");
+    const addTnd = button(voucher ? t("Reserve Voucher") : t("Add Tender"), applyRestTender, "pos-btn pos-btn-primary pos-btn-lg");
     amtRow.append(amtIn, addTnd);
     right.append(mRow, quickRow, amtRow);
 
-    if (remDec.isPositive()) {
+    if (!voucher && remDec.isPositive()) {
       const hint = el("div", undefined, "pos-step-hint");
       hint.append(
         icon("credit-card"),
@@ -2003,10 +2048,14 @@ export async function restaurantTerminal(
       for (let i = 0; i < checkoutTenders.length; i++) {
         const tnd = checkoutTenders[i]!;
         const r = el("div", undefined, "pos-tender-row");
-        r.append(el("span", `${tnd.methodName}: ${money(tnd.amount)}`), button(t("Remove"), () => {
-          checkoutTenders = checkoutTenders.filter((_, idx) => idx !== i);
-          render();
-        }, "pos-btn pos-btn-sm pos-btn-danger"));
+        r.append(el("span", `${tnd.methodName}: ${money(tnd.amount)}`), button(tnd.voucher_id ? t("Release Voucher") : t("Remove"), () => runOperation(async () => {
+          try {
+            await removeTender(tnd);
+            render();
+          } catch (err) {
+            setError(err);
+          }
+        }), "pos-btn pos-btn-sm pos-btn-danger"));
         tList.append(r);
       }
       right.append(tList);
@@ -2299,7 +2348,8 @@ export async function restaurantTerminal(
 
   return {
     edits: {
-      busy: () => operationPending || checkoutSubmitting,
+      // The host discards synchronously. Release reservations here before leaving.
+      busy: () => operationPending || checkoutSubmitting || (view === "checkout" && checkoutTenders.some(p => p.voucher_id)),
       dirty: () => pendingChange() !== null,
       async save() { throw new Error(pendingChange() ?? t("Finish the current operation before leaving the register.")); },
       discard() {
