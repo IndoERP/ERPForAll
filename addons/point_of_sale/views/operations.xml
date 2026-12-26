@@ -345,6 +345,7 @@
         <field name="order_id" />
         <field name="method_id" />
         <field name="amount" />
+        <field name="net_amount" />
         <field name="voucher_id" />
         <field name="currency_id" invisible="1" />
       </list>
@@ -367,6 +368,7 @@
               <field name="order_id" />
               <field name="method_id" />
               <field name="amount" />
+              <field name="net_amount" />
               <field name="voucher_id" />
               <field name="currency_id" />
             </group>
@@ -583,7 +585,7 @@
       <pivot string="Tender Analysis" display_quantity="1">
         <field name="currency_id" type="row" />
         <field name="method_id" type="row" />
-        <field name="amount" type="measure" />
+        <field name="net_amount" type="measure" />
       </pivot>
     </field>
   </record>

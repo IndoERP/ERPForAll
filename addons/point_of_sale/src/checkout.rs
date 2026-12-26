@@ -59,6 +59,7 @@ async fn payments(
     let mut vals = Vec::new();
     let mut paid = Decimal::ZERO;
     let mut cash = Decimal::ZERO;
+    let mut cash_rows = Vec::new();
     let inc = Increment::new(amount(
         cfg.related(tx, "currency_id")
             .await?
@@ -83,11 +84,14 @@ async fn payments(
         paid = add(paid, n)?;
         if method.cell(tx, "kind").await? == Cell::Str("cash".into()) {
             cash = add(cash, n)?;
+            cash_rows.push((vals.len(), n));
         }
+        let signed = if refund { -n } else { n };
         vals.push(
             RawVals::new()
                 .set_cell("method_id", Cell::Id(method.int()?))
-                .set_cell("amount", Cell::Decimal(if refund { -n } else { n }))
+                .set_cell("amount", Cell::Decimal(signed))
+                .set_cell("net_amount", Cell::Decimal(signed))
                 .set_cell(
                     "voucher_id",
                     optional_id(&p["voucher_id"])?.map_or(Cell::Null, Cell::Id),
@@ -99,6 +103,15 @@ async fn payments(
         return Err(invalid(
             "Payment must cover the receipt. Only cash can produce change; refunds must match exactly.",
         ));
+    }
+    let mut left = change;
+    for (row, n) in cash_rows.into_iter().rev() {
+        let back = left.min(n);
+        if back.is_zero() {
+            break;
+        }
+        vals[row].insert("net_amount".into(), Cell::Decimal(n - back));
+        left -= back;
     }
     Ok((vals, change))
 }

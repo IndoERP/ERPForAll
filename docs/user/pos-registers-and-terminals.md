@@ -77,7 +77,7 @@ Retail Managers can monitor store performance under **Point of Sale → Reportin
 
 * **Retail Sales**: Analyze net sales, volume, and average basket across registers, shifts, and products.
 * **Supplier Sell-out**: Track product sell-through grouped by vendor for replenishment and rebate reviews.
-* **Tender Analysis**: Compare payment mix across cash, card, voucher, and digital tender methods.
+* **Tender Analysis**: Compare payment mix across cash, card, voucher, and digital tender methods. It adds up **Amount kept**, which is the **Amount** the customer handed over without the change given back.
 * **Cash Variances**: Audit shift-by-shift overages and shortages across cashiers and registers.
 * **Returns and Refunds**: Review refund counts, amounts, and reasons.
 * **Promotion Usage**: Measure discount impact and campaign redemption counts (see [Promotions, Member Cards, Rewards, and Vouchers](pos-promotions-and-membership.md)).

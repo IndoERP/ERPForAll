@@ -453,6 +453,14 @@ pub struct PosPayment {
     pub currency_id: Option<RecId>,
     #[field(monetary, currency_field = "currency_id", default = 0)]
     pub amount: Decimal,
+    /// `amount` is what the customer handed over; this leaves out the change given back.
+    #[field(
+        monetary,
+        currency_field = "currency_id",
+        default = 0,
+        string = "Amount kept"
+    )]
+    pub net_amount: Decimal,
     #[field(many2one, comodel = "membership.voucher", ondelete = "restrict")]
     pub voucher_id: Option<RecId>,
 }

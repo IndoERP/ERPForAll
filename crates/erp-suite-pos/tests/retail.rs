@@ -8,6 +8,8 @@ use serde_json::{Value as Json, json};
 
 const CASH_ACCOUNT: &str =
     include_str!("../../../addons/point_of_sale/migrations/1.9/post-register-cash-account.sql");
+const AMOUNT_KEPT: &str =
+    include_str!("../../../addons/point_of_sale/migrations/1.9/post-payment-amount-kept.sql");
 
 fn body(value: Value) -> Json {
     if let Value::Json(v) = value {
@@ -39,6 +41,20 @@ async fn decimal(row: &Records, tx: &mut Transaction, field: &'static str) -> De
         panic!("Missing {field}")
     };
     value
+}
+
+/// Every payment with its method, the amount handed over and the amount kept.
+async fn tenders(tx: &mut Transaction) -> Vec<(i64, i64, Decimal, Decimal)> {
+    tx.flush().await.unwrap();
+    tx.query(
+        "SELECT order_id::int8, method_id::int8, amount, net_amount FROM pos_payment ORDER BY id",
+        &[],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+    .collect()
 }
 
 #[test]
@@ -158,6 +174,97 @@ fn cash_methods_follow_the_cash_account_of_their_register() {
             }
         }
         assert_eq!(booked, [(drawer, left)]);
+        tx.rollback().await.unwrap();
+        drop(tx);
+        db.cleanup().await.unwrap();
+    });
+}
+
+#[test]
+fn tenders_leave_out_the_change_given_back() {
+    run(async {
+        let (db, orm) = support::demo().await;
+        let config = support::xid(&db, "point_of_sale", "demo_register").await;
+        let product = support::xid(&db, "point_of_sale", "demo_service").await;
+        let cash = support::xid(&db, "point_of_sale", "demo_cash").await;
+        let bank = support::xid(&db, "point_of_sale", "demo_bank").await;
+        let shift = support::shift(&orm, config).await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let s = tx
+            .env()
+            .records("pos.session")
+            .unwrap()
+            .browse([shift])
+            .unwrap();
+        let whole = |n: i64| Decimal::from(n);
+        let mut cart = json!({"key":"cash","lines":[{"key":"service","product_id":product,"qty":"2"}],"payments":[]});
+        let total: Decimal = call(&s, &mut tx, "quote_v1", &cart).await["total"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(total > whole(50_000), "{total}");
+        let mut receipts = Vec::new();
+        for (key, payments) in [
+            ("cash", vec![(cash, total + whole(15_000))]),
+            ("card", vec![(bank, total)]),
+            // Change of 15,000: all of the last note and 10,000 of the cash before it.
+            (
+                "mixed",
+                vec![
+                    (bank, whole(30_000)),
+                    (cash, total - whole(20_000)),
+                    (cash, whole(5000)),
+                ],
+            ),
+        ] {
+            cart["key"] = json!(key);
+            cart["payments"] = payments
+                .iter()
+                .map(|(method, n)| json!({"method_id":method,"amount":n.to_string()}))
+                .collect();
+            let paid = call(&s, &mut tx, "submit_v1", &cart).await;
+            receipts.push(paid["order_id"].as_i64().unwrap());
+        }
+        let sold = tx
+            .env()
+            .records("pos.order")
+            .unwrap()
+            .browse([receipts[0]])
+            .unwrap();
+        let line = sold.related(&mut tx, "line_ids").await.unwrap();
+        let refund = json!({"key":"back","reason":"Customer return","session_id":shift,
+            "lines":[{"line_id":line.int().unwrap(),"qty":"2"}],"payments":[],"refund_method_id":cash});
+        let back = call(&sold, &mut tx, "refund_v1", &refund).await;
+        receipts.push(back["order_id"].as_i64().unwrap());
+
+        let rows = tenders(&mut tx).await;
+        let kept: Vec<_> = rows
+            .iter()
+            .filter(|row| receipts.contains(&row.0))
+            .map(|row| (row.1, row.2, row.3))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (cash, total + whole(15_000), total),
+                (bank, total, total),
+                (bank, whole(30_000), whole(30_000)),
+                (cash, total - whole(20_000), total - whole(30_000)),
+                (cash, whole(5000), Decimal::ZERO),
+                (cash, -total, -total),
+            ]
+        );
+        assert_eq!(
+            kept.iter().map(|row| row.2).sum::<Decimal>(),
+            decimal(&s, &mut tx, "sales").await - decimal(&s, &mut tx, "refunds").await
+        );
+        // The upgrade fills the same amounts for receipts that were stored without them.
+        tx.execute("UPDATE pos_payment SET net_amount=0", &[])
+            .await
+            .unwrap();
+        tx.execute(AMOUNT_KEPT, &[]).await.unwrap();
+        assert_eq!(tenders(&mut tx).await, rows);
         tx.rollback().await.unwrap();
         drop(tx);
         db.cleanup().await.unwrap();
