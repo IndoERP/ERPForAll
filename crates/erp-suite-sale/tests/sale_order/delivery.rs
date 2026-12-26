@@ -10,6 +10,8 @@ use super::*;
 mod admission;
 #[path = "delivery_changes.rs"]
 mod changes;
+#[path = "shipping.rs"]
+mod shipping;
 
 fn refused_exact(result: erp_fields::Result<()>, kind: ErrorKind, message: &str) {
     let error = result.expect_err(message);

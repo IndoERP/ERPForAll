@@ -121,7 +121,7 @@ fn sum(left: Decimal, right: Decimal) -> Result<Decimal> {
 }
 
 /// The day of `at` in the user's time zone: the one date every price and rate of an order uses.
-pub(crate) fn order_day(env: &Env, at: DateTime) -> Result<Date> {
+pub fn order_day(env: &Env, at: DateTime) -> Result<Date> {
     Date::context_today_at(env.tz(), at).map_err(|e| Error::internal(e.message().to_owned()))
 }
 
