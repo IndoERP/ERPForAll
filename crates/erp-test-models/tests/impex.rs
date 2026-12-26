@@ -2164,6 +2164,117 @@ async fn spec_data_083_load_one2many_lines_with_new_external_ids_lifted_and_upda
     h.cleanup().await.unwrap();
 }
 
+/// A corrected file imported again must not double the lines of its records.
+#[tokio::test]
+async fn an_existing_record_takes_only_lines_with_their_own_external_id() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let refused = |line: &str| {
+        msg(
+            &format!(
+                "This record already exists. Give each of its lines an External ID in the column \
+                 '{line}/id', otherwise the import would add the lines a second time. A new line \
+                 takes a new External ID."
+            ),
+            0,
+            Some("value"),
+        )
+        .with_field_name("Value")
+    };
+    let fields = ["id", "const", "value/value"];
+    let order: &[&[&str]] = &[&["so", "5", "10"], &["", "", "20"]];
+    let first = import(&mut tx, "export.one2many", &fields, order).await;
+    assert_eq!(first.messages, vec![]);
+    let id = first.ids.unwrap()[0];
+    let values = [Some(10), Some(20)];
+    assert_eq!(
+        ints(&mut tx, "export.one2many.child", "value").await,
+        values
+    );
+
+    // the same file again, and the same record by its database id, next to a new record
+    let again: &[&[&str]] = &[&["so", "6", "10"], &["", "", "20"], &["new", "1", "30"]];
+    let result = import(&mut tx, "export.one2many", &fields, again).await;
+    assert_eq!(result.ids, None);
+    let expected = refused("value").with_rows(RowSpan::new(0, 1));
+    assert_eq!(result.messages, vec![expected.clone()]);
+    let by_id: &[&[&str]] = &[&[&id.to_string(), "10"], &["", "20"]];
+    let result = import(&mut tx, "export.one2many", &[".id", "value/value"], by_id).await;
+    assert_eq!(result.messages, vec![expected]);
+    assert_eq!(
+        ints(&mut tx, "export.one2many", "const").await,
+        vec![Some(5)]
+    );
+    assert_eq!(
+        ints(&mut tx, "export.one2many.child", "value").await,
+        values
+    );
+
+    // without its lines the record is corrected, and a line with a new id is added once
+    let result = import(
+        &mut tx,
+        "export.one2many",
+        &["id", "const"],
+        &[&["so", "7"]],
+    )
+    .await;
+    assert_eq!((result.messages, result.ids), (vec![], Some(vec![id])));
+    for _ in 0..2 {
+        let line = ["id", "value/id", "value/value"];
+        let result = import(&mut tx, "export.one2many", &line, &[&["so", "so_3", "30"]]).await;
+        assert_eq!(result.messages, vec![]);
+        let values = [Some(10), Some(20), Some(30)];
+        assert_eq!(
+            ints(&mut tx, "export.one2many.child", "value").await,
+            values
+        );
+    }
+    // the same rule holds for the lines of a line that exists
+    let nested = ["id", "value/id", "value/grandchild_ids/value"];
+    let result = import(&mut tx, "export.one2many", &nested, &[&["so", "so_3", "1"]]).await;
+    assert_eq!(result.messages, vec![refused("value/grandchild_ids")]);
+    assert!(all(&mut tx, "export.one2many.grandchild").await.is_empty());
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
+/// The usual spreadsheet layout repeats the order's id on every line.
+#[tokio::test]
+async fn a_repeated_id_is_reported_with_its_row() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let repeated = |id: &str, row: usize, column: &str| {
+        msg(
+            &format!(
+                "The ID '{id}' is already on an earlier row. Leave the record's own columns empty \
+                 on the rows of its other lines, and give every other record its own ID."
+            ),
+            row,
+            Some(column),
+        )
+    };
+    let data: &[&[&str]] = &[&["a", "1"], &["b", "x"], &["__import__.a", "2"]];
+    let result = import(&mut tx, "export.integer", &["id", "value"], data).await;
+    assert_eq!(result.ids, None);
+    assert_eq!(result.messages.len(), 2, "{:?}", result.messages);
+    assert_eq!(result.messages[1], repeated("__import__.a", 2, "id"));
+    assert!(all(&mut tx, "export.integer").await.is_empty());
+
+    let id = create(&mut tx, "export.integer", Value::Int(1))
+        .await
+        .to_string();
+    let data: &[&[&str]] = &[&[&id, "2"], &[&id, "3"]];
+    let result = import(&mut tx, "export.integer", &[".id", "value"], data).await;
+    assert_eq!(result.ids, None);
+    assert_eq!(result.messages, vec![repeated(&id, 1, ".id")]);
+    assert_eq!(
+        ints(&mut tx, "export.integer", "value").await,
+        vec![Some(1)]
+    );
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
 /// Nested child line without xid having a grandchild with new xid is refused
 /// (naming) with no wrong links or partial writes committed.
 #[tokio::test]
