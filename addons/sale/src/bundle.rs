@@ -621,9 +621,10 @@ pub(crate) async fn invoice_balance(
     })
 }
 
-/// Reconcile the next installment to the actual remaining billed value. Earlier drafts can
-/// be cancelled out of order, including the draft that originally absorbed the rounding cent.
-pub(crate) fn installment_price(
+/// The value of the next `delta` units: what all of them cost less what is billed already. Earlier
+/// drafts can be cancelled out of order, including the draft that originally absorbed the
+/// rounding cent.
+pub(crate) fn installment_amount(
     price: Decimal,
     billed: Decimal,
     billed_amount: Decimal,
@@ -632,11 +633,10 @@ pub(crate) fn installment_price(
 ) -> Result<Decimal> {
     let increment = erp_sdk::money::Increment::new(rounding)?;
     let cumulative = mul(add(billed, delta)?, price)?;
-    let amount = increment
+    increment
         .quantize(cumulative, erp_sdk::money::RoundingMode::HalfAwayFromZero)?
         .checked_sub(billed_amount)
-        .ok_or_else(overflow)?;
-    amount.checked_div(delta).ok_or_else(overflow)
+        .ok_or_else(overflow)
 }
 
 #[cfg(test)]
@@ -691,10 +691,10 @@ mod tests {
         let cent = Decimal::new(1, 2);
         let unit = Decimal::ONE / Decimal::from(3);
         let first =
-            installment_price(unit, Decimal::ZERO, Decimal::ZERO, Decimal::ONE, cent).unwrap();
-        let second = installment_price(unit, Decimal::ONE, first, Decimal::ONE, cent).unwrap();
+            installment_amount(unit, Decimal::ZERO, Decimal::ZERO, Decimal::ONE, cent).unwrap();
+        let second = installment_amount(unit, Decimal::ONE, first, Decimal::ONE, cent).unwrap();
         let last =
-            installment_price(unit, Decimal::from(2), first + second, Decimal::ONE, cent).unwrap();
+            installment_amount(unit, Decimal::from(2), first + second, Decimal::ONE, cent).unwrap();
         assert_eq!(
             [first, second, last],
             [
@@ -704,13 +704,13 @@ mod tests {
             ]
         );
         assert_eq!(
-            installment_price(unit, Decimal::from(3), Decimal::ONE, -Decimal::ONE, cent).unwrap(),
-            last
+            installment_amount(unit, Decimal::from(3), Decimal::ONE, -Decimal::ONE, cent).unwrap(),
+            -last
         );
         // Cancel the middle draft that had absorbed the rounding cent; the next
         // installment must reproduce the accepted total with the two surviving drafts.
         assert_eq!(
-            installment_price(unit, Decimal::from(2), first + last, Decimal::ONE, cent).unwrap(),
+            installment_amount(unit, Decimal::from(2), first + last, Decimal::ONE, cent).unwrap(),
             second
         );
     }
