@@ -36,9 +36,10 @@ pub const SERVICE_OWNED: [&str; 8] = [
     "history_adoption",
 ];
 
-/// What feeds the journal entry of a payment: refused on a payment that is no longer a draft
-/// (paid, reconciled, cancelled or rejected); reset a cancelled or rejected one to draft first.
-pub const ENTRY_FIELDS: [&str; 12] = [
+/// What feeds the journal entry of a payment, and where its money goes: refused on a payment that
+/// is no longer a draft (paid, reconciled, cancelled or rejected); reset a cancelled or rejected
+/// one to draft first.
+pub const ENTRY_FIELDS: [&str; 13] = [
     "date",
     "amount",
     "payment_type",
@@ -51,6 +52,7 @@ pub const ENTRY_FIELDS: [&str; 12] = [
     "payment_method_line_id",
     "payment_reference",
     "check_number",
+    "partner_bank_id",
 ];
 
 /// `account.payment.method`: a way to pay or to be paid, in one direction.
@@ -455,6 +457,24 @@ pub struct AccountPayment {
         string = "Customer/Vendor"
     )]
     pub partner_id: Option<RecId>,
+    /// The customer's or vendor's bank account the money is sent to; a received payment has none.
+    #[field(
+        many2one,
+        comodel = "res.partner.bank",
+        check_company = true,
+        ondelete = "restrict",
+        index = "btree_not_null",
+        string = "Recipient Bank"
+    )]
+    pub partner_bank_id: Option<RecId>,
+    /// Whose bank accounts `partner_bank_id` may be.
+    #[field(
+        many2one,
+        comodel = "res.partner",
+        related = "partner_id.commercial_partner_id",
+        string = "Bank Account Holder"
+    )]
+    pub commercial_partner_id: Option<RecId>,
     /// The account the liquidity item books to, set at posting.
     #[field(
         many2one,
@@ -713,6 +733,14 @@ impl AccountPayment {
             out.set(i, AccountPayment::AMOUNT_SIGNED, signed)?;
         }
         Ok(())
+    }
+
+    #[constrains("partner_bank_id", "partner_id", "payment_type")]
+    async fn _check_partner_bank(
+        this: &RecordSet<AccountPayment>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        crate::invoice::bank::validate_payment_recipient(tx, this.as_records()).await
     }
 
     /// Fills the date, company, currency, method line and destination account of a draft; the

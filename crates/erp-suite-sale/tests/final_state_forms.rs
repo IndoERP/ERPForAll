@@ -310,6 +310,7 @@ fn payment_form(matched: bool, reconciled: &'static [&'static str]) -> Guarded {
             ("move_id", ExprValue::Bool(false)),
             ("original_payment_evidence", ExprValue::Bool(false)),
             ("is_matched", ExprValue::Bool(matched)),
+            ("payment_type", ExprValue::str("outbound")),
         ],
         states: vec![
             ("paid", Rule::Deny(payment_fixed())),
@@ -538,6 +539,7 @@ fn final_state_forms_show_read_only_exactly_what_the_server_refuses() {
                 "original_payment_evidence",
                 ExprValue::str("original receipt"),
             ),
+            ("payment_type", ExprValue::str("outbound")),
         ];
         assert_eq!(
             form_readonly(&mut tx, &payment, "paid").await.get("memo"),

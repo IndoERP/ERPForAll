@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! What the form of a draft payment changes while it is filled: the currency follows the journal,
-//! and the payment method the journal and the direction.
+//! the payment method the journal and the direction, and the recipient bank account the partner.
 
 use erp_sdk::prelude::*;
 
@@ -58,6 +58,28 @@ impl AccountPayment {
                         .set_cell("payment_method_line_id", line.map_or(Cell::Null, Cell::Id)),
                 )
                 .await?;
+        }
+        Ok(OnchangeResult::none())
+    }
+
+    /// Money sent to a customer or vendor goes to their first active bank account, unless one of
+    /// theirs is chosen; received money has no recipient bank account.
+    #[onchange("partner_id", "payment_type")]
+    async fn _onchange_partner_bank(
+        this: &RecordSet<AccountPayment>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        let payment = this.as_records();
+        let company = payment.cell(tx, "company_id").await?;
+        let holder = match payment.cell(tx, "payment_type").await? {
+            Cell::Str(kind) if kind.as_ref() == "outbound" => id_cell(
+                Some(&payment.cell(tx, "commercial_partner_id").await?),
+                "commercial_partner_id",
+            )?,
+            _ => None,
+        };
+        if let Some(company) = id_cell(Some(&company), "company_id")?.or(this.env().company_id()?) {
+            crate::invoice::bank::propose(tx, payment, company, holder).await?;
         }
         Ok(OnchangeResult::none())
     }
