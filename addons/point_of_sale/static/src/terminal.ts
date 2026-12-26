@@ -339,6 +339,8 @@ export async function terminal(
   let pendingMovement: CashMovementIntent | null = null;
   let recordingMovement = false;
   let closeCountedInput = "";
+  /** Only for a manager: a cashier counts the drawer without this figure. */
+  let expectedCash: string | null = null;
   let closeNoteInput = "";
   let closingShift = false;
   let lateReviewOrders: PosOrderSummary[] = [];
@@ -1588,6 +1590,8 @@ export async function terminal(
       await restorePendingMovement(currentPartitionKey()!);
       activeSession = await api.readSession(activeSession.id, activeRegister.company_id[0]);
       cashEvents = await api.listCashEvents(activeSession.id, activeRegister.company_id[0]);
+      expectedCash = canManager && activeSession.state === "open"
+        ? await api.expectedCash(activeSession.id, activeRegister.company_id[0]) : null;
       if (restaurantInstalled) {
         openRestaurantChecks = await api.countOpenRestaurantChecks(activeSession.id, activeRegister.company_id[0]);
       }
@@ -3051,8 +3055,10 @@ export async function terminal(
       const stats = el("div", undefined, "pos-stat-tiles");
       const addTile = (k: string, v: string) => {
         const tile = el("div", undefined, "pos-stat-tile");
-        tile.append(el("span", k, "pos-stat-tile-label"), el("span", v, "pos-stat-tile-value"));
+        const value = el("span", v, "pos-stat-tile-value");
+        tile.append(el("span", k, "pos-stat-tile-label"), value);
         stats.append(tile);
+        return value;
       };
       addTile(t("Opening cash"), money(activeSession.opening_cash));
       addTile(t("Sales"), money(activeSession.sales));
@@ -3079,7 +3085,15 @@ export async function terminal(
         cntIn.className = "pos-input pos-input-amount pos-num";
         cntIn.placeholder = t("Counted cash");
         cntIn.value = closeCountedInput;
-        cntIn.addEventListener("input", () => { closeCountedInput = cntIn.value; });
+        cntIn.addEventListener("input", () => { closeCountedInput = cntIn.value; showVariance(); });
+        const expected = expectedCash === null ? null : Decimal.parse(expectedCash);
+        if (expected) addTile(t("Expected cash"), money(expected));
+        const variance = expected && addTile(t("Variance"), "");
+        const showVariance = () => {
+          const entered = parseUserDecimal(cntIn.value, locale);
+          if (expected && variance) variance.textContent = entered ? money(entered.sub(expected)) : "–";
+        };
+        showVariance();
         cntField.append(cntIn);
 
         const noteField = el("div", undefined, "pos-field");

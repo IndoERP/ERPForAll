@@ -685,6 +685,21 @@ impl PosSession {
         }
         Ok(())
     }
+    /// What the drawer of an open shift must hold. The cashier counts without this figure.
+    #[method]
+    #[rpc(effect=read)]
+    async fn expected_cash_v1(
+        this: &RecordSet<PosSession>,
+        tx: &mut Transaction,
+    ) -> Result<String> {
+        let s = this.ensure_one()?.as_records();
+        session_env(s, tx, true).await?;
+        if state(s, tx).await? != "open" {
+            return Err(invalid("Choose an open register session."));
+        }
+        let expected = finance::expected_cash(&s.sudo(true), tx).await?;
+        Ok(expected.to_string())
+    }
     #[method]
     #[rpc(effect=write)]
     async fn close_v1(

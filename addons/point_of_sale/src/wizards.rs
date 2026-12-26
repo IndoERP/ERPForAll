@@ -33,6 +33,26 @@ pub struct CloseWizard {
         required = true
     )]
     pub counted: Decimal,
+    #[field(
+        monetary,
+        currency_field = "currency_id",
+        string = "Expected cash",
+        compute = "_expected",
+        compute_sudo = false,
+        readonly = true,
+        groups = "point_of_sale.group_manager"
+    )]
+    pub expected: Decimal,
+    #[field(
+        monetary,
+        currency_field = "currency_id",
+        string = "Difference",
+        compute = "_expected",
+        compute_sudo = false,
+        readonly = true,
+        groups = "point_of_sale.group_manager"
+    )]
+    pub difference: Decimal,
     #[field(text, string = "Closing note")]
     pub note: Option<Arc<str>>,
 }
@@ -352,6 +372,30 @@ impl OpenWizard {
 
 #[methods(CloseWizard, addon = "point_of_sale")]
 impl CloseWizard {
+    /// Only a manager sees these figures; the cashier counts without them.
+    #[compute(depends = ["session_id", "counted"], depends_context = ["uid", "allowed_company_ids"])]
+    async fn _expected(
+        this: &RecordSet<CloseWizard>,
+        tx: &mut Transaction,
+        out: &mut Assign<'_, CloseWizard>,
+    ) -> Result<()> {
+        let env = this.env();
+        let manager = env.su() || tx.has_group(env, "point_of_sale.group_manager").await?;
+        let counted = this.mapped(tx, CloseWizard::COUNTED).await?;
+        for (i, w) in this.as_records().iter().enumerate() {
+            let shift = w.related(tx, "session_id").await?;
+            let (mut expected, mut difference) = (Decimal::ZERO, Decimal::ZERO);
+            if manager && !shift.is_empty() {
+                session_env(&shift, tx, true).await?;
+                expected = crate::finance::expected_cash(&shift.sudo(true), tx).await?;
+                difference = counted[i] - expected;
+            }
+            out.set(i, CloseWizard::EXPECTED, expected)?;
+            out.set(i, CloseWizard::DIFFERENCE, difference)?;
+        }
+        Ok(())
+    }
+
     #[method]
     #[rpc(effect=write)]
     async fn action_confirm(this: &RecordSet<CloseWizard>, tx: &mut Transaction) -> Result<Value> {

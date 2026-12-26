@@ -10,6 +10,8 @@
           <field name="session_id" readonly="1"/>
           <field name="currency_id" invisible="1"/>
           <field name="counted"/>
+          <field name="expected"/>
+          <field name="difference"/>
           <field name="note" placeholder="Explain any difference in the cash count"/>
         </group>
         <footer>

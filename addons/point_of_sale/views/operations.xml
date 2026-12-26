@@ -156,9 +156,9 @@
                   <field name="currency_id" readonly="1" />
                 </group>
                 <group string="Cash count">
-                  <field name="expected_cash" readonly="1" />
-                  <field name="counted_cash" readonly="1" />
-                  <field name="cash_difference" readonly="1" />
+                  <field name="expected_cash" readonly="1" invisible="state != 'closed'" />
+                  <field name="counted_cash" readonly="1" invisible="state != 'closed'" />
+                  <field name="cash_difference" readonly="1" invisible="state != 'closed'" />
                   <field name="closing_note" readonly="1" />
                   <field name="closing_journal_id" readonly="1" />
                 </group>
