@@ -143,7 +143,9 @@
         <field name="analytic_account_id" feature_group="account.group_cost_center_controlling"/>
         <field name="analytic_distribution" widget="analytic_distribution" string="Dimensions" feature_group="account.group_cost_center_controlling"/>
         <field name="ledger_dimension_label" readonly="1"/>
-        <field name="tax_ids" widget="many2many_tags"/>
+        <!-- only documents compute taxes; an item of a plain entry names the tax it belongs to -->
+        <field name="tax_ids" widget="many2many_tags" invisible="not tax_ids"/>
+        <field name="tax_repartition_line_id" string="Tax Line" invisible="not tax_repartition_line_id"/>
         <field name="currency_id" invisible="1"/>
         <field name="entry_debit"/>
         <field name="entry_credit"/>
@@ -179,7 +181,8 @@
               <field name="product_uom_id" readonly="parent_state in ('posted', 'cancel')"/>
               <field name="price_unit" readonly="parent_state in ('posted', 'cancel')"/>
               <field name="discount" readonly="parent_state in ('posted', 'cancel')"/>
-              <field name="tax_ids" widget="many2many_tags" readonly="parent_state in ('posted', 'cancel')"/>
+              <field name="tax_ids" widget="many2many_tags" readonly="parent_state in ('posted', 'cancel')" invisible="not tax_ids"/>
+              <field name="tax_repartition_line_id" string="Tax Line" readonly="parent_state in ('posted', 'cancel')"/>
               <field name="price_subtotal" readonly="1"/>
             </group>
           </group>
@@ -227,6 +230,7 @@
               <field name="price_unit"/>
               <field name="discount"/>
               <field name="tax_ids" widget="many2many_tags"/>
+              <field name="tax_repartition_line_id" string="Tax Line"/>
               <field name="price_subtotal" readonly="1"/>
             </group>
           </group>

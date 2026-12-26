@@ -5,7 +5,7 @@ use erp_sdk::Operation;
 use erp_sdk::prelude::*;
 
 /// One component of an invoice or refund tax distribution.
-#[model(name = "account.tax.repartition.line", description = "Tax repartition line", order = "document_type, repartition_type, sequence, id", company_access = direct(field = "company_id", branch = "ancestor", empty = "allow", parent = "tax_id"), company_match = "parent_of")]
+#[model(name = "account.tax.repartition.line", description = "Tax repartition line", rec_name = "tax_id", order = "document_type, repartition_type, sequence, id", company_access = direct(field = "company_id", branch = "ancestor", empty = "allow", parent = "tax_id"), company_match = "parent_of")]
 pub struct AccountTaxRepartitionLine {
     /// Exact percentage, separate from presentation precision.
     #[field(float, digits = (16,12), default = 100, required = true)]

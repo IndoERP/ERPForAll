@@ -1693,6 +1693,86 @@ fn reports_show_a_tax_at_the_tax_rate_that_an_accountant_posts_and_credits() {
                 assert_eq!(row.get(key), Some(&Value::Decimal(amount)), "{key}");
             }
         }
+
+        // Tax that no invoice carries: the item of a plain entry names its tax, and the report
+        // counts it until the entry is reversed.
+        let env = tx.env().with_company(f.company).unwrap();
+        let domain = json!([
+            ["tax_id", "=", tax],
+            ["repartition_type", "=", "tax"],
+            ["document_type", "=", "invoice"]
+        ]);
+        let tax_line = env
+            .records("account.tax.repartition.line")
+            .unwrap()
+            .search(
+                &mut tx,
+                &erp_sdk::domain::Domain::from_json(&domain).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            tax_line.cell(&mut tx, "display_name").await.unwrap(),
+            text("VAT")
+        );
+        let item = |account: i64, amount: &str| {
+            RawVals::new()
+                .set_cell("account_id", Cell::Id(account))
+                .set_cell("balance", Cell::Decimal(num(amount)))
+        };
+        let vat = item(payable, "-110000")
+            .set_cell("tax_repartition_line_id", Cell::Id(tax_line.int().unwrap()));
+        let vals = RawVals::new()
+            .set_cell("journal_id", Cell::Id(f.journal))
+            .set_cell("date", Cell::Date(d(2024, 3, 25)))
+            .set_commands(
+                "line_ids",
+                [vat, item(f.books.expense, "110000")].map(erp_sdk::Command::create),
+            );
+        let entry = model.create(&mut tx, vec![vals]).await.unwrap();
+        try_call(&entry, &mut tx, "action_post").await.unwrap();
+        let options = json!({"report":tax_report,"companies":[f.company],
+            "date":{"preset":"custom","from":"2024-01-01","to":"2024-12-31"}});
+        let taxes = runtime::report_lines(&tx.env(), &mut tx, &options).await;
+        assert_eq!(cells(&taxes.unwrap(), "Net Tax Payable")[2], num("1185800"));
+        let vals = RawVals::new()
+            .set_cell("move_id", Cell::Id(entry.int().unwrap()))
+            .set_cell("date", Cell::Date(d(2024, 3, 26)))
+            .set_cell("refund_method", text("cancel"));
+        let dialogs = env.records("account.move.reversal").unwrap();
+        let dialog = dialogs.create(&mut tx, vec![vals]).await.unwrap();
+        dialog
+            .call::<(), Value>(&mut tx, "reverse_moves", ())
+            .await
+            .unwrap();
+        let taxes = runtime::report_lines(&tx.env(), &mut tx, &options).await;
+        assert_eq!(cells(&taxes.unwrap(), "Net Tax Payable")[2], num("1075800"));
+
+        // the item views open and offer the tax of an item
+        let read_only = xml_id(&mut tx, "account", "view_move_line_readonly_form").await;
+        for (view, kind) in [
+            (Value::False, "list"),
+            (Value::False, "form"),
+            (Value::Int(read_only), "form"),
+        ] {
+            let served = erp_addon_web::metadata_test_support::test_get_views(
+                &env,
+                &mut tx,
+                "account.move.line",
+                vec![Value::list([view, Value::str(kind)])],
+                32 * 1024 * 1024,
+            )
+            .await
+            .unwrap();
+            let served = erp_sdk::serde_json::to_value(served).unwrap();
+            let nodes = served["views"][0]["nodes"].as_array().unwrap();
+            assert!(
+                nodes
+                    .iter()
+                    .any(|node| node["field"]["name"] == "tax_repartition_line_id"),
+                "{kind}: {served}"
+            );
+        }
         tx.commit().await.unwrap();
     });
 }
