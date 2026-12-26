@@ -109,9 +109,10 @@ async fn till_tax() {
     let campaign = support::xid(&db, "point_of_sale", "demo_campaign").await;
     let party = support::xid(&db, "membership", "demo_customer").await;
     let cash = support::xid(&db, "point_of_sale", "demo_cash").await;
+    let company = support::xid(&db, "membership", "demo_operator").await;
     let shift_id = support::shift(&orm, store).await;
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
-    let env = tx.env();
+    let env = tx.env().with_company(company).unwrap();
     let one = |model: &str, id: i64| env.records(model).unwrap().browse([id]).unwrap();
     let text = |value: &str| Cell::Str(value.into());
 
