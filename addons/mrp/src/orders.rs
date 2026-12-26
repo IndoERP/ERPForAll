@@ -44,6 +44,7 @@ async fn default_order(env: &Env, tx: &mut Transaction, v: &mut RawVals) -> Resu
     Ok(())
 }
 
+// Postings have the decimals of Product Unit. A finer plan could never be posted in full.
 const RELEASE_MATERIALS:&str="WITH RECURSIVE expansion AS (
     SELECT b.id AS revision,o.quantity/b.quantity AS scale,NULL::bigint AS root_operation,0 AS depth
       FROM mrp_production o JOIN mrp_bom b ON b.id=o.bom_id WHERE o.id=$1
@@ -53,10 +54,11 @@ const RELEASE_MATERIALS:&str="WITH RECURSIVE expansion AS (
       WHERE x.depth<64)
   INSERT INTO mrp_material (company_id,production_id,bom_line_id,product_id,uom_id,workorder_id,role,planned_qty,done_qty,allocation_percent,fixed_cost,issue_method,create_uid,write_uid,create_date,write_date)
    SELECT o.company_id,o.id,l.id,l.product_id,t.uom_id,w.id,l.role,
-          CASE WHEN l.basis='fixed' THEN l.quantity ELSE l.quantity*x.scale END,0,l.allocation_percent,l.fixed_cost,l.issue_method,$2,$2,now(),now()
+          GREATEST(round(CASE WHEN l.basis='fixed' THEN l.quantity ELSE l.quantity*x.scale END,unit.digits),round(power(10::numeric,-unit.digits),unit.digits)),0,l.allocation_percent,l.fixed_cost,l.issue_method,$2,$2,now(),now()
      FROM expansion x JOIN mrp_bom_line l ON l.bom_id=x.revision JOIN mrp_production o ON o.id=$1
      JOIN product_product p ON p.id=l.product_id JOIN product_template t ON t.id=p.product_tmpl_id
      LEFT JOIN mrp_workorder w ON w.production_id=o.id AND w.operation_id=COALESCE(x.root_operation,l.operation_id)
+     CROSS JOIN (SELECT COALESCE((SELECT digits FROM decimal_precision WHERE name='Product Unit'),2) AS digits) unit
      WHERE l.phantom_bom_id IS NULL AND (x.depth=0 OR l.role='component') ORDER BY x.depth,l.id";
 
 #[methods(Production, addon = "mrp")]
@@ -247,6 +249,14 @@ impl Production {
         let state = lock_order(r, tx).await?;
         if state != "draft" {
             return Ok(());
+        }
+        let quantity: Decimal = tx.query("SELECT quantity FROM mrp_production WHERE id=$1",&[&id]).await?[0].try_get(0).map_err(db)?;
+        let postable: Decimal = this.env().records("uom.uom")?.call(tx, "round", (quantity,)).await?;
+        if quantity != postable {
+            return Err(Error::validation(format!(
+                "The order quantity {} has more decimals than a posting may have. Enter {postable} or another quantity within the Product Unit precision, then release the order.",
+                quantity.normalize()
+            )));
         }
         let now=tx.now().unwrap_or_else(DateTime::now);
         let today:Date=tx.query("SELECT (coalesce(o.scheduled_date,$2::timestamp) AT TIME ZONE 'UTC' AT TIME ZONE coalesce(nullif(c.tz,''),'UTC'))::date

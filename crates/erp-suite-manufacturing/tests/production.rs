@@ -766,3 +766,311 @@ fn food_batch_traces_input_and_finished_lots_and_rejects_expired_stock() {
         .await;
     });
 }
+
+/// A warehouse that holds 100 of each of two components, and a manager of its company.
+struct Plant {
+    _db: erp_testkit::TestDb,
+    orm: erp_orm::Orm,
+    admin: i64,
+    company: i64,
+    warehouse: i64,
+    bin: i64,
+    inputs: [i64; 2],
+    output: i64,
+}
+
+async fn plant() -> Plant {
+    let (db, installed) = installed(&["mrp"], false).await;
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let company = xid(&mut tx, "base", "main_company").await;
+    let admin = ensure_admin(&mut tx, company).await;
+    let ware = tx
+        .query(
+            "SELECT id,lot_stock_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
+            &[&company],
+        )
+        .await
+        .unwrap();
+    let bin: i64 = ware[0].get(1);
+    let inputs = [item(&mut tx, "Syrup").await, item(&mut tx, "Flavour").await];
+    let output = item(&mut tx, "Lemonade").await;
+    let stock = inputs.map(|product| {
+        QuantChange::new(
+            QuantKey::new(company, product, bin),
+            100.into(),
+            Decimal::ZERO,
+        )
+    });
+    apply_quant_changes(&mut tx, &stock).await.unwrap();
+    tx.commit().await.unwrap();
+    let orm = policy_orm(&db, &installed).await;
+    Plant {
+        _db: db,
+        orm,
+        admin,
+        company,
+        warehouse: ware[0].get(0),
+        bin,
+        inputs,
+        output,
+    }
+}
+
+impl Plant {
+    async fn begin(&self) -> Transaction {
+        self.orm
+            .begin(UserId::new(self.admin).unwrap())
+            .await
+            .unwrap()
+    }
+
+    /// A published bill for `base` units, with an optional operation. Components are given as
+    /// product, quantity, basis and issue method.
+    async fn bill(
+        &self,
+        tx: &mut Transaction,
+        base: i64,
+        components: &[(i64, &str, &str, &str)],
+        operation: Option<&Records>,
+    ) -> Records {
+        let bom = create(
+            tx,
+            "mrp.bom",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Lemonade".into()))
+                .set_cell("company_id", Cell::Id(self.company))
+                .set_cell("product_id", Cell::Id(self.output))
+                .set_cell("revision", Cell::Str("1".into()))
+                .set_cell("quantity", Cell::Decimal(base.into()))
+                .set_cell(
+                    "effective_from",
+                    Cell::Date(Date::from_ymd(2024, 1, 1).unwrap()),
+                ),
+        )
+        .await;
+        let line = |product: i64| {
+            RawVals::new()
+                .set_cell("bom_id", Cell::Id(bom.int().unwrap()))
+                .set_cell("product_id", Cell::Id(product))
+        };
+        if let Some(center) = operation {
+            create(
+                tx,
+                "mrp.routing.operation",
+                RawVals::new()
+                    .set_cell("bom_id", Cell::Id(bom.int().unwrap()))
+                    .set_cell("workcenter_id", Cell::Id(center.int().unwrap()))
+                    .set_cell("name", Cell::Str("Fill".into())),
+            )
+            .await;
+        }
+        for (product, quantity, basis, issue) in components {
+            create(
+                tx,
+                "mrp.bom.line",
+                line(*product)
+                    .set_cell("quantity", Cell::Decimal(quantity.parse().unwrap()))
+                    .set_cell("basis", Cell::Str((*basis).into()))
+                    .set_cell("issue_method", Cell::Str((*issue).into())),
+            )
+            .await;
+        }
+        create(
+            tx,
+            "mrp.bom.line",
+            line(self.output)
+                .set_cell("role", Cell::Str("primary".into()))
+                .set_cell("quantity", Cell::Decimal(base.into())),
+        )
+        .await;
+        bom.call::<(), ()>(tx, "action_publish", ()).await.unwrap();
+        bom
+    }
+
+    async fn draft(&self, tx: &mut Transaction, bom: &Records, quantity: &str) -> Records {
+        create(
+            tx,
+            "mrp.production",
+            RawVals::new()
+                .set_cell("bom_id", Cell::Id(bom.int().unwrap()))
+                .set_cell("warehouse_id", Cell::Id(self.warehouse))
+                .set_cell("quantity", Cell::Decimal(quantity.parse().unwrap())),
+        )
+        .await
+    }
+
+    async fn on_hand(&self, tx: &mut Transaction, product: i64) -> Decimal {
+        tx.flush().await.unwrap();
+        tx.query(
+            "SELECT COALESCE(sum(quantity),0)::numeric FROM stock_quant
+             WHERE company_id=$1 AND product_id=$2 AND location_id=$3",
+            &[&self.company, &product, &self.bin],
+        )
+        .await
+        .unwrap()[0]
+            .get(0)
+    }
+}
+
+/// The order line of a product.
+async fn material(tx: &mut Transaction, order: &Records, product: i64) -> Records {
+    tx.flush().await.unwrap();
+    let id: i64 = tx
+        .query(
+            "SELECT id FROM mrp_material WHERE production_id=$1 AND product_id=$2",
+            &[&order.int().unwrap(), &product],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    tx.env()
+        .records("mrp.material")
+        .unwrap()
+        .browse([id])
+        .unwrap()
+}
+
+async fn number(tx: &mut Transaction, records: &Records, field: &'static str) -> Decimal {
+    match records.cell(tx, field).await.unwrap() {
+        Cell::Decimal(value) => value,
+        other => panic!("{field} is {other:?}"),
+    }
+}
+
+async fn state(tx: &mut Transaction, order: &Records) -> String {
+    match order.cell(tx, "state").await.unwrap() {
+        Cell::Str(value) => value.to_string(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Post one transaction of an order. The writes of a refused one are undone, as in a request.
+async fn post(
+    tx: &mut Transaction,
+    order: &Records,
+    kind: &str,
+    product: i64,
+    quantity: &str,
+    original: Option<i64>,
+    reason: Option<&str>,
+) -> erp_sdk::prelude::Result<i64> {
+    let line = material(tx, order, product).await.int().unwrap();
+    let vals = RawVals::new()
+        .set_cell("production_id", Cell::Id(order.int().unwrap()))
+        .set_cell("material_id", Cell::Id(line))
+        .set_cell("kind", Cell::Str(kind.into()))
+        .set_cell("quantity", Cell::Decimal(quantity.parse().unwrap()))
+        .set_cell("original_id", original.map_or(Cell::Null, Cell::Id))
+        .set_cell("reason", reason.map_or(Cell::Null, |r| Cell::Str(r.into())));
+    tx.savepoint(async |tx| {
+        let event = tx
+            .env()
+            .records("mrp.event")?
+            .create(tx, vec![vals])
+            .await?;
+        event.call::<(), ()>(tx, "action_post", ()).await?;
+        event.int()
+    })
+    .await
+}
+
+/// The refusal of an action whose own writes are undone, as in a request that ends with an error.
+async fn refusal(
+    tx: &mut Transaction,
+    records: &Records,
+    method: &'static str,
+    prompt: Option<&str>,
+) -> String {
+    tx.savepoint(async |tx| match prompt {
+        Some(value) => records.call::<_, ()>(tx, method, (value.to_owned(),)).await,
+        None => records.call::<(), ()>(tx, method, ()).await,
+    })
+    .await
+    .unwrap_err()
+    .message()
+    .to_owned()
+}
+
+#[test]
+fn an_order_plans_quantities_that_can_be_posted_in_full() {
+    common::run(|| async {
+        let plant = plant().await;
+        let mut tx = plant.begin().await;
+        let [syrup, flavour] = plant.inputs;
+        // One can of syrup makes twelve bottles, and every order takes an eighth of flavour.
+        let bom = plant
+            .bill(
+                &mut tx,
+                12,
+                &[
+                    (syrup, "1", "variable", "backflush"),
+                    (flavour, "0.125", "fixed", "manual"),
+                ],
+                None,
+            )
+            .await;
+        let order = plant.draft(&mut tx, &bom, "100.125").await;
+        let refused = refusal(&mut tx, &order, "action_release", None).await;
+        assert!(refused.contains("100.125"), "{refused}");
+        assert_eq!(state(&mut tx, &order).await, "draft");
+        order
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("quantity", Cell::Decimal(100.into())),
+            )
+            .await
+            .unwrap();
+        order
+            .call::<(), ()>(&mut tx, "action_release", ())
+            .await
+            .unwrap();
+        let cans = material(&mut tx, &order, syrup).await;
+        let portion = material(&mut tx, &order, flavour).await;
+        let planned: [Decimal; 2] = ["8.33".parse().unwrap(), "0.13".parse().unwrap()];
+        for (line, expected) in [(&cans, planned[0]), (&portion, planned[1])] {
+            assert_eq!(number(&mut tx, line, "planned_qty").await, expected);
+        }
+
+        // An order that an earlier version released gets the same plan.
+        tx.execute(
+            "UPDATE mrp_material SET planned_qty=100::numeric/12 WHERE id=$1",
+            &[&cans.int().unwrap()],
+        )
+        .await
+        .unwrap();
+        let migration = include_str!(
+            "../../../addons/mrp/migrations/1.1.0/post-planned-quantity-precision.sql"
+        );
+        for changed in [1, 0] {
+            assert_eq!(tx.execute(migration, &[]).await.unwrap(), changed);
+        }
+        tx.invalidate_all().await.unwrap();
+        assert_eq!(number(&mut tx, &cans, "planned_qty").await, planned[0]);
+
+        // The planned portion needs no reason and no manager, and both halves close the order.
+        post(&mut tx, &order, "consume", flavour, "0.13", None, None)
+            .await
+            .unwrap();
+        for consumed in ["4.17", "8.33"] {
+            post(&mut tx, &order, "produce", plant.output, "50", None, None)
+                .await
+                .unwrap();
+            assert_eq!(
+                number(&mut tx, &cans, "done_qty").await,
+                consumed.parse::<Decimal>().unwrap()
+            );
+        }
+        order
+            .call::<(), ()>(&mut tx, "action_close", ())
+            .await
+            .unwrap();
+        assert_eq!(state(&mut tx, &order).await, "closed");
+        assert_eq!(
+            plant.on_hand(&mut tx, syrup).await,
+            Decimal::from(100) - planned[0]
+        );
+        assert_eq!(plant.on_hand(&mut tx, plant.output).await, 100.into());
+    });
+}
