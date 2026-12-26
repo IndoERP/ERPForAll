@@ -2823,6 +2823,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "Reached only from `restore_original` and `restore_originals`, which require an HR manager; after read access to the company, employee and leave type (same company, one of the caller's), creates one historical request receipt and its decision rows from the parsed fixed fields. A linked decision maker must be readable by the caller.",
     ),
     (
+        "hr_payroll/workflow.rs::write",
+        1,
+        "Before a user without a payroll or Compensation role links another user to an employee, compares the present link and looks whether the employee has a payslip; only refuses, returns nothing.",
+    ),
+    (
         "hr_payroll/approval.rs::advance",
         1,
         "Private helper that only upserts the per-company, per-employee, per-year payroll revision counter and adds one to it, with defaults stripped. `_approve_computed` reaches it for the employees of the locked batch after the payroll-manager check; the private `_advance_tax_basis_revision` reaches it for the history addon, which derives company, year and employees from locked historical payslips the reviewer can read.",

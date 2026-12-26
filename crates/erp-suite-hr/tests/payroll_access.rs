@@ -649,6 +649,8 @@ async fn check() {
     let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
         .await
         .unwrap();
+    // hired after the upgrade, so without the Compensation role
+    user(&mut tx, "new-hr-officer", "hr", "group_hr_user").await;
     let currency = tx
         .env()
         .records("res.company")
@@ -673,8 +675,6 @@ async fn check() {
         .begin_with(SUPERUSER_ID, Context::new().with_company_id(foreign))
         .await
         .unwrap();
-    // hired after the upgrade, so without the Compensation role
-    user(&mut tx, "new-hr-officer", "hr", "group_hr_user").await;
     // Even a payroll officer cannot read the published results of an unassigned company.
     seed_company(&mut tx, foreign, &first, &[("Foreign employee", None)]).await;
     let run = create(
