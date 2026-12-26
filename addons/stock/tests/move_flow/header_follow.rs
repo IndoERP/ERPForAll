@@ -58,6 +58,7 @@ async fn a_new_source_releases_the_old_stock_and_ships_from_the_new_place() {
     f.stock(&mut tx, f.p, "10").await;
     put(&f, &mut tx, second, "6").await;
     tx.commit().await.unwrap();
+    drop(tx);
 
     // a draft has nothing reserved yet: its move simply names the new place
     let mut tx = f.h.begin().await.unwrap();
@@ -81,6 +82,7 @@ async fn a_new_source_releases_the_old_stock_and_ships_from_the_new_place() {
     f.confirm(&mut tx, picking).await;
     assert_eq!(balance(&mut tx, f.p, f.l).await, (dec("10"), dec("4")));
     tx.commit().await.unwrap();
+    drop(tx);
     let mut tx = f.h.begin().await.unwrap();
     header(&f, &mut tx, picking, "location_id", Cell::Id(second))
         .await
@@ -97,6 +99,7 @@ async fn a_new_source_releases_the_old_stock_and_ships_from_the_new_place() {
     );
     assert_eq!(picking_state(&mut tx, picking).await, "assigned");
     tx.commit().await.unwrap();
+    drop(tx);
 
     // a place without stock leaves the delivery waiting, and nothing reserved anywhere
     let mut tx = f.h.begin().await.unwrap();
@@ -108,6 +111,7 @@ async fn a_new_source_releases_the_old_stock_and_ships_from_the_new_place() {
     assert_eq!(move_row(&mut tx, mv).await.2, "confirmed");
     assert_eq!(picking_state(&mut tx, picking).await, "confirmed");
     tx.commit().await.unwrap();
+    drop(tx);
 
     let mut tx = f.h.begin().await.unwrap();
     header(&f, &mut tx, picking, "location_id", Cell::Id(second))
@@ -128,6 +132,7 @@ async fn goods_picked_from_the_old_source_block_a_new_one() {
     let second = location(&mut tx, "Second store", "internal").await;
     f.stock(&mut tx, f.p, "5").await;
     tx.commit().await.unwrap();
+    drop(tx);
     let mut tx = f.h.begin().await.unwrap();
     let (picking, mv) = f.delivery(&mut tx, f.p, "3").await;
     let lines = f
@@ -185,7 +190,6 @@ async fn a_receipt_arrives_at_its_new_destination_and_keeps_bins_inside_it() {
     )
     .await
     .unwrap();
-    f.confirm(&mut tx, picking).await;
     // one save of the form: a new vendor location and a new hall
     f.write_as(
         &mut tx,
@@ -403,6 +407,15 @@ async fn linked_and_continued_transfers_keep_the_place_other_work_counts_on() {
     );
 
     // the rest of a short receipt continues the first one
+    f.write_as(
+        &mut tx,
+        "stock.picking.type",
+        &[f.receipt_type],
+        RawVals::new().set_cell("sequence_code", text("IN")),
+        false,
+    )
+    .await
+    .unwrap();
     let (short, _) = f.ready_receipt(&mut tx, "3").await;
     let open: Vec<i64> = tx
         .query(
