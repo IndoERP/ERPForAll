@@ -721,6 +721,44 @@ impl AccountConsolidationRun {
             ));
         }
 
+        // The entity of each company whose entries are consolidated. A branch belongs to the nearest
+        // company above it that is an entity.
+        let mut entity_of: BTreeMap<i64, i64> =
+            units.iter().map(|u| (u.company_id, u.company_id)).collect();
+        let branches = tx
+            .query(
+                "SELECT c.id::int8, c.name::text, COALESCE(c.active, true), e.company_id::int8 \
+                 FROM res_company c \
+                 JOIN LATERAL ( \
+                     SELECT u.company_id FROM account_consolidation_unit u \
+                     JOIN res_company uc ON uc.id = u.company_id \
+                     WHERE u.group_id = $1 AND c.parent_path LIKE uc.parent_path || '%' \
+                     ORDER BY length(uc.parent_path) DESC LIMIT 1 \
+                 ) e ON e.company_id <> c.id ORDER BY c.id",
+                &[&group_id],
+            )
+            .await?;
+        for row in branches {
+            let branch: i64 = row.try_get(0).map_err(db)?;
+            let active: bool = row.try_get(2).map_err(db)?;
+            let entity: i64 = row.try_get(3).map_err(db)?;
+            // Nobody can work in an archived branch, and its entries still belong to the entity.
+            if active
+                && !run.env().su()
+                && !allowed_companies.contains(&branch)
+                && units
+                    .iter()
+                    .any(|u| u.company_id == entity && u.method != "equity")
+            {
+                return Err(Error::access(format!(
+                    "The run includes the entries of {}, a branch of {}. Select this branch in the company switcher too, or ask for access to it.",
+                    row.try_get::<_, String>(1).map_err(db)?,
+                    company_name[&entity]
+                )));
+            }
+            entity_of.insert(branch, entity);
+        }
+
         // Ensure Group FS Chart exists.
         let grp_rec: RecordSet<AccountConsolidationGroup> = run
             .env()
@@ -981,6 +1019,7 @@ impl AccountConsolidationRun {
         // =====================================================================
         // STAGE 1 (Posting Level 00): Local Extraction, Multi-Rate Translation & CTA
         // =====================================================================
+        let mut notes: Vec<String> = Vec::new();
         for unit in &units {
             if unit.method == "equity" {
                 // Equity method associates do not consolidate line-by-line (handled via manual or investment).
@@ -991,7 +1030,7 @@ impl AccountConsolidationRun {
                 .get(real_id(unit.local_currency_id)?)?
                 .increment();
 
-            // Read posted journal item balances for this unit:
+            // Read posted journal item balances for this unit and its branches:
             // - Exclude journal groups (e.g. tax-only/excluded journals) via j.journal_group_id IS NULL
             // - Balance sheet accounts (include_initial_balance = true): cumulative <= date_to
             // - P&L accounts (include_initial_balance = false): period [date_from, date_to]
@@ -1014,6 +1053,11 @@ impl AccountConsolidationRun {
                     daily.push(*account);
                 }
             }
+            let companies: Vec<i64> = entity_of
+                .iter()
+                .filter(|(_, entity)| **entity == unit.company_id)
+                .map(|(company, _)| *company)
+                .collect();
             let rows = tx
                 .query(
                     &format!(
@@ -1034,14 +1078,14 @@ impl AccountConsolidationRun {
                              JOIN account_move m ON m.id = l.move_id \
                              JOIN account_journal j ON j.id = m.journal_id \
                              JOIN account_account a ON a.id = l.account_id \
-                             WHERE l.company_id = $1 AND l.parent_state = 'posted' \
+                             WHERE l.company_id = ANY($1::int8[]) AND l.parent_state = 'posted' \
                                AND j.journal_group_id IS NULL \
                                AND l.date <= $3 AND a.account_type <> 'off_balance' \
                              GROUP BY 1, 2, 3, 4, 5 \
                          ) t GROUP BY 1, 2, 3, 4",
                         partner_company_sql("t.partner_id")
                     ),
-                    &[&unit.company_id, &date_from, &date_to, &daily, &foreign],
+                    &[&companies, &date_from, &date_to, &daily, &foreign],
                 )
                 .await?;
             // Per account and trading partner: the balance of each day that has its own rate.
@@ -1049,7 +1093,10 @@ impl AccountConsolidationRun {
                 BTreeMap::<(i64, Option<i64>), (String, BTreeMap<Date, Decimal>)>::new();
             let mut earlier_profit = BTreeMap::<Date, Decimal>::new();
             for row in rows {
-                let key = (row.try_get(0).map_err(db)?, row.try_get(2).map_err(db)?);
+                let partner: Option<i64> = row.try_get(2).map_err(db)?;
+                // A branch as the partner stands for its entity.
+                let partner = partner.map(|tp| entity_of.get(&tp).copied().unwrap_or(tp));
+                let key = (row.try_get(0).map_err(db)?, partner);
                 let atype: String = row.try_get(1).map_err(db)?;
                 let day: Date = row.try_get(3).map_err(db)?;
                 let (_, days) = balances
@@ -1062,6 +1109,7 @@ impl AccountConsolidationRun {
 
             let mut unit_translated_sum = Decimal::ZERO;
             let mut equity_accounts = BTreeSet::<i64>::new();
+            let mut own_branch = false;
 
             for ((acc_id, raw_tp), (atype, days)) in balances {
                 if days.values().all(Decimal::is_zero) {
@@ -1082,6 +1130,8 @@ impl AccountConsolidationRun {
                 let (item, ic_item) = items_of(unit, acc_id, &atype)?;
                 let base_fs_id = item.ok_or_else(no_item)?;
                 let fs_id = tp_co.and(ic_item).unwrap_or(base_fs_id);
+                own_branch |=
+                    companies.len() > 1 && raw_tp == Some(unit.company_id) && ic_item.is_some();
 
                 // Both sides of a pair hold the part that both companies bring into the group. The
                 // rest is owed by or to outside owners and stays on the ordinary item.
@@ -1226,6 +1276,12 @@ impl AccountConsolidationRun {
                 }
             }
 
+            if own_branch {
+                notes.push(format!(
+                    "Invoices between {} and its branches are not eliminated. To eliminate them, add the branch as an entity of its own with the same method and ownership. Then execute the run again.",
+                    unit.company_name
+                ));
+            }
             // The account type does not tell share capital, which is eliminated, from earnings.
             if equity_accounts.len() > 1 {
                 let unmapped: Vec<i64> = equity_accounts
@@ -1548,7 +1604,7 @@ impl AccountConsolidationRun {
 
         // 2c. Investments vs subsidiary share capital + goodwill, per subsidiary so that goodwill of
         // one entity never nets against a bargain purchase of another. Associates are left alone.
-        let mut notes: Vec<String> = rates.note().into_iter().collect();
+        notes.extend(rates.note());
         for (company, accounts) in &unit_capital_accounts {
             if accounts.len() > 1 {
                 notes.push(format!(
