@@ -603,6 +603,15 @@ impl AccountConsolidationRun {
                 investment_account_id: urow.try_get(6).map_err(db)?,
             });
         }
+        let company_name: BTreeMap<i64, &str> = units
+            .iter()
+            .map(|u| (u.company_id, u.company_name.as_str()))
+            .collect();
+        if units.len() > 1 && !units.iter().any(|u| u.is_parent) {
+            return Err(Error::user(
+                "Tick Parent Entity on the holding company in the units of the consolidation group. Investments in subsidiaries can only be eliminated when the holding is known. If the companies have no holding, tick the leading company.",
+            ));
+        }
 
         // Ensure Group FS Chart exists.
         let grp_rec: RecordSet<AccountConsolidationGroup> = run
@@ -772,11 +781,10 @@ impl AccountConsolidationRun {
         let mut unit_translated_pnl = BTreeMap::<i64, Decimal>::new(); // signed: credit negative => profit is -sum
         let mut unit_equity_components = BTreeMap::<i64, BTreeMap<i64, Decimal>>::new(); // company_id -> (eq_fs_id -> signed sum)
         let mut unit_share_capital_group = BTreeMap::<i64, (i64, Decimal)>::new(); // (fs_id, credit magnitude > 0)
-        // Parent investments keyed by optional subsidiary company_id -> (inv_fs_id, amount)
-        let mut parent_inv_by_sub = BTreeMap::<i64, (i64, Decimal)>::new();
-        let mut parent_inv_untagged = Decimal::ZERO;
-        let mut parent_investment_fs_id: Option<i64> = None;
-        let mut parent_company_id: Option<i64> = None;
+        // Tagged investments: (subsidiary, holder) -> (inv_fs_id, amount)
+        let mut investments = BTreeMap::<(i64, i64), (i64, Decimal)>::new();
+        // The parent's investment without a trading partner: (parent, inv_fs_id, amount)
+        let mut parent_untagged: Option<(i64, i64, Decimal)> = None;
 
         // Intercompany pair buckets (signed net balances so credit notes / contra entries net cleanly).
         let mut ic_ar_by_pair = BTreeMap::<(i64, i64), (i64, Decimal)>::new(); // (holder_co, tp_co) -> (fs_id, debit_net)
@@ -897,9 +905,6 @@ impl AccountConsolidationRun {
         // STAGE 1 (Posting Level 00): Local Extraction, Multi-Rate Translation & CTA
         // =====================================================================
         for unit in &units {
-            if unit.is_parent {
-                parent_company_id = Some(unit.company_id);
-            }
             if unit.method == "equity" {
                 // Equity method associates do not consolidate line-by-line (handled via manual or investment).
                 continue;
@@ -1077,15 +1082,23 @@ impl AccountConsolidationRun {
                             .or_insert((fs_id, Decimal::ZERO));
                         entry.1 += -grp_amt; // credit magnitude
                     }
-                    if fs_item.ic_role == "investment_in_sub" && unit.is_parent {
-                        parent_investment_fs_id = Some(fs_id);
-                        if let Some(tp) = tp_co {
-                            let e = parent_inv_by_sub
-                                .entry(tp)
-                                .or_insert((fs_id, Decimal::ZERO));
-                            e.1 += grp_amt;
-                        } else {
-                            parent_inv_untagged += grp_amt;
+                    if fs_item.ic_role == "investment_in_sub" {
+                        match tp_co {
+                            Some(sub) => {
+                                let held = investments
+                                    .entry((sub, unit.company_id))
+                                    .or_insert((fs_id, Decimal::ZERO));
+                                held.1 += grp_amt;
+                            }
+                            // An investment in a company outside the group stays.
+                            None if unit.is_parent
+                                && raw_tp.is_none_or(|tp| tp == unit.company_id) =>
+                            {
+                                parent_untagged
+                                    .get_or_insert((unit.company_id, fs_id, Decimal::ZERO))
+                                    .2 += grp_amt;
+                            }
+                            None => {}
                         }
                     }
 
@@ -1422,166 +1435,142 @@ impl AccountConsolidationRun {
             }
         }
 
-        // 2c. Parent Investment in Subsidiary vs Subsidiary Share Capital Elimination + Goodwill
-        // Eliminate per subsidiary so Goodwill of one entity never nets against Bargain Purchase of another
-        // and Equity-method associates are never wiped out.
-        let full_subs: Vec<&UnitInfo> = units
-            .iter()
-            .filter(|u| !u.is_parent && u.method == "full")
-            .collect();
-        let mut eliminated_subs = BTreeSet::<i64>::new();
-        for unit in &full_subs {
-            let Some(&(inv_fs, sub_inv)) = parent_inv_by_sub.get(&unit.company_id) else {
+        // 2c. Investments vs subsidiary share capital + goodwill, per subsidiary so that goodwill of
+        // one entity never nets against a bargain purchase of another. Associates are left alone.
+        let mut notes: Vec<String> = Vec::new();
+        // The capital that the group's own investment stands for. A joint venture brings in no more
+        // than the group's share of its capital.
+        let own_capital = |unit: &UnitInfo| -> Result<Option<(i64, Decimal)>> {
+            let Some(&(cap_fs, capital)) = unit_share_capital_group.get(&unit.company_id) else {
+                return Ok(None);
+            };
+            let own = if unit.method == "proportional" {
+                capital
+            } else {
+                quantize_inc(capital * unit.ownership_pct / Decimal::from(100), group_inc)?
+            };
+            Ok((own > Decimal::ZERO).then_some((cap_fs, own)))
+        };
+        // Per subsidiary: its capital item and amount, and the (holder, inv_fs_id, amount) against it.
+        let mut eliminations = Vec::<(&UnitInfo, (i64, Decimal), Vec<(i64, i64, Decimal)>)>::new();
+        let mut uninvested = Vec::<(&UnitInfo, (i64, Decimal))>::new();
+        for unit in units.iter().filter(|u| !u.is_parent) {
+            let Some(capital) = own_capital(unit)? else {
                 continue;
             };
-            if sub_inv <= Decimal::ZERO {
+            // The parent comes first. Outside owners of a holder would share its investment.
+            let held: Vec<_> = units
+                .iter()
+                .filter(|h| {
+                    h.is_parent || (h.method == "full" && h.ownership_pct >= Decimal::from(100))
+                })
+                .filter_map(|h| {
+                    investments
+                        .get(&(unit.company_id, h.company_id))
+                        .map(|&(fs, amount)| (h.company_id, fs, amount))
+                })
+                .collect();
+            if held.iter().map(|(_, _, amount)| *amount).sum::<Decimal>() > Decimal::ZERO {
+                eliminations.push((unit, capital, held));
+            } else {
+                uninvested.push((unit, capital));
+            }
+        }
+        if let Some(untagged) = parent_untagged.filter(|(_, _, amount)| *amount > Decimal::ZERO) {
+            let full = uninvested.iter().any(|(u, _)| u.method == "full");
+            let candidates: Vec<usize> = (0..uninvested.len())
+                .filter(|i| !full || uninvested[*i].0.method == "full")
+                .collect();
+            match candidates.as_slice() {
+                [] => {}
+                [only] => {
+                    let (unit, capital) = uninvested.remove(*only);
+                    eliminations.push((unit, capital, vec![untagged]));
+                }
+                _ => {
+                    return Err(Error::user(
+                        "Several subsidiaries have untagged Parent Investment balances; tag each Parent Investment journal line with the subsidiary's Trading Partner Company so Goodwill / Bargain Purchase is calculated per subsidiary.",
+                    ));
+                }
+            }
+        }
+        for (unit, _) in &uninvested {
+            notes.push(format!(
+                "The share capital of {0} is not eliminated, because no investment in it was found. Select the Investment in Subsidiary Account on the unit of the company that holds {0}, and use {0} as the partner of the investment entry.",
+                unit.company_name
+            ));
+        }
+        for (&(held, holder), &(_, amount)) in &investments {
+            if amount.is_zero()
+                || consolidated_share[&held].is_zero()
+                || eliminations.iter().any(|(unit, _, holders)| {
+                    unit.company_id == held && holders.iter().any(|(h, _, _)| *h == holder)
+                })
+            {
                 continue;
             }
-            let Some(&(cap_fs, cap_mag)) = unit_share_capital_group.get(&unit.company_id) else {
-                continue;
-            };
-            if cap_mag <= Decimal::ZERO {
-                continue;
-            }
-            let parent_portion =
-                quantize_inc(cap_mag * unit.ownership_pct / Decimal::from(100), group_inc)?;
-            if parent_portion <= Decimal::ZERO {
-                continue;
-            }
-            eliminated_subs.insert(unit.company_id);
+            notes.push(format!(
+                "The investment of {} in {} ({}) is not eliminated. Only investments of the parent entity and of subsidiaries that it owns completely are eliminated, against the share capital of the company. Post an adjustment for this one.",
+                company_name[&holder],
+                company_name[&held],
+                amount.normalize()
+            ));
+        }
+        for (unit, (cap_fs, own_capital), holders) in eliminations {
+            let first_holder = holders[0].0;
             out_lines.push(OutLine {
                 fs_id: cap_fs,
                 company_id: Some(unit.company_id),
-                trading_partner_company_id: parent_company_id,
+                trading_partner_company_id: Some(first_holder),
                 posting_level: "20_ic_elimination",
                 local_currency_id: group_currency_id,
-                local_amount: parent_portion,
+                local_amount: own_capital,
                 exchange_rate: Decimal::ONE,
-                group_amount: parent_portion,
+                group_amount: own_capital,
                 label: format!(
                     "Subsidiary Share Capital Elimination ({}, {}%)",
                     unit.company_name, unit.ownership_pct
                 ),
             });
-            out_lines.push(OutLine {
-                fs_id: inv_fs,
-                company_id: parent_company_id,
-                trading_partner_company_id: Some(unit.company_id),
-                posting_level: "20_ic_elimination",
-                local_currency_id: group_currency_id,
-                local_amount: -sub_inv,
-                exchange_rate: Decimal::ONE,
-                group_amount: -sub_inv,
-                label: format!(
-                    "Investment in Subsidiary Elimination ({})",
-                    unit.company_name
-                ),
-            });
-            let goodwill = quantize_inc(sub_inv - parent_portion, group_inc)?;
+            let mut goodwill = -own_capital;
+            for (holder, inv_fs, amount) in holders {
+                goodwill += amount;
+                if amount.is_zero() {
+                    continue;
+                }
+                out_lines.push(OutLine {
+                    fs_id: inv_fs,
+                    company_id: Some(holder),
+                    trading_partner_company_id: Some(unit.company_id),
+                    posting_level: "20_ic_elimination",
+                    local_currency_id: group_currency_id,
+                    local_amount: -amount,
+                    exchange_rate: Decimal::ONE,
+                    group_amount: -amount,
+                    label: format!(
+                        "Investment in Subsidiary Elimination ({})",
+                        unit.company_name
+                    ),
+                });
+            }
+            let goodwill = quantize_inc(goodwill, group_inc)?;
             if !goodwill.is_zero() {
-                let target_fs = if goodwill > Decimal::ZERO {
-                    goodwill_fs_id
+                let (fs_id, label) = if goodwill > Decimal::ZERO {
+                    (goodwill_fs_id, "Goodwill on Consolidation")
                 } else {
-                    retained_fs_id
+                    (retained_fs_id, "Bargain Purchase / Consolidation Reserve")
                 };
                 out_lines.push(OutLine {
-                    fs_id: target_fs,
-                    company_id: parent_company_id,
+                    fs_id,
+                    company_id: Some(first_holder),
                     trading_partner_company_id: Some(unit.company_id),
                     posting_level: "20_ic_elimination",
                     local_currency_id: group_currency_id,
                     local_amount: goodwill,
                     exchange_rate: Decimal::ONE,
                     group_amount: goodwill,
-                    label: if goodwill > Decimal::ZERO {
-                        format!("Goodwill on Consolidation ({})", unit.company_name)
-                    } else {
-                        format!(
-                            "Bargain Purchase / Consolidation Reserve ({})",
-                            unit.company_name
-                        )
-                    },
+                    label: format!("{label} ({})", unit.company_name),
                 });
-            }
-        }
-        if parent_inv_untagged > Decimal::ZERO
-            && let Some(inv_fs) = parent_investment_fs_id
-        {
-            let remaining_subs: Vec<&UnitInfo> = full_subs
-                .iter()
-                .copied()
-                .filter(|u| {
-                    !eliminated_subs.contains(&u.company_id)
-                        && unit_share_capital_group
-                            .get(&u.company_id)
-                            .is_some_and(|(_, m)| *m > Decimal::ZERO)
-                })
-                .collect();
-            if remaining_subs.len() == 1 {
-                let unit = remaining_subs[0];
-                let (cap_fs, cap_mag) = unit_share_capital_group[&unit.company_id];
-                let parent_portion =
-                    quantize_inc(cap_mag * unit.ownership_pct / Decimal::from(100), group_inc)?;
-                if parent_portion > Decimal::ZERO {
-                    out_lines.push(OutLine {
-                        fs_id: cap_fs,
-                        company_id: Some(unit.company_id),
-                        trading_partner_company_id: parent_company_id,
-                        posting_level: "20_ic_elimination",
-                        local_currency_id: group_currency_id,
-                        local_amount: parent_portion,
-                        exchange_rate: Decimal::ONE,
-                        group_amount: parent_portion,
-                        label: format!(
-                            "Subsidiary Share Capital Elimination ({}, {}%)",
-                            unit.company_name, unit.ownership_pct
-                        ),
-                    });
-                    out_lines.push(OutLine {
-                        fs_id: inv_fs,
-                        company_id: parent_company_id,
-                        trading_partner_company_id: Some(unit.company_id),
-                        posting_level: "20_ic_elimination",
-                        local_currency_id: group_currency_id,
-                        local_amount: -parent_inv_untagged,
-                        exchange_rate: Decimal::ONE,
-                        group_amount: -parent_inv_untagged,
-                        label: format!(
-                            "Investment in Subsidiary Elimination ({})",
-                            unit.company_name
-                        ),
-                    });
-                    let goodwill = quantize_inc(parent_inv_untagged - parent_portion, group_inc)?;
-                    if !goodwill.is_zero() {
-                        let target_fs = if goodwill > Decimal::ZERO {
-                            goodwill_fs_id
-                        } else {
-                            retained_fs_id
-                        };
-                        out_lines.push(OutLine {
-                            fs_id: target_fs,
-                            company_id: parent_company_id,
-                            trading_partner_company_id: Some(unit.company_id),
-                            posting_level: "20_ic_elimination",
-                            local_currency_id: group_currency_id,
-                            local_amount: goodwill,
-                            exchange_rate: Decimal::ONE,
-                            group_amount: goodwill,
-                            label: if goodwill > Decimal::ZERO {
-                                format!("Goodwill on Consolidation ({})", unit.company_name)
-                            } else {
-                                format!(
-                                    "Bargain Purchase / Consolidation Reserve ({})",
-                                    unit.company_name
-                                )
-                            },
-                        });
-                    }
-                }
-            } else if remaining_subs.len() > 1 {
-                return Err(Error::user(
-                    "Multiple full-consolidated subsidiaries have untagged Parent Investment balances; tag each Parent Investment journal line with the subsidiary's Trading Partner Company so Goodwill / Bargain Purchase is calculated per subsidiary.",
-                ));
             }
         }
 
@@ -1801,9 +1790,13 @@ impl AccountConsolidationRun {
                 .await?;
         }
         tx.flush().await?;
-        let review_notes = open_ic_differences(tx, run_id, ic_tolerance)
-            .await?
-            .map(|open| format!("Intercompany differences exceed the tolerance: {open}"));
+        if let Some(open) = open_ic_differences(tx, run_id, ic_tolerance).await? {
+            notes.insert(
+                0,
+                format!("Intercompany differences exceed the tolerance: {open}"),
+            );
+        }
+        let review_notes = (!notes.is_empty()).then(|| notes.join("\n"));
 
         let total_liabilities_equity = quantize_inc(-total_liab_eq_signed, group_inc)?;
         let total_assets = quantize_inc(total_assets, group_inc)?;

@@ -473,3 +473,79 @@ async fn changed_input_asks_for_a_new_execution_before_the_lock() {
     drop(tx);
     h.cleanup().await.unwrap();
 }
+
+#[tokio::test]
+async fn investments_are_eliminated_at_every_level_of_the_group() {
+    let (h, idr) = start().await;
+    let mut tx = h.begin().await.unwrap();
+    let holding = member(&mut tx, "Holding", idr).await;
+    let middle = member(&mut tx, "Middle", idr).await;
+    let plant = member(&mut tx, "Plant", idr).await;
+    let venture = member(&mut tx, "Venture", idr).await;
+    // Holding pays 550 for Middle and 100 for half of Venture; Middle pays 300 for Plant.
+    book(
+        &mut tx,
+        &holding,
+        holding.cash,
+        holding.capital,
+        None,
+        "1000",
+    )
+    .await;
+    let (debit, credit) = (holding.investment, holding.cash);
+    book(&mut tx, &holding, debit, credit, Some(&middle), "550").await;
+    book(&mut tx, &holding, debit, credit, Some(&venture), "100").await;
+    book(&mut tx, &middle, middle.cash, middle.capital, None, "500").await;
+    let (debit, credit) = (middle.investment, middle.cash);
+    book(&mut tx, &middle, debit, credit, Some(&plant), "300").await;
+    book(&mut tx, &plant, plant.cash, plant.capital, None, "300").await;
+    book(
+        &mut tx,
+        &venture,
+        venture.cash,
+        venture.capital,
+        None,
+        "200",
+    )
+    .await;
+
+    let units = |middle_share: &str| {
+        vec![
+            parent(&holding),
+            unit(&middle, "full", middle_share),
+            unit(&plant, "full", middle_share),
+            unit(&venture, "proportional", "50"),
+        ]
+    };
+    let (_, run) = group_run(&mut tx, idr, units("100")).await;
+    call(&mut tx, &run, "action_execute_run").await;
+    let expected = [
+        ("1100", "950"), // 350 + 200 + 300 + half of 200
+        ("1550", "0"),
+        ("1600", "50"),
+        ("3100", "-1000"),
+    ];
+    assert_items(&mut tx, &run, &expected).await;
+    assert_eq!(text_of(&mut tx, &run, "review_notes").await, "");
+    call(&mut tx, &run, "action_lock_run").await;
+
+    // Outside owners of Middle share its investment: that part is left to an adjustment.
+    let mut second = units("80");
+    second.remove(3);
+    let (_, run) = group_run(&mut tx, idr, second).await;
+    call(&mut tx, &run, "action_execute_run").await;
+    let notes = text_of(&mut tx, &run, "review_notes").await;
+    assert!(
+        notes.contains("The investment of Middle in Plant (300) is not eliminated"),
+        "{notes}"
+    );
+
+    // Without a parent nobody holds the investments.
+    let units = vec![unit(&holding, "full", "100"), unit(&middle, "full", "100")];
+    let (_, run) = group_run(&mut tx, idr, units).await;
+    let message = refused(&mut tx, &run, "action_execute_run").await;
+    assert!(message.contains("Parent Entity"), "{message}");
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}

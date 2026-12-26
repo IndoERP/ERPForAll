@@ -35,6 +35,8 @@ When your organization operates a holding company and one or more subsidiariesâ€
    * **IC Variance Tolerance**: The largest difference between two companies with which a run can be locked. The default is 0.
 3. On the **Entities** tab, add the parent and each subsidiary with:
    * **Consolidation Method**: *Full Consolidation* (controlled subsidiaries), *Proportional*, or *Equity Method*. With a proportional entity, only the group's share of mutual invoices is eliminated; the share of the other owners stays in receivables, payables, revenue and cost. Balances with an equity-method associate stay completely, as with an outside company.
+   * **Parent Entity**: Tick it on the holding company. A group of several companies has exactly one; if the companies have no holding, tick the leading company.
+   * **Investment in Subsidiary Account**: The account on which this entity carries what it paid for other companies of the group. Use the company that was bought as the partner of the investment entry, so its share capital is eliminated and the difference becomes goodwill. A subsidiary that the group owns completely can hold companies too; for a holder that the group owns only partly, post an adjustment.
    * **Ownership Percentage**: Used automatically to calculate **Non-Controlling Interest (NCI)** when ownership is below 100%.
 4. Click **Bootstrap Group FS Chart** to generate a standard group-level financial statement structure (Assets, Liabilities, Equity, Revenue, Expenses, CTA, and NCI lines) and map each entity's local accounts to the corresponding group FS lines.
 
@@ -49,7 +51,7 @@ When your organization operates a holding company and one or more subsidiariesâ€
    * **Non-Controlling Interest (NCI)**: Separates minority share of subsidiary net income and equity based on ownership percentage.
    * **Automatic Balance Verification**: Confirms **Total Consolidated Assets = Total Consolidated Liabilities & Equity** (`Diff $0.00`).
 4. Review the totals, the verification and the **Consolidation Ledger**.
-5. Settle what **Check Before Locking** lists. When two companies booked the same deal differently, the run finishes and shows the difference, but it cannot be locked while the difference exceeds the **IC Variance Tolerance**:
+5. Settle what **Check Before Locking** lists. It names investments and share capital that were not eliminated, which is right only for companies without a holding. When two companies booked the same deal differently, the run finishes and shows the difference, but it cannot be locked while the difference exceeds the **IC Variance Tolerance**:
    * An invoice or a bill is missing: post it and execute the run again.
    * The buyer put the goods in stock or booked a fixed asset, or a subsidiary paid a dividend to the holding: on the **Top-Side Manual Adjustments** tab, post an adjustment that debits **Intercompany Elimination Variance**. Credit **Cost of Revenue** for goods that were sold on, the asset item for goods in stock and fixed assets, or **Retained Earnings & Reserves** for a dividend. Execute the run again.
 6. Lock the run once it is audited. Posting an adjustment, or changing the group or the period, sets an executed run back to **Draft**, because its figures no longer match: execute it again first.
