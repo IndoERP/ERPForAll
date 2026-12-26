@@ -669,6 +669,11 @@ impl AccountMove {
             vals.commands("line_ids").is_some() || vals.commands("invoice_line_ids").is_some();
         let retotal = lines_changed || vals.contains("currency_id") || vals.contains("date");
         let sync = crate::invoice::prepare_write(tx, this.as_records(), &mut vals).await?;
+        let undue = if sync {
+            crate::invoice::outdated_due_dates(tx, this.as_records(), &vals).await?
+        } else {
+            Vec::new()
+        };
         // a new accounting date (given, or carried by the invoice date above) is a new rate date
         let redated = vals.contains("date");
         // on the final values: the invoice date above may have added the accounting date
@@ -744,6 +749,12 @@ impl AccountMove {
                 Ok(())
             })
             .await?;
+        }
+        if !undue.is_empty() {
+            this.as_records()
+                .browse(undue)?
+                .write_base(tx, RawVals::new().set_cell("invoice_date_due", Cell::Null))
+                .await?;
         }
         if sync && redated {
             crate::invoice::sync_lines_redated(tx, this.env(), &this.ids()).await?;
