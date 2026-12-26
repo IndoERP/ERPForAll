@@ -207,7 +207,6 @@ async fn invoice_items(
     let snapshots = lines.cells(tx, "bundle_snapshot").await?;
     let ordered = lines.cells(tx, "product_uom_qty").await?;
     let invoiced = lines.cells(tx, "qty_invoiced").await?;
-    let statuses = lines.cells(tx, "invoice_status").await?;
     let prices = lines.cells(tx, "price_unit").await?;
     let rates = lines.cells(tx, "discount").await?;
     let discounts = crate::line::discount_lines(&RecordSet::try_from(lines.clone())?, tx).await?;
@@ -228,13 +227,21 @@ async fn invoice_items(
     }
     let digits = erp_addon_base::decimal_precision::precision_get(env, tx, "Product Unit").await?;
     let precision = Increment::from_places(digits).map_err(|e| Error::validation(e.to_string()))?;
-    // Whether goods stay for a later invoice, and what the earlier ones billed.
-    let mut waiting = false;
-    let mut billed = Vec::new();
+    let candidates = lines.ids();
+    let taxes = source_taxes(tx, env, &candidates, limit).await?;
+    // A lower price does not lower a fixed tax per unit: a discount line never has one.
+    let rates_of = |id: i64| -> Vec<i64> {
+        let own = taxes.get(&id).into_iter().flatten();
+        own.filter(|(_, fixed)| !fixed)
+            .map(|(tax, _)| tax.get())
+            .collect()
+    };
+    // What the goods cost by their taxes, on the order and on its invoices with this one.
+    let mut goods: BTreeMap<Vec<i64>, Goods> = BTreeMap::new();
     let mut eligible = Vec::new();
-    // The billed quantity and value of the discount lines.
+    // The ordered quantity, the billed one and the price of the discount lines.
     let mut reductions = BTreeMap::new();
-    for (index, id) in lines.ids().into_iter().enumerate() {
+    for (index, id) in candidates.into_iter().enumerate() {
         if !matches!(kinds[index], Cell::Null) {
             continue;
         }
@@ -255,29 +262,23 @@ async fn invoice_items(
             // consume a whole tracking-line quantity.
             continue;
         }
+        let count = crate::amounts::number(&ordered[index], "ordered")?;
         let before = crate::amounts::number(&invoiced[index], "invoiced")?;
+        let price = crate::amounts::number(&prices[index], "price_unit")?;
+        let rate = crate::amounts::number(&rates[index], "discount")?;
+        if discounts[index] {
+            reductions.insert(id, (count, before, line_value(Decimal::ONE, price, rate)?));
+            eligible.push((id, qty));
+            continue;
+        }
         let package = crate::bundle::snapshot(&snapshots[index])?.is_some_and(|s| s.mode == "pick");
         if !package {
-            let price = crate::amounts::number(&prices[index], "price_unit")?;
-            let rate = crate::amounts::number(&rates[index], "discount")?;
-            let value = line_value(before, price, rate)?;
-            billed.push(value);
-            if discounts[index] {
-                reductions.insert(id, (before, value));
-                eligible.push((id, qty));
+            let own = goods.entry(rates_of(id)).or_default();
+            own.ordered = sum([own.ordered, line_value(count, price, rate)?])?;
+            own.billed = sum([own.billed, line_value(sum([before, qty])?, price, rate)?])?;
+            if qty.is_zero() {
                 continue;
             }
-        }
-        let after = before
-            .checked_add(qty)
-            .ok_or_else(|| Error::validation("A sales line quantity is out of range."))?;
-        waiting |= if qty.is_zero() {
-            statuses[index] == Cell::Str("no".into())
-        } else {
-            after < crate::amounts::number(&ordered[index], "ordered")?
-        };
-        if qty.is_zero() && !package {
-            continue;
         }
         eligible.push((id, qty));
     }
@@ -287,7 +288,6 @@ async fn invoice_items(
         ));
     }
     let ids = eligible.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-    let taxes = source_taxes(tx, env, &ids, limit).await?;
     let source = lines.browse(ids)?;
     for field in ["product_id", "product_uom_id", "analytic_account_id"] {
         source
@@ -333,28 +333,41 @@ async fn invoice_items(
                 ));
             };
             let balance = crate::bundle::invoice_balance(tx, &line, &policy, snap).await?;
-            billed.extend(balance.billed_amount.values());
+            let amounts = crate::bundle::part_amounts(
+                snap,
+                line_value(order_qty, price, discount)?,
+                rounding,
+            )?;
+            let own = rates_of(id);
             let Cell::Str(name) = &descriptions[index] else {
                 return Err(Error::invariant("Missing sales package name."));
             };
             headings.insert(id, name.clone());
-            for ((part, remaining), unit_price) in
-                snap.parts.iter().zip(balance.outstanding).zip(allocated)
+            for (((part, remaining), unit_price), amount) in snap
+                .parts
+                .iter()
+                .zip(balance.outstanding)
+                .zip(allocated)
+                .zip(amounts)
             {
+                let slot = |of: &BTreeMap<i64, Decimal>| of.get(&part.slot).copied();
+                let billed_amount = slot(&balance.billed_amount).unwrap_or_default();
+                let same_taxes = own.iter().copied().filter(|tax| part.taxes.contains(tax));
+                let goods = goods.entry(same_taxes.collect()).or_default();
+                goods.ordered = sum([goods.ordered, amount])?;
+                goods.billed = sum([goods.billed, billed_amount])?;
                 if remaining.is_zero() {
                     continue;
                 }
                 let unit_price = crate::bundle::installment_price(
                     unit_price,
-                    balance.billed.get(&part.slot).copied().unwrap_or_default(),
-                    balance
-                        .billed_amount
-                        .get(&part.slot)
-                        .copied()
-                        .unwrap_or_default(),
+                    slot(&balance.billed).unwrap_or_default(),
+                    billed_amount,
                     remaining,
                     rounding,
                 )?;
+                let value = crate::bundle::mul(remaining, unit_price)?;
+                goods.billed = sum([goods.billed, value])?;
                 let tax_records = env
                     .records("account.tax")?
                     .browse(part.taxes.iter().copied())?;
@@ -374,7 +387,7 @@ async fn invoice_items(
                         "tax_ids",
                         [Command::set(tax_records.rec_ids().iter().copied())],
                     );
-                rows.push((vals, remaining, crate::bundle::mul(remaining, unit_price)?));
+                rows.push((vals, remaining, value));
             }
         } else {
             let description = match (&descriptions[index], snap) {
@@ -399,7 +412,9 @@ async fn invoice_items(
                 .set_cell("discount", discounts[index].clone())
                 .set_commands(
                     "tax_ids",
-                    [Command::set(taxes.get(&id).into_iter().flatten().copied())],
+                    [Command::set(
+                        taxes.get(&id).into_iter().flatten().map(|(tax, _)| *tax),
+                    )],
                 );
             rows.push((vals, qty, line_value(qty, price, discount)?));
         }
@@ -407,22 +422,25 @@ async fn invoice_items(
             return Err(too_many(limit));
         }
     }
-    let reduction = |vals: &RawVals| match vals.get("sale_line_id") {
-        Some(Cell::Id(id)) => reductions.get(id).copied(),
-        _ => None,
-    };
-    let others = rows.iter().filter(|(vals, ..)| reduction(vals).is_none());
-    let left = sum(billed.into_iter().chain(others.map(|(.., value)| *value)))?;
-    if waiting && left < Decimal::ZERO {
-        // What stays billed cannot carry the discount: it comes back with the returned goods.
-        for (vals, qty, value) in &mut rows {
-            if let Some((billed, amount)) = reduction(vals) {
-                (*qty, *value) = (-billed, -amount);
-            }
+    // A discount goes with the goods: as much of it is billed as of the goods with its taxes, or
+    // of all goods when none has them. So a return takes its part of the discount back.
+    let every = goods.values().try_fold(Goods::default(), |every, own| {
+        Ok::<_, Error>(Goods {
+            ordered: sum([every.ordered, own.ordered])?,
+            billed: sum([every.billed, own.billed])?,
+        })
+    })?;
+    for (vals, qty, value) in &mut rows {
+        let Some(Cell::Id(id)) = vals.get("sale_line_id") else {
+            continue;
+        };
+        if let Some((count, before, price)) = reductions.get(id) {
+            let part = goods.get(&rates_of(*id)).and_then(Goods::part);
+            let part = part.or_else(|| every.part()).unwrap_or(Decimal::ONE);
+            let due = crate::bundle::mul(*count, part)?;
+            *qty = precision.quantize(due, RoundingMode::TowardZero)? - before;
+            *value = crate::bundle::mul(*qty, *price)?;
         }
-    } else if waiting && sum(rows.iter().map(|(.., value)| *value))? < Decimal::ZERO {
-        // The goods billed now cannot carry the discount: it waits for a later invoice.
-        rows.retain(|(vals, qty, _)| *qty < Decimal::ZERO || reduction(vals).is_none());
     }
     rows.retain(|(_, qty, _)| !qty.is_zero());
     let net = sum(rows.iter().map(|(.., value)| *value))?;
@@ -461,6 +479,26 @@ async fn invoice_items(
     Ok((move_type, commands))
 }
 
+/// What goods with the same taxes cost: on the order, and on its invoices less credit notes.
+#[derive(Default, Clone, Copy)]
+struct Goods {
+    ordered: Decimal,
+    billed: Decimal,
+}
+
+impl Goods {
+    /// The billed part, from 0 to 1; none for goods without a price.
+    fn part(&self) -> Option<Decimal> {
+        (self.ordered > Decimal::ZERO).then(|| {
+            // The price of a package is divided over its components: three thirds are a whole.
+            let part = self.billed.checked_div(self.ordered);
+            part.map_or(Decimal::ONE, |part| {
+                part.round_dp(9).clamp(Decimal::ZERO, Decimal::ONE)
+            })
+        })
+    }
+}
+
 /// `quantity` at `price`, less the line discount in percent.
 fn line_value(quantity: Decimal, price: Decimal, discount: Decimal) -> Result<Decimal> {
     crate::bundle::mul(
@@ -476,26 +514,34 @@ fn sum(values: impl IntoIterator<Item = Decimal>) -> Result<Decimal> {
         .ok_or_else(|| Error::validation("Invoice amount exceeds the supported range."))
 }
 
+/// The taxes of each line, and whether each is a fixed amount per unit.
 async fn source_taxes(
     tx: &mut Transaction,
     env: &Env,
     ids: &[i64],
     limit: i64,
-) -> Result<BTreeMap<i64, Vec<RecId>>> {
+) -> Result<BTreeMap<i64, Vec<(RecId, bool)>>> {
     // The regular many-to-many reader omits hidden taxes. Admit every association so
     // an invoice cannot silently lose a tax the caller lacks permission to read.
-    let rows=tx.query("SELECT sale_order_line_id::int8, account_tax_id::int8 FROM account_tax_sale_order_line_rel
-        WHERE sale_order_line_id=ANY($1) ORDER BY sale_order_line_id,account_tax_id LIMIT $2", &[&ids,&(limit+1)]).await?;
-    let mut by_line: BTreeMap<i64, Vec<RecId>> = BTreeMap::new();
+    let rows = tx
+        .query(
+            "SELECT r.sale_order_line_id::int8, r.account_tax_id::int8, t.amount_type='fixed'
+        FROM account_tax_sale_order_line_rel r JOIN account_tax t ON t.id=r.account_tax_id
+        WHERE r.sale_order_line_id=ANY($1) ORDER BY r.sale_order_line_id,r.account_tax_id LIMIT $2",
+            &[&ids, &(limit + 1)],
+        )
+        .await?;
+    let mut by_line: BTreeMap<i64, Vec<(RecId, bool)>> = BTreeMap::new();
     for row in &rows {
         let line: i64 = row.try_get(0).map_err(decode)?;
         let tax: i64 = row.try_get(1).map_err(decode)?;
-        by_line.entry(line).or_default().push(
+        by_line.entry(line).or_default().push((
             RecId::from_real(tax).ok_or_else(|| Error::invariant("Invalid sales tax identity."))?,
-        );
+            row.try_get(2).map_err(decode)?,
+        ));
     }
     env.records("account.tax")?
-        .browse_ids(by_line.values().flatten().copied())
+        .browse_ids(by_line.values().flatten().map(|(tax, _)| *tax))
         .check_access(tx, Operation::Read)
         .await?;
     if rows.len() as i64 > limit {

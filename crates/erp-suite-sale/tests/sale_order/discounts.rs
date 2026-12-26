@@ -57,7 +57,7 @@ fn of(product: i64) -> RawVals {
     RawVals::new().set_cell("product_id", Cell::Id(product))
 }
 
-async fn amount(tx: &mut Transaction, record: &Records, field: &str) -> Decimal {
+pub(super) async fn amount(tx: &mut Transaction, record: &Records, field: &str) -> Decimal {
     match record.cell(tx, field).await.unwrap() {
         Cell::Decimal(value) => value,
         other => panic!("{field} is {other:?}"),
@@ -175,7 +175,7 @@ async fn taxes_of(tx: &mut Transaction, line: &Records) -> Vec<i64> {
 }
 
 /// The draft the Create Invoice button opens.
-async fn bill(tx: &mut Transaction, order: &Records) -> Records {
+pub(super) async fn bill(tx: &mut Transaction, order: &Records) -> Records {
     let Value::Map(action) = press(tx, order, "action_create_draft_invoice")
         .await
         .unwrap()
@@ -210,7 +210,7 @@ async fn automatic_bill(tx: &mut Transaction, order: &Records) -> Records {
         .unwrap()
 }
 
-async fn nothing_to_bill(tx: &mut Transaction, order: &Records) {
+pub(super) async fn nothing_to_bill(tx: &mut Transaction, order: &Records) {
     refused(
         press(tx, order, "action_create_draft_invoice")
             .await
@@ -340,36 +340,36 @@ fn a_discount_is_billed_and_credited_with_delivered_goods() {
                 "order",
                 false,
                 [
-                    // one desk costs less than the coupon takes off: the coupon waits
-                    (1, "out_invoice", 100, 0, "no"),
-                    (10, "out_invoice", 750, 1, "invoiced"),
-                    (7, "out_refund", 300, 1, "no"),
-                    (0, "out_refund", 550, 0, "no"),
-                    (10, "out_invoice", 850, 1, "invoiced"),
+                    // one desk of ten takes a tenth of the coupon
+                    (1, "out_invoice", "85", "0.1", "no"),
+                    (10, "out_invoice", "765", "1", "invoiced"),
+                    (7, "out_refund", "255", "0.7", "no"),
+                    (0, "out_refund", "595", "0", "no"),
+                    (10, "out_invoice", "850", "1", "invoiced"),
                 ],
             ),
             (
                 "delivery",
                 false,
                 [
-                    (2, "out_invoice", 50, 1, "no"),
-                    (10, "out_invoice", 800, 1, "invoiced"),
-                    // the desk that stays costs less than the coupon took off
-                    (1, "out_refund", 750, 0, "no"),
-                    (0, "out_refund", 100, 0, "no"),
-                    (10, "out_invoice", 850, 1, "invoiced"),
+                    (2, "out_invoice", "170", "0.2", "no"),
+                    (10, "out_invoice", "680", "1", "invoiced"),
+                    // the customer keeps one desk at the price less its part of the coupon
+                    (1, "out_refund", "765", "0.1", "no"),
+                    (0, "out_refund", "85", "0", "no"),
+                    (10, "out_invoice", "850", "1", "invoiced"),
                 ],
             ),
             (
                 "order",
                 true,
                 [
-                    (10, "out_invoice", 850, 1, "invoiced"),
-                    (0, "out_refund", 850, 0, "no"),
-                    (3, "out_invoice", 150, 1, "no"),
-                    // the fee and one desk still carry the coupon, the fee alone does not
-                    (1, "out_refund", 200, 1, "no"),
-                    (0, "out_invoice", 50, 0, "no"),
+                    // the fee was billed with 50 / 1,050 of the coupon, in hundredths
+                    (10, "out_invoice", "856", "1", "invoiced"),
+                    (0, "out_refund", "856", "0.04", "no"),
+                    (3, "out_invoice", "256.5", "0.33", "no"),
+                    (1, "out_refund", "171.5", "0.14", "no"),
+                    (0, "out_refund", "85", "0.04", "no"),
                 ],
             ),
         ] {
@@ -387,13 +387,13 @@ fn a_discount_is_billed_and_credited_with_delivered_goods() {
             }
             redeem(&mut tx, &order, "OFF150").await.unwrap();
             let coupon = reductions(&mut tx, &order).await.remove(0);
-            // neither the confirmation nor the button bills a coupon before the goods
+            // neither the confirmation nor the button bills the part of goods that still wait
             act(&mut tx, &order, "action_confirm").await.unwrap();
             if fee {
                 let document = automatic_bill(&mut tx, &order).await;
                 assert_eq!(
                     amount(&mut tx, &document, "amount_untaxed").await,
-                    dec("50")
+                    dec("44")
                 );
             }
             assert_eq!(text(&mut tx, &order, "invoice_status").await, "no");
@@ -416,12 +416,12 @@ fn a_discount_is_billed_and_credited_with_delivered_goods() {
                 assert_eq!(text(&mut tx, &document, "move_type").await, kind);
                 assert_eq!(
                     amount(&mut tx, &document, "amount_untaxed").await,
-                    Decimal::from(untaxed),
+                    dec(untaxed),
                     "{policy} {delivered}"
                 );
                 assert_eq!(
                     amount(&mut tx, &coupon, "qty_invoiced").await,
-                    Decimal::from(billed),
+                    dec(billed),
                     "{policy} {delivered}"
                 );
                 assert_eq!(
@@ -429,7 +429,7 @@ fn a_discount_is_billed_and_credited_with_delivered_goods() {
                     status,
                     "{policy} {delivered}"
                 );
-                if fee && delivered == 0 && kind == "out_invoice" {
+                if fee && delivered == 0 {
                     act(&mut tx, &document, "action_post").await.unwrap();
                 }
             }
@@ -475,6 +475,39 @@ fn a_discount_is_billed_and_credited_with_delivered_goods() {
                 let kept = orders.browse([*order]).unwrap();
                 assert_eq!(text(&mut tx, &kept, "invoice_status").await, "no");
             }
+        }
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
+fn a_return_takes_back_the_discount_of_its_own_goods() {
+    run(async {
+        let (_db, orm) = cloned_sale().await;
+        let mut tx = audited(&orm).await;
+        let world = world(&mut tx).await;
+        let env = billing(&mut tx, &world).await;
+        let vat = tax(&mut tx, world.company, "VAT", "10").await;
+        let desk = super::lines::product(&mut tx, "Desk", "consu", "delivery").await;
+        let book = super::lines::product(&mut tx, "Book", "consu", "delivery").await;
+        let order = new_order(&mut tx, &world).await.with_env(env);
+        let desks = line(&mut tx, &order, 10, "100", &[vat], of(desk)).await;
+        let books = line(&mut tx, &order, 10, "100", &[], of(book)).await;
+        discount(&mut tx, &order, "so_discount", "10").await;
+        act(&mut tx, &order, "action_confirm").await.unwrap();
+        for (goods, delivered, kind, expected) in [
+            // half of the desks: no discount of the books, which are without tax
+            (&desks, "5", "out_invoice", ["450", "45", "495"]),
+            (&desks, "10", "out_invoice", ["450", "45", "495"]),
+            (&books, "10", "out_invoice", ["900", "0", "900"]),
+            (&books, "0", "out_refund", ["900", "0", "900"]),
+            (&desks, "1", "out_refund", ["810", "81", "891"]),
+        ] {
+            let vals = RawVals::new().set_cell("qty_delivered", Cell::Decimal(dec(delivered)));
+            write(&mut tx, goods, vals).await.unwrap();
+            let document = bill(&mut tx, &order).await;
+            assert_eq!(text(&mut tx, &document, "move_type").await, kind);
+            assert_eq!(totals(&mut tx, &document).await, expected.map(dec));
         }
         tx.rollback().await.unwrap();
     });
