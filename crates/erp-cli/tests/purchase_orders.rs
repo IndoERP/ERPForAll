@@ -153,6 +153,13 @@ async fn purchase_policy_orm(
         .await
         .unwrap();
     Orm::builder(Arc::clone(installed.registry()), db.pool().clone())
+        .generation_attachment(erp_orm::GenerationAttachment::new(
+            Arc::clone(installed.registry()),
+            installed
+                .env(SUPERUSER_ID, Context::new())
+                .generation_attachment::<erp_sdk::views::PublishedViewTypes>()
+                .unwrap(),
+        ))
         .require_core_tables(erp_security::auth::core_tables())
         .require_core_tables(erp_addon_base::partner_hierarchy::core_tables())
         .resolver(Resolver::for_registry(installed.registry()).unwrap())
