@@ -210,7 +210,10 @@ const PROFILE_FIELDS: &[&str] = &[
     "id_jkp",
     "id_jkk_risk",
     "date_start",
+    "date_end",
 ];
+/// Start and end of the contracts of an employee that count for payroll.
+type Terms = Vec<(Date, Option<Date>)>;
 fn months_milli(start: Date, end: Date) -> Result<i64> {
     let (sy, sm, sd) = start.ymd();
     let (ey, em, ed) = end.ymd();
@@ -306,6 +309,58 @@ impl CalcRow<'_> {
     fn regular(&self) -> bool {
         self.run_kind == "regular"
     }
+    /// Refuse contract dates that would pay, tax or insure the wrong days without a message.
+    fn check_dates(&self, terms: &[(Date, Option<Date>)]) -> Result<()> {
+        let recipient = self.recipient()?;
+        let last = history::record_date(self.ctx.get("indonesian_segment_to"))?;
+        let month_end = month_end(last)?;
+        let employment_end = opt_date(self.profile.get("id_employment_end"))?;
+        let followed = terms
+            .iter()
+            .any(|(start, _)| *start > last && *start <= month_end);
+        if let Some(end) = employment_end {
+            if end < last {
+                return Err(Error::validation(format!(
+                    "End of employment for final tax is {end}, but the contract goes on after that day. Enter the End Date of the contract, or clear the end of employment if the employee still works here."
+                )));
+            }
+            if end == last && followed {
+                return Err(Error::validation(format!(
+                    "End of employment for final tax is {end}, but another contract follows in the same month. Clear the end of employment on the earlier contract."
+                )));
+            }
+        }
+        let insured = ["id_jkn", "id_jht", "id_jp", "id_jkm", "id_jkp"]
+            .iter()
+            .any(|field| flag(self.profile.get(*field)))
+            || matches!(self.profile.get("id_jkk_risk"), Some(Value::Str(risk)) if risk.as_ref() != "none");
+        let leaves =
+            opt_date(self.profile.get("date_end"))? == Some(last) && last < month_end && !followed;
+        if self.regular()
+            && leaves
+            && employment_end != Some(last)
+            && (recipient == "employee" || insured)
+        {
+            return Err(Error::validation(format!(
+                "The contract ends on {last}, before the end of the month. If the employee leaves, register the departure or set End of employment for final tax to that day. If the employee stays, enter the next contract first."
+            )));
+        }
+        let since = history::record_date(self.profile.get("date_start"))?;
+        let needs_service = settles_year(recipient, employment_end, self.period)
+            || self.run_kind == "thr"
+                && recipient != "professional"
+                && self.input("ID_THR_ELIGIBLE")? != Some(0)
+                && self.input("ID_SERVICE_MONTHS_MILLI")?.is_none();
+        if needs_service
+            && opt_date(self.profile.get("id_service_start"))?.is_none()
+            && terms.iter().any(|(start, _)| *start < since)
+        {
+            return Err(Error::validation(format!(
+                "Set Continuous employment start on the contract from {since}. The employee has an earlier contract, and the holiday allowance and the yearly income tax depend on the whole time of service."
+            )));
+        }
+        Ok(())
+    }
     fn amount(&self, code: &str, prior: &history::Prior, audit: &mut audit::Audit) -> Result<i64> {
         let monthly = money(self.ctx.get("indonesian_monthly_wage"))?;
         let fixed = money(self.profile.get("id_fixed_allowance"))?;
@@ -377,7 +432,8 @@ impl CalcRow<'_> {
                 } else {
                     self.input("ID_PKWT_DUE")? == Some(1)
                 };
-                if !event || !last_segment {
+                // The compensation input names its contract; the allowance is paid on the last one.
+                if !event || is_thr && !last_segment {
                     0
                 } else {
                     let base = self
@@ -966,49 +1022,61 @@ impl IndonesiaRun {
     }
 }
 
+async fn contract_terms(
+    tx: &mut Transaction,
+    env: &Env,
+    employees: Vec<i64>,
+) -> Result<BTreeMap<i64, Terms>> {
+    let mut terms = BTreeMap::<i64, Terms>::new();
+    for contract in env
+        .records("hr.employee.version")?
+        .search(
+            tx,
+            &Domain::and([
+                Domain::condition("employee_id", Operator::In, employees)?,
+                Domain::condition("state", Operator::In, vec!["running", "expired"])?,
+            ]),
+        )
+        .await?
+        .read_with(tx, &["employee_id", "date_start", "date_end"], Load::Raw)
+        .await?
+    {
+        terms
+            .entry(id(contract.get("employee_id"))?)
+            .or_default()
+            .push((
+                history::record_date(contract.get("date_start"))?,
+                opt_date(contract.get("date_end"))?,
+            ));
+    }
+    Ok(terms)
+}
+
 /// The last working day of the employees with a registered departure: the end of their last
 /// contract. It is the end of employment of a contract that does not name another date.
 async fn last_days(
     tx: &mut Transaction,
     env: &Env,
-    employees: Vec<i64>,
+    terms: &BTreeMap<i64, Terms>,
 ) -> Result<BTreeMap<i64, Date>> {
     let departed = env
         .records("hr.employee")?
         .search(
             tx,
             &Domain::and([
-                Domain::condition("id", Operator::In, employees)?,
+                Domain::condition("id", Operator::In, terms.keys().copied().collect::<Vec<_>>())?,
                 Domain::condition("departure_date", Operator::Ne, false)?,
                 Domain::condition("active", Operator::In, vec![true, false])?,
             ]),
         )
         .await?;
-    if departed.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let contracts = env
-        .records("hr.employee.version")?
-        .search(
-            tx,
-            &Domain::and([
-                Domain::condition("employee_id", Operator::In, departed.ids())?,
-                Domain::condition("state", Operator::In, vec!["running", "expired"])?,
-            ]),
-        )
-        .await?
-        .read_with(tx, &["employee_id", "date_end"], Load::Raw)
-        .await?;
-    let mut ends = BTreeMap::<i64, Option<Date>>::new();
-    for contract in contracts {
-        let end = opt_date(contract.get("date_end"))?;
-        ends.entry(id(contract.get("employee_id"))?)
-            .and_modify(|last| *last = last.zip(end).map(|(a, b)| a.max(b)))
-            .or_insert(end);
-    }
-    Ok(ends
+    Ok(departed
+        .ids()
         .into_iter()
-        .filter_map(|(employee, end)| Some((employee, end?)))
+        .filter_map(|employee| {
+            let ends: Option<Vec<Date>> = terms.get(&employee)?.iter().map(|(_, end)| *end).collect();
+            Some((employee, ends?.into_iter().max()?))
+        })
         .collect())
 }
 
@@ -1031,6 +1099,7 @@ async fn prepare_rows(
     let company = id(header.get("company_id"))?;
     let period = history::record_date(header.get("date_to"))?;
     let start = history::record_date(header.get("date_from"))?;
+    let kind = text_of(header.get("kind"))?.to_owned();
     if start.ymd().0 != period.ymd().0 || start.ymd().1 != period.ymd().1 || start.ymd().0 < 2024 {
         return Err(Error::validation(
             "Select one Indonesian payroll tax month from January 2024 onward.",
@@ -1067,7 +1136,8 @@ async fn prepare_rows(
         .values()
         .map(|profile| id(profile.get("employee_id")))
         .collect::<Result<_>>()?;
-    let last_days = last_days(tx, this.env(), employees).await?;
+    let terms = contract_terms(tx, this.env(), employees).await?;
+    let last_days = last_days(tx, this.env(), &terms).await?;
     for profile in profiles.values_mut() {
         if let Some(day) = last_days.get(&id(profile.get("employee_id"))?)
             && opt_date(profile.get("id_employment_end"))?.is_none()
@@ -1080,6 +1150,7 @@ async fn prepare_rows(
         .into_iter()
         .map(|(id, row)| (id, Value::Map(Arc::new(row.into_iter().collect()))))
         .collect::<BTreeMap<_, _>>();
+    let mut problems = Problems::new();
     for item in Arc::make_mut(&mut items) {
         let Value::Map(row) = item else {
             return Err(Error::validation("Invalid payroll context."));
@@ -1099,7 +1170,21 @@ async fn prepare_rows(
             .ok_or_else(|| Error::validation("Contract payroll profile is inaccessible."))?;
         fields.insert("indonesian_payroll_profile".into(), profile.clone());
         fields.insert("indonesian_payroll_header".into(), header.clone());
+        let employee = id(fields.get("employee_id"))?;
+        let calc = CalcRow {
+            ctx: fields,
+            profile: map(Some(profile))?,
+            run_kind: &kind,
+            period,
+        };
+        let terms = terms
+            .get(&employee)
+            .ok_or_else(|| Error::validation("Contract payroll profile is inaccessible."))?;
+        if let Err(error) = calc.check_dates(terms) {
+            note(&mut problems, employee, error)?;
+        }
     }
+    refuse(tx, this.env(), problems).await?;
     Ok(items)
 }
 

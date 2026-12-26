@@ -601,6 +601,118 @@ async fn the_holiday_allowance_is_paid_once_a_year(mut office: Office) {
     }
 }
 
+/// In June one contract ends without a word on the employment, one is renewed, and one goes on
+/// after the end of the employment. Each stops the batch until its dates say what happened. Then
+/// the leaver's last contract pays BPJS once, and the renewed one pays the compensation.
+async fn contract_dates_that_contradict_stop_the_batch(mut office: Office) {
+    let middle = Cell::Date(day(2026, 6, 15));
+    let insured = || {
+        RawVals::new()
+            .set_cell("id_jkn", Cell::Bool(true))
+            .set_cell("id_jht", Cell::Bool(true))
+            .set_cell("id_jp", Cell::Bool(true))
+            .set_cell("id_minimum_wage", rupiah(5_000_000))
+            .set_cell("id_pkwt_start", Cell::Date(day(2025, 6, 16)))
+    };
+    let year_ago = day(2025, 6, 16);
+    let leaver = office.employee("Leaver").await;
+    let ends = insured().set_cell("date_end", middle.clone());
+    let left = office.contract(leaver, year_ago, ends.clone()).await;
+    let renewed = office.employee("Renewed").await;
+    let ends = ends.set_cell("id_employment_end", middle.clone());
+    let first = office.contract(renewed, year_ago, ends).await;
+    office.contract(renewed, day(2026, 6, 16), insured()).await;
+    let open = office.employee("Still open").await;
+    let goes_on = RawVals::new().set_cell("id_employment_end", middle.clone());
+    let goes_on = office.contract(open, day(2026, 1, 1), goes_on).await;
+
+    let june = office.month(6, &[]).await;
+    let error = office.refused(&june).await;
+    for message in [
+        "Leaver: The contract ends on 2026-06-15, before the end of the month.",
+        "Renewed: End of employment for final tax is 2026-06-15, but another contract follows",
+        "Still open: End of employment for final tax is 2026-06-15, but the contract goes on",
+    ] {
+        assert!(error.contains(message), "{error}");
+    }
+    let july = office.month(7, &[]).await;
+    let error = office.refused(&july).await;
+    assert!(
+        error.contains("Still open: ") && !error.contains("Leaver") && !error.contains("Renewed"),
+        "{error}"
+    );
+
+    for (contract, field, value) in [
+        (&left, "id_employment_end", middle.clone()),
+        (&first, "id_employment_end", Cell::Null),
+        (&goes_on, "date_end", middle),
+    ] {
+        contract
+            .write(&mut office.tx, RawVals::new().set_cell(field, value))
+            .await
+            .unwrap();
+    }
+    for person in [leaver, open] {
+        for (_, code, amount) in earlier_pay(person, YTD, [0; 3]) {
+            office.input(&june, person, None, code, amount).await;
+        }
+    }
+    for code in ["ID_PKWT_DUE", "ID_PKWT_TAX_TREATMENT"] {
+        office.input(&june, renewed, Some(&first), code, 1).await;
+    }
+    office.approve(&june).await;
+    for (code, amount) in [
+        ("ID_JKN_EE", -100_000),
+        ("ID_JHT_EE", -200_000),
+        ("ID_JP_EE", -100_000),
+    ] {
+        assert_eq!(office.amounts(&june, leaver, code).await, [amount]);
+        assert_eq!(office.amounts(&june, renewed, code).await, [0, amount]);
+    }
+    assert_eq!(
+        office.amounts(&june, renewed, "ID_PKWT").await,
+        [10_000_000, 0]
+    );
+    assert_eq!(
+        office.amounts(&june, open, "ID_BASIC").await,
+        [5_000_000]
+    );
+    office.compute(&july).await;
+    for (person, paid) in [(leaver, vec![]), (renewed, vec![10_000_000]), (open, vec![])] {
+        assert_eq!(office.amounts(&july, person, "ID_BASIC").await, paid);
+    }
+}
+
+/// After a raise with a new contract the allowance needs the start of the service: without it the
+/// employee of six years would get the allowance of three months.
+async fn an_earlier_contract_needs_the_start_of_the_service(mut office: Office) {
+    let person = office.employee("Raised in January").await;
+    let until = RawVals::new().set_cell("date_end", Cell::Date(day(2025, 12, 31)));
+    office.contract(person, day(2020, 1, 1), until).await;
+    let raised = office
+        .contract(person, day(2026, 1, 1), RawVals::new())
+        .await;
+    let (from, to) = (day(2026, 3, 1), day(2026, 3, 20));
+    let allowance = office.batch("thr", from, to, &[]).await;
+    let error = office.refused(&allowance).await;
+    assert!(
+        error.contains("Raised in January: Set Continuous employment start"),
+        "{error}"
+    );
+    let march = office.month(3, &[]).await;
+    office.compute(&march).await;
+    let december = office.month(12, &[]).await;
+    let error = office.refused(&december).await;
+    assert!(error.contains("Set Continuous employment start"), "{error}");
+    let since = RawVals::new().set_cell("id_service_start", Cell::Date(day(2020, 1, 1)));
+    raised.write(&mut office.tx, since).await.unwrap();
+    office.compute(&allowance).await;
+    assert_eq!(
+        office.amounts(&allowance, person, "ID_THR").await,
+        [10_000_000]
+    );
+}
+
 /// A daily worker who gets nothing from a batch needs no number of paid days in it and no BP21.
 async fn a_daily_worker_without_pay_needs_no_days(mut office: Office) {
     let daily = |from| {
@@ -642,11 +754,13 @@ async fn a_daily_worker_without_pay_needs_no_days(mut office: Office) {
 }
 
 async fn entitlements() {
-    let (_db, orm, companies) = companies(3).await;
+    let (_db, orm, companies) = companies(5).await;
     let mut open = companies.into_iter();
     let mut office = async || Office::open(&orm, open.next().unwrap()).await;
     a_setup_error_names_its_employees(office().await).await;
     the_holiday_allowance_is_paid_once_a_year(office().await).await;
+    contract_dates_that_contradict_stop_the_batch(office().await).await;
+    an_earlier_contract_needs_the_start_of_the_service(office().await).await;
     a_daily_worker_without_pay_needs_no_days(office().await).await;
 }
 #[test]
