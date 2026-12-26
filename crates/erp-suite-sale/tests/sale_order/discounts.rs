@@ -690,6 +690,194 @@ async fn desk(tx: &mut Transaction) -> i64 {
     super::prices::product(tx, "Desk", DESK, &[]).await
 }
 
+/// The points of the card behind `code`, and whether it can be used.
+async fn card(tx: &mut Transaction, code: &str) -> (Decimal, bool) {
+    tx.flush().await.unwrap();
+    let row = &tx
+        .query(
+            "SELECT points, active FROM loyalty_card WHERE code = $1::text",
+            &[&code],
+        )
+        .await
+        .unwrap()[0];
+    (row.get(0), row.get(1))
+}
+
+fn quantity(value: i32) -> RawVals {
+    RawVals::new().set_cell("product_uom_qty", Cell::Decimal(Decimal::from(value)))
+}
+
+const ON_IT: &str = "This promotion is already on the quotation";
+
+#[test]
+fn a_coupon_is_free_again_when_its_discount_leaves_the_order() {
+    run(async {
+        let (db, installed) = cloned_sale().await;
+        let mut tx = audited(&installed).await;
+        let world = world(&mut tx).await;
+        let env = billing(&mut tx, &world).await;
+        let seller = user(&mut tx, "coupon-seller", "group_sale_salesman").await;
+        let vat = tax(&mut tx, world.company, "Coupon VAT", "11").await;
+        let desk = desk(&mut tx).await;
+        promotion(&mut tx, "TEN", "percent", "10", "0").await;
+        let (spent, free) = ((Decimal::ZERO, false), (Decimal::ONE, true));
+        let quote = async |tx: &mut Transaction| {
+            let vals = RawVals::new().set_cell("user_id", Cell::Id(seller));
+            let order = order(tx, &world, vals).await;
+            // two sets of taxes: the coupon takes two lines
+            for taxes in [vec![], vec![vat]] {
+                line(tx, &order, 1, DESK, &taxes, of(desk)).await;
+            }
+            order
+        };
+
+        // the points come back with the last line of the coupon, once
+        let first = quote(&mut tx).await;
+        redeem(&mut tx, &first, "CARD-TEN").await.unwrap();
+        assert_eq!(card(&mut tx, "CARD-TEN").await, spent);
+        let lines = reductions(&mut tx, &first).await;
+        assert_eq!(lines.len(), 2);
+        lines[0].unlink(&mut tx).await.unwrap();
+        assert_eq!(card(&mut tx, "CARD-TEN").await, spent);
+        refused(
+            redeem(&mut tx, &first, "CARD-TEN").await,
+            ErrorKind::UserError,
+            ON_IT,
+        );
+        lines[1].unlink(&mut tx).await.unwrap();
+        assert_eq!(card(&mut tx, "CARD-TEN").await, free);
+        assert_eq!(amount(&mut tx, &first, "amount_untaxed").await, dec("200"));
+
+        // a deleted quotation
+        redeem(&mut tx, &first, "CARD-TEN").await.unwrap();
+        assert_eq!(card(&mut tx, "CARD-TEN").await, spent);
+        first.unlink(&mut tx).await.unwrap();
+        assert_eq!(card(&mut tx, "CARD-TEN").await, free);
+
+        // a confirmed order keeps its lines: their quantity goes to zero, and not back
+        let confirmed = quote(&mut tx).await;
+        redeem(&mut tx, &confirmed, "CARD-TEN").await.unwrap();
+        act(&mut tx, &confirmed, "action_confirm").await.unwrap();
+        for (line, left) in reductions(&mut tx, &confirmed)
+            .await
+            .iter()
+            .zip([spent, free])
+        {
+            write(&mut tx, line, quantity(0)).await.unwrap();
+            assert_eq!(card(&mut tx, "CARD-TEN").await, left);
+            for value in [1, 2] {
+                refused(
+                    write(&mut tx, line, quantity(value)).await,
+                    ErrorKind::UserError,
+                    "can only be set to 0",
+                );
+            }
+        }
+        act(&mut tx, &confirmed, "action_cancel").await.unwrap();
+        assert_eq!(card(&mut tx, "CARD-TEN").await, free);
+
+        // a cancelled invoice keeps the lines of the coupon, without a quantity
+        let billed = quote(&mut tx).await.with_env(env);
+        redeem(&mut tx, &billed, "CARD-TEN").await.unwrap();
+        act(&mut tx, &billed, "action_confirm").await.unwrap();
+        bill(&mut tx, &billed).await;
+        act(&mut tx, &billed, "action_cancel").await.unwrap();
+        assert_eq!(card(&mut tx, "CARD-TEN").await, free);
+        act(&mut tx, &billed, "action_draft").await.unwrap();
+        assert_eq!(reductions(&mut tx, &billed).await.len(), 2);
+        assert_eq!(amount(&mut tx, &billed, "amount_untaxed").await, dec("200"));
+
+        let (first, second) = (quote(&mut tx).await.ids()[0], quote(&mut tx).await.ids()[0]);
+        tx.commit().await.unwrap();
+
+        // a salesperson, who may not change a card, gets it back by cancelling
+        let orm = policy_orm(&db, &installed).await;
+        let mut tx = orm
+            .begin(erp_orm::UserId::new(seller).unwrap())
+            .await
+            .unwrap();
+        let orders = tx
+            .env()
+            .with_company(world.company)
+            .unwrap()
+            .records("sale.order")
+            .unwrap();
+        let (first, second) = (
+            orders.browse([first]).unwrap(),
+            orders.browse([second]).unwrap(),
+        );
+        redeem(&mut tx, &first, "CARD-TEN").await.unwrap();
+        refused(
+            redeem(&mut tx, &second, "CARD-TEN").await,
+            ErrorKind::UserError,
+            "was already used",
+        );
+        for _ in 0..2 {
+            act(&mut tx, &first, "action_cancel").await.unwrap();
+            assert_eq!(card(&mut tx, "CARD-TEN").await, free);
+        }
+        redeem(&mut tx, &second, "CARD-TEN").await.unwrap();
+        // the reopened quotation has lost the coupon that the other one uses now
+        act(&mut tx, &first, "action_draft").await.unwrap();
+        assert!(reductions(&mut tx, &first).await.is_empty());
+        assert_eq!(amount(&mut tx, &first, "amount_untaxed").await, dec("200"));
+        assert_eq!(card(&mut tx, "CARD-TEN").await, spent);
+        for line in reductions(&mut tx, &second).await {
+            line.unlink(&mut tx).await.unwrap();
+        }
+        redeem(&mut tx, &first, "CARD-TEN").await.unwrap();
+        assert_eq!(amount(&mut tx, &first, "amount_untaxed").await, dec("180"));
+        assert_eq!(card(&mut tx, "CARD-TEN").await, spent);
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
+fn a_promotion_counts_once_on_an_order_and_not_on_its_copy() {
+    run(async {
+        let (_db, orm) = cloned_sale().await;
+        let mut tx = audited(&orm).await;
+        let world = world(&mut tx).await;
+        let desk = desk(&mut tx).await;
+        promotion(&mut tx, "PROMO100", "per_order", "100", "0").await;
+        for code in ["PROMO100", "CARD-PROMO100"] {
+            let order = new_order(&mut tx, &world).await;
+            line(&mut tx, &order, 10, DESK, &[], of(desk)).await;
+            redeem(&mut tx, &order, code).await.unwrap();
+            for again in [code.to_owned(), code.to_lowercase()] {
+                refused(
+                    redeem(&mut tx, &order, &again).await,
+                    ErrorKind::UserError,
+                    ON_IT,
+                );
+            }
+            assert_eq!(amount(&mut tx, &order, "amount_untaxed").await, dec("900"));
+
+            let copy = order.copy(&mut tx, None).await.unwrap();
+            let lines = copy.related(&mut tx, "order_line").await.unwrap();
+            assert_eq!(lines.len(), 1, "{code}");
+            assert_eq!(amount(&mut tx, &copy, "amount_untaxed").await, dec("1000"));
+
+            // nobody writes the link to the coupon
+            let discount = reductions(&mut tx, &order).await.remove(0);
+            refused(
+                write(
+                    &mut tx,
+                    &discount,
+                    RawVals::new().set_cell("loyalty_points", Cell::Decimal(dec("5"))),
+                )
+                .await,
+                ErrorKind::Validation,
+                "is set from its order and its operations",
+            );
+            discount.unlink(&mut tx).await.unwrap();
+            redeem(&mut tx, &order, code).await.unwrap();
+            assert_eq!(amount(&mut tx, &order, "amount_untaxed").await, dec("900"));
+        }
+        tx.rollback().await.unwrap();
+    });
+}
+
 #[test]
 fn a_minimum_quantity_counts_products_in_their_own_unit() {
     run(async {

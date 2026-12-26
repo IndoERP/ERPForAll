@@ -131,22 +131,23 @@ lead time (create clears them); the lead time is zero or more.
 | `invoice_policy` | The product's `invoice_policy`, else the company's `sale_invoice_policy`; `order` on a discount line (no product and a negative unit price). |
 | `qty_invoiced`, `qty_to_invoice` | Signed quantity from linked draft and posted customer invoices and credit notes; to invoice is the ordered or delivered quantity less the invoiced one, on a confirmed order only. |
 | `invoice_status` | `no`, `to invoice`, `upselling` or `invoiced`. |
+| `loyalty_program_id`, `loyalty_card_id`, `loyalty_code`, `loyalty_points` | The promotion, coupon, code and points behind a discount line; set only by `sale.loyalty.coupon.wizard`. |
 
 On the order: `order_line`, `invoicing_closed` (`action_close_invoicing` on confirmed orders,
 `action_reopen_order`), `invoice_status` and `delivery_status` (over goods lines: `pending`,
 `partial`, `full`).
 
-The derived line fields (`state`, `company_id`, `order_partner_id`, `salesman_id`,
-`is_downpayment`, `qty_delivered_method`, `qty_invoiced`, `qty_to_invoice`, `invoice_status`) are
-refused on create and write for every caller, also with sudo, through the order's `order_line`
-commands and as `default_<field>` context keys. A line is not added to a cancelled or locked order,
-not changed on a cancelled one, and not deleted from either. An addon that bills work agreed before
-the lock (released hours, a rebilled expense) creates its line between two calls of
-`order_ops::swap_lock` and removes the quantity with `order_ops::take_back`. A line never moves to another order: a
-write of `order_id` naming another order, directly or through another order's `order_line` link or
-set commands, is refused with a user error for every caller. A product line created without
-description or unit takes the product's display name and unit before the INSERT, and a product
-created without `invoice_policy` gets the current company's policy as its default.
+The derived line fields (`state`, `company_id`, `order_partner_id`, `salesman_id`, `is_downpayment`,
+`loyalty_*`, `qty_delivered_method`, `qty_invoiced`, `qty_to_invoice`, `invoice_status`) are refused on
+create and write for every caller, also with sudo, through the order's `order_line` commands and as
+`default_<field>` context keys. A line is not added to a cancelled or locked order, not changed on a
+cancelled one, and not deleted from either. An addon that bills work agreed before the lock (released hours,
+a rebilled expense) creates its line between two calls of `order_ops::swap_lock` and removes the quantity
+with `order_ops::take_back`. A line never moves to another order: a write of `order_id` naming another
+order, directly or through another order's `order_line` link or set commands, is refused with a user error
+for every caller. A product line created without description or unit takes the product's display name and
+unit before the INSERT, and a product created without `invoice_policy` gets the current company's policy as
+its default.
 
 Write guards, in order: the kind of a line does not change (a subsection may become a section); the
 product does not change on a down payment, a cancelled order, or a confirmed order that is locked or
@@ -188,6 +189,11 @@ Discount lines are billed with the goods: on the first invoice that stays positi
 come back with returned goods as soon as the lines that stay billed cost less than the discount. When
 the returned goods cost less than the discount too, the draft is an invoice for the difference. An
 order whose goods all wait for delivery has nothing to invoice.
+
+A coupon line (`loyalty_code` is set) gives its points back to its card once: when the last line of that
+coupon is deleted or set to quantity 0, or when its order is cancelled or deleted. Its quantity takes
+no other value, it is not copied with its order, and `action_draft` deletes the lines of a card from a
+cancelled order.
 
 A customer invoice product line can supply `sale_line_id` when created or edited in draft.
 Sales stores its source in `sale.invoice.item`, unique per invoice item. The link contributes

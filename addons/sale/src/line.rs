@@ -12,10 +12,11 @@ use crate::product::ProductTemplateSale;
 pub const DISPLAY_TYPES: [&str; 3] = ["line_section", "line_subsection", "line_note"];
 
 /// The line fields only the ORM and the operations set: the stored copies of the order's fields,
-/// the down-payment flag the guards read, and the invoicing method, quantities and status. Refused
+/// the down-payment flag the guards read, the coupon behind a discount, and the invoicing method,
+/// quantities and status. Refused
 /// on create and write for every caller, also with sudo, through the order's line commands and as
 /// `default_<field>` context keys.
-const DERIVED_FIELDS: [&str; 16] = [
+const DERIVED_FIELDS: [&str; 20] = [
     "bundle_snapshot",
     "bundle_confirmed",
     "bundle_contents",
@@ -27,6 +28,10 @@ const DERIVED_FIELDS: [&str; 16] = [
     "order_partner_id",
     "salesman_id",
     "is_downpayment",
+    "loyalty_program_id",
+    "loyalty_card_id",
+    "loyalty_code",
+    "loyalty_points",
     "invoice_item_link_ids",
     "qty_delivered_method",
     "qty_invoiced",
@@ -366,6 +371,44 @@ pub struct SaleOrderLine {
         string = "Total"
     )]
     pub price_total: Decimal,
+    /// The promotion behind a discount line. Applying a code sets this field and the next three.
+    #[field(
+        many2one,
+        comodel = "loyalty.program",
+        readonly = true,
+        copy = false,
+        check_company = true,
+        ondelete = "set null",
+        index = "btree_not_null",
+        string = "Promotion"
+    )]
+    pub loyalty_program_id: Option<RecId>,
+    /// The coupon or card that paid for the discount; empty for a promo code.
+    #[field(
+        many2one,
+        comodel = "loyalty.card",
+        readonly = true,
+        copy = false,
+        check_company = true,
+        ondelete = "set null",
+        index = "btree_not_null",
+        string = "Coupon"
+    )]
+    pub loyalty_card_id: Option<RecId>,
+    /// The code as it was entered. A line that has one is a coupon line.
+    #[field(char, readonly = true, copy = false, string = "Coupon Code")]
+    pub loyalty_code: Option<Arc<str>>,
+    /// The points taken from the card, on every line of the same coupon; zero again once they went
+    /// back ([`crate::loyalty::release`]).
+    #[field(
+        float,
+        digits = (16, 2),
+        default = 0,
+        readonly = true,
+        copy = false,
+        string = "Coupon Points"
+    )]
+    pub loyalty_points: Decimal,
     /// Days between confirmation and delivery.
     #[field(integer, required = true, default = 0, string = "Lead Time")]
     pub customer_lead: i32,
@@ -484,6 +527,8 @@ pub(crate) struct LineFacts {
     pub(crate) locked: bool,
     pub(crate) display_type: Option<String>,
     pub(crate) downpayment: bool,
+    /// Whether the line is the discount of a coupon or promo code.
+    pub(crate) coupon: bool,
     pub(crate) product: Option<RecId>,
     pub(crate) unit: Option<RecId>,
     pub(crate) ordered: Decimal,
@@ -539,6 +584,7 @@ pub(crate) async fn facts(
     .collect();
     let kinds = this.mapped(tx, SaleOrderLine::DISPLAY_TYPE).await?;
     let downpayments = this.mapped(tx, SaleOrderLine::IS_DOWNPAYMENT).await?;
+    let codes = this.mapped(tx, SaleOrderLine::LOYALTY_CODE).await?;
     let products = this.mapped(tx, SaleOrderLine::PRODUCT_ID).await?;
     let units = this.mapped(tx, SaleOrderLine::PRODUCT_UOM_ID).await?;
     let ordered = this.mapped(tx, SaleOrderLine::PRODUCT_UOM_QTY).await?;
@@ -559,6 +605,7 @@ pub(crate) async fn facts(
             locked: head.locked,
             display_type: text(kinds[index].clone()),
             downpayment: downpayments[index],
+            coupon: codes[index].is_some(),
             product: products[index],
             unit: units[index],
             ordered: ordered[index],
@@ -1529,6 +1576,7 @@ impl SaleOrderLine {
                 })
                 .filter(|line| {
                     line.downpayment
+                        || line.coupon
                         || line.state == "cancel"
                         || line.downstream()
                         || (line.state == "sale" && line.locked)
@@ -1540,7 +1588,22 @@ impl SaleOrderLine {
             })
             .await?;
         }
-        if let Some(new_quantity) = quantity(&vals)? {
+        let new_quantity = quantity(&vals)?;
+        if new_quantity.is_some_and(|quantity| !quantity.is_zero()) {
+            // a coupon that was dropped, and may be on another order by now, does not come back
+            let coupons: Vec<LineFacts> = lines
+                .iter()
+                .filter(|line| line.coupon && Some(line.ordered) != new_quantity)
+                .cloned()
+                .collect();
+            refuse(tx, &env, &coupons, |listed| {
+                format!(
+                    "The quantity of a coupon line can only be set to 0, which takes the coupon off the order: {listed}. Apply the code on a quotation to use it again."
+                )
+            })
+            .await?;
+        }
+        if let Some(new_quantity) = new_quantity {
             // stricter than the reference, which checks only the delivered quantity: an invoiced
             // quantity is a consequence too, and the floor holds whatever the order's state; a
             // raise or an unchanged quantity passes, even while still below the floor
@@ -1637,6 +1700,9 @@ impl SaleOrderLine {
             }
         }
         sup.call(tx, records, (vals,)).await?;
+        if new_quantity == Some(Decimal::ZERO) && lines.iter().any(|line| line.coupon) {
+            crate::loyalty::release(tx, records).await?;
+        }
         if reprice || retax {
             crate::amounts::reprice(tx, &env, records, &manual, reprice, retax).await?;
         }
@@ -1644,6 +1710,26 @@ impl SaleOrderLine {
             crate::bundle::update(tx, records).await?;
         }
         crate::amounts::sync_lines(tx, &env, records).await
+    }
+
+    /// The discount of a coupon or promo code stays on the order it was applied to: the duplicate
+    /// of an order starts without it.
+    #[method(override)]
+    async fn copy_data(
+        this: &RecordSet<SaleOrderLine>,
+        tx: &mut Transaction,
+        defaults: Option<erp_sdk::ValueMap>,
+        sup: Super,
+    ) -> Result<Vec<Option<erp_sdk::ValueMap>>> {
+        let mut copies: Vec<Option<erp_sdk::ValueMap>> =
+            sup.call(tx, this.as_records(), (defaults,)).await?;
+        let codes = this.mapped(tx, SaleOrderLine::LOYALTY_CODE).await?;
+        for (copy, code) in copies.iter_mut().zip(codes) {
+            if code.is_some() {
+                *copy = None;
+            }
+        }
+        Ok(copies)
     }
 
     /// Lines of a cancelled or locked order are not deleted; product lines of a confirmed order
@@ -1683,6 +1769,10 @@ impl SaleOrderLine {
             .into_iter()
             .filter_map(|line| line.order.map(RecId::get))
             .collect();
+        this.as_records()
+            .check_access(tx, erp_sdk::Operation::Unlink)
+            .await?;
+        crate::loyalty::release(tx, this.as_records()).await?;
         sup.call(tx, this.as_records(), ()).await?;
         crate::amounts::sync_orders(tx, this.env(), &orders).await
     }
