@@ -579,7 +579,7 @@ fn a_coupon_in_company_currency_is_converted_for_a_foreign_order() {
 fn a_quotation_in_another_currency_converts_its_discounts_and_options() {
     run(async {
         let (_db, orm) = cloned_sale().await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = audited(&orm).await;
         let world = world(&mut tx).await;
         billing(&mut tx, &world).await;
         let (home, _, abroad) = foreign_pricelist(&mut tx, &world).await;

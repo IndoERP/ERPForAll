@@ -1343,6 +1343,8 @@ impl SaleOrder {
                 .any(|f| written.contains(*f));
         sup.call(tx, records, (vals,)).await?;
         if let Some((prior_currencies, lines, mut manual, unlisted)) = pricelist_change {
+            // the same save can remove lines
+            let lines = lines.exists(tx).await?;
             let new_currencies: BTreeMap<i64, Option<RecId>> = records
                 .ids()
                 .into_iter()
