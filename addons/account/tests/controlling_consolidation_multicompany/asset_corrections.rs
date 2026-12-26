@@ -144,6 +144,27 @@ async fn state(tx: &mut Transaction, record: &Records) -> String {
     }
 }
 
+/// An undo belongs to the asset even after its active document link has gone.
+async fn protected_pair(tx: &mut Transaction, asset: &Records, original: &Records) {
+    let reversal = original.related(tx, "reversal_id").await.unwrap();
+    assert_eq!(reversal.len(), 1);
+    for move_ in [original, &reversal] {
+        assert_eq!(
+            move_.cell(tx, "undone_asset_id").await.unwrap(),
+            Cell::Id(asset.int().unwrap())
+        );
+        let error = refused(tx, move_, "action_reverse").await;
+        assert!(error.contains("already undone on asset"), "{error}");
+        let error = refused(tx, move_, "button_draft").await;
+        assert!(error.contains("asset operation that was undone"), "{error}");
+        let error = tx.savepoint(async |tx| {
+            move_.write(tx, RawVals::new().set_cell("undone_asset_id", Cell::Null)).await
+        }).await.unwrap_err();
+        assert!(error.message().contains("Only the asset"), "{error}");
+        assert_eq!(state(tx, move_).await, "posted");
+    }
+}
+
 async fn dispose_on(tx: &mut Transaction, asset: &Records, date: Date) {
     asset
         .write(
@@ -159,6 +180,10 @@ async fn depreciation_and_disposal_are_undone_on_the_asset() {
     let h = harness().await;
     let mut tx = h.begin().await.unwrap();
     let b = books(&mut tx).await;
+    tx.execute(
+        "UPDATE res_company SET allow_posted_reset=true WHERE id=$1",
+        &[&b.company],
+    ).await.unwrap();
     let hundred = dec("100");
 
     // a board computed before the value was corrected is built again on Confirm
@@ -191,6 +216,7 @@ async fn depreciation_and_disposal_are_undone_on_the_asset() {
     act(&mut tx, &press, "action_undo_last_depreciation").await;
     assert_eq!(board(&mut tx, &press).await[2].3, "draft");
     assert_eq!(entry_of(&mut tx, &press, 3).await, None);
+    protected_pair(&mut tx, &press, &source).await;
     assert_eq!(state(&mut tx, &press).await, "open");
     assert_eq!(
         press.cell(&mut tx, "value_residual").await.unwrap(),
@@ -236,6 +262,7 @@ async fn depreciation_and_disposal_are_undone_on_the_asset() {
         "the entry is not reversed a second time"
     );
     assert_eq!(board(&mut tx, &press).await[1].3, "draft");
+    protected_pair(&mut tx, &press, &source).await;
 
     // the installments are posted again; a rebuilt board keeps its dates and amounts
     act(&mut tx, &press, "action_post_next_depreciation").await;
@@ -275,6 +302,7 @@ async fn depreciation_and_disposal_are_undone_on_the_asset() {
     assert!(text.contains("Undo Disposal"), "{text}");
 
     act(&mut tx, &press, "action_reopen").await;
+    protected_pair(&mut tx, &press, &disposal).await;
     assert_eq!(state(&mut tx, &press).await, "open");
     assert_eq!(
         b.balances(&mut tx).await,

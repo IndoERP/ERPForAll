@@ -29,7 +29,8 @@ pub(crate) async fn refuse_asset_entries(tx: &mut Transaction, moves: &[i64]) ->
                  UNION ALL SELECT 2, a.name::text FROM account_asset a WHERE a.disposal_move_id = m.id \
                  UNION ALL SELECT CASE s.state WHEN 'posted' THEN 3 ELSE 4 END, s.name::text \
                  FROM account_asset_settlement s \
-                 WHERE s.move_id = m.id OR s.reversal_move_id = m.id) found \
+                 WHERE s.move_id = m.id OR s.reversal_move_id = m.id \
+                 UNION ALL SELECT 5, a.name::text FROM account_asset a WHERE a.id=m.undone_asset_id) found \
              WHERE m.id = ANY($1::int8[]) AND m.move_type = 'entry' ORDER BY m.id LIMIT 1",
             &[&moves],
         )
@@ -47,6 +48,9 @@ pub(crate) async fn refuse_asset_entries(tx: &mut Transaction, moves: &[i64]) ->
         ),
         3 => format!(
             "This entry books CIP settlement '{name}'. Use Reverse Settlement on the settlement instead."
+        ),
+        5 => format!(
+            "This entry belongs to an operation already undone on asset '{name}'. Make any further correction on the asset."
         ),
         _ => format!(
             "This entry belongs to CIP settlement '{name}', which was reversed. Post a new settlement instead."
@@ -107,6 +111,15 @@ pub(super) async fn reverse_entry(
     Ok(reversal)
 }
 
+/// Keep permanent references before clearing a reusable schedule line or disposal link.
+/// This also covers a posted manual reversal adopted by the undo action.
+async fn undo_asset_entry(tx: &mut Transaction, asset: &Records, entry: i64, reason: &str) -> Result<()> {
+    let reversal = reverse_entry(tx, asset.env(), entry, true, reason).await?;
+    asset.env().records("account.move")?.browse([entry, reversal])?
+        .write_base(tx, RawVals::new().set_cell("undone_asset_id", Cell::Id(asset.int()?)))
+        .await
+}
+
 #[methods(AccountAsset, addon = "account")]
 impl AccountAsset {
     /// Reverses the entry of the last posted installment and schedules the installment again. An
@@ -158,7 +171,7 @@ impl AccountAsset {
             .ok_or_else(|| {
                 Error::invariant("The posted installment has no journal entry to reverse.")
             })?;
-        reverse_entry(tx, asset.env(), entry, true, "Depreciation taken back").await?;
+        undo_asset_entry(tx, asset, entry, "Depreciation taken back").await?;
         let uid = asset.env().uid();
         tx.execute(
             "UPDATE account_asset_depreciation_line \
@@ -233,7 +246,7 @@ impl AccountAsset {
             let entry = disposal.ok_or_else(|| {
                 Error::invariant("The disposed asset has no disposal entry to reverse.")
             })?;
-            reverse_entry(tx, asset.env(), entry, true, "Disposal taken back").await?;
+            undo_asset_entry(tx, asset, entry, "Disposal taken back").await?;
         } else if !runs {
             return Err(Error::user(
                 "This asset is fully depreciated, so there is nothing to continue. Use Dispose / Scrap to remove it from the books, or Undo Last Depreciation to correct an installment.",

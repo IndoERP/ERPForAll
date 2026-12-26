@@ -111,6 +111,17 @@ pub struct AccountMove {
         string = "Full reversal of"
     )]
     pub full_reversal_of_id: Option<RecId>,
+    /// The asset retains both sides of an undo after its schedule or disposal is cleared.
+    #[field(
+        many2one,
+        comodel = "account.asset",
+        readonly = true,
+        copy = false,
+        check_company = true,
+        ondelete = "restrict",
+        string = "Undone Asset Operation"
+    )]
+    pub undone_asset_id: Option<RecId>,
     /// The draft or posted entry that reverses this journal entry.
     #[field(
         many2one,
@@ -572,6 +583,7 @@ impl AccountMove {
                 "issued_tax_items",
                 "reversal_control_account_id",
                 "full_reversal_of_id",
+                "undone_asset_id",
                 "price_only_credit",
             ],
         )?;
@@ -586,6 +598,7 @@ impl AccountMove {
             vals.insert("name".into(), Cell::Null);
             vals.insert("issued_bank_instructions".into(), Cell::Null);
             vals.insert("full_reversal_of_id".into(), Cell::Null);
+            vals.insert("undone_asset_id".into(), Cell::Null);
             vals.insert("price_only_credit".into(), Cell::Bool(false));
             vals.insert("issued_installments".into(), Cell::Null);
             vals.insert("issued_tax_items".into(), Cell::Null);
@@ -857,6 +870,9 @@ fn refuse_sync_owned_defaults(env: &Env) -> Result<()> {
 }
 
 fn refuse_service_owned_links(vals: &RawVals) -> Result<()> {
+    if vals.contains("undone_asset_id") {
+        return Err(Error::user("Only the asset can record an undone asset operation."));
+    }
     if vals.contains("price_only_credit") {
         return Err(Error::user(
             "Only the credit note wizard can choose a price-only credit.",
