@@ -73,5 +73,5 @@ Administrators maintain shared reference tables under **Settings → Reference D
 ## Master Data Hygiene Best Practices
 
 * **Avoid Duplicate Partners**: Always search by name or tax ID before creating a new contact so receivable and payable balances stay consolidated under one partner ledger.
-* **Set Tracking Before First Stock Move**: Decide whether a product is tracked **By Lots** or **By Unique Serial Number** before receiving initial inventory; changing tracking after stock moves exist requires clearing or reconciling on-hand quants first.
+* **Set Tracking Before First Stock Move**: Decide whether a product is tracked **By Lots** or **By Unique Serial Number** before receiving initial inventory; stock on hand keeps the old tracking and can no longer be reserved or delivered. The form warns about it. To repair it, an Inventory Administrator counts those rows to zero in **Physical Inventory** and counts the same quantity in with **Record Stock Count**, under its lot or serial number, or without one when tracking was switched off.
 * **Keep Categories Aligned with Accounting**: Group products into meaningful categories (e.g., *Raw Materials*, *Finished Goods*, *Office Supplies*, *Services*) so Sales, Inventory Valuation, and P&L reporting stay clean.

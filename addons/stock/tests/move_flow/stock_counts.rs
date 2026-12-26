@@ -358,3 +358,145 @@ async fn a_recorded_count_asks_for_the_package_and_owner_of_the_goods() {
     }
     tx.rollback().await.unwrap();
 }
+
+async fn template_of(tx: &mut Transaction, product: i64) -> i64 {
+    tx.query(
+        "SELECT product_tmpl_id::int8 FROM product_product WHERE id = $1",
+        &[&product],
+    )
+    .await
+    .unwrap()[0]
+        .get(0)
+}
+
+/// The warning the product form shows when `tracking` is chosen, if any.
+async fn tracking_warning(
+    f: &Fixture,
+    tx: &mut Transaction,
+    template: i64,
+    tracking: &str,
+) -> Option<String> {
+    let fields = Value::Map(
+        ValueMap::from([("tracking".into(), Value::Map(ValueMap::new().into()))]).into(),
+    );
+    let answer = f
+        .env(tx)
+        .records("product.template")
+        .unwrap()
+        .browse([template])
+        .unwrap()
+        .onchange(
+            tx,
+            ValueMap::from([("tracking".into(), Value::str(tracking))]),
+            vec!["tracking".into()],
+            erp_sdk::web::Spec::from_value(&fields).unwrap(),
+        )
+        .await
+        .unwrap();
+    let Value::Map(answer) = answer else {
+        panic!("onchange answers a map")
+    };
+    match answer.get("warning") {
+        None => None,
+        Some(Value::Map(warning)) => match &warning["message"] {
+            Value::Str(message) => Some(message.to_string()),
+            other => panic!("the warning is {other:?}"),
+        },
+        Some(other) => panic!("the warning is {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn stock_from_before_a_tracking_change_is_counted_down_and_in_again() {
+    let f = fixture().await;
+    let mut tx = f.h.begin().await.unwrap();
+    count_groups(&mut tx).await;
+    f.stock(&mut tx, f.p, "10").await;
+    let template = template_of(&mut tx, f.p).await;
+    let lot = create(
+        &mut tx,
+        "stock.lot",
+        RawVals::new()
+            .set_cell("name", text("LOT-A"))
+            .set_cell("product_id", Cell::Id(f.p))
+            .set_cell("company_id", Cell::Id(f.company)),
+    )
+    .await;
+    let on_lot = |id| RawVals::new().set_cell("lot_id", Cell::Id(id));
+    let tracked = async |tx: &mut Transaction, mode: &str| {
+        f.write_as(
+            tx,
+            "product.template",
+            &[template],
+            RawVals::new().set_cell("tracking", text(mode)),
+            false,
+        )
+        .await
+        .unwrap();
+    };
+
+    let warning = tracking_warning(&f, &mut tx, template, "lot")
+        .await
+        .unwrap();
+    assert!(
+        warning.contains("This product has stock without a lot or serial number."),
+        "{warning}"
+    );
+    tracked(&mut tx, "lot").await;
+    let unlabelled = quant_of(&f, &mut tx, f.p).await;
+    // the pieces without a lot can go down, never up
+    count(&f, &mut tx, unlabelled, "11").await;
+    let error = on_quants(&f, &mut tx, &[unlabelled], "action_apply_inventory")
+        .await
+        .unwrap_err();
+    assert!(error.message().contains("Choose the lot"), "{error}");
+    count(&f, &mut tx, unlabelled, "4").await;
+    on_quants(&f, &mut tx, &[unlabelled], "action_apply_inventory")
+        .await
+        .unwrap();
+    record_count(&f, &mut tx, f.p, "0", RawVals::new())
+        .await
+        .unwrap();
+    record_count(&f, &mut tx, f.p, "10", on_lot(lot))
+        .await
+        .unwrap();
+    let rows = async |tx: &mut Transaction| -> Vec<(Option<i64>, Decimal, Decimal)> {
+        tx.query(
+            "SELECT lot_id, quantity, reserved_quantity FROM stock_quant \
+             WHERE product_id = $1 AND location_id = $2",
+            &[&f.p, &f.l],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect()
+    };
+    assert_eq!(rows(&mut tx).await, [(Some(lot), dec("10"), Decimal::ZERO)]);
+    let (delivery, _) = f.ready_delivery(&mut tx, f.p, "10").await;
+    assert_eq!(rows(&mut tx).await, [(Some(lot), dec("10"), dec("10"))]);
+    f.call(&mut tx, delivery, "do_unreserve").await.unwrap();
+
+    // and back: pieces under a lot of a product that no longer uses lots
+    let warning = tracking_warning(&f, &mut tx, template, "none")
+        .await
+        .unwrap();
+    assert!(warning.contains("stock under a lot number"), "{warning}");
+    tracked(&mut tx, "none").await;
+    let error = record_count(&f, &mut tx, f.p, "11", on_lot(lot))
+        .await
+        .unwrap_err();
+    assert!(error.message().contains("no longer uses lots"), "{error}");
+    record_count(&f, &mut tx, f.p, "0", on_lot(lot))
+        .await
+        .unwrap();
+    // nothing on hand: nothing to warn about
+    assert_eq!(tracking_warning(&f, &mut tx, template, "lot").await, None);
+    record_count(&f, &mut tx, f.p, "10", RawVals::new())
+        .await
+        .unwrap();
+    f.call(&mut tx, delivery, "action_assign").await.unwrap();
+    f.validate(&mut tx, delivery).await.unwrap();
+    assert_eq!(f.quant(&mut tx, f.p).await, None);
+    tx.rollback().await.unwrap();
+}
