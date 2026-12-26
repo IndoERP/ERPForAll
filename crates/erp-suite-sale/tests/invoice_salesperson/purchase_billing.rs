@@ -88,6 +88,9 @@ fn an_accounting_clerk_can_bill_two_orders_together_and_retry_without_duplicatin
         let orm = policy_orm(&f.db, &f.installed).await;
         let mut tx = orm.begin(UserId::new(f.clerk).unwrap()).await.unwrap();
         let env = tx.env().with_company(f.company).unwrap();
+        let date = erp_addon_base::company_calendar::business_date(&mut tx, f.company)
+            .await
+            .unwrap();
         // The same product on two POs and an existing line with its own sequence.
         let bill = env
             .records("account.move")
@@ -99,6 +102,7 @@ fn an_accounting_clerk_can_bill_two_orders_together_and_retry_without_duplicatin
                         .set_cell("move_type", text("in_invoice"))
                         .set_cell("partner_id", Cell::Id(f.vendor))
                         .set_cell("ref", text("Combined services"))
+                        .set_cell("invoice_date", Cell::Date(date))
                         .set_commands(
                             "invoice_line_ids",
                             [Command::create(
