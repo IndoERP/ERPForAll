@@ -1429,8 +1429,13 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     ),
     (
         "point_of_sale/checkout.rs::refund",
-        3,
-        "Requires returns access to the original receipt and an authorized open shift in the same company. Locks original lines, limits returned quantities and uses their stored allocations for refund and settlement updates.",
+        4,
+        "Requires returns access to the original receipt and an authorized open shift in the same company. Locks original lines, limits returned quantities and uses their stored allocations for refund and settlement updates. Prior refund totals on the same receipt determine the remaining cash rounding.",
+    ),
+    (
+        "point_of_sale/rounding.rs::rule",
+        1,
+        "Read the cash rounding policy selected on the authorized register. The company, currency grid and settlement accounts are checked before the rule enters the catalog.",
     ),
     (
         "point_of_sale/checkout.rs::replay",
@@ -2493,6 +2498,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "The hourly run drafts quotations for rules with an automatic trigger. The base step first admits only the Inventory service account or the system; the rules are selected by saved policy, not named by the caller, and each is handled in its own company. The account has no purchasing rights, and only counts leave the step.",
     ),
     (
+        "purchase_stock/replenish.rs::replenish",
+        1,
+        "Clear only the single-use manual quantity after the requester successfully creates the quotation under their own access. The buyer cannot edit the stock rule.",
+    ),
+    (
         "purchase_stock/replenish.rs::warehouse_buy_route",
         1,
         "compares a bounded count of active local and shared rules on this route and destination to the caller-visible count; denies incomplete visibility, then reads and validates the selected rule as the caller",
@@ -2551,6 +2561,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "sale/product.rs::company_policies",
         1,
         "reads only `sale_invoice_policy` of the companies of the order lines being computed, or of the current company for a new product, so the policy does not depend on the reader's company rule; one selection value per company, which lands on the caller's own line or product and is never returned as a company record",
+    ),
+    (
+        "sale/order_ops.rs::action_confirm",
+        1,
+        "After the seller confirms a writable order, create only the automatic draft enabled by company settings. Check the selected company as the caller and discard context overrides. Manual invoicing still checks Accounting access.",
     ),
     (
         "sale/settings.rs::quotation_validity_days",
