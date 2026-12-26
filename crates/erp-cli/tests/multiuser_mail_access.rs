@@ -628,6 +628,31 @@ fn thread_socket_checks_every_selected_company_before_observing_a_record() {
     });
 }
 
+/// A heartbeat can precede a committed event, especially when several installed
+/// fixtures share the host. Answer it without extending the test's read deadline.
+fn thread_event(
+    socket: &mut tungstenite::WebSocket<std::net::TcpStream>,
+) -> tungstenite::Result<tungstenite::Message> {
+    use std::time::Instant;
+    let timeout = socket.get_ref().read_timeout()?.expect("bounded socket");
+    let deadline = Instant::now() + timeout;
+    let result = loop {
+        match socket.read() {
+            Ok(tungstenite::Message::Ping(_)) => {
+                socket.flush()?;
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+                }
+                socket.get_ref().set_read_timeout(Some(remaining))?;
+            }
+            other => break other,
+        }
+    };
+    socket.get_ref().set_read_timeout(Some(timeout))?;
+    result
+}
+
 #[test]
 fn saved_thread_websocket_wakes_authorized_reader_on_another_nodes_commit() {
     use tungstenite::{Message, protocol::frame::coding::CloseCode};
@@ -694,12 +719,12 @@ fn saved_thread_websocket_wakes_authorized_reader_on_another_nodes_commit() {
         let mut socket = a.thread_socket(port);
         socket.send(subscribe(m.shared)).unwrap();
         let wake = Message::Text(r#"{"type":"resync"}"#.into());
-        assert_eq!(socket.read().unwrap(), wake);
+        assert_eq!(thread_event(&mut socket).unwrap(), wake);
         // The connection outlives the HTTP header deadline (5 seconds by default).
         std::thread::sleep(std::time::Duration::from_secs(6));
         let posted = success(&b.rpc_on(peer.port,"product.template","thread_post",json!({"ids":[m.shared],"post":{"body":"a message from a second user on a second node"}})));
         assert!(posted["message_id"].as_i64().unwrap() > 0);
-        assert_eq!(socket.read().unwrap(), wake);
+        assert_eq!(thread_event(&mut socket).unwrap(), wake);
         use tungstenite::protocol::frame::{
             Frame,
             coding::{Data, OpCode},
@@ -714,7 +739,7 @@ fn saved_thread_websocket_wakes_authorized_reader_on_another_nodes_commit() {
         assert!(matches!(socket.read().unwrap(), Message::Ping(_)));
         // tungstenite answers the valid heartbeat with a masked, empty Pong.
         socket.flush().unwrap();
-        let Message::Close(Some(denial)) = socket.read().unwrap() else {
+        let Message::Close(Some(denial)) = thread_event(&mut socket).unwrap() else {
             panic!("A responsive peer must not retain an incomplete data message");
         };
         assert_eq!(denial.code, CloseCode::Policy);
@@ -741,7 +766,7 @@ fn saved_socket_filters_hidden_wakes_and_closes_after_role_change() {
             ))
             .unwrap();
         let resync = Message::Text(r#"{"type":"resync"}"#.into());
-        assert_eq!(socket.read().unwrap(), resync);
+        assert_eq!(thread_event(&mut socket).unwrap(), resync);
 
         let post = |id| {
             success(&b.rpc_on(
@@ -756,7 +781,7 @@ fn saved_socket_filters_hidden_wakes_and_closes_after_role_change() {
             .get_mut()
             .set_read_timeout(Some(Duration::from_millis(350)))
             .unwrap();
-        let error = socket.read().unwrap_err();
+        let error = thread_event(&mut socket).unwrap_err();
         assert!(matches!(error, tungstenite::Error::Io(error)
             if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)));
 
@@ -765,7 +790,7 @@ fn saved_socket_filters_hidden_wakes_and_closes_after_role_change() {
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         post(m.shared);
-        assert_eq!(socket.read().unwrap(), resync);
+        assert_eq!(thread_event(&mut socket).unwrap(), resync);
 
         const BURST: usize = 16;
         let barrier = std::sync::Barrier::new(BURST);
@@ -787,14 +812,14 @@ fn saved_socket_filters_hidden_wakes_and_closes_after_role_change() {
                 .collect();
             assert_eq!(ids.len(), BURST);
         });
-        assert_eq!(socket.read().unwrap(), resync);
+        assert_eq!(thread_event(&mut socket).unwrap(), resync);
         socket
             .get_mut()
             .set_read_timeout(Some(Duration::from_millis(350)))
             .unwrap();
         let mut wakeups = 1;
         loop {
-            match socket.read() {
+            match thread_event(&mut socket) {
                 Ok(message) => {
                     assert_eq!(message, resync);
                     wakeups += 1;
@@ -821,7 +846,7 @@ fn saved_socket_filters_hidden_wakes_and_closes_after_role_change() {
             "write",
             json!({"ids":[a.id],"vals":{"group_ids":[[6,0,[portal]]]}}),
         ));
-        let Message::Close(Some(close)) = socket.read().unwrap() else {
+        let Message::Close(Some(close)) = thread_event(&mut socket).unwrap() else {
             panic!("Expected subscription revalidation after group membership changed");
         };
         assert_eq!(close.code, CloseCode::Policy);
@@ -865,7 +890,7 @@ fn personal_notifications_are_counted_and_read_per_recipient() {
             ))
             .unwrap();
         let wake = Message::Text(r#"{"type":"resync"}"#.into());
-        assert_eq!(socket.read().unwrap(), wake);
+        assert_eq!(thread_event(&mut socket).unwrap(), wake);
 
         let subject = "Please review the delivery plan";
         let message = success(&f.rpc(
@@ -874,7 +899,7 @@ fn personal_notifications_are_counted_and_read_per_recipient() {
             "thread_post",
             json!({"ids":[m.shared],"post":{"body":"A personal record update", "subject":subject, "partner_ids":[m.partner_a]}}),
         ))["message_id"].as_i64().unwrap();
-        assert_eq!(socket.read().unwrap(), wake);
+        assert_eq!(thread_event(&mut socket).unwrap(), wake);
         // Imported and subsequently restricted deliveries can still be present in a recipient's
         // receipts. Newer unreadable messages must never hide the older readable notice.
         let hidden: Vec<_> = (0..120).map(|i| {
@@ -914,7 +939,7 @@ fn personal_notifications_are_counted_and_read_per_recipient() {
         assert_eq!(count(Subject::A), 1);
 
         success(&mark(Subject::A, message));
-        assert_eq!(socket.read().unwrap(), wake);
+        assert_eq!(thread_event(&mut socket).unwrap(), wake);
         success(&mark(Subject::A, message));
         assert_eq!(count(Subject::A), 0);
         let mut row = row;
@@ -988,7 +1013,7 @@ fn conversation_membership_replay_receipts_and_revocation() {
         let wake = Message::Text(r#"{"type":"resync"}"#.into());
         let mut socket = participant.thread_socket(port);
         socket.send(sub.clone()).unwrap();
-        assert_eq!(socket.read().unwrap(), wake);
+        assert_eq!(thread_event(&mut socket).unwrap(), wake);
         let uid = "cb6b4797-ac22-4a83-b705-61c22ac51621";
         let post = || {
             success(&a.rpc_on(
@@ -1000,7 +1025,7 @@ fn conversation_membership_replay_receipts_and_revocation() {
         };
         let first = post();
         let posted = first["message_id"].as_i64().unwrap();
-        assert_eq!(socket.read().unwrap(), wake);
+        assert_eq!(thread_event(&mut socket).unwrap(), wake);
         let replayed = post();
         assert_eq!(replayed["replayed"], true);
         assert_eq!(replayed["message_id"], posted);
@@ -1081,7 +1106,7 @@ fn conversation_membership_replay_receipts_and_revocation() {
         socket.close(None).unwrap();
         let mut socket = participant.thread_socket(port);
         socket.send(sub).unwrap();
-        assert_eq!(socket.read().unwrap(), wake);
+        assert_eq!(thread_event(&mut socket).unwrap(), wake);
         let own = success(&participant.rpc_on(
             port,
             model,
@@ -1090,7 +1115,7 @@ fn conversation_membership_replay_receipts_and_revocation() {
         ))["message_id"]
             .as_i64()
             .unwrap();
-        assert_eq!(socket.read().unwrap(), wake);
+        assert_eq!(thread_event(&mut socket).unwrap(), wake);
         success(&participant.rpc_on(port, model, "conversation_leave", json!({"ids":[id]})));
         assert_eq!(list(), json!([]));
         assert!(
@@ -1100,7 +1125,7 @@ fn conversation_membership_replay_receipts_and_revocation() {
                 .iter()
                 .any(|row| row["message"] == posted)
         );
-        let Message::Close(Some(reason)) = socket.read().unwrap() else {
+        let Message::Close(Some(reason)) = thread_event(&mut socket).unwrap() else {
             panic!("Closed the revoked subscription")
         };
         assert_eq!(reason.code, CloseCode::Policy);
@@ -1136,9 +1161,9 @@ fn conversation_membership_replay_receipts_and_revocation() {
         let mut page = participant.thread_socket(port);
         let csrf = participant.bootstrap(port, "/erp")["csrf"]["logout"].clone();
         page.send(Message::Text(json!({"type":"subscribe","model":"discuss.channel.member","id":1,"company":a.company,"csrf":csrf}).to_string().into())).unwrap();
-        assert_eq!(page.read().unwrap(), wake);
+        assert_eq!(thread_event(&mut page).unwrap(), wake);
         success(&a.rpc_on(port, model, "conversation_leave", json!({"ids":[id]})));
-        assert_eq!(page.read().unwrap(), wake);
+        assert_eq!(thread_event(&mut page).unwrap(), wake);
         assert_eq!(list()[0]["owner"], true);
     });
 }
