@@ -213,8 +213,20 @@ fn a_rule_rounds_to_its_multiple_and_receives_in_the_warehouse_steps() {
 fn order_once_pulls_real_stock_from_the_warehouse_named_by_the_rule() {
     run(async {
         let (_db, orm) = installed().await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let main = xmlid(&mut tx, "base", "main_company").await;
+        ensure_admin(&mut tx, main).await;
+        let env = tx.env().with_company(main).unwrap();
+        for group in [
+            "stock.group_stock_multi_locations",
+            "stock.group_stock_adv_location",
+        ] {
+            erp_addon_base::ir_config_setting::toggle_group(&env, &mut tx, group, true)
+                .await
+                .unwrap();
+        }
         let piece = xmlid(&mut tx, "uom", "product_uom_unit").await;
         let (_, stock, _, vendor) = places(&mut tx, main).await;
         let supplier = create(
@@ -227,16 +239,17 @@ fn order_once_pulls_real_stock_from_the_warehouse_named_by_the_rule() {
                 .set_cell("company_id", Cell::Id(main)),
         )
         .await;
-        let source: i64 = tx
+        // Quality control and put-away also have code "internal" but are inactive here.
+        let supply = &tx
             .query(
-                "SELECT lot_stock_id FROM stock_warehouse WHERE id=$1",
+                "SELECT lot_stock_id, int_type_id, in_type_id FROM stock_warehouse WHERE id=$1",
                 &[&supplier],
             )
             .await
-            .unwrap()[0]
-            .get(0);
-        let operation = picking_type(&mut tx, supplier, "internal").await;
-        let receipt = picking_type(&mut tx, supplier, "incoming").await;
+            .unwrap()[0];
+        let source: i64 = supply.get(0);
+        let operation: i64 = supply.get(1);
+        let receipt: i64 = supply.get(2);
         let route = create(
             &mut tx,
             main,
