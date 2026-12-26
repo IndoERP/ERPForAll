@@ -97,6 +97,155 @@ fn earn_redeem_reserve_concurrently_and_post_both_companies() {
     run(scenario);
 }
 
+#[test]
+fn a_lost_card_gets_a_new_number_and_keeps_its_points() {
+    run(|| async {
+        let (db, orm) = support::demo().await;
+        let application = support::application(&db, &orm).await;
+        let card_id = support::xid(&db, "membership", "demo_card").await;
+        let program = support::xid(&db, "membership", "demo_program").await;
+        let store = support::xid(&db, "membership", "demo_participant").await;
+        let register = support::xid(&db, "point_of_sale", "demo_register_partner").await;
+        let clerk = support::xid(&db, "point_of_sale", "demo_cashier_partner").await;
+        let user = UserId::new(clerk).unwrap();
+        let shift = support::shift(&orm, register).await;
+        let rename = |name: &str| RawVals::new().set_cell("name", Cell::Str(name.into()));
+
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let contacts = tx
+            .env()
+            .records("res.partner")
+            .unwrap()
+            .create(&mut tx, vec![rename("Budi Santoso"), rename("Ani Lestari")])
+            .await
+            .unwrap()
+            .ids();
+        tx.commit().await.unwrap();
+
+        // Cashiers look cards up; only member services change them.
+        let mut tx = application.begin(user).await.unwrap();
+        let card = record(&company(&tx, store), "membership.card", card_id);
+        let refused = tx
+            .savepoint(async |tx| card.write(tx, rename("SAHABAT-0100")).await)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Access, "{refused}");
+        tx.rollback().await.unwrap();
+        drop(tx);
+        roles(
+            &db,
+            &orm,
+            clerk,
+            &[
+                ("point_of_sale", "group_cashier"),
+                ("membership", "group_member_service"),
+            ],
+            &[store],
+        )
+        .await;
+
+        let mut tx = application.begin(user).await.unwrap();
+        let desk = company(&tx, store);
+        opens(&mut tx, &desk, "membership.card").await;
+        let card = record(&desk, "membership.card", card_id);
+        card.write(&mut tx, rename("SAHABAT-0100")).await.unwrap();
+        let till = record(&desk, "pos.session", shift);
+        let found: Value = till
+            .call(&mut tx, "desktop_member_v1", ("SAHABAT-0100".to_owned(),))
+            .await
+            .unwrap();
+        let Value::Json(found) = found else {
+            panic!("missing card")
+        };
+        assert_eq!(found["id"], card_id);
+        assert_eq!(
+            found["balance"].as_str().unwrap().parse::<Decimal>(),
+            Ok(Decimal::from(10))
+        );
+        assert!(
+            till.call::<_, Value>(&mut tx, "desktop_member_v1", ("SAHABAT-0001".to_owned(),),)
+                .await
+                .is_err()
+        );
+
+        // The old card turns up again and is lost for good later.
+        for name in ["SAHABAT-0001", "SAHABAT-0001", "SAHABAT-0100"] {
+            card.write(&mut tx, rename(name)).await.unwrap();
+        }
+        let changes = desk
+            .records("membership.entry")
+            .unwrap()
+            .search_with(
+                &mut tx,
+                &(Domain::field("card_id").unwrap().eq(card_id)
+                    & Domain::field("kind").unwrap().eq("card_number")),
+                &erp_sdk::SearchOptions::new().order("id"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            changes.cells(&mut tx, "name").await.unwrap(),
+            [
+                Cell::Str(format!("CARD/{card_id}/SAHABAT-0001/1").into()),
+                Cell::Str(format!("CARD/{card_id}/SAHABAT-0100/2").into()),
+                Cell::Str(format!("CARD/{card_id}/SAHABAT-0001/3").into()),
+            ]
+        );
+        for change in changes.iter() {
+            assert_eq!(number(&mut tx, &change, "points").await, Decimal::ZERO);
+            assert_eq!(
+                number(&mut tx, &change, "balance_after").await,
+                Decimal::from(10)
+            );
+        }
+        let refused = tx
+            .savepoint(async |tx| {
+                card.write(
+                    tx,
+                    RawVals::new().set_cell("partner_id", Cell::Id(contacts[0])),
+                )
+                .await
+            })
+            .await
+            .unwrap_err();
+        assert!(refused.message().contains("point history"), "{refused}");
+
+        // A card that was never used is corrected without a trace in the ledger.
+        let fresh = desk
+            .records("membership.card")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    rename("SAHABAT-0002")
+                        .set_cell("program_id", Cell::Id(program))
+                        .set_cell("partner_id", Cell::Id(contacts[0])),
+                ],
+            )
+            .await
+            .unwrap();
+        fresh
+            .write(
+                &mut tx,
+                rename("SAHABAT-0003").set_cell("partner_id", Cell::Id(contacts[1])),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            fresh.cell(&mut tx, "partner_id").await.unwrap(),
+            Cell::Id(contacts[1])
+        );
+        assert!(
+            fresh
+                .related(&mut tx, "entry_ids")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        tx.commit().await.unwrap();
+    });
+}
+
 /// Return lines of a demo receipt as this user and give the member's points back.
 async fn give_back(
     tx: &mut Transaction,
