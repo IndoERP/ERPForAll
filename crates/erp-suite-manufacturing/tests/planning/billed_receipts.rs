@@ -23,12 +23,17 @@ fn whole(amount: i64) -> Decimal {
 impl Buyer {
     async fn setup() -> (erp_testkit::TestDb, Self, Transaction) {
         let (db, f, mut tx) = stock_fixture().await;
-        let managers = xid(&mut tx, "account", "group_account_manager").await;
-        let reviewer = staff(&mut tx, f.company, managers, "price-reviewer").await;
-        account(&mut tx, f.company, "211000", "liability_payable").await;
-        let expense = account(&mut tx, f.company, "600000", "expense").await;
+        let buyer = Self::open(&mut tx, f).await;
+        (db, buyer, tx)
+    }
+
+    async fn open(tx: &mut Transaction, f: Config) -> Self {
+        let managers = xid(tx, "account", "group_account_manager").await;
+        let reviewer = staff(tx, f.company, managers, "price-reviewer").await;
+        account(tx, f.company, "211000", "liability_payable").await;
+        let expense = account(tx, f.company, "600000", "expense").await;
         create(
-            &mut tx,
+            tx,
             "account.journal",
             RawVals::new()
                 .set_cell("name", text("Supplier bills"))
@@ -44,7 +49,7 @@ impl Buyer {
             .browse([f.item])
             .unwrap()
             .write(
-                &mut tx,
+                tx,
                 RawVals::new().set_cell("purchase_method", text("receive")),
             )
             .await
@@ -58,7 +63,7 @@ impl Buyer {
             .await
             .unwrap()
             .remove(0);
-        let buyer = Self {
+        Self {
             f,
             reviewer,
             expense,
@@ -66,8 +71,7 @@ impl Buyer {
             clearing: row.get(1),
             cost: row.get(2),
             variance: row.get(3),
-        };
-        (db, buyer, tx)
+        }
     }
 
     async fn order(&self, tx: &mut Transaction, quantity: i64) -> (Records, Records) {
@@ -280,7 +284,7 @@ impl Buyer {
             .get(0)
     }
 
-    async fn deliver(&self, tx: &mut Transaction, receipt: &Records) {
+    async fn deliver(&self, tx: &mut Transaction, receipt: &Records) -> Records {
         let stock = receipt.related(tx, "location_dest_id").await.unwrap();
         let out = stock
             .related(tx, "warehouse_id")
@@ -292,7 +296,7 @@ impl Buyer {
         let customer = xid(tx, "stock", "stock_location_customers").await;
         self.f
             .transfer(tx, out, stock.int().unwrap(), customer)
-            .await;
+            .await
     }
 
     /// Move the company's business date without sleeping or backdating.
@@ -758,5 +762,122 @@ fn a_batch_validates_receipts_of_different_products() {
             assert_eq!(row.get::<_, String>(2), "done");
             assert_eq!(row.get::<_, Decimal>(3), whole(8));
         }
+    });
+}
+
+#[test]
+fn goods_moved_before_the_book_started_return_at_their_present_cost() {
+    run(|| async {
+        let (db, initial) = installed(&["valuation", "purchase_stock"], false).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&initial, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let f = Config::setup(&mut tx).await;
+        let system = xid(&mut tx, "base", "group_system").await;
+        let operator = staff(&mut tx, f.company, system, "opening-operator").await;
+        // The book starts on the later of two local dates and keeps separate layers.
+        let opening = account(&mut tx, f.company, "INV3000", "equity").await;
+        let mut b = Buyer::open(&mut tx, f).await;
+        b.f.today = b.travel(&mut tx, "Pacific/Kiritimati").await;
+        tx.execute(
+            "UPDATE stock_posting_book SET effective_from=$2,method='fifo',opening_id=$3 WHERE id=$1",
+            &[&f.book, &b.f.today, &opening],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let orm = policy_orm(&db, &initial).await;
+        let mut tx = orm
+            .begin_with(
+                UserId::new(operator).unwrap(),
+                Context::new().with_company_id(f.company),
+            )
+            .await
+            .unwrap();
+        let before = b.travel(&mut tx, "Pacific/Pago_Pago").await;
+        assert!(before < b.f.today);
+        let (order, billed) = b.order(&mut tx, 10).await;
+        let (_, unbilled) = b.order(&mut tx, 4).await;
+        for receipt in [&billed, &unbilled] {
+            receipt
+                .call::<_, ()>(&mut tx, "button_validate", ())
+                .await
+                .unwrap();
+        }
+        let sold = b.deliver(&mut tx, &billed).await;
+        let bill = document(&mut tx, &order, "action_create_vendor_bill", "account.move").await;
+        bill.write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("date", Cell::Date(before))
+                .set_cell("invoice_date", Cell::Date(before)),
+        )
+        .await
+        .unwrap();
+        bill.call::<_, ()>(&mut tx, "action_post", ())
+            .await
+            .unwrap();
+        assert_eq!(posted(&mut tx, b.expense).await, whole(1_000_000));
+        assert_eq!(posted(&mut tx, b.stock).await, Decimal::ZERO);
+
+        // Thirteen units are on hand when the book starts, at another cost than they were bought for.
+        b.travel(&mut tx, "Pacific/Kiritimati").await;
+        let start = create(
+            &mut tx,
+            "stock.cost.adjustment",
+            RawVals::new()
+                .set_cell("name", text("Opening"))
+                .set_cell("company_id", Cell::Id(f.company))
+                .set_cell("product_id", Cell::Id(f.item))
+                .set_cell("date", Cell::Date(b.f.today))
+                .set_cell("kind", text("opening"))
+                .set_cell("quantity", Cell::Decimal(whole(13)))
+                .set_cell("amount", Cell::Decimal(whole(13 * 90_000)))
+                .set_cell("reason", text("Counted on the first day")),
+        )
+        .await;
+        start
+            .call::<_, ()>(&mut tx, "action_submit", ())
+            .await
+            .unwrap();
+        b.approve(&mut tx, &start).await;
+
+        // Against the account of the old bill, which the vendor credit then reduces.
+        b.give_back(&mut tx, &billed, 2).await;
+        assert_eq!(posted(&mut tx, b.expense).await, whole(1_180_000));
+        b.credit(&mut tx, &bill, 2).await;
+        assert_eq!(posted(&mut tx, b.expense).await, whole(980_000));
+        // Without a bill, against the account that the coming bill uses.
+        b.give_back(&mut tx, &unbilled, 1).await;
+        // From the customer, against the cost of sales.
+        b.give_back(&mut tx, &sold, 1).await;
+        b.balances(
+            &mut tx,
+            [
+                ("stock", b.stock, 11 * 90_000),
+                ("goods received", b.clearing, 90_000),
+                ("cost of sales", b.cost, -90_000),
+                ("variance", b.variance, 0),
+            ],
+        )
+        .await;
+        let left = tx
+            .query(
+                "SELECT p.quantity,p.value,(SELECT sum(l.quantity) FROM stock_cost_open_layer l
+                                            WHERE l.book_id=p.book_id AND l.product_id=p.product_id)
+                 FROM stock_cost_pool p WHERE p.book_id=$1 AND p.product_id=$2",
+                &[&f.book, &f.item],
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(left.get::<_, Decimal>(0), whole(11));
+        assert_eq!(left.get::<_, Decimal>(1), whole(11 * 90_000));
+        assert_eq!(left.get::<_, Decimal>(2), whole(11));
+        // The returned unit can be sold again.
+        b.deliver(&mut tx, &billed).await;
+        assert_eq!(posted(&mut tx, b.cost).await, Decimal::ZERO);
+        assert_eq!(posted(&mut tx, b.stock).await, whole(10 * 90_000));
     });
 }

@@ -12,6 +12,51 @@ struct ReturnedPart {
     purchase_line: Option<i64>,
 }
 
+/// Whether the goods of a return moved before this book started, so that it holds no entry for them.
+pub(super) async fn before_book(tx: &mut Transaction, m: &Movement, book: i64) -> Result<bool> {
+    let rows = tx
+        .query(
+            "SELECT 1 FROM stock_posting_book b JOIN res_company c ON c.id=b.company_id
+             WHERE b.id=$1 AND b.company_id=$2
+               AND EXISTS (SELECT 1 FROM stock_move_line l
+                           WHERE l.move_id=$3 AND l.company_id=$2 AND l.membership='done' AND l.done_at IS NOT NULL
+                             AND ((l.done_at AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(NULLIF(c.tz,''),'UTC'))::date<b.effective_from)
+               AND NOT EXISTS (SELECT 1 FROM stock_cost_distribution d WHERE d.book_id=b.id AND d.move_id=$3)",
+            &[&book, &m.company, &m.origin_move],
+        )
+        .await?;
+    Ok(!rows.is_empty())
+}
+
+/// The account that a vendor credit reduces for goods received before the book started: the one
+/// account of the posted bills of their purchase line.
+pub(super) async fn billed_account(
+    env: &Env,
+    tx: &mut Transaction,
+    m: &Movement,
+) -> Result<Option<i64>> {
+    let registry = env.registry();
+    if !registry.addons().iter().any(|a| a.name == "purchase_stock")
+        || registry.model("purchase.direct.bill.line").is_none()
+    {
+        return Ok(None);
+    }
+    let rows = tx
+        .query(
+            "SELECT DISTINCT l.account_id FROM stock_move o
+             JOIN purchase_stock_receipt_move_link k ON k.move_id=COALESCE(o.backorder_root_move_id,o.id) AND k.company_id=o.company_id
+             JOIN purchase_direct_bill_line s ON s.purchase_line_id=k.purchase_line_id AND s.company_id=k.company_id
+             JOIN account_move_line l ON l.id=s.bill_line_id AND l.parent_state='posted' AND l.analytic_reversal_line_id IS NULL
+             WHERE o.id=$1 AND o.company_id=$2",
+            &[&m.origin_move, &m.company],
+        )
+        .await?;
+    match rows.as_slice() {
+        [account] => account.try_get(0).map(Some).map_err(decode),
+        _ => Ok(None),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn post(
     env: &Env,
