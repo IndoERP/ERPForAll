@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Taking a customer charge back.
+//! Taking a customer charge back, the net price of a rebilled cost.
 use super::*;
 use erp_fields::{RecId, Result};
 use erp_orm::{BeginOptions, Command};
@@ -220,6 +220,32 @@ async fn service(tx: &mut Transaction, name: &str, taxes: &[i64]) -> i64 {
     .unwrap()
 }
 
+async fn tax_in_price(tx: &mut Transaction, company: i64) -> i64 {
+    let group = create(
+        tx,
+        "account.tax.group",
+        RawVals::new().set_cell("name", text("Sales tax")),
+    )
+    .await
+    .int()
+    .unwrap();
+    create(
+        tx,
+        "account.tax",
+        RawVals::new()
+            .set_cell("name", text("11% in the price"))
+            .set_cell("amount_type", text("percent"))
+            .set_cell("amount", amount(11))
+            .set_cell("price_include_override", text("tax_included"))
+            .set_cell("type_tax_use", text("sale"))
+            .set_cell("company_id", Cell::Id(company))
+            .set_cell("tax_group_id", Cell::Id(group)),
+    )
+    .await
+    .int()
+    .unwrap()
+}
+
 /// The draft credit note of `invoice`.
 async fn credit(tx: &mut Transaction, invoice: &Records, method: &str) -> Records {
     let wizard = create(
@@ -248,6 +274,7 @@ fn charges_and_used_up_advances_can_be_taken_back() {
         let product = service(&mut tx, "Rebilled costs", &[]).await;
         invoiced_charge(&mut tx, &office, product).await;
         cancelled_order(&mut tx, &office, product).await;
+        tax_in_the_price(&mut tx, &office).await;
         tx.rollback().await.unwrap();
     });
 }
@@ -342,4 +369,23 @@ async fn cancelled_order(tx: &mut Transaction, office: &Office, product: i64) {
     assert_eq!(next.cell(tx, "amount_untaxed").await.unwrap(), amount(390));
     open(tx, &charge, "action_withdraw").await.unwrap();
     open(tx, &claim, "action_reverse").await.unwrap();
+}
+
+/// The company paid the net cost, so the customer pays that cost plus the tax.
+async fn tax_in_the_price(tx: &mut Transaction, office: &Office) {
+    let tax = tax_in_price(tx, office.company).await;
+    let taxed = service(tx, "Rebilled costs with tax", &[tax]).await;
+    let order = office.order(tx, taxed).await;
+    for (cost, price) in [(1_000_000, Some(1_110_000)), (333_333, None)] {
+        let claim = office.billable(tx, "Materials", cost).await;
+        let (_, line) = office.charge(tx, &claim, &order, taxed).await;
+        assert_eq!(line.cell(tx, "price_subtotal").await.unwrap(), amount(cost));
+        if let Some(price) = price {
+            assert_eq!(line.cell(tx, "price_unit").await.unwrap(), amount(price));
+            assert_eq!(
+                line.cell(tx, "price_tax").await.unwrap(),
+                amount(price - cost)
+            );
+        }
+    }
 }

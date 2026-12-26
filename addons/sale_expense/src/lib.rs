@@ -5,7 +5,11 @@ erp_sdk::addon!(
     depends = ["base", "hr_expense", "sale"]
 );
 use erp_addon_sale::order_ops::{swap_lock, take_back};
-use erp_sdk::{Operation, ValueMap, prelude::*};
+use erp_sdk::{
+    Operation, ValueMap,
+    money::{Increment, RoundingMode},
+    prelude::*,
+};
 erp_sdk::model_ref!(Expense = "hr.expense");
 erp_sdk::model_ref!(OrderLine = "sale.order.line");
 
@@ -436,6 +440,7 @@ async fn sale_line(tx: &mut Transaction, charge: &Records) -> Result<Records> {
         .records("sale.order.line")?
         .create(tx, vec![vals])
         .await?;
+    bill_net(tx, &line, price, &currency).await?;
     swap_lock(tx, &order, locked).await?;
     tx.extension::<Publishing>().0 = true;
     let saved = charge
@@ -448,6 +453,40 @@ async fn sale_line(tx: &mut Transaction, charge: &Records) -> Result<Records> {
     tx.extension::<Publishing>().0 = false;
     saved?;
     Ok(line)
+}
+/// The cost is net. A service whose sales tax is included in its price needs the price that leaves
+/// exactly this cost before tax.
+async fn bill_net(
+    tx: &mut Transaction,
+    line: &Records,
+    cost: Decimal,
+    currency: &Records,
+) -> Result<()> {
+    let Cell::Decimal(rounding) = currency.cell(tx, "rounding").await? else {
+        return Err(Error::invariant("Missing currency rounding."));
+    };
+    let step = Increment::new(rounding)?;
+    let mut price = cost;
+    for _ in 0..8 {
+        let Cell::Decimal(net) = line.cell(tx, "price_subtotal").await? else {
+            return Err(Error::invariant("Missing order line subtotal."));
+        };
+        if net == cost {
+            return Ok(());
+        }
+        if net <= Decimal::ZERO {
+            break;
+        }
+        price = step.quantize(price * (cost / net), RoundingMode::HalfAwayFromZero)?;
+        line.write(
+            tx,
+            RawVals::new().set_cell("price_unit", Cell::Decimal(price)),
+        )
+        .await?;
+    }
+    Err(Error::validation(
+        "The sales tax in the price of this service leaves no price that bills the exact cost. Choose a service whose sales tax is not included in the price.",
+    ))
 }
 
 #[extend(OrderLine, addon = "sale_expense")]
