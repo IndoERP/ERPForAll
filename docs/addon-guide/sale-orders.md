@@ -127,6 +127,7 @@ lead time (create clears them); the lead time is zero or more.
 | `price_unit` | From the order's pricelist, else the product's sales price; editable (see below). |
 | `discount`, `tax_ids` | Discount in percent; the taxes (see below). |
 | `price_subtotal`, `price_tax`, `price_total` | Computed amounts in the order currency; never written by a client. |
+| `price_subtotal_cc`, `margin_cc`, `product_qty` | The subtotal and the margin in the company currency at the order's stored rate, and the quantity in the product's own unit, for reports that add lines of several orders. |
 | `qty_delivered_method`, `qty_delivered` | `manual` in `sale`: the delivered quantity is entered by hand. |
 | `invoice_policy` | The product's `invoice_policy`, else the company's `sale_invoice_policy`; `order` on a discount line (no product and a negative unit price). |
 | `qty_invoiced`, `qty_to_invoice` | Signed quantity from linked draft and posted customer invoices and credit notes; to invoice is the ordered or delivered quantity less the invoiced one, on a confirmed order only. |
@@ -138,8 +139,8 @@ On the order: `order_line`, `invoicing_closed` (`action_close_invoicing` on conf
 `partial`, `full`).
 
 The derived line fields (`state`, `company_id`, `order_partner_id`, `salesman_id`, `is_downpayment`,
-`loyalty_*`, `qty_delivered_method`, `qty_invoiced`, `qty_to_invoice`, `invoice_status`) are refused on
-create and write for every caller, also with sudo, through the order's `order_line` commands and as
+`loyalty_*`, `qty_delivered_method`, `qty_invoiced`, `qty_to_invoice`, `invoice_status`, `product_qty`,
+`price_subtotal_cc`, `margin_cc`) are refused on create and write for every caller, also with sudo, through the order's `order_line` commands and as
 `default_<field>` context keys. A line is not added to a cancelled or locked order, not changed on a
 cancelled one, and not deleted from either. An addon that bills work agreed before the lock (released hours,
 a rebilled expense) creates its line between two calls of `order_ops::swap_lock` and removes the quantity

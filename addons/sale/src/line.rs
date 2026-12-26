@@ -16,7 +16,7 @@ pub const DISPLAY_TYPES: [&str; 3] = ["line_section", "line_subsection", "line_n
 /// quantities and status. Refused
 /// on create and write for every caller, also with sudo, through the order's line commands and as
 /// `default_<field>` context keys.
-const DERIVED_FIELDS: [&str; 20] = [
+const DERIVED_FIELDS: [&str; 23] = [
     "bundle_snapshot",
     "bundle_confirmed",
     "bundle_contents",
@@ -37,6 +37,9 @@ const DERIVED_FIELDS: [&str; 20] = [
     "qty_invoiced",
     "qty_to_invoice",
     "invoice_status",
+    "product_qty",
+    "price_subtotal_cc",
+    "margin_cc",
 ];
 
 /// Refuse a value for one of the [`DERIVED_FIELDS`].
@@ -514,6 +517,43 @@ pub struct SaleOrderLine {
         string = "Margin (%)"
     )]
     pub margin_percent: Decimal,
+    /// The ordered quantity in the product's own unit, for reports that add lines in several units.
+    #[field(
+        float,
+        digits = "Product Unit",
+        compute = "_compute_product_qty",
+        store = true,
+        string = "Quantity in Product Unit"
+    )]
+    pub product_qty: Decimal,
+    /// The currency of the order's company.
+    #[field(
+        many2one,
+        comodel = "res.currency",
+        related = "company_id.currency_id",
+        string = "Company Currency"
+    )]
+    pub company_currency_id: Option<RecId>,
+    /// `price_subtotal` in the company currency at the order's stored rate, for reports that add
+    /// orders in several currencies.
+    #[field(
+        monetary,
+        currency_field = "company_currency_id",
+        compute = "_compute_price_subtotal_cc",
+        store = true,
+        string = "Subtotal in Company Currency"
+    )]
+    pub price_subtotal_cc: Decimal,
+    /// `margin` in the company currency at the order's stored rate.
+    #[field(
+        monetary,
+        currency_field = "company_currency_id",
+        compute = "_compute_margin_cc",
+        store = true,
+        groups = "sales_team.group_sale_salesman",
+        string = "Margin in Company Currency"
+    )]
+    pub margin_cc: Decimal,
 }
 
 /// What the rules read of one line.

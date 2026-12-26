@@ -875,6 +875,12 @@ fn an_order_reset_before_the_upgrade_can_be_confirmed_again() {
         )
         .await
         .unwrap();
+        tx.execute(
+            "UPDATE purchase_order_line SET qty_received=4, product_qty_received=4 WHERE id=$1",
+            &[&line],
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
         drop(tx);
 
@@ -911,6 +917,10 @@ fn an_order_reset_before_the_upgrade_can_be_confirmed_again() {
             .browse([line])
             .unwrap();
         assert!(line_moves(&mut tx, &line).await.is_empty());
+        for field in ["qty_received", "product_qty_received"] {
+            let received = line.cell(&mut tx, field).await.unwrap();
+            assert_eq!(received, Cell::Decimal(Decimal::ZERO), "{field}");
+        }
         let _: () = po.call(&mut tx, "button_confirm", ()).await.unwrap();
         assert_eq!(open(&line_moves(&mut tx, &line).await), [Decimal::from(10)]);
         tx.rollback().await.unwrap();
