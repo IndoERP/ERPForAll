@@ -729,3 +729,182 @@ async fn a_fiscal_position_maps_the_default_account() {
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }
+
+/// Another unit on the line brings the product's price for it. The price agreed on an order and a
+/// typed price of a product without one stay, and a unit of another kind is refused.
+#[tokio::test]
+async fn another_unit_brings_its_own_price() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx, "Wholesale").await;
+    let env = tx.env().with_company(b.company).unwrap();
+    let drinks = category(&mut tx, "Drinks", None).await;
+    let units = env.records("uom.uom").unwrap();
+    let unit = |name: &str, factor: &str| {
+        RawVals::new()
+            .set_cell("name", text(name))
+            .set_cell("relative_factor", Cell::Decimal(d(factor)))
+    };
+    let made = units
+        .create(&mut tx, vec![unit("Bottle", "1"), unit("Kilogram", "1")])
+        .await
+        .unwrap();
+    let [bottle, kilogram] = made.ids()[..] else {
+        panic!("two units")
+    };
+    let carton = units
+        .create(
+            &mut tx,
+            vec![unit("Carton of 24", "24").set_cell("relative_uom_id", Cell::Id(bottle))],
+        )
+        .await
+        .unwrap()
+        .ids()[0];
+    let (_, water) = variant(&mut tx, drinks).await;
+    let (_, unpriced) = variant(&mut tx, drinks).await;
+    tx.execute("UPDATE product_template SET uom_id = $1", &[&bottle])
+        .await
+        .unwrap();
+    tx.execute(
+        "UPDATE product_product SET lst_price = 3000, \
+         standard_price = jsonb_build_object($2::int8::text, '2000'::text) WHERE id = $1",
+        &[&water, &b.company],
+    )
+    .await
+    .unwrap();
+    let home = match env
+        .records("res.company")
+        .unwrap()
+        .browse([b.company])
+        .unwrap()
+        .cell(&mut tx, "currency_id")
+        .await
+        .unwrap()
+    {
+        Cell::Id(id) => id,
+        other => panic!("company currency is {other:?}"),
+    };
+    let foreign = foreign_currency(&mut tx, b.company, &[("2026-01-01", "0.01168")]).await;
+    let lines = env.records("account.move.line").unwrap();
+    let values = |kind: &str, currency, origin: &str, product, unit, price: &str| {
+        vec![
+            (
+                "move_id",
+                onchange::dict(vec![
+                    ("id", Value::False),
+                    ("move_type", Value::str(kind)),
+                    ("company_id", Value::Int(b.company)),
+                    ("currency_id", Value::Int(currency)),
+                    (
+                        "invoice_date",
+                        Value::Date(Date::parse_odoo("2026-11-16").unwrap()),
+                    ),
+                    ("invoice_origin", Value::str(origin)),
+                ]),
+            ),
+            ("display_type", Value::str("product")),
+            ("product_id", Value::Int(product)),
+            ("quantity", Value::Decimal(d("10"))),
+            ("price_unit", Value::Decimal(d(price))),
+            ("product_uom_id", Value::Int(unit)),
+        ]
+    };
+    for (kind, currency, origin, product, unit, before, price, subtotal) in [
+        (
+            "out_invoice",
+            home,
+            "",
+            water,
+            carton,
+            "3000",
+            Some("72000"),
+            "720000",
+        ),
+        (
+            "out_invoice",
+            home,
+            "",
+            water,
+            piece,
+            "72000",
+            Some("3000"),
+            "30000",
+        ),
+        (
+            "in_invoice",
+            home,
+            "",
+            water,
+            carton,
+            "2000",
+            Some("48000"),
+            "480000",
+        ),
+        // 72,000 at 0.01168, rounded once
+        (
+            "out_invoice",
+            foreign,
+            "",
+            water,
+            carton,
+            "35.04",
+            Some("840.96"),
+            "8409.6",
+        ),
+        (
+            "out_invoice",
+            home,
+            "S00012",
+            water,
+            carton,
+            "2500",
+            None,
+            "25000",
+        ),
+        (
+            "out_invoice",
+            home,
+            "",
+            unpriced,
+            carton,
+            "500",
+            None,
+            "5000",
+        ),
+    ] {
+        let [shown, total] = onchange::onchange(
+            &lines,
+            &mut tx,
+            values(kind, currency, origin, product, unit, before),
+            "product_uom_id",
+            ["price_unit", "price_subtotal"],
+        )
+        .await;
+        let decimal = |value: &str| Value::Decimal(d(value));
+        assert_eq!(shown, price.map(decimal), "{kind} {before}");
+        assert_eq!(total, Some(decimal(subtotal)), "{kind} {before}");
+    }
+    let mut form = values("out_invoice", home, "", water, kilogram, "3000");
+    form.retain(|(field, _)| *field != "quantity");
+    let refused = lines
+        .web_call(
+            &mut tx,
+            "onchange",
+            &onchange::dict(vec![
+                ("values", onchange::dict(form)),
+                ("field_names", Value::list([Value::str("product_uom_id")])),
+                (
+                    "fields_spec",
+                    onchange::dict(vec![("price_unit", onchange::dict(vec![]))]),
+                ),
+            ]),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message().contains("of the same kind"),
+        "{refused:?}"
+    );
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
