@@ -535,9 +535,11 @@ fn orders_open_at_the_start_of_the_book_receive_output_and_close() {
         let early = split.consume(&mut tx, 4).await;
         tx.flush().await.unwrap();
         // The change of time zone below must not move these issues into the book's first day.
-        tx.execute(
-            "UPDATE stock_move_line SET done_at=done_at-interval '2 days' WHERE product_id=$1",
-            &[&p.f.item],
+        tx.batch(
+            "SET CONSTRAINTS ALL IMMEDIATE;
+             ALTER TABLE stock_move_line DISABLE TRIGGER USER;
+             UPDATE stock_move_line SET done_at=done_at-interval '2 days' WHERE done_at IS NOT NULL;
+             ALTER TABLE stock_move_line ENABLE TRIGGER USER",
         )
         .await
         .unwrap();
