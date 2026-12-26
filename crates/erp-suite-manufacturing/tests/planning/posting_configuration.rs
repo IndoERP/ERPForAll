@@ -394,6 +394,12 @@ impl Config {
     }
 
     async fn transfer(&self, tx: &mut Transaction, operation: Cell, src: i64, dst: i64) -> Records {
+        let doc = self.prepare_transfer(tx, operation, src, dst).await;
+        doc.call::<_, ()>(tx, "button_validate", ()).await.unwrap();
+        doc
+    }
+
+    async fn prepare_transfer(&self, tx: &mut Transaction, operation: Cell, src: i64, dst: i64) -> Records {
         let doc = create(
             tx,
             "stock.picking",
@@ -413,7 +419,6 @@ impl Config {
         )
         .await;
         doc.call::<_, ()>(tx, "action_assign", ()).await.unwrap();
-        doc.call::<_, ()>(tx, "button_validate", ()).await.unwrap();
         doc
     }
 
@@ -509,6 +514,35 @@ async fn commit_users(
     tx.commit().await.unwrap();
     drop(tx);
     (policy_orm(db, initial).await, [operator, reviewer])
+}
+
+#[test]
+fn a_count_after_selling_out_uses_the_last_issue_cost() {
+    run(|| async {
+        let (_db, f, mut tx) = stock_fixture().await;
+        let inventory = f.purpose(&mut tx, "Found on count").await;
+        let (_, receipt) = f.buy(&mut tx, 1, 25, RawVals::new()).await;
+        let stock = receipt.related(&mut tx, "location_dest_id").await.unwrap();
+        let warehouse = stock.related(&mut tx, "warehouse_id").await.unwrap();
+        let out = warehouse.cell(&mut tx, "out_type_id").await.unwrap();
+        let incoming = receipt.cell(&mut tx, "picking_type_id").await.unwrap();
+        let customer = xid(&mut tx, "stock", "stock_location_customers").await;
+        let gain = f.prepare_transfer(&mut tx, incoming, inventory, stock.int().unwrap()).await;
+        let refused = tx.savepoint(async |tx| gain.call::<_, ()>(tx, "button_validate", ()).await).await.unwrap_err();
+        assert!(refused.message().contains("Distribution sample") && refused.message().contains("unit cost"), "{refused}");
+        receipt.call::<_, ()>(&mut tx, "button_validate", ()).await.unwrap();
+        f.transfer(&mut tx, out, stock.int().unwrap(), customer).await;
+        gain.call::<_, ()>(&mut tx, "button_validate", ()).await.unwrap();
+        let rows = tx.query(
+            "SELECT quantity,value,account_move_id IS NOT NULL FROM stock_cost_distribution
+             WHERE book_id=$1 AND product_id=$2 AND event='inventory_gain'",
+            &[&f.book, &f.item],
+        ).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get::<_, Decimal>(0), Decimal::ONE);
+        assert_eq!(rows[0].get::<_, Decimal>(1), Decimal::from(25));
+        assert!(rows[0].get::<_, bool>(2));
+    });
 }
 
 #[test]

@@ -377,6 +377,8 @@ async fn process_book(
                     .cost()
                     .checked_div(balance.qty)
                     .ok_or_else(arithmetic)?
+            } else if m.flow == Flow::Gain {
+                empty_pool_gain_cost(env, tx, u, m.date).await?
             } else {
                 item_cost(env, tx, m.company, m.product).await?
             };
@@ -486,6 +488,34 @@ async fn process_book(
         .await?;
     }
     Ok(())
+}
+
+/// The last issue is the most recent carrying cost of an empty pool. A later
+/// catalog edit must not change the value of units rediscovered in this warehouse.
+async fn empty_pool_gain_cost(env: &Env, tx: &mut Transaction, unit: Unit, date: Date) -> Result<Decimal> {
+    let history = tx.query(
+        "SELECT value, quantity FROM stock_cost_distribution
+         WHERE company_id=$1 AND book_id=$2 AND product_id=$3 AND cost_site_id IS NOT DISTINCT FROM $4
+           AND quantity<0 AND value<0 AND move_line_id IS NOT NULL AND recognition_date<=$5
+         ORDER BY recognition_date DESC, id DESC LIMIT 1",
+        &[&unit.company, &unit.book, &unit.product, &unit.site, &date],
+    ).await?;
+    if let Some(row) = history.first() {
+        let value: Decimal = row.try_get(0).map_err(decode)?;
+        let quantity: Decimal = row.try_get(1).map_err(decode)?;
+        return value.checked_div(quantity).ok_or_else(arithmetic);
+    }
+    let cost = item_cost(env, tx, unit.company, unit.product).await?;
+    if cost.is_zero() {
+        let product = env.records("product.product")?.browse([unit.product])?;
+        let Cell::Str(name) = product.cell(tx, "display_name").await? else {
+            return Err(Error::missing("A counted product has no display name."));
+        };
+        return Err(Error::validation(format!(
+            "Set a positive unit cost for {name} before applying the inventory gain. No previous issue cost is available."
+        )));
+    }
+    Ok(cost)
 }
 
 pub(super) async fn item_cost(
