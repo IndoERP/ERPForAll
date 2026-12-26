@@ -827,6 +827,72 @@ fn consent_keeps_the_latest_decision_and_events_count_on_the_company_day() {
         .unwrap();
         tx.commit().await.unwrap();
         drop(tx);
+        // Nobody would receive the campaign: the button says so, and it stays a draft. For a later
+        // date contacts may still arrive.
+        let change = async |model: &str, id: i64, fields: &[(&'static str, Cell)]| {
+            let mut tx = world.begin(world.author).await;
+            let row = open(&tx, model, id);
+            row.write(&mut tx, vals(fields)).await.unwrap();
+            tx.commit().await.unwrap();
+        };
+        let tag = |tag: &str| ("audience_tag", Cell::Str(tag.into()));
+        for id in [asked, declined, reader] {
+            change("mailing.contact", id, &[tag("VIP")]).await;
+        }
+        let day = 24 * 3600 * 1_000_000;
+        let now = DateTime::now().micros();
+        for (at, queued) in [
+            (Cell::Null, false),
+            (Cell::DateTime(DateTime::from_micros(now - day)), false),
+            (Cell::DateTime(DateTime::from_micros(now + day)), true),
+        ] {
+            change(
+                "mailing.mailing",
+                campaign,
+                &[tag("vip"), ("scheduled_at", at)],
+            )
+            .await;
+            let pressed = world.press(world.author, campaign, "action_schedule").await;
+            if queued {
+                pressed.unwrap();
+                assert_eq!(world.shown(campaign).await.0, "scheduled");
+                world
+                    .press(world.author, campaign, "action_cancel")
+                    .await
+                    .unwrap();
+            } else {
+                refused(pressed, "No subscribed contact matches this audience.");
+            }
+            assert_eq!(world.shown(campaign).await, ("draft".into(), false, 0));
+            assert_eq!(world.count(JOBS, campaign).await, 0);
+        }
+        change(
+            "mailing.mailing",
+            campaign,
+            &[tag("VIP"), ("scheduled_at", Cell::Null)],
+        )
+        .await;
+        let mut tx = world.begin(world.author).await;
+        let blocked = create(
+            &mut tx,
+            "mailing.blacklist",
+            vec![vals(&[("email", Cell::Str("reader@example.test".into()))])],
+        )
+        .await[0];
+        tx.commit().await.unwrap();
+        drop(tx);
+        refused(
+            world.press(world.author, campaign, "action_schedule").await,
+            "No subscribed contact matches this audience.",
+        );
+        let mut tx = world.begin(world.author).await;
+        open(&tx, "mailing.blacklist", blocked)
+            .unlink(&mut tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
         world
             .press(world.author, campaign, "action_schedule")
             .await
