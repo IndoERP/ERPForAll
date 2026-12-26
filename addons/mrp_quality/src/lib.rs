@@ -20,7 +20,12 @@ fn db(e: impl std::error::Error + Send + Sync + 'static) -> Error {
 struct ProductionPoint {
     #[field(selection,selection_add=[("production","Manufacturing")],ondelete=[("production","set default")])]
     inspection_scope: Option<Arc<str>>,
-    #[field(many2one, comodel = "mrp.routing.operation", string = "Operation")]
+    #[field(
+        many2one,
+        comodel = "mrp.routing.operation",
+        string = "Operation",
+        help = "The inspection applies to this operation in every revision that was made with New Revision."
+    )]
     mrp_operation_id: Option<RecId>,
     #[field(boolean, string = "Inspect each output lot", default = false)]
     mrp_each_lot: bool,
@@ -300,7 +305,8 @@ impl QualityOrder {
             FROM mrp_production o JOIN mrp_material m ON m.production_id=o.id
             JOIN quality_point q ON q.company_id=o.company_id AND q.inspection_scope='production' AND q.active
               AND (q.product_id IS NULL OR q.product_id=m.product_id)
-            LEFT JOIN mrp_workorder w ON w.production_id=o.id AND w.operation_id=q.mrp_operation_id
+            LEFT JOIN mrp_workorder w ON w.production_id=o.id AND EXISTS(SELECT 1 FROM mrp_routing_operation op,mrp_routing_operation point
+                WHERE op.id=w.operation_id AND point.id=q.mrp_operation_id AND COALESCE(op.origin_id,op.id)=COALESCE(point.origin_id,point.id))
             WHERE o.id=$1 AND (q.mrp_operation_id IS NULL OR w.id IS NOT NULL AND (m.workorder_id=w.id OR m.role='primary')) AND m.role IN ('primary','co_product','by_product','intermediate')
             AND NOT EXISTS(SELECT 1 FROM quality_check c WHERE c.mrp_production_id=o.id AND c.mrp_material_id=m.id AND c.point_id=q.id)
             ORDER BY m.id,q.id",&[&r.int()?]).await?;

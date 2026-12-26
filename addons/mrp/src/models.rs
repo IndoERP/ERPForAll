@@ -100,6 +100,17 @@ constraints=[("_sequence","UNIQUE(bom_id,sequence)","Use a distinct sequence per
 pub struct RoutingOperation {
     #[field(char, required = true)]
     pub name: Option<Arc<str>>,
+    /// The operation of the first revision that this one was copied from.
+    #[field(
+        many2one,
+        string = "Original Operation",
+        comodel = "mrp.routing.operation",
+        index = true,
+        ondelete = "set null",
+        readonly = true,
+        copy = false
+    )]
+    pub origin_id: Option<RecId>,
     #[field(
         many2one,
         comodel = "mrp.bom",
