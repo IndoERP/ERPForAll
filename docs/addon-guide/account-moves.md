@@ -86,6 +86,9 @@ rate (SPEC-ACCMOVE-014, 025, 032, 034):
 - Conversions are batched: one rate read per company and entry date (and per 255 currencies), never one per line.
 - The rates are read as the caller: internal users read `res.currency.rate`, so no right is added and nothing is
   elevated.
+- The total of a plain entry (`amount_total`) is in the entry's currency. In the company currency it is the sum of the
+  debits. In another currency it is the sum of the amounts in currency of the debits, or of the credits when a debit
+  has another currency; when both sides do, the debits are converted at the entry date.
 - Rounding each line on its own can leave an entry that balances in the line currency unbalanced in the company
   currency (1, 1 and -2 EUR at a rate of 3 give 0.33, 0.33 and -0.67 USD). The balance check then refuses it like any
   other unbalanced entry.

@@ -24,6 +24,7 @@ mod reversal;
 
 pub use line::AccountMoveLine;
 pub(crate) use line::{Conversion, convert_amounts};
+use post::db;
 pub(crate) use post::refuse_locked_items;
 pub use post::{POSTED_LINE_WRITABLE, POSTED_MOVE_WRITABLE};
 pub use post::{POSTER_GROUP, cancel_document_drafts, cancel_moves, post_moves, reset_moves};
@@ -666,6 +667,7 @@ impl AccountMove {
         // invoice lines are journal items too: on a plain entry no sync balances them
         let lines_changed =
             vals.commands("line_ids").is_some() || vals.commands("invoice_line_ids").is_some();
+        let retotal = lines_changed || vals.contains("currency_id") || vals.contains("date");
         let sync = crate::invoice::prepare_write(tx, this.as_records(), &mut vals).await?;
         // a new accounting date (given, or carried by the invoice date above) is a new rate date
         let redated = vals.contains("date");
@@ -748,7 +750,7 @@ impl AccountMove {
         } else if sync {
             crate::invoice::sync_lines(tx, this.env(), &this.ids()).await?;
         }
-        if lines_changed {
+        if retotal {
             refresh_entry_totals(tx, &this.ids()).await?;
         }
         if lines_changed && !skip {
@@ -940,28 +942,34 @@ pub(crate) fn unchecked(records: &Records) -> Records {
     records.with_context([(CHECK_KEY, Value::Bool(false))])
 }
 
-/// The statement setting the total of plain entries (`move_type = entry`) from their items: the
-/// sum of the debit items' amounts in the entry's currency, as the reference shows a
-/// miscellaneous entry's total (invoice totals come from the invoice line sync). Bound the
-/// UPDATE target as well as the aggregate: a generic plan cannot infer the small ID list
-/// through GROUP BY and otherwise hashes or scans the whole partitioned ledger.
-fn entry_totals_sql(targeted: bool) -> String {
-    let (lines, entries, target) = if targeted {
-        (
-            " AND l.move_id = ANY($1::int8[])",
-            " AND e.id = ANY($1::int8[])",
-            " AND m.id = ANY($1::int8[])",
-        )
-    } else {
-        ("", "", "")
-    };
+/// The sides of an entry's items `l`: the debit in company currency, and per side the first and
+/// last currency with the sum of the amounts in currency.
+const ENTRY_SIDES: &str = "COALESCE(SUM(l.balance) FILTER (WHERE l.balance > 0), 0) AS debit, \
+    MIN(l.currency_id) FILTER (WHERE l.balance > 0) AS debit_first, \
+    MAX(l.currency_id) FILTER (WHERE l.balance > 0) AS debit_last, \
+    SUM(l.amount_currency) FILTER (WHERE l.balance > 0) AS debit_currency, \
+    MIN(l.currency_id) FILTER (WHERE l.balance < 0) AS credit_first, \
+    MAX(l.currency_id) FILTER (WHERE l.balance < 0) AS credit_last, \
+    -SUM(l.amount_currency) FILTER (WHERE l.balance < 0) AS credit_currency";
+
+/// The total of entry `m` of company `c` in its currency, from its [`ENTRY_SIDES`] `t`. An item may
+/// have another currency than its entry, so amounts in currency count only from a side that is
+/// all in the entry's currency. Null when neither side is: the debit must be converted.
+const ENTRY_TOTAL: &str = "CASE WHEN m.currency_id = c.currency_id OR t.debit = 0 THEN t.debit \
+    WHEN m.currency_id = t.debit_first AND m.currency_id = t.debit_last THEN t.debit_currency \
+    WHEN m.currency_id = t.credit_first AND m.currency_id = t.credit_last THEN t.credit_currency \
+    END";
+
+/// The statement setting the total of plain entries (`move_type = entry`) from their sides `items`
+/// (invoice totals come from the invoice line sync). Bound the UPDATE target with `target` as well
+/// as the aggregate: a generic plan cannot infer the small ID list through GROUP BY and otherwise
+/// hashes or scans the whole partitioned ledger.
+fn entry_totals_sql(items: &str, target: &str) -> String {
     format!(
-        "UPDATE account_move m SET amount_total = t.total \
-         FROM (SELECT e.id, COALESCE(SUM(l.amount_currency) FILTER (WHERE l.balance > 0), 0) \
-               AS total \
-               FROM account_move e LEFT JOIN account_move_line l ON l.move_id = e.id{lines} \
-               WHERE e.move_type = 'entry'{entries} GROUP BY e.id) t \
-         WHERE m.id = t.id{target} AND m.amount_total IS DISTINCT FROM t.total"
+        "UPDATE account_move m SET amount_total = COALESCE({ENTRY_TOTAL}, m.amount_total) \
+         FROM ({items}) t, res_company c \
+         WHERE m.id = t.id{target} AND m.move_type = 'entry' AND c.id = m.company_id \
+           AND (({ENTRY_TOTAL}) IS NULL OR m.amount_total IS DISTINCT FROM {ENTRY_TOTAL})"
     )
 }
 
@@ -973,25 +981,69 @@ pub(crate) async fn refresh_entry_totals(tx: &mut Transaction, move_ids: &[i64])
         return Ok(());
     }
     tx.flush().await?;
-    if let [id] = move_ids {
+    let returning = format!(
+        " RETURNING m.id::int8, m.company_id::int8, m.date, c.currency_id::int8, \
+         m.currency_id::int8, t.debit, ({ENTRY_TOTAL}) IS NULL"
+    );
+    let rows = if let [id] = move_ids {
         // One scalar aggregate also covers a draft with no items. Avoid a second
         // scan of the header partitions just to group the items by this same ID.
+        let items = format!(
+            "SELECT $1::int8 AS id, {ENTRY_SIDES} FROM account_move_line l WHERE l.move_id = $1"
+        );
+        let sql = entry_totals_sql(&items, " AND m.id = $1") + &returning;
+        tx.query(&sql, &[id]).await?
+    } else {
+        let items = format!(
+            "SELECT e.id, {ENTRY_SIDES} FROM account_move e LEFT JOIN account_move_line l \
+             ON l.move_id = e.id AND l.move_id = ANY($1::int8[]) \
+             WHERE e.move_type = 'entry' AND e.id = ANY($1::int8[]) GROUP BY e.id"
+        );
+        let sql = entry_totals_sql(&items, " AND m.id = ANY($1::int8[])") + &returning;
+        tx.query(&sql, &[&move_ids]).await?
+    };
+    let mut converted = Vec::new();
+    let mut conversions = Vec::new();
+    for row in &rows {
+        if row.try_get(6).map_err(db)? {
+            let home = row.try_get(3).map_err(db)?;
+            converted.push(row.try_get::<_, i64>(0).map_err(db)?);
+            conversions.push(Conversion {
+                company: row.try_get(1).map_err(db)?,
+                date: row.try_get(2).map_err(db)?,
+                company_currency: home,
+                from: home,
+                to: row.try_get(4).map_err(db)?,
+                amount: row.try_get(5).map_err(db)?,
+            });
+        }
+    }
+    if !converted.is_empty() {
+        let env = tx.env().clone();
+        let totals = convert_amounts(&env, tx, &conversions).await?;
         tx.execute(
             "UPDATE account_move m SET amount_total = t.total \
-             FROM (SELECT COALESCE(SUM(amount_currency) FILTER (WHERE balance > 0), 0) AS total \
-                   FROM account_move_line WHERE move_id = $1) t \
-             WHERE m.id = $1 AND m.move_type = 'entry' AND m.amount_total IS DISTINCT FROM t.total",
-            &[id],
+             FROM unnest($1::int8[], $2::numeric[]) t(id, total) WHERE m.id = t.id",
+            &[&converted, &totals],
         )
         .await?;
-    } else {
-        tx.execute(&entry_totals_sql(true), &[&move_ids]).await?;
     }
     let moves = tx
         .env()
         .records("account.move")?
         .browse(move_ids.iter().copied())?;
     tx.invalidate_records(&moves, Some(&["amount_total"])).await
+}
+
+/// Sets the stored totals of all plain entries. An entry in a foreign currency without a side in
+/// that currency keeps the total it has: a missing rate must not stop an upgrade.
+async fn refresh_all_entry_totals(tx: &mut Transaction) -> Result<()> {
+    let items = format!(
+        "SELECT e.id, {ENTRY_SIDES} FROM account_move e \
+         LEFT JOIN account_move_line l ON l.move_id = e.id WHERE e.move_type = 'entry' GROUP BY e.id"
+    );
+    tx.execute(&entry_totals_sql(&items, ""), &[]).await?;
+    Ok(())
 }
 
 /// Entries posted before 1.3 kept a zero total unless they were invoices: give every plain entry
@@ -1001,8 +1053,17 @@ pub async fn fill_entry_totals(
     tx: &mut Transaction,
     _from: &erp_sdk::migrations::SemverVersion,
 ) -> Result<()> {
-    tx.execute(&entry_totals_sql(false), &[]).await?;
-    Ok(())
+    refresh_all_entry_totals(tx).await
+}
+
+/// The total of a plain entry added up amounts in different currencies before 1.51 when its items
+/// were not all in the entry's currency.
+#[erp_sdk::migration(addon = "account", version = "1.51", stage = post)]
+pub async fn restate_entry_totals(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    refresh_all_entry_totals(tx).await
 }
 
 /// Invoices and bills without a total stayed "Not Paid" after posting before 1.51, although

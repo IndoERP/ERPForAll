@@ -438,6 +438,72 @@ async fn run() {
         text("draft")
     );
     tx.rollback().await.unwrap();
+
+    // The steps of a journal entry follow its amount in company currency, whatever the currency
+    // of its items or of the entry is.
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
+    tx.execute(
+        "UPDATE ir_approval_policy SET applies_when=$2 WHERE company_id=$1",
+        &[&b.company, &r#"[["move_type","=","entry"]]"#],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = begin(&orm, b.accountant).await;
+    let moves = tx.env().records("account.move").unwrap();
+    let Cell::Id(home) = currency else {
+        panic!("The company has no currency");
+    };
+    let leg = |id, currency: i64, balance: i64, amount: i64| {
+        Command::create(
+            RawVals::new()
+                .set_cell("name", text("Reclassification"))
+                .set_cell("account_id", Cell::Id(id))
+                .set_cell("balance", Cell::Decimal(Decimal::from(balance)))
+                .set_cell("amount_currency", Cell::Decimal(Decimal::from(amount)))
+                .set_cell("currency_id", Cell::Id(currency)),
+        )
+    };
+    let foreign = b.currency;
+    for (header, legs, total, steps) in [
+        (
+            home,
+            [
+                leg(b.expense, foreign, 160_000_000, 10_000),
+                leg(b.income, home, -160_000_000, -160_000_000),
+            ],
+            160_000_000,
+            3,
+        ),
+        (
+            foreign,
+            [
+                leg(b.expense, foreign, 20_000_000, 100),
+                leg(b.income, foreign, -20_000_000, -100),
+            ],
+            100,
+            2,
+        ),
+    ] {
+        let entry = RawVals::new()
+            .set_cell("company_id", Cell::Id(b.company))
+            .set_cell("journal_id", Cell::Id(b.general))
+            .set_cell("date", Cell::Date(day()))
+            .set_cell("currency_id", Cell::Id(header))
+            .set_commands("line_ids", legs);
+        let doc = moves.create(&mut tx, vec![entry]).await.unwrap();
+        submit(&mut tx, &doc).await.unwrap();
+        assert_eq!(
+            doc.cell(&mut tx, "amount_total").await.unwrap(),
+            Cell::Decimal(Decimal::from(total))
+        );
+        let review = request(&mut tx, doc.int().unwrap()).await;
+        assert_eq!((review.1.as_str(), review.2), ("pending", steps));
+        assert_eq!(doc.cell(&mut tx, "state").await.unwrap(), text("draft"));
+    }
+    tx.rollback().await.unwrap();
 }
 
 #[test]
