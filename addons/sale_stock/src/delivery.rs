@@ -9,7 +9,7 @@ use erp_sdk::BigInt;
 use erp_sdk::prelude::*;
 use erp_sdk::{Context, Env, ErrorKind, FieldOp, Operation};
 
-use super::delivered::{Ordered, order_lines, ordered, undelivered};
+use super::delivered::{Ordered, lacking, order_lines, ordered};
 use super::route::{self, Route};
 use erp_addon_stock::trade_steps::{self, Direction, OpenDemand, StageLine};
 
@@ -733,6 +733,7 @@ pub(super) async fn follow(
     }
     tx.flush().await?;
     let mut changed = BTreeMap::new();
+    let mut started = BTreeSet::new();
     for (id, now) in ordered(tx, lines).await? {
         let was = before
             .get(&id)
@@ -740,6 +741,9 @@ pub(super) async fn follow(
             .map_or(Decimal::ZERO, |was| was.2);
         if now.2 != was {
             changed.insert(id, (now.2, now.2 > was));
+        }
+        if was.is_zero() {
+            started.insert(id);
         }
     }
     if changed.is_empty() {
@@ -782,9 +786,18 @@ pub(super) async fn follow(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let missing =
+    let uncovered =
         trade_steps::settle_demand(tx, |company| delivery_env(env, company), excess, &open).await?;
-    let missing = undelivered(tx, &missing).await?;
+    let mut missing = BTreeMap::new();
+    for (line, order, placed) in lacking(tx, &uncovered).await? {
+        if placed {
+            missing.insert(line, order);
+        } else if started.contains(&line) {
+            return Err(Error::user(
+                "This confirmed order has no warehouse to deliver goods from. Create a new quotation for these goods and choose its warehouse.",
+            ));
+        }
+    }
     if missing.is_empty() {
         return Ok(());
     }

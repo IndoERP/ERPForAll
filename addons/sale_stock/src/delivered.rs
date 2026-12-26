@@ -150,23 +150,25 @@ pub(super) async fn order_lines(tx: &mut Transaction, orders: &[i64]) -> Result<
 }
 
 /// Those of `lines` on a confirmed order with goods that are ordered, not delivered and on no
-/// open transfer, each with its order. Goods without a transfer whose delivered quantity was
-/// entered by hand stay with the person who enters it, and so do the orders of a company without
-/// one delivery warehouse to choose.
-pub(super) async fn undelivered(tx: &mut Transaction, lines: &[i64]) -> Result<BTreeMap<i64, i64>> {
+/// open transfer: line, order, and whether the warehouse that delivers them is known. Goods without
+/// a transfer whose delivered quantity was entered by hand stay with the person who enters it, and
+/// so do the orders of a company without a delivery warehouse.
+pub(super) async fn lacking(tx: &mut Transaction, lines: &[i64]) -> Result<Vec<(i64, i64, bool)>> {
     let sql = format!(
-        "{} SELECT DISTINCT l.id,l.order_id FROM sale_order_line l
+        "{} SELECT DISTINCT l.id,l.order_id,f.id IS NOT NULL OR sent.known OR warehouses.usable=1
+         FROM sale_order_line l
          JOIN sale_order o ON o.id=l.order_id AND o.state='sale'
          JOIN product_product p ON p.id=l.product_id JOIN product_template t ON t.id=p.product_tmpl_id
          LEFT JOIN fulfilled f ON f.id=l.id
+         CROSS JOIN LATERAL (SELECT o.warehouse_id IS NOT NULL OR EXISTS (
+             SELECT 1 FROM sale_stock_delivery_link link WHERE link.order_id=o.id) AS known) sent
+         CROSS JOIN LATERAL (SELECT count(*) AS usable FROM stock_warehouse w
+             WHERE w.company_id=o.company_id AND w.active
+               AND (w.delivery_route_id IS NOT NULL OR w.delivery_steps IN ('pick_ship','pick_pack_ship'))) warehouses
          WHERE l.id=ANY($1) AND l.display_type IS NULL AND l.is_downpayment IS NOT TRUE
            AND l.product_uom_qty>0 AND (t.type='consu' OR l.bundle_snapshot->>'mode'='pick')
            AND CASE WHEN f.id IS NOT NULL THEN l.product_uom_qty*f.per > f.gross-f.returned+f.planned
-                    ELSE COALESCE(l.qty_delivered,0)=0 AND (o.warehouse_id IS NOT NULL
-                         OR EXISTS (SELECT 1 FROM sale_stock_delivery_link link WHERE link.order_id=o.id)
-                         OR 1=(SELECT count(*) FROM stock_warehouse w WHERE w.company_id=o.company_id AND w.active
-                               AND (w.delivery_route_id IS NOT NULL OR w.delivery_steps IN ('pick_ship','pick_pack_ship'))))
-               END",
+                    ELSE COALESCE(l.qty_delivered,0)=0 AND (sent.known OR warehouses.usable>0) END",
         slots_cte()?
     );
     tx.query(&sql, &[&lines])
@@ -176,9 +178,20 @@ pub(super) async fn undelivered(tx: &mut Transaction, lines: &[i64]) -> Result<B
             Ok((
                 row.try_get(0).map_err(decode)?,
                 row.try_get(1).map_err(decode)?,
+                row.try_get(2).map_err(decode)?,
             ))
         })
         .collect()
+}
+
+/// The lines of [`lacking`] that Create Delivery sends, each with its order.
+pub(super) async fn undelivered(tx: &mut Transaction, lines: &[i64]) -> Result<BTreeMap<i64, i64>> {
+    Ok(lacking(tx, lines)
+        .await?
+        .into_iter()
+        .filter(|(_, _, placed)| *placed)
+        .map(|(line, order, _)| (line, order))
+        .collect())
 }
 
 /// Product, unit and quantity that a line asks for.

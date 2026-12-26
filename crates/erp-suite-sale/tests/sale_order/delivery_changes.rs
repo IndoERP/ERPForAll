@@ -817,3 +817,118 @@ fn a_changed_address_is_admitted_like_the_first_one() {
         sale.finish().await;
     });
 }
+
+/// Services are confirmed without a warehouse. Goods added later leave from the only one, and a
+/// company with several cannot know which: they are refused instead of billed without a delivery.
+#[test]
+fn goods_added_to_a_service_order_need_a_known_warehouse() {
+    run(async {
+        let sale = Sale::confirmed("ship_only").await;
+        let mut tx = erp_testkit::begin_audited_fixture(&sale.installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let world = World {
+            company: sale.company,
+            customer: sale.customer,
+        };
+        let advice = product(&mut tx, "Advice", "service").await;
+        let mut orders = Vec::new();
+        for _ in 0..2 {
+            let (order, _, _) = order_with_product(
+                &mut tx,
+                &world,
+                sale.salesperson.get(),
+                advice,
+                RawVals::new(),
+            )
+            .await;
+            orders.push(order);
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = sale.sales().await;
+        for order in &orders {
+            let order = sale.record(&tx, "sale.order", *order);
+            act(&mut tx, &order, "action_confirm").await.unwrap();
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+        let add = async |order: i64| -> erp_fields::Result<()> {
+            let mut tx = sale.sales().await;
+            let order = sale.record(&tx, "sale.order", order);
+            write(
+                &mut tx,
+                &order,
+                RawVals::new().set_commands(
+                    "order_line",
+                    [Command::create(
+                        RawVals::new()
+                            .set_cell("product_id", Cell::Id(sale.goods))
+                            .set_cell("product_uom_qty", units(2)),
+                    )],
+                ),
+            )
+            .await?;
+            tx.commit().await.unwrap();
+            Ok(())
+        };
+        // Demand on the order's own transfers, and its lines.
+        let sent = async |order: i64| -> (Vec<Decimal>, i64) {
+            let mut tx = sale.inventory().await;
+            let demand = tx
+                .query(
+                    "SELECT m.product_uom_qty FROM sale_stock_delivery_link l
+                     JOIN stock_move m ON m.picking_id=l.picking_id WHERE l.order_id=$1",
+                    &[&order],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            let lines = tx
+                .query(
+                    "SELECT count(*) FROM sale_order_line WHERE order_id=$1",
+                    &[&order],
+                )
+                .await
+                .unwrap()[0]
+                .get(0);
+            (demand, lines)
+        };
+        add(orders[0]).await.unwrap();
+        assert_eq!(sent(orders[0]).await, (vec![Decimal::from(2)], 2));
+
+        let mut tx = erp_testkit::begin_audited_fixture(&sale.installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        tx.env()
+            .with_company(sale.company)
+            .unwrap()
+            .records("stock.warehouse")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("name", Cell::Str("Second warehouse".into()))
+                        .set_cell("code", Cell::Str("WH2".into()))
+                        .set_cell("company_id", Cell::Id(sale.company)),
+                ],
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        refused(
+            add(orders[1]).await,
+            ErrorKind::UserError,
+            "Create a new quotation for these goods and choose its warehouse.",
+        );
+        assert_eq!(sent(orders[1]).await, (vec![], 1));
+        // The first order goes on from the warehouse that already delivers it.
+        add(orders[0]).await.unwrap();
+        assert_eq!(sent(orders[0]).await, (vec![Decimal::from(2); 2], 3));
+        sale.finish().await;
+    });
+}

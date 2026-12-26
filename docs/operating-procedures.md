@@ -61,7 +61,7 @@ Open **Sales Analysis**, set the company and dates, then group by customer or pr
 
 ### Order additional goods
 
-Open the confirmed PO and check its receipt. Create a new RFQ for the additional items, reference the original PO where appropriate, and confirm the RFQ. Open the new receipt and verify the added demand. This keeps a supplier order behind each receipt.
+For more units of a product on the confirmed PO, raise the quantity on its line and save: the open receipt asks for them, or a further receipt is created. For other items, open the confirmed PO and check its receipt. Create a new RFQ for the additional items, reference the original PO where appropriate, and confirm the RFQ. Open the new receipt and verify the added demand. This keeps a supplier order behind each receipt.
 
 ### Select purchase taxes
 
