@@ -75,11 +75,13 @@ pub struct LoyaltyProgram {
         string = "Program Type"
     )]
     pub program_type: Option<Arc<str>>,
-    /// Whether this program applies automatically or requires a code.
+    /// How this program is applied: with a code. `auto` stays readable for programs stored by an
+    /// earlier version; no order ever applied one by itself.
     #[field(
         selection,
         selection = [("with_code", "Use a code"), ("auto", "Automatic")],
         required = true,
+        copy = false,
         default = "with_code",
         string = "Trigger"
     )]
@@ -152,6 +154,21 @@ impl LoyaltyProgram {
             values.insert("company_id".to_owned(), Value::Int(cid));
         }
         Ok(values)
+    }
+
+    #[constrains("trigger")]
+    async fn _check_trigger(this: &RecordSet<LoyaltyProgram>, tx: &mut Transaction) -> Result<()> {
+        if this
+            .mapped(tx, LoyaltyProgram::TRIGGER)
+            .await?
+            .iter()
+            .any(|trigger| trigger.as_deref() == Some("auto"))
+        {
+            return Err(Error::validation(
+                "Automatic promotions are not available for sales orders. Give the program a promo code or generate coupons.",
+            ));
+        }
+        Ok(())
     }
 
     #[compute(depends = ["card_ids"])]
@@ -279,7 +296,8 @@ pub struct LoyaltyRule {
     /// Minimum untaxed order amount required.
     #[field(monetary, currency_field = "currency_id", string = "Minimum Purchase")]
     pub minimum_amount: Decimal,
-    /// Points granted per qualifying order.
+    /// Points for a qualifying order. No order grants points yet, so no screen shows it: a Sales
+    /// Administrator enters the points of a card.
     #[field(float, digits = (16, 2), default = 1, string = "Grant Points")]
     pub reward_point_amount: Decimal,
 }

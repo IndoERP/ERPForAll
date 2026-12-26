@@ -34,7 +34,7 @@ Commercial teams use **Pricelists**, **Discounts & Loyalty**, **Quotation Templa
 <a id="discounts-templates-teams"></a>
 ## Discounts & Loyalty, Quotation Templates, and Sales Teams
 
-* **Discounts & Loyalty** (**Sales → Products → Discounts & Loyalty**): Define promotions that salespeople apply on a quotation with **Coupon**. A program works through a promo code on one of its rules, through coupons made with **Generate Coupon**, or through cards whose points a Sales Administrator enters.
+* **Discounts & Loyalty** (**Sales → Products → Discounts & Loyalty**): Define promotions that salespeople apply on a quotation with **Coupon**. A program works through a promo code on one of its rules, through coupons made with **Generate Coupon**, or through cards whose points a Sales Administrator enters. Nothing is applied by itself, and orders do not earn points.
   * **Minimum Quantity** counts the products on the order in their own unit: 2 dozens are 24 pieces. Services typed without a product and discount lines do not count. **Minimum Purchase** is compared with the untaxed amount before coupons.
   * A promo code, coupon, or card counts once on a quotation, and **Duplicate** leaves its discount out of the copy.
   * A coupon or card gets its points back when its discount leaves the order: delete all its discount lines (on a confirmed order, set their quantity to 0), or cancel or delete the order. A cancelled order that is set back to a quotation comes back without the coupon; apply the code again.
