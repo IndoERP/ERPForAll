@@ -675,6 +675,27 @@ impl CrmLead {
         .await
     }
 
+    /// Duplicates and test records may go; a win stays, because quotas and reports count it.
+    #[method(override)]
+    async fn unlink(this: &RecordSet<CrmLead>, tx: &mut Transaction, sup: Super) -> Result<()> {
+        let leads = this.as_records();
+        tx.savepoint(async move |tx| {
+            leads.check_access(tx, Operation::Unlink).await?;
+            leads.lock_for_update(tx, true).await?;
+            if leads
+                .cells(tx, "state")
+                .await?
+                .contains(&Cell::Str("won".into()))
+            {
+                return Err(Error::user(
+                    "A won opportunity counts in quotas and reports. Reopen it before deleting it.",
+                ));
+            }
+            sup.call(tx, leads, ()).await
+        })
+        .await
+    }
+
     #[method]
     #[rpc(effect = write)]
     async fn action_claim(this: &RecordSet<CrmLead>, tx: &mut Transaction) -> Result<()> {

@@ -1320,3 +1320,114 @@ fn a_submitted_lead_finds_its_customer_and_its_campaign_source() {
     });
 }
 
+#[test]
+fn a_sales_manager_deletes_wrong_leads_but_no_win_and_no_quoted_deal() {
+    run(async {
+        let (db, installed) = install_crm().await;
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let w = world(&mut setup).await;
+        admin(&mut setup).await;
+        let manager = user(&mut setup, "crm.cleanup.manager", "group_sale_manager").await;
+        let seller = user(&mut setup, "crm.cleanup.seller", "group_sale_salesman").await;
+        let env = setup.env().with_company(w.company).unwrap();
+        let mut records = Vec::new();
+        for (name, kind) in [
+            ("Duplicate enquiry", "lead"),
+            ("Won deal", "opportunity"),
+            ("Quoted deal", "opportunity"),
+        ] {
+            records.push(
+                env.records("crm.lead")
+                    .unwrap()
+                    .create(
+                        &mut setup,
+                        vec![
+                            RawVals::new()
+                                .set_cell("name", Cell::Str(name.into()))
+                                .set_cell("kind", Cell::Str(kind.into()))
+                                .set_cell("user_id", Cell::Id(seller))
+                                .set_cell("partner_id", Cell::Id(w.customer)),
+                        ],
+                    )
+                    .await
+                    .unwrap(),
+            );
+        }
+        let _: () = records[1]
+            .call(&mut setup, "action_win", ("Signed".to_owned(),))
+            .await
+            .unwrap();
+        let _: Value = records[2]
+            .call(&mut setup, "action_create_quotation", ())
+            .await
+            .unwrap();
+        let [wrong, won, quoted] = [0, 1, 2].map(|i: usize| records[i].int().unwrap());
+        setup.commit().await.unwrap();
+        drop(setup);
+        let orm = policy_orm(&db, &installed).await;
+        let context = Context::new().with_company_id(w.company);
+        let delete = async |tx: &mut Transaction, ids: Vec<i64>| {
+            let leads = tx.env().records("crm.lead").unwrap().browse(ids).unwrap();
+            tx.savepoint(async move |tx| {
+                leads.unlink(tx).await?;
+                tx.flush().await
+            })
+            .await
+        };
+        let mut tx = orm
+            .begin_with(erp_orm::UserId::new(seller).unwrap(), context.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            delete(&mut tx, vec![wrong])
+                .await
+                .unwrap_err()
+                .kind()
+                .http_status(),
+            403
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+
+        let mut tx = orm
+            .begin_with(erp_orm::UserId::new(manager).unwrap(), context)
+            .await
+            .unwrap();
+        let leads = tx.env().records("crm.lead").unwrap();
+        // What Sales Conversion counts as received.
+        let received = erp_sdk::Domain::field("originated_as_lead")
+            .unwrap()
+            .eq(true);
+        let before = leads.search_count(&mut tx, &received, None).await.unwrap();
+        refused(
+            delete(&mut tx, vec![wrong, won]).await,
+            ErrorKind::UserError,
+            "Reopen it before deleting it",
+        );
+        refused(
+            delete(&mut tx, vec![quoted]).await,
+            ErrorKind::UserError,
+            "has quotations or orders",
+        );
+        delete(&mut tx, vec![wrong]).await.unwrap();
+        assert_eq!(
+            leads.search_count(&mut tx, &received, None).await.unwrap(),
+            before - 1
+        );
+        let visits: i64 = tx
+            .query(
+                "SELECT count(*)::int8 FROM crm_stage_history WHERE lead_id = $1",
+                &[&wrong],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(visits, 0);
+        let mistaken = leads.browse([won]).unwrap();
+        let _: () = mistaken.call(&mut tx, "action_reopen", ()).await.unwrap();
+        delete(&mut tx, vec![won]).await.unwrap();
+        tx.commit().await.unwrap();
+    });
+}
