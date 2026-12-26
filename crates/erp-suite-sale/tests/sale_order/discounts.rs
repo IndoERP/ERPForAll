@@ -544,7 +544,7 @@ fn a_coupon_takes_the_taxes_of_the_goods() {
 fn a_coupon_in_company_currency_is_converted_for_a_foreign_order() {
     run(async {
         let (_db, orm) = cloned_sale().await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = audited(&orm).await;
         let world = world(&mut tx).await;
         billing(&mut tx, &world).await;
         let (_, _, pricelist) = foreign_pricelist(&mut tx, &world).await;
