@@ -333,6 +333,10 @@ pub(super) async fn reversals(
 
 /// Refuses to reverse the posted entry `source` a second time and names its reversal.
 pub(super) async fn refuse_second(tx: &mut Transaction, source: i64) -> Result<()> {
+    // take_back looked itself, and an entry whose reversal was reversed counts again
+    if tx.scoped_ids::<TakenBack>().contains(&source) {
+        return Ok(());
+    }
     // of two reversals at once, the second has to start again and then sees the first
     credit::hold(tx, &[source]).await?;
     let Some(found) = reversals(tx, &[source]).await?.remove(&source) else {
@@ -350,6 +354,124 @@ pub(super) async fn refuse_second(tx: &mut Transaction, source: i64) -> Result<(
              instead. Enter a further correction as a new journal entry."
         )
     }))
+}
+
+/// The entry that its payment or bank transaction is taking back at the moment.
+struct TakenBack;
+
+fn db(error: impl std::fmt::Display) -> Error {
+    Error::db(format!("A journal entry could not be read: {error}"))
+}
+
+/// Refuses to reverse one of `moves` by itself while it belongs to a payment or to a bank
+/// transaction: the ledger would change, and the invoice would stay paid.
+pub(super) async fn refuse_owned_entries(tx: &mut Transaction, moves: &[i64]) -> Result<()> {
+    let taken = tx.scoped_ids::<TakenBack>();
+    let moves: Vec<i64> = moves
+        .iter()
+        .copied()
+        .filter(|id| taken.binary_search(id).is_err())
+        .collect();
+    let rows = tx
+        .query(
+            "SELECT found.kind, found.name FROM account_move m CROSS JOIN LATERAL ( \
+                 SELECT CASE WHEN p.state = 'canceled' THEN 2 ELSE 1 END AS kind, \
+                        COALESCE(p.name, p.id::text) AS name FROM account_payment p \
+                 WHERE p.move_id = m.id OR p.move_id = m.full_reversal_of_id \
+                 UNION ALL SELECT 3, l.payment_ref::text FROM account_bank_statement_line l \
+                 WHERE l.move_id = m.id AND l.history_adoption IS NULL) found \
+             WHERE m.id = ANY($1::int8[]) ORDER BY m.id LIMIT 1",
+            &[&moves],
+        )
+        .await?;
+    let Some(row) = rows.first() else {
+        return Ok(());
+    };
+    let name: String = row.try_get(1).map_err(db)?;
+    Err(Error::user(match row.try_get::<_, i32>(0).map_err(db)? {
+        1 => format!(
+            "This entry books payment {name}. Use Undo Payment on the payment, so that its \
+             invoices become due again."
+        ),
+        2 => format!(
+            "This entry belongs to payment {name}, which was undone. Register a new payment \
+             instead."
+        ),
+        _ => format!(
+            "This entry books the bank transaction \"{name}\". Use Undo Reconciliation on the \
+             bank transaction, so that it can be matched again."
+        ),
+    }))
+}
+
+/// Takes the posted `entry` back for the payment or bank transaction it belongs to: its matches
+/// go, and its full reversal is posted on `date` (the first open day when that is locked), which
+/// settles what the two leave open. An entry that a release without [`refuse_owned_entries`] let
+/// somebody reverse by hand is paired with that reversal and not reversed twice.
+pub(crate) async fn take_back(
+    tx: &mut Transaction,
+    env: &Env,
+    entry: i64,
+    date: Date,
+    reason: &str,
+) -> Result<()> {
+    let env = post::strip_default_context(env);
+    let source = env.records("account.move")?.browse([entry])?;
+    source.check_access(tx, Operation::Write).await?;
+    source.lock_for_update(tx, true).await?;
+    let company = super::id_cell(Some(&source.cell(tx, "company_id").await?), "company_id")?
+        .ok_or_else(|| Error::invariant("A posted entry has no company."))?;
+    let env = env.with_company(company)?;
+    let source = env.records("account.move")?.browse([entry])?;
+    tx.flush().await?;
+    if let Some(found) = reversals(tx, &[entry]).await?.remove(&entry)
+        && found.draft
+    {
+        return Err(Error::user(format!(
+            "The draft entry {} already reverses the journal entry. Cancel that draft first, or \
+             the entry would be reversed twice.",
+            found.name.unwrap_or_else(|| found.id.to_string())
+        )));
+    }
+    let matched = tx
+        .query(
+            "SELECT l.id::int8 FROM account_move_line l WHERE l.move_id = $1 \
+             AND EXISTS (SELECT 1 FROM account_partial_reconcile p \
+                         WHERE p.debit_move_id = l.id OR p.credit_move_id = l.id) ORDER BY l.id",
+            &[&entry],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get(0).map_err(db))
+        .collect::<Result<Vec<i64>>>()?;
+    let (reversal, _) = crate::asset::undo::standing_reversal(tx, entry).await?;
+    if !matched.is_empty() {
+        env.records("account.move.line")?
+            .browse(matched)?
+            .call::<_, ()>(tx, "remove_move_reconcile", ())
+            .await?;
+    }
+    if let Some(reversal) = reversal {
+        tx.execute(
+            "UPDATE account_move SET full_reversal_of_id = $2 WHERE id = $1",
+            &[&reversal, &entry],
+        )
+        .await?;
+        tx.invalidate_model("account.move", Some(&["full_reversal_of_id"]))
+            .await?;
+        return reconcile_full(tx, &env, entry, reversal).await;
+    }
+    tx.mark_scoped_id::<TakenBack>(entry);
+    let reversal =
+        post::reverse_move_with_options(tx, &source, Some(date), None, Some(reason)).await?;
+    let reversal = source.browse([reversal])?;
+    reversal
+        .write_base(
+            tx,
+            RawVals::new().set_cell("full_reversal_of_id", Cell::Id(entry)),
+        )
+        .await?;
+    reversal.call::<_, ()>(tx, "_post_generated", ()).await
 }
 
 /// Invoked only after the reversal actually posts, in the same transaction.

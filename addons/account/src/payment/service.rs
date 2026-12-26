@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use erp_sdk::Operation;
 use erp_sdk::prelude::*;
 
-use crate::moves::{POSTER_GROUP, post_moves};
+use crate::moves::{POSTER_GROUP, post_moves, take_back};
 
 pub(super) fn db(error: impl std::fmt::Display) -> Error {
     Error::db(format!("A payment could not be read: {error}"))
@@ -125,17 +125,25 @@ pub(super) async fn fill_defaults(
 pub(super) async fn refuse_posted(tx: &mut Transaction, ids: &[i64], what: &str) -> Result<()> {
     let rows = tx
         .query(
-            "SELECT COALESCE(name, id::text) FROM account_payment \
+            "SELECT COALESCE(name, id::text), state = 'canceled' FROM account_payment \
              WHERE id = ANY($1::int8[]) AND move_id IS NOT NULL ORDER BY id LIMIT 1",
             &[&ids],
         )
         .await?;
     if let Some(row) = rows.first() {
         let name: String = row.try_get(0).map_err(db)?;
-        return Err(Error::user(format!(
-            "Payment {name} is confirmed: {what} is not possible any more. A confirmed payment is \
-             corrected by reversing its journal entry, which is not available in this version."
-        )));
+        return Err(Error::user(if row.try_get(1).map_err(db)? {
+            format!(
+                "Payment {name} was undone: {what} is not possible any more. Register a new \
+                 payment instead."
+            )
+        } else {
+            format!(
+                "Payment {name} is confirmed: {what} is not possible any more. Use Undo Payment, \
+                 which reverses its journal entry and makes its invoices due again, then register \
+                 the right payment."
+            )
+        }));
     }
     Ok(())
 }
@@ -687,6 +695,137 @@ async fn set_states(
             changed.iter().map(|(id, s)| (*id, text(s), text(target))),
         )?;
         invalidate(tx).await
+    })
+    .await
+}
+
+/// Undoes the confirmed payments of `payments`: their matches go, so the invoices are due again,
+/// their entry and the write-off registered with them are reversed, and they end Cancelled. The
+/// reversal is dated today, or on the payment date when that is later.
+///
+/// # Errors
+///
+/// As [`post_payments`]; `UserError` naming the payment that is not confirmed, that the bank
+/// carried out (its bank transaction is undone first) or whose batch was sent; the lock dates of
+/// unmatching and the refusals of posting the reversal.
+pub(super) async fn undo_payments(tx: &mut Transaction, payments: &Records) -> Result<()> {
+    if payments.is_empty() {
+        return Ok(());
+    }
+    authorize(tx, payments).await?;
+    let ids = sorted(payments);
+    let env = payments.env().clone();
+    tx.savepoint(async |tx| {
+        tx.flush().await?;
+        // matching locks the entries before it writes their payments
+        tx.execute(
+            "SELECT m.id FROM account_move m JOIN account_payment p ON p.move_id = m.id \
+             WHERE p.id = ANY($1::int8[]) ORDER BY m.id FOR UPDATE OF m",
+            &[&ids],
+        )
+        .await?;
+        let states = lock(tx, &ids).await?;
+        if let Some((_, state, name)) = states
+            .iter()
+            .find(|(_, state, _)| !matches!(state.as_str(), "paid" | "reconciled"))
+        {
+            let state = if state == "canceled" {
+                "cancelled"
+            } else {
+                state
+            };
+            return Err(Error::user(format!(
+                "Payment {name} is {state}: only a confirmed payment can be undone."
+            )));
+        }
+        let rows = tx
+            .query(
+                "SELECT COALESCE(p.name, p.id::text), p.move_id::int8, p.writeoff_move_id::int8, \
+                        p.company_id::int8, p.date, b.id::int8, b.name::text, \
+                        COALESCE(b.state, '')::text, \
+                        (SELECT l.payment_ref::text FROM account_bank_batch_item i \
+                         JOIN account_bank_statement_line l ON l.id = i.statement_line_id \
+                         WHERE i.payment_id = p.id), \
+                        EXISTS (SELECT 1 FROM account_move_line l JOIN account_partial_reconcile r \
+                                ON l.id IN (r.debit_move_id, r.credit_move_id) \
+                                WHERE l.move_id = p.move_id \
+                                  AND l.account_id = p.outstanding_account_id) \
+                 FROM account_payment p \
+                 LEFT JOIN account_batch_payment b ON b.id = p.batch_payment_id \
+                 WHERE p.id = ANY($1::int8[]) ORDER BY p.id",
+                &[&ids],
+            )
+            .await?;
+        let mut entries = Vec::with_capacity(rows.len());
+        let mut batches = Vec::new();
+        for row in &rows {
+            let name: String = row.try_get(0).map_err(db)?;
+            if let Some(transaction) = row.try_get::<_, Option<String>>(8).map_err(db)? {
+                return Err(Error::user(format!(
+                    "Payment {name} is matched with the bank transaction \"{transaction}\". Use \
+                     Undo Reconciliation on that bank transaction first."
+                )));
+            }
+            if row.try_get(9).map_err(db)? {
+                return Err(Error::user(format!(
+                    "The outstanding item of payment {name} is matched with other journal items. \
+                     Unreconcile it in Journal Items first."
+                )));
+            }
+            match row.try_get::<_, String>(7).map_err(db)?.as_str() {
+                "sent" => {
+                    let batch: String = row.try_get(6).map_err(db)?;
+                    return Err(Error::user(format!(
+                        "Payment {name} is part of batch payment {batch}, which was sent. Use \
+                         Reset to Draft on the batch first."
+                    )));
+                }
+                "draft" => batches.extend(row.try_get::<_, Option<i64>>(5).map_err(db)?),
+                _ => {}
+            }
+            let entry: i64 = row
+                .try_get::<_, Option<i64>>(1)
+                .map_err(db)?
+                .ok_or_else(|| Error::invariant("a confirmed payment has no journal entry"))?;
+            let company: i64 = row.try_get(3).map_err(db)?;
+            let date: Date = row.try_get(4).map_err(db)?;
+            let date =
+                date.max(erp_addon_base::company_calendar::business_date(tx, company).await?);
+            entries.push((entry, date));
+            if let Some(writeoff) = row.try_get(2).map_err(db)? {
+                entries.push((writeoff, date));
+            }
+        }
+        // a cancelled payment would keep its draft batch from being sent
+        require_draft_batches(tx, &env, batches.clone()).await?;
+        // ended first: what the matches settle no longer moves the payment's status
+        tx.execute(
+            "UPDATE account_payment SET state = 'canceled', is_reconciled = false, \
+             is_matched = false, batch_payment_id = CASE WHEN batch_payment_id = ANY($2::int8[]) \
+                  THEN NULL ELSE batch_payment_id END, \
+             write_uid = $3, write_date = now() AT TIME ZONE 'UTC' WHERE id = ANY($1::int8[])",
+            &[&ids, &batches, &env.uid()],
+        )
+        .await?;
+        tx.track_external(
+            payments,
+            "state",
+            states
+                .iter()
+                .map(|(id, state, _)| (*id, text(state), text("canceled"))),
+        )?;
+        invalidate(tx).await?;
+        tx.invalidate_model("account.payment", Some(&["batch_payment_id"]))
+            .await?;
+        tx.invalidate_model(
+            "account.batch.payment",
+            Some(&["payment_ids", "amount", "payment_count"]),
+        )
+        .await?;
+        for (entry, date) in entries {
+            take_back(tx, &env, entry, date, "payment undone").await?;
+        }
+        Ok(())
     })
     .await
 }
