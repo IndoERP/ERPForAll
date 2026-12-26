@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 #![allow(clippy::expect_used, clippy::panic, reason = "integration assertions")]
+use erp_addon_base::attachments::{StageRequest, Uploader};
 use erp_modules::{AddonIndex, InitOptions, ModuleName, ModuleSystem};
 use erp_orm::{Context, GenerationAttachment, Orm, SUPERUSER_ID, UserId};
+use erp_sdk::blob::{AttachmentLimits, AttachmentRuntime, MemoryStore};
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::Value as Json;
 use erp_sdk::{ErrorKind, ValueMap};
@@ -126,6 +128,23 @@ async fn check_installed_views(db: &TestDb, installed: &Orm) {
             .set_commands("group_ids", groups),
     )
     .await;
+    let readonly_group = xml_id(&mut setup, "account", "group_account_readonly").await;
+    let groups = [readonly_group, document_group]
+        .map(|g| Command::link(RecId::from_real(g).expect("group")));
+    let accountant = create_row(
+        &mut setup,
+        "res.users",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Accounting reader".into()))
+            .set_cell("login", Cell::Str("accounting-document-reader".into()))
+            .set_cell("company_id", Cell::Id(company))
+            .set_commands(
+                "company_ids",
+                [Command::link(RecId::from_real(company).expect("company"))],
+            )
+            .set_commands("group_ids", groups),
+    )
+    .await;
     setup.commit().await.expect("publish membership");
     drop(setup);
 
@@ -139,6 +158,14 @@ async fn check_installed_views(db: &TestDb, installed: &Orm) {
         .expect("installed view types");
     let runtime = Orm::builder(Arc::clone(registry), db.pool().clone())
         .generation_attachment(GenerationAttachment::new(Arc::clone(registry), published))
+        .generation_attachment(GenerationAttachment::new(
+            Arc::clone(registry),
+            Arc::new(AttachmentRuntime::single(
+                "main",
+                Arc::new(MemoryStore::new()),
+                AttachmentLimits::default(),
+            )),
+        ))
         .policy(Arc::new(policy) as Arc<dyn erp_orm::PolicyProvider>)
         .resolver(erp_security::resolver::Resolver::for_registry(registry).expect("resolver"))
         .require_core_tables(erp_security::auth::core_tables())
@@ -155,6 +182,98 @@ async fn check_installed_views(db: &TestDb, installed: &Orm) {
     request.rollback().await.expect("finish request");
     drop(request);
     check_restricted_project_documents(installed, &runtime, company, reader).await;
+    check_copy_of_a_readable_order(installed, &runtime, company, accountant).await;
+}
+
+/// Accounting reads purchase orders. It may file a copy made from a document of an order, such as
+/// the signed one, but not link another file to that order.
+async fn check_copy_of_a_readable_order(
+    installed: &Orm,
+    runtime: &Orm,
+    company: i64,
+    accountant: i64,
+) {
+    let mut setup = installed.begin(SUPERUSER_ID).await.expect("setup");
+    let named = |label: &str| RawVals::new().set_cell("name", Cell::Str(label.into()));
+    let vendor = create_row(&mut setup, "res.partner", named("Vendor")).await;
+    let order = create_row(
+        &mut setup,
+        "purchase.order",
+        RawVals::new()
+            .set_cell("partner_id", Cell::Id(vendor))
+            .set_cell("company_id", Cell::Id(company)),
+    )
+    .await;
+    let folder = create_row(
+        &mut setup,
+        "documents.folder",
+        named("Purchasing").set_cell("company_id", Cell::Id(company)),
+    )
+    .await;
+    let linked = |label: &str| {
+        named(label)
+            .set_cell("folder_id", Cell::Id(folder))
+            .set_cell("source_purchase_order_id", Cell::Id(order))
+    };
+    let document = create_row(&mut setup, "documents.document", linked("Order.txt")).await;
+    setup.commit().await.expect("publish");
+    drop(setup);
+
+    let accountant = UserId::new(accountant).expect("accountant");
+    let mut scope = runtime.begin(accountant).await.expect("upload scope");
+    let mut body: &[u8] = b"order terms";
+    let upload = Uploader::new(runtime)
+        .stage(&scope.env(), &mut body, StageRequest::named("Order.txt"))
+        .await
+        .expect("stage");
+    scope.rollback().await.expect("finish upload");
+    drop(scope);
+
+    let mut tx = runtime.begin(accountant).await.expect("accountant");
+    let env = tx.env();
+    let source = erp_addon_documents::append_file(
+        &mut tx,
+        &env,
+        document,
+        "Order.txt",
+        upload.id.as_str(),
+        None,
+    )
+    .await
+    .expect("first version");
+    let documents = env.records("documents.document").expect("documents");
+    let copy: i64 = documents
+        .browse([document])
+        .expect("document")
+        .call(
+            &mut tx,
+            "_archive_derived_attachment",
+            (
+                "Order - signed.txt".to_owned(),
+                source.file.id,
+                source.version_id,
+            ),
+        )
+        .await
+        .expect("a copy of a readable document");
+    let filed = tx
+        .query(
+            "SELECT source_purchase_order_id,source_version_id,folder_id
+             FROM documents_document WHERE id=$1",
+            &[&copy],
+        )
+        .await
+        .expect("filed copy");
+    assert_eq!(
+        [0, 1, 2].map(|column| filed[0].get::<_, i64>(column)),
+        [order, source.version_id, folder]
+    );
+    let refused = documents
+        .create(&mut tx, vec![linked("Another file.txt")])
+        .await
+        .expect_err("a new link needs write access to the order");
+    assert_eq!(refused.kind(), ErrorKind::Access);
+    tx.rollback().await.expect("finish");
 }
 
 async fn create_row(tx: &mut Transaction, model: &str, values: RawVals) -> i64 {

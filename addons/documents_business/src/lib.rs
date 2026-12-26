@@ -13,9 +13,20 @@ const SOURCES: [(&str, &str); 6] = [
     ("source_employee_id", "hr.employee"),
 ];
 
+/// Linking a file to a business record takes write access to that record. A copy of a linked file
+/// keeps the link, and whoever may read the record may file one.
+fn link_right(tx: &mut Transaction) -> Operation {
+    if tx.extension::<erp_addon_documents::FilingCopy>().0 {
+        Operation::Read
+    } else {
+        Operation::Write
+    }
+}
+
 /// A source link narrows visibility to the intersection of the folder and business record.
 /// Reassigning or clearing an existing link would silently change that audience.
 async fn check_links(records: &Records, tx: &mut Transaction, vals: &RawVals) -> Result<()> {
+    let right = link_right(tx);
     for (field, model) in SOURCES {
         let Some(value) = vals.get(field) else {
             continue;
@@ -30,7 +41,7 @@ async fn check_links(records: &Records, tx: &mut Transaction, vals: &RawVals) ->
         };
         if let Some(id) = source {
             let record = records.env().records(model)?.browse([id])?;
-            record.check_access(tx, Operation::Write).await?;
+            record.check_access(tx, right).await?;
             if record.exists(tx).await?.is_empty() {
                 return Err(Error::access("Business record unavailable."));
             }
@@ -78,6 +89,7 @@ impl DocumentLinks {
         for vals in &vals_list {
             check_links(this.as_records(), tx, vals).await?;
         }
+        let right = link_right(tx);
         let records: Records = sup.call(tx, this.as_records(), (vals_list,)).await?;
         // Defaults and nested one-to-many commands are materialized by super.
         for record in records.iter() {
@@ -89,7 +101,7 @@ impl DocumentLinks {
                         .env()
                         .records(model)?
                         .browse([id])?
-                        .check_access(tx, Operation::Write)
+                        .check_access(tx, right)
                         .await?;
                 }
             }
