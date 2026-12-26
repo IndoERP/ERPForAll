@@ -2368,3 +2368,6 @@ mod analytic_tax;
 
 #[path = "invoices/tax_rate.rs"]
 mod tax_rate;
+
+#[path = "invoices/credits.rs"]
+mod credits;

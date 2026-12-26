@@ -972,6 +972,24 @@ pub async fn fill_entry_totals(
     Ok(())
 }
 
+/// Invoices and bills without a total stayed "Not Paid" after posting before 1.51, although
+/// nothing is due and no payment can settle them.
+#[erp_sdk::migration(addon = "account", version = "1.51", stage = post)]
+pub async fn settle_zero_documents(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    let types: Vec<&str> = crate::invoice::INVOICE_TYPES.to_vec();
+    tx.execute(
+        "UPDATE account_move SET payment_state = 'paid', amount_residual = 0 \
+         WHERE state = 'posted' AND move_type = ANY($1::text[]) AND amount_total = 0 \
+         AND payment_state = 'not_paid'",
+        &[&types],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Refuses the entries among `move_ids` whose balances do not sum to zero. Amounts are exact on
 /// the company currency increment, so the sum is compared with zero without rounding.
 /// One aggregate for all the entries.

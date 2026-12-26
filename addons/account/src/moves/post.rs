@@ -697,6 +697,24 @@ async fn post_authorized(
         crate::partner_rank::increase_ranks(tx, &documents).await?;
         crate::recurring::origin::generate_for_moves(tx, moves.env(), &documents).await?;
         invalidate(tx, moves).await?;
+        if !documents.is_empty() {
+            // A document without a total has nothing to match, so no settlement sets its status.
+            let settled = tx
+                .query(
+                    "SELECT id::int8 FROM account_move \
+                     WHERE id = ANY($1::int8[]) AND amount_total = 0 ORDER BY id",
+                    &[&documents],
+                )
+                .await?
+                .iter()
+                .map(|row| row.try_get(0).map_err(db))
+                .collect::<Result<Vec<i64>>>()?;
+            if !settled.is_empty() {
+                crate::reconcile::refresh_moves(tx, &settled).await?;
+                tx.invalidate_model("account.move", Some(&["amount_residual", "payment_state"]))
+                    .await?;
+            }
+        }
         for header in &headers {
             if let Some(original) = header.full_reversal_of {
                 super::reversal::reconcile_full(tx, moves.env(), original, header.id).await?;
@@ -928,6 +946,14 @@ pub async fn reset_moves(tx: &mut Transaction, moves: &Records) -> Result<()> {
         let pairs: Vec<(i64, Date)> = states.iter().map(|(id, _, date)| (*id, *date)).collect();
         set_state(tx, &pairs, "draft").await?;
         if !posted.is_empty() {
+            // Posting set a document without a total to paid; a draft is never paid.
+            tx.execute(
+                "UPDATE account_move SET payment_state = 'not_paid' \
+                 WHERE id = ANY($1::int8[]) AND payment_state = 'paid'",
+                &[&posted],
+            )
+            .await?;
+            tx.invalidate_model("account.move", Some(&["payment_state"])).await?;
             crate::budget::avc::restore_commitments_and_refresh_for_reset_moves(tx, &posted)
                 .await?;
             crate::budget::refresh_matching_budget_lines_for_moves(tx, &posted).await?;
