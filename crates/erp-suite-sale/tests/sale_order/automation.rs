@@ -45,7 +45,9 @@ impl Fixture {
             "UPDATE res_company SET tz=CASE WHEN extract(hour FROM now() AT TIME ZONE 'UTC')>=10
                 THEN 'Pacific/Kiritimati' ELSE 'Pacific/Pago_Pago' END WHERE id=$1",
             &[&company],
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         let author = report_access::user(
             &mut tx,
             "followup-author",

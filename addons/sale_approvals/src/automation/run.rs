@@ -330,7 +330,7 @@ impl FollowupUser {
                 &ApprovalCall::model_level("mail.activity", "create")?,
             )
             .await?;
-            let today = erp_addon_base::company_calendar::business_date(tx,company).await?;
+            let today = erp_addon_base::company_calendar::business_date(tx, company).await?;
             let activities = ids
                 .iter()
                 .map(|id| {
