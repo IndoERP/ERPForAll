@@ -821,22 +821,7 @@ async fn a_bill_that_posts_its_dimensions_is_deferred_with_its_cost_center() {
 }
 
 /// An 11% purchase tax whose tax goes to `account`, or stays with the cost of its line.
-async fn purchase_tax(tx: &mut Transaction, b: &Books, account: Option<i64>) -> i64 {
-    let country = tx
-        .env()
-        .records("res.country")
-        .unwrap()
-        .create(
-            tx,
-            vec![
-                RawVals::new()
-                    .set_cell("name", Cell::Str("Testland".into()))
-                    .set_cell("code", Cell::Str("TL".into())),
-            ],
-        )
-        .await
-        .unwrap()
-        .ids()[0];
+async fn purchase_tax(tx: &mut Transaction, b: &Books, country: i64, account: Option<i64>) -> i64 {
     let tax: i64 = tx
         .query(
             "WITH g AS (INSERT INTO account_tax_group (name, sequence, company_id) \
@@ -844,9 +829,9 @@ async fn purchase_tax(tx: &mut Transaction, b: &Books, account: Option<i64>) -> 
              INSERT INTO account_tax (name, type_tax_use, amount_type, active, company_id, \
                  root_company_id, sequence, amount, include_base_amount, is_base_affected, \
                  tax_group_id, country_id, repartition_serial, analytic) \
-             SELECT jsonb_build_object('en_US', 'VAT 11%'), 'purchase', 'percent', true, $1, $1, \
+             SELECT jsonb_build_object('en_US', $3::text), 'purchase', 'percent', true, $1, $1, \
                     1, 11, false, true, g.id, $2, 0, false FROM g RETURNING id::int8",
-            &[&b.company, &country],
+            &[&b.company, &country, &format!("VAT 11% {account:?}")],
         )
         .await
         .unwrap()[0]
@@ -877,7 +862,22 @@ async fn a_tax_that_stays_a_cost_is_deferred_with_its_line() {
     let b = books(&mut tx, "Taxed bill").await;
     policy(&mut tx, &b, "automatic", "equal").await;
     let creditable = make_account(&mut tx, b.company, "VAT in", "131000", "asset_current").await;
-    let cost_tax = purchase_tax(&mut tx, &b, None).await;
+    let country = tx
+        .env()
+        .records("res.country")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", Cell::Str("Testland".into()))
+                    .set_cell("code", Cell::Str("TL".into())),
+            ],
+        )
+        .await
+        .unwrap()
+        .ids()[0];
+    let cost_tax = purchase_tax(&mut tx, &b, country, None).await;
 
     let bill = document(
         &mut tx,
@@ -909,7 +909,7 @@ async fn a_tax_that_stays_a_cost_is_deferred_with_its_line() {
     );
 
     // a tax with its own account is not a cost
-    let own = purchase_tax(&mut tx, &b, Some(creditable)).await;
+    let own = purchase_tax(&mut tx, &b, country, Some(creditable)).await;
     let bill = document(
         &mut tx,
         &b,
