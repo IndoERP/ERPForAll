@@ -1602,3 +1602,95 @@ fn an_arriving_lot_takes_the_expiration_date_on_the_goods() {
         manager.commit().await.unwrap();
     });
 }
+
+#[test]
+fn a_corrected_expiration_date_moves_the_other_dates() {
+    common::run(|| async {
+        let (db, bootstrap) = installed(&["product_expiry"], false).await;
+        let mut setup = erp_testkit::begin_audited_fixture(&bootstrap, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut setup, "base", "main_company").await;
+        let user = warehouse_user(&mut setup, company).await;
+        enable(&mut setup, "group_production_lot").await;
+        let cheese = perishable(&mut setup, "Cheese", "8991234567907").await;
+        setup.commit().await.unwrap();
+        let orm = policy_orm(&db, &bootstrap).await;
+        let mut tx = orm.begin(user).await.unwrap();
+        let wheel = create(
+            &mut tx,
+            "stock.lot",
+            RawVals::new()
+                .set_cell("name", Cell::Str("LOT-A".into()))
+                .set_cell("product_id", Cell::Id(cheese))
+                .set_cell("company_id", Cell::Id(company)),
+        )
+        .await;
+        assert_eq!(
+            dates(&mut tx, &wheel).await[0].map(DateTime::date),
+            Some(days_ahead(365).date())
+        );
+        let printed = days_ahead(180);
+        let expire = |date: Cell| RawVals::new().set_cell("expiration_date", date);
+        wheel
+            .write(&mut tx, expire(Cell::DateTime(printed)))
+            .await
+            .unwrap();
+        assert_eq!(
+            dates(&mut tx, &wheel).await,
+            [Some(printed), before(printed, 30), before(printed, 60)]
+        );
+
+        // A date that is given stays, and so does a hand-set date when nothing changes.
+        let early = days_ahead(100);
+        wheel
+            .write(
+                &mut tx,
+                expire(Cell::DateTime(days_ahead(190)))
+                    .set_cell("removal_date", Cell::DateTime(early)),
+            )
+            .await
+            .unwrap();
+        let [last, removal, alert] = dates(&mut tx, &wheel).await;
+        assert_eq!((removal, alert), (Some(early), before(last.unwrap(), 60)));
+        wheel
+            .write(&mut tx, expire(Cell::DateTime(last.unwrap())))
+            .await
+            .unwrap();
+        assert_eq!(dates(&mut tx, &wheel).await[1], Some(early));
+
+        let answer = tx
+            .env()
+            .records("stock.lot")
+            .unwrap()
+            .onchange(
+                &mut tx,
+                erp_sdk::ValueMap::from([
+                    ("product_id".into(), Value::Int(cheese)),
+                    ("expiration_date".into(), Value::DateTime(printed)),
+                ]),
+                vec!["expiration_date".into()],
+                erp_orm::Spec::new()
+                    .field("product_id")
+                    .field("expiration_date")
+                    .field("removal_date"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            answer
+                .dict()
+                .unwrap()
+                .get("value")
+                .unwrap()
+                .dict()
+                .unwrap()
+                .get("removal_date")
+                .ok(),
+            before(printed, 30).map(Value::DateTime)
+        );
+        wheel.write(&mut tx, expire(Cell::Null)).await.unwrap();
+        assert_eq!(dates(&mut tx, &wheel).await, [None; 3]);
+        tx.commit().await.unwrap();
+    });
+}

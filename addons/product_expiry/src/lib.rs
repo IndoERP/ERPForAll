@@ -186,6 +186,29 @@ async fn durations(tx: &mut Transaction, products: &[i64]) -> Result<BTreeMap<i6
     Ok(rules)
 }
 
+/// The dates that follow from the expiration date of a lot. A date without a duration is only set
+/// by hand and is left out.
+fn derived_dates(expiration: Option<DateTime>, durations: Durations) -> Result<RawVals> {
+    let (_, use_time, removal_time, alert_time) = durations;
+    let dates = match expiration {
+        Some(date) => {
+            compute_expiry_dates_from_expiration(date, use_time, removal_time, alert_time)?
+        }
+        None => ExpiryDates::default(),
+    };
+    let mut vals = RawVals::new();
+    for (field, days, date) in [
+        ("use_date", use_time, dates.use_date),
+        ("removal_date", removal_time, dates.removal_date),
+        ("alert_date", alert_time, dates.alert_date),
+    ] {
+        if days > 0 {
+            vals.insert(field.into(), date.map_or(Cell::Null, Cell::DateTime));
+        }
+    }
+    Ok(vals)
+}
+
 /// The same day on the calendar of the user, who mostly enters a day and not a time.
 fn same_day(env: &Env, left: DateTime, right: DateTime) -> Result<bool> {
     Ok(Date::context_today_at(env.tz(), left)? == Date::context_today_at(env.tz(), right)?)
@@ -348,6 +371,79 @@ impl StockLotExpiry {
             }
         }
         sup.call(tx, this.as_records(), (vals_list,)).await
+    }
+
+    /// The best-before, removal and alert dates follow a corrected expiration date, except those
+    /// that are given together with it.
+    #[method(override)]
+    async fn write(
+        this: &RecordSet<StockLot>,
+        tx: &mut Transaction,
+        vals: RawVals,
+        sup: Super,
+    ) -> Result<()> {
+        let expiration = match vals.get("expiration_date") {
+            Some(Cell::DateTime(date)) => Some(*date),
+            Some(Cell::Null) => None,
+            _ => return sup.call(tx, this.as_records(), (vals,)).await,
+        };
+        let products = this.mapped(tx, StockLot::PRODUCT_ID).await?;
+        let dates = this.mapped(tx, StockLotExpiry::EXPIRATION_DATE).await?;
+        let mut corrected = BTreeMap::<i64, Vec<i64>>::new();
+        for ((lot, product), date) in this.ids().into_iter().zip(products).zip(dates) {
+            if date != expiration
+                && let Some(product) = product.and_then(|id| id.as_real())
+            {
+                corrected.entry(product.get()).or_default().push(lot);
+            }
+        }
+        let given: Vec<&str> = ["use_date", "removal_date", "alert_date"]
+            .into_iter()
+            .filter(|field| vals.contains(field))
+            .collect();
+        let () = sup.call(tx, this.as_records(), (vals,)).await?;
+        if corrected.is_empty() {
+            return Ok(());
+        }
+        let products: Vec<i64> = corrected.keys().copied().collect();
+        for (product, rule) in durations(tx, &products).await? {
+            let mut derived = derived_dates(expiration, rule)?;
+            for field in &given {
+                derived.remove(field);
+            }
+            if let Some(lots) = corrected.remove(&product)
+                && !derived.is_empty()
+            {
+                this.env()
+                    .records("stock.lot")?
+                    .browse(lots)?
+                    .write(tx, derived)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The form shows the other dates before the corrected expiration date is saved.
+    #[onchange("expiration_date")]
+    async fn _onchange_expiration_date(
+        this: &RecordSet<StockLot>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        for lot in this.as_records().iter() {
+            let product = lot.related(tx, "product_id").await?;
+            if product.is_empty() {
+                continue;
+            }
+            let expiration = match lot.cell(tx, "expiration_date").await? {
+                Cell::DateTime(date) => Some(date),
+                _ => None,
+            };
+            for rule in durations(tx, &product.ids()).await?.into_values() {
+                lot.write_base(tx, derived_dates(expiration, rule)?).await?;
+            }
+        }
+        Ok(OnchangeResult::none())
     }
 }
 
