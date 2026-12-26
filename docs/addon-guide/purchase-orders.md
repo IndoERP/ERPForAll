@@ -41,8 +41,8 @@ order is born a draft, unlocked, without approval date) and keeps a number it is
 these fields and the order amounts as `default_<field>` context keys, since the base create applies those after
 the checks; the lines refuse their amounts, the received quantity, `state` and `date_approve` the same way, also
 when they are created through the order's `order_line` commands. A confirmed order keeps
-its vendor, currency and company; a cancelled order keeps every field; a locked order keeps the fields of
-`_protected_fields`. Each refusal is a validation error naming the field, and the order when there is one.
+its vendor, currency, company, deadline and payment terms; a cancelled order keeps every field; a locked order
+keeps the fields of `_protected_fields`, the vendor's reference among them. Each refusal is a validation error naming the field, and the order when there is one.
 A `default_<field>` context key for a field `create` refuses (the three above and the amounts) is refused by
 name too, also with sudo, so a create or a copy cannot go around the refusal. Only a cancelled order is deleted.
 
@@ -212,7 +212,7 @@ these methods with `#[method(override)]`, calling `sup` exactly once (ADR 0197 D
 | `_approve` | for the orders that become purchase orders | create receipts, start follow-up work |
 | `_action_cancel` | for the orders being cancelled, never twice for one order | cancel what the order started |
 | `_mark_rfqs_as_sent` | after an RFQ is sent or printed | react to sending |
-| `_protected_fields` → `Vec<String>` (vendor, currency, company, lines) | by `write` on a locked order | add your fields to what a locked order keeps |
+| `_protected_fields` → `Vec<String>` (what a confirmed order keeps, vendor reference, lines) | by `write` on a locked order | add your fields to what a locked order keeps |
 
 Override the step, never the button: the buttons do the state checks and call the steps once per order.
 

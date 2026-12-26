@@ -26,15 +26,15 @@ pub const SEQUENCE_CODE: &str = "purchase.order";
 /// The number a caller gives to ask for the next one, as the reference's default does.
 pub const NEW_NAME: &str = "New";
 
-/// The deadline too: it
+/// What a confirmed order keeps: the terms it was approved with. The deadline too: it
 /// sets the day the company-currency total converts at, which the approval question reads.
-pub const CONFIRMED_FIELDS: [&str; 6] = [
+/// The vendor's reference is not among them: it arrives after the order was sent.
+pub const CONFIRMED_FIELDS: [&str; 5] = [
     "partner_id",
     "currency_id",
     "company_id",
     "date_order",
     "payment_term_id",
-    "partner_ref",
 ];
 
 /// The posted vendor bills of the orders (a linked bill is always a vendor bill: the source guard
@@ -1020,8 +1020,8 @@ impl PurchaseOrder {
             .await
     }
 
-    /// The fields a locked order keeps (5). The base holds vendor, currency and
-    /// company; the lines slice and the bridges add theirs by overriding this method.
+    /// The fields a locked order keeps (5). The base holds those of a confirmed order, the vendor's
+    /// reference and the lines; the bridges add theirs by overriding this method.
     #[method]
     async fn _protected_fields(
         this: &RecordSet<PurchaseOrder>,
@@ -1030,7 +1030,7 @@ impl PurchaseOrder {
         let _ = (this, tx);
         Ok(CONFIRMED_FIELDS
             .iter()
-            .chain(&["order_line"])
+            .chain(&["partner_ref", "order_line"])
             .map(|f| (*f).to_owned())
             .collect())
     }

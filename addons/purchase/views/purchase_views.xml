@@ -87,6 +87,7 @@
       <list edit="1">
         <field name="name" string="Reference"/>
         <field name="partner_ref" readonly="0"/>
+        <field name="locked" invisible="1"/>
         <field name="partner_id"/>
         <field name="date_order"/>
         <field name="date_approve"/>
@@ -146,7 +147,7 @@
             <group>
               <field name="partner_id" readonly="state in ('purchase', 'cancel')"/>
               <field name="requisition_id" readonly="state in ('purchase', 'cancel')"/>
-              <field name="partner_ref" readonly="state in ('purchase', 'cancel')"/>
+              <field name="partner_ref" readonly="state == 'cancel' or locked"/>
               <field name="payment_term_id" readonly="state in ('purchase', 'cancel')"/>
               <field name="origin" readonly="state == 'cancel'"/>
               <field name="currency_id" readonly="state in ('purchase', 'cancel')"/>
