@@ -1296,39 +1296,30 @@ fn a_supplier_return_after_put_away_takes_stock_from_storage() {
         tx.commit().await.unwrap();
         drop(tx);
 
-        // Receiving, putting away and returning are distinct stock operations.
-        let mut tx = orm.begin_with(buyer, scope.clone()).await.unwrap();
-        let stored = tx
-            .env()
-            .records("stock.picking")
-            .unwrap()
-            .browse([put_away])
-            .unwrap();
-        finish(&mut tx, &stored).await;
-        let location = stored.cell(&mut tx, "location_dest_id").await.unwrap();
-        tx.commit().await.unwrap();
-        drop(tx);
-
-        let mut tx = orm.begin_with(buyer, scope).await.unwrap();
-        let receipt = tx
-            .env()
-            .records("stock.picking")
-            .unwrap()
-            .browse([receipt_id])
-            .unwrap();
-        let line = tx
-            .env()
-            .records("purchase.order.line")
-            .unwrap()
-            .browse([line_id])
-            .unwrap();
+        // Each button is a request of its own. Assignment takes the entrance
+        // balance lock; validation acquires both balances in their normal order.
+        let press = async |id: i64, step: &'static str| {
+            let mut tx=orm.begin_with(buyer,scope.clone()).await.unwrap();
+            let picking=tx.env().records("stock.picking").unwrap().browse([id]).unwrap();
+            picking.call::<_,()>(&mut tx,step,()).await.unwrap();
+            tx.commit().await.unwrap();
+        };
+        for step in ["action_assign","button_validate"] { press(put_away,step).await; }
+        let mut tx=orm.begin_with(buyer,scope.clone()).await.unwrap();
+        let receipt=tx.env().records("stock.picking").unwrap().browse([receipt_id]).unwrap();
+        let stored=receipt.browse([put_away]).unwrap();
         let (returned, moves) = reverse(&mut tx, &receipt, "action_return").await;
         assert_eq!(
             returned.cell(&mut tx, "location_id").await.unwrap(),
-            location
+            stored.cell(&mut tx,"location_dest_id").await.unwrap()
         );
         set_demand(&mut tx, &moves[0], 1).await;
-        finish(&mut tx, &returned).await;
+        let returned_id=returned.int().unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        for step in ["action_assign","button_validate"] { press(returned_id,step).await; }
+        let mut tx=orm.begin_with(buyer,scope).await.unwrap();
+        let line=tx.env().records("purchase.order.line").unwrap().browse([line_id]).unwrap();
         assert_eq!(received(&mut tx, &line).await, Cell::Decimal(9.into()));
         let stock = &tx.query(
             "SELECT COALESCE(sum(q.quantity) FILTER (WHERE q.location_id=w.wh_input_stock_loc_id),0)::int8,
