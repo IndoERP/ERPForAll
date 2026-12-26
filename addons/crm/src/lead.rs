@@ -64,11 +64,13 @@ pub struct CrmLead {
         tracking = true
     )]
     pub pipeline_id: Option<RecId>,
+    /// A duplicate starts in the first stage of its pipeline, not where the original ended.
     #[field(
         many2one,
         comodel = "crm.stage",
         index = true,
         required = true,
+        copy = false,
         ondelete = "restrict",
         string = "Stage",
         tracking = true

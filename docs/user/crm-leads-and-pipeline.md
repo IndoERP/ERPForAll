@@ -45,7 +45,7 @@ Clicking **CRM** in the sidebar opens **CRM Overview** (`CRM → Overview`), giv
    * Track **Expected Revenue**, **Probability**, **Stage** (for example, *Prospecting*, *Qualification*, *Proposal*, *Negotiation*), **Expected Close**, and **Salesperson**.
    * Link each deal to a **Business Account** (**CRM → Business Accounts**) and individual **Contacts** (**CRM → Contacts**) so every quotation and invoice shares clean master data.
    * Use **Chatter** and **Activities** on any lead or opportunity to log call notes, schedule follow-ups, and attach proposals (supporting streaming HTTP uploads up to 128 MiB).
-   * Use **Actions → Duplicate** to prepare a similar deal. The copy is open and has the same customer, contact data and deal amount, without the outcome of the original.
+   * Use **Actions → Duplicate** to prepare a similar deal. The copy is open in the first stage of the pipeline and has the same customer, contact data and deal amount, without the outcome of the original.
 3. Ask a **Sales Manager** to delete duplicate, test or spam records, so that they do not count in the conversion and win rates. A won opportunity must be reopened first, and one with quotations or orders cannot be deleted: mark it **Lost**.
 4. A won opportunity is closed for changes. A **Sales Manager** can still correct its **Sales Team** and salesperson: the credit moves to them, and the closing date and won amount stay. Any other correction needs **Reopen**, which makes the next win count on its own date.
 

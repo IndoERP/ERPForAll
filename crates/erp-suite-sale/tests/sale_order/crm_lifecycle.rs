@@ -892,6 +892,8 @@ fn a_duplicate_is_an_open_deal_without_the_outcome_of_the_original() {
         admin(&mut setup).await;
         let seller = user(&mut setup, "crm.duplicate", "group_sale_salesman").await;
         let team_id = team(&mut setup, "Branches", seller).await;
+        let first = xmlid(&mut setup, "crm", "stage_prospect").await;
+        let late = xmlid(&mut setup, "crm", "stage_negotiate").await;
         setup.commit().await.unwrap();
         drop(setup);
         let orm = policy_orm(&db, &installed).await;
@@ -922,12 +924,26 @@ fn a_duplicate_is_an_open_deal_without_the_outcome_of_the_original() {
                             .set_cell("team_id", Cell::Id(team_id))
                             .set_cell("partner_id", Cell::Id(w.customer))
                             .set_cell("phone", Cell::Str("+62 812 3456 7890".into()))
-                            .set_cell("probability", Cell::Int(45))
-                            .set_cell("deal_amount", Cell::Decimal(120.into())),
+                            .set_cell("date_deadline", Cell::Date(erp_fields::Date::today()))
+                            .set_cell("deal_amount", Cell::Decimal(120_000_000.into())),
                     ],
                 )
                 .await
                 .unwrap();
+            original
+                .write(&mut tx, RawVals::new().set_cell("stage_id", Cell::Id(late)))
+                .await
+                .unwrap();
+            for (field, expected) in [
+                ("probability", Cell::Int(85)),
+                ("forecast_category", Cell::Str("commit".into())),
+            ] {
+                assert_eq!(
+                    original.cell(&mut tx, field).await.unwrap(),
+                    expected,
+                    "{kind} {outcome:?} {field}"
+                );
+            }
             if let Some(action) = outcome {
                 let _: () = original
                     .call(&mut tx, action, ("Decided".to_owned(),))
@@ -943,7 +959,8 @@ fn a_duplicate_is_an_open_deal_without_the_outcome_of_the_original() {
                 "deal_amount",
                 "deal_currency_id",
                 "expected_revenue",
-                "stage_id",
+                "date_deadline",
+                "pipeline_id",
                 "user_id",
                 "team_id",
             ] {
@@ -955,8 +972,10 @@ fn a_duplicate_is_an_open_deal_without_the_outcome_of_the_original() {
             }
             for (field, expected) in [
                 ("state", Cell::Str("open".into())),
+                ("stage_id", Cell::Id(first)),
                 ("forecast_category", Cell::Str("pipeline".into())),
                 ("probability", Cell::Int(10)),
+                ("weighted_revenue", Cell::Decimal(12_000_000.into())),
                 ("originated_as_lead", Cell::Bool(kind == "lead")),
                 ("closed_date", Cell::Null),
                 ("close_reason", Cell::Null),
@@ -977,14 +996,11 @@ fn a_duplicate_is_an_open_deal_without_the_outcome_of_the_original() {
                 Cell::Decimal(amount) if amount != erp_fields::Decimal::ZERO
             ));
             let visit = copy.related(&mut tx, "history_ids").await.unwrap();
+            let visit = visit.ensure_one().unwrap();
+            assert_eq!(visit.cell(&mut tx, "exited_at").await.unwrap(), Cell::Null);
             assert_eq!(
-                visit
-                    .ensure_one()
-                    .unwrap()
-                    .cell(&mut tx, "exited_at")
-                    .await
-                    .unwrap(),
-                Cell::Null
+                visit.cell(&mut tx, "stage_id").await.unwrap(),
+                Cell::Id(first)
             );
         }
         tx.rollback().await.unwrap();
