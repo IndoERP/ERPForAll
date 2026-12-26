@@ -36,7 +36,7 @@ The fiscal close accepts a product whose periodic average was closed on the last
 
 ## Differences between receipt and vendor bill
 
-A receipt enters stock at the unit price that the purchase line has at that moment. A price changed between two receipts applies to the goods that still arrive. Earlier receipts keep their value. A bill at another price leaves the difference in the receipt clearing account.
+A receipt enters stock at the unit price that the purchase line has at that moment. A price changed between two receipts applies to the goods that still arrive. Earlier receipts keep their value. A replacement received through **Exchange** or by reversing a vendor return uses the same purchase line and receipt clearing account. A bill at another price leaves the difference in the receipt clearing account.
 
 Open the bill in **Accounting → Accounting → Inventory Valuation → Inventory Bill Clearing**. **Review price difference** prepares a cost adjustment for each open receipt, and another Accounting Manager approves it. The goods can move on in the meantime. The adjustment is posted on its own date while the product's valuation has no later movement and the inventory period is open. After that it is posted on the day of approval. The part that belongs to goods already gone is posted to their cost of sales. The same dates apply to the requests of a landed cost.
 

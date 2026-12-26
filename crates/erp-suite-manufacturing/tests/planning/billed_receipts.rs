@@ -450,6 +450,40 @@ async fn posted(tx: &mut Transaction, account: i64) -> Decimal {
 }
 
 #[test]
+fn both_ways_to_replace_a_vendor_return_restore_its_purchase_cost() {
+    run(|| async {
+        let (_db, b, mut tx) = Buyer::setup().await;
+        let (order, receipt) = b.f.purchase(&mut tx, RawVals::new()).await;
+        let line = order.related(&mut tx, "order_line").await.unwrap();
+        receipt.call::<_, ()>(&mut tx, "button_validate", ()).await.unwrap();
+
+        for exchange in [true, false] {
+            let returned = b.give_back(&mut tx, &receipt, 2).await;
+            assert_eq!(posted(&mut tx, b.stock).await, whole(90));
+            let replacement = if exchange {
+                let transfer = document(&mut tx, &returned, "action_exchange", "stock.picking").await;
+                transfer.call::<_, ()>(&mut tx, "button_validate", ()).await.unwrap();
+                transfer
+            } else {
+                b.give_back(&mut tx, &returned, 2).await
+            };
+            let costs = tx.query(
+                "SELECT d.purchase_line_id,d.value FROM stock_cost_distribution d
+                 JOIN stock_move m ON m.id=d.move_id
+                 WHERE m.picking_id=$1 AND d.book_id=$2 AND d.event='receipt'",
+                &[&replacement.int().unwrap(), &b.f.book],
+            ).await.unwrap();
+            assert_eq!(costs.len(), 1);
+            assert_eq!(costs[0].get::<_, i64>(0), line.int().unwrap());
+            assert_eq!(costs[0].get::<_, Decimal>(1), whole(30));
+            assert_eq!(line.cell(&mut tx, "qty_received").await.unwrap(), Cell::Decimal(whole(8)));
+            assert_eq!(posted(&mut tx, b.stock).await, whole(120));
+            assert_eq!(posted(&mut tx, b.clearing).await, whole(-120));
+        }
+    });
+}
+
+#[test]
 fn a_vendor_return_undoes_the_approved_price_difference_of_the_units_it_takes_back() {
     run(|| async {
         let (_db, b, mut tx) = Buyer::setup().await;
