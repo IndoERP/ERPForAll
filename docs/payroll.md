@@ -22,7 +22,7 @@ From version 1.2 the payroll addons can store pay figures encrypted (see [Encryp
 - `hr_payroll`: the net pay and the calculation source values of a payslip, the amount and the calculation snapshot of a payslip line, payroll input amounts and contract payroll values;
 - `hr_payroll_history`: the amounts of imported payslips, of their lines (total, unit amount, quantity and rate) and of tax basis reviews;
 - `l10n_id_hr_payroll`: the JKN minimum wage and the fixed allowances of a contract, and the tax, KPJ and JKN identification numbers;
-- `l10n_id_hr_payroll_bank`: the account number of an approved payment destination.
+- `l10n_id_hr_payroll_bank`: the account number of an approved payment destination and the total of a prepared bank file.
 
 **Without a key file** nothing changes: the columns are clear, lists sort and total them, and the journal posting lets the database sum the lines.
 
@@ -80,6 +80,8 @@ Install `hr_payroll_account`. Choose a general journal for the company and map e
 Install `l10n_id_hr_payroll` for Indonesia. Open a salary structure and install the Indonesian rules. Complete the contract's tax, insurance and wage-base settings before computing. The localization guide documents the effective periods, source regulations, input codes and Coretax/BPJS profiles. [Indonesian payroll](../addons/l10n_id_hr_payroll/README.md)
 
 Install `l10n_id_hr_payroll_bank` to prepare an IDR payment file. Set the beneficiary account, bank code and channel on each employee. Approval freezes one payment destination per employee for the batch. Changes to an employee’s bank account apply to future approvals. When an employee was approved without a bank channel, or an older batch lacks a destination, Finance verifies the details and completes the destination once with **Confirm Missing Beneficiary**. A bank destination that approval froze cannot be changed. The wizard requires an approved batch and a payment date and debit account. It adds eligible contract slips per employee, excludes zero balances, and shows the number of recipients and control total for the selected channel. **Not in this file** names every other employee of the batch with the amount: a negative total to recover from the employee, or pay that goes through another channel or no bank. Use **Only this employee** to pay one person after the others were sent to the bank.
+
+Every prepared file is recorded under **Payroll → Bank Files** and on the batch, with the user, the time, the number of payments and the total. The file itself is not kept. A second file for somebody who is already in a file of the batch is refused with those details, because the bank would pay twice. When the earlier file was not sent, for example because the bank refused it, select **Prepare again**. After the bank carried out a file, enter the day in **Paid on**. The filter **Not paid** shows what is still open. Files from before version 1.2 of the addon are not recorded.
 
 | Bank profile | Provisional export layout |
 | --- | --- |

@@ -171,6 +171,13 @@ async fn generate(tx: &mut Transaction, dialog: &Records) -> (Cell, Cell, String
     )
 }
 
+/// Generate a file for people who are already in an earlier one.
+async fn generate_again(tx: &mut Transaction, dialog: &Records) -> (Cell, Cell, String) {
+    let vals = RawVals::new().set_cell("again", Cell::Bool(true));
+    dialog.write(tx, vals).await.unwrap();
+    generate(tx, dialog).await
+}
+
 /// Everything here happens in a company of its own and is rolled back.
 pub async fn check(db: &TestDb, orm: &Orm, currency: i64) {
     let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
@@ -728,7 +735,7 @@ async fn a_partial_month_is_paid_in_whole_rupiah(tx: &mut Transaction, office: &
         .await
         .unwrap();
         tx.invalidate_all().await.unwrap();
-        let (_, total, same) = generate(tx, &dialog).await;
+        let (_, total, same) = generate_again(tx, &dialog).await;
         assert_eq!(total, Cell::Decimal(Decimal::from(15_666_667)));
         assert_eq!(same, content);
         tx.execute(
@@ -738,7 +745,7 @@ async fn a_partial_month_is_paid_in_whole_rupiah(tx: &mut Transaction, office: &
         .await
         .unwrap();
         tx.invalidate_all().await.unwrap();
-        let (recipients, total, _) = generate(tx, &dialog).await;
+        let (recipients, total, _) = generate_again(tx, &dialog).await;
         assert_eq!(recipients, Cell::Int(1));
         assert_eq!(total, Cell::Decimal(Decimal::from(5_666_667)));
     }
@@ -805,7 +812,13 @@ async fn the_bank_file_names_everybody_it_leaves_out(tx: &mut Transaction, offic
     move_to(tx, office.sister).await;
     let own = batch.with_env(batch.env().with_user(office.accountant));
     let own = bank_file(tx, &own, "mandiri").await;
-    let (recipients, total, same) = generate(tx, &own).await;
+    let twice = tx
+        .savepoint(async |tx| own.call::<_, Value>(tx, "action_generate", ()).await)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(twice.contains("payments: 1, total IDR 300000,"), "{twice}");
+    let (recipients, total, same) = generate_again(tx, &own).await;
     assert_eq!(recipients, Cell::Int(1));
     assert_eq!(total, Cell::Decimal(Decimal::from(300_000)));
     assert_eq!(same, content);
@@ -820,6 +833,26 @@ async fn the_bank_file_names_everybody_it_leaves_out(tx: &mut Transaction, offic
         )
     );
     move_to(tx, office.company).await;
+    // Finance enters when the bank paid the file, and nothing else.
+    let files = own.env().records("hr.payroll.bank.file").unwrap();
+    let domain = Domain::field("run_id").unwrap().eq(batch.int().unwrap());
+    let files = files.search(tx, &domain).await.unwrap();
+    assert_eq!(files.len(), 2);
+    files
+        .write(
+            tx,
+            RawVals::new().set_cell("paid_on", Cell::Date(day(12, 29))),
+        )
+        .await
+        .unwrap();
+    let error = tx
+        .savepoint(async |tx| {
+            let vals = RawVals::new().set_cell("total", Cell::Decimal(Decimal::ONE));
+            files.write(tx, vals).await
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Only Paid on"), "{error}");
 
     let new_hire = Cell::Id(people[2].int().unwrap());
     let details = |number: &str| {
@@ -839,6 +872,7 @@ async fn the_bank_file_names_everybody_it_leaves_out(tx: &mut Transaction, offic
             .await
             .unwrap();
     }
+    // nobody in this file was in an earlier one
     let (recipients, total, content) = generate(tx, &dialog).await;
     assert_eq!(recipients, Cell::Int(1));
     assert_eq!(total, Cell::Decimal(Decimal::from(200_000)));
@@ -859,7 +893,13 @@ async fn the_bank_file_names_everybody_it_leaves_out(tx: &mut Transaction, offic
         .write(tx, RawVals::new().set_cell("only_employee_id", Cell::Null))
         .await
         .unwrap();
-    let (recipients, total, _) = generate(tx, &dialog).await;
+    let twice = tx
+        .savepoint(async |tx| dialog.call::<_, Value>(tx, "action_generate", ()).await)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(twice.contains("already prepared"), "{twice}");
+    let (recipients, total, _) = generate_again(tx, &dialog).await;
     assert_eq!(recipients, Cell::Int(2));
     assert_eq!(total, Cell::Decimal(Decimal::from(500_000)));
 }

@@ -2968,6 +2968,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "Private insert of frozen beneficiary rows for one batch, the only way past the model's create refusal. Approval capture supplies rows read from the employees paid by the batch; Finance confirmation supplies one validated destination after the Payroll Accountant check on a locked approved batch, for a readable, payable employee of the same company that has no frozen row yet.",
     ),
     (
+        "l10n_id_hr_payroll_bank/prepared.rs::keep",
+        1,
+        "Runs only in `action_generate`, after the Payroll Accountant check on a locked approved batch; inserts the record of the file just prepared, a model on which the role can only write the paid date, and reads the user, time and totals of an earlier file of the same batch for the refusal.",
+    ),
+    (
         "mrp_quality/lib.rs::_mrp_after_release",
         1,
         "Private release hook, reached only from `action_release` after the planner check, the read check and the row lock on a draft order. Reads the title, team, company, test type, norm, tolerances, note and unit of the active production quality points of the order's company that the server matched to the order's materials, and copies them into the inspections it generates. Nothing is returned.",

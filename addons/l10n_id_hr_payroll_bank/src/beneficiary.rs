@@ -286,7 +286,17 @@ async fn capture_at_approval(tx: &mut Transaction, run: &Records) -> Result<()> 
 }
 
 #[extend(Run, addon = "l10n_id_hr_payroll_bank")]
-struct BankRun {}
+struct BankRun {
+    #[field(
+        one2many,
+        comodel = "hr.payroll.bank.file",
+        inverse_name = "run_id",
+        readonly = true,
+        groups = "hr_payroll_account.group_payroll_finance",
+        string = "Bank files"
+    )]
+    bank_file_ids: Vec<RecId>,
+}
 #[methods(Run, addon = "l10n_id_hr_payroll_bank")]
 impl BankRun {
     #[method(override)]
@@ -359,14 +369,14 @@ fn channel_label(channel: &str) -> &str {
     }
 }
 
-/// The payments of `channel`, or only the one of `only`, and one line for each employee of the
-/// batch who is not in the file, with the amount.
+/// The payments of `channel` by employee, or only the one of `only`, and one line for each employee
+/// of the batch who is not in the file, with the amount.
 pub(super) async fn payments(
     tx: &mut Transaction,
     run: &Records,
     channel: &str,
     only: Option<i64>,
-) -> Result<(Vec<Payment>, Vec<String>)> {
+) -> Result<(Vec<i64>, Vec<Payment>, Vec<String>)> {
     let totals = employee_totals(tx, run, only).await?;
     let mut destinations = frozen(tx, run, only).await?;
     let mut names = BTreeMap::new();
@@ -382,6 +392,7 @@ pub(super) async fn payments(
     {
         names.insert(key(&row, "id")?, string(&row, "name"));
     }
+    let mut paid = Vec::new();
     let mut payments = Vec::new();
     let mut left_out = Vec::new();
     for (employee, amount) in totals {
@@ -411,6 +422,7 @@ pub(super) async fn payments(
             ));
             continue;
         }
+        paid.push(employee);
         payments.push(Payment {
             name: destination.name,
             bank: destination.bank,
@@ -419,7 +431,7 @@ pub(super) async fn payments(
             reference: format!("PAY-{}-{employee}", run.int()?),
         });
     }
-    Ok((payments, left_out))
+    Ok((paid, payments, left_out))
 }
 
 pub(super) async fn confirm(
