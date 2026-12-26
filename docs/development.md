@@ -586,8 +586,8 @@ menu under Operations and an Add to Batch button on the transfer form. Every bat
   batch, wrong state) is named in the refusal and nothing is added. Confirm confirms the draft transfers; Check
   Availability reserves them; Cancel lets the open transfers go and keeps the done ones.
 - Validate does not run in one transaction. It queues the job `stock.batch_validate`; each chunk validates up to
-  `stock.batch_validate_chunk` transfers (system parameter, default 20, from 1 to 500), every transfer in its own
-  savepoint, and writes one result row per transfer and run (`stock.picking.batch.result`: done, failed with the reason,
+  `stock.batch_validate_chunk` transfers (system parameter, default 20, from 1 to 500; one receipt at a time with
+  Inventory Accounting), every transfer in its own savepoint, and writes one result row per transfer and run (`stock.picking.batch.result`: done, failed with the reason,
   or removed from the batch when nothing is reserved). A failed transfer stays in the batch; Validate again retries it
   as a new run. While a live job holds the batch, nothing joins, cancels or validates it again; if the job is gone, the
   batch is free again.

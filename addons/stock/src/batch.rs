@@ -1010,6 +1010,15 @@ impl StockPickingBatch {
         ))
     }
 
+    /// How many transfers of this batch one transaction may validate.
+    #[method]
+    async fn _validate_chunk(
+        _this: &RecordSet<StockPickingBatch>,
+        tx: &mut Transaction,
+    ) -> Result<i64> {
+        erp_sdk::params::get_int(tx, &crate::ADDON, CHUNK_KEY).await
+    }
+
     /// One chunk of a batch validation (job kind [`VALIDATE_KIND`]), as the user who asked for it.
     ///
     /// # Errors
@@ -1045,7 +1054,11 @@ impl StockPickingBatch {
         if head.run != run || !head.validating {
             return Ok(StepOutcome::done(json!({ "outcome": "stale" }), 0));
         }
-        let chunk = erp_sdk::params::get_int(tx, &crate::ADDON, CHUNK_KEY).await?;
+        let chunk: i64 = env
+            .records("stock.picking.batch")?
+            .browse([id])?
+            .call(tx, "_validate_chunk", ())
+            .await?;
         let todo = tx
             .query(
                 &format!(

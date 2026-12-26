@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Receipts, vendor bills, returns and credits of one product, followed to the ledger balances.
 use super::*;
+use erp_sdk::jobs::{StepArgs, StepOutcome};
 
 const UNIT_PRICE: i64 = 100_000;
 
@@ -622,6 +623,140 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
                 ],
             )
             .await;
+        }
+    });
+}
+
+#[test]
+fn a_batch_validates_receipts_of_different_products() {
+    run(|| async {
+        let (db, initial) = installed(&["valuation", "purchase_stock"], false).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&initial, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let f = Config::setup(&mut tx).await;
+        let system = xid(&mut tx, "base", "group_system").await;
+        let operator = staff(&mut tx, f.company, system, "batch-operator").await;
+        let internal = xid(&mut tx, "base", "group_user").await;
+        let batches = xid(&mut tx, "stock", "group_stock_picking_batch").await;
+        tx.env()
+            .records("res.groups")
+            .unwrap()
+            .browse([internal])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_commands(
+                    "implied_ids",
+                    [Command::link(RecId::from_real(batches).unwrap())],
+                ),
+            )
+            .await
+            .unwrap();
+        let other = create(
+            &mut tx,
+            "product.product",
+            RawVals::new()
+                .set_cell("name", text("Second component"))
+                .set_cell("type", text("consu"))
+                .set_cell("is_storable", Cell::Bool(true)),
+        )
+        .await
+        .int()
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let orm = policy_orm(&db, &initial).await;
+        let begin = async || {
+            orm.begin_with(
+                UserId::new(operator).unwrap(),
+                Context::new().with_company_id(f.company),
+            )
+            .await
+            .unwrap()
+        };
+        let mut tx = begin().await;
+        let mut receipts = Vec::new();
+        for item in [f.item, other] {
+            let config = Config { item, ..f };
+            let (_, receipt) = config.purchase(&mut tx, RawVals::new()).await;
+            receipts.push(receipt.int().unwrap());
+        }
+        let batch = create(&mut tx, "stock.picking.batch", RawVals::new()).await;
+        let id = batch.int().unwrap();
+        create(
+            &mut tx,
+            "stock.picking.to.batch",
+            RawVals::new()
+                .set_cell("mode", text("existing"))
+                .set_cell("batch_id", Cell::Id(id))
+                .set_commands(
+                    "picking_ids",
+                    [Command::Set(
+                        receipts
+                            .iter()
+                            .map(|&receipt| RecId::from_real(receipt).unwrap())
+                            .collect(),
+                    )],
+                ),
+        )
+        .await
+        .call::<_, Value>(&mut tx, "action_add_to_batch", ())
+        .await
+        .unwrap();
+        for method in ["action_confirm", "action_done"] {
+            batch.call::<_, ()>(&mut tx, method, ()).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // The worker commits after each step, with the default size of a chunk.
+        for remaining in [Some(1), None] {
+            let mut tx = begin().await;
+            let step: StepOutcome = tx
+                .env()
+                .records("stock.picking.batch")
+                .unwrap()
+                .call(
+                    &mut tx,
+                    "run_validate_step",
+                    (StepArgs {
+                        payload: json!({ "id": id, "run": 1 }),
+                        progress: None,
+                        attempt: 1,
+                    },),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                (step.finished, step.processed),
+                (remaining.is_none(), 1),
+                "one receipt per transaction"
+            );
+            if remaining.is_some() {
+                assert_eq!(step.remaining, remaining);
+            }
+            tx.commit().await.unwrap();
+        }
+        let mut tx = begin().await;
+        let rows = tx
+            .query(
+                "SELECT p.state,b.state,r.outcome,
+                        (SELECT sum(d.quantity) FROM stock_cost_distribution d JOIN stock_move m ON m.id=d.move_id
+                         WHERE m.picking_id=p.id AND d.event='receipt')
+                 FROM stock_picking p JOIN stock_picking_batch b ON b.id=p.batch_id
+                 JOIN stock_picking_batch_result r ON r.batch_id=b.id AND r.picking_id=p.id
+                 WHERE p.id=ANY($1)",
+                &[&receipts],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row.get::<_, String>(0), "done");
+            assert_eq!(row.get::<_, String>(1), "done");
+            assert_eq!(row.get::<_, String>(2), "done");
+            assert_eq!(row.get::<_, Decimal>(3), whole(8));
         }
     });
 }
