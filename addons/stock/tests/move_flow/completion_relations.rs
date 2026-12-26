@@ -274,6 +274,7 @@ async fn more_goods_than_one_bin_holds_are_planned_first_and_split_at_the_door()
                 RawVals::new()
                     .set_cell("name", text(name))
                     .set_cell("usage", text("internal"))
+                    .set_cell("company_id", Cell::Id(f.company))
                     .set_cell("location_id", Cell::Id(f.l))
                     .set_cell("storage_category_id", Cell::Id(category)),
             )

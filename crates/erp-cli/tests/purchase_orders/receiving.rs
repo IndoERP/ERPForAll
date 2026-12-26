@@ -76,6 +76,7 @@ fn an_order_larger_than_every_bin_is_confirmed_with_a_ready_receipt() {
             RawVals::new()
                 .set_cell("name", text("Bin 1"))
                 .set_cell("usage", text("internal"))
+                .set_cell("company_id", Cell::Id(company))
                 .set_cell("location_id", Cell::Id(stock))
                 .set_cell("storage_category_id", Cell::Id(category)),
         )
