@@ -94,6 +94,24 @@ fn release() -> RawVals {
         .set_cell("holder_id", Cell::Null)
         .set_cell("reserved_amount", Cell::Decimal(Decimal::ZERO))
 }
+/// Take a voucher back that still has its whole value, so that its points can be returned.
+pub(crate) async fn withdraw(tx: &mut Transaction, v: &Records, program: &Records) -> Result<()> {
+    v.lock_for_update(tx, true).await?;
+    let today = day(tx, program).await?;
+    if num(tx, v, "balance").await? != num(tx, v, "issued").await?
+        || matches!(v.cell(tx,"expires").await?,Cell::Date(end) if end<today)
+        || current(tx, v).await?
+    {
+        return Err(Error::validation(
+            "This voucher was used, has expired or is reserved at a checkout. Only an unused voucher can be exchanged back for points.",
+        ));
+    }
+    v.write(
+        tx,
+        release().set_cell("balance", Cell::Decimal(Decimal::ZERO)),
+    )
+    .await
+}
 
 #[methods(Voucher, addon = "membership")]
 impl Voucher {

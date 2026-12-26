@@ -98,6 +98,241 @@ fn earn_redeem_reserve_concurrently_and_post_both_companies() {
 }
 
 #[test]
+fn an_unused_redemption_is_delivered_again_or_given_back_once() {
+    run(|| async {
+        let (db, orm) = support::demo().await;
+        let application = support::application(&db, &orm).await;
+        let card_id = support::xid(&db, "membership", "demo_card").await;
+        let store = support::xid(&db, "membership", "demo_participant").await;
+        let lottery = support::xid(&db, "membership", "demo_lottery").await;
+        let gift = support::xid(&db, "membership", "demo_gift").await;
+        let currency = support::xid(&db, "base", "IDR").await;
+        let clerk = support::xid(&db, "point_of_sale", "demo_cashier_partner").await;
+        let user = UserId::new(clerk).unwrap();
+        let n = |value: i64| Decimal::from(value);
+
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let card = record(&company(&tx, store), "membership.card", card_id);
+        card.call::<_, i64>(
+            &mut tx,
+            "_pos_earn_v1",
+            ("sale-1".to_owned(), n(300_000), currency),
+        )
+        .await
+        .unwrap();
+        let mug: i64 = card
+            .call(
+                &mut tx,
+                "redeem_reward_v1",
+                ("mug-1".to_owned(), gift, 1_i64),
+            )
+            .await
+            .unwrap();
+        assert_eq!(number(&mut tx, &card, "balance").await, n(30));
+        tx.commit().await.unwrap();
+
+        // A cashier without the member services role cannot give points back.
+        let mut tx = application.begin(user).await.unwrap();
+        let entry = record(&company(&tx, store), "membership.entry", mug);
+        let refused = refusal(&mut tx, &entry, "action_cancel_redemption").await;
+        assert_eq!(refused.kind(), ErrorKind::Access, "{refused}");
+        tx.rollback().await.unwrap();
+        drop(tx);
+        roles(
+            &db,
+            &orm,
+            clerk,
+            &[
+                ("membership", "group_member_service"),
+                ("stock", "group_stock_user"),
+            ],
+            &[store],
+        )
+        .await;
+
+        let mut tx = application.begin(user).await.unwrap();
+        let desk = company(&tx, store);
+        let form = opens(&mut tx, &desk, "membership.entry").await;
+        assert!(form.contains("action_cancel_redemption"));
+        let entry = record(&desk, "membership.entry", mug);
+        act(&mut tx, &entry, "action_prepare_gift_delivery").await;
+        let first = entry.related(&mut tx, "picking_id").await.unwrap();
+        let refused = refusal(&mut tx, &entry, "action_cancel_redemption").await;
+        assert!(refused.message().contains("Cancel the gift delivery"));
+
+        // The warehouse cancels the delivery, so a second one can be prepared, and only one.
+        act(&mut tx, &first, "action_cancel").await;
+        act(&mut tx, &entry, "action_prepare_gift_delivery").await;
+        let second = entry.related(&mut tx, "picking_id").await.unwrap();
+        assert_ne!(second.ids(), first.ids());
+        act(&mut tx, &entry, "action_prepare_gift_delivery").await;
+        assert_eq!(
+            entry.related(&mut tx, "picking_id").await.unwrap().ids(),
+            second.ids()
+        );
+        let (before, after) = (
+            first.related(&mut tx, "move_ids").await.unwrap(),
+            second.related(&mut tx, "move_ids").await.unwrap(),
+        );
+        assert_ne!(
+            second.cell(&mut tx, "state").await.unwrap(),
+            Cell::Str("cancel".into())
+        );
+        assert_eq!(
+            after.cell(&mut tx, "product_id").await.unwrap(),
+            before.cell(&mut tx, "product_id").await.unwrap()
+        );
+        assert_eq!(number(&mut tx, &after, "product_uom_qty").await, n(1));
+
+        // Without a delivery the points and the unit return, once.
+        act(&mut tx, &second, "action_cancel").await;
+        act(&mut tx, &entry, "action_cancel_redemption").await;
+        act(&mut tx, &entry, "action_cancel_redemption").await;
+        let card = record(&desk, "membership.card", card_id);
+        let reward = record(&desk, "membership.reward", gift);
+        assert_eq!(number(&mut tx, &card, "balance").await, n(40));
+        assert_eq!(number(&mut tx, &reward, "consumed").await, n(0));
+        let history = named(&mut tx, &desk, "membership.entry", "mug-1").await;
+        assert_eq!(
+            history.cells(&mut tx, "kind").await.unwrap(),
+            [
+                Cell::Str("reward".into()),
+                Cell::Str("reward_cancel".into())
+            ]
+        );
+        assert_eq!(
+            history.cells(&mut tx, "points").await.unwrap(),
+            [Cell::Decimal(n(-10)), Cell::Decimal(n(10))]
+        );
+        let refused = refusal(&mut tx, &entry, "action_prepare_gift_delivery").await;
+        assert!(refused.message().contains("was cancelled"), "{refused}");
+        // A register that repeats the request of a cancelled redemption must not hand out the gift.
+        let repeated = card
+            .call::<_, i64>(
+                &mut tx,
+                "redeem_reward_v1",
+                ("mug-1".to_owned(), gift, 1_i64),
+            )
+            .await
+            .unwrap_err();
+        assert!(repeated.message().contains("was cancelled"), "{repeated}");
+
+        let bought: i64 = card
+            .call(&mut tx, "redeem_voucher_v1", ("V-1".to_owned(), 5_i64))
+            .await
+            .unwrap();
+        let bought = record(&desk, "membership.entry", bought);
+        assert_eq!(number(&mut tx, &card, "balance").await, n(35));
+        act(&mut tx, &bought, "action_cancel_redemption").await;
+        let voucher = bought.related(&mut tx, "voucher_id").await.unwrap();
+        assert_eq!(number(&mut tx, &card, "balance").await, n(40));
+        assert_eq!(number(&mut tx, &voucher, "balance").await, n(0));
+
+        // A voucher that is held or used at a checkout stays a voucher.
+        let used: i64 = card
+            .call(&mut tx, "redeem_voucher_v1", ("V-2".to_owned(), 5_i64))
+            .await
+            .unwrap();
+        let used = record(&desk, "membership.entry", used);
+        let voucher = used.related(&mut tx, "voucher_id").await.unwrap();
+        let code: String = voucher
+            .call(&mut tx, "_pos_issued_code_v1", ("V-2".to_owned(),))
+            .await
+            .unwrap();
+        desk.records("membership.voucher")
+            .unwrap()
+            .call::<_, i64>(
+                &mut tx,
+                "reserve_v1",
+                (code, "TILL-1".to_owned(), "100".to_owned()),
+            )
+            .await
+            .unwrap();
+        let refused = refusal(&mut tx, &used, "action_cancel_redemption").await;
+        assert!(refused.message().contains("unused voucher"), "{refused}");
+        voucher
+            .call::<_, i64>(
+                &mut tx,
+                "_pos_consume_v1",
+                ("sale-2".to_owned(), "TILL-1".to_owned(), n(100), currency),
+            )
+            .await
+            .unwrap();
+        let refused = refusal(&mut tx, &used, "action_cancel_redemption").await;
+        assert!(refused.message().contains("unused voucher"), "{refused}");
+
+        // Neither do coupons in a draw or a gift that was handed over return.
+        for (reference, reward, reason) in [
+            ("draw", lottery, "lottery coupons"),
+            ("mug-2", gift, "Cancel the gift delivery"),
+        ] {
+            let claim: i64 = card
+                .call(
+                    &mut tx,
+                    "redeem_reward_v1",
+                    (reference.to_owned(), reward, 1_i64),
+                )
+                .await
+                .unwrap();
+            let claim = record(&desk, "membership.entry", claim);
+            if reward == gift {
+                act(&mut tx, &claim, "action_prepare_gift_delivery").await;
+                let handed = claim.related(&mut tx, "picking_id").await.unwrap();
+                act(&mut tx, &handed, "button_validate").await;
+            }
+            let refused = refusal(&mut tx, &claim, "action_cancel_redemption").await;
+            assert!(refused.message().contains(reason), "{refused}");
+        }
+        assert_eq!(number(&mut tx, &card, "balance").await, n(23));
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let env = company(&tx, store);
+        // The points of an earlier year have expired and must not come back.
+        let old: i64 = record(&env, "membership.card", card_id)
+            .call(&mut tx, "redeem_voucher_v1", ("V-3".to_owned(), 1_i64))
+            .await
+            .unwrap();
+        let old = record(&env, "membership.entry", old);
+        let past = Date::from_ymd(2020, 12, 30).unwrap();
+        old.write(&mut tx, RawVals::new().set_cell("date", Cell::Date(past)))
+            .await
+            .unwrap();
+        let refused = refusal(&mut tx, &old, "action_cancel_redemption").await;
+        assert!(refused.message().contains("have expired"), "{refused}");
+
+        // The cancelled gift leaves nothing in the books; a voucher never had a settlement.
+        assert!(
+            named(&mut tx, &env, "membership.settlement", "V-1")
+                .await
+                .is_empty()
+        );
+        let claims = named(&mut tx, &env, "membership.settlement", "mug-1").await;
+        assert_eq!(
+            claims.cells(&mut tx, "amount").await.unwrap(),
+            [Cell::Decimal(n(-1_000)), Cell::Decimal(n(1_000))]
+        );
+        act(&mut tx, &claims, "action_post").await;
+        for side in ["participant_move_id", "operator_move_id"] {
+            let mut accounts = BTreeMap::<i64, Decimal>::new();
+            for claim in claims.iter() {
+                let posted = claim.related(&mut tx, side).await.unwrap();
+                let lines = posted.related(&mut tx, "line_ids").await.unwrap();
+                assert_eq!(lines.len(), 2);
+                for line in lines.iter() {
+                    let account = line.related(&mut tx, "account_id").await.unwrap();
+                    *accounts.entry(account.int().unwrap()).or_default() +=
+                        number(&mut tx, &line, "balance").await;
+                }
+            }
+            assert!(accounts.values().all(Decimal::is_zero), "{accounts:?}");
+        }
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
 fn a_lost_card_gets_a_new_number_and_keeps_its_points() {
     run(|| async {
         let (db, orm) = support::demo().await;
