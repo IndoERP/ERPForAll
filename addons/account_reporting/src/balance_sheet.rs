@@ -69,6 +69,19 @@ impl ReportProvider for BalanceSheet {
                     "Balance Sheet definition columns must be numeric.",
                 ));
             }
+            // Keep the displayed date a single cutoff. Only the earned amounts use the
+            // fiscal start of each column. Assets, debt and capital remain cumulative.
+            let [company] = options.companies.as_slice() else {
+                return Err(Error::validation("Select one company for the Balance Sheet."));
+            };
+            let company = cx.env().records("res.company")?.browse([*company])?;
+            let Cell::Id(root) = company.cell(cx.tx(), "root_id").await? else {
+                return Err(Error::validation("The company has no fiscal calendar root."));
+            };
+            let calendar = erp_addon_account::fiscal::settings::FiscalCalendar::read(cx.tx(), root).await?;
+            for column in &mut options.column_groups {
+                column.from = Some(calendar.year_end().fiscal_year_of(column.to)?.date_from());
+            }
             let mut stale = Vec::new();
             for key in options.loaded_pages.keys() {
                 if let Err(error) =

@@ -32,7 +32,7 @@ Open **Accounting → More → Reporting** to access the complete statutory and 
 
 | Report | Purpose |
 | --- | --- |
-| **Balance Sheet** | Cumulative Assets, Liabilities, and Equity as of a snapshot date |
+| **Balance Sheet** | Assets, liabilities and equity at the cutoff. **Current Year Earnings** starts on the first day of the company’s fiscal year. **Previous Years Unallocated Earnings** shows earlier results still on income and expense accounts. |
 | **Profit and Loss** | Revenues, Cost of Goods Sold, Operating Expenses, and Net Profit over a period |
 | **General Ledger** | Full debit, credit, and running balance history per account |
 | **Trial Balance** | Opening, period debit/credit movement, and closing balances across every account |

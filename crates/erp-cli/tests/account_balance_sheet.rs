@@ -46,6 +46,7 @@ async fn statement() {
     let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
         .await
         .unwrap();
+    fiscal_year_end(&mut tx, company, 30, 6).await.unwrap();
     let b = books(&mut tx, company).await;
     let equity = account(&mut tx, company, "301900", "equity").await;
     posted_entry(&mut tx, &b, b.bank, equity, None, "1000", d(2024, 1, 1)).await;
@@ -92,6 +93,8 @@ async fn statement() {
     // Close the two P&L accounts to the equity account in March.
     posted_entry(&mut tx, &b, b.income, equity, None, "120", d(2024, 3, 1)).await;
     posted_entry(&mut tx, &b, equity, b.expense, None, "40", d(2024, 3, 1)).await;
+    posted_entry(&mut tx, &b, b.bank, b.income, None, "300", d(2024, 6, 30)).await;
+    posted_entry(&mut tx, &b, b.bank, b.income, None, "100", d(2024, 7, 1)).await;
     let report = xml_id(&mut tx, "account_reporting", "report_balance_sheet").await;
     let group = xml_id(&mut tx, "base", "group_system").await;
     user(&mut tx, "position.admin", company, &[group]).await;
@@ -123,7 +126,7 @@ async fn statement() {
             })
             .count();
         tx.capture_statements(false);
-        assert_eq!(reads, 1, "grouped ledger reads");
+        assert_eq!(reads, 3, "one grouped ledger read for each of cumulative, current and prior scopes");
         let expanded = output["lines"].as_array().unwrap();
         let root = expanded
             .iter()
@@ -161,16 +164,32 @@ async fn statement() {
         assert_eq!(amount("Assets"), num("1110"));
         assert_eq!(amount("Liabilities"), num("30"));
         assert_eq!(amount("Retained Earnings & Capital"), num(capital));
-        assert_eq!(amount("Unallocated Earnings"), num(open_result));
+        assert_eq!(amount("Current Year Earnings"), num(open_result));
+        assert_eq!(amount("Previous Years Unallocated Earnings"), num("0"));
         assert_eq!(amount("Equity"), num("1080"));
         assert_eq!(
             amount("Equity"),
-            amount("Retained Earnings & Capital") + amount("Unallocated Earnings")
+            amount("Retained Earnings & Capital") + amount("Current Year Earnings") + amount("Previous Years Unallocated Earnings")
         );
         assert_eq!(amount("Assets"), amount("Liabilities and Equity"));
         assert_eq!(
             amount("Liabilities and Equity"),
             amount("Liabilities") + amount("Equity")
         );
+    }
+    let options = json!({"report":report,"companies":[company],"date":{"preset":"custom","to":"2024-07-31"},
+        "comparison":{"mode":"custom","to":"2024-06-30"}});
+    let output = runtime::report_lines(&tx.env(), &mut tx, &options).await.unwrap();
+    let lines = output["lines"].as_array().unwrap();
+    for (label, now, previous) in [
+        ("Current Year Earnings", "100", "300"),
+        ("Previous Years Unallocated Earnings", "300", "0"),
+        ("Assets", "1510", "1410"),
+        ("Liabilities and Equity", "1510", "1410"),
+    ] {
+        let row = lines.iter().find(|row| row["name"] == label).unwrap();
+        for (column, expected) in [now, previous].into_iter().enumerate() {
+            assert_eq!(num(row["cells"][column]["value"].as_str().unwrap()), num(expected), "{label}");
+        }
     }
 }
