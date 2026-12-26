@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use erp_addon_purchase::line::PurchaseOrderLine;
 use erp_addon_stock::stock_move_line::StockMoveLine;
-use erp_addon_stock::trade_steps::{self, OpenDemand, REPLACED};
+use erp_addon_stock::trade_steps::{self, ARRIVED, OpenDemand, REPLACED};
 use erp_addon_uom::stock::product_quantity_sql;
 use erp_sdk::migrations::SemverVersion;
 use erp_sdk::prelude::*;
@@ -335,9 +335,7 @@ async fn reschedule(tx: &mut Transaction, env: &erp_sdk::Env, lines: &[i64]) -> 
                      JOIN stock_move_move_rel r ON r.move_orig_id=i.id
                      JOIN stock_move m ON m.id=r.move_dest_id AND m.state NOT IN ('done','cancel')
                      JOIN stock_warehouse_transfer_stage s ON s.picking_id=m.picking_id
-                     WHERE NOT EXISTS (SELECT 1 FROM stock_move_move_rel o
-                         JOIN stock_move arrived ON arrived.id=o.move_orig_id AND arrived.state='done'
-                         WHERE o.move_dest_id=m.id)
+                     WHERE {ARRIVED} <= 0
                  ), due AS (
                      SELECT i.id,MIN(l.date_planned) AS date FROM incoming i
                      JOIN purchase_order_line l ON l.id=i.line GROUP BY i.id

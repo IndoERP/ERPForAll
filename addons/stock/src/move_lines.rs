@@ -93,23 +93,25 @@ const LINE_RESERVATIONS: &str = "SELECT l.company_id, l.product_id, l.location_i
 /// after a line change: done and cancelled moves and drafts without a
 /// quantity keep theirs; a covered demand is `assigned`, a partly covered one
 /// `partially_available`; an uncovered make-to-order move without origins, or one with an open
-/// origin that has a demand, is `waiting`; otherwise `confirmed`. Only changed rows are written,
-/// so the counter triggers see only real transitions.
-const RECOMPUTE_STATES: &str = "UPDATE stock_move m SET state = s.state FROM ( \
+/// origin that has a demand, is `waiting`, unless its warehouse step already has goods to work
+/// with; otherwise `confirmed`. Only changed rows are written, so the counter triggers see only
+/// real transitions.
+const RECOMPUTE_STATES: &str = concat!(
+    "UPDATE stock_move m SET state = s.state FROM ( \
      SELECT m.id, CASE \
        WHEN m.quantity >= m.product_uom_qty THEN 'assigned' \
        WHEN m.quantity > 0 THEN 'partially_available' \
        WHEN (m.procure_method = 'make_to_order' AND NOT EXISTS ( \
                SELECT 1 FROM stock_move_move_rel r WHERE r.move_dest_id = m.id)) \
-         OR EXISTS ( \
-               SELECT 1 FROM stock_move_move_rel r JOIN stock_move o ON o.id = r.move_orig_id \
-               WHERE r.move_dest_id = m.id AND o.product_uom_qty > 0 \
-                 AND o.state NOT IN ('done', 'cancel')) THEN 'waiting' \
+         OR ",
+    crate::trade_steps::awaits_goods!(),
+    " THEN 'waiting' \
        ELSE 'confirmed' END AS state \
      FROM stock_move m \
      WHERE m.id = ANY($1) AND m.state NOT IN ('done', 'cancel') \
        AND NOT (m.state = 'draft' AND m.quantity = 0)) s \
-     WHERE m.id = s.id AND m.state <> s.state";
+     WHERE m.id = s.id AND m.state <> s.state"
+);
 
 /// One move as the line statements read it.
 struct MoveRow {
@@ -595,7 +597,7 @@ pub(crate) async fn create_lines(
         .check_access(tx, Operation::Read)
         .await?;
     let roots = lock_move_roots(tx, &moves, &[]).await?;
-    crate::trade_steps::guard_ready(tx, &roots).await?;
+    crate::trade_steps::guard_ready(tx, crate::trade_steps::WAITING_MOVES, &moves).await?;
     let rows = read_moves(tx, &moves).await?;
     let configured = if vals_list
         .iter()

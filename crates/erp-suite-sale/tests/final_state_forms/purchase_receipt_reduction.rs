@@ -910,41 +910,45 @@ fn an_order_reset_before_the_upgrade_can_be_confirmed_again() {
     });
 }
 
+/// The warehouse of the company receives at its entrance and puts away in a second transfer.
+async fn two_steps(orm: &erp_orm::Orm, fx: &Fixture) {
+    let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = setup.env().with_company(fx.company).unwrap();
+    for group in [
+        "stock.group_stock_multi_locations",
+        "stock.group_stock_adv_location",
+    ] {
+        erp_addon_base::ir_config_setting::toggle_group(&env, &mut setup, group, true)
+            .await
+            .unwrap();
+    }
+    let warehouse: i64 = setup
+        .query(
+            "SELECT id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
+            &[&fx.company],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    env.records("stock.warehouse")
+        .unwrap()
+        .browse([warehouse])
+        .unwrap()
+        .write(
+            &mut setup,
+            RawVals::new().set_cell("reception_steps", Cell::Str("two_steps".into())),
+        )
+        .await
+        .unwrap();
+    setup.commit().await.unwrap();
+}
+
 #[test]
 fn a_changed_quantity_reaches_every_step_of_a_staged_receipt() {
     run(async {
         let (db, orm, buyer) = installed().await;
         let fx = fixture(&orm).await;
-        let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
-        let env = setup.env().with_company(fx.company).unwrap();
-        for group in [
-            "stock.group_stock_multi_locations",
-            "stock.group_stock_adv_location",
-        ] {
-            erp_addon_base::ir_config_setting::toggle_group(&env, &mut setup, group, true)
-                .await
-                .unwrap();
-        }
-        let warehouse: i64 = setup
-            .query(
-                "SELECT id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
-                &[&fx.company],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
-        env.records("stock.warehouse")
-            .unwrap()
-            .browse([warehouse])
-            .unwrap()
-            .write(
-                &mut setup,
-                RawVals::new().set_cell("reception_steps", Cell::Str("two_steps".into())),
-            )
-            .await
-            .unwrap();
-        setup.commit().await.unwrap();
-        drop(setup);
+        two_steps(&orm, &fx).await;
 
         let scope = Context::new().with_company_id(fx.company);
         let mut tx = orm.begin_with(buyer, scope.clone()).await.unwrap();
@@ -1010,6 +1014,178 @@ fn a_changed_quantity_reaches_every_step_of_a_staged_receipt() {
         );
         tx.rollback().await.unwrap();
         drop(tx);
+        drop(orm);
+        db.cleanup().await.unwrap();
+    });
+}
+
+/// Each step of the warehouse works with what the step before it finished; only the rest waits.
+#[test]
+fn received_goods_are_put_away_while_the_vendor_owes_the_rest() {
+    run(async {
+        let (db, orm, buyer) = installed().await;
+        let fx = fixture(&orm).await;
+        two_steps(&orm, &fx).await;
+        let scope = Context::new().with_company_id(fx.company);
+        // Every click is a request of its own.
+        let order = async |fx: &Fixture, quantity: i64| -> (i64, i64) {
+            let mut tx = orm.begin_with(buyer, scope.clone()).await.unwrap();
+            let (line, picking) = confirm_order(&mut tx, fx, quantity).await;
+            tx.commit().await.unwrap();
+            (line.ids()[0], picking.ids()[0])
+        };
+        let receive_some = async |picking: i64, quantity: i64| {
+            let mut tx = orm.begin_with(buyer, scope.clone()).await.unwrap();
+            let pickings = tx.env().records("stock.picking").unwrap();
+            receive(&mut tx, &pickings.browse([picking]).unwrap(), quantity).await;
+            tx.commit().await.unwrap();
+        };
+        let press = async |picking: i64, button: &'static str| {
+            let mut tx = orm.begin_with(buyer, scope.clone()).await.unwrap();
+            let pickings = tx.env().records("stock.picking").unwrap();
+            let picking = pickings.browse([picking]).unwrap();
+            let _: () = picking.call(&mut tx, button, ()).await.unwrap();
+            tx.commit().await.unwrap();
+        };
+        let decide = async |picking: i64, button: &'static str| -> Result<Value> {
+            let mut tx = orm.begin_with(buyer, scope.clone()).await.unwrap();
+            let pickings = tx.env().records("stock.picking").unwrap();
+            let picking = pickings.browse([picking]).unwrap();
+            let decided = picking.call::<(), Value>(&mut tx, button, ()).await;
+            if decided.is_ok() {
+                tx.commit().await.unwrap();
+            }
+            decided
+        };
+        // Transfer, state and demand of each move of the operation, by step and age.
+        let steps = async |root: i64| -> (Vec<i64>, Vec<(String, i64)>) {
+            let mut tx = orm.begin_with(buyer, scope.clone()).await.unwrap();
+            let rows = tx
+                .query(
+                    "SELECT s.picking_id,m.state,m.product_uom_qty::int8 FROM stock_warehouse_transfer_stage s
+                     JOIN stock_move m ON m.picking_id=s.picking_id WHERE s.root_id=$1 ORDER BY s.step,m.id",
+                    &[&root],
+                )
+                .await
+                .unwrap();
+            let moves = rows.iter().map(|row| (row.get(1), row.get(2))).collect();
+            (rows.iter().map(|row| row.get(0)).collect(), moves)
+        };
+        let is = |expected: &[(&str, i64)]| -> Vec<(String, i64)> {
+            expected
+                .iter()
+                .map(|(state, demand)| ((*state).to_owned(), *demand))
+                .collect()
+        };
+        // On hand at the entrance and in the stock.
+        let on_hand = async || -> (i64, i64) {
+            let mut tx = orm.begin_with(buyer, scope.clone()).await.unwrap();
+            let row = &tx
+                .query(
+                    "SELECT COALESCE(sum(q.quantity) FILTER (WHERE q.location_id=w.wh_input_stock_loc_id),0)::int8,
+                            COALESCE(sum(q.quantity) FILTER (WHERE q.location_id=w.lot_stock_id),0)::int8
+                     FROM stock_warehouse w JOIN stock_quant q ON q.company_id=w.company_id
+                     WHERE w.company_id=$1 AND q.product_id=$2",
+                    &[&fx.company, &fx.bolt],
+                )
+                .await
+                .unwrap()[0];
+            (row.get(0), row.get(1))
+        };
+
+        let (line, root) = order(&fx, 10).await;
+        receive_some(root, 6).await;
+        let (transfers, moves) = steps(root).await;
+        assert_eq!(
+            moves,
+            is(&[("done", 6), ("assigned", 4), ("confirmed", 10)])
+        );
+        let (owed, put_away) = (transfers[1], transfers[2]);
+        press(put_away, "action_assign").await;
+        let closed = decide(put_away, "action_close_remainder").await;
+        let closed = closed.expect_err("four units are still on their way");
+        assert!(closed.message().contains("still brings goods"), "{closed}");
+        decide(put_away, "action_keep_backorder").await.unwrap();
+        assert_eq!(on_hand().await, (0, 6));
+        let (transfers, moves) = steps(root).await;
+        assert_eq!(
+            moves,
+            is(&[("done", 6), ("assigned", 4), ("done", 6), ("waiting", 4)])
+        );
+        let rest = transfers[3];
+        let early = decide(rest, "action_validate_transfer").await;
+        let early = early.expect_err("nothing arrived for it");
+        assert!(
+            early.message().contains("preceding warehouse transfer"),
+            "{early}"
+        );
+
+        // The vendor names another day for the rest: receiving and putting away follow.
+        let day = DateTime::parse_odoo("2030-02-20 08:00:00").unwrap();
+        let mut tx = orm.begin_with(buyer, scope.clone()).await.unwrap();
+        let lines = tx.env().records("purchase.order.line").unwrap();
+        lines
+            .browse([line])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("date_planned", Cell::DateTime(day)),
+            )
+            .await
+            .unwrap();
+        let planned: Vec<DateTime> = tx
+            .query(
+                "SELECT date FROM stock_move WHERE picking_id=ANY($1) ORDER BY id",
+                &[&vec![owed, rest]],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(planned, [day, day]);
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        receive_some(owed, 4).await;
+        press(rest, "action_assign").await;
+        decide(rest, "action_validate_transfer").await.unwrap();
+        assert_eq!(on_hand().await, (0, 10));
+        assert_eq!(
+            steps(root).await.1,
+            is(&[("done", 6), ("done", 4), ("done", 6), ("done", 4)])
+        );
+
+        // Goods without a stock balance follow the same rule, and a backorder that the vendor
+        // never sends leaves nothing open behind it.
+        let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+        let env = setup.env().with_company(fx.company).unwrap();
+        let nut = RawVals::new()
+            .set_cell("name", Cell::Str("Nut".into()))
+            .set_cell("type", Cell::Str("consu".into()))
+            .set_cell("is_storable", Cell::Bool(false));
+        let nut = create(&mut setup, &env, "product.product", nut).await;
+        setup.commit().await.unwrap();
+        drop(setup);
+        let nuts = Fixture {
+            company: fx.company,
+            vendor: fx.vendor,
+            bolt: nut.ids()[0],
+        };
+        let (_, root) = order(&nuts, 5).await;
+        receive_some(root, 2).await;
+        let (transfers, _) = steps(root).await;
+        press(transfers[2], "action_assign").await;
+        decide(transfers[2], "action_keep_backorder").await.unwrap();
+        assert_eq!(
+            steps(root).await.1,
+            is(&[("done", 2), ("assigned", 3), ("done", 2), ("waiting", 3)])
+        );
+        press(transfers[1], "action_cancel").await;
+        assert_eq!(
+            steps(root).await.1,
+            is(&[("done", 2), ("cancel", 3), ("done", 2), ("cancel", 0)])
+        );
         drop(orm);
         db.cleanup().await.unwrap();
     });
