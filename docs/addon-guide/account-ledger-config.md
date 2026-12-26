@@ -211,8 +211,8 @@ the other ledger.
 - Default data: the three master tags (`account_tag_operating`, `account_tag_financing`, `account_tag_investing`),
   which cannot be deleted. The reference ships no accounts, roots or code mappings: accounts come from a chart template
   (the chart-template slice) and roots follow the codes (SPEC-ACCLED-053; tested in `crates/erp-cli/tests/account_install.rs`).
-  No journals or journal groups either: the reference creates the standard journals when a chart is loaded into a
-  company, and that list belongs to the chart-loading slice (SPEC-ACCLED-102).
+  No journals or journal groups either: chart activation creates the standard journals of a company
+  ([chart activation](#chart-activation)).
 - Groups (`security/account_security.xml`): `group_account_readonly`, `group_account_user`, `group_account_manager`.
   the security-data slice extends them.
 - Company rule: generated from `company_access` (accounts by `company_ids` and ancestors, code rows and journals by
@@ -236,8 +236,26 @@ These fields are ordinary company columns, independent of the typed company-depe
 Company fields also store bank, cash and transfer account-code prefixes (empty or up to 64 ASCII letters,
 digits, dots and dashes), tax rounding (`round_globally` by default or `round_per_line`), Anglo-Saxon accounting
 (false by default), and whether a chart is expected (true). Prefix and option writes configure future consumers;
-they do not create or rename accounts or post entries. The chart identifier is read-only until chart activation
-is available. The company form cannot activate or clear an installed chart.
+they do not create or rename accounts or post entries. The chart identifier (`chart_template`) is read-only; only
+chart activation sets it.
+
+<a id="chart-activation"></a>
+### Chart activation
+
+`res.company.action_activate_chart_template` (`company/chart_activation.rs`) runs in one savepoint for the template in
+`chart_template_selection`, `generic_coa` or `id_sak`:
+
+- It creates the accounts of the template whose code is missing, except a receivable or payable account when the company
+  or a parent has an active one: invoices and payments use the only account of that type.
+- It creates the first sale, purchase, bank, cash and general journal, each only when neither the company nor a parent has
+  a journal of that type, archived ones included, and one tax group without a country when there is none.
+- It fills the default accounts that are empty, the income and expense defaults (unless a sale or purchase journal has its
+  own default account) and the exchange difference journal, the first statutory general journal of the company or a parent.
+- With another template than the active one it gives each account the code and name of its counterpart. The two templates
+  list the same accounts in the same order (tested in `crates/erp-suite-account/tests/chart_of_accounts.rs`). The change is refused when posted entries use the
+  chart or when another account already has a new code.
+- A branch uses the chart of its parent whatever its own selection is, and it follows when the parent changes the
+  template. A company cannot activate another chart than one of its branches already has.
 
 **Settings > Accounting > Company accounting** opens the explicitly selected company's configuration form.
 This is a scoped Settings link, not a second copy of the relational values in scalar settings storage. Existing
@@ -257,9 +275,8 @@ its action and form along with the new columns. A missing link target is refused
 Existing companies retain their tax, lock and accounting configuration on upgrade. No jurisdiction-specific
 accounts or journals are seeded by this extension; references remain empty until configured from the company's chart.
 
-Not available yet: automatic journal account creation, use of company suspense/cash-difference defaults by
-journals, prefix-driven renumbering, chart activation, and effective company-dependent receivable/payable/income/
-expense/valuation defaults. These limitations are independent of saving the plain configuration fields.
+Not available yet: use of company suspense/cash-difference defaults by journals and prefix-driven renumbering. These
+limitations are independent of saving the plain configuration fields.
 
 <a id="not-in-this-slice"></a>
 ## Not in this slice

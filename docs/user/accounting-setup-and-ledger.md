@@ -29,6 +29,20 @@ Assign accounting roles under **Settings → Users & Companies → Users**:
 * **Billing / Invoicing User**: Draft and post customer invoices, vendor bills, and payments.
 * **Accountant / Administrator**: Configure Chart of Accounts, journals, taxes, fiscal positions, controlling, budgets, fixed assets, and group consolidation.
 
+<a id="activate-the-chart"></a>
+## Start the Books of a New Company
+
+A user with the **Settings Administration** role who is also an Accounting administrator does this once for each company:
+
+1. Open **Accounting → More → Configuration → Settings → Configure company accounting**. Check that the form shows the right company and set its **Fiscal country**.
+2. Choose the **Chart of Accounts Package** and click **Activate Chart of Accounts**. ERPForAll creates the accounts, one journal each for sales, purchases, bank, cash and miscellaneous entries, and a first tax group. It also sets the default income and expense accounts, the exchange difference journal and the other default accounts that are still empty.
+3. Create the taxes the company charges, such as PPN, under **Taxes**. Activation creates no taxes. Then choose the default sales and purchase tax on the same form.
+4. If the fiscal year does not end on 31 December, set its last day and month under **Accounting → More → Configuration → Settings**. Then post the first invoice. ERPForAll creates the fiscal period of each entry when it is posted.
+
+You can click the button again at any time: it only adds what is missing. To change the package, choose the other one and click the button again. The accounts take the codes and names of the new package, and journals, settings and drafts follow. This works until the first entry is posted. A company that imported its own accounts keeps its receivable and payable account. A branch uses the chart and the journals of its parent company.
+
+If an invoice is refused because the company has several receivable or payable accounts, archive the ones you do not use in the Chart of Accounts.
+
 <a id="chart-of-accounts"></a>
 ## Chart of Accounts and Account Tags
 

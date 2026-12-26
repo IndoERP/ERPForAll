@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Chart of Accounts template activation, Incoterms 2020 and Cash Rounding configuration.
 
+use std::collections::BTreeMap;
+
 use erp_addon_base::ResCompany;
 use erp_sdk::{Operation, prelude::*};
+
+use crate::mapping::{CompanyDefault, DefaultRole};
 
 fn db_err(e: impl std::error::Error + Send + Sync + 'static) -> Error {
     Error::db("Accounting setup data could not be read.").with_source(e)
@@ -422,13 +426,171 @@ pub fn chart_template_accounts(template: &str) -> Result<&'static [ChartAccountS
     }
 }
 
+/// A journal a chart starts with: its type, its name and the code of its default account. The
+/// sales and purchase accounts are also the default income and expense accounts of the company.
+type ChartJournal = (&'static str, &'static str, Option<&'static str>);
+
+const GENERIC_JOURNALS: [ChartJournal; 5] = [
+    ("sale", "Customer Invoices", Some("400000")),
+    ("purchase", "Vendor Bills", Some("500000")),
+    ("bank", "Bank", Some("102000")),
+    ("cash", "Cash", Some("101000")),
+    ("general", "Miscellaneous Operations", None),
+];
+
+const ID_SAK_JOURNALS: [ChartJournal; 5] = [
+    ("sale", "Faktur Penjualan", Some("411000")),
+    ("purchase", "Tagihan Pembelian", Some("511000")),
+    ("bank", "Bank", Some("111200")),
+    ("cash", "Kas", Some("111100")),
+    ("general", "Jurnal Umum", None),
+];
+
+/// The label of a chart, its journals and the name of its first tax group.
+fn chart_setup(template: &str) -> (&'static str, &'static [ChartJournal], &'static str) {
+    match template {
+        "id_sak" => (
+            "Indonesian SAK Chart of Accounts",
+            &ID_SAK_JOURNALS,
+            "Pajak",
+        ),
+        _ => (
+            "Generic International Chart of Accounts",
+            &GENERIC_JOURNALS,
+            "Taxes",
+        ),
+    }
+}
+
+/// The account with `code` that `company` can use: the root company keeps the codes, a branch
+/// uses the accounts of its parents.
+async fn account_with_code(tx: &mut Transaction, company: i64, code: &str) -> Result<Option<i64>> {
+    tx.query(
+        "SELECT m.account_id::int8 FROM res_company c \
+         JOIN account_account_code m \
+           ON m.company_id = split_part(c.parent_path, '/', 1)::int8 AND m.code = $2 \
+         JOIN account_account_res_company_rel r ON r.account_account_id = m.account_id \
+         JOIN res_company owner ON owner.id = r.res_company_id \
+         WHERE c.id = $1 AND c.parent_path LIKE owner.parent_path || '%' LIMIT 1",
+        &[&company, &code],
+    )
+    .await?
+    .first()
+    .map(|row| row.try_get(0).map_err(db_err))
+    .transpose()
+}
+
+/// Invoices and payments use the only receivable and payable account of a company, so a company
+/// that already has its own must not get a second one.
+async fn has_own_partner_account(
+    tx: &mut Transaction,
+    company: i64,
+    account_type: &str,
+) -> Result<bool> {
+    if !matches!(account_type, "asset_receivable" | "liability_payable") {
+        return Ok(false);
+    }
+    let rows = tx
+        .query(
+            "SELECT 1 FROM res_company c JOIN res_company owner \
+               ON c.parent_path LIKE owner.parent_path || '%' \
+             JOIN account_account_res_company_rel r ON r.res_company_id = owner.id \
+             JOIN account_account a ON a.id = r.account_account_id \
+             WHERE c.id = $1 AND a.account_type = $2 AND a.active LIMIT 1",
+            &[&company, &account_type],
+        )
+        .await?;
+    Ok(!rows.is_empty())
+}
+
+/// Replace the chart `old` of a company by `new`: each account keeps its place in the company
+/// settings, journals and drafts and only takes the code and name of its counterpart. Posted
+/// entries fix the chart, because their accounts would be renamed in closed reports.
+async fn replace_chart(
+    tx: &mut Transaction,
+    accounts: &Records,
+    company: i64,
+    old: &str,
+    new: &str,
+) -> Result<()> {
+    let mut renamed = Vec::new();
+    let mut taken = Vec::new();
+    for (from, to) in chart_template_accounts(old)?
+        .iter()
+        .zip(chart_template_accounts(new)?)
+    {
+        let Some(account) = account_with_code(tx, company, from.code).await? else {
+            continue;
+        };
+        let used = tx
+            .query(
+                "SELECT 1 FROM account_account_code m JOIN res_company c \
+                   ON m.company_id = split_part(c.parent_path, '/', 1)::int8 \
+                 WHERE c.id = $1 AND m.code = $2",
+                &[&company, &to.code],
+            )
+            .await?;
+        if !used.is_empty() {
+            taken.push(to.code);
+        }
+        renamed.push((account, to));
+    }
+    let ids: Vec<i64> = renamed.iter().map(|(id, _)| *id).collect();
+    let posted = tx
+        .query(
+            "SELECT 1 FROM account_move_line l JOIN account_move m ON m.id = l.move_id \
+             WHERE l.account_id = ANY($1::int8[]) AND m.state = 'posted' LIMIT 1",
+            &[&ids],
+        )
+        .await?;
+    let label = chart_setup(old).0;
+    if !posted.is_empty() {
+        return Err(Error::user(format!(
+            "Posted entries already use the {label}, so it can no longer be replaced. Choose it \
+             again, and change single accounts under Accounting > Configuration > Chart of \
+             Accounts."
+        )));
+    }
+    if !taken.is_empty() {
+        return Err(Error::user(format!(
+            "The {label} cannot be replaced: other accounts already have the codes {}. Give those \
+             accounts another code first.",
+            taken.join(", ")
+        )));
+    }
+    for (account, to) in renamed {
+        accounts
+            .browse([account])?
+            .write(
+                tx,
+                RawVals::new()
+                    .set_cell("code", Cell::Str(to.code.into()))
+                    .set_cell("name", Cell::Str(to.name.into())),
+            )
+            .await?;
+    }
+    tx.flush().await?;
+    // a branch that took over this chart follows it
+    tx.execute(
+        "UPDATE res_company b SET chart_template = $3, chart_template_selection = $3 \
+         FROM res_company c WHERE c.id = $1 AND b.id <> c.id \
+           AND b.parent_path LIKE c.parent_path || '%' AND b.chart_template = $2",
+        &[&company, &old, &new],
+    )
+    .await?;
+    Ok(())
+}
+
 #[extend(ResCompany, addon = "account")]
 pub struct CompanyChartTemplateAction {}
 
 #[methods(ResCompany, addon = "account")]
 impl CompanyChartTemplateAction {
-    /// Activate the selected Chart of Accounts template for this company, idempotently
-    /// creating missing accounts and wiring default liquidity, exchange and discount accounts.
+    /// Activate the selected Chart of Accounts template for this company: create the missing
+    /// accounts, the first journal of each type and a tax group, and set the default accounts and
+    /// the exchange difference journal that are still empty. A second activation of the same
+    /// template only adds what is missing; another template replaces a chart without posted
+    /// entries. A branch uses the chart and the journals of its parents.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_activate_chart_template(
@@ -448,56 +610,81 @@ impl CompanyChartTemplateAction {
             tx.flush().await?;
             let row = tx
                 .query(
-                    "SELECT chart_template_selection, chart_template \
-                     FROM res_company WHERE id = $1 FOR UPDATE",
+                    "SELECT chart_template_selection, chart_template, ( \
+                         SELECT p.chart_template FROM res_company p WHERE p.id <> c.id \
+                           AND c.parent_path LIKE p.parent_path || '%' \
+                           AND NULLIF(p.chart_template, '') IS NOT NULL \
+                         ORDER BY length(p.parent_path) DESC LIMIT 1) \
+                     FROM res_company c WHERE id = $1 FOR UPDATE",
                     &[&company_id],
                 )
                 .await?;
             let Some(crow) = row.first() else {
                 return Err(Error::missing("Company not found."));
             };
-            let selected: Option<String> = crow.try_get(0).map_err(db_err)?;
-            let existing: Option<String> = crow.try_get(1).map_err(db_err)?;
-            let template_key = selected
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .or(existing.as_deref().filter(|s| !s.trim().is_empty()))
-                .unwrap_or("generic_coa")
-                .to_owned();
+            let read = |column: usize| -> Result<Option<String>> {
+                let key: Option<String> = crow.try_get(column).map_err(db_err)?;
+                Ok(key.filter(|key| !key.trim().is_empty()))
+            };
+            let (selected, existing, inherited) = (read(0)?, read(1)?, read(2)?);
+            let template_key = match &inherited {
+                Some(parent) => existing.clone().unwrap_or_else(|| parent.clone()),
+                None => selected
+                    .or_else(|| existing.clone())
+                    .unwrap_or_else(|| "generic_coa".to_owned()),
+            };
             let specs = chart_template_accounts(&template_key)?;
+            let (label, journals, tax_group) = chart_setup(&template_key);
 
             let company_env = env.with_company(company_id)?;
             let account_model = company_env.records("account.account")?;
-            let mut role_targets: Vec<(&'static str, i64)> = Vec::new();
 
+            let other = tx
+                .query(
+                    "SELECT b.name, b.chart_template FROM res_company b \
+                     JOIN res_company c ON c.id = $1 \
+                     WHERE b.id <> c.id AND b.parent_path LIKE c.parent_path || '%' \
+                       AND NULLIF(b.chart_template, '') IS NOT NULL \
+                       AND b.chart_template <> $2 AND b.chart_template IS DISTINCT FROM $3 \
+                     ORDER BY b.id LIMIT 1",
+                    &[&company_id, &template_key, &existing],
+                )
+                .await?;
+            if let Some(row) = other.first() {
+                let branch: String = row.try_get(0).map_err(db_err)?;
+                let chart: String = row.try_get(1).map_err(db_err)?;
+                return Err(Error::user(format!(
+                    "The branch {branch} already uses the {}, and a company shares one chart \
+                     with its branches: the {label} cannot be activated here.",
+                    chart_setup(&chart).0
+                )));
+            }
+            if let Some(old) = existing.as_deref().filter(|old| *old != template_key) {
+                replace_chart(tx, &account_model, company_id, old, &template_key).await?;
+            }
+
+            let mut by_code = BTreeMap::new();
+            let mut role_targets: Vec<(&'static str, i64)> = Vec::new();
             for spec in specs {
-                // the root company keeps the codes; a branch uses the accounts of its parents
-                let existing_acc = tx
-                    .query(
-                        "SELECT m.account_id::int8 FROM res_company c \
-                         JOIN account_account_code m \
-                           ON m.company_id = split_part(c.parent_path, '/', 1)::int8 AND m.code = $2 \
-                         JOIN account_account_res_company_rel r ON r.account_account_id = m.account_id \
-                         JOIN res_company owner ON owner.id = r.res_company_id \
-                         WHERE c.id = $1 AND c.parent_path LIKE owner.parent_path || '%' LIMIT 1",
-                        &[&company_id, &spec.code],
-                    )
-                    .await?;
-                let account_id = if let Some(erow) = existing_acc.first() {
-                    erow.try_get::<_, i64>(0).map_err(db_err)?
-                } else {
-                    let mut vals = RawVals::new();
-                    vals.insert("code".into(), Cell::Str(spec.code.into()));
-                    vals.insert("name".into(), Cell::Str(spec.name.into()));
-                    vals.insert("account_type".into(), Cell::Str(spec.account_type.into()));
-                    vals.insert("reconcile".into(), Cell::Bool(spec.reconcile));
-                    let created = account_model.create(tx, vec![vals]).await?;
-                    created
-                        .ids()
-                        .into_iter()
-                        .next()
-                        .ok_or_else(|| Error::invariant("Created account returned no id."))?
-                };
+                let account_id =
+                    if let Some(account) = account_with_code(tx, company_id, spec.code).await? {
+                        account
+                    } else if has_own_partner_account(tx, company_id, spec.account_type).await? {
+                        continue;
+                    } else {
+                        let mut vals = RawVals::new();
+                        vals.insert("code".into(), Cell::Str(spec.code.into()));
+                        vals.insert("name".into(), Cell::Str(spec.name.into()));
+                        vals.insert("account_type".into(), Cell::Str(spec.account_type.into()));
+                        vals.insert("reconcile".into(), Cell::Bool(spec.reconcile));
+                        let created = account_model.create(tx, vec![vals]).await?;
+                        created
+                            .ids()
+                            .into_iter()
+                            .next()
+                            .ok_or_else(|| Error::invariant("Created account returned no id."))?
+                    };
+                by_code.insert(spec.code, account_id);
                 if let Some(role_col) = spec.company_role {
                     role_targets.push((role_col, account_id));
                 }
@@ -511,6 +698,69 @@ impl CompanyChartTemplateAction {
                 );
                 tx.execute(&sql, &[&company_id, &account_id]).await?;
             }
+            tx.invalidate_model("res.company", None).await?;
+
+            // The first journal of each type, unless the company or a parent has one, and the
+            // default income and expense accounts, unless such a journal has its own account:
+            // the company default would take its place.
+            let journal_model = company_env.records("account.journal")?;
+            for (journal_type, name, code) in journals {
+                let account = code.and_then(|code| by_code.get(code).copied());
+                let row = tx
+                    .query(
+                        "SELECT count(j.id), count(j.default_account_id) FROM account_journal j \
+                         JOIN res_company owner ON owner.id = j.company_id \
+                         JOIN res_company c ON c.id = $1 \
+                         WHERE j.type = $2 AND c.parent_path LIKE owner.parent_path || '%'",
+                        &[&company_id, journal_type],
+                    )
+                    .await?;
+                let count = |column: usize| -> Result<i64> {
+                    row.first()
+                        .ok_or_else(|| Error::invariant("A count returned no row."))?
+                        .try_get(column)
+                        .map_err(db_err)
+                };
+                let role = match *journal_type {
+                    "sale" => Some(DefaultRole::Income),
+                    "purchase" => Some(DefaultRole::Expense),
+                    _ => None,
+                };
+                if let (Some(role), Some(_), 0) = (role, account, count(1)?) {
+                    CompanyDefault::new(company_id, role)?
+                        .install_if_absent_as(tx, &company_env, account)
+                        .await?;
+                }
+                if count(0)? == 0 {
+                    let vals = RawVals::new()
+                        .set_cell("name", Cell::Str((*name).into()))
+                        .set_cell("type", Cell::Str((*journal_type).into()))
+                        .set_cell("company_id", Cell::Id(company_id))
+                        .set_cell("default_account_id", account.map_or(Cell::Null, Cell::Id));
+                    journal_model.create(tx, vec![vals]).await?;
+                }
+            }
+            // A tax cannot be saved without a group; one without a country fits every tax.
+            let groups = tx
+                .query(
+                    "SELECT 1 FROM account_tax_group g \
+                     JOIN res_company owner ON owner.id = g.company_id \
+                     JOIN res_company c ON c.id = $1 \
+                     WHERE c.parent_path LIKE owner.parent_path || '%' LIMIT 1",
+                    &[&company_id],
+                )
+                .await?;
+            if groups.is_empty() {
+                let vals = RawVals::new()
+                    .set_cell("name", Cell::Str(tax_group.into()))
+                    .set_cell("company_id", Cell::Id(company_id))
+                    .set_cell("country_id", Cell::Null);
+                company_env
+                    .records("account.tax.group")?
+                    .create(tx, vec![vals])
+                    .await?;
+            }
+            tx.flush().await?;
 
             // Wire unset payment method line outstanding accounts on the company's bank/cash
             // journals using the company's transfer account so payments can be registered right
@@ -529,24 +779,19 @@ impl CompanyChartTemplateAction {
             tx.invalidate_model("account.payment.method.line", Some(&["payment_account_id"]))
                 .await?;
 
-            // Populate exchange difference journal if unset and a general journal exists.
-            let jrows = tx
-                .query(
-                    "SELECT id::int8 FROM account_journal \
-                     WHERE company_id = $1 AND type = 'general' AND active IS TRUE \
-                     ORDER BY sequence, id LIMIT 1",
-                    &[&company_id],
-                )
-                .await?;
-            if let Some(jrow) = jrows.first() {
-                let jid: i64 = jrow.try_get(0).map_err(db_err)?;
-                tx.execute(
-                    "UPDATE res_company SET currency_exchange_journal_id = $2 \
-                     WHERE id = $1 AND currency_exchange_journal_id IS NULL",
-                    &[&company_id, &jid],
-                )
-                .await?;
-            }
+            // Populate the exchange difference journal if unset, from the company or a parent.
+            tx.execute(
+                "UPDATE res_company SET currency_exchange_journal_id = ( \
+                     SELECT j.id FROM account_journal j \
+                     JOIN res_company owner ON owner.id = j.company_id \
+                     JOIN res_company c ON c.id = $1 \
+                     WHERE c.parent_path LIKE owner.parent_path || '%' AND j.type = 'general' \
+                       AND j.active AND j.journal_group_id IS NULL \
+                     ORDER BY length(owner.parent_path) DESC, j.sequence, j.id LIMIT 1) \
+                 WHERE id = $1 AND currency_exchange_journal_id IS NULL",
+                &[&company_id],
+            )
+            .await?;
 
             tx.execute(
                 "UPDATE res_company SET chart_template = $2, chart_template_selection = $2 \
