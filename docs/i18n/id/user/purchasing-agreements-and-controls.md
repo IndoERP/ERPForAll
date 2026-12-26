@@ -8,7 +8,7 @@ kind: "task"
 module: "purchase"
 version: "next"
 lang: "id"
-source_hash: "1d67a6b163c84273933810b8bf634ffa2017cfbc3ab34bd139e35fe2e86fdca9"
+source_hash: "f4aa933117268353a437e912d7165d3cd8d828aecba7bf05477f635bef92f519"
 models: []
 rpc: []
 spec_ids: []
@@ -67,7 +67,7 @@ Untuk meminta penawaran kompetitif dari beberapa pemasok atas kebutuhan yang sam
 1. Buka draf RFQ (misalnya `PO00023`) lalu klik **Alternative** (atau **Create Alternative**).
 2. Pilih **Alternative Vendor** lalu klik **Create Alternative**. Jika **Copy Products** aktif, RFQ baru merujuk ke permintaan pembelian yang sama dan mempertahankan alokasi biaya serta aset. *Blanket Order* untuk pemasok berbeda tetap terhubung hanya ke RFQ semula.
 3. Isi penawaran harga dan waktu kirim dari masing-masing pemasok pada RFQ terkait.
-4. Klik **Alternatives** untuk membandingkan status, harga satuan, kuantitas, mata uang dan jadwal tiba. Klik **Open Order** pada baris pilihan untuk memeriksa dan mengonfirmasi RFQ pemenang.
+4. Klik **Alternatives** untuk membandingkan status, harga satuan, kuantitas, mata uang dan jadwal tiba. Buka baris pilihan, lalu klik **Open Order** pada formulirnya untuk memeriksa dan mengonfirmasi RFQ pemenang.
 5. Setelah pesanan terkonfirmasi, klik **Cancel Alternatives** untuk membatalkan RFQ lain yang masih berupa draf atau sudah dikirim dalam kelompok itu. RFQ yang menunggu persetujuan dan pesanan terkonfirmasi tetap pada statusnya. RFQ yang dibatalkan tidak lagi tampil dalam perbandingan.
 
 ![Perbandingan RFQ Alternatif menampilkan penawaran beberapa pemasok secara berdampingan agar pembeli dapat memilih penawaran terbaik.](../../../assets/user-manual/purchasing/compare-alternatives.webp)

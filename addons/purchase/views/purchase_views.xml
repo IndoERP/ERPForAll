@@ -41,7 +41,11 @@
            saved; the technical price travels with the untouched default price so the server can tell it apart
            from a price typed here. -->
       <form string="Order Line">
+        <header>
+          <button name="action_open_purchase_order" type="object" string="Open Order" invisible="not order_id"/>
+        </header>
         <sheet>
+          <field name="order_id" invisible="1"/>
           <field name="purchase_line_warn_msg" readonly="1" invisible="not purchase_line_warn_msg" groups="purchase.group_warning_purchase" feature_group="purchase.group_warning_purchase"/>
           <group>
             <group string="Product and delivery">

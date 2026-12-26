@@ -1470,6 +1470,17 @@ fn only_the_winning_order_can_cancel_its_open_alternatives() {
             .map(|id| id.as_i64().unwrap())
             .collect();
         assert_eq!(ids, BTreeSet::from([winner.ids()[0], placed.ids()[0]]));
+        assert_eq!(result["views"][1][1], "form");
+        let line = winner.related(tx, "order_line").await.unwrap();
+        let Value::Json(parent) = line
+            .call(tx, "action_open_purchase_order", ())
+            .await
+            .unwrap()
+        else {
+            panic!("expected the selected quotation");
+        };
+        assert_eq!(parent["res_model"], "purchase.order");
+        assert_eq!(parent["res_id"], winner.ids()[0]);
     });
 }
 

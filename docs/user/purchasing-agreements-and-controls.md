@@ -66,7 +66,7 @@ To solicit competitive bids from multiple suppliers for the same requirement:
 1. Open a draft RFQ (for example, `PO00023`) and click **Alternative** (or **Create Alternative**).
 2. Choose the **Alternative Vendor** and click **Create Alternative**. With **Copy Products** selected, the new RFQ covers the same purchase request and retains its cost allocation and asset. A blanket order for a different vendor stays on the original RFQ only.
 3. Enter each vendor's quoted unit prices and lead times on their respective RFQs.
-4. Click **Alternatives** to compare current quotations by status, unit price, quantity, currency and expected arrival. Click **Open Order** on a line to review and confirm the winning RFQ.
+4. Click **Alternatives** to compare current quotations by status, unit price, quantity, currency and expected arrival. Open the line, then click **Open Order** on its form to review and confirm the winning RFQ.
 5. Once the order is confirmed, click **Cancel Alternatives** to cancel the other draft and sent quotations in that group. Quotations awaiting approval and confirmed orders keep their status. Cancelled quotations disappear from the comparison.
 
 ![Alternative RFQ comparison displays competing vendor quotes side by side so buyers can select the best offer before confirming.](../assets/user-manual/purchasing/compare-alternatives.webp)
