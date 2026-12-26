@@ -7,7 +7,12 @@ use erp_fields::Decimal;
 use super::prices::{company_country, dec, foreign_pricelist, tax};
 use super::*;
 
-const DISCOUNTS: &str = "sale.group_discount_per_so_line";
+/// Users and settings are only changed with the audit store ready.
+async fn audited(orm: &Orm) -> Transaction {
+    erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap()
+}
 
 async fn create(tx: &mut Transaction, model: &str, vals: RawVals) -> Records {
     let company = xmlid(tx, "base", "main_company").await;
@@ -213,13 +218,12 @@ async fn nothing_to_bill(tx: &mut Transaction, order: &Records) {
     );
 }
 
-/// The main company set up to invoice, with discounts on; its environment comes back.
+/// The main company set up to invoice; its environment comes back.
 async fn billing(tx: &mut Transaction, world: &World) -> erp_sdk::Env {
     let env = tx.env().with_company(world.company).unwrap();
     super::lines::invoice_chart(tx, &env, world.company).await;
     admin(tx).await;
     company_country(tx, world.company).await;
-    set_setting(tx, DISCOUNTS, Value::Bool(true)).await;
     env
 }
 
@@ -413,7 +417,7 @@ fn a_discount_is_billed_and_credited_with_delivered_goods() {
 fn a_percentage_comes_off_the_price_the_customer_sees() {
     run(async {
         let (_db, orm) = cloned_sale().await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = audited(&orm).await;
         let world = world(&mut tx).await;
         billing(&mut tx, &world).await;
         let excluded = tax(&mut tx, world.company, "VAT on top", "11").await;
@@ -464,7 +468,7 @@ fn a_percentage_comes_off_the_price_the_customer_sees() {
 fn a_coupon_takes_the_taxes_of_the_goods() {
     run(async {
         let (_db, orm) = cloned_sale().await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = audited(&orm).await;
         let world = world(&mut tx).await;
         let env = billing(&mut tx, &world).await;
         let vat = tax(&mut tx, world.company, "Default VAT", "10").await;
