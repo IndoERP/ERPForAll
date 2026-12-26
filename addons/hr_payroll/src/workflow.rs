@@ -686,15 +686,19 @@ fn localized_amount(value: &Value) -> Result<(Decimal, Option<Json>)> {
     ))
 }
 
-/// The step that payslip lines are rounded to. Banks pay whole rupiah only, while the rupiah
-/// currency record keeps two decimals.
-pub(crate) async fn pay_rounding(tx: &mut Transaction, currency: &Records) -> Result<Decimal> {
+/// The step that a payslip line is rounded to. Banks pay whole rupiah only, while the rupiah
+/// currency record keeps two decimals; a line outside net pay can hold hours or a ratio.
+pub(crate) async fn pay_rounding(
+    tx: &mut Transaction,
+    currency: &Records,
+    affects_net: bool,
+) -> Result<Decimal> {
     let Cell::Decimal(rounding) = currency.cell(tx, "rounding").await? else {
         return Err(Error::validation(
             "Set currency rounding on this payroll company.",
         ));
     };
-    if currency.cell(tx, "name").await? == Cell::Str("IDR".into()) {
+    if affects_net && currency.cell(tx, "name").await? == Cell::Str("IDR".into()) {
         return Ok(rounding.max(Decimal::ONE));
     }
     Ok(rounding)
@@ -712,8 +716,6 @@ async fn calculate(
     let structures = pay.iter().map(|p| p.structure).collect::<BTreeSet<_>>();
     let company_record = run.env().records("res.company")?.browse([company])?;
     let currency = company_record.related(tx, "currency_id").await?;
-    let rounding = pay_rounding(tx, &currency).await?;
-    let increment = Increment::new(rounding)?;
     let at = date(header, "date_to")?.to_string();
     let mut rules = rows(
         tx,
@@ -871,6 +873,8 @@ async fn calculate(
                 parameter_audit.insert(key, audit);
             }
             let affects = matches!(rule.get("affects_net"), Some(Value::Bool(true)));
+            let rounding = pay_rounding(tx, &currency, affects).await?;
+            let increment = Increment::new(rounding)?;
             let category = optional_id(rule, "category_id")
                 .map(|id| {
                     categories

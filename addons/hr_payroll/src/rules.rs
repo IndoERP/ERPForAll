@@ -161,7 +161,8 @@ impl Preview {
             return Err(Error::validation("Provide a salary formula and a sample."));
         };
         let currency = rule.related(tx, "currency_id").await?;
-        let rounding = pay_rounding(tx, &currency).await?;
+        let affects = rule.cell(tx, "affects_net").await? == Cell::Bool(true);
+        let rounding = pay_rounding(tx, &currency, affects).await?;
         let raw = formula(&source, &sample(&input)?)?;
         let result = Increment::new(rounding)?.quantize(raw, RoundingMode::HalfAwayFromZero)?;
         Ok(Value::Map(
