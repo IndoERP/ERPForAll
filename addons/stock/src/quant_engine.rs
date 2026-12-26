@@ -88,7 +88,7 @@ const PRECISION_USAGE: &str = "Product Unit";
 const MEASURE_PRECISION: u32 = 28;
 /// Location usages whose balances live in the ledger only (1; the reservation-bypass
 /// usages).
-const BYPASS_USAGES: [&str; 4] = ["supplier", "customer", "inventory", "production"];
+pub(crate) const BYPASS_USAGES: [&str; 4] = ["supplier", "customer", "inventory", "production"];
 
 /// The key of one balance: company, product, exact location and the optional lot, package and owner.
 ///

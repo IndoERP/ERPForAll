@@ -14,12 +14,13 @@
 //! quant a serial rule now governs) is refused until the writers of those rows exist (
 //! ); the changes that rewrite nothing go through.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use erp_addon_product::ProductTemplate;
 use erp_sdk::{Operation, prelude::*};
 
 use crate::error::StockError;
+use crate::quant_engine::BYPASS_USAGES;
 
 #[extend(ProductTemplate, addon = "stock")]
 pub struct StockProductTracking {
@@ -192,7 +193,112 @@ impl StockProductTracking {
                 }
             }
         }
-        sup.call(tx, this.as_records(), (vals,)).await
+        if !vals.contains("is_storable") && !vals.contains("type") {
+            return sup.call(tx, this.as_records(), (vals,)).await;
+        }
+        tx.flush().await?;
+        let ids = this.ids();
+        let before = storable_templates(tx, &ids).await?;
+        sup.call(tx, this.as_records(), (vals,)).await?;
+        tx.flush().await?;
+        let after = storable_templates(tx, &ids).await?;
+        check_storable_change(
+            tx,
+            &after.difference(&before).copied().collect::<Vec<_>>(),
+            &before.difference(&after).copied().collect::<Vec<_>>(),
+        )
+        .await
+    }
+}
+
+/// The templates of `ids` that are tracked in inventory.
+async fn storable_templates(tx: &mut Transaction, ids: &[i64]) -> Result<BTreeSet<i64>> {
+    tx.query(
+        "SELECT id::int8 FROM product_template WHERE id = ANY($1) AND is_storable",
+        &[&ids],
+    )
+    .await?
+    .iter()
+    .map(|row| row.try_get(0))
+    .collect::<std::result::Result<_, _>>()
+    .map_err(|e| Error::internal(format!("storable products read: {e}")))
+}
+
+/// Open lines reserve stock only while their product is tracked in inventory, so the switch is
+/// refused while a line or a balance was written under the old value: releasing it later would give
+/// back what was never reserved, or leave a reservation without a line.
+async fn check_storable_change(tx: &mut Transaction, on: &[i64], off: &[i64]) -> Result<()> {
+    for (templates, sql, refusal) in [
+        (
+            on,
+            "SELECT pp.id::int8 FROM product_product pp WHERE pp.id = ANY($1) AND EXISTS ( \
+               SELECT 1 FROM stock_move_line l JOIN stock_location s ON s.id = l.location_id \
+                WHERE l.product_id = pp.id AND l.membership = 'open' AND l.active \
+                  AND l.quantity_product_uom <> 0 AND s.usage <> ALL($2)) ORDER BY pp.id LIMIT 1",
+            "is on open transfers that did not reserve stock for it. Unreserve, finish or cancel those transfers, turn on Track Inventory and check their availability again.",
+        ),
+        (
+            off,
+            "SELECT pp.id::int8 FROM product_product pp WHERE pp.id = ANY($1) AND EXISTS ( \
+               SELECT 1 FROM stock_quant q JOIN stock_location s ON s.id = q.location_id \
+                WHERE q.product_id = pp.id AND s.usage <> ALL($2) \
+                  AND (q.quantity <> 0 OR q.reserved_quantity <> 0)) ORDER BY pp.id LIMIT 1",
+            "has stock on hand or reserved. Finish or cancel its open transfers and count its stock to zero before you stop tracking it in inventory.",
+        ),
+    ] {
+        if templates.is_empty() {
+            continue;
+        }
+        let products = lock_variants(tx, templates).await?;
+        let usages = BYPASS_USAGES.as_slice();
+        if let Some(row) = tx.query(sql, &[&products, &usages]).await?.first() {
+            let id = row
+                .try_get(0)
+                .map_err(|e| Error::internal(format!("storable change read: {e}")))?;
+            let name = product_name(tx, id).await?;
+            return Err(Error::user(format!("{name} {refusal}")));
+        }
+    }
+    Ok(())
+}
+
+/// The variants of `templates`, archived ones included, locked so that a concurrent line or balance
+/// naming one of them retries instead of passing the check unseen.
+async fn lock_variants(tx: &mut Transaction, templates: &[i64]) -> Result<Vec<i64>> {
+    let products = tx
+        .query(
+            "SELECT id::int8 FROM product_product WHERE product_tmpl_id = ANY($1) ORDER BY id",
+            &[&templates],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get(0))
+        .collect::<std::result::Result<Vec<i64>, _>>()
+        .map_err(|e| Error::internal(format!("product variants read: {e}")))?;
+    lock_products(tx, &products).await?;
+    Ok(products)
+}
+
+async fn lock_products(tx: &mut Transaction, products: &[i64]) -> Result<()> {
+    crate::quant_guards::lock_guarded(
+        tx,
+        "SELECT FROM product_product WHERE id = ANY($1) ORDER BY id FOR UPDATE NOWAIT",
+        products,
+        "products",
+    )
+    .await
+}
+
+async fn product_name(tx: &mut Transaction, id: i64) -> Result<String> {
+    match tx
+        .env()
+        .records("product.product")?
+        .browse([id])?
+        .cell(tx, "display_name")
+        .await?
+    {
+        Cell::Str(name) => Ok(name.to_string()),
+        _ => Err(Error::internal(format!("product {id} has no display name"))),
     }
 }
 
@@ -297,13 +403,7 @@ pub async fn check_tracking_change(tx: &mut Transaction, changes: &[TrackingChan
         // rows are locked so a concurrent insert naming them (its foreign-key share lock) retries
         // the check instead of passing it unseen
         tx.flush().await?;
-        crate::quant_guards::lock_guarded(
-            tx,
-            "SELECT FROM product_product WHERE id = ANY($1) ORDER BY id FOR UPDATE NOWAIT",
-            &ids,
-            "products",
-        )
-        .await?;
+        lock_products(tx, &ids).await?;
         let mut counts = BTreeMap::new();
         for row in tx.query(sql, &[&ids]).await? {
             let decode = |e| Error::internal(format!("tracking change read: {e}"));
@@ -312,19 +412,8 @@ pub async fn check_tracking_change(tx: &mut Transaction, changes: &[TrackingChan
             counts.insert(product, count);
         }
         if let Some((&product_id, &count)) = counts.iter().find(|(_, count)| **count > 0) {
-            let name = tx
-                .env()
-                .records("product.product")?
-                .browse(vec![product_id])?
-                .cell(tx, "display_name")
-                .await?;
-            let Cell::Str(product) = name else {
-                return Err(Error::internal(format!(
-                    "product {product_id} has no display name"
-                )));
-            };
             return Err(StockError::TrackingChangeBlocked {
-                product: product.to_string(),
+                product: product_name(tx, product_id).await?,
                 count,
             }
             .into());
