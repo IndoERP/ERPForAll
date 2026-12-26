@@ -33,7 +33,7 @@ use crate::stock_move::StockMove;
 
 /// What a new move takes from its transfer when it does not name it.
 const PICKING_DEFAULTS: &str = "SELECT id, company_id, location_id, location_dest_id, \
-       picking_type_id, partner_id FROM stock_picking WHERE id = ANY($1)";
+       picking_type_id, partner_id, scheduled_date FROM stock_picking WHERE id = ANY($1)";
 
 /// Confirm the draft moves of `$1`: `waiting` behind origin moves, else `confirmed`; today's date
 /// `$2` as reservation date where the operation type reserves at confirmation.
@@ -95,8 +95,9 @@ fn decode(e: impl std::error::Error + Send + Sync + 'static) -> Error {
     Error::db("A stock move or transfer could not be read for confirmation.").with_source(e)
 }
 
-/// Fill the transfer's company, source, destination, operation type and contact into the values
-/// of each new move that names a transfer (or has one as context default) and not the field.
+/// Fill the transfer's company, source, destination, operation type, contact and scheduled date
+/// into the values of each new move that names a transfer (or has one as context default) and not
+/// the field.
 /// One read for all transfers of the call.
 ///
 /// The staged ORM values are flushed first, so a transfer whose header is changed in the same
@@ -129,17 +130,20 @@ pub(crate) async fn fill_from_pickings(
     }
     // a header change staged in the same save (values before the x2many commands) is read here
     tx.flush().await?;
-    let mut rows: HashMap<i64, [Option<i64>; 5]> = HashMap::new();
+    let mut rows: HashMap<i64, ([Option<i64>; 5], Option<DateTime>)> = HashMap::new();
     for row in tx.query(PICKING_DEFAULTS, &[&pickings]).await? {
         rows.insert(
             row.try_get(0).map_err(decode)?,
-            [
-                row.try_get(1).map_err(decode)?,
-                row.try_get(2).map_err(decode)?,
-                row.try_get(3).map_err(decode)?,
-                row.try_get(4).map_err(decode)?,
-                row.try_get(5).map_err(decode)?,
-            ],
+            (
+                [
+                    row.try_get(1).map_err(decode)?,
+                    row.try_get(2).map_err(decode)?,
+                    row.try_get(3).map_err(decode)?,
+                    row.try_get(4).map_err(decode)?,
+                    row.try_get(5).map_err(decode)?,
+                ],
+                row.try_get(6).map_err(decode)?,
+            ),
         );
     }
     const FIELDS: [&str; 5] = [
@@ -151,9 +155,14 @@ pub(crate) async fn fill_from_pickings(
     ];
     for vals in vals_list.iter_mut() {
         // a missing transfer is left to the foreign key
-        let Some(values) = picking_of(vals).and_then(|id| rows.get(&id)) else {
+        let Some((values, scheduled)) = picking_of(vals).and_then(|id| rows.get(&id)) else {
             continue;
         };
+        if let Some(date) = scheduled
+            && !vals.contains("date")
+        {
+            vals.insert("date".into(), Cell::DateTime(*date));
+        }
         for (field, value) in FIELDS.into_iter().zip(values) {
             if let Some(id) = value
                 && !vals.contains(field)

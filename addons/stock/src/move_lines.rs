@@ -193,7 +193,12 @@ fn validate_lot_defaults(env: &Env) -> Result<()> {
     Ok(())
 }
 
-async fn guard_lines(tx: &mut Transaction, lines: &[i64], allow_staged: bool) -> Result<()> {
+/// Refuse done lines, and the lines of a scanned handling unit unless `allow_staged`.
+pub(crate) async fn guard_lines(
+    tx: &mut Transaction,
+    lines: &[i64],
+    allow_staged: bool,
+) -> Result<()> {
     let rows = tx.query(LINE_GUARDS, &[&lines]).await?;
     let counts = rows
         .first()
@@ -499,16 +504,12 @@ pub(crate) async fn create_lines(
     let roots = lock_move_roots(tx, &moves, &[]).await?;
     crate::trade_steps::guard_ready(tx, &roots).await?;
     let rows = read_moves(tx, &moves).await?;
-    let use_putaway = vals_list
+    let configured = if vals_list
         .iter()
         .any(|line| !line.contains("location_dest_id"))
-        && erp_addon_base::feature_gate::group_enabled(tx, crate::features::LOCATIONS).await?;
-    let configured = if use_putaway {
+    {
         let destinations: Vec<_> = rows.values().map(|m| m.location_dest_id).collect();
-        tx.query(
-            "SELECT location_in_id FROM stock_putaway_rule WHERE active AND location_in_id=ANY($1)              UNION SELECT id FROM stock_location WHERE id=ANY($1) AND storage_category_id IS NOT NULL",
-            &[&destinations],
-        ).await?.iter().map(|r|r.try_get::<_,i64>(0)).collect::<std::result::Result<BTreeSet<_>, _>>().map_err(decode)?
+        crate::putaway::suggesting(tx, &destinations).await?
     } else {
         BTreeSet::new()
     };
@@ -568,23 +569,16 @@ pub(crate) async fn create_lines(
             Some(Cell::Decimal(q)) => *q,
             _ => Decimal::ZERO,
         };
-        let load = crate::putaway::Load::read(
+        let chosen = crate::putaway::suggest(
             tx,
             row.company_id,
             row.product_id,
+            row.location_dest_id,
             qty,
             vals.get("result_package_id").and_then(cell_id),
-            None,
+            &mut planned,
         )
         .await?;
-        let chosen =
-            crate::putaway::resolve(tx, row.company_id, row.location_dest_id, &load, &planned)
-                .await?
-                .location;
-        planned
-            .entry((row.company_id, chosen))
-            .or_default()
-            .push(load);
         vals.insert("location_dest_id".into(), Cell::Id(chosen));
     }
     let created = sup.call(tx, records, (vals_list,)).await?;

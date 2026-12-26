@@ -301,10 +301,18 @@ work. A transfer without a draft move is refused by name. A make-to-order move (
 an order) is refused until the procurement engine exists. `action_assign` confirms draft transfers first.
 
 A new move that names a transfer (or has `default_picking_id` in the context) takes the transfer's company,
-source, destination, operation type and contact when its values do not name them, so a client sends only the
-product and the demand; the product's unit is filled the same way (and proposed by the `product_id` onchange).
+source, destination, operation type, contact and scheduled date when its values do not name them, so a client
+sends only the product and the demand; the product's unit is filled the same way (and proposed by the `product_id` onchange).
 The transfer's values are read after the ORM's pending writes are flushed, so a row added in the same save that
 changes the transfer's header takes the new header.
+
+A `write` of the transfer's source, destination, operation type, contact or scheduled date also reaches its open
+moves that still hold the old value (`addons/stock/src/header_follow.rs`). A move with its own value keeps it, except
+that no move is due before its transfer. Lines follow: stock reserved outside the new source is released and reserved
+again below it in one engine call, and arriving lines take the new destination or its putaway bin, unless they
+already point inside it. The write is refused, with nothing changed, when goods were already picked from the old
+source, when the transfer is a step of a warehouse route or a backorder, and when another open transfer is linked
+through the old location and the new one is not inside it.
 
 <a id="validation"></a>
 ## Validation

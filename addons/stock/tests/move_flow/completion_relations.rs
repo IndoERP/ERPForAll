@@ -77,30 +77,7 @@ async fn consigned_receipt_uses_its_owner_only_for_unassigned_details() {
 async fn automatic_putaway_uses_the_final_rule_and_keeps_the_manual_destination() {
     let f = fixture().await;
     let mut tx = f.h.begin().await.unwrap();
-    // This schema-only fixture needs the same feature switch as an installed warehouse using bins.
-    let mut groups = Vec::new();
-    for (module, key) in [
-        ("base", "group_user"),
-        ("stock", "group_stock_multi_locations"),
-    ] {
-        let gid: i64 = tx.query(
-            "INSERT INTO res_groups(name) VALUES(jsonb_build_object('en_US',$1::text)) RETURNING id::bigint",
-            &[&key],
-        ).await.unwrap()[0].get(0);
-        tx.execute(
-            "INSERT INTO ir_model_data(module,name,model,res_id) VALUES($1,$2,'res.groups',$3)",
-            &[&module, &key, &gid],
-        )
-        .await
-        .unwrap();
-        groups.push(gid);
-    }
-    tx.execute(
-        "INSERT INTO res_groups_implied_rel(gid,hid) VALUES($1,$2)",
-        &[&groups[0], &groups[1]],
-    )
-    .await
-    .unwrap();
+    enable_locations(&mut tx).await;
     let mut bins = Vec::new();
     for label in ["Original shelf", "Replacement shelf"] {
         bins.push(

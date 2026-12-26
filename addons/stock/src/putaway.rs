@@ -435,6 +435,48 @@ pub(super) async fn resolve(
     })
 }
 
+/// The locations of `destinations` where arriving goods get a suggested bin: those with an active
+/// putaway rule or a storage category, once the warehouse works with several locations.
+pub(super) async fn suggesting(
+    tx: &mut Transaction,
+    destinations: &[i64],
+) -> Result<BTreeSet<i64>> {
+    if destinations.is_empty()
+        || !erp_addon_base::feature_gate::group_enabled(tx, crate::features::LOCATIONS).await?
+    {
+        return Ok(BTreeSet::new());
+    }
+    tx.query(
+        "SELECT location_in_id FROM stock_putaway_rule WHERE active AND location_in_id=ANY($1) \
+         UNION SELECT id FROM stock_location WHERE id=ANY($1) AND storage_category_id IS NOT NULL",
+        &[&destinations],
+    )
+    .await?
+    .iter()
+    .map(|r| r.try_get(0))
+    .collect::<std::result::Result<_, _>>()
+    .map_err(db_err)
+}
+
+/// The bin for `quantity` of `product` arriving at `arriving`, noted in `planned` for the next
+/// line of the same call.
+pub(super) async fn suggest(
+    tx: &mut Transaction,
+    company: i64,
+    product: i64,
+    arriving: i64,
+    quantity: Decimal,
+    package: Option<i64>,
+    planned: &mut Planned,
+) -> Result<i64> {
+    let load = Load::read(tx, company, product, quantity, package, None).await?;
+    let bin = resolve(tx, company, arriving, &load, planned)
+        .await?
+        .location;
+    planned.entry((company, bin)).or_default().push(load);
+    Ok(bin)
+}
+
 /// Re-evaluate against the actual product-unit quantity and package, including lines packed
 /// after the initial suggestion. A category write fence serializes different lots competing
 /// for the same physical capacity under repeatable read.

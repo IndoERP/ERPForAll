@@ -16,6 +16,8 @@ mod completion_relations;
 mod detail_moves;
 #[path = "move_flow/detail_save.rs"]
 mod detail_save;
+#[path = "move_flow/header_follow.rs"]
+mod header_follow;
 #[path = "move_flow/lot_selection.rs"]
 mod lot_selection;
 #[path = "move_flow/operation_controls.rs"]
@@ -146,6 +148,34 @@ async fn location(tx: &mut Transaction, name: &str, usage: &str) -> i64 {
             .set_cell("usage", text(usage)),
     )
     .await
+}
+
+/// Let every user work with several locations, as the Inventory setting does on an installed
+/// database (this schema-only fixture has no groups).
+async fn enable_locations(tx: &mut Transaction) {
+    let mut groups = Vec::new();
+    for (module, key) in [
+        ("base", "group_user"),
+        ("stock", "group_stock_multi_locations"),
+    ] {
+        let gid: i64 = tx.query(
+            "INSERT INTO res_groups(name) VALUES(jsonb_build_object('en_US',$1::text)) RETURNING id::bigint",
+            &[&key],
+        ).await.unwrap()[0].get(0);
+        tx.execute(
+            "INSERT INTO ir_model_data(module,name,model,res_id) VALUES($1,$2,'res.groups',$3)",
+            &[&module, &key, &gid],
+        )
+        .await
+        .unwrap();
+        groups.push(gid);
+    }
+    tx.execute(
+        "INSERT INTO res_groups_implied_rel(gid,hid) VALUES($1,$2)",
+        &[&groups[0], &groups[1]],
+    )
+    .await
+    .unwrap();
 }
 
 async fn fixture() -> Fixture {

@@ -44,7 +44,7 @@ use crate::move_lines::{
 };
 use crate::move_units::{product_units, snapshots};
 use crate::picking::StockPicking;
-use crate::quant_engine::QuantError;
+use crate::quant_engine::{QuantError, QuantKey};
 use crate::warehouse_setup::without_defaults;
 
 /// The moves of `$1` that may reserve, in the order they reserve:
@@ -346,8 +346,23 @@ pub(crate) async fn assign_moves(
     tx: &mut Transaction,
     moves: &[i64],
 ) -> Result<()> {
+    assign_moves_from(records, tx, moves, HashMap::new()).await
+}
+
+/// [`assign_moves`] with the reservations `nets` the caller already took off its lines, given back
+/// in the same engine call.
+///
+/// # Errors
+///
+/// As [`assign_moves`].
+pub(crate) async fn assign_moves_from(
+    records: &Records,
+    tx: &mut Transaction,
+    moves: &[i64],
+    mut nets: HashMap<QuantKey, Decimal>,
+) -> Result<()> {
     if moves.is_empty() {
-        return Ok(());
+        return apply_reserved(tx, nets, true).await;
     }
     tx.flush().await?;
     let roots = lock_move_roots(tx, moves, &[]).await?;
@@ -444,6 +459,7 @@ pub(crate) async fn assign_moves(
     }
     let touched: Vec<i64> = candidates.iter().map(|c| c.id).collect();
     if takes.is_empty() {
+        apply_reserved(tx, nets, true).await?;
         recompute_states(tx, &touched).await?;
         return notify(records, tx, &touched, &roots).await;
     }
@@ -485,7 +501,6 @@ pub(crate) async fn assign_moves(
         }
     }
     let grown: Vec<i64> = grow.keys().copied().collect();
-    let mut nets = HashMap::new();
     reservation_changes(tx, &grown, Decimal::NEGATIVE_ONE, &mut nets).await?;
     if !grown.is_empty() {
         let adds: Vec<String> = grow.values().map(Decimal::to_string).collect();
