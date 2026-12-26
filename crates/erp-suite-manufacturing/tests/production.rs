@@ -767,11 +767,12 @@ fn food_batch_traces_input_and_finished_lots_and_rejects_expired_stock() {
     });
 }
 
-/// A warehouse that holds 100 of each of two components, and a manager of its company.
+/// A warehouse that holds 100 of each of two components, a manager of its company and an operator.
 struct Plant {
     _db: erp_testkit::TestDb,
     orm: erp_orm::Orm,
     admin: i64,
+    operator: i64,
     company: i64,
     warehouse: i64,
     bin: i64,
@@ -796,6 +797,28 @@ async fn plant() -> Plant {
     let bin: i64 = ware[0].get(1);
     let inputs = [item(&mut tx, "Syrup").await, item(&mut tx, "Flavour").await];
     let output = item(&mut tx, "Lemonade").await;
+    let mut groups = Vec::new();
+    for (module, name) in [("base", "group_user"), ("mrp", "group_mrp_operator")] {
+        groups.push(erp_fields::RecId::from_real(xid(&mut tx, module, name).await).unwrap());
+    }
+    let operator = create(
+        &mut tx,
+        "res.users",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Bottling operator".into()))
+            .set_cell("login", Cell::Str("bottling".into()))
+            .set_cell("company_id", Cell::Id(company))
+            .set_commands(
+                "company_ids",
+                [erp_orm::Command::link(
+                    erp_fields::RecId::from_real(company).unwrap(),
+                )],
+            )
+            .set_commands("group_ids", [erp_orm::Command::set(groups)]),
+    )
+    .await
+    .int()
+    .unwrap();
     let stock = inputs.map(|product| {
         QuantChange::new(
             QuantKey::new(company, product, bin),
@@ -810,6 +833,7 @@ async fn plant() -> Plant {
         _db: db,
         orm,
         admin,
+        operator,
         company,
         warehouse: ware[0].get(0),
         bin,
@@ -820,10 +844,11 @@ async fn plant() -> Plant {
 
 impl Plant {
     async fn begin(&self) -> Transaction {
-        self.orm
-            .begin(UserId::new(self.admin).unwrap())
-            .await
-            .unwrap()
+        self.begin_as(self.admin).await
+    }
+
+    async fn begin_as(&self, user: i64) -> Transaction {
+        self.orm.begin(UserId::new(user).unwrap()).await.unwrap()
     }
 
     /// A published bill for `base` units, with an optional operation. Components are given as
@@ -1282,5 +1307,101 @@ fn a_production_transfer_is_reversed_on_its_order_and_not_with_a_stock_return() 
         assert_eq!(number(&mut tx, &order, "produced_qty").await, 6.into());
         assert_eq!(state(&mut tx, &order).await, "progress");
         assert_eq!(plant.on_hand(&mut tx, plant.output).await, 6.into());
+    });
+}
+
+#[test]
+fn a_manager_posts_more_output_than_planned_with_a_reason() {
+    common::run(|| async {
+        let plant = plant().await;
+        let mut tx = plant.begin().await;
+        let [syrup, _] = plant.inputs;
+        let bom = plant
+            .bill(&mut tx, 1, &[(syrup, "2", "variable", "backflush")], None)
+            .await;
+        let order = plant.draft(&mut tx, &bom, "2").await;
+        order
+            .call::<(), ()>(&mut tx, "action_release", ())
+            .await
+            .unwrap();
+        let line = material(&mut tx, &order, plant.output).await.int().unwrap();
+        let scanned = tx
+            .savepoint(async |tx| {
+                order
+                    .call::<_, i64>(
+                        tx,
+                        "record_event",
+                        (
+                            "extra".to_owned(),
+                            "produce".to_owned(),
+                            line,
+                            "3".to_owned(),
+                            None::<i64>,
+                        ),
+                    )
+                    .await
+            })
+            .await
+            .unwrap_err();
+        assert!(scanned.to_string().contains("manager"), "{scanned}");
+        tx.commit().await.unwrap();
+
+        let reason = Some("Less loss in the filter");
+        let mut shift = plant.begin_as(plant.operator).await;
+        let seen = order.with_env(shift.env());
+        let refused = post(
+            &mut shift,
+            &seen,
+            "produce",
+            plant.output,
+            "3",
+            None,
+            reason,
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.to_string().contains("role"), "{refused}");
+        shift.rollback().await.unwrap();
+
+        let mut tx = plant.begin().await;
+        let order = order.with_env(tx.env());
+        let output = post(&mut tx, &order, "produce", plant.output, "3", None, reason)
+            .await
+            .unwrap();
+        assert_eq!(number(&mut tx, &order, "produced_qty").await, 3.into());
+        assert_eq!(state(&mut tx, &order).await, "produced");
+        // The extra bottle came out of the planned syrup.
+        let used = material(&mut tx, &order, syrup).await;
+        assert_eq!(number(&mut tx, &used, "done_qty").await, 4.into());
+        let issue: i64 = tx
+            .query(
+                "SELECT id FROM mrp_event WHERE trigger_event_id=$1",
+                &[&output],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let refused = post(&mut tx, &order, "unbuild", syrup, "1", Some(issue), reason)
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("finished output"), "{refused}");
+        post(
+            &mut tx,
+            &order,
+            "unbuild",
+            plant.output,
+            "1",
+            Some(output),
+            reason,
+        )
+        .await
+        .unwrap();
+        assert_eq!(state(&mut tx, &order).await, "produced");
+        order
+            .call::<(), ()>(&mut tx, "action_close", ())
+            .await
+            .unwrap();
+        assert_eq!(plant.on_hand(&mut tx, plant.output).await, 2.into());
+        assert_eq!(plant.on_hand(&mut tx, syrup).await, 96.into());
     });
 }

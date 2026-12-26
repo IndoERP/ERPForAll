@@ -202,7 +202,7 @@ pub struct BomLine {
 }
 
 #[model(name="mrp.production", description="Manufacturing Order", rec_name="name", order="id desc",company_access=direct(field="company_id",branch="exact",empty="deny"),
-constraints=[("_qty","CHECK(quantity>0 AND produced_qty BETWEEN 0 AND quantity)","Output must be within the order quantity.")],
+constraints=[("_qty","CHECK(quantity>0 AND produced_qty>=0)","The order quantity must be positive.")],
 )]
 pub struct Production {
     #[field(char, string = "Components", compute = "_compute_availability")]
