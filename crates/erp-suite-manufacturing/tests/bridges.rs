@@ -278,6 +278,7 @@ fn a_control_point_stays_with_its_operation_in_a_new_revision() {
         .await
         .unwrap();
         setup.commit().await.unwrap();
+        drop(setup);
         let orm = policy_orm(&db, &bootstrap).await;
         let user = UserId::new(admin).unwrap();
         let mut tx = orm.begin(user).await.unwrap();
@@ -341,6 +342,7 @@ fn a_control_point_stays_with_its_operation_in_a_new_revision() {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        drop(tx);
         let mut manager = orm.begin(SUPERUSER_ID).await.unwrap();
         let point = |operation: i64| {
             RawVals::new()
@@ -351,6 +353,7 @@ fn a_control_point_stays_with_its_operation_in_a_new_revision() {
         };
         create(&mut manager, "quality.point", point(routing[1])).await;
         manager.commit().await.unwrap();
+        drop(manager);
 
         // Revision B replaces revision A, and a draft C is prepared from B.
         let mut tx = orm.begin(user).await.unwrap();
@@ -445,6 +448,7 @@ fn a_control_point_stays_with_its_operation_in_a_new_revision() {
             .unwrap();
         assert_eq!(state(&mut tx, &order, "state").await, "produced");
         tx.commit().await.unwrap();
+        drop(tx);
 
         // An upgrade links the revisions that were made before. Where the control point was made
         // again for revision B, that one goes on to revision C and revision A keeps its own.
