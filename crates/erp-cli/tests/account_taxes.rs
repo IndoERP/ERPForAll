@@ -408,10 +408,31 @@ async fn defaults() {
         )
         .await
         .unwrap();
-    company_record
-        .related(&mut tx, "partner_id")
+    // neither the company nor its address has a country: the message says where to set it
+    let partner = company_record.related(&mut tx, "partner_id").await.unwrap();
+    partner
+        .write(&mut tx, RawVals::new().set_cell("country_id", Cell::Null))
         .await
-        .unwrap()
+        .unwrap();
+    let nowhere = taxes.clone();
+    let error = tx
+        .savepoint(async move |tx| {
+            nowhere
+                .create(
+                    tx,
+                    vec![RawVals::new().set_cell("name", text("Country fallback"))],
+                )
+                .await
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Validation, "{error}");
+    assert_eq!(
+        error.message(),
+        "Choose the country of this tax. New taxes take it from the company: set the Fiscal \
+         country in Accounting > Configuration > Settings > Configure company accounting."
+    );
+    partner
         .write(
             &mut tx,
             RawVals::new().set_cell("country_id", Cell::Id(country)),
