@@ -46,7 +46,8 @@ fn compare(model: &str, term: &Json, facts: Option<&Json>) -> Result<bool> {
     let order = match (model, field.as_str()) {
         ("account.move", "move_type") if matches!(op.as_str(), "=" | "!=") => {
             let Some(
-                expected @ ("entry" | "out_invoice" | "out_refund" | "in_invoice" | "in_refund"),
+                expected @ ("entry" | "out_invoice" | "out_refund" | "out_receipt" | "in_invoice"
+                | "in_refund" | "in_receipt"),
             ) = value.as_str()
             else {
                 return Err(Error::validation(
@@ -151,6 +152,22 @@ mod tests {
             }
             assert_eq!(steps, expected);
         }
+        Ok(())
+    }
+    #[test]
+    fn receipts_are_document_types_of_their_own() -> Result<()> {
+        let rule = |kind: &str| {
+            json!([
+                ["move_type", "=", kind],
+                ["company_amount", ">=", 50_000_000]
+            ])
+        };
+        for (kind, other) in [("in_receipt", "in_invoice"), ("out_receipt", "out_invoice")] {
+            let facts = json!({"move_type":kind,"company_amount":"50000000"});
+            assert!(matches("account.move", &rule(kind), Some(&facts))?);
+            assert!(!matches("account.move", &rule(other), Some(&facts))?);
+        }
+        assert!(matches("account.move", &rule("receipt"), None).is_err());
         Ok(())
     }
     #[test]

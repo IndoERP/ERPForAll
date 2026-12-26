@@ -4,7 +4,9 @@ import { MessageServices, type WidgetEnvironment } from "@erpforall/client";
 import { conditionField } from "../src/condition-field.js";
 
 test.each([
-  ["action_post", "applies_when", ["move_type", "=", "out_refund"], "Document type"],
+  ["action_post", "applies_when", ["move_type", "=", "out_refund"], "Customer Credit Note"],
+  ["action_post", "applies_when", ["move_type", "=", "in_receipt"], "Purchase Receipt"],
+  ["action_post", "applies_when", ["move_type", "=", "out_receipt"], "Sales Receipt"],
   ["action_post", "include_when", ["company_amount", ">=", 10000000], "Amount in company currency"],
   ["button_confirm", "include_when", ["company_amount", ">=", 50000000], "Amount in company currency"],
   ["action_confirm", "include_when", ["discount", ">=", 15], "Highest line or effective discount (%)"],
