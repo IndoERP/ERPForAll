@@ -271,7 +271,8 @@ async fn ordinary_rates() {
         // documents of that day convert at it
         let env = tx.env().with_company(company).unwrap();
         let home = env.records("res.company").unwrap();
-        let home = home.browse([w.company]).unwrap();
+        // The branch uses the same currency but its manager cannot read the parent company.
+        let home = home.browse([company]).unwrap();
         let home = home.related(&mut tx, "currency_id").await.unwrap();
         let foreign = env.records("res.currency").unwrap();
         let (amount, _): (Decimal, String) = foreign

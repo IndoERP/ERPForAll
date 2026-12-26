@@ -1474,7 +1474,8 @@ async fn partner_ledger_unreconciled() {
     let firm = partner(&mut tx, "Historical customer").await;
     let p = partner(&mut tx, "Historical customer - Finance").await;
     let below = RawVals::new().set_cell("parent_id", Cell::Id(firm));
-    let contacts = tx.env().records("res.partner").unwrap();
+    let company = tx.env().with_company(f.company).unwrap();
+    let contacts = company.records("res.partner").unwrap();
     contacts
         .browse([p])
         .unwrap()
@@ -1489,8 +1490,6 @@ async fn partner_ledger_unreconciled() {
     let invoice = items_on(&mut tx, &[&invoice], ar.0).await;
     let first = items_on(&mut tx, &[&first], ar.0).await;
     let second = items_on(&mut tx, &[&second], ar.0).await;
-    // Matching is done in the company, as a user of that company does it.
-    let company = tx.env().with_company(f.company).unwrap();
     for payment in [&first, &second] {
         try_call(
             &invoice.union(payment).unwrap().with_env(company.clone()),
