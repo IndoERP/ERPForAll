@@ -788,12 +788,15 @@ fn refuse_tax_rate(env: &Env, vals: &RawVals) -> Result<()> {
 }
 
 /// Gives the posted invoices of `items` the last due date of their receivable or payable items, as
-/// the sync does for drafts.
+/// the sync does for drafts. Without dated items, keep the due date agreed under payment
+/// terms. On a plain invoice, clearing the only manual date restores the invoice day.
 async fn show_last_due_date(tx: &mut Transaction, items: &Records) -> Result<()> {
     tx.flush().await?;
     let rows = tx
         .query(
-            "SELECT m.id::int8, COALESCE(MAX(l.date_maturity), m.invoice_date, m.date) \
+            "SELECT m.id::int8, COALESCE(MAX(l.date_maturity), \
+                    CASE WHEN m.invoice_payment_term_id IS NOT NULL THEN m.invoice_date_due END, \
+                    m.invoice_date, m.date) \
              FROM account_move m \
              JOIN account_move_line l ON l.move_id = m.id AND l.display_type = 'payment_term' \
              WHERE m.state = 'posted' AND m.move_type = ANY($2::text[]) \

@@ -455,6 +455,15 @@ async fn missing_maturity(tx: &mut Transaction) -> Result<()> {
         .write(tx, RawVals::new().set_cell("date_maturity", Cell::Null))
         .await?;
 
+    // Removing the item dates does not turn a term invoice into an immediate one.
+    let moves = books.env.records("account.move")?.browse([late, future])?;
+    assert_eq!(
+        moves.cells(tx, "invoice_date_due").await?,
+        vec![
+            Cell::Date(Date::from_days(books.today.days() - 40)),
+            Cell::Date(Date::from_days(books.today.days() + 50)),
+        ]
+    );
     let (report, f) = followup(tx, &books, pid).await?;
     assert_eq!(f.total_due, dec("200"));
     assert_eq!(f.total_overdue, dec("100"));
