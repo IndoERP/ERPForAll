@@ -97,7 +97,7 @@ Use the [financial report walkthrough](workspace.md#check-a-financial-report) to
 
 ### Enter an exchange rate
 
-Open the foreign currency under **Settings → Currencies** and add a dated rate. The rate is foreign units per unit of company currency. For example, with IDR as company currency and 16,000 IDR per USD, enter 0.0000625 for USD. Save, reopen the rate and check a demo conversion for the same date.
+An Accounting manager opens **Accounting → More → Configuration → Exchange Rates**, chooses **New**, selects the foreign currency and enters the value of one unit in company currency with the first day it is valid, for example 16,000 for USD with IDR as company currency. An administrator can also open the foreign currency under **Settings → Reference Data → Currencies** and add a dated rate there. That rate is foreign units per unit of company currency. For example, with IDR as company currency and 16,000 IDR per USD, enter 0.0000625 for USD. Save, reopen the rate and check a demo conversion for the same date.
 
 ### Map a tax with a fiscal position
 

@@ -682,7 +682,8 @@ impl RateBook {
             } else {
                 format!(
                     "No exchange rate is defined for currency {} for company {} on {}. Add a \
-                     rate for this currency first.",
+                     rate for this currency first, under Accounting > Configuration > Exchange \
+                     Rates or Settings > Reference Data > Currencies.",
                     entry.code, self.company_id, self.date
                 )
             })

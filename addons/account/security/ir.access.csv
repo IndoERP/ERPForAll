@@ -20,6 +20,7 @@ access_account_tax_group_manager,account.tax_group.manager,model_account_tax_gro
 access_account_tax_repartition_line_user,account.tax_repartition_line.user,model_account_tax_repartition_line,base.group_user,r,
 access_account_tax_repartition_line_manager,account.tax_repartition_line.manager,model_account_tax_repartition_line,account.group_account_manager,crud,
 access_currency_rate_tax_user,Enter tax exchange rates,base.model_res_currency_rate,account.group_account_user,crud,"[('rate_type_id.code', '=', 'tax'), ('company_id', '!=', False)]"
+access_currency_rate_spot_manager,Enter ordinary exchange rates,base.model_res_currency_rate,account.group_account_manager,cru,"[('rate_type_id.code', '=', 'spot'), ('company_id', '!=', False)]"
 access_account_fiscal_position_user,account.fiscal.position.user,model_account_fiscal_position,base.group_user,r,
 access_account_fiscal_position_manager,account.fiscal.position.manager,model_account_fiscal_position,account.group_account_manager,crud,
 access_account_fiscal_position_tax_user,account.fiscal.position.tax.user,model_account_fiscal_position_tax,base.group_user,r,

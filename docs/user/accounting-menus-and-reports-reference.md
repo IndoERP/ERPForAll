@@ -122,6 +122,7 @@ Available when **Group Consolidation** is enabled in Accounting Settings:
 | **Fiscal Periods** | Review the accounting periods of each fiscal year and whether the lock dates closed them |
 | **Ledgers** | Configure statutory and parallel management reporting ledgers (for example, `Management Reporting`). Choose the ledger of a journal before its first entry: a journal with posted entries stays in its ledger |
 | **Taxes** & **Tax groups** | Maintain percentage/fixed VAT, withholding, and sales/purchase tax rules and invoice display groupings |
+| **Exchange Rates** | Enter the ordinary (spot) exchange rates of the company, for documents, payments and expenses in another currency. Only an Accounting manager sees this menu |
 | **Tax Exchange Rates** | Enter the exchange rates that the tax authority publishes, for taxes calculated at the tax rate |
 | **Fiscal Positions** | Map domestic taxes and accounts to export, tax-exempt, or regional equivalents |
 | **Payment Terms** | Configure due-date rules and multi-installment schedules |
