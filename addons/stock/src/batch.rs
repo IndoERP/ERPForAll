@@ -1116,6 +1116,11 @@ impl StockPickingBatch {
                     Err(error) if is_user_facing(error.kind()) => {
                         ("error", bounded(error.message()))
                     }
+                    // Picking order need not match product and location order.
+                    // The savepoint restored this transfer. Keep the earlier
+                    // results and start this one with fresh locks next time.
+                    // Never defer a failure on the first transfer indefinitely.
+                    Err(error) if !results.is_empty() && crate::quant_engine::is_lock_order_error(&error) => break,
                     Err(error) => return Err(error),
                 }
             };

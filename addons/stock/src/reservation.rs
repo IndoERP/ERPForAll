@@ -46,7 +46,7 @@ use crate::move_lines::{
 };
 use crate::move_units::{product_units, snapshots};
 use crate::picking::StockPicking;
-use crate::quant_engine::{QuantError, QuantKey};
+use crate::quant_engine::QuantKey;
 use crate::warehouse_setup::without_defaults;
 
 /// The moves of `$1` that may reserve, in the order they reserve:
@@ -714,14 +714,7 @@ pub(crate) async fn assign_in_order(
         .savepoint(async |tx| assign_moves(records, tx, moves).await)
         .await;
     match reserved {
-        Err(error)
-            if matches!(
-                std::error::Error::source(&error).and_then(|cause| cause.downcast_ref()),
-                Some(QuantError::LockOrder { .. })
-            ) =>
-        {
-            Ok(())
-        }
+        Err(error) if crate::quant_engine::is_lock_order_error(&error) => Ok(()),
         other => other,
     }
 }

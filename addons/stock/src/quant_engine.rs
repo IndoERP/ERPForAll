@@ -565,6 +565,14 @@ impl fmt::Display for QuantError {
 
 impl std::error::Error for QuantError {}
 
+/// A later engine call would take a key below the transaction's highest held key.
+pub(crate) fn is_lock_order_error(error: &Error) -> bool {
+    matches!(
+        std::error::Error::source(error).and_then(|cause| cause.downcast_ref()),
+        Some(QuantError::LockOrder { .. })
+    )
+}
+
 impl From<QuantError> for Error {
     fn from(error: QuantError) -> Self {
         let message = error.to_string();

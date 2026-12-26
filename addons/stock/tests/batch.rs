@@ -715,6 +715,52 @@ async fn confirming_starts_the_batch_and_its_draft_transfers() {
     assert_eq!(picking_batch(&mut tx, late).await, None);
 }
 
+/// The first receipt needs the higher balance key. A worker retry must
+/// neither discard that receipt nor count the interrupted one as finished.
+#[tokio::test]
+async fn validation_resumes_in_a_fresh_transaction_for_a_lower_stock_key() {
+    let f = fixture().await;
+    let mut tx = f.h.begin().await.unwrap();
+    let higher = product(&mut tx, f.company, "Q", true).await;
+    assert!(higher > f.p);
+    let first = f.picking(&mut tx, f.receipt_type, f.vendor, f.l).await;
+    f.move_in(&mut tx, Some(first), higher, f.vendor, f.l, "2").await;
+    f.confirm(&mut tx, first).await;
+    let second = f.transfer(&mut tx, true, "3").await;
+    let batch = f.batch(&mut tx).await.unwrap();
+    f.add(&mut tx, batch, &[first, second]).await.unwrap();
+    f.call_batch(&mut tx, batch, "action_confirm").await.unwrap();
+    f.call_batch(&mut tx, batch, "action_done").await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let mut tx = f.h.begin().await.unwrap();
+    let part = f.step(&mut tx, batch, 1).await;
+    assert!(!part.finished);
+    assert_eq!((part.processed, part.remaining), (1, Some(1)));
+    assert_eq!(results(&mut tx, batch, 1).await, vec![(first, "done".into(), None)]);
+    assert_ne!(picking_state(&mut tx, second).await, "done");
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let mut tx = f.h.begin().await.unwrap();
+    let rest = f.step(&mut tx, batch, 1).await;
+    assert!(rest.finished);
+    assert_eq!(rest.processed, 1);
+    assert_eq!(f.step(&mut tx, batch, 1).await.processed, 0);
+    assert_eq!(batch_row(&mut tx, batch).await.0, "done");
+    assert_eq!(
+        results(&mut tx, batch, 1).await,
+        vec![(first, "done".into(), None), (second, "done".into(), None)]
+    );
+    let stock = tx.query(
+        "SELECT product_id, quantity FROM stock_quant WHERE company_id=$1 AND location_id=$2 ORDER BY product_id",
+        &[&f.company, &f.l],
+    ).await.unwrap();
+    let balances: Vec<(i64, Decimal)> = stock.iter().map(|r| (r.get(0), r.get(1))).collect();
+    assert_eq!(balances, [(f.p, dec("3")), (higher, dec("2"))]);
+}
+
 /// Validation goes chunk by chunk: each transfer has its own result, a failing transfer stays in
 /// the batch with its message, a transfer without reserved quantity leaves it, and a repeated
 /// chunk of a finished run does nothing.

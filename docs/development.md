@@ -590,7 +590,8 @@ menu under Operations and an Add to Batch button on the transfer form. Every bat
 - Validate does not run in one transaction. It queues the job `stock.batch_validate`; each chunk validates up to
   `stock.batch_validate_chunk` transfers (system parameter, default 20, from 1 to 500; one receipt at a time with
   Inventory Accounting), every transfer in its own savepoint, and writes one result row per transfer and run (`stock.picking.batch.result`: done, failed with the reason,
-  or removed from the batch when nothing is reserved). A failed transfer stays in the batch; Validate again retries it
+  or removed from the batch when nothing is reserved). If the next transfer would take a stock balance lock out of order,
+  the worker saves completed results and resumes with that transfer in a new transaction. A failed transfer stays in the batch. Validate again retries it
   as a new run. While a live job holds the batch, nothing joins, cancels or validates it again; if the job is gone, the
   batch is free again.
 - `batch_id` of a transfer, and the status and transfer list of a batch, are written by the batch actions only. The type
