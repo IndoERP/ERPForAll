@@ -443,25 +443,53 @@ impl Config {
     }
 }
 
+async fn session(orm: &erp_orm::Orm, user: i64, company: i64) -> Transaction {
+    orm.begin_with(
+        UserId::new(user).unwrap(),
+        Context::new().with_company_id(company),
+    )
+    .await
+    .unwrap()
+}
+
 async fn stock_fixture() -> (erp_testkit::TestDb, Config, Transaction) {
+    let (db, f, orm, [operator, _]) = stock_users().await;
+    let tx = session(&orm, operator, f.company).await;
+    (db, f, tx)
+}
+
+/// One stock item, a user who does the daily work and an accounting manager who approves it.
+async fn stock_users() -> (erp_testkit::TestDb, Config, erp_orm::Orm, [i64; 2]) {
     let (db, initial) = installed(&["valuation", "purchase_stock"], false).await;
     let mut tx = erp_testkit::begin_audited_fixture(&initial, SUPERUSER_ID)
         .await
         .unwrap();
     let f = Config::setup(&mut tx).await;
-    let tx = operate(&db, &initial, tx, f.company).await;
-    (db, f, tx)
+    let (orm, users) = commit_users(&db, &initial, tx, f.company).await;
+    (db, f, orm, users)
 }
 
 /// Commit the fixture and go on as a user of the warehouse.
 async fn operate(
     db: &erp_testkit::TestDb,
     initial: &erp_orm::Orm,
-    mut tx: Transaction,
+    tx: Transaction,
     company: i64,
 ) -> Transaction {
+    let (orm, [operator, _]) = commit_users(db, initial, tx, company).await;
+    session(&orm, operator, company).await
+}
+
+async fn commit_users(
+    db: &erp_testkit::TestDb,
+    initial: &erp_orm::Orm,
+    mut tx: Transaction,
+    company: i64,
+) -> (erp_orm::Orm, [i64; 2]) {
     let system = xid(&mut tx, "base", "group_system").await;
     let operator = staff(&mut tx, company, system, "inventory-operator").await;
+    let managers = xid(&mut tx, "account", "group_account_manager").await;
+    let reviewer = staff(&mut tx, company, managers, "inventory-reviewer").await;
     let internal = xid(&mut tx, "base", "group_user").await;
     let locations = xid(&mut tx, "stock", "group_stock_multi_locations").await;
     tx.env()
@@ -480,13 +508,7 @@ async fn operate(
         .unwrap();
     tx.commit().await.unwrap();
     drop(tx);
-    let orm = policy_orm(db, initial).await;
-    orm.begin_with(
-        UserId::new(operator).unwrap(),
-        Context::new().with_company_id(company),
-    )
-    .await
-    .unwrap()
+    (policy_orm(db, initial).await, [operator, reviewer])
 }
 
 #[test]

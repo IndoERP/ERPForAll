@@ -8,6 +8,8 @@ const UNIT_PRICE: i64 = 100_000;
 /// A company that receives and bills one product, and a second manager who approves corrections.
 struct Buyer {
     f: Config,
+    orm: erp_orm::Orm,
+    operator: i64,
     reviewer: i64,
     expense: i64,
     stock: i64,
@@ -22,18 +24,12 @@ fn whole(amount: i64) -> Decimal {
 
 impl Buyer {
     async fn setup() -> (erp_testkit::TestDb, Self, Transaction) {
-        let (db, f, mut tx) = stock_fixture().await;
-        let buyer = Self::open(&mut tx, f).await;
-        (db, buyer, tx)
-    }
-
-    async fn open(tx: &mut Transaction, f: Config) -> Self {
-        let managers = xid(tx, "account", "group_account_manager").await;
-        let reviewer = staff(tx, f.company, managers, "price-reviewer").await;
-        account(tx, f.company, "211000", "liability_payable").await;
-        let expense = account(tx, f.company, "600000", "expense").await;
+        let (db, f, orm, [operator, reviewer]) = stock_users().await;
+        let mut tx = session(&orm, operator, f.company).await;
+        account(&mut tx, f.company, "211000", "liability_payable").await;
+        let expense = account(&mut tx, f.company, "600000", "expense").await;
         create(
-            tx,
+            &mut tx,
             "account.journal",
             RawVals::new()
                 .set_cell("name", text("Supplier bills"))
@@ -49,7 +45,7 @@ impl Buyer {
             .browse([f.item])
             .unwrap()
             .write(
-                tx,
+                &mut tx,
                 RawVals::new().set_cell("purchase_method", text("receive")),
             )
             .await
@@ -63,15 +59,18 @@ impl Buyer {
             .await
             .unwrap()
             .remove(0);
-        Self {
+        let buyer = Self {
             f,
+            orm,
+            operator,
             reviewer,
             expense,
             stock: row.get(0),
             clearing: row.get(1),
             cost: row.get(2),
             variance: row.get(3),
-        }
+        };
+        (db, buyer, tx)
     }
 
     async fn order(&self, tx: &mut Transaction, quantity: i64) -> (Records, Records) {
@@ -241,12 +240,24 @@ impl Buyer {
         request
     }
 
+    /// Commit the work so far and go on as another user.
+    async fn hand_over(&self, tx: &mut Transaction, user: i64) {
+        let next = session(&self.orm, user, self.f.company).await;
+        std::mem::replace(tx, next).commit().await.unwrap();
+        *tx = session(&self.orm, user, self.f.company).await;
+    }
+
     async fn approve(&self, tx: &mut Transaction, request: &Records) {
-        request
-            .with_env(request.env().with_user(self.reviewer))
+        self.hand_over(tx, self.reviewer).await;
+        tx.env()
+            .records("stock.cost.adjustment")
+            .unwrap()
+            .browse(request.ids())
+            .unwrap()
             .call::<_, ()>(tx, "action_approve", ())
             .await
             .unwrap();
+        self.hand_over(tx, self.operator).await;
     }
 
     async fn settled(&self, tx: &mut Transaction, bill: &Records) {
