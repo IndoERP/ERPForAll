@@ -550,7 +550,10 @@ async fn handover() {
     // The evening cashier serves the takeaway and is paid for the dinner.
     let mut tx = acting(&app, budi).await;
     let session = record(&tx, company, "pos.session", evening);
-    let (): () = session.call(&mut tx, "action_open", ()).await.unwrap();
+    let (): () = session
+        .call(&mut tx, "open_v1", (paid.to_string(), String::new()))
+        .await
+        .unwrap();
     let dinner = record(&tx, company, "pos.restaurant.check", dinner.int().unwrap());
     let bill = pay(&mut tx, &dinner, cash).await;
     assert!(bill > paid);
