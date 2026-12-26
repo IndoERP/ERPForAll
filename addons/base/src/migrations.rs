@@ -753,10 +753,10 @@ async fn tax_rates_expire(tx: &mut Transaction, _from: &SemverVersion) -> Result
         .await
 }
 
-/// Before 1.39 a new name of a company did not reach its contact, so documents printed the shipped
+/// Before 1.40 a new name of a company did not reach its contact, so documents printed the shipped
 /// name of the first company as its address. Other contacts with a name of their own may have it on
 /// purpose. At the end, because other addons add columns to a contact.
-#[erp_sdk::migration(addon = "base", version = "1.39", stage = end)]
+#[erp_sdk::migration(addon = "base", version = "1.40", stage = end)]
 async fn name_the_first_company_contact(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
     let rows = tx
         .query(
