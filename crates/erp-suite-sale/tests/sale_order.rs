@@ -44,6 +44,9 @@ mod moves;
 #[path = "sale_order/prices.rs"]
 mod prices;
 
+#[path = "sale_order/saved_edits.rs"]
+mod saved_edits;
+
 #[path = "support/report_access.rs"]
 mod report_access;
 #[path = "support/report_frame.rs"]
