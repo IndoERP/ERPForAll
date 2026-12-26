@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Taking a customer charge back, the net price of a rebilled cost.
+//! Taking a customer charge back, the net price of a rebilled cost and a used-up advance.
 use super::*;
 use erp_fields::{RecId, Result};
 use erp_orm::{BeginOptions, Command};
@@ -275,6 +275,7 @@ fn charges_and_used_up_advances_can_be_taken_back() {
         invoiced_charge(&mut tx, &office, product).await;
         cancelled_order(&mut tx, &office, product).await;
         tax_in_the_price(&mut tx, &office).await;
+        used_up_advance(&mut tx, &office).await;
         tx.rollback().await.unwrap();
     });
 }
@@ -387,5 +388,58 @@ async fn tax_in_the_price(tx: &mut Transaction, office: &Office) {
                 amount(price - cost)
             );
         }
+    }
+}
+
+/// Claims beyond the advance are payable to the employee, also when nothing of it is left.
+async fn used_up_advance(tx: &mut Transaction, office: &Office) {
+    let asset = external(tx, "account", "account_demo_prepaid_rent").await;
+    record(tx, "account.account", asset)
+        .write(tx, RawVals::new().set_cell("reconcile", Cell::Bool(true)))
+        .await
+        .unwrap();
+    let advance = RawVals::new()
+        .set_cell("employee_id", Cell::Id(office.people.employee))
+        .set_cell("name", text("Trip float"))
+        .set_cell("date", day())
+        .set_cell("amount", amount(1_000_000))
+        .set_cell("asset_id", Cell::Id(asset))
+        .set_cell(
+            "journal_id",
+            Cell::Id(external(tx, "account", "journal_demo_bank").await),
+        )
+        .set_cell(
+            "liquidity_id",
+            Cell::Id(external(tx, "account", "account_demo_bank").await),
+        );
+    let advance = create(tx, "hr.expense.advance", advance).await;
+    open(tx, &advance, "action_issue").await.unwrap();
+    let mut claims = Vec::new();
+    for (total, payable, left) in [
+        (800_000, 0, 200_000),
+        (500_000, 300_000, 0),
+        (100_000, 100_000, 0),
+    ] {
+        let vals = office
+            .claim(office.people.employee, "Trip", total)
+            .set_cell("advance_id", Cell::Id(advance.int().unwrap()));
+        let claim = office.posted(tx, vals).await;
+        assert_eq!(
+            claim.cell(tx, "outstanding").await.unwrap(),
+            amount(payable)
+        );
+        assert_eq!(
+            advance.cell(tx, "available_balance").await.unwrap(),
+            amount(left)
+        );
+        claims.push(claim);
+    }
+    for (claim, left) in claims.iter().rev().zip([0, 200_000, 1_000_000]) {
+        open(tx, claim, "action_reverse").await.unwrap();
+        assert_eq!(claim.cell(tx, "outstanding").await.unwrap(), amount(0));
+        assert_eq!(
+            advance.cell(tx, "available_balance").await.unwrap(),
+            amount(left)
+        );
     }
 }
