@@ -1027,7 +1027,7 @@ impl AccountAssetSettlement {
             {
                 let arows = tx
                     .query(
-                        "SELECT COALESCE(state, 'draft')::text, original_value, salvage_value \
+                        "SELECT COALESCE(state, 'draft')::text, original_value, COALESCE(salvage_value, 0) \
                          FROM account_asset WHERE id = $1",
                         &[&tid],
                     )
@@ -1101,7 +1101,7 @@ impl AccountAssetSettlement {
                 // Recompute draft schedule lines if remaining depreciable > 0; otherwise clear drafts.
                 let check_rows = tx
                     .query(
-                        "SELECT original_value, salvage_value FROM account_asset WHERE id = $1",
+                        "SELECT original_value, COALESCE(salvage_value, 0) FROM account_asset WHERE id = $1",
                         &[&tid],
                     )
                     .await?;
