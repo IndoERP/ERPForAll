@@ -56,6 +56,8 @@ pub struct DecodedScan {
     pub quantity: Decimal,
     /// Physical unit explicitly supplied by the label.
     pub unit: Option<WeightUnit>,
+    /// Expiration date printed on the label (GS1 AI 17).
+    pub expiration: Option<Date>,
 }
 
 /// Parse a raw scanned string using GS1-128 decoding first, falling back to combined separator
@@ -84,11 +86,13 @@ pub fn decode_scan_input(raw: &str, separator: &str) -> Result<DecodedScan> {
         let mut lot_name = None;
         let mut quantity = None;
         let mut unit = None;
+        let mut expiration = None;
         for el in elements {
             match el.kind.as_str() {
                 "product" => multiple_products |= product_key.replace(el.value).is_some(),
                 "package" => package_reference = Some(el.value),
                 "lot" | "serial" => lot_name = Some(el.value),
+                "expiration_date" => expiration = Date::parse_odoo(&el.value),
                 "quantity" => {
                     if quantity.is_some() {
                         return Err(Error::validation(
@@ -120,6 +124,7 @@ pub fn decode_scan_input(raw: &str, separator: &str) -> Result<DecodedScan> {
                 lot_name,
                 quantity: quantity.unwrap_or(Decimal::ONE),
                 unit,
+                expiration,
             });
         }
     }
@@ -134,6 +139,7 @@ pub fn decode_scan_input(raw: &str, separator: &str) -> Result<DecodedScan> {
             lot_name: None,
             quantity: Decimal::ONE,
             unit: None,
+            expiration: None,
         });
     }
     let parts = split_combined_barcode(trimmed, separator)?;
@@ -159,6 +165,7 @@ pub fn decode_scan_input(raw: &str, separator: &str) -> Result<DecodedScan> {
         lot_name,
         quantity,
         unit: None,
+        expiration: None,
     })
 }
 
@@ -216,6 +223,27 @@ async fn weight_unit(env: &Env, tx: &mut Transaction, unit: WeightUnit) -> Resul
 /// The lower-case forms under which a product can be stored for the scanned key.
 fn lookup_keys(key: &str) -> Vec<String> {
     gtin_forms(&key.to_lowercase())
+}
+
+/// Goods can be used until the end of the day on their label, in the time zone of the user.
+fn end_of_day(env: &Env, date: Date) -> Result<DateTime> {
+    const DAY: i64 = 86_400_000_000;
+    let second = 1_000_000;
+    let end = date
+        .checked_at_midnight()
+        .map(|start| start.micros() + DAY - second)
+        .ok_or_else(|| Error::validation("The expiration date on the label is out of range."))?;
+    let offset = DateTime::from_micros(end)
+        .offset_seconds(env.tz())
+        .ok_or_else(|| Error::validation(format!("Unknown time zone '{}'.", env.tz())))?;
+    Ok(DateTime::from_micros(end - i64::from(offset) * second))
+}
+
+/// Whether the installed addons keep an expiration date on `model`.
+fn keeps_expiration(env: &Env, model: &str) -> bool {
+    env.registry()
+        .model(model)
+        .is_some_and(|m| m.field("expiration_date").is_some())
 }
 
 async fn global_barcode_separator(tx: &mut Transaction) -> Result<String> {
@@ -421,6 +449,9 @@ pub struct StockBarcodeScanLine {
     /// Matched or decoded lot/serial name.
     #[field(char, string = "Lot/Serial")]
     pub lot_name: Option<Arc<str>>,
+    /// Expiration date on the label of a scanned lot.
+    #[field(datetime, string = "Expiration Date")]
+    pub expiration_date: Option<DateTime>,
     /// Location associated with this scan.
     #[field(
         many2one,
@@ -771,6 +802,12 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
         _ => decoded.product_key.clone(),
     };
 
+    let expiration = decoded
+        .expiration
+        .filter(|_| decoded.lot_name.is_some())
+        .map(|date| end_of_day(&env, date))
+        .transpose()?;
+
     let mut line_location_id = location_id;
     let note = match mode.as_str() {
         "transfer" => {
@@ -793,6 +830,7 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
                     scope: count_scope,
                     quantity,
                     lot_name: decoded.lot_name.as_deref(),
+                    expiration,
                 },
             )
             .await?;
@@ -808,6 +846,8 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
                 .await?;
             if tracking=="serial" && !tx.query("SELECT 1 FROM stock_barcode_scan_line WHERE session_id=$1 AND product_id=$2 AND lot_name=$3 LIMIT 1",
                 &[&session_id,&product_id,&decoded.lot_name]).await?.is_empty() {return Err(Error::user("This serial has already been counted in the current session."));}
+            if expiration.is_some() && !tx.query("SELECT 1 FROM stock_barcode_scan_line WHERE session_id=$1 AND product_id=$2 AND lot_name=$3 AND expiration_date<>$4 LIMIT 1",
+                &[&session_id,&product_id,&decoded.lot_name,&expiration]).await?.is_empty() {return Err(Error::user("Another label of this lot shows a different expiration date. Check the lot number and the date on the goods."));}
             format!("Counted +{quantity} of {product_label}.")
         }
         other => {
@@ -823,6 +863,9 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
     scan_vals.insert("product_id".into(), Cell::Id(product_id));
     if let Some(lot) = &decoded.lot_name {
         scan_vals.insert("lot_name".into(), Cell::Str(lot.as_str().into()));
+    }
+    if let Some(date) = expiration {
+        scan_vals.insert("expiration_date".into(), Cell::DateTime(date));
     }
     if let Some(loc) = line_location_id {
         scan_vals.insert("location_id".into(), Cell::Id(loc));
@@ -914,7 +957,9 @@ async fn validate_session(
             let agg_rows = tx
                 .query(
                     "SELECT product_id::int8, location_id::int8, \
-                            NULLIF(trim(COALESCE(lot_name, '')), ''), sum(quantity),package_id,owner_id,bool_and(COALESCE(exact_scope,false)) \
+                            NULLIF(trim(COALESCE(lot_name, '')), ''), sum(quantity),package_id,owner_id,bool_and(COALESCE(exact_scope,false)), \
+                            min(min(expiration_date)) OVER (PARTITION BY product_id, \
+                              NULLIF(trim(COALESCE(lot_name, '')), '')) \
                      FROM stock_barcode_scan_line \
                      WHERE session_id = $1 AND product_id IS NOT NULL \
                      GROUP BY product_id, location_id,package_id,owner_id, \
@@ -988,6 +1033,12 @@ async fn validate_session(
                             lv.insert("name".into(), Cell::Str(lname.as_str().into()));
                             lv.insert("product_id".into(), Cell::Id(product_id));
                             lv.insert("company_id".into(), Cell::Id(company_id));
+                            if keeps_expiration(&env, "stock.lot")
+                                && let Some(date) =
+                                    arow.try_get::<_, Option<DateTime>>(7).map_err(db_err)?
+                            {
+                                lv.insert("expiration_date".into(), Cell::DateTime(date));
+                            }
                             let created = lot_model.create(tx, vec![lv]).await?;
                             tx.flush().await?;
                             Some(created.ids().into_iter().next().ok_or_else(|| {
