@@ -184,8 +184,8 @@ struct AccountingCompany {
     /// Optional code prefix; bounded by the account-code storage width, validated before writes.
     #[field(char, string = "Transfer account prefix")]
     pub transfer_account_code_prefix: Option<Arc<str>>,
-    /// Selection stored for the tax calculation consumer; it does not execute that consumer.
-    #[field(selection, selection = [("round_globally", "Round on totals"), ("round_per_line", "Round each line")], default = "round_globally", required = true, string = "Tax rounding")]
+    /// Stored only: taxes are always rounded on each line, which is what the default says.
+    #[field(selection, selection = [("round_globally", "Round on totals"), ("round_per_line", "Round each line")], default = "round_per_line", required = true, string = "Tax rounding")]
     pub tax_calculation_rounding_method: Option<Arc<str>>,
     /// Accounting convention selected for this company, independent of other companies.
     #[field(
@@ -309,4 +309,21 @@ struct AccountingCompany {
     /// Default terms and conditions printed on invoices.
     #[field(text, string = "Default Terms & Conditions")]
     pub invoice_terms: Option<Arc<str>>,
+}
+
+/// Companies kept "Round on totals", the former default, although taxes were always rounded on each
+/// line. The setting now says what the program does, so that rounding on totals, once it exists,
+/// changes nobody's documents unasked.
+#[erp_sdk::migration(addon = "account", version = "1.51", stage = post)]
+pub async fn state_tax_rounding(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE res_company SET tax_calculation_rounding_method = 'round_per_line' \
+         WHERE tax_calculation_rounding_method IS DISTINCT FROM 'round_per_line'",
+        &[],
+    )
+    .await?;
+    Ok(())
 }

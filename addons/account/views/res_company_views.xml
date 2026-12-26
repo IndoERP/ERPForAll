@@ -34,7 +34,6 @@
               <field name="account_sale_tax_id"/>
               <field name="account_purchase_tax_id"/>
               <field name="account_price_include"/>
-              <field name="tax_calculation_rounding_method"/>
               <field name="account_cash_rounding_enabled" string="Configure Cash Rounding Rules"/>
             </group>
           </group>
@@ -95,6 +94,7 @@
           <group string="Stored Preferences · Processing Not Yet Available">
             <group>
               <field name="anglo_saxon_accounting" readonly="1"/>
+              <field name="tax_calculation_rounding_method" readonly="1"/>
               <field name="tax_exigibility" readonly="1"/>
               <field name="tax_cash_basis_journal_id" readonly="1" invisible="not tax_exigibility"/>
               <field name="account_use_credit_limit" readonly="1"/>

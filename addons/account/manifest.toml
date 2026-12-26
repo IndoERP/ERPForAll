@@ -12,6 +12,7 @@ required_migrations = [
     "migrations/1.42/post-backfill_recognition_plan.sql",
     "migrations/1.51/post-drop_replaced_taxes.sql",
     "migrations/1.51/post-settle_zero_documents.sql",
+    "migrations/1.51/post-state_tax_rounding.sql",
     "migrations/1.51/post-align_statement_lines.sql",
     "migrations/1.51/post-sign_recognition_periods.sql",
     "migrations/1.51/post-clear_copied_run_totals.sql",

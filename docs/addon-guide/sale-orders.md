@@ -252,7 +252,7 @@ company, editable), and `amount_untaxed`, `amount_tax`, `amount_total`.
   position stay. The form shows the same prices and taxes before it is saved.
 - **Amounts.** `erp_addon_account::tax::compute` on price, quantity, discount and taxes, rounded per
   line in the order currency; the order sums its lines. A group of taxes and a reverse-charge tax are
-  refused by name, as on invoices; the company's "round globally" choice is not applied yet.
+  refused by name, as on invoices; rounding on the order total is not available.
 - **Derived fields.** `amount_*`, `currency_id` and `currency_rate` of the order, and
   `price_subtotal`, `price_tax`, `price_total`, `technical_price_unit` and `currency_id` of a line,
   are refused on `create` and `write`, also as `default_<field>` context keys and inside `order_line`
