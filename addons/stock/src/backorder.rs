@@ -161,6 +161,17 @@ pub(super) async fn split(
         header.insert("backorder_id".into(), Cell::Id(*parent));
         header.insert("user_id".into(), Cell::Null);
         let mut child_values = values(tx, &source, MOVEMENT).await?;
+        // The rest is due with its own earliest move, not with goods that arrive now.
+        if let Some(due) = child_values
+            .iter()
+            .filter_map(|vals| match vals.get("date") {
+                Some(Cell::DateTime(date)) => Some(*date),
+                _ => None,
+            })
+            .min()
+        {
+            header.insert("scheduled_date".into(), Cell::DateTime(due));
+        }
         let child = picking_model.create(tx, vec![header]).await?;
         let child_id = child.ensure_one()?.int()?;
         for (vals, shortage) in child_values.iter_mut().zip(shortages) {
