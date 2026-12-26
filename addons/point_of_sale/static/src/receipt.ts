@@ -49,6 +49,16 @@ export function returnItems(records: readonly PosOrderLineRecord[], priced: read
 import type { ReceiptDecorator } from "@erpforall/client";
 export type PaperWidthMm = 58 | 80;
 
+/** The user's wall clock as slips print it: YYYY-MM-DD HH:MM:SS. */
+export function printedAt(timeZone: string, at = new Date()): string {
+  const parts = new Map<string, string>(new Intl.DateTimeFormat("en-US", {
+    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }).formatToParts(at).map(part => [part.type, part.value]));
+  const join = (types: readonly string[], separator: string) => types.map(type => parts.get(type)).join(separator);
+  return `${join(["year", "month", "day"], "-")} ${join(["hour", "minute", "second"], ":")}`;
+}
+
 // Browser presentation follows duplicate copies, but never enters serialized device jobs or receipt hashes.
 const decoration = Symbol("receipt decoration");
 export interface ReceiptDocument {
@@ -100,8 +110,6 @@ export function buildReceiptDocument(input: {
   currencySymbol?: string;
   currencyPosition?: "before" | "after";
   locale?: string;
-  duplicate?: boolean;
-  duplicateReason?: string;
   originalReceipt?: string;
   memberCard?: string | null;
   issuedVoucherCode?: string;
@@ -125,9 +133,7 @@ export function buildReceiptDocument(input: {
     cashierName: input.cashierName,
     timestamp: input.timestamp ?? input.receipt.business_date,
     state: input.receipt.state,
-    duplicate: input.duplicate ?? false,
-    ...(input.duplicateReason ? { duplicateReason: input.duplicateReason } : {}),
-    ...(input.duplicate ? { duplicateAt: new Date().toISOString().slice(0, 19).replace("T", " ") } : {}),
+    duplicate: false,
     ...(input.originalReceipt ? { originalReceipt: input.originalReceipt } : {}),
     ...(input.memberCard ? { maskedMemberCard: maskMemberCard(input.memberCard) } : {}),
     rounding: input.receipt.rounding,
@@ -148,7 +154,7 @@ export function buildReceiptDocument(input: {
   };
 }
 
-export function buildTestReceiptDocument(storeName: string, registerCode: string, cashierName: string, decorate?: ReceiptDecorator): ReceiptDocument {
+export function buildTestReceiptDocument(storeName: string, registerCode: string, cashierName: string, timeZone: string, decorate?: ReceiptDecorator): ReceiptDocument {
   return {
     ...(decorate ? { [decoration]: decorate } : {}),
     storeName,
@@ -156,7 +162,7 @@ export function buildTestReceiptDocument(storeName: string, registerCode: string
     receiptNumber: "TEST-PRINT-0001",
     referenceKey: "test-print",
     cashierName,
-    timestamp: new Date().toISOString().slice(0, 19).replace("T", " "),
+    timestamp: printedAt(timeZone),
     state: "test",
     duplicate: false,
     rounding: "1",
@@ -219,9 +225,7 @@ export function renderReceiptElement(doc: ReceiptDocument, widthMm: PaperWidthMm
     paper.append(el("div", t("Awaiting manager review").toUpperCase(), "pos-receipt-banner"));
   }
   if (doc.duplicate) {
-    const dupText = doc.duplicateReason
-      ? `${t("DUPLICATE")} · ${doc.duplicateReason}${doc.duplicateAt ? ` (${doc.duplicateAt})` : ""}`
-      : t("DUPLICATE");
+    const dupText = `${t("DUPLICATE")}${doc.duplicateReason ? ` · ${doc.duplicateReason}` : ""}${doc.duplicateAt ? ` (${doc.duplicateAt})` : ""}`;
     paper.append(el("div", dupText, "pos-receipt-banner pos-receipt-duplicate"));
   }
 

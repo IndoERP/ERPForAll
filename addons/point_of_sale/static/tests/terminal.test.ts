@@ -258,6 +258,8 @@ test("Jakarta end-to-end shift flow: open shift, scan 2x, member + DEMO10, exact
   expect(bridge.executedJobs[0]!.copy_status).toBe("original");
   expect(bridge.executedJobs[1]!.copy_status).toBe("duplicate");
   expect(bridge.executedJobs[1]!.open_drawer).toBe(false);
+  const reprinted = Date.parse(bridge.executedJobs[1]!.receipt!.duplicateAt!.replace(" ", "T") + "+07:00");
+  expect(Math.abs(reprinted - Date.now())).toBeLessThan(60_000);
 
   // 6. Close shift with Rp290.000
   findBtn("Cash & Close").click();
