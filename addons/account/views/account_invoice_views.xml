@@ -23,7 +23,7 @@
         <field name="amount_residual"/>
         <field name="currency_id"/>
         <field name="state" widget="badge" options="{'tone_success': ['posted'], 'tone_warning': ['draft'], 'tone_danger': ['cancel']}"/>
-        <field name="payment_state" widget="badge" options="{'tone_success': ['in_payment', 'paid'], 'tone_warning': ['not_paid', 'partial']}"/>
+        <field name="payment_state" widget="badge" options="{'tone_success': ['in_payment', 'paid'], 'tone_warning': ['not_paid', 'partial'], 'tone_danger': ['blocked']}"/>
       </list>
     </field>
   </record>
@@ -128,6 +128,10 @@
                   invisible="not native_bill_dimensions or state != 'draft' or move_type not in ('in_invoice', 'in_refund', 'in_receipt')"/>
           <button name="action_register_payment" type="object" string="Register Payment" class="btn-primary"
                   invisible="state != 'posted' or payment_state not in ('not_paid', 'partial')"/>
+          <button name="action_block_payment" type="object" string="Block Payment" groups="account.group_account_user"
+                  invisible="state != 'posted' or payment_state not in ('not_paid', 'partial')"/>
+          <button name="action_release_payment" type="object" string="Release Payment" groups="account.group_account_manager"
+                  invisible="payment_state != 'blocked'"/>
           <button name="action_open_reversal_wizard" type="object" string="Credit Note"
                   invisible="state != 'posted' or move_type not in ('out_invoice', 'in_invoice', 'out_receipt', 'in_receipt')"/>
           <!-- a posted invoice is corrected by a reversal: only a cancelled one without matched
@@ -148,6 +152,7 @@
           <widget name="web_ribbon" title="Paid" bg_color="bg-success" invisible="state != 'posted' or payment_state != 'paid'"/>
           <widget name="web_ribbon" title="In Payment" bg_color="bg-success" invisible="state != 'posted' or payment_state != 'in_payment'"/>
           <widget name="web_ribbon" title="Partial" bg_color="bg-warning" invisible="state != 'posted' or payment_state != 'partial'"/>
+          <widget name="web_ribbon" title="Blocked" bg_color="bg-danger" invisible="state != 'posted' or payment_state != 'blocked'"/>
           <widget name="web_ribbon" title="Reversed" bg_color="bg-info" invisible="state != 'posted' or payment_state != 'reversed'"/>
           <widget name="web_ribbon" title="Cancelled" bg_color="bg-danger" invisible="state != 'cancel'"/>
           <widget name="web_ribbon" title="Price-only credit" bg_color="bg-info" invisible="state != 'draft' or not price_only_credit"/>
@@ -235,6 +240,7 @@
         <filter name="posted" string="Posted" domain="[('state', '=', 'posted')]"/>
         <separator/>
         <filter name="unpaid" string="Unpaid" domain="[('state', '=', 'posted'), ('payment_state', 'in', ('not_paid', 'partial'))]"/>
+        <filter name="payment_blocked" string="Blocked for Payment" domain="[('state', '=', 'posted'), ('payment_state', '=', 'blocked')]"/>
         <separator/>
         <filter name="my_invoices" string="My Invoices" domain="[('invoice_user_id', '=', uid)]"/>
         <group>
