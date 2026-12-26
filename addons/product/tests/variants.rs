@@ -1157,6 +1157,7 @@ async fn a_variant_in_use_is_archived_and_returns_with_its_value() {
 async fn a_product_saved_with_one_combination_has_its_own_variant() {
     let h = harness().await;
     let company = support::seed_company(&h, "One combination").await;
+    let other = support::seed_company(&h, "Other company").await;
     let mut tx = h.begin().await.unwrap();
     let env = tx.env().with_company(company).unwrap();
     let (engraving, texts) = attribute(&mut tx, "Engraving", "no_variant", &["Yes", "No"]).await;
@@ -1203,6 +1204,18 @@ async fn a_product_saved_with_one_combination_has_its_own_variant() {
             .unwrap()
             .browse([found[0].0])
             .unwrap();
+        let elsewhere = tx
+            .env()
+            .with_company(other)
+            .unwrap()
+            .records("product.product")
+            .unwrap()
+            .browse([found[0].0])
+            .unwrap();
+        assert_eq!(
+            elsewhere.cell(&mut tx, "standard_price").await.unwrap(),
+            Cell::Decimal(Decimal::ZERO)
+        );
         for (field, value) in [
             ("default_code", text(code)),
             ("barcode", text(&format!("BAR-{code}"))),

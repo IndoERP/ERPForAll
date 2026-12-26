@@ -363,8 +363,7 @@ impl ProductTemplate {
                 None
             };
 
-            // The variant mirrors barcode, reference and cost of a template created without
-            // attribute lines; take them from the submitted values, before the variant exists.
+            // Capture the submitted values before the computed fields start reading variants.
             let mut mirrored: Vec<Mirrored> = Vec::new();
             for vals in &mut vals_list {
                 if !vals.contains("uom_id")
@@ -419,6 +418,24 @@ impl ProductTemplate {
                                 prod_vals.set_cell("standard_price", Cell::Decimal(standard_price));
                         }
                         variant_values.push(prod_vals);
+                    } else if let Some(price) = standard_price {
+                        // The attribute lines already created their combinations. The inverse
+                        // can run before that happens, when there is no variant to price.
+                        let variants = prod_model
+                            .with_context([("active_test", Value::Bool(false))])
+                            .search(
+                                tx,
+                                &Domain::condition("product_tmpl_id", Operator::Eq, tmpl_id.get())?,
+                            )
+                            .await?;
+                        if variants.len() == 1 {
+                            variants
+                                .write(
+                                    tx,
+                                    RawVals::new().set_cell("standard_price", Cell::Decimal(price)),
+                                )
+                                .await?;
+                        }
                     }
                 }
                 if !variant_values.is_empty() {
