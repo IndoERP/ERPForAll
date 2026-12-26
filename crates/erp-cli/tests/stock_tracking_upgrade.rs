@@ -886,6 +886,7 @@ fn upgrade_gives_packages_the_company_of_their_goods() {
         let transfer = reserve_four(&mut tx, places, product).await.ids()[0];
         // name, position of its pallet in this list, company of its goods
         let mut packages: Vec<i64> = Vec::new();
+        let mut contents = Vec::new();
         for (name, pallet, goods) in [
             ("1 pallet", None, None),
             ("2 box on 1", Some(0), Some(second)),
@@ -915,18 +916,18 @@ fn upgrade_gives_packages_the_company_of_their_goods() {
             packages.push(id);
             if let Some(company) = goods {
                 let bin = if company == first { shelf } else { other_shelf };
-                erp_addon_stock::apply_quant_changes(
-                    &mut tx,
-                    &[QuantChange::new(
-                        QuantKey::new(company, product, bin).package_id(Some(id)),
-                        Decimal::ONE,
-                        Decimal::ZERO,
-                    )],
-                )
-                .await
-                .unwrap();
+                contents.push(QuantChange::new(
+                    QuantKey::new(company, product, bin).package_id(Some(id)),
+                    Decimal::ONE,
+                    Decimal::ZERO,
+                ));
             }
         }
+        // Pallet order interleaves companies. Let the engine lock all contents
+        // in balance-key order, independently of the package hierarchy.
+        erp_addon_stock::apply_quant_changes(&mut tx, &contents)
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
         drop(tx);
         drop(env);
