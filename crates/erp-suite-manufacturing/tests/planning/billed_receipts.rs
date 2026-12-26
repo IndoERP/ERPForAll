@@ -867,10 +867,12 @@ fn goods_moved_before_the_book_started_return_at_their_present_cost() {
         // Thirteen units are on hand when the book starts, at another cost than they were bought for.
         b.travel(&mut tx, "Pacific/Kiritimati").await;
         // The two zones are 25 hours apart: keep the local day of the movements.
-        tx.execute(
-            "UPDATE stock_move_line SET done_at=done_at-interval '25 hours'
-             WHERE company_id=$1 AND done_at IS NOT NULL",
-            &[&b.f.company],
+        tx.flush().await.unwrap();
+        tx.batch(
+            "SET CONSTRAINTS ALL IMMEDIATE;
+             ALTER TABLE stock_move_line DISABLE TRIGGER USER;
+             UPDATE stock_move_line SET done_at=done_at-interval '25 hours' WHERE done_at IS NOT NULL;
+             ALTER TABLE stock_move_line ENABLE TRIGGER USER",
         )
         .await
         .unwrap();
