@@ -912,6 +912,329 @@ async fn access_body() {
     db.cleanup().await.unwrap();
 }
 
+/// Registers a payment of `amount` for `invoice` through the dialog and returns it; `writeoff`
+/// takes the rest.
+async fn register(
+    tx: &mut Transaction,
+    company: i64,
+    journal: i64,
+    invoice: &Records,
+    amount: &str,
+    writeoff: Option<i64>,
+) -> Records {
+    let mut vals = RawVals::new()
+        .set_commands(
+            "invoice_ids",
+            vec![erp_sdk::Command::set([rec(invoice.ids()[0])])],
+        )
+        .set_cell("journal_id", Cell::Id(journal))
+        .set_cell("payment_date", Cell::Date(d(2024, 2, 1)))
+        .set_cell("amount", Cell::Decimal(num(amount)));
+    if let Some(account) = writeoff {
+        vals = vals
+            .set_cell("payment_difference_handling", text("reconcile"))
+            .set_cell("writeoff_account_id", Cell::Id(account));
+    }
+    let env = tx.env().with_company(company).unwrap();
+    env.records("account.payment.register")
+        .unwrap()
+        .create(tx, vec![vals])
+        .await
+        .unwrap()
+        .call::<(), Value>(tx, "action_create_payments", ())
+        .await
+        .unwrap();
+    let made = payments(tx, company)
+        .search(tx, &Domain::TRUE)
+        .await
+        .unwrap();
+    made.browse([made.ids().into_iter().max().unwrap()])
+        .unwrap()
+}
+
+/// The message of a refused `method` of `records`, which changes nothing.
+async fn refusal(records: &Records, tx: &mut Transaction, method: &'static str) -> String {
+    let records = records.clone();
+    tx.savepoint(async move |tx| records.call::<(), Value>(tx, method, ()).await)
+        .await
+        .unwrap_err()
+        .message()
+        .to_owned()
+}
+
+/// The served form of `model` as the user of `tx` gets it.
+async fn served_form(tx: &mut Transaction, company: i64, model: &str) -> String {
+    let env = tx.env().with_company(company).unwrap();
+    let views = erp_addon_web::metadata_test_support::test_get_views(
+        &env,
+        tx,
+        model,
+        vec![Value::list([Value::False, Value::str("form")])],
+        32 * 1024 * 1024,
+    )
+    .await
+    .unwrap();
+    erp_sdk::serde_json::to_string(&views).unwrap()
+}
+
+/// An accountant undoes a registered payment: its matches go, the entry and the write-off are
+/// reversed, the invoice is due again and can be paid once more.
+#[test]
+fn an_undone_payment_leaves_its_invoice_due_again() {
+    big_stack(undo_body);
+}
+
+async fn undo_body() {
+    let (db, orm) = install().await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let company = main_company(&mut tx).await;
+    tx.commit().await.unwrap();
+    periods(&orm, company).await;
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let b = books(&mut tx, company).await;
+    let (bank, _) = bank_journal(&mut tx, company, "BNK4").await;
+    let inbound = method_line(&mut tx, bank, "inbound").await;
+    let receipts = account(&mut tx, company, "101340", "asset_current").await;
+    set_line_account(&mut tx, inbound, receipts).await;
+    let day = d(2024, 1, 15);
+    let invoice = posted_invoice(&mut tx, &b, "out_invoice", b.customer, "1000", day).await;
+    let small = posted_invoice(&mut tx, &b, "out_invoice", b.customer, "100", day).await;
+    let old = posted_invoice(&mut tx, &b, "out_invoice", b.customer, "30", day).await;
+    // a payment whose entry a former version let somebody reverse by hand
+    let bygone = register(&mut tx, company, bank, &old, "30", None).await;
+    let bygone_entry = entry_of(&mut tx, &bygone).await;
+    tx.execute(
+        "UPDATE account_payment SET move_id = NULL WHERE id = ANY($1)",
+        &[&bygone.ids()],
+    )
+    .await
+    .unwrap();
+    bygone_entry
+        .call::<(), Value>(&mut tx, "action_reverse", ())
+        .await
+        .unwrap();
+    let by_hand = tx
+        .query("SELECT max(id)::int8 FROM account_move", &[])
+        .await
+        .unwrap()[0]
+        .get::<_, i64>(0);
+    try_call(
+        &moves(&tx, company).browse([by_hand]).unwrap(),
+        &mut tx,
+        "action_post",
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE account_payment SET move_id = $2 WHERE id = ANY($1)",
+        &[&bygone.ids(), &bygone_entry.ids()[0]],
+    )
+    .await
+    .unwrap();
+    // the user rules ask for an administrator before other users are created
+    let system = xml_id(&mut tx, "base", "group_system").await;
+    user(&mut tx, "undo-admin", company, &[system]).await;
+    let accounting = xml_id(&mut tx, "account", "group_account_user").await;
+    let readonly = xml_id(&mut tx, "account", "group_account_readonly").await;
+    let accountant = user(&mut tx, "undo-accountant", company, &[accounting]).await;
+    let reader = user(&mut tx, "undo-reader", company, &[readonly]).await;
+    tx.commit().await.unwrap();
+    let policy = policy_orm(&db, &orm).await;
+
+    let mut tx = policy
+        .begin(erp_orm::UserId::new(accountant).unwrap())
+        .await
+        .unwrap();
+    let mine = |records: &Records, tx: &Transaction| {
+        tx.env()
+            .with_company(company)
+            .unwrap()
+            .records("account.move")
+            .unwrap()
+            .browse(records.ids())
+            .unwrap()
+    };
+    let (invoice, small, old) = (mine(&invoice, &tx), mine(&small, &tx), mine(&old, &tx));
+    let paid = register(&mut tx, company, bank, &invoice, "1000", None).await;
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+    assert_eq!(string(&paid, &mut tx, "state").await, "reconciled");
+    let entry = entry_of(&mut tx, &paid).await;
+    let reversed = async |tx: &mut Transaction, entry: &Records| -> Vec<Date> {
+        tx.query(
+            "SELECT date FROM account_move WHERE full_reversal_of_id = $1 AND state = 'posted'",
+            &[&entry.ids()[0]],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+    };
+
+    // the entry alone cannot be reversed: the invoice would stay paid
+    let number = string(&paid, &mut tx, "name").await;
+    let error = refusal(&entry, &mut tx, "action_reverse").await;
+    assert!(
+        error.contains(&number) && error.contains("Undo Payment"),
+        "{error}"
+    );
+    let error = refusal(&paid, &mut tx, "action_cancel").await;
+    assert!(error.contains("Undo Payment"), "{error}");
+
+    // a closed month keeps the match, and then nothing of the payment changes
+    let lock = async |tx: &mut Transaction, through: Option<Date>| {
+        tx.execute(
+            "UPDATE res_company SET fiscalyear_lock_date = $2 WHERE id = $1",
+            &[&company, &through],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+    };
+    lock(&mut tx, Some(d(2024, 1, 31))).await;
+    refusal(&paid, &mut tx, "action_undo").await;
+    assert_eq!(string(&paid, &mut tx, "state").await, "reconciled");
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+    lock(&mut tx, None).await;
+
+    try_call(&paid, &mut tx, "action_undo").await.unwrap();
+    assert_eq!(string(&paid, &mut tx, "state").await, "canceled");
+    assert_eq!(
+        paid.cell(&mut tx, "is_reconciled").await.unwrap(),
+        Cell::Bool(false)
+    );
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "not_paid");
+    assert_eq!(
+        decimal(&invoice, &mut tx, "amount_residual").await,
+        num("1000")
+    );
+    assert_eq!(string(&entry, &mut tx, "state").await, "posted");
+    let dates = reversed(&mut tx, &entry).await;
+    assert_eq!(dates.len(), 1);
+    assert!(dates[0].days() + 1 >= Date::today().days(), "{dates:?}");
+    // the two entries settle each other: only the invoices are open
+    assert_eq!(account_balance(&mut tx, receipts).await, num("0"));
+    assert_eq!(account_balance(&mut tx, b.receivable).await, num("1130"));
+    for (method, part) in [
+        ("action_undo", "only a confirmed payment"),
+        ("action_draft", "was undone"),
+        ("action_post", "Register a new payment"),
+    ] {
+        let error = refusal(&paid, &mut tx, method).await;
+        assert!(error.contains(part), "{method}: {error}");
+    }
+    let again: i64 = tx
+        .query(
+            "SELECT id::int8 FROM account_move WHERE full_reversal_of_id = $1",
+            &[&entry.ids()[0]],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    for id in [entry.ids()[0], again] {
+        let error = refusal(&entry.browse([id]).unwrap(), &mut tx, "action_reverse").await;
+        assert!(error.contains("was undone"), "{error}");
+    }
+
+    // the right payment follows, and a write-off goes with the payment that made it
+    let right = register(&mut tx, company, bank, &invoice, "600", None).await;
+    assert_eq!(string(&right, &mut tx, "state").await, "paid");
+    assert_eq!(
+        decimal(&invoice, &mut tx, "amount_residual").await,
+        num("400")
+    );
+    let short = register(&mut tx, company, bank, &small, "90", Some(b.expense)).await;
+    assert_eq!(string(&small, &mut tx, "payment_state").await, "paid");
+    assert_eq!(account_balance(&mut tx, b.expense).await, num("10"));
+    let writeoff = short.related(&mut tx, "writeoff_move_id").await.unwrap();
+    try_call(&short, &mut tx, "action_undo").await.unwrap();
+    assert_eq!(string(&small, &mut tx, "payment_state").await, "not_paid");
+    assert_eq!(
+        decimal(&small, &mut tx, "amount_residual").await,
+        num("100")
+    );
+    assert_eq!(account_balance(&mut tx, b.expense).await, num("0"));
+    assert_eq!(reversed(&mut tx, &writeoff).await.len(), 1);
+
+    // the reversal made by hand is taken, no second one is posted
+    let bygone = payments(&tx, company).browse(bygone.ids()).unwrap();
+    assert_eq!(string(&old, &mut tx, "payment_state").await, "paid");
+    try_call(&bygone, &mut tx, "action_undo").await.unwrap();
+    assert_eq!(string(&bygone, &mut tx, "state").await, "canceled");
+    assert_eq!(string(&old, &mut tx, "payment_state").await, "not_paid");
+    assert_eq!(decimal(&old, &mut tx, "amount_residual").await, num("30"));
+    let bygone_entry = mine(&bygone_entry, &tx);
+    assert_eq!(reversed(&mut tx, &bygone_entry).await.len(), 1);
+    assert_eq!(account_balance(&mut tx, receipts).await, num("600"));
+
+    // a sent batch is taken back first; a draft batch only loses the payment
+    let batch = tx
+        .env()
+        .with_company(company)
+        .unwrap()
+        .records("account.batch.payment")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("date", Cell::Date(d(2024, 2, 1)))
+                    .set_cell("journal_id", Cell::Id(bank))
+                    .set_cell("batch_type", text("inbound")),
+            ],
+        )
+        .await
+        .unwrap();
+    right
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("batch_payment_id", Cell::Id(batch.ids()[0])),
+        )
+        .await
+        .unwrap();
+    try_call(&batch, &mut tx, "validate_batch").await.unwrap();
+    let error = refusal(&right, &mut tx, "action_undo").await;
+    assert!(error.contains("Reset to Draft on the batch"), "{error}");
+    try_call(&batch, &mut tx, "action_reset_draft")
+        .await
+        .unwrap();
+    try_call(&right, &mut tx, "action_undo").await.unwrap();
+    assert_eq!(
+        right.cell(&mut tx, "batch_payment_id").await.unwrap(),
+        Cell::Null
+    );
+    assert_eq!(decimal(&batch, &mut tx, "amount").await, num("0"));
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "not_paid");
+    assert_eq!(account_balance(&mut tx, receipts).await, num("0"));
+    assert_eq!(account_balance(&mut tx, b.receivable).await, num("1130"));
+    assert!(
+        served_form(&mut tx, company, "account.payment")
+            .await
+            .contains("action_undo")
+    );
+    let last = register(&mut tx, company, bank, &invoice, "1000", None).await;
+    tx.commit().await.unwrap();
+
+    let mut tx = policy
+        .begin(erp_orm::UserId::new(reader).unwrap())
+        .await
+        .unwrap();
+    assert!(
+        !served_form(&mut tx, company, "account.payment")
+            .await
+            .contains("action_undo")
+    );
+    let theirs = payments(&tx, company).browse(last.ids()).unwrap();
+    let error = try_call(&theirs, &mut tx, "action_undo").await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Access, "{}", error.message());
+    tx.rollback().await.unwrap();
+    drop(policy);
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
 /// Two units confirming payments of one journal at once: the later fails and, run again, takes
 /// the next number; the numbers never repeat.
 #[test]

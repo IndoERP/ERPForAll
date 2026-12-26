@@ -25,10 +25,11 @@ use erp_sdk::prelude::*;
 
 /// The fields only the payment service writes: a caller value, a context default and a copy are
 /// refused or dropped.
-pub const SERVICE_OWNED: [&str; 8] = [
+pub const SERVICE_OWNED: [&str; 9] = [
     "state",
     "name",
     "move_id",
+    "writeoff_move_id",
     "is_reconciled",
     "is_matched",
     "outstanding_account_id",
@@ -330,6 +331,18 @@ pub struct AccountPayment {
         string = "Journal Entry"
     )]
     pub move_id: Option<RecId>,
+    /// The entry that wrote off the rest when the payment was registered as fully paying its
+    /// documents; it is undone together with the payment.
+    #[field(
+        many2one,
+        comodel = "account.move",
+        readonly = true,
+        copy = false,
+        ondelete = "restrict",
+        index = "btree_not_null",
+        string = "Write-Off Entry"
+    )]
+    pub writeoff_move_id: Option<RecId>,
     /// Original payment and entry identities, issued payment number, importing user and date.
     #[field(json, readonly = true, copy = false, string = "Historical Adoption")]
     pub history_adoption: Option<erp_sdk::serde_json::Value>,
@@ -839,7 +852,16 @@ impl AccountPayment {
         post_payments(tx, this.as_records()).await
     }
 
-    /// Cancels draft payments; a posted one is refused (its entry would need a reversal).
+    /// Undoes confirmed payments: what they paid is due again, their entries are reversed and they
+    /// end Cancelled.
+    #[method]
+    #[rpc(effect = write)]
+    pub async fn action_undo(this: &RecordSet<AccountPayment>, tx: &mut Transaction) -> Result<()> {
+        service::undo_payments(tx, this.as_records()).await
+    }
+
+    /// Cancels draft payments; a confirmed one is refused (see
+    /// [`action_undo`](Self::action_undo)).
     #[method]
     #[rpc(effect = write)]
     pub async fn action_cancel(
@@ -880,8 +902,8 @@ fn refuse_owned(vals: &RawVals, creating: bool) -> Result<()> {
     };
     match SERVICE_OWNED.iter().find(|f| vals.contains(f) && !draft(f)) {
         Some(field) => Err(Error::user(format!(
-            "The field {field} of a payment is set by its actions (Confirm, Cancel, Reset to \
-             Draft) and its matches; it cannot be written."
+            "The field {field} of a payment is set by its actions (Confirm, Undo Payment, Cancel, \
+             Reset to Draft) and its matches; it cannot be written."
         ))),
         None => Ok(()),
     }

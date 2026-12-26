@@ -54,17 +54,11 @@ pub(crate) async fn refuse_asset_entries(tx: &mut Transaction, moves: &[i64]) ->
     }))
 }
 
-/// Reverses `entry` for its asset or settlement and posts the reversal: on the day of the entry
-/// (the first open month when that is locked), or today without `same_day`. An entry that a
-/// release without [`refuse_asset_entries`] let somebody reverse by hand is not reversed twice.
-/// Returns the reversal.
-pub(super) async fn reverse_entry(
+/// The posted reversal that takes `entry` back today, if there is one, and the date of `entry`.
+pub(crate) async fn standing_reversal(
     tx: &mut Transaction,
-    env: &Env,
     entry: i64,
-    same_day: bool,
-    reason: &str,
-) -> Result<i64> {
+) -> Result<(Option<i64>, Option<Date>)> {
     let row = &tx
         .query(
             "WITH RECURSIVE chain(id, move_id, undone) AS ( \
@@ -78,10 +72,24 @@ pub(super) async fn reverse_entry(
             &[&entry],
         )
         .await?[0];
-    if let Some(reversal) = row.try_get::<_, Option<i64>>(0).map_err(db)? {
+    Ok((row.try_get(0).map_err(db)?, row.try_get(1).map_err(db)?))
+}
+
+/// Reverses `entry` for its asset or settlement and posts the reversal: on the day of the entry
+/// (the first open month when that is locked), or today without `same_day`. An entry that a
+/// release without [`refuse_asset_entries`] let somebody reverse by hand is not reversed twice.
+/// Returns the reversal.
+pub(super) async fn reverse_entry(
+    tx: &mut Transaction,
+    env: &Env,
+    entry: i64,
+    same_day: bool,
+    reason: &str,
+) -> Result<i64> {
+    let (reversal, date) = standing_reversal(tx, entry).await?;
+    if let Some(reversal) = reversal {
         return Ok(reversal);
     }
-    let date: Option<Date> = row.try_get(1).map_err(db)?;
     let moves = post::strip_default_context(env).records("account.move")?;
     let source = moves.browse([entry])?;
     tx.extension::<Reversing>().0 = Some(entry);

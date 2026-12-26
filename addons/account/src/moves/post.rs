@@ -170,6 +170,7 @@ impl AccountMove {
         crate::asset::history::protect_original_moves(tx, &this.ids()).await?;
         if reverse {
             crate::asset::undo::refuse_asset_entries(tx, &this.ids()).await?;
+            super::reversal::refuse_owned_entries(tx, &this.ids()).await?;
         }
         Ok(())
     }
@@ -1335,7 +1336,9 @@ async fn consequences(
             );
         }
         if let Some(payment) = payment {
-            reasons.push(format!("it is the journal entry of payment {payment}"));
+            reasons.push(format!(
+                "it is the journal entry of payment {payment} (use Undo Payment on the payment)"
+            ));
         }
         if has_depreciation {
             reasons.push(
@@ -1355,7 +1358,10 @@ async fn consequences(
             );
         }
         if has_bank_stmt {
-            reasons.push("it is linked to a bank statement line".to_owned());
+            reasons.push(
+                "it is linked to a bank statement line (use Undo Reconciliation on the bank transaction)"
+                    .to_owned(),
+            );
         }
         if has_settled_cip {
             reasons.push(

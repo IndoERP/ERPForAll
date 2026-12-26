@@ -29,7 +29,10 @@
         <header>
           <button name="action_post" type="object" string="Confirm" data-hotkey="q" class="btn-primary" invisible="state != 'draft'"/>
           <button name="action_cancel" type="object" string="Cancel" data-hotkey="x" invisible="state != 'draft'"/>
-          <button name="action_draft" type="object" string="Reset to Draft" invisible="state not in ('canceled', 'rejected')"/>
+          <button name="action_draft" type="object" string="Reset to Draft" invisible="state not in ('canceled', 'rejected') or move_id"/>
+          <button name="action_undo" type="object" string="Undo Payment" groups="account.group_account_user"
+                  confirm="Undo this payment? Its journal entry is reversed, the invoices it paid become due again and the payment ends as Cancelled."
+                  invisible="state not in ('paid', 'reconciled')"/>
           <button name="action_validate" type="object" string="Mark as Reconciled" invisible="state != 'paid'"/>
           <field name="state" widget="statusbar" statusbar_visible="draft,paid,reconciled"/>
         </header>
@@ -75,6 +78,7 @@
               <field name="company_id" readonly="1"/>
               <field name="move_id" readonly="1" invisible="not move_id"/>
               <field name="accounting_date" readonly="1" invisible="not move_id"/>
+              <field name="writeoff_move_id" readonly="1" invisible="not writeoff_move_id"/>
               <field name="original_payment_evidence" string="Original payment evidence" readonly="1" invisible="not original_payment_evidence"/>
               <field name="outstanding_account_id" readonly="1" invisible="not move_id"/>
               <field name="destination_account_id" readonly="state != 'draft'"/>

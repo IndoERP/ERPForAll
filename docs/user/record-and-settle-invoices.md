@@ -63,6 +63,19 @@ Click **Block Payment** on a posted invoice, bill or credit note that should not
 
 The block does not stop a payment that you create under **Payments** without choosing the bill, nor one that already exists. Check the vendor's blocked bills before you match such a payment by hand.
 
+<a id="undo-payment"></a>
+### Undoing a Payment
+
+If a payment was registered by mistake, with a wrong amount or on the wrong invoice, open it from the **Payments** button of the invoice and click **Undo Payment**. ERPForAll reverses the journal entry of the payment, and also the write-off if there was one. The invoice is due again and the payment ends as **Cancelled**. Then register the right payment.
+
+The button tells you what to do first in these cases:
+
+* **The payment is matched with a bank transaction**: open the transaction in **Bank Reconciliation** and click **Undo Reconciliation**.
+* **The payment is part of a sent batch**: open the batch and click **Reset to Draft**.
+* **The month of the invoice is closed**: ask an accounting manager to move the lock date.
+
+**Reverse Entry** is not available on the journal entry of a payment, because the invoice would stay paid.
+
 <a id="credit-notes"></a>
 ## Issuing Credit Notes and Refunds
 

@@ -1083,6 +1083,13 @@ impl AccountPaymentRegister {
             writeoff_counterpart_line = created_lines.ids().first().copied();
             crate::moves::post_moves(tx, &wo_env.records("account.move")?.browse([wo_move_id])?)
                 .await?;
+            tx.execute(
+                "UPDATE account_payment SET writeoff_move_id = $2 WHERE id = ANY($1::int8[])",
+                &[&payments.ids(), &wo_move_id],
+            )
+            .await?;
+            tx.invalidate_model("account.payment", Some(&["writeoff_move_id"]))
+                .await?;
         }
         let lines = env.records("account.move.line")?;
         for (payment, p) in payments.ids().into_iter().zip(&planned) {
