@@ -574,7 +574,7 @@ async fn changed_input_asks_for_a_new_execution_before_the_lock() {
         .unwrap()[0]
         .get::<_, i64>(0);
     assert_eq!(copied, 1);
-    let (other_group, _) = {
+    let (other_group, other_run) = {
         let mut unit = parent(&holding);
         unit.insert("is_parent".into(), Cell::Bool(false));
         group_run(&mut tx, idr, vec![unit]).await
@@ -634,6 +634,62 @@ async fn changed_input_asks_for_a_new_execution_before_the_lock() {
     call(&mut tx, &run, "action_lock_run").await;
     group.write(&mut tx, rate("closing")).await.unwrap();
     assert_eq!(text_of(&mut tx, &run, "state").await, "locked");
+
+    // A locked run keeps its currency, its sections and its adjustments.
+    let usd = ensure_currency(&mut tx, "USD", "$").await;
+    let stock = fs_item(&mut tx, &group, "1300").await;
+    let stock = items.browse([stock]).unwrap();
+    let posted = tx
+        .query(
+            "SELECT id::int8 FROM account_consolidation_adjustment WHERE run_id = $1",
+            &[&run.ids()[0]],
+        )
+        .await
+        .unwrap()[0]
+        .get::<_, i64>(0);
+    let line = RawVals::new()
+        .set_cell("consolidation_account_id", Cell::Id(stock.ids()[0]))
+        .set_cell("amount", Cell::Decimal(dec("30")));
+    let draft = RawVals::new()
+        .set_cell("name", Cell::Str("Second sale".into()))
+        .set_cell("run_id", Cell::Id(copy.ids()[0]))
+        .set_cell("date", Cell::Date(d(2026, 6, 30)))
+        .set_commands("line_ids", [Command::create(line)]);
+    let drafts = copy.env().records("account.consolidation.adjustment");
+    let draft = drafts.unwrap().create(&mut tx, vec![draft]).await.unwrap();
+    let line = draft.related(&mut tx, "line_ids").await.unwrap();
+    let id = |name: &'static str, id: i64| RawVals::new().set_cell(name, Cell::Id(id));
+    let section = RawVals::new().set_cell("section", Cell::Str("asset_non_current".into()));
+    for (records, vals, expected) in [
+        (&group, id("currency_id", usd), "Create a new group"),
+        (&stock, section, "Locked runs show"),
+        (&line, id("adjustment_id", posted), "cannot move"),
+        (&draft, id("run_id", run.ids()[0]), "locked run"),
+        (
+            &draft,
+            id("run_id", other_run.ids()[0]),
+            "same consolidation group",
+        ),
+    ] {
+        let message = tx
+            .savepoint(async |tx| records.write(tx, vals).await)
+            .await
+            .unwrap_err()
+            .message()
+            .to_owned();
+        assert!(message.contains(expected), "{message}");
+    }
+    assert_eq!(
+        run.cell(&mut tx, "currency_id").await.unwrap(),
+        Cell::Id(idr)
+    );
+    // Values that stay the same and a new name are no change of the locked figures.
+    let same = id("currency_id", idr);
+    group.write(&mut tx, same).await.unwrap();
+    let name = RawVals::new()
+        .set_cell("name", Cell::Str("Stock".into()))
+        .set_cell("section", Cell::Str("asset_current".into()));
+    stock.write(&mut tx, name).await.unwrap();
     tx.rollback().await.unwrap();
     drop(tx);
     h.cleanup().await.unwrap();
