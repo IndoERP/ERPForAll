@@ -318,14 +318,15 @@ async fn differences_and_readers() {
         .await
         .unwrap();
     let seller = partner_of(&mut tx, f.main.company).await;
-    let (debit, credit) = (f.other.expense, f.other.payable);
+    // The partner goes on the first account, which is credited here.
+    let (credit, debit) = (f.other.payable, f.other.expense);
     posted_entry(
         &mut tx,
         &f.other,
-        debit,
         credit,
+        debit,
         Some(seller),
-        "50000",
+        "-50000",
         sold,
     )
     .await;
@@ -340,7 +341,7 @@ async fn differences_and_readers() {
         .unwrap();
     let matrix = report(&env, &mut tx, "report_ic_reconciliation", &both, half_year).await;
     let shown = variances(&matrix);
-    assert!(shown.len() == 1 && !shown[0].contains('5'), "{matrix:?}");
+    assert_eq!(shown, ["\"0.00\""], "{matrix:?}");
     run.call::<(), ()>(&mut tx, "action_lock_run", ())
         .await
         .unwrap();
