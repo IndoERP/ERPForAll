@@ -231,7 +231,7 @@ async fn billing(tx: &mut Transaction, world: &World) -> erp_sdk::Env {
 fn every_kind_of_discount_reaches_the_invoice() {
     run(async {
         let (_db, orm) = cloned_sale().await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = audited(&orm).await;
         let world = world(&mut tx).await;
         let env = billing(&mut tx, &world).await;
         let vat = tax(&mut tx, world.company, "Billing VAT", "11").await;
@@ -302,7 +302,7 @@ fn every_kind_of_discount_reaches_the_invoice() {
 fn a_discount_is_billed_and_credited_with_delivered_goods() {
     run(async {
         let (_db, orm) = cloned_sale().await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = audited(&orm).await;
         let world = world(&mut tx).await;
         let env = billing(&mut tx, &world).await;
         let desk = super::lines::product(&mut tx, "Desk", "consu", "delivery").await;
@@ -313,7 +313,6 @@ fn a_discount_is_billed_and_credited_with_delivered_goods() {
             .unwrap()
             .browse([world.company])
             .unwrap();
-        let mut waiting = Vec::new();
         for policy in ["order", "delivery"] {
             write(
                 &mut tx,
@@ -330,7 +329,6 @@ fn a_discount_is_billed_and_credited_with_delivered_goods() {
             act(&mut tx, &order, "action_confirm").await.unwrap();
             assert_eq!(text(&mut tx, &order, "invoice_status").await, "no");
             nothing_to_bill(&mut tx, &order).await;
-            waiting.push((order.ids()[0], coupon.ids()[0]));
 
             let deliver = async |tx: &mut Transaction, quantity: i32| {
                 write(
