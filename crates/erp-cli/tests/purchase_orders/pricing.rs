@@ -710,11 +710,14 @@ fn an_agreed_or_approved_price_stays_on_its_rfq() {
                 .set_cell("company_id", Cell::Id(w.main))
                 .set_commands(
                     "line_ids",
-                    [Command::Create(
-                        line_vals(w.k.nut)
-                            .set_cell("product_qty", decimal("20"))
-                            .set_cell("price_unit", decimal("9")),
-                    )],
+                    [
+                        Command::Create(
+                            line_vals(w.k.nut)
+                                .set_cell("product_qty", decimal("20"))
+                                .set_cell("price_unit", decimal("9")),
+                        ),
+                        Command::Create(line_vals(w.k.bolt).set_cell("product_qty", decimal("4"))),
+                    ],
                 ),
         )
         .await;
@@ -784,6 +787,12 @@ fn an_agreed_or_approved_price_stays_on_its_rfq() {
             .unwrap();
 
         let mut found = lines_of(tx, &[w.main], &called).await;
+        let unpriced = found.remove(1);
+        assert_eq!(
+            priced(tx, &unpriced).await,
+            p("2.5", "0", "10"),
+            "without an agreed price the line costs what the product does"
+        );
         if requested.ids() != called.ids() {
             found.extend(lines_of(tx, &[w.main], &requested).await);
         }

@@ -342,16 +342,14 @@ async fn append_line(
     quantity: Decimal,
     price: Decimal,
 ) -> Result<()> {
+    // with the last price 0 the approved price stays when the order takes another quantity
     let mut vals = RawVals::new()
         .set_cell("order_id", Cell::Id(order))
         .set_cell("product_id", Cell::Id(source.product))
         .set_cell("uom_id", Cell::Id(unit))
         .set_cell("product_qty", Cell::Decimal(quantity))
-        .set_cell("price_unit", Cell::Decimal(price));
-    if !price.is_zero() {
-        // the approved price stays when the order takes another quantity
-        vals.insert("technical_price_unit".into(), Cell::Decimal(Decimal::ZERO));
-    }
+        .set_cell("price_unit", Cell::Decimal(price))
+        .set_cell("technical_price_unit", Cell::Decimal(Decimal::ZERO));
     let reservation = &source.reservation;
     if let Some(cc) = reservation.analytic_account_id {
         vals.insert("analytic_account_id".into(), Cell::Id(cc));

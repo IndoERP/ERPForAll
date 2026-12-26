@@ -645,10 +645,9 @@ impl PurchaseRequisition {
                         lv.insert("uom_id".into(), Cell::Id(u));
                     }
                     lv.insert("price_unit".into(), Cell::Decimal(price));
-                    if !price.is_zero() {
-                        // the agreed price stays when a delivery takes another quantity
-                        lv.insert("technical_price_unit".into(), Cell::Decimal(Decimal::ZERO));
-                    }
+                    // the agreed price stays when a delivery takes another quantity; without one
+                    // the line takes the vendor's
+                    lv.insert("technical_price_unit".into(), Cell::Decimal(Decimal::ZERO));
                     po_lines.push(lv);
                 }
                 if !po_lines.is_empty() {
