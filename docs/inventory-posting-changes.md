@@ -2,7 +2,7 @@
 
 ## Upgrade and configuration
 
-Upgrade Stock, Accounting and Inventory Accounting together on a database copy first. Keep invoice-date costs disabled until the purchase, sales, return and period-close suites and your opening reconciliation pass. An unset start date preserves immediate delivery expense recognition. Existing Vendor bill rules are retired and identified in the rule list. Review Supplier receipt rules because receipts and bills must clear the same GRNI account.
+Upgrade Stock, Accounting, Purchase (if installed) and Inventory Accounting together on a database copy first. Keep invoice-date costs disabled until the purchase, sales, return and period-close suites and your opening reconciliation pass. An unset start date preserves immediate delivery expense recognition. Existing Vendor bill rules are retired and identified in the rule list. Review Supplier receipt rules because receipts and bills must clear the same GRNI account.
 
 On an Inventory Loss location, **Use for inventory counts** selects the company’s count destination. Unset this on the old location first. If no destination is designated, the first count creates a dedicated location. Inventory loss rules apply on the outbound side for shortages and on the inbound side for gains. Scope priority is variant, template, closest category, class and general. Within the same product scope, location takes priority over warehouse, then operation. Omit the operation to use the same expense account for both directions. Use Preview Posting Accounts to check the winning rule.
 
@@ -42,7 +42,9 @@ Open the bill in **Accounting → Accounting → Inventory Valuation → Invento
 
 A vendor return leaves the clearing account at the price that was billed, with the posted differences of the returned units. A vendor credit for the same quantity and price then settles it. If all units went back and a difference remains, no receipt can take it. Post a journal entry that moves it from the receipt clearing account to the cost variance account. This also applies to returns that an earlier version posted at the ordered price after an approved difference.
 
-Tax that you cannot reclaim is not part of a price difference. A tax without an account, or with an expense account, stays in the expense of the bill. To add it to the cost of the goods, create a landed cost for the receipt and select the same expense account on its cost line.
+For a fully non-recoverable purchase tax, select **Include in Inventory Cost** before using it on an order. The tax needs a non-negative rate, no reverse charge and no share in tax closing. Leave the tax accounts blank or choose expense accounts on both distributions. A receipt takes its share of the order tax. The corresponding tax item of the vendor bill clears with the goods, including on a return and credit. **Review price difference** includes the difference in these taxes. Do not add them again as landed costs.
+
+The option is off by default. The upgrade leaves existing orders and posted balances unchanged. Duplicate a tax already in use to change the setting for new purchases. If a bill expensed an unmarked tax, you can still add it to inventory through a landed cost on the receipt with the same expense account.
 
 Goods that you received or delivered before the start date of the book have no entries in it. You can still return them. They leave or enter stock at the present unit cost. A vendor return is posted against the account of the original bill, or against the receipt clearing account if there is no bill. A customer return is posted against the cost of sales.
 

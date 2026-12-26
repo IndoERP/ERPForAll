@@ -72,6 +72,15 @@ With Inventory Accounting, the products that track inventory share the charge. O
 
 ![A posted Landed Cost shows the exact Former Cost, Additional Landed Cost, and New Cost breakdown under Valuation Adjustments.](../assets/user-manual/inventory/landed-cost-valuation.webp)
 
+<a id="inventory-tax"></a>
+## Including purchase tax in inventory cost
+
+With perpetual inventory posting, open **Accounting → Configuration → Taxes** before placing an order. For a purchase tax you cannot reclaim at all, select **Include in Inventory Cost** on the **Definition** tab. Leave the tax accounts blank or choose expense accounts on both the invoice and refund distributions. The tax lines must be outside tax closing. Leave the option off for recoverable taxes.
+
+For example, eight units at Rp100,000 each plus 11% tax enter inventory at Rp888,000. The vendor bill clears that amount against the receipt. Returning four units and crediting them at the same price leaves Rp444,000 in inventory. **Review price difference** includes the tax if the vendor bills a different price. A service on the same bill keeps its own tax in expense.
+
+**Do not enter the same tax as a landed cost.** The option is off by default. Existing orders and balances keep their original treatment. To change the setting of a tax already in use, duplicate it for future orders. If a previous bill expensed the tax and you need to include it in stock, create a landed cost for the receipt using that expense account.
+
 <a id="troubleshooting"></a>
 ## Troubleshooting Traceability, Routes, and Valuation
 

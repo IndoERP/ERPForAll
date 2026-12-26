@@ -8,7 +8,7 @@ kind: "task"
 module: "stock"
 version: "next"
 lang: "id"
-source_hash: "df5e90df483d37d9050b36cdb84dc3184527796db5e9da4db272cfad701d2d2b"
+source_hash: "72d8cb45976b7cea6a01e2c6929167078f7d3ddc79c1a465fdfa1431f48af70e"
 models: []
 rpc: []
 spec_ids: []
@@ -72,6 +72,15 @@ Ketika ongkos kirim masuk, asuransi, atau bea masuk harus dikapitalisasi ke harg
 Jika Inventory Accounting aktif, biaya hanya dibagi di antara produk dengan pelacakan persediaan. **Validate** membuat satu permintaan biaya per baris penerimaan. Manajer akuntansi selain Anda harus menyetujui setiap permintaan. Status Landed Cost menjadi **Posted** setelah persetujuan terakhir. Jika ada yang ditolak, klik **Withdraw Cost Requests**. Selama belum ada permintaan yang diposting, Landed Cost kembali ke draf sehingga Anda bisa mengoreksinya. Jika sebagian sudah diposting, nilainya tetap. Klik **Submit Cost Requests** untuk meminta kembali persetujuan yang tersisa.
 
 ![Landed Cost berstatus Posted menampilkan rincian Former Cost, Additional Landed Cost, dan New Cost pada tab Valuation Adjustments.](../../../assets/user-manual/inventory/landed-cost-valuation.webp)
+
+<a id="inventory-tax"></a>
+## Memasukkan pajak pembelian ke biaya persediaan
+
+Jika Anda menggunakan pencatatan persediaan perpetual, buka **Accounting → Configuration → Taxes** sebelum membuat pesanan. Untuk pajak pembelian yang seluruhnya tidak dapat dikreditkan, centang **Include in Inventory Cost** pada tab **Definition**. Pada distribusi tagihan dan nota kredit, kosongkan akun pajak atau pilih akun beban. Baris pajak harus dikecualikan dari penutupan pajak. Biarkan opsi ini nonaktif untuk pajak yang dapat dikreditkan.
+
+Misalnya, delapan unit seharga Rp100.000 per unit ditambah pajak 11% masuk ke persediaan senilai Rp888.000. Tagihan pemasok menutup saldo penerimaan sebesar itu. Setelah empat unit dikembalikan dan nota kredit dicatat dengan harga yang sama, nilai persediaan tersisa Rp444.000. Jika harga pada tagihan berbeda, **Review price difference** ikut memperhitungkan pajaknya. Pajak atas jasa pada tagihan yang sama tetap dicatat sebagai beban.
+
+**Jangan mencatat pajak yang sama lagi sebagai Landed Cost.** Secara bawaan opsi ini nonaktif. Pesanan dan saldo yang sudah ada tetap mengikuti perlakuan semula. Untuk mengubah pengaturan pajak yang sudah digunakan, duplikasikan pajak tersebut untuk pesanan berikutnya. Jika tagihan lama mencatat pajak sebagai beban dan Anda ingin memasukkannya ke biaya persediaan, buat Landed Cost untuk penerimaan tersebut dengan akun beban yang sama.
 
 <a id="troubleshooting"></a>
 ## Mengatasi Kendala Pelacakan, Rute, dan Valuasi
