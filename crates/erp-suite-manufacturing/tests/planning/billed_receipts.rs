@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Receipts, vendor bills, returns and credits of one product, followed to the ledger balances.
+use super::*;
+
+const UNIT_PRICE: i64 = 100_000;
+
+/// A company that receives and bills one product, and a second manager who approves corrections.
+struct Buyer {
+    f: Config,
+    reviewer: i64,
+    expense: i64,
+    stock: i64,
+    clearing: i64,
+    cost: i64,
+    variance: i64,
+}
+
+fn whole(amount: i64) -> Decimal {
+    Decimal::from(amount)
+}
+
+impl Buyer {
+    async fn setup() -> (erp_testkit::TestDb, Self, Transaction) {
+        let (db, f, mut tx) = stock_fixture().await;
+        let managers = xid(&mut tx, "account", "group_account_manager").await;
+        let reviewer = staff(&mut tx, f.company, managers, "price-reviewer").await;
+        account(&mut tx, f.company, "211000", "liability_payable").await;
+        let expense = account(&mut tx, f.company, "600000", "expense").await;
+        create(
+            &mut tx,
+            "account.journal",
+            RawVals::new()
+                .set_cell("name", text("Supplier bills"))
+                .set_cell("type", text("purchase"))
+                .set_cell("company_id", Cell::Id(f.company))
+                .set_cell("code", text("BILL"))
+                .set_cell("default_account_id", Cell::Id(expense)),
+        )
+        .await;
+        tx.env()
+            .records("product.product")
+            .unwrap()
+            .browse([f.item])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("purchase_method", text("receive")),
+            )
+            .await
+            .unwrap();
+        let row = tx
+            .query(
+                "SELECT asset_id::int8,grni_id::int8,cogs_id::int8,variance_id::int8
+                 FROM stock_posting_book WHERE id=$1",
+                &[&f.book],
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        let buyer = Self {
+            f,
+            reviewer,
+            expense,
+            stock: row.get(0),
+            clearing: row.get(1),
+            cost: row.get(2),
+            variance: row.get(3),
+        };
+        (db, buyer, tx)
+    }
+
+    async fn order(&self, tx: &mut Transaction, quantity: i64) -> (Records, Records) {
+        let supplier = create(
+            tx,
+            "res.partner",
+            RawVals::new().set_cell("name", text("Stock vendor")),
+        )
+        .await;
+        let order = create(
+            tx,
+            "purchase.order",
+            RawVals::new()
+                .set_cell("company_id", Cell::Id(self.f.company))
+                .set_cell("partner_id", Cell::Id(supplier.int().unwrap()))
+                .set_commands(
+                    "order_line",
+                    [Command::Create(
+                        RawVals::new()
+                            .set_cell("product_id", Cell::Id(self.f.item))
+                            .set_cell("product_qty", Cell::Decimal(whole(quantity)))
+                            .set_cell("price_unit", Cell::Decimal(whole(UNIT_PRICE))),
+                    )],
+                ),
+        )
+        .await;
+        let order = order.with_env(tx.env().with_company(self.f.company).unwrap());
+        order.call::<_, ()>(tx, "button_confirm", ()).await.unwrap();
+        let receipt = order.related(tx, "direct_receipt_id").await.unwrap();
+        (order, receipt)
+    }
+
+    async fn reprice(&self, tx: &mut Transaction, order: &Records, price: i64) {
+        let line = order.related(tx, "order_line").await.unwrap();
+        line.write(
+            tx,
+            RawVals::new().set_cell("price_unit", Cell::Decimal(whole(price))),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Receive a part of a transfer and return the transfer of the rest.
+    async fn receive(&self, tx: &mut Transaction, receipt: &Records, quantity: i64) -> Records {
+        receipt
+            .related(tx, "picking_type_id")
+            .await
+            .unwrap()
+            .write(
+                tx,
+                RawVals::new().set_cell("create_backorder", text("always")),
+            )
+            .await
+            .unwrap();
+        receipt
+            .related(tx, "move_line_ids")
+            .await
+            .unwrap()
+            .write(
+                tx,
+                RawVals::new().set_cell("quantity", Cell::Decimal(whole(quantity))),
+            )
+            .await
+            .unwrap();
+        receipt
+            .call::<_, ()>(tx, "button_validate", ())
+            .await
+            .unwrap();
+        let rest = tx
+            .query(
+                "SELECT id FROM stock_picking WHERE backorder_id=$1",
+                &[&receipt.int().unwrap()],
+            )
+            .await
+            .unwrap()[0]
+            .get::<_, i64>(0);
+        receipt.browse([rest]).unwrap()
+    }
+
+    async fn bill(&self, tx: &mut Transaction, order: &Records, price: i64) -> Records {
+        let bill = document(tx, order, "action_create_vendor_bill", "account.move").await;
+        bill.related(tx, "invoice_line_ids")
+            .await
+            .unwrap()
+            .write(
+                tx,
+                RawVals::new().set_cell("price_unit", Cell::Decimal(whole(price))),
+            )
+            .await
+            .unwrap();
+        bill.call::<_, ()>(tx, "action_post", ()).await.unwrap();
+        bill
+    }
+
+    async fn give_back(&self, tx: &mut Transaction, source: &Records, quantity: i64) -> Records {
+        let back = document(tx, source, "action_return", "stock.picking").await;
+        back.related(tx, "move_ids")
+            .await
+            .unwrap()
+            .write(
+                tx,
+                RawVals::new().set_cell("product_uom_qty", Cell::Decimal(whole(quantity))),
+            )
+            .await
+            .unwrap();
+        back.call::<_, ()>(tx, "action_assign", ()).await.unwrap();
+        back.call::<_, ()>(tx, "button_validate", ()).await.unwrap();
+        back
+    }
+
+    async fn credit(&self, tx: &mut Transaction, bill: &Records, quantity: i64) {
+        let credit = document(tx, bill, "action_reverse", "account.move").await;
+        credit
+            .related(tx, "invoice_line_ids")
+            .await
+            .unwrap()
+            .write(
+                tx,
+                RawVals::new().set_cell("quantity", Cell::Decimal(whole(quantity))),
+            )
+            .await
+            .unwrap();
+        credit.call::<_, ()>(tx, "action_post", ()).await.unwrap();
+    }
+
+    async fn clearing_of(&self, tx: &mut Transaction, bill: &Records) -> Records {
+        let id: i64 = tx
+            .query(
+                "SELECT id FROM stock_cost_bill_clearing WHERE bill_id=$1",
+                &[&bill.int().unwrap()],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        bill.env()
+            .records("stock.cost.bill.clearing")
+            .unwrap()
+            .browse([id])
+            .unwrap()
+    }
+
+    /// Prepare the price difference of a bill and submit it for approval.
+    async fn review(&self, tx: &mut Transaction, bill: &Records) -> Records {
+        self.clearing_of(tx, bill)
+            .await
+            .call::<_, Value>(tx, "action_review_difference", ())
+            .await
+            .unwrap();
+        let request: i64 = tx
+            .query(
+                "SELECT max(id) FROM stock_cost_adjustment WHERE product_id=$1 AND state='draft'",
+                &[&self.f.item],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let request = bill
+            .env()
+            .records("stock.cost.adjustment")
+            .unwrap()
+            .browse([request])
+            .unwrap();
+        request
+            .call::<_, ()>(tx, "action_submit", ())
+            .await
+            .unwrap();
+        request
+    }
+
+    async fn approve(&self, tx: &mut Transaction, request: &Records) {
+        request
+            .with_env(request.env().with_user(self.reviewer))
+            .call::<_, ()>(tx, "action_approve", ())
+            .await
+            .unwrap();
+    }
+
+    async fn settled(&self, tx: &mut Transaction, bill: &Records) {
+        let clearing = self.clearing_of(tx, bill).await;
+        let nothing = tx
+            .savepoint(async |tx| {
+                clearing
+                    .call::<_, Value>(tx, "action_review_difference", ())
+                    .await
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            nothing
+                .to_string()
+                .contains("no unsettled price difference"),
+            "{nothing}"
+        );
+    }
+
+    async fn balances(&self, tx: &mut Transaction, expected: [(&str, i64, i64); 4]) {
+        for (name, account, amount) in expected {
+            assert_eq!(posted(tx, account).await, whole(amount), "{name}");
+        }
+    }
+
+    async fn last_receipt(&self, tx: &mut Transaction) -> Decimal {
+        tx.query(
+            "SELECT value FROM stock_cost_distribution
+             WHERE book_id=$1 AND product_id=$2 AND event='receipt' ORDER BY id DESC LIMIT 1",
+            &[&self.f.book, &self.f.item],
+        )
+        .await
+        .unwrap()[0]
+            .get(0)
+    }
+
+    async fn deliver(&self, tx: &mut Transaction, receipt: &Records) {
+        let stock = receipt.related(tx, "location_dest_id").await.unwrap();
+        let out = stock
+            .related(tx, "warehouse_id")
+            .await
+            .unwrap()
+            .cell(tx, "out_type_id")
+            .await
+            .unwrap();
+        let customer = xid(tx, "stock", "stock_location_customers").await;
+        self.f
+            .transfer(tx, out, stock.int().unwrap(), customer)
+            .await;
+    }
+
+    /// Move the company's business date without sleeping or backdating.
+    async fn travel(&self, tx: &mut Transaction, zone: &str) -> Date {
+        tx.env()
+            .records("res.company")
+            .unwrap()
+            .browse([self.f.company])
+            .unwrap()
+            .write(tx, RawVals::new().set_cell("tz", text(zone)))
+            .await
+            .unwrap();
+        tx.flush().await.unwrap();
+        erp_addon_base::company_calendar::business_date(tx, self.f.company)
+            .await
+            .unwrap()
+    }
+}
+
+async fn document(
+    tx: &mut Transaction,
+    source: &Records,
+    method: &'static str,
+    model: &str,
+) -> Records {
+    let id = match action(source, tx, method).await {
+        Value::Json(action) => action["res_id"].as_i64().unwrap(),
+        Value::Map(action) => match action.get("res_id") {
+            Some(Value::Int(id)) => *id,
+            _ => unreachable!("{method} opens one document"),
+        },
+        _ => unreachable!("{method} opens a document"),
+    };
+    source.env().records(model).unwrap().browse([id]).unwrap()
+}
+
+async fn posted(tx: &mut Transaction, account: i64) -> Decimal {
+    tx.query(
+        "SELECT COALESCE(sum(balance),0) FROM account_move_line
+         WHERE account_id=$1 AND parent_state='posted'",
+        &[&account],
+    )
+    .await
+    .unwrap()[0]
+        .get(0)
+}
+
+#[test]
+fn a_vendor_return_undoes_the_approved_price_difference_of_the_units_it_takes_back() {
+    run(|| async {
+        let (_db, b, mut tx) = Buyer::setup().await;
+        // Everything goes back, then half of a second purchase.
+        for (returned, kept) in [(10, 0), (5, 550_000)] {
+            let (order, receipt) = b.order(&mut tx, 10).await;
+            receipt
+                .call::<_, ()>(&mut tx, "button_validate", ())
+                .await
+                .unwrap();
+            let bill = b.bill(&mut tx, &order, 110_000).await;
+            let request = b.review(&mut tx, &bill).await;
+            b.approve(&mut tx, &request).await;
+            b.balances(
+                &mut tx,
+                [
+                    ("stock", b.stock, 1_100_000),
+                    ("goods received", b.clearing, 0),
+                    ("variance", b.variance, 0),
+                    ("cost of sales", b.cost, 0),
+                ],
+            )
+            .await;
+            b.give_back(&mut tx, &receipt, returned).await;
+            assert_eq!(
+                posted(&mut tx, b.clearing).await,
+                whole(returned * 110_000),
+                "the vendor owes the price that was billed"
+            );
+            b.credit(&mut tx, &bill, returned).await;
+            b.balances(
+                &mut tx,
+                [
+                    ("stock", b.stock, kept),
+                    ("goods received", b.clearing, 0),
+                    ("variance", b.variance, 0),
+                    ("cost of sales", b.cost, 0),
+                ],
+            )
+            .await;
+            b.settled(&mut tx, &bill).await;
+        }
+    });
+}

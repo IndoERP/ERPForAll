@@ -14,6 +14,10 @@ A new book needs a **Cost variance** account under every costing method. A vendo
 
 The first implementation deliberately checks open inventory, allowance and work in progress conservatively across the book or company. Reconcile these accounts before a change. Change a balance-bearing account on the company business date so a balance cannot accumulate between validation and a future switch. The immutable log shows the actor, UTC time, changed fields, effective date and reason. Unpublishing is available only while the configuration is unused. Resolve any outstanding clearing amounts and review future assignments before enabling a new posting policy.
 
+## Differences between receipt and vendor bill
+
+A vendor return leaves the clearing account at the price that was billed, with the posted differences of the returned units. A vendor credit for the same quantity and price then settles it.
+
 ## Invoice-date expenses
 
 Install Sales integrated with Inventory. Assign **Stock Interim (Delivered)** as a separate current asset on a primary book. Set the recognition start date. A rule may override the account. Linked sales order deliveries use the interim account. POS and other unlinked deliveries retain direct cost recognition. Supplier-to-customer dropshipments have no owned inventory issue. Use a dedicated inventory loss location to expense samples and donations.

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Posting book and rule changes through the same ORM commands as the two forms.
+#[path = "billed_receipts.rs"]
+mod billed_receipts;
 #[path = "interim_sales.rs"]
 mod interim_sales;
 use super::*;
