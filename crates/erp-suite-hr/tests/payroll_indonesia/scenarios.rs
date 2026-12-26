@@ -556,11 +556,52 @@ fn income_tax_is_settled_on_the_whole_month_and_year() {
     run_db(yearly_tax);
 }
 
+/// A daily worker who gets nothing from a batch needs no number of paid days in it and no BP21.
+async fn a_daily_worker_without_pay_needs_no_days(mut office: Office) {
+    let daily = |from| {
+        RawVals::new()
+            .set_cell("id_tax_recipient", Cell::Str("daily".into()))
+            .set_cell("id_service_start", Cell::Date(from))
+    };
+    let mut people = Vec::new();
+    for (name, from) in [
+        ("One year", day(2025, 1, 1)),
+        ("Two weeks", day(2026, 3, 6)),
+    ] {
+        let person = office.employee(name).await;
+        office.contract(person, from, daily(from)).await;
+        people.push(person);
+    }
+    let (from, to) = (day(2026, 3, 1), day(2026, 3, 20));
+    let allowance = office.batch("thr", from, to, &[]).await;
+    let error = office.refused(&allowance).await;
+    assert!(error.contains("One year: Set ID_PAY_DAYS"), "{error}");
+    office
+        .input(&allowance, people[0], None, "ID_PAY_DAYS", 25)
+        .await;
+    office.approve(&allowance).await;
+    assert_eq!(
+        office.amounts(&allowance, people[0], "ID_THR").await,
+        [10_000_000]
+    );
+    for code in ["ID_THR", "ID_PPH21"] {
+        assert_eq!(office.amounts(&allowance, people[1], code).await, [0]);
+    }
+    let extra = json!({ people[0].to_string(): {
+        "TaxObjectCode": "21-100-24", "Rate": "0", "Document": "Other",
+        "DocumentNumber": "THR/03", "DocumentDate": "2026-03-20",
+        "IDPlaceOfBusinessActivityOfIncomeRecipient": "0000000000000001000000"
+    }});
+    let file = office.export(&allowance, "bp21", extra).await.unwrap();
+    assert_eq!(file.matches("<Bp21>").count(), 1, "{file}");
+}
+
 async fn entitlements() {
-    let (_db, orm, companies) = companies(1).await;
+    let (_db, orm, companies) = companies(2).await;
     let mut open = companies.into_iter();
     let mut office = async || Office::open(&orm, open.next().unwrap()).await;
     a_setup_error_names_its_employees(office().await).await;
+    a_daily_worker_without_pay_needs_no_days(office().await).await;
 }
 #[test]
 fn entitlements_and_contributions_follow_the_contract_dates() {
