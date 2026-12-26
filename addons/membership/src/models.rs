@@ -257,6 +257,22 @@ pub struct Entry {
         readonly = true
     )]
     pub coupon_ids: Vec<RecId>,
+    #[field(
+        selection,
+        selection = [
+            ("draft", "Draft"),
+            ("waiting", "Waiting Another Operation"),
+            ("confirmed", "Waiting"),
+            ("assigned", "Ready"),
+            ("done", "Done"),
+            ("cancel", "Cancelled")
+        ],
+        related = "picking_id.state",
+        string = "Gift Delivery Status"
+    )]
+    pub gift_delivery_state: Option<Arc<str>>,
+    #[field(boolean, string = "Cancelled", readonly = true)]
+    pub cancelled: bool,
     #[field(char, string = "Reservation Reference")]
     pub reservation: Option<Arc<str>>,
 }
