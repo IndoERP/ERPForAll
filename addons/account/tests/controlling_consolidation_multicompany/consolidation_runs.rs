@@ -467,7 +467,7 @@ async fn changed_input_asks_for_a_new_execution_before_the_lock() {
     assert_eq!(text_of(&mut tx, &copy, "state").await, "draft");
     assert_eq!(
         copy.cell(&mut tx, "total_assets").await.unwrap(),
-        Cell::Decimal(Decimal::ZERO)
+        Cell::Null
     );
     call(&mut tx, &run, "action_lock_run").await;
     tx.rollback().await.unwrap();
