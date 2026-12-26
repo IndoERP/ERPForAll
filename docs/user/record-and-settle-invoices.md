@@ -56,6 +56,13 @@ You can settle an invoice or vendor bill in one payment or across multiple insta
 
 ![Once settled in full, the invoice displays the PAID badge, zero Amount Due, and a Payments smart button linking every payment entry.](../assets/user-manual/accounting/customer-invoice-paid.webp)
 
+<a id="block-payment"></a>
+### Hold a Disputed Document Back from Payment
+
+Click **Block Payment** on a posted invoice, bill or credit note that should not be paid yet, for example a bill for more units than were received. Its **Payment Status** becomes **Blocked**, and **Register Payment** refuses it. You can still issue a credit note: the **Amount Due** goes down and the rest stays blocked. An accounting manager clicks **Release Payment** when the document may be paid. To find these documents, use the filter **Blocked for Payment** in the list of invoices or bills.
+
+The block does not stop a payment that you create under **Payments** without choosing the bill, nor one that already exists. Check the vendor's blocked bills before you match such a payment by hand.
+
 <a id="credit-notes"></a>
 ## Issuing Credit Notes and Refunds
 

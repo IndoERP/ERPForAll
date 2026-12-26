@@ -932,16 +932,22 @@ async fn refresh_moves_of(tx: &mut Transaction, lines: &[i64]) -> Result<()> {
 }
 
 /// The one transition function of an invoice's amount due and payment status (A4
-/// W9), run in the reconciliation unit on the posted invoices among `moves` (a blocked invoice
-/// keeps its status). The amount due is what remains on its receivable or payable items, in the
-/// document currency; the status comes from [`plan::payment_state`].
+/// W9), run in the reconciliation unit on the posted invoices among `moves`. The amount due is what
+/// remains on its receivable or payable items, in the document currency; the status comes from
+/// [`plan::payment_state`], but a blocked invoice stays blocked while something is due.
 pub(crate) async fn refresh_moves(tx: &mut Transaction, moves: &[i64]) -> Result<()> {
-    refresh_invoices(tx, moves).await?;
+    refresh_invoices(tx, moves, false).await?;
     // the payments read the invoices' new status
     crate::payment::refresh_payments(tx, moves).await
 }
 
-async fn refresh_invoices(tx: &mut Transaction, moves: &[i64]) -> Result<()> {
+/// [`refresh_moves`] for blocked invoices that may be paid again.
+pub(crate) async fn release_moves(tx: &mut Transaction, moves: &[i64]) -> Result<()> {
+    refresh_invoices(tx, moves, true).await?;
+    crate::payment::refresh_payments(tx, moves).await
+}
+
+async fn refresh_invoices(tx: &mut Transaction, moves: &[i64], release: bool) -> Result<()> {
     let types: Vec<String> = INVOICE_TYPES.iter().map(|t| (*t).to_owned()).collect();
     let rows = tx
         .query(
@@ -953,7 +959,6 @@ async fn refresh_invoices(tx: &mut Transaction, moves: &[i64]) -> Result<()> {
              LEFT JOIN account_move_line l ON l.move_id = m.id AND l.display_type = 'payment_term' \
              LEFT JOIN account_open_item o ON o.line_id = l.id \
              WHERE m.id = ANY($1::int8[]) AND m.state = 'posted' AND m.move_type = ANY($2::text[]) \
-             AND m.payment_state IS DISTINCT FROM 'blocked' \
              GROUP BY m.id, m.move_type, m.payment_state ORDER BY m.id",
             &[&moves, &types],
         )
@@ -979,9 +984,15 @@ async fn refresh_invoices(tx: &mut Transaction, moves: &[i64]) -> Result<()> {
     let none = Settlement::default();
     let mut residuals = Vec::with_capacity(invoices.len());
     let mut states = Vec::with_capacity(invoices.len());
-    for (id, kind, _, residual) in &invoices {
+    for (id, kind, old, residual) in &invoices {
         let matches = settlements.get(id).unwrap_or(&none);
-        states.push(plan::payment_state(kind, residual.is_zero(), matches).to_owned());
+        let blocked = !release && !residual.is_zero() && old.as_deref() == Some("blocked");
+        let state = if blocked {
+            "blocked"
+        } else {
+            plan::payment_state(kind, residual.is_zero(), matches)
+        };
+        states.push(state.to_owned());
         residuals.push(*residual);
     }
     tx.execute(
