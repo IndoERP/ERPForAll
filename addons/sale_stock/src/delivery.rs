@@ -551,6 +551,8 @@ async fn plans(
     Ok(result)
 }
 
+/// A sales order ships from the stock of its warehouse. A product whose route pulls the goods from
+/// elsewhere is refused; a route that only buys or puts away received goods does not matter here.
 async fn ensure_warehouse_route(
     tx: &mut Transaction,
     scope: &Env,
@@ -560,23 +562,37 @@ async fn ensure_warehouse_route(
 ) -> Result<()> {
     let rows = tx
         .query(
-            "SELECT DISTINCT r.id FROM product_product p JOIN product_template t ON t.id = p.product_tmpl_id \
+            "SELECT p.id, r.id FROM product_product p JOIN product_template t ON t.id = p.product_tmpl_id \
              JOIN product_category c ON c.id = t.categ_id CROSS JOIN stock_route r \
              WHERE p.id = ANY($1) AND r.active AND (r.company_id IS NULL OR r.company_id = $2) \
                AND (EXISTS (SELECT 1 FROM stock_route_product rp WHERE rp.route_id = r.id AND rp.product_id = t.id) \
                     OR EXISTS (SELECT 1 FROM stock_route_categ rc JOIN product_category ancestor ON ancestor.id = rc.categ_id \
                                WHERE rc.route_id = r.id AND c.parent_path LIKE ancestor.parent_path || '%')) \
                AND NOT EXISTS (SELECT 1 FROM stock_warehouse w WHERE w.id = $3 AND w.delivery_route_id = r.id) \
-             ORDER BY r.id LIMIT 1",
+               AND EXISTS (SELECT 1 FROM stock_rule rule WHERE rule.route_id = r.id AND rule.active \
+                           AND rule.action IN ('pull', 'pull_push') \
+                           AND (rule.company_id IS NULL OR rule.company_id = $2)) \
+             ORDER BY p.id, r.id LIMIT 1",
             &[&products, &company, &warehouse],
         )
         .await?;
     if let Some(row) = rows.first() {
-        let route: i64 = row.try_get(0).map_err(decode)?;
-        authorize(tx, scope, "stock.route", [route], &[]).await?;
-        return Err(Error::user(
-            "An alternate product or category route requires a later release.",
-        ));
+        let mut names = Vec::new();
+        for (model, field, id) in [
+            ("product.product", "display_name", row.try_get(0)),
+            ("stock.route", "name", row.try_get(1)),
+        ] {
+            let id: i64 = id.map_err(decode)?;
+            let record = authorize(tx, scope, model, [id], &[field]).await?;
+            match record.cell(tx, field).await.map_err(redact)? {
+                Cell::Str(name) => names.push(name),
+                other => return Err(Error::invariant(format!("{model} {field} is {other:?}"))),
+            }
+        }
+        return Err(Error::user(format!(
+            "'{}' follows the route '{}', which takes the goods from another place. A sales order ships from the stock of its warehouse. Ask Inventory to remove the route from the product and its category.",
+            names[0], names[1]
+        )));
     }
     Ok(())
 }
