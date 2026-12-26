@@ -14,6 +14,8 @@ Install the **Manufacturing Suite** (`manufacturing`) for planning, production, 
 
 Correct a posting on the order itself: an **Unbuild** or **Rework** transaction names the original one and takes its quantity back. The stock transfer of a posting cannot be returned, because the order would keep the old quantity.
 
+When a batch yields more than the order quantity, a Manufacturing Manager posts the extra output as a production transaction with a reason. It takes no more material than the plan, and the settlement divides the cost of the order over everything that was received. When it yields less, the manager selects **Accept Actual Yield**.
+
 When a vendor returns fewer good pieces for good, a Manufacturing Manager selects **Accept Vendor Shortage** on the operation after the last receipt and enters the reason. The operation and the order can then be finished. The service purchase order may stay as it is or be lowered to the quantity that came back.
 
 An output that failed its inspection waits until a retest passes or its hold is released. An Inventory Administrator who is also a Manufacturing Quality Inspector writes the reason on the inspection and selects **Release Quality Hold**. The inspection stays failed in the history, and the output can be received.

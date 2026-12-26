@@ -486,24 +486,31 @@ async fn post(event: &Records, tx: &mut Transaction) -> Result<()> {
         _ => Some(done),
     }
     .ok_or_else(|| invalid("Posted quantity exceeds numeric precision."))?;
-    if actual < Decimal::ZERO || (role == "primary" && actual > target) {
+    if actual < Decimal::ZERO {
         return Err(invalid(
-            "This transaction would exceed the remaining order quantity.",
+            "This transaction would take back more than was posted.",
         ));
     }
+    let extra_yield = role == "primary" && kind == "produce" && actual > target;
     if matches!(kind.as_str(), "scrap" | "rework" | "unbuild")
         || (kind == "consume" && actual > planned)
+        || extra_yield
     {
+        if extra_yield && reason.trim().is_empty() {
+            return Err(invalid(
+                "This output exceeds the order quantity. A manufacturing manager can post it with a reason on a production transaction.",
+            ));
+        }
         if reason.trim().is_empty() {
             return Err(invalid("Record the reason for this production exception."));
         }
-        if kind == "unbuild" || actual > planned {
+        if kind == "unbuild" || actual > planned || extra_yield {
             require_group(tx, event.env(), "mrp.group_mrp_manager").await?;
         }
     }
     if kind == "unbuild" && role == "component" && produced > Decimal::ZERO {
         // Preserve enough consumed material to support units that still exist in stock.
-        let needed = proportional_backflush(planned, produced, target, Decimal::ZERO)?;
+        let needed = proportional_backflush(planned, produced.min(target), target, Decimal::ZERO)?;
         let needed: Decimal = units.call(tx, "round", (needed,)).await?;
         if actual < needed {
             return Err(invalid(
@@ -525,7 +532,8 @@ async fn post(event: &Records, tx: &mut Transaction) -> Result<()> {
     }
     event.call::<(), ()>(tx, "_mrp_before_post", ()).await?;
     if role == "primary" && kind == "produce" {
-        backflush(event.env(), tx, oid, id, actual, target).await?;
+        // The plan covers the order quantity. Extra yield came out of the same material.
+        backflush(event.env(), tx, oid, id, actual.min(target), target).await?;
         if !tx.query("SELECT id FROM mrp_material WHERE production_id=$1 AND role='component' AND issue_method='manual' AND done_qty=0 LIMIT 1",&[&oid]).await?.is_empty(){return Err(invalid("Record material usage before receiving primary output."));}
     }
     let (src, dst) = if kind == "scrap" {
@@ -561,7 +569,7 @@ async fn post(event: &Records, tx: &mut Transaction) -> Result<()> {
     )
     .await?;
     let new_produced = if role == "primary" { actual } else { produced };
-    let new_state = if new_produced == target || (state == "produced" && new_produced == produced) {
+    let new_state = if new_produced >= target || (state == "produced" && new_produced == produced) {
         "produced"
     } else {
         "progress"

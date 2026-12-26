@@ -615,6 +615,29 @@ fn a_batch_without_yield_is_scrapped_and_its_order_cancelled() {
 }
 
 #[test]
+fn output_above_the_order_quantity_shares_the_cost_of_the_order() {
+    run(|| async {
+        let (_db, p, mut tx) = plant().await;
+        p.material(&mut tx, 24).await;
+        let order = p.order(&mut tx, "manual", 10).await;
+        order.consume(&mut tx, 24).await;
+        order.produce(&mut tx, 10).await;
+        order.produce(&mut tx, 2).await;
+        assert_eq!(
+            order.receipts(&mut tx).await,
+            [1_200_000.into(), Decimal::ZERO]
+        );
+        assert_eq!(
+            p.settle(&mut tx, &order).await,
+            [(-200_000).into(), 200_000.into()]
+        );
+        assert_eq!(order.stock_value(&mut tx).await, 1_200_000.into());
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        order.close(&mut tx).await;
+    });
+}
+
+#[test]
 fn output_received_again_after_rework_or_unbuild_keeps_its_cost() {
     run(|| async {
         let (_db, p, mut tx) = plant().await;
