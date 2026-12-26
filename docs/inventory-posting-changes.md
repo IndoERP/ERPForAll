@@ -20,7 +20,7 @@ A receipt enters stock at the unit price that the purchase line has at that mome
 
 Open the bill in **Accounting → Accounting → Inventory Valuation → Inventory Bill Clearing**. **Review price difference** prepares a cost adjustment for each open receipt, and another Accounting Manager approves it. The goods can move on in the meantime. The adjustment is posted on its own date while the product's valuation has no later movement and the inventory period is open. After that it is posted on the day of approval. The part that belongs to goods already gone is posted to their cost of sales. The same dates apply to the requests of a landed cost.
 
-A vendor return leaves the clearing account at the price that was billed, with the posted differences of the returned units. A vendor credit for the same quantity and price then settles it.
+A vendor return leaves the clearing account at the price that was billed, with the posted differences of the returned units. A vendor credit for the same quantity and price then settles it. If all units went back and a difference remains, no receipt can take it. Post a journal entry that moves it from the receipt clearing account to the cost variance account. This also applies to returns that an earlier version posted at the ordered price after an approved difference.
 
 Tax that you cannot reclaim is not part of a price difference. A tax without an account, or with an expense account, stays in the expense of the bill. To add it to the cost of the goods, create a landed cost for the receipt and select the same expense account on its cost line.
 
