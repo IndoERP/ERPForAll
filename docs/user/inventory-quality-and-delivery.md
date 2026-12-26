@@ -24,9 +24,11 @@ ERPForAll integrates **Quality Control**, **Fleet Vehicle** management, **Delive
 1. **Quality Teams** (**Inventory → More → Configuration → Quality Teams**): Create responsible QA teams (for example, *Main Quality Team*) to own inspection checks and corrective alerts.
 2. **Quality Control Points (QCP)** (**Inventory → More → Configuration → Quality Control Points**): Define automated inspection triggers by selecting:
    * **Products** or **Product Categories** to inspect.
-   * **Operation Types** (for example, *Receiving* or *Deliveries*) where checks trigger automatically.
+   * **Operation Type** (for example, *Receiving* or *Deliveries*) where checks trigger automatically. Leave it empty to inspect every type of transfer.
    * **Control Type**: *Pass - Fail*, *Instructions*, or *Measure* (with tolerance thresholds).
    * **Team** and inspection instructions.
+
+A transfer gets its checks when it is confirmed. A backorder gets its own checks for the goods that arrive later. When you add a control point while a transfer is already open, clicking **Validate** on that transfer creates the missing checks and opens them; record their results and validate the transfer again.
 
 <a id="quality-checks-and-alerts"></a>
 ## Running Quality Checks and Managing Quality Alerts
@@ -64,5 +66,5 @@ When a defect, supplier non-conformance, or packaging damage is discovered:
 <a id="troubleshooting"></a>
 ## Troubleshooting Quality & Delivery Operations
 
-* **Quality Check Not Triggering on Receipt**: Verify the **Quality Control Point** is active and matches both the product/category and the exact **Operation Type** (e.g., *Receiving*) on the transfer.
+* **Quality Check Not Triggering on Receipt**: Verify the **Quality Control Point** is active and matches both the product/category and the exact **Operation Type** (e.g., *Receiving*) on the transfer. If the transfer was confirmed before the control point existed, click **Validate** on it once to create the checks.
 * **Logging Defects After a Failed Check**: When a check is marked **Fail**, create a linked **Quality Alert** under **Inventory → Operations → Quality Alerts** to assign root-cause investigation and corrective follow-up to the responsible QA team.

@@ -3,6 +3,7 @@
 //! an independently recorded retest. The same event key must identify one physical stock move.
 #![allow(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "Disposable manufacturing acceptance fixtures"
 )]
 mod common;
@@ -649,6 +650,251 @@ fn inventory_manager_can_record_a_quality_release_only_through_its_action() {
             check.cell(&mut tx, "released_at").await.unwrap(),
             released_at
         );
+    });
+}
+
+/// A user of the main company with the ordinary rights of the warehouse.
+async fn warehouse_user(setup: &mut Transaction, company: i64) -> UserId {
+    let user = ensure_admin(setup, company).await;
+    let group = xid(setup, "stock", "group_stock_user").await;
+    setup
+        .env()
+        .records("res.users")
+        .unwrap()
+        .browse([user])
+        .unwrap()
+        .write(
+            setup,
+            RawVals::new().set_commands(
+                "group_ids",
+                [erp_orm::Command::link(
+                    erp_fields::RecId::from_real(group).unwrap(),
+                )],
+            ),
+        )
+        .await
+        .unwrap();
+    UserId::new(user).unwrap()
+}
+
+/// A confirmed receipt of `quantity` of `product` from a vendor into the warehouse stock.
+async fn confirmed_receipt(
+    tx: &mut Transaction,
+    company: i64,
+    product: i64,
+    quantity: i64,
+) -> Records {
+    let supplier = xid(tx, "stock", "stock_location_suppliers").await;
+    let row = tx
+        .query(
+            "SELECT lot_stock_id, in_type_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
+            &[&company],
+        )
+        .await
+        .unwrap()
+        .remove(0);
+    let route = RawVals::new()
+        .set_cell("company_id", Cell::Id(company))
+        .set_cell("location_id", Cell::Id(supplier))
+        .set_cell("location_dest_id", Cell::Id(row.get(0)));
+    let receipt = create(
+        tx,
+        "stock.picking",
+        route
+            .clone()
+            .set_cell("picking_type_id", Cell::Id(row.get(1))),
+    )
+    .await;
+    create(
+        tx,
+        "stock.move",
+        route
+            .set_cell("picking_id", Cell::Id(receipt.int().unwrap()))
+            .set_cell("product_id", Cell::Id(product))
+            .set_cell("product_uom_qty", Cell::Decimal(quantity.into())),
+    )
+    .await;
+    receipt
+        .call::<(), ()>(tx, "action_confirm", ())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    receipt
+}
+
+async fn inspections(tx: &mut Transaction, transfer: &Records) -> Records {
+    tx.env()
+        .records("quality.check")
+        .unwrap()
+        .search(
+            tx,
+            &erp_sdk::Domain::field("picking_id")
+                .unwrap()
+                .eq(transfer.int().unwrap()),
+        )
+        .await
+        .unwrap()
+}
+
+/// The refusal of a call whose own writes are undone, as in a request that ends with an error.
+async fn refusal(tx: &mut Transaction, records: &Records, method: &'static str) -> String {
+    tx.savepoint(async |tx| records.call::<(), ()>(tx, method, ()).await)
+        .await
+        .unwrap_err()
+        .message()
+        .to_owned()
+}
+
+async fn state(tx: &mut Transaction, records: &Records, field: &'static str) -> String {
+    match records.cell(tx, field).await.unwrap() {
+        Cell::Str(value) => value.to_string(),
+        other => panic!("{field} is {other:?}"),
+    }
+}
+
+async fn on_hand(tx: &mut Transaction, product: i64) -> Decimal {
+    tx.flush().await.unwrap();
+    tx.query(
+        "SELECT COALESCE(sum(q.quantity), 0) FROM stock_quant q JOIN stock_location l ON l.id=q.location_id \
+         WHERE q.product_id=$1 AND l.usage='internal'",
+        &[&product],
+    )
+    .await
+    .unwrap()[0]
+        .get(0)
+}
+
+#[test]
+fn a_backorder_and_an_open_transfer_get_inspections_that_can_be_recorded() {
+    common::run(|| async {
+        let (db, bootstrap) = installed(&["quality_control"], false).await;
+        let mut setup = erp_testkit::begin_audited_fixture(&bootstrap, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut setup, "base", "main_company").await;
+        let user = warehouse_user(&mut setup, company).await;
+        let valve = product(&mut setup, "Sealed valve", "QC-VALVE").await;
+        let gasket = product(&mut setup, "Gasket", "QC-GASKET").await;
+        let incoming: i64 = setup
+            .query(
+                "SELECT in_type_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
+                &[&company],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let point = |item: i64| {
+            RawVals::new()
+                .set_cell("title", Cell::Str("Incoming seal".into()))
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("picking_type_id", Cell::Id(incoming))
+                .set_cell("product_id", Cell::Id(item))
+        };
+        create(&mut setup, "quality.point", point(valve)).await;
+        setup.commit().await.unwrap();
+        let orm = policy_orm(&db, &bootstrap).await;
+        let mut tx = orm.begin(user).await.unwrap();
+
+        // 60 of 100 arrive: the rest waits in a backorder with an inspection of its own.
+        let receipt = confirmed_receipt(&mut tx, company, valve, 100).await;
+        let first = inspections(&mut tx, &receipt).await;
+        assert_eq!(first.len(), 1);
+        first.call::<(), ()>(&mut tx, "do_pass", ()).await.unwrap();
+        receipt
+            .related(&mut tx, "move_ids")
+            .await
+            .unwrap()
+            .related(&mut tx, "move_line_ids")
+            .await
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("quantity", Cell::Decimal(60.into())),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        receipt
+            .call::<(), Value>(&mut tx, "action_keep_backorder", ())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(state(&mut tx, &receipt, "state").await, "done");
+        assert_eq!(on_hand(&mut tx, valve).await, Decimal::from(60));
+        let backorder = tx
+            .env()
+            .records("stock.picking")
+            .unwrap()
+            .search(
+                &mut tx,
+                &erp_sdk::Domain::field("backorder_id")
+                    .unwrap()
+                    .eq(receipt.int().unwrap()),
+            )
+            .await
+            .unwrap();
+        let second = inspections(&mut tx, &backorder).await;
+        assert_eq!(second.len(), 1);
+        assert_eq!(state(&mut tx, &second, "quality_state").await, "none");
+        assert_eq!(
+            backorder
+                .cell(&mut tx, "quality_check_count")
+                .await
+                .unwrap(),
+            Cell::Int(1)
+        );
+        assert!(
+            refusal(&mut tx, &backorder, "button_validate")
+                .await
+                .contains("Complete all 1 pending")
+        );
+        second.call::<(), ()>(&mut tx, "do_pass", ()).await.unwrap();
+        tx.commit().await.unwrap();
+        assert!(
+            !backorder
+                .call::<(), Value>(&mut tx, "action_validate_transfer", ())
+                .await
+                .unwrap()
+                .is_truthy()
+        );
+        tx.commit().await.unwrap();
+        assert_eq!(state(&mut tx, &backorder, "state").await, "done");
+        assert_eq!(on_hand(&mut tx, valve).await, Decimal::from(100));
+
+        // A control point that is newer than the transfer: Validate creates its check and opens it.
+        let late = confirmed_receipt(&mut tx, company, gasket, 5).await;
+        assert!(inspections(&mut tx, &late).await.is_empty());
+        tx.commit().await.unwrap();
+        let mut manager = orm.begin(SUPERUSER_ID).await.unwrap();
+        create(&mut manager, "quality.point", point(gasket)).await;
+        manager.commit().await.unwrap();
+        assert!(
+            refusal(&mut tx, &late, "button_validate")
+                .await
+                .contains("click Validate")
+        );
+        assert!(inspections(&mut tx, &late).await.is_empty());
+        let Value::Map(action) = late
+            .call::<(), Value>(&mut tx, "action_validate_transfer", ())
+            .await
+            .unwrap()
+        else {
+            panic!("Validate must open the new checks")
+        };
+        assert_eq!(action.get("res_model"), Some(&Value::str("quality.check")));
+        tx.commit().await.unwrap();
+        let check = inspections(&mut tx, &late).await;
+        assert_eq!(check.len(), 1);
+        assert_eq!(state(&mut tx, &late, "state").await, "assigned");
+        check.call::<(), ()>(&mut tx, "do_pass", ()).await.unwrap();
+        tx.commit().await.unwrap();
+        late.call::<(), Value>(&mut tx, "action_validate_transfer", ())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(state(&mut tx, &late, "state").await, "done");
+        assert_eq!(on_hand(&mut tx, gasket).await, Decimal::from(5));
+        assert_eq!(inspections(&mut tx, &late).await.len(), 1);
     });
 }
 
