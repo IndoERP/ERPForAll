@@ -149,7 +149,10 @@ Subtotal, tax
 and total come from `erp_addon_account::tax::compute` and are written after every create, write and delete of a
 line, with the order's untaxed amount, taxes, total, total in the company currency and earliest planned date. A
 client never writes these amounts, the selected vendor price row or the received quantity (that one comes with
-receipts), neither in the values nor as a `default_<field>` context key. A tax with a negative distribution
+receipts), neither in the values nor as a `default_<field>` context key. For reports that add lines of several
+orders, `price_subtotal_cc` is the subtotal in the company currency at the order's stored rate, and
+`product_uom_qty`, `product_qty_received` and `product_qty_invoiced` are the ordered, received and billed
+quantities in the product's own unit. A tax with a negative distribution
 (reverse charge) is refused by name until the tax computation supports it. Confirming an order with a line without a product is refused. Lines of a locked or cancelled order
 do not change, and lines of a confirmed order are added but not deleted. A change of the lines of an approved order
 that takes its total in the company currency above the limit the caller may approve is refused naming the order;

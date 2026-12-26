@@ -9,5 +9,6 @@ WITH released AS (
       )
     RETURNING link.purchase_line_id
 )
-UPDATE purchase_order_line l SET qty_received = 0, qty_received_method = 'manual', awaiting_receipt = FALSE
+UPDATE purchase_order_line l SET qty_received = 0, product_qty_received = 0, qty_received_method = 'manual',
+    awaiting_receipt = FALSE
 FROM released WHERE l.id = released.purchase_line_id;
