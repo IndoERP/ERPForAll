@@ -41,13 +41,26 @@ struct RequestArgs {
     request: i64,
 }
 
-fn enqueue(req: &Request, env: &Env, key: String, kind: &'static str) -> Result<EnqueueRequest> {
-    let request = EnqueueRequest::new(kind).dedup(JobKey::new(&key)?, OnDuplicate::Keep);
+/// Queue a job of `req`. It works in the company of the request, which need not be the first of
+/// the companies that the caller has selected.
+async fn enqueue(
+    tx: &mut Transaction,
+    req: &Request,
+    kind: &'static str,
+    key: String,
+    payload: &impl Serialize,
+    when: When,
+) -> Result<()> {
+    let env = tx.env().with_company(req.company)?;
+    let mut job = EnqueueRequest::new(kind)
+        .dedup(JobKey::new(&key)?, OnDuplicate::Keep)
+        .payload(payload)?
+        .at(when);
     if env.principal().kind() == PrincipalKind::System {
-        Ok(request.run_as(RunAs::User(UserId::new(req.sender)?)))
-    } else {
-        Ok(request)
+        job = job.run_as(RunAs::User(UserId::new(req.sender)?));
     }
+    tx.enqueue(&env, job).await?;
+    Ok(())
 }
 
 async fn queue_message(
@@ -57,11 +70,15 @@ async fn queue_message(
     message: Message,
     tag: &str,
 ) -> Result<()> {
-    let env = tx.env();
-    let job = enqueue(req, &env, format!("recipient:{recipient}:{tag}"), MAIL)?
-        .payload(&DeliveryArgs { recipient, message })?;
-    tx.enqueue(&env, job).await?;
-    Ok(())
+    enqueue(
+        tx,
+        req,
+        MAIL,
+        format!("recipient:{recipient}:{tag}"),
+        &DeliveryArgs { recipient, message },
+        When::Now,
+    )
+    .await
 }
 
 pub(crate) async fn queue_otp(
@@ -110,22 +127,27 @@ pub(crate) async fn invite_next(tx: &mut Transaction, req: &Request, reminder: b
 }
 
 pub(crate) async fn enqueue_expiry(tx: &mut Transaction, req: &Request) -> Result<()> {
-    let env = tx.env();
-    let job = enqueue(req, &env, format!("request:{}", req.id), EXPIRE)?
-        .payload(&RequestArgs { request: req.id })?
-        .at(When::After(Duration::from_secs(
-            req.validity as u64 * 86400,
-        )));
-    tx.enqueue(&env, job).await?;
-    Ok(())
+    enqueue(
+        tx,
+        req,
+        EXPIRE,
+        format!("request:{}", req.id),
+        &RequestArgs { request: req.id },
+        When::After(Duration::from_secs(req.validity as u64 * 86400)),
+    )
+    .await
 }
 
 pub(crate) async fn queue_finalization(tx: &mut Transaction, req: &Request) -> Result<()> {
-    let env = tx.env();
-    let job = enqueue(req, &env, format!("request:{}", req.id), FINALIZE)?
-        .payload(&RequestArgs { request: req.id })?;
-    tx.enqueue(&env, job).await?;
-    Ok(())
+    enqueue(
+        tx,
+        req,
+        FINALIZE,
+        format!("request:{}", req.id),
+        &RequestArgs { request: req.id },
+        When::Now,
+    )
+    .await
 }
 
 struct Deliver;

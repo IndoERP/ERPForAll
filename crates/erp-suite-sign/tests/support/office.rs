@@ -16,7 +16,9 @@ pub(super) struct Office<'a> {
     pub orm: &'a Orm,
     pub outside: &'a Outside,
     pub runner: JobRunner,
+    /// The company that signs. The sender also works in `home`, which comes first for them.
     pub company: i64,
+    pub home: i64,
     pub sender: i64,
 }
 
@@ -195,6 +197,16 @@ impl Office<'_> {
             .to_owned()
     }
 
+    /// What was mailed to `address`, oldest first.
+    pub fn subjects(&self, address: &str) -> Vec<String> {
+        let mails = self.outside.mailbox.lock().unwrap();
+        mails
+            .iter()
+            .filter(|mail| mail.recipient == address)
+            .map(|mail| mail.subject.clone())
+            .collect()
+    }
+
     /// Open the newest link that was mailed to `address` and verify it with the mailed code.
     pub async fn open(&self, address: &str) -> String {
         let link = self.link(address);
@@ -254,6 +266,46 @@ impl Office<'_> {
         )
         .get(0)
     }
+}
+
+/// A request of the second selected company is mailed for that company.
+pub(super) async fn mail_leaves_for_the_second_company(office: &Office<'_>) {
+    let address = "siti@example.invalid";
+    let request = office.draft("Second company", &[address]).await;
+    for button in ["action_send", "action_remind"] {
+        office
+            .press(
+                office.sender,
+                &[office.home, office.company],
+                request,
+                button,
+            )
+            .await
+            .unwrap();
+        office.run_jobs().await;
+    }
+    assert_eq!(
+        office.subjects(address),
+        [
+            "Document awaiting your signature",
+            "Document awaiting your signature"
+        ]
+    );
+    let row = row!(
+        office,
+        "SELECT (SELECT count(*) FROM sign_evidence WHERE request_id=$1 AND name='email_accepted'),
+                (SELECT count(*) FROM erp_job WHERE state='dead')",
+        request
+    );
+    assert_eq!((row.get::<_, i64>(0), row.get::<_, i64>(1)), (2, 0));
+    // The expiry waits for the same company, whichever one the sender uses first later on.
+    let expiry = row!(
+        office,
+        "SELECT run_as_company FROM erp_job
+         WHERE kind='sign.expire' AND (payload->>'request')::bigint=$1",
+        request
+    );
+    assert_eq!(expiry.get::<_, i64>(0), office.company);
 }
 
 /// What the signing worker refuses is refused while somebody can still correct it.

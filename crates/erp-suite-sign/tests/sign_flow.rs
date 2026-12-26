@@ -187,10 +187,11 @@ fn run_scenario(bridge: bool) {
                 drop(tx);
                 Box::pin(quick_upload(&orm, company, sender, home)).await;
             }
-            Box::pin(delivery_and_completion(&orm,company,sender,&outside.mailbox,bridge)).await;
-            let office = office::Office { db: &db, orm: &orm, outside: &outside, runner: job_runner(&orm), company, sender };
+            Box::pin(delivery_and_completion(&orm,company,sender,home,&outside.mailbox,bridge)).await;
+            let office = office::Office { db: &db, orm: &orm, outside: &outside, runner: job_runner(&orm), company, home, sender };
             if !bridge {
                 Box::pin(office::refusals_come_before_the_last_signature(&office)).await;
+                Box::pin(office::mail_leaves_for_the_second_company(&office)).await;
             }
             drop(office);
             drop(orm);
