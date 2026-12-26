@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Keep existing draft-edit privileges while preserving the source of a direct bill.
 
+use erp_addon_account::invoice::advance::AdvanceItems;
 use erp_addon_account::moves::{AccountMove, AccountMoveLine};
 use erp_addon_account::tax::{AccountTax, used_by};
 use erp_sdk::Operation;
@@ -53,8 +54,8 @@ impl DirectBill {
         this: &RecordSet<AccountMove>,
         tx: &mut Transaction,
         sup: Super,
-    ) -> Result<Vec<i64>> {
-        let mut items: Vec<i64> = sup.call(tx, this.as_records(), ()).await?;
+    ) -> Result<AdvanceItems> {
+        let mut items: AdvanceItems = sup.call(tx, this.as_records(), ()).await?;
         items.extend(crate::deposit::POLICY.items(tx, this.as_records()).await?);
         Ok(items)
     }

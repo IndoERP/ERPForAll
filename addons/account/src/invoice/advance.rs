@@ -215,6 +215,17 @@ pub struct Policy {
     pub goods: &'static str,
 }
 
+/// What is open for a credit of an item. An item that registers an advance shares it with the
+/// posted deductions and refunds; any other item has only itself.
+pub struct Open {
+    pub(crate) others: Vec<i64>,
+    pub(crate) gross: Decimal,
+    pub(crate) net: Decimal,
+}
+
+/// The items of documents that register, use or give back an order advance.
+pub type AdvanceItems = BTreeMap<i64, Open>;
+
 /// The advance that each new item draws from, in the order of the items.
 pub type Sources = Vec<Option<i64>>;
 
@@ -1011,18 +1022,47 @@ impl Policy {
     }
 
     /// The advance items of `moves`.
-    pub async fn items(&self, tx: &mut Transaction, moves: &Records) -> Result<Vec<i64>> {
+    pub async fn items(&self, tx: &mut Transaction, moves: &Records) -> Result<AdvanceItems> {
+        let links = self.links;
         tx.query(
             &format!(
-                "SELECT k.item_id::bigint FROM ({}) k JOIN account_move_line l ON l.id=k.item_id
-                 WHERE l.move_id=ANY($1)",
-                self.links
+                "SELECT k.item_id::bigint, COALESCE(o.others,'{{}}'),
+                        COALESCE(l.price_total,0)+COALESCE(o.gross,0),
+                        COALESCE(l.price_subtotal,0)+COALESCE(o.net,0)
+                 FROM ({links}) k JOIN account_move_line l ON l.id=k.item_id
+                 JOIN account_move m ON m.id=l.move_id
+                 LEFT JOIN LATERAL (
+                     SELECT array_agg(i.id::bigint) AS others,
+                            SUM(CASE WHEN d.move_type IN ('out_refund','in_refund')
+                                THEN -i.price_total ELSE i.price_total END) AS gross,
+                            SUM(CASE WHEN d.move_type IN ('out_refund','in_refund')
+                                THEN -i.price_subtotal ELSE i.price_subtotal END) AS net
+                     FROM ({links}) s JOIN account_move_line i ON i.id=s.item_id
+                     JOIN account_move d ON d.id=i.move_id
+                     WHERE s.order_id=k.order_id AND s.source_id IS NOT DISTINCT FROM k.source_id
+                       AND i.id<>l.id AND i.account_id=l.account_id AND d.state='posted'
+                       AND ARRAY(SELECT r.account_tax_id FROM account_move_line_account_tax_rel r
+                                 WHERE r.account_move_line_id=i.id ORDER BY 1)
+                         = ARRAY(SELECT r.account_tax_id FROM account_move_line_account_tax_rel r
+                                 WHERE r.account_move_line_id=l.id ORDER BY 1)
+                       AND l.price_total>0 AND m.move_type IN ('out_invoice','in_invoice')
+                 ) o ON true
+                 WHERE l.move_id=ANY($1)"
             ),
             &[&moves.ids()],
         )
         .await?
         .iter()
-        .map(|row| row.try_get(0).map_err(decode))
+        .map(|row| {
+            Ok((
+                row.try_get(0).map_err(decode)?,
+                Open {
+                    others: row.try_get(1).map_err(decode)?,
+                    gross: row.try_get(2).map_err(decode)?,
+                    net: row.try_get(3).map_err(decode)?,
+                },
+            ))
+        })
         .collect()
     }
 
@@ -1189,8 +1229,8 @@ impl AccountMove {
     async fn _order_advance_items(
         _this: &RecordSet<AccountMove>,
         _tx: &mut Transaction,
-    ) -> Result<Vec<i64>> {
-        Ok(Vec::new())
+    ) -> Result<AdvanceItems> {
+        Ok(AdvanceItems::new())
     }
 
     /// Only an installed source can identify a bill paid entirely by its deposits.

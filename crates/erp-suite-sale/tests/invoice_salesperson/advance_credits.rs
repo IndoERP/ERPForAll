@@ -206,6 +206,86 @@ fn a_price_correction_leaves_the_deducted_advance_alone() {
     });
 }
 
+/// Refunds take what the posted deductions left, to the cent, and a wrong refund is reversed.
+#[test]
+fn a_partly_used_advance_gives_back_only_its_rest() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let account = tax_account(&f, &mut tx, "ADVRF").await;
+        for (sale, item) in [(true, f.desk), (false, f.service)] {
+            let advances = advance_account(&mut tx, f.company, sale).await;
+            let eleven = vat(&mut tx, f.company, sale, account).await;
+            let rate = RawVals::new()
+                .set_cell("name", text("Advance tax 11%"))
+                .set_cell("amount", Cell::Decimal(dec("11")));
+            env_of(&tx, f.company)
+                .records("account.tax")
+                .unwrap()
+                .browse([eleven])
+                .unwrap()
+                .write(&mut tx, rate)
+                .await
+                .unwrap();
+            let tax = vat(&mut tx, f.company, sale, account).await;
+            let lines = [(item, 1, 1000, Some(tax))];
+            let order = order_of(&f, &mut tx, sale, RawVals::new(), &lines).await;
+            let deposit = draft_advance(&f, &mut tx, &order, sale, "percentage", 100).await;
+            post(&mut tx, &deposit).await.unwrap();
+            let document = regular(&f, &mut tx, &order, sale, Some(dec("440")))
+                .await
+                .unwrap();
+            post(&mut tx, &document).await.unwrap();
+            let denied = wizard(&mut tx, &deposit, "cancel").await.unwrap_err();
+            assert!(denied.message().contains("partial refund"), "{denied}");
+            for (proposed, price, total, open) in
+                [("660", "200", "220", "440"), ("440", "400", "440", "0")]
+            {
+                let note = credit(&f, &mut tx, &deposit, "refund").await;
+                shows(&mut tx, &note, "amount_total", proposed).await;
+                let line = parts(&mut tx, &note, false).await[0].0;
+                set(&mut tx, &note, line, "price_unit", price).await;
+                shows(&mut tx, &note, "amount_total", total).await;
+                post(&mut tx, &note).await.unwrap();
+                shows(&mut tx, &order, "advance_open", open).await;
+            }
+            assert_eq!(posted_balance(&f, &mut tx, advances).await, Decimal::ZERO);
+            let more = wizard(&mut tx, &deposit, "refund").await.unwrap_err();
+            assert!(more.message().contains("No eligible lines"), "{more}");
+
+            // the open net 2,380,608.75 alone gives a gross amount that is a cent short
+            let lines = [(item, 6, 1_904_487, Some(eleven))];
+            let order = order_of(&f, &mut tx, sale, RawVals::new(), &lines).await;
+            let deposit = draft_advance(&f, &mut tx, &order, sale, "percentage", 25).await;
+            shows(&mut tx, &deposit, "amount_total", "3170970.86").await;
+            post(&mut tx, &deposit).await.unwrap();
+            let document = regular(&f, &mut tx, &order, sale, Some(dec("528495.14")))
+                .await
+                .unwrap();
+            post(&mut tx, &document).await.unwrap();
+            let refund = credit(&f, &mut tx, &deposit, "refund").await;
+            // the reversal books the same amounts, and the advance can be given back once more
+            let mut source = refund.clone();
+            for (step, open) in ["0", "2642475.72", "0"].into_iter().enumerate() {
+                let note = if step == 0 {
+                    refund.clone()
+                } else {
+                    credit(&f, &mut tx, &source, "refund").await
+                };
+                shows(&mut tx, &note, "amount_untaxed", "2380608.75").await;
+                shows(&mut tx, &note, "amount_total", "2642475.72").await;
+                post(&mut tx, &note).await.unwrap();
+                shows(&mut tx, &order, "advance_open", open).await;
+                source = note;
+            }
+            assert_eq!(posted_balance(&f, &mut tx, advances).await, Decimal::ZERO);
+        }
+        tx.rollback().await.unwrap();
+        drop(tx);
+        f.db.cleanup().await.unwrap();
+    });
+}
+
 /// The untaxed parts of two deductions add up to a cent more than the advance has.
 #[test]
 fn the_last_deduction_leaves_nothing_on_the_advance_account() {

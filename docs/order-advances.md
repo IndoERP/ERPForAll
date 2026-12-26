@@ -130,13 +130,14 @@ fulfilment can still prevent cancellation. Use a credit note to correct a posted
 
 **Give back a part of an advance:** open the advance document, choose **Credit Note** and
 **Partial Refund**, and lower **Unit Price** to the untaxed amount to give back. Repeat it for
-the rest; each new draft proposes what is still open.
+the rest; each new draft proposes what is still open after the posted refunds and deductions, and
+the last one takes the exact rest. **Full Refund** needs an advance of which nothing is used.
 
 **Credit a document that deducted an advance:** the credit note also returns the deduction to
 the advance.
 
 - A credit note from a validated return transfer takes the part of the deduction that belongs to
-  the returned goods.
+  the returned goods. The last one takes the rest of the deduction, up to the value of its goods.
 - **Partial Refund** proposes all remaining goods and the whole remaining deduction. When you
   lower the quantity of the goods, lower the unit price of the **Advance applied** line in the
   same proportion: for 1 of 10 units, a tenth of it. A credit note cannot have a negative total.

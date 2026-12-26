@@ -379,7 +379,8 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
             );
         }
 
-        // A returned unit gives back its part of the advance that paid for it.
+        // A returned unit gives back its part of the advance that paid for it. The part that the
+        // first credit leaves out stays used, and the last one never exceeds its goods.
         let (_, incoming) = setup.purchase(&mut tx, RawVals::new()).await;
         let line = incoming.related(&mut tx, "move_line_ids").await.unwrap();
         line.write(
@@ -400,7 +401,7 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
                     [Command::Create(
                         RawVals::new()
                             .set_cell("product_id", Cell::Id(setup.item))
-                            .set_cell("product_uom_qty", Cell::Decimal(Decimal::TWO))
+                            .set_cell("product_uom_qty", Cell::Decimal(Decimal::from(3)))
                             .set_cell("price_unit", Cell::Decimal(Decimal::from(50))),
                     )],
                 ),
@@ -413,7 +414,7 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
             RawVals::new()
                 .set_cell("sale_order_id", Cell::Id(order.int().unwrap()))
                 .set_cell("advance_payment_method", text("fixed"))
-                .set_cell("fixed_amount", Cell::Decimal(Decimal::from(30))),
+                .set_cell("fixed_amount", Cell::Decimal(Decimal::from(90))),
         )
         .await;
         let advance = document(&mut tx, &wizard, "action_create_invoices").await;
@@ -423,7 +424,7 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
         action_done(&delivery, &mut tx, "button_validate").await;
         let invoice = document(&mut tx, &order, "action_create_draft_invoice").await;
         action_done(&invoice, &mut tx, "action_post").await;
-        for (record, field, value) in [(&invoice, "amount_total", 70), (&order, "advance_open", 0)]
+        for (record, field, value) in [(&invoice, "amount_total", 60), (&order, "advance_open", 0)]
         {
             assert_eq!(
                 record.cell(&mut tx, field).await.unwrap(),
@@ -439,7 +440,7 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
             "{direct}"
         );
         let delivered = delivery.related(&mut tx, "move_line_ids").await.unwrap();
-        for open in [15, 30] {
+        for (proposed, total, open) in [(20, 50, 0), (20, 20, 30), (0, 0, 80)] {
             let Value::Map(result) = action(&delivery, &mut tx, "action_return").await else {
                 unreachable!("Return form expected")
             };
@@ -468,9 +469,33 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
                 .unwrap();
             action_done(&returned, &mut tx, "button_validate").await;
             let credit = document(&mut tx, &returned, "action_credit_return").await;
+            assert_eq!(
+                credit.cell(&mut tx, "amount_total").await.unwrap(),
+                Cell::Decimal(Decimal::from(proposed))
+            );
+            if proposed != total {
+                tx.flush().await.unwrap();
+                let rows = tx
+                    .query(
+                        "SELECT id FROM account_move_line
+                         WHERE move_id=$1 AND display_type='product' AND quantity<0",
+                        &[&credit.int().unwrap()],
+                    )
+                    .await
+                    .unwrap();
+                let deduction = RecId::from_real(rows[0].get(0)).unwrap();
+                credit
+                    .write(
+                        &mut tx,
+                        RawVals::new()
+                            .set_commands("invoice_line_ids", [Command::delete(deduction)]),
+                    )
+                    .await
+                    .unwrap();
+            }
             action_done(&credit, &mut tx, "action_post").await;
             for (record, field, value) in [
-                (&credit, "amount_total", 35),
+                (&credit, "amount_total", total),
                 (&order, "advance_open", open),
             ] {
                 assert_eq!(
@@ -480,7 +505,7 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
                 );
             }
         }
-        assert_eq!(posted_balance(&mut tx, deposits).await, Decimal::from(-30));
+        assert_eq!(posted_balance(&mut tx, deposits).await, Decimal::from(-80));
     });
 }
 

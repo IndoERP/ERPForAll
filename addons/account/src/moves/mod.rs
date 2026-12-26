@@ -15,7 +15,7 @@
 //! equal to the balance in the company currency) are checked by the ORM for now.
 
 pub(crate) mod bill_ledger;
-mod credit;
+pub(crate) mod credit;
 mod display;
 pub(crate) use display::draft_label;
 mod line;

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Credit limits follow the original commercial items, including credits made before
 //! the limit was introduced. Matching, payment and ledger allocation do not return units.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use erp_sdk::prelude::*;
+
+use crate::invoice::advance::AdvanceItems;
 
 fn decode(error: impl std::fmt::Display) -> Error {
     Error::db(format!("Could not read credit note limits: {error}"))
@@ -57,16 +59,15 @@ pub(super) async fn check_restore(tx: &mut Transaction, ids: &[i64]) -> Result<(
 
 /// The items of `moves` that register, use or give back an order advance. They have one
 /// unit and are credited by value.
-pub(super) async fn advances(tx: &mut Transaction, moves: &Records) -> Result<BTreeSet<i64>> {
-    let items: Vec<i64> = moves.call(tx, "_order_advance_items", ()).await?;
-    Ok(items.into_iter().collect())
+pub(crate) async fn advances(tx: &mut Transaction, moves: &Records) -> Result<AdvanceItems> {
+    moves.call(tx, "_order_advance_items", ()).await
 }
 
 /// Nothing is left to credit when only deductions are: they give no money back on their own.
-pub(super) fn settled(lines: &BTreeMap<i64, (Decimal, Decimal)>, advances: &BTreeSet<i64>) -> bool {
+pub(super) fn settled(lines: &BTreeMap<i64, (Decimal, Decimal)>, advances: &AdvanceItems) -> bool {
     lines
         .iter()
-        .all(|(id, (quantity, _))| quantity.is_sign_negative() && advances.contains(id))
+        .all(|(id, (quantity, _))| quantity.is_sign_negative() && advances.contains_key(id))
 }
 
 /// `price` times `part` / `whole`.
@@ -78,13 +79,13 @@ fn portion(price: Decimal, part: Decimal, whole: Decimal) -> Result<Decimal> {
 }
 
 /// Default a return to the uncredited units, reducing the price if a prior
-/// adjustment already consumed some of their value. Never increase the price.
-/// `digits` are the decimals of a price.
+/// adjustment already consumed some of their value. Never increase the price. An advance also
+/// has only what the posted deductions left. `digits` are the decimals of a price.
 pub(super) async fn remaining(
     tx: &mut Transaction,
     source: i64,
     method: &str,
-    advances: &BTreeSet<i64>,
+    advances: &AdvanceItems,
     digits: u32,
 ) -> Result<BTreeMap<i64, (Decimal, Decimal)>> {
     hold(tx, &[source]).await?;
@@ -92,13 +93,13 @@ pub(super) async fn remaining(
         .query(
             "SELECT o.id, COALESCE(o.quantity,0), COALESCE(o.price_unit,0), COALESCE(o.price_subtotal,0),
                 COALESCE(sum(abs(r.quantity)),0), COALESCE(sum(abs(r.price_subtotal)),0),
-                count(r.id), c.rounding
+                count(r.id), c.rounding, COALESCE(o.price_total,0)
          FROM account_move_line o
          JOIN account_move m ON m.id=o.move_id
          JOIN res_currency c ON c.id=m.currency_id
          LEFT JOIN account_move_line r ON r.analytic_reversal_line_id=o.id
              AND r.display_type='product' AND r.parent_state='posted'
-         WHERE o.move_id=$1 AND o.display_type='product' GROUP BY o.id, o.quantity, o.price_unit, o.price_subtotal, c.rounding",
+         WHERE o.move_id=$1 AND o.display_type='product' GROUP BY o.id, o.quantity, o.price_unit, o.price_subtotal, o.price_total, c.rounding",
             &[&source],
         )
         .await?;
@@ -106,7 +107,8 @@ pub(super) async fn remaining(
     let mut goods = false;
     for row in rows {
         let id = row.try_get(0).map_err(decode)?;
-        let advance = advances.contains(&id);
+        let open = advances.get(&id);
+        let advance = open.is_some();
         goods |= !advance;
         let quantity: Decimal = row.try_get(1).map_err(decode)?;
         let price: Decimal = row.try_get(2).map_err(decode)?;
@@ -120,7 +122,19 @@ pub(super) async fn remaining(
                 "This document already has a posted credit. Use a partial refund for the remaining balance.",
             ));
         }
-        let value = subtotal.abs() - used;
+        if method == "cancel"
+            && let Some(open) = open
+            && open.gross != row.try_get::<_, Decimal>(8).map_err(decode)?
+        {
+            return Err(Error::user(
+                "A part of this advance is already used or given back. Use a partial refund for the remaining balance.",
+            ));
+        }
+        let (mut value, mut prior) = (subtotal.abs() - used, prior);
+        if let Some(open) = open {
+            value = value.min(open.net.abs());
+            prior = prior.max(i64::try_from(open.others.len()).map_err(decode)?);
+        }
         if method == "price" {
             if value > Decimal::ZERO && !advance {
                 lines.insert(id, (Decimal::ZERO, Decimal::ZERO));
@@ -170,33 +184,35 @@ pub(super) async fn remaining(
     Ok(lines)
 }
 
-/// When a credit takes only some of the uncredited goods, it gives back the same part of each
-/// deduction that is still open. The goods with the taxes of a deduction decide its part, or all
-/// goods when none have them.
+/// When a credit takes only some of the uncredited goods, it gives back the part of each deduction
+/// that belongs to them. The goods with the taxes of a deduction decide its part, or all goods when
+/// none have them. The last goods take what is left of it, up to their own value: an earlier credit
+/// may have left its deduction out.
 // shortcut: goods of all orders on the document count together, and the user can change the price
 // on the draft; read the order of each item when invoices of several orders with advances appear.
 pub(super) async fn share_deductions(
     tx: &mut Transaction,
     source: i64,
-    advances: &BTreeSet<i64>,
+    advances: &AdvanceItems,
     lines: &mut BTreeMap<i64, (Decimal, Decimal)>,
     digits: u32,
 ) -> Result<()> {
-    if !lines.keys().any(|id| advances.contains(id)) {
+    if !lines.keys().any(|id| advances.contains_key(id)) {
         return Ok(());
     }
-    let mut taxes = BTreeMap::<i64, Vec<i64>>::new();
+    let mut deductions = BTreeMap::<i64, (Vec<i64>, Decimal, Decimal)>::new();
     let mut goods = Vec::new();
     for row in tx
         .query(
             "SELECT o.id, ARRAY(SELECT t.account_tax_id FROM account_move_line_account_tax_rel t
                                WHERE t.account_move_line_id=o.id ORDER BY 1),
                 abs(COALESCE(o.quantity,0))-COALESCE(sum(abs(r.quantity)),0),
-                COALESCE(o.price_total,0)-COALESCE(sum(r.price_total),0)
+                COALESCE(o.price_total,0)-COALESCE(sum(r.price_total),0),
+                COALESCE(o.price_total,0), COALESCE(o.price_unit,0)
              FROM account_move_line o
              LEFT JOIN account_move_line r ON r.analytic_reversal_line_id=o.id
                  AND r.display_type='product' AND r.parent_state='posted'
-             WHERE o.move_id=$1 AND o.display_type='product' GROUP BY o.id, o.quantity, o.price_total",
+             WHERE o.move_id=$1 AND o.display_type='product' GROUP BY o.id, o.quantity, o.price_total, o.price_unit",
             &[&source],
         )
         .await?
@@ -205,34 +221,44 @@ pub(super) async fn share_deductions(
         let own: Vec<i64> = row.try_get(1).map_err(decode)?;
         let units: Decimal = row.try_get(2).map_err(decode)?;
         let open: Decimal = row.try_get(3).map_err(decode)?;
-        if !advances.contains(&id) && units > Decimal::ZERO {
+        let total: Decimal = row.try_get(4).map_err(decode)?;
+        if advances.contains_key(&id) {
+            deductions.insert(id, (own, open.abs(), row.try_get(5).map_err(decode)?));
+        } else if units > Decimal::ZERO {
             let credited = lines.get(&id).map_or(Decimal::ZERO, |(quantity, _)| quantity.abs());
-            goods.push((own, open, portion(open, credited.min(units), units)?));
+            goods.push((own, total, open, portion(open, credited.min(units), units)?));
         } else {
-            taxes.insert(id, own);
+            goods.push((own, total, Decimal::ZERO, Decimal::ZERO));
         }
     }
     for (id, (_, price)) in lines.iter_mut() {
-        let Some(own) = taxes.get(id).filter(|_| advances.contains(id)) else {
+        let Some((own, _, unit)) = deductions.get(id) else {
             continue;
         };
         let part = |same: bool| {
             goods
                 .iter()
                 .filter(|(taxes, ..)| !same || taxes == own)
-                .fold((Decimal::ZERO, Decimal::ZERO), |(open, credited), good| {
-                    (open + good.1, credited + good.2)
+                .fold([Decimal::ZERO; 3], |sum, good| {
+                    [sum[0] + good.1, sum[1] + good.2, sum[2] + good.3]
                 })
         };
-        let (open, credited) = match part(true) {
-            (open, _) if open <= Decimal::ZERO => part(false),
-            same => same,
-        };
-        if open > Decimal::ZERO && credited < open {
-            *price = portion(*price, credited, open)?.round_dp(digits);
+        let same = part(true)[1] > Decimal::ZERO;
+        let [whole, open, credited] = part(same);
+        let deducted: Decimal = deductions
+            .values()
+            .filter(|(taxes, ..)| !same || taxes == own)
+            .map(|(_, open, _)| *open)
+            .sum();
+        if whole > Decimal::ZERO && credited < open {
+            *price = portion(*unit, credited, whole)?
+                .round_dp(digits)
+                .min(*price);
+        } else if open >= Decimal::ZERO && deducted > open {
+            *price = portion(*price, open, deducted)?.trunc_with_scale(digits);
         }
     }
-    lines.retain(|id, (_, price)| !advances.contains(id) || !price.is_zero());
+    lines.retain(|id, (_, price)| !advances.contains_key(id) || !price.is_zero());
     Ok(())
 }
 
@@ -290,7 +316,7 @@ pub(super) async fn check_posting(
     hold(tx, &sources).await?;
     let advances: Vec<i64> = advances(tx, &moves.browse(sources.iter().copied())?)
         .await?
-        .into_iter()
+        .into_keys()
         .collect();
     // Price totals are in the document currency. Check both gross and net so a
     // tax change cannot hide an excess. Count each document once for discounts

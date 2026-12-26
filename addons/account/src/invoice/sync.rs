@@ -834,7 +834,16 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
             BTreeMap::new()
         };
     let mut own_rates = tax_rate::load(tx, env, &invoices, &lines, &repartitions).await?;
-    let rests = rest::load(tx, &invoices, &lines, &taxes, &repartitions, &increments).await?;
+    let rests = rest::load(
+        tx,
+        env,
+        &invoices,
+        &lines,
+        &taxes,
+        &repartitions,
+        &increments,
+    )
+    .await?;
     let items = unchecked(&env.records("account.move.line")?);
     let mut creates = Vec::new();
     let mut deletes = Vec::new();

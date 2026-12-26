@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Several credits of one line round one by one, so together they can miss the original by a cent.
-//! The credit that completes the line takes exactly what the earlier ones left.
+//! The credit that completes the line takes exactly what the earlier ones left. The last refund of an
+//! order advance likewise takes what the deductions on posted invoices left.
 
 use super::*;
 
@@ -16,6 +17,7 @@ type Shares = BTreeMap<(i64, usize), Decimal>;
 
 /// A posted item, as far as the credits of it need it.
 struct Item {
+    refund: bool,
     currency: i64,
     taxes: Vec<i64>,
     values: Values,
@@ -39,6 +41,7 @@ fn less(value: Decimal, other: Decimal) -> Result<Decimal> {
 // refused; post it again on its own. Read the batch in order when that is reported.
 pub(super) async fn load(
     tx: &mut Transaction,
+    env: &Env,
     invoices: &[Invoice],
     lines: &[Line],
     taxes: &BTreeMap<i64, (TaxDef, Arc<str>)>,
@@ -62,7 +65,8 @@ pub(super) async fn load(
     }
     let rows = tx
         .query(
-            "SELECT l.id::int8, o.id::int8, o.analytic_reversal_line_id IS NOT NULL, \
+            "SELECT l.id::int8, o.id::int8, o.move_id::int8, \
+                    o.analytic_reversal_line_id IS NOT NULL, \
                     ARRAY(SELECT p.id::int8 FROM account_move_line p \
                           WHERE p.analytic_reversal_line_id = o.id AND p.display_type = 'product' \
                             AND p.parent_state = 'posted') \
@@ -72,21 +76,34 @@ pub(super) async fn load(
             &[&own.keys().copied().collect::<Vec<_>>()],
         )
         .await?;
-    // The original of each credit line and the posted credits of it. The first credit of an
-    // ordinary item repeats its calculation; only an item that took a rest itself does not.
-    let mut sources = BTreeMap::<i64, (i64, Vec<i64>)>::new();
+    if rows.is_empty() {
+        return Ok(rests);
+    }
+    let documents = rows
+        .iter()
+        .map(|row| row.try_get(2).map_err(db))
+        .collect::<Result<BTreeSet<i64>>>()?;
+    let documents = env.records("account.move")?.browse(documents)?;
+    let advances = crate::moves::credit::advances(tx, &documents).await?;
+    // The original of each credit line, the posted credits of it, and what shares its advance. The
+    // first credit of an ordinary item repeats its calculation; only an item that took a rest
+    // itself does not.
+    let mut sources = BTreeMap::<i64, (i64, Vec<i64>, Vec<i64>)>::new();
     let mut ids = BTreeSet::new();
     for row in &rows {
-        let earlier: Vec<i64> = row.try_get(3).map_err(db)?;
-        if !earlier.is_empty() || row.try_get(2).map_err(db)? {
-            let original = row.try_get(1).map_err(db)?;
+        let original = row.try_get(1).map_err(db)?;
+        let earlier: Vec<i64> = row.try_get(4).map_err(db)?;
+        let shared = advances
+            .get(&original)
+            .map_or_else(Vec::new, |open| open.others.clone());
+        if !earlier.is_empty() || !shared.is_empty() || row.try_get(3).map_err(db)? {
             ids.insert(original);
-            ids.extend(earlier.iter().copied());
-            sources.insert(row.try_get(0).map_err(db)?, (original, earlier));
+            ids.extend(earlier.iter().chain(&shared).copied());
+            sources.insert(row.try_get(0).map_err(db)?, (original, earlier, shared));
         }
     }
     let items = load_items(tx, &ids, taxes, repartitions, increments).await?;
-    for (id, (original, earlier)) in sources {
+    for (id, (original, earlier, shared)) in sources {
         let (Some(line), Some(original)) = (own.get(&id), items.get(&original)) else {
             continue;
         };
@@ -98,8 +115,17 @@ pub(super) async fn load(
         if same != original.taxes || credit.currency != original.currency {
             continue;
         }
-        let Some((units, net, shares)) = left(original, &earlier, &items)? else {
+        let (Some((units, net, shares)), Some((_, open_net, open_shares))) = (
+            left(original, &earlier, &items)?,
+            left(original, &shared, &items)?,
+        ) else {
             continue;
+        };
+        let open = total(open_net, sum(&open_shares)?)?.abs();
+        let (net, shares) = if open <= total(net, sum(&shares)?)?.abs() {
+            (open_net, open_shares)
+        } else {
+            (net, shares)
         };
         // An order advance has one unit, credited by value: any later credit may complete it.
         if line.quantity.abs() < units || line.quantity.is_zero() {
@@ -112,7 +138,8 @@ pub(super) async fn load(
             price_unit: line.price_unit,
             discount: line.discount,
         };
-        let whole = earlier.is_empty();
+        let count = earlier.len().max(shared.len());
+        let whole = count == 0;
         if whole && values != original.values {
             continue;
         }
@@ -122,7 +149,7 @@ pub(super) async fn load(
         // Every document can be off by one increment; another price is the user's own amount.
         let near = increment
             .as_decimal()
-            .checked_mul(Decimal::from(earlier.len() + 1))
+            .checked_mul(Decimal::from(count + 1))
             .ok_or_else(|| Error::validation("An invoice total exceeds the range of amounts."))?;
         let close = |a: Decimal, b: Decimal| Ok::<_, Error>(whole || less(a, b)?.abs() <= near);
         if !close(own_net, net)?
@@ -146,18 +173,18 @@ pub(super) async fn load(
     Ok(rests)
 }
 
-/// The units, the net amount and the tax that `credits` left of `original`; `None` once an item
-/// does not compare.
+/// The units, the net amount and the tax that the items `others` left of `original`; `None` once an
+/// item does not compare.
 fn left(
     original: &Item,
-    credits: &[i64],
+    others: &[i64],
     items: &BTreeMap<i64, Item>,
 ) -> Result<Option<(Decimal, Decimal, Shares)>> {
     let Some(mut rest) = original.shares.clone() else {
         return Ok(None);
     };
     let (mut units, mut net) = (original.values.quantity.abs(), original.net);
-    for id in credits {
+    for id in others {
         let Some((item, shares)) = items
             .get(id)
             .filter(|item| item.currency == original.currency && item.taxes == original.taxes)
@@ -166,10 +193,15 @@ fn left(
             return Ok(None);
         };
         units = less(units, item.values.quantity.abs())?;
-        net = less(net, item.net)?;
+        let sign = if item.refund == original.refund {
+            Decimal::ONE
+        } else {
+            -Decimal::ONE
+        };
+        net = total(net, sign * item.net)?;
         for (key, part) in shares {
             let slot = rest.entry(*key).or_default();
-            *slot = less(*slot, *part)?;
+            *slot = total(*slot, sign * *part)?;
         }
     }
     Ok(Some((units, net, rest)))
@@ -242,6 +274,7 @@ async fn load_items(
             continue;
         };
         let id: i64 = row.try_get(0).map_err(db)?;
+        let refund = is_refund(kind);
         let values = Values {
             price_only: row.try_get(4).map_err(db)?,
             quantity: row.try_get(5).map_err(db)?,
@@ -249,14 +282,7 @@ async fn load_items(
             discount: row.try_get(7).map_err(db)?,
         };
         let net: Decimal = row.try_get(8).map_err(db)?;
-        let (own_net, shares) = computed(
-            &values,
-            &own,
-            is_refund(kind),
-            taxes,
-            repartitions,
-            increment,
-        )?;
+        let (own_net, shares) = computed(&values, &own, refund, taxes, repartitions, increment)?;
         let tax = less(row.try_get(9).map_err(db)?, net)?;
         let need = less(tax, sum(&shares)?)?;
         let credit = row.try_get(14).map_err(db)?;
@@ -271,6 +297,7 @@ async fn load_items(
         items.insert(
             id,
             Item {
+                refund,
                 currency,
                 taxes: own,
                 values,

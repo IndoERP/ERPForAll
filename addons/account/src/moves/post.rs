@@ -1718,7 +1718,7 @@ pub(super) async fn reverse_with_method(
             let lines = super::credit::remaining(tx, source_id, method, &advances, digits).await?;
             (lines, advances)
         } else {
-            (BTreeMap::new(), BTreeSet::new())
+            (BTreeMap::new(), BTreeMap::new())
         };
         let base_label = format!("Reversal of {}", orig_name.as_deref().unwrap_or("Entry"));
         let ref_label = match &reason_owned {
@@ -1742,7 +1742,7 @@ pub(super) async fn reverse_with_method(
             }
             let mut partial = false;
             remaining.retain(|id, (qty, _)| {
-                if advances.contains(id) {
+                if advances.contains_key(id) {
                     true
                 } else if let Some(Value::Decimal(ceiling)) = limits.get(id.to_string().as_str()) {
                     partial |= *ceiling < *qty;
@@ -1883,7 +1883,7 @@ pub(super) async fn reverse_with_method(
             lvals.insert("move_id".into(), Cell::Id(rev_id));
             if let Some(transfer) = delivery_return
                 && display_type == "product"
-                && !advances.contains(&src_line_id)
+                && !advances.contains_key(&src_line_id)
             {
                 lvals.insert("delivery_return_id".into(), Cell::BigInt(erp_sdk::BigInt::from_i64(transfer)));
             }

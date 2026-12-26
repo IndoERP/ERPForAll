@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use erp_addon_account::invoice::advance::AdvanceItems;
 use erp_addon_account::moves::{AccountMove, AccountMoveLine, INVOICED_UNITS_SQL};
 use erp_addon_account::tax::{AccountTax, used_by};
 use erp_sdk::BigInt;
@@ -415,8 +416,8 @@ impl SalesInvoiceHeader {
         this: &RecordSet<AccountMove>,
         tx: &mut Transaction,
         sup: Super,
-    ) -> Result<Vec<i64>> {
-        let mut items: Vec<i64> = sup.call(tx, this.as_records(), ()).await?;
+    ) -> Result<AdvanceItems> {
+        let mut items: AdvanceItems = sup.call(tx, this.as_records(), ()).await?;
         items.extend(
             crate::downpayment::POLICY
                 .items(tx, this.as_records())
