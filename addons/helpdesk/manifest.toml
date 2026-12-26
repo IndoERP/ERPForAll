@@ -7,6 +7,7 @@ category = "Services"
 application = true
 icon = "lucide:headset"
 depends = ["base", "web", "mail"]
+required_migrations = ["migrations/1.10/post-tickets.sql"]
 data = [
     "security/groups.xml",
     "security/ir.access.csv",

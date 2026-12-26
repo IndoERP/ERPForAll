@@ -35,6 +35,7 @@ const MANAGED: &[&str] = &[
     "resolution_met",
     "response_met",
     "cycle_ids",
+    "customer_replied",
 ];
 const INTERNAL: &str = "__helpdesk_managed_write";
 
@@ -319,6 +320,7 @@ async fn transition(
                 Cell::Str("Review the resolution and rate your experience.".into()),
             );
             vals.insert("next_update_at".into(), Cell::Null);
+            vals.insert("customer_replied".into(), Cell::Bool(false));
             ticket
                 .env()
                 .sudo(true)
@@ -388,6 +390,8 @@ pub(crate) async fn public_reply(
     }
     let state = string(tx, ticket, "state").await?;
     if !agent {
+        let replied = RawVals::new().set_cell("customer_replied", Cell::Bool(true));
+        managed_write(tx, ticket, replied).await?;
         if state.as_ref() == "waiting" {
             move_to(tx, ticket, "open").await?;
         }
@@ -403,7 +407,7 @@ pub(crate) async fn public_reply(
     }
     let policy = Policy::load(tx, &team).await?;
     let at = now(tx);
-    let mut vals = RawVals::new();
+    let mut vals = RawVals::new().set_cell("customer_replied", Cell::Bool(false));
     if state.as_ref() != "resolved" {
         timestamp(
             &mut vals,
@@ -436,10 +440,7 @@ pub(crate) async fn public_reply(
         };
         vals.insert("risk_at".into(), risk);
     }
-    if !vals.is_empty() {
-        managed_write(tx, ticket, vals).await?;
-    }
-    Ok(())
+    managed_write(tx, ticket, vals).await
 }
 pub(crate) async fn promise(
     tx: &mut Transaction,
@@ -461,7 +462,8 @@ pub(crate) async fn promise(
         ticket,
         RawVals::new()
             .set_cell("next_update_at", Cell::DateTime(at))
-            .set_cell("next_action", Cell::Str(next_action.trim().into())),
+            .set_cell("next_action", Cell::Str(next_action.trim().into()))
+            .set_cell("customer_replied", Cell::Bool(false)),
     )
     .await
 }
