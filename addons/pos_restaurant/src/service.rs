@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use crate::{
-    bills, kitchen,
-    models::{Check, Session},
+    bills,
+    checkout::returned,
+    kitchen,
+    models::{Check, Register, Session},
 };
 use erp_sdk::{
-    Operation,
+    ErrorKind, Operation, SearchOptions,
     prelude::*,
     serde_json::{Value as Json, json},
 };
@@ -77,14 +79,37 @@ pub(super) async fn visible(
     Ok(r)
 }
 
-pub(super) async fn cashier(tx: &mut Transaction, r: &Records) -> Result<()> {
-    r.ensure_one()?;
-    if !r.env().su() && !tx.has_group(r.env(), CASHIER).await? {
+async fn staff(tx: &mut Transaction, env: &Env) -> Result<()> {
+    if !env.su() && !tx.has_group(env, CASHIER).await? {
         return Err(Error::access(
             "Restaurant service requires POS cashier access.",
         ));
     }
+    Ok(())
+}
+
+pub(super) async fn cashier(tx: &mut Transaction, r: &Records) -> Result<()> {
+    r.ensure_one()?;
+    staff(tx, r.env()).await?;
     r.check_access(tx, Operation::Read).await
+}
+
+/// Every cashier of the company serves on a register's shift, but only its owner may read it:
+/// it holds the closing figures. The caller's right to the register decides.
+async fn served_shift(tx: &mut Transaction, s: &Records) -> Result<Records> {
+    s.ensure_one()?;
+    staff(tx, s.env()).await?;
+    let unavailable = || Error::access("This shift is not available. Reload the terminal.");
+    let shift = s.with_env(privileged(s));
+    if shift.exists(tx).await?.is_empty() {
+        return Err(unavailable());
+    }
+    let register = config_id(tx, &shift).await?;
+    match visible(tx, s.env(), "pos.config", register).await {
+        Ok(_) => Ok(shift),
+        Err(error) if error.kind() == ErrorKind::Access => Err(unavailable()),
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) async fn session(tx: &mut Transaction, check: &Records) -> Result<Records> {
@@ -180,8 +205,7 @@ impl DiningSession {
         guests: i64,
         table_id: Option<i64>,
     ) -> Result<Value> {
-        let s = this.as_records();
-        cashier(tx, s).await?;
+        let s = &served_shift(tx, this.as_records()).await?;
         s.lock_for_update(tx, true).await?;
         if string(tx, s, "state").await? != "open" {
             return Err(Error::validation("Open the POS session first."));
@@ -210,7 +234,7 @@ impl DiningSession {
                 ),
             );
         if let Some(id) = table_id {
-            let table = visible(tx, s.env(), "pos.restaurant.table", id).await?;
+            let table = visible(tx, this.env(), "pos.restaurant.table", id).await?;
             let cfg = config_id(tx, s).await?;
             check_scope(tx, cfg, &table, true).await?;
             vals.insert("table_id".into(), Cell::Id(id));
@@ -247,7 +271,7 @@ impl DiningSession {
                     &(Domain::field("session_id")?.eq(row.int()?)
                         & (Domain::field("state")?.eq("open")
                             | Domain::field("state")?.eq("paid"))),
-                    &erp_sdk::SearchOptions::new().limit(1),
+                    &SearchOptions::new().limit(1),
                 )
                 .await?;
             if !pending.is_empty() {
@@ -257,6 +281,43 @@ impl DiningSession {
             }
         }
         sup.call(tx, s, ()).await
+    }
+}
+
+#[extend(Register, addon = "pos_restaurant")]
+pub struct DiningRegister {}
+
+#[methods(Register, addon = "pos_restaurant")]
+impl DiningRegister {
+    /// The open shift of this register for every waiter and kitchen screen: who runs it and what it
+    /// sells, never its cash figures. A device names the shift it already shows to save the catalog.
+    #[method]
+    #[rpc(effect=write)]
+    async fn dining_shift_v1(
+        this: &RecordSet<Register>,
+        tx: &mut Transaction,
+        known_session_id: Option<i64>,
+    ) -> Result<Value> {
+        let register = this.as_records();
+        cashier(tx, register).await?;
+        let shift = privileged(register)
+            .records("pos.session")?
+            .search(tx, &Domain::field("live_register_id")?.eq(register.int()?))
+            .await?;
+        if shift.is_empty() {
+            return Ok(result(json!({"session":null,"catalog":null})));
+        }
+        let owner = shift.related(tx, "cashier_id").await?;
+        let catalog = if known_session_id == Some(shift.int()?) {
+            Json::Null
+        } else {
+            returned(shift.call(tx, "catalog_v1", ()).await?)?
+        };
+        Ok(result(json!({
+            "session":{"id":shift.int()?,"name":string(tx, &shift, "name").await?,
+                "cashier_id":[owner.int()?,string(tx, &owner, "display_name").await?],"state":"open"},
+            "catalog":catalog
+        })))
     }
 }
 
@@ -544,7 +605,7 @@ impl Check {
                 tx,
                 &(Domain::field("line_id.check_id")?.eq(c.int()?)
                     & Domain::field("state")?.eq("served")),
-                &erp_sdk::SearchOptions::new().limit(1),
+                &SearchOptions::new().limit(1),
             )
             .await?;
         if !served_items.is_empty() {

@@ -229,3 +229,4 @@ pub struct Bill {
 }
 
 erp_sdk::model_ref!(pub Session = "pos.session");
+erp_sdk::model_ref!(pub Register = "pos.config");
