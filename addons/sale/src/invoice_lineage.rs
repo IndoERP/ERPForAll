@@ -50,7 +50,7 @@ struct SalesInvoiceItem {
         inverse = "_inverse_sale_bundle_slot",
         compute_sudo = false,
         copy = false,
-        groups = "sales_team.group_sale_salesman",
+        groups = "sales_team.group_sale_salesman,account.group_account_user",
         string = "Sales package slot"
     )]
     sale_bundle_slot: Option<BigInt>,
@@ -63,7 +63,7 @@ struct SalesInvoiceItem {
         inverse = "_inverse_sale_line",
         compute_sudo = false,
         copy = false,
-        groups = "sales_team.group_sale_salesman",
+        groups = "sales_team.group_sale_salesman,account.group_account_user",
         string = "Sales Order Line"
     )]
     sale_line_id: Option<RecId>,
@@ -102,11 +102,16 @@ fn decode(err: impl std::error::Error + Send + Sync + 'static) -> Error {
     Error::db("Reading the sales invoice association failed.").with_source(err)
 }
 
-async fn authorize_sources(tx: &mut Transaction, records: &Records) -> Result<()> {
+async fn authorize_sources(tx: &mut Transaction, records: &Records, initial:bool) -> Result<()> {
     if records.is_empty() {
         return Ok(());
     }
-    records.check_access(tx, Operation::Write).await?;
+    // Accounting may attach a new item to a readable, confirmed sales line.
+    // Moving or dropping an existing association still requires Sales write access.
+    let op=if initial && (records.env().su() || tx.has_group(records.env(),"account.group_account_user").await?) {
+        Operation::Read
+    }else{Operation::Write};
+    records.check_access(tx, op).await?;
     readable_fields(
         tx,
         records,
@@ -672,7 +677,7 @@ async fn assign_sources(
         );
     }
     let sales = items.env().records("sale.order.line")?.browse_ids(affected);
-    authorize_sources(tx, &sales).await?;
+    authorize_sources(tx, &sales,previous.is_empty()).await?;
     sales.lock_for_update(tx, false).await?;
     let target_orders = items
         .env()

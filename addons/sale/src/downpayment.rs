@@ -215,7 +215,7 @@ impl SaleAdvancePaymentInv {
             .await?;
         let clean_env = strip_default_context(wizard.env());
         let order_raw = clean_env.records("sale.order")?.browse([order_id])?;
-        order_raw.check_access(tx, Operation::Write).await?;
+        crate::create_invoice::authorize_billing(tx,&order_raw).await?;
 
         if method.as_ref() == "delivered" {
             let requested = if wizard
@@ -331,10 +331,12 @@ impl SaleAdvancePaymentInv {
                     format!("Down payment ({order_name})")
                 };
 
-                // Record a 0-qty down-payment tracking line on the sales order (including on locked
-                // confirmed orders, atomically inside this savepoint under FOR UPDATE).
+                // Only the fixed, zero-quantity tracking rows and the temporary lock
+                // toggle use Sales authority. All invoice operations retain the caller.
+                let tracking=env.without_default_overrides().sudo(true);
+                let source=order_raw.with_env(tracking.clone());
                 if was_locked {
-                    order_raw
+                    source
                         .write_base(tx, RawVals::new().set_cell("locked", Cell::Bool(false)))
                         .await?;
                 }
@@ -347,7 +349,7 @@ impl SaleAdvancePaymentInv {
                             .set_cell("product_uom_qty", Cell::Decimal(Decimal::ZERO))
                             .set_cell("product_uom_id", Cell::Id(uom_id)),
                     );
-                    let line = env.records("sale.order.line")?.create(tx, vec![vals]).await?;
+                    let line = tracking.records("sale.order.line")?.create(tx, vec![vals]).await?;
                     line.write_base(
                         tx,
                         RawVals::new().set_cell("is_downpayment", Cell::Bool(true)),
@@ -359,7 +361,7 @@ impl SaleAdvancePaymentInv {
                     items.push(Command::create(item));
                 }
                 if was_locked {
-                    order_raw
+                    source
                         .write_base(tx, RawVals::new().set_cell("locked", Cell::Bool(true)))
                         .await?;
                 }
@@ -434,7 +436,7 @@ impl SaleOrder {
         tx: &mut Transaction,
     ) -> Result<Value> {
         let rec = this.ensure_one()?;
-        rec.as_records().check_access(tx, Operation::Write).await?;
+        crate::create_invoice::authorize_billing(tx,rec.as_records()).await?;
         let oid = rec.as_records().ids()[0];
         Ok(Value::Json(Arc::new(json!({
             "type": "ir.actions.act_window",

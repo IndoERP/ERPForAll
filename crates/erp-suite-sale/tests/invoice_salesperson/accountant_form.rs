@@ -156,3 +156,43 @@ fn the_sales_order_count_follows_the_sources_of_a_draft_invoice() {
         f.db.cleanup().await.unwrap();
     });
 }
+
+#[test]
+fn a_receivables_clerk_can_invoice_a_confirmed_sale_without_editing_its_terms() {
+    run(async {
+        let f=setup().await;
+        let mut seed=f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let order=confirmed_sale(&mut seed,f.company,f.customer,f.seller,f.desk).await;
+        let quotation=order.copy(&mut seed,None).await.unwrap();
+        seed.commit().await.unwrap();
+        drop(seed);
+        let orm=policy_orm(&f.db,&f.installed).await;
+        let mut tx=orm.begin(UserId::new(f.clerk).unwrap()).await.unwrap();
+        let env=env_of(&tx,f.company);
+        let orders=env.records("sale.order").unwrap();
+        let quote=orders.browse(quotation.ids()).unwrap();
+        assert!(quote.check_access(&mut tx,erp_sdk::Operation::Read).await.is_err());
+        let order=orders.browse(order.ids()).unwrap();
+        let line=order.related(&mut tx,"order_line").await.unwrap();
+        for (record,field) in [(&order,"margin"),(&line,"purchase_price")] {
+            assert!(record.cell(&mut tx,field).await.is_err());
+            assert!(record.check_access(&mut tx,erp_sdk::Operation::Write).await.is_err());
+        }
+        assert!(tx.savepoint(async |tx| line.write(tx,RawVals::new().set_cell("price_unit",Cell::Decimal(1.into()))).await).await.is_err());
+        let _:Value=order.call(&mut tx,"action_open_invoice_wizard",()).await.unwrap();
+        let wizard=advances::request(&mut tx,f.company,&order,true,"percentage",30).await;
+        let action:Value=wizard.call(&mut tx,"action_create_invoices",()).await.unwrap();
+        let advance=opened(&env,action,"account.move");
+        assert_eq!(advance.cell(&mut tx,"amount_total").await.unwrap(),Cell::Decimal(60.into()));
+        assert!(tx.savepoint(async |tx| wizard.call::<_,Value>(tx,"action_create_invoices",()).await).await.is_err());
+        advance.call::<_,()>(&mut tx,"action_post",()).await.unwrap();
+        let invoice=advances::regular(&f,&mut tx,&order,true,None).await.unwrap();
+        assert_eq!(invoice.cell(&mut tx,"amount_total").await.unwrap(),Cell::Decimal(140.into()));
+        assert!(advances::regular(&f,&mut tx,&order,true,None).await.is_err());
+        assert_eq!(order.cell(&mut tx,"amount_total").await.unwrap(),Cell::Decimal(200.into()));
+        assert_eq!(line.cell(&mut tx,"price_unit").await.unwrap(),Cell::Decimal(100.into()));
+        tx.rollback().await.unwrap();
+        drop(tx);
+        f.db.cleanup().await.unwrap();
+    });
+}

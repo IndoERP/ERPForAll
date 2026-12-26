@@ -24,7 +24,7 @@ The **Sales** application manages the complete **Order-to-Cash** cycle: building
 * **Sales User (Own Documents / All Documents)**: Prepares quotations, edits draft order lines, and confirms sales orders.
 * **Sales Administrator**: Configures Sales Settings, Quotation Templates, Pricelists, Discounts & Loyalty, Sales Teams, and locks/unlocks confirmed orders.
 * **Inventory User**: Validates outgoing Delivery Orders and customer return pickings.
-* **Accounting User with Sales access**: Runs the **Create Invoice** wizard from confirmed Sales Orders, posts Customer Invoices, registers payments, and issues Credit Notes.
+* **Accounting User** can open confirmed orders under **Accounting → Customers → Sales Orders**, create invoices and down payments, post customer invoices, register payments and issue credit notes. Editing sales terms or reading restricted costs requires the corresponding Sales permissions.
 
 <a id="create-quote"></a>
 ## Creating a Quotation with Pricelists, Templates, and Optional Products
