@@ -247,6 +247,23 @@ async fn field_id(tx: &mut Transaction, record: &Records, field: &str) -> Result
     optional_id(&record.cell(tx, field).await?, field)
 }
 
+/// Whether `task`, moving to `project`, has a milestone that is not one of that project.
+async fn leaves_milestone(
+    tx: &mut Transaction,
+    task: &Records,
+    project: Option<i64>,
+) -> Result<bool> {
+    let Some(milestone) = field_id(tx, task, "milestone_id").await? else {
+        return Ok(false);
+    };
+    let Some(project) = project else {
+        return Ok(true);
+    };
+    let own = Domain::field("id")?.eq(milestone) & Domain::field("project_id")?.eq(project);
+    let milestones = task.env().records("project.milestone")?;
+    Ok(milestones.search_count(tx, &own, None).await? == 0)
+}
+
 /// The company of `project` (empty for a shared project).
 async fn project_company(env: &Env, tx: &mut Transaction, project: i64) -> Result<Option<i64>> {
     field_id(
@@ -473,8 +490,9 @@ impl ProjectTask {
     /// create), puts the task in that project's first unfolded stage (none without a project);
     /// clearing the stage without a project move is refused by
     /// [`ProjectTask::_check_stage_project`]. A move also gives the task the project's
-    /// company; a real stage change stamps the stage time and puts an open task back to In
-    /// Progress unless the same write sets the state. Several tasks moving at once are written
+    /// company, and clears a milestone of another project unless the write names one; a real
+    /// stage change stamps the stage time and puts an open task back to In Progress unless the
+    /// same write sets the state. Several tasks moving at once are written
     /// one by one inside one savepoint: all or none. A task entering a project fences the project
     /// (see [`fence`]); a new parent fences the parent's ancestors (see
     /// [`ProjectTask::_check_parent_recursion`]).
@@ -516,6 +534,11 @@ impl ProjectTask {
                             None => None,
                         };
                         vals.insert("stage_id".into(), stage.map_or(Cell::Null, Cell::Id));
+                    }
+                    if !vals.contains("milestone_id")
+                        && leaves_milestone(tx, tasks, project).await?
+                    {
+                        vals.insert("milestone_id".into(), Cell::Null);
                     }
                     let given = match vals.get("company_id") {
                         Some(cell) => optional_id(cell, "company_id")?,
@@ -756,7 +779,7 @@ impl ProjectTask {
 
     /// Choosing a project suggests its first stage (when the current stage is not one of the
     /// project's), its company, and its customer (when the task has none). Clearing the project
-    /// clears the stage.
+    /// clears the stage. A milestone of another project is cleared.
     #[onchange("project_id")]
     async fn _onchange_project(
         this: &RecordSet<ProjectTask>,
@@ -765,13 +788,17 @@ impl ProjectTask {
         let task = this.as_records();
         let env = this.env();
         let stage = task.related(tx, "stage_id").await?;
-        let Some(project) = field_id(tx, task, "project_id").await? else {
-            if stage.is_empty() {
-                return Ok(OnchangeResult::none());
-            }
-            return Ok(OnchangeResult::none().value("stage_id", Value::False));
-        };
+        let project = field_id(tx, task, "project_id").await?;
         let mut result = OnchangeResult::none();
+        if leaves_milestone(tx, task, project).await? {
+            result = result.value("milestone_id", Value::False);
+        }
+        let Some(project) = project else {
+            if !stage.is_empty() {
+                result = result.value("stage_id", Value::False);
+            }
+            return Ok(result);
+        };
         if stage.is_empty() || field_id(tx, &stage, "project_id").await? != Some(project) {
             let first = first_stage(env, tx, project).await?;
             result = result.value("stage_id", first.map_or(Value::False, Value::Int));

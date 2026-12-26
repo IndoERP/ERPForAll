@@ -54,6 +54,7 @@ Clicking **Project** in the app switcher opens **Project Overview** (`Project â†
    * ERPForAll records **Last Stage Update** automatically.
    * Moving an open task to a new stage resets its status back to **In Progress**, while **Done** and **Cancelled** tasks preserve their terminal status.
    * Every task belonging to a project must stay in one of that project's own stages; clearing the stage or picking a stage from another project is refused.
+   * Moving a task to another project puts it in that project's first unfolded stage and clears its milestone, because a milestone belongs to one project. A milestone moves to another project only when none of its tasks stay behind.
 
 ![The Project Tasks Kanban board groups tasks by each project's workflow stages with live status counters and card actions.](../assets/user-manual/project/project-tasks-kanban.webp)
 

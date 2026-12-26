@@ -26,6 +26,13 @@ async fn task_cell(tx: &mut Transaction, id: i64, field: &str) -> Cell {
     cell(tx, "project.task", id, field).await
 }
 
+async fn milestone(tx: &mut Transaction, name: &str, project: i64) -> i64 {
+    let vals = RawVals::new()
+        .set_cell("name", text(name))
+        .set_cell("project_id", Cell::Id(project));
+    create(tx, "project.milestone", vals).await.unwrap().ids()[0]
+}
+
 #[tokio::test]
 async fn a_task_starts_in_the_first_open_stage_of_its_project() {
     let h = harness().await;
@@ -286,10 +293,13 @@ async fn moving_a_task_to_another_project_moves_it_to_that_projects_first_stage(
     templates(&mut tx).await;
     let (website, website_stages) = board(&mut tx, "Website").await;
     let (mobile, mobile_stages) = board(&mut tx, "Mobile").await;
+    let launch = milestone(&mut tx, "Launch", website).await;
+    let beta = milestone(&mut tx, "Beta", mobile).await;
     let first = task(
         &mut tx,
         task_vals("One")
             .set_cell("project_id", Cell::Id(website))
+            .set_cell("milestone_id", Cell::Id(launch))
             .set_cell("stage_id", Cell::Id(website_stages[1])),
     )
     .await;
@@ -297,9 +307,23 @@ async fn moving_a_task_to_another_project_moves_it_to_that_projects_first_stage(
         &mut tx,
         task_vals("Two")
             .set_cell("project_id", Cell::Id(website))
+            .set_cell("milestone_id", Cell::Id(launch))
             .set_cell("stage_id", Cell::Id(website_stages[2])),
     )
     .await;
+    // the project they are in already changes nothing
+    try_write(
+        &mut tx,
+        "project.task",
+        &[first],
+        RawVals::new().set_cell("project_id", Cell::Id(website)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        task_cell(&mut tx, first, "milestone_id").await,
+        Cell::Id(launch)
+    );
     // several tasks at once, without a stage
     try_write(
         &mut tx,
@@ -315,7 +339,34 @@ async fn moving_a_task_to_another_project_moves_it_to_that_projects_first_stage(
             task_cell(&mut tx, id, "stage_id").await,
             Cell::Id(mobile_stages[0])
         );
+        // the milestone stays behind in its project
+        assert_eq!(task_cell(&mut tx, id, "milestone_id").await, Cell::Null);
     }
+    // a milestone of the old project is refused, one of the new project is kept
+    let back = |milestone: i64| {
+        RawVals::new()
+            .set_cell("project_id", Cell::Id(website))
+            .set_cell("milestone_id", Cell::Id(milestone))
+    };
+    assert_refused(
+        try_write(&mut tx, "project.task", &[second], back(beta)).await,
+        "milestone",
+    );
+    try_write(&mut tx, "project.task", &[second], back(launch))
+        .await
+        .unwrap();
+    assert_eq!(
+        task_cell(&mut tx, second, "milestone_id").await,
+        Cell::Id(launch)
+    );
+    try_write(
+        &mut tx,
+        "project.task",
+        &[second],
+        RawVals::new().set_cell("project_id", Cell::Id(mobile)),
+    )
+    .await
+    .unwrap();
     // with a stage of the new project, that stage is kept
     try_write(
         &mut tx,
@@ -344,7 +395,15 @@ async fn moving_a_task_to_another_project_moves_it_to_that_projects_first_stage(
         .await,
         "stage",
     );
-    // leaving every project clears the stage
+    // leaving every project clears the stage and the milestone
+    try_write(
+        &mut tx,
+        "project.task",
+        &[second],
+        RawVals::new().set_cell("milestone_id", Cell::Id(beta)),
+    )
+    .await
+    .unwrap();
     try_write(
         &mut tx,
         "project.task",
@@ -354,6 +413,7 @@ async fn moving_a_task_to_another_project_moves_it_to_that_projects_first_stage(
     .await
     .unwrap();
     assert_eq!(task_cell(&mut tx, second, "stage_id").await, Cell::Null);
+    assert_eq!(task_cell(&mut tx, second, "milestone_id").await, Cell::Null);
     // a several-record write where one task fails changes none of them
     let third = task(
         &mut tx,
@@ -374,6 +434,85 @@ async fn moving_a_task_to_another_project_moves_it_to_that_projects_first_stage(
         task_cell(&mut tx, third, "stage_id").await,
         Cell::Id(mobile_stages[0])
     );
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
+
+/// A milestone with tasks does not go to another project without them.
+#[tokio::test]
+async fn a_milestone_moves_to_another_project_only_with_its_tasks() {
+    let h = harness().await;
+    let mut tx = begin(&h).await;
+    templates(&mut tx).await;
+    let (website, _) = board(&mut tx, "Website").await;
+    let (mobile, _) = board(&mut tx, "Mobile").await;
+    let launch = milestone(&mut tx, "Launch", website).await;
+    let mut linked = vec![];
+    for name in ["Active", "Archived"] {
+        let vals = task_vals(name)
+            .set_cell("project_id", Cell::Id(website))
+            .set_cell("milestone_id", Cell::Id(launch));
+        linked.push(task(&mut tx, vals).await);
+    }
+    try_write(
+        &mut tx,
+        "project.task",
+        &linked[1..],
+        RawVals::new().set_cell("active", Cell::Bool(false)),
+    )
+    .await
+    .unwrap();
+    let to = |project: i64| RawVals::new().set_cell("project_id", Cell::Id(project));
+    // an ordinary change of the milestone is not affected
+    try_write(
+        &mut tx,
+        "project.milestone",
+        &[launch],
+        to(website).set_cell("is_reached", Cell::Bool(true)),
+    )
+    .await
+    .unwrap();
+    assert_refused(
+        try_write(&mut tx, "project.milestone", &[launch], to(mobile)).await,
+        "2 task(s)",
+    );
+    // one of the two moved along is not enough
+    let along = |ids: &[i64]| {
+        let commands = ids
+            .iter()
+            .map(|id| Command::update(RecId::from_real(*id).unwrap(), to(mobile)))
+            .collect::<Vec<_>>();
+        to(mobile).set_commands("task_ids", commands)
+    };
+    assert_refused(
+        try_write(&mut tx, "project.milestone", &[launch], along(&linked[..1])).await,
+        "1 task(s)",
+    );
+    for id in &linked {
+        let project = task_cell(&mut tx, *id, "project_id").await;
+        assert_eq!(project, Cell::Id(website), "a refused move changes nothing");
+    }
+    try_write(&mut tx, "project.milestone", &[launch], along(&linked))
+        .await
+        .unwrap();
+    for id in &linked {
+        assert_eq!(
+            task_cell(&mut tx, *id, "project_id").await,
+            Cell::Id(mobile)
+        );
+        assert_eq!(
+            task_cell(&mut tx, *id, "milestone_id").await,
+            Cell::Id(launch)
+        );
+    }
+    // without tasks it moves alone
+    let cleared = RawVals::new().set_cell("milestone_id", Cell::Null);
+    try_write(&mut tx, "project.task", &linked, cleared)
+        .await
+        .unwrap();
+    try_write(&mut tx, "project.milestone", &[launch], to(website))
+        .await
+        .unwrap();
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }
@@ -888,9 +1027,15 @@ async fn suggest_in(
     values: Vec<(&'static str, Value)>,
     changed: &str,
 ) -> ValueMap {
-    let spec = obj(
-        ["name", "project_id", "stage_id", "partner_id", "parent_id"].map(|field| (field, obj([]))),
-    );
+    let spec = obj([
+        "name",
+        "project_id",
+        "stage_id",
+        "milestone_id",
+        "partner_id",
+        "parent_id",
+    ]
+    .map(|field| (field, obj([]))));
     let result = tasks(tx)
         .with_context(context.iter().cloned())
         .web_call(
@@ -1244,19 +1389,40 @@ async fn the_form_clears_the_stage_and_keeps_a_chosen_project() {
     let globex = partner(&mut tx, "Globex").await;
     let (website, website_stages) = board(&mut tx, "Website").await;
     let mobile = project_for(&mut tx, "Mobile", globex).await;
+    let launch = milestone(&mut tx, "Launch", website).await;
 
-    // clearing the project clears the stage
-    let values = suggest(
-        &mut tx,
-        vec![
-            ("name", Value::str("Loose")),
-            ("project_id", Value::False),
-            ("stage_id", Value::Int(website_stages[1])),
-        ],
-        "project_id",
-    )
-    .await;
-    assert_eq!(values.get("stage_id"), Some(&Value::False));
+    // clearing the project clears the stage and the milestone, also when there is no stage
+    for stage in [Value::Int(website_stages[1]), Value::False] {
+        let values = suggest(
+            &mut tx,
+            vec![
+                ("name", Value::str("Loose")),
+                ("project_id", Value::False),
+                ("stage_id", stage.clone()),
+                ("milestone_id", Value::Int(launch)),
+            ],
+            "project_id",
+        )
+        .await;
+        assert_eq!(values.get("milestone_id"), Some(&Value::False));
+        if stage != Value::False {
+            assert_eq!(values.get("stage_id"), Some(&Value::False));
+        }
+    }
+    // another project clears a milestone of the old one; the milestone's own project keeps it
+    for (project, kept) in [(mobile, false), (website, true)] {
+        let values = suggest(
+            &mut tx,
+            vec![
+                ("name", Value::str("Moving")),
+                ("project_id", Value::Int(project)),
+                ("milestone_id", Value::Int(launch)),
+            ],
+            "project_id",
+        )
+        .await;
+        assert_eq!(!values.contains_key("milestone_id"), kept, "{values:?}");
+    }
 
     // a parent of another project does not replace the chosen project; its customer is proposed
     let parent = task(
