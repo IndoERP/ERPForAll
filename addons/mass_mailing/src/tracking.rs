@@ -239,8 +239,7 @@ pub async fn unsubscribe(tx: &mut Transaction, token: &str) -> Result<()> {
         return Err(Error::missing("Invalid mailing link."));
     }
     let rows=tx.query("WITH target AS (SELECT id,contact_id FROM mailing_trace WHERE unsubscribe_hash=encode(sha256(convert_to($1,'UTF8')),'hex')),
-        withdrawn AS (UPDATE mailing_contact c SET consent=false,unsubscribed_at=now(),write_date=now() FROM target t WHERE c.id=t.contact_id AND c.consent
-        AND (c.subscribed_at IS NULL OR c.subscribed_at <= (SELECT create_date FROM mailing_trace WHERE id=t.id)) RETURNING c.id)
+        withdrawn AS (UPDATE mailing_contact c SET consent=false,unsubscribed_at=now(),write_date=now() FROM target t WHERE c.id=t.contact_id AND c.consent RETURNING c.id)
         UPDATE mailing_trace t SET unsubscribed_at=COALESCE(t.unsubscribed_at,now()) FROM target,withdrawn WHERE t.id=target.id AND withdrawn.id=target.contact_id RETURNING t.mailing_id::bigint",&[&token]).await?;
     first_event(tx, &rows, "unsubscribed").await
 }

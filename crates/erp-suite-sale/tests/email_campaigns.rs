@@ -67,7 +67,7 @@ impl PreparedSender for Sender {
     }
 }
 
-/// A company with two campaign operators.
+/// A company with two campaign operators and a website account.
 struct World {
     db: TestDb,
     orm: Orm,
@@ -75,6 +75,7 @@ struct World {
     company: i64,
     author: i64,
     colleague: i64,
+    website: i64,
 }
 
 fn system(pool: erp_testkit::deadpool_postgres::Pool) -> ModuleSystem {
@@ -152,6 +153,8 @@ impl World {
         let marketer = [("mass_mailing", "group_marketer")];
         let author = report_access::user(&mut tx, "author", company, &marketer).await;
         let colleague = report_access::user(&mut tx, "colleague", company, &marketer).await;
+        let intake = [("mass_mailing", "group_subscribe")];
+        let website = report_access::user(&mut tx, "website", company, &intake).await;
         tx.commit().await.unwrap();
         drop(tx);
 
@@ -185,6 +188,7 @@ impl World {
             company,
             author,
             colleague,
+            website,
         }
     }
 
@@ -614,6 +618,145 @@ fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
             assert!(serde_json::to_string(&views).unwrap().contains(expected));
         }
         tx.rollback().await.unwrap();
+        world.db.cleanup().await.unwrap();
+    });
+}
+
+#[test]
+fn consent_keeps_the_latest_decision() {
+    run(async {
+        let world = World::new().await;
+        world.relay(Mode::Accept);
+        let mut tx = world.begin(world.author).await;
+        let list = create(
+            &mut tx,
+            "mailing.list",
+            vec![vals(&[
+                ("name", Cell::Str("News".into())),
+                ("accept_subscriptions", Cell::Bool(true)),
+            ])],
+        )
+        .await[0];
+        let contact = |email: &str, consent: Option<bool>| {
+            let row = vals(&[
+                ("name", Cell::Str("Ani".into())),
+                ("email", Cell::Str(email.into())),
+                ("list_id", Cell::Id(list)),
+            ]);
+            match consent {
+                Some(consent) => row.set_cell("consent", Cell::Bool(consent)),
+                None => row,
+            }
+        };
+        let contacts = create(
+            &mut tx,
+            "mailing.contact",
+            vec![
+                contact("asked@example.test", None),
+                contact("declined@example.test", Some(false)),
+                contact("reader@example.test", Some(true)),
+            ],
+        )
+        .await;
+        let [asked, declined, reader] = contacts[..] else {
+            panic!("three contacts")
+        };
+        let template = create(
+            &mut tx,
+            "mail.document.template",
+            vec![vals(&[
+                ("name", Cell::Str("News".into())),
+                ("code", Cell::Str("mailing.news".into())),
+                ("subject", Cell::Str("News".into())),
+                ("body", Cell::Str("Hello {name}".into())),
+            ])],
+        )
+        .await[0];
+        let campaign = create(
+            &mut tx,
+            "mailing.mailing",
+            vec![vals(&[
+                ("name", Cell::Str("January".into())),
+                ("list_id", Cell::Id(list)),
+                ("template_id", Cell::Id(template)),
+            ])],
+        )
+        .await[0];
+        tx.commit().await.unwrap();
+
+        // The website form subscribes an address nobody asked before, never one that declined.
+        let subscribe = async |email: &str| {
+            let mut tx = world.begin(world.website).await;
+            open(&tx, "mailing.list", list)
+                .call::<_, ()>(
+                    &mut tx,
+                    "subscribe",
+                    ("Ani".to_owned(), email.to_owned(), true),
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        };
+        const SUBSCRIBED: &str = "SELECT count(*) FROM mailing_contact WHERE id=$1::bigint AND consent AND subscribed_at IS NOT NULL";
+        subscribe("Asked@example.test").await;
+        subscribe("declined@example.test").await;
+        assert_eq!(world.count(SUBSCRIBED, asked).await, 1);
+        assert_eq!(world.count(SUBSCRIBED, declined).await, 0);
+
+        // Repeating a decision keeps its date, also for a selection of several contacts.
+        const DATES: &str = "SELECT COALESCE(sum(extract(epoch FROM subscribed_at)*1000000),0)::bigint FROM mailing_contact WHERE id=$1::bigint";
+        let consent = async |ids: &[i64], value: bool| {
+            let mut tx = world.begin(world.colleague).await;
+            tx.env()
+                .records("mailing.contact")
+                .unwrap()
+                .browse(ids.iter().copied())
+                .unwrap()
+                .write(&mut tx, vals(&[("consent", Cell::Bool(value))]))
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        };
+        let first = world.count(DATES, asked).await;
+        consent(&[asked, declined], true).await;
+        assert_eq!(world.count(DATES, asked).await, first);
+        assert_eq!(world.count(SUBSCRIBED, declined).await, 1);
+        consent(&[asked, declined], false).await;
+        subscribe("asked@example.test").await;
+        assert_eq!(world.count(SUBSCRIBED, asked).await, 0);
+
+        // The opt-out link of an email also withdraws a consent that was renewed after it.
+        world
+            .press(world.author, campaign, "action_schedule")
+            .await
+            .unwrap();
+        world.work().await;
+        let sent = world.sent();
+        assert_eq!(sent.len(), 1, "only the subscribed reader");
+        assert_eq!(sent[0].recipient, "reader@example.test");
+        let (_, token) = sent[0].body.rsplit_once("/erp/mailing/u/").unwrap();
+        consent(&[reader], false).await;
+        consent(&[reader], true).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&world.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            erp_addon_mass_mailing::tracking::unsubscribe(&mut tx, token)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+        assert_eq!(world.count(SUBSCRIBED, reader).await, 0);
+        assert_eq!(
+            world
+                .count(
+                    "SELECT count(*) FROM mailing_performance p
+                      WHERE p.mailing_id=$1::bigint AND p.sent_count=1 AND p.unsubscribed_count=1",
+                    campaign,
+                )
+                .await,
+            1
+        );
         world.db.cleanup().await.unwrap();
     });
 }
