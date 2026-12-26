@@ -111,7 +111,13 @@ async fn logged(tx: &mut Transaction, work: &Records, column: &str) -> Result<Ve
     Ok(work
         .rec_ids()
         .iter()
-        .map(|id| hours.get(&id.get()).copied().unwrap_or_default())
+        .map(|id| {
+            // An open form computes on a new record that stands for the stored one.
+            id.as_real()
+                .or(id.origin())
+                .and_then(|id| hours.get(&id.get()).copied())
+                .unwrap_or_default()
+        })
         .collect())
 }
 #[methods(Project, addon = "hr_timesheet")]
