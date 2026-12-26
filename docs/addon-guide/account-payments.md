@@ -9,7 +9,7 @@ module: account
 version: next
 lang: en
 models: ["account.payment", "account.payment.method", "account.payment.method.line", "account.payment.register"]
-rpc: [{"model": "account.payment", "method": "action_post"}, {"model": "account.payment", "method": "action_cancel"}, {"model": "account.payment", "method": "action_draft"}, {"model": "account.payment", "method": "action_validate"}, {"model": "account.payment.register", "method": "action_create_payments"}, {"model": "account.move", "method": "action_register_payment"}]
+rpc: [{"model": "account.payment", "method": "action_post"}, {"model": "account.payment", "method": "action_cancel"}, {"model": "account.payment", "method": "action_draft"}, {"model": "account.payment", "method": "action_validate"}, {"model": "account.payment.register", "method": "action_create_payments"}, {"model": "account.move", "method": "action_register_payment"}, {"model": "account.move", "method": "action_block_payment"}, {"model": "account.move", "method": "action_release_payment"}]
 spec_ids: ["SPEC-ACCPAY-001", "SPEC-ACCPAY-002", "SPEC-ACCPAY-003", "SPEC-ACCPAY-006", "SPEC-ACCPAY-007", "SPEC-ACCPAY-015", "SPEC-ACCPAY-020", "SPEC-ACCPAY-021", "SPEC-ACCPAY-031", "SPEC-ACCPAY-046", "SPEC-ACCPAY-056", "SPEC-ACCPAY-058"]
 ---
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
@@ -117,6 +117,19 @@ naming the payments.
 Documents in a foreign currency are paid in that currency. The payment and the write-off are converted at the rate that
 is valid on the payment date, by the same rule as an invoice of that day. The matching posts the
 [exchange difference](account-reconciliation.md#exchange-differences) with the document.
+
+<a id="block-payment"></a>
+## Block and release a payment
+
+`account.move.action_block_payment()` sets `payment_state` to `blocked` on posted invoices, bills and credit notes that
+are `not_paid` or `partial`; accounting users may call it. `action_release_payment()` is for
+`account.group_account_manager` and computes the status again from what is due. Both leave the change in the history of
+the document.
+
+A blocked document is refused by Register Payment and offered neither in that dialog nor for a bank transaction, and it
+cannot be reset to draft. The amount due stays current: a credit note or a manual match lowers it, and the document
+stays blocked until nothing is due (`reconcile::refresh_moves`). A payment that is entered on its own and matched by hand
+with the item of a blocked document is not refused.
 
 <a id="rights"></a>
 ## Rights

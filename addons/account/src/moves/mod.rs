@@ -19,6 +19,7 @@ pub(crate) mod credit;
 mod display;
 pub(crate) use display::draft_label;
 mod line;
+mod payment_block;
 pub(crate) mod post;
 mod reversal;
 

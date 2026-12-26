@@ -892,29 +892,34 @@ async fn refusals_body() {
     let blocked = dialog(&mut tx, company, &[&invoice], RawVals::new()).await;
     let full = dialog(&mut tx, company, &[&invoice], RawVals::new()).await;
     let again = dialog(&mut tx, company, &[&invoice], RawVals::new()).await;
-    tx.execute(
-        "UPDATE account_move SET payment_state = 'blocked' WHERE id = $1",
-        &[&invoice.ids()[0]],
-    )
-    .await
-    .unwrap();
-    tx.invalidate_model("account.move", None).await.unwrap();
+    let error = try_call(&invoice, &mut tx, "action_release_payment").await;
+    refused(error.unwrap_err(), "is not blocked for payment");
+    try_call(&invoice, &mut tx, "action_block_payment")
+        .await
+        .unwrap();
     refused(
         pay(&blocked, &mut tx).await.unwrap_err(),
         "blocked for payment",
     );
+    // resetting a posted document does not lift the block
     tx.execute(
-        "UPDATE account_move SET payment_state = 'not_paid' WHERE id = $1",
-        &[&invoice.ids()[0]],
+        "UPDATE res_company SET allow_posted_reset = true WHERE id = $1",
+        &[&company],
     )
     .await
     .unwrap();
-    tx.invalidate_model("account.move", None).await.unwrap();
+    let error = try_call(&invoice, &mut tx, "button_draft").await;
+    refused(error.unwrap_err(), "use Release Payment first");
+    try_call(&invoice, &mut tx, "action_release_payment")
+        .await
+        .unwrap();
     pay(&full, &mut tx).await.unwrap();
     refused(
         pay(&again, &mut tx).await.unwrap_err(),
         "nothing left to pay",
     );
+    let error = try_call(&invoice, &mut tx, "action_block_payment").await;
+    refused(error.unwrap_err(), "not paid yet can be blocked");
 
     let zero = dialog(&mut tx, company, &[&bill], RawVals::new()).await;
     zero.write(
@@ -957,6 +962,8 @@ async fn refusals_body() {
         )
         .await
         .unwrap();
+    let error = try_call(&draft, &mut tx, "action_block_payment").await;
+    refused(error.unwrap_err(), "only a confirmed invoice");
     let error = tx
         .savepoint(async |tx| {
             draft
@@ -1009,6 +1016,10 @@ async fn access_body() {
     let colleague = user(&mut tx, "register-colleague", company, &[accounting]).await;
     let reader = user(&mut tx, "register-reader", company, &[readonly]).await;
     let outsider = user(&mut tx, "register-outsider", second, &[accounting]).await;
+    let managing = xml_id(&mut tx, "account", "group_account_manager").await;
+    let manager = user(&mut tx, "register-manager", company, &[managing]).await;
+    let bill = posted_invoice(&mut tx, &b, "in_invoice", b.vendor, "100", d(2024, 1, 10)).await;
+    let refund = posted_invoice(&mut tx, &b, "in_refund", b.vendor, "20", d(2024, 1, 12)).await;
     tx.commit().await.unwrap();
     let policy = policy_orm(&db, &orm).await;
     let begin = async |who: i64| {
@@ -1092,6 +1103,77 @@ async fn access_body() {
     pay(&mine, &mut tx).await.unwrap();
     let invoice = moves(&tx, company).browse(invoice.ids()).unwrap();
     assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+    tx.rollback().await.unwrap();
+
+    // An accountant blocks a disputed bill that is paid in part. A credit note lowers its amount
+    // due in the meantime, and only a manager lets the rest be paid.
+    let mut tx = begin(owner).await;
+    let of = |tx: &Transaction| moves(tx, company).browse(bill.ids()).unwrap();
+    let held = of(&tx);
+    let part = RawVals::new().set_cell("amount", Cell::Decimal(num("30")));
+    let part = dialog(&mut tx, company, &[&held], part).await;
+    pay(&part, &mut tx).await.unwrap();
+    let rest = dialog(&mut tx, company, &[&held], RawVals::new()).await;
+    try_call(&held, &mut tx, "action_block_payment")
+        .await
+        .unwrap();
+    let error = pay(&rest, &mut tx).await.unwrap_err();
+    assert!(
+        error.message().contains("is blocked for payment"),
+        "{}",
+        error.message()
+    );
+    let items = items_on(&mut tx, &[&bill, &refund], b.payable).await;
+    try_call(&items, &mut tx, "reconcile").await.unwrap();
+    assert_eq!(string(&held, &mut tx, "payment_state").await, "blocked");
+    assert_eq!(decimal(&held, &mut tx, "amount_residual").await, num("50"));
+    let error = try_call(&held, &mut tx, "action_release_payment").await;
+    assert_eq!(error.unwrap_err().kind(), ErrorKind::Access);
+    tx.commit().await.unwrap();
+
+    let mut tx = begin(reader).await;
+    let held = of(&tx);
+    let error = try_call(&held, &mut tx, "action_block_payment").await;
+    assert_eq!(error.unwrap_err().kind(), ErrorKind::Access);
+    tx.rollback().await.unwrap();
+
+    let mut tx = begin(manager).await;
+    let held = of(&tx);
+    try_call(&held, &mut tx, "action_release_payment")
+        .await
+        .unwrap();
+    assert_eq!(string(&held, &mut tx, "payment_state").await, "partial");
+    assert_eq!(decimal(&held, &mut tx, "amount_residual").await, num("50"));
+    let rest = dialog(&mut tx, company, &[&held], RawVals::new()).await;
+    pay(&rest, &mut tx).await.unwrap();
+    assert_eq!(string(&held, &mut tx, "payment_state").await, "paid");
+    let mut views = Vec::new();
+    for (name, kind) in [
+        ("view_invoice_form", "form"),
+        ("view_invoice_list", "list"),
+        ("view_invoice_search", "search"),
+    ] {
+        let id = xml_id(&mut tx, "account", name).await;
+        views.push(Value::list([Value::Int(id), Value::str(kind)]));
+    }
+    let env = tx.env().with_company(company).unwrap();
+    let served = erp_addon_web::metadata_test_support::test_get_views(
+        &env,
+        &mut tx,
+        "account.move",
+        views,
+        32 * 1024 * 1024,
+    )
+    .await
+    .unwrap();
+    let served = erp_sdk::serde_json::to_value(served).unwrap().to_string();
+    for part in [
+        "action_block_payment",
+        "action_release_payment",
+        "payment_blocked",
+    ] {
+        assert!(served.contains(part), "{part}");
+    }
     tx.rollback().await.unwrap();
     drop(policy);
     drop(orm);

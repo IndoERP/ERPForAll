@@ -1285,7 +1285,8 @@ async fn consequences(
                                 JOIN account_move_line r ON r.analytic_reversal_line_id=o.id \
                                 JOIN account_move c ON c.id=r.move_id \
                                 WHERE o.move_id=m.id AND c.state IN ('posted','draft') \
-                                  AND (m.move_type='entry' OR (o.display_type='product' AND r.display_type='product'))) \
+                                  AND (m.move_type='entry' OR (o.display_type='product' AND r.display_type='product'))), \
+                        m.state='posted' AND m.payment_state='blocked' \
                  FROM account_move m LEFT JOIN account_payment p ON p.id = m.origin_payment_id \
                  WHERE m.id = ANY($1::int8[]) \
                  ORDER BY m.id"
@@ -1309,6 +1310,9 @@ async fn consequences(
         let mut reasons = Vec::new();
         if row.try_get::<_, bool>(11).map_err(db)? {
             reasons.push("it has a draft or posted credit or reversal".to_owned());
+        }
+        if row.try_get(12).map_err(db)? {
+            reasons.push("it is blocked for payment (use Release Payment first)".to_owned());
         }
         if has_recognition {
             reasons.push("it belongs to a recognition schedule".to_owned());
@@ -2107,7 +2111,7 @@ pub(super) async fn reverse_with_method(
     .await
 }
 
-async fn authorize(tx: &mut Transaction, moves: &Records, what: &str) -> Result<()> {
+pub(super) async fn authorize(tx: &mut Transaction, moves: &Records, what: &str) -> Result<()> {
     let env = moves.env().clone();
     if !env.su() && !tx.has_group(&env, POSTER_GROUP).await? {
         return Err(Error::access(format!(
@@ -2622,7 +2626,7 @@ async fn lock_headers(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<(i64, Str
         .collect()
 }
 
-fn text_cell(text: &str) -> Cell {
+pub(super) fn text_cell(text: &str) -> Cell {
     Cell::Str(text.into())
 }
 
