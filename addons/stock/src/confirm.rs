@@ -28,7 +28,7 @@ use erp_sdk::prelude::*;
 use crate::error::StockError;
 use crate::move_counters::{cell_id, lock_move_roots, notify_pickings};
 use crate::picking::StockPicking;
-use crate::reservation::{assign_moves, open_moves, picking_moves};
+use crate::reservation::{assign_in_order, assign_moves, open_moves, picking_moves};
 use crate::stock_move::StockMove;
 
 /// What a new move takes from its transfer when it does not name it.
@@ -264,7 +264,7 @@ async fn confirm_moves_inner(
         }
     }
     eligible.sort_unstable();
-    assign_moves(records, tx, &eligible).await
+    assign_in_order(records, tx, &eligible).await
 }
 
 /// The moves of `moves` that reserve now under their reservation policy, at their company's day.

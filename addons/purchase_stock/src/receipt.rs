@@ -478,6 +478,7 @@ impl ReceiptPlan {
                 unit: l.unit,
                 quantity: l.quantity,
                 scheduled: l.scheduled,
+                root: None,
             })
             .collect::<Vec<_>>();
         let vals = self

@@ -32,6 +32,8 @@ async fn linked(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<i64>> {
         .collect()
 }
 
+/// Per delivered line slot of the lines `$1`: the units shipped (`gross`), returned, and still
+/// planned on open transfers, all in the line's unit or the component's own.
 fn slots_cte() -> Result<String> {
     let convert =
         erp_addon_uom::stock::product_quantity_sql("qty", "source_factor", "dest_factor", "digits")
@@ -55,12 +57,14 @@ fn slots_cte() -> Result<String> {
              FROM sources s JOIN stock_move m ON (m.id=s.move OR m.backorder_root_move_id=s.move)
                  AND m.company_id=s.company_id AND m.product_id=s.product_id
          ), actual AS (
-             SELECT s.id,s.move,s.target_factor AS dest_factor,m.quantity AS qty,m.uom_factor AS source_factor,
+             SELECT s.id,s.move,s.target_factor AS dest_factor,m.uom_factor AS source_factor,
+                    CASE WHEN m.state='done' THEN m.quantity ELSE m.product_uom_qty END AS qty,
                     m.product_unit_digits AS digits,m.uom_id=s.unit AS same_unit,
-                    CASE WHEN m.id=s.shipment THEN 1 ELSE -1 END AS sign
+                    CASE WHEN m.id<>s.shipment THEN -1 WHEN m.state='done' THEN 1 ELSE 0 END AS sign
              FROM shipments s
              JOIN stock_move m ON (m.id=s.shipment OR m.origin_returned_move_id=s.shipment)
-                              AND m.state='done' AND m.is_scrap IS NOT TRUE
+                              AND (m.state='done' OR (m.id=s.shipment AND m.state<>'cancel'))
+                              AND m.is_scrap IS NOT TRUE
                               AND m.product_id=s.product_id AND m.company_id=s.company_id
              JOIN stock_picking p ON p.id=m.picking_id AND p.company_id=s.company_id
              JOIN stock_location src ON src.id=m.location_id
@@ -69,10 +73,11 @@ fn slots_cte() -> Result<String> {
                 OR (m.origin_returned_move_id=s.shipment AND p.return_id=s.transfer
                     AND src.usage='customer' AND dst.usage='internal')
          ), fulfilled AS (
-            SELECT s.id,s.bundle_slot,s.per,
+            SELECT s.id,s.move,s.product_id,s.bundle_slot,s.per,
             COALESCE(SUM(CASE WHEN a.same_unit THEN a.qty ELSE {convert} END) FILTER(WHERE a.sign=1),0) AS gross,
-            COALESCE(SUM(CASE WHEN a.same_unit THEN a.qty ELSE {convert} END) FILTER(WHERE a.sign=-1),0) AS returned
-            FROM sources s LEFT JOIN actual a ON a.move=s.move GROUP BY s.id,s.move,s.bundle_slot,s.per
+            COALESCE(SUM(CASE WHEN a.same_unit THEN a.qty ELSE {convert} END) FILTER(WHERE a.sign=-1),0) AS returned,
+            COALESCE(SUM(CASE WHEN a.same_unit THEN a.qty ELSE {convert} END) FILTER(WHERE a.sign=0),0) AS planned
+            FROM sources s LEFT JOIN actual a ON a.move=s.move GROUP BY s.id,s.move,s.product_id,s.bundle_slot,s.per
          )"
     ))
 }
@@ -93,6 +98,143 @@ async fn quantities(tx: &mut Transaction, ids: &[i64]) -> Result<BTreeMap<RecId,
             Ok((id, row.try_get(1).map_err(decode)?))
         })
         .collect()
+}
+
+/// What the transfers of one line slot already cover.
+pub(super) struct Coverage {
+    /// The first move of the slot; later demand is linked to it.
+    pub(super) root: i64,
+    pub(super) product: i64,
+    /// Shipped less returned, plus what is planned on open transfers.
+    pub(super) quantity: Decimal,
+}
+
+/// The coverage of `lines` that have a transfer, by line and package slot.
+pub(super) async fn coverage(
+    tx: &mut Transaction,
+    lines: &[i64],
+) -> Result<BTreeMap<(i64, Option<i64>), Coverage>> {
+    let sql = format!(
+        "{} SELECT id,bundle_slot,move,product_id,gross-returned+planned FROM fulfilled",
+        slots_cte()?
+    );
+    tx.query(&sql, &[&lines])
+        .await?
+        .iter()
+        .map(|row| {
+            Ok((
+                (
+                    row.try_get(0).map_err(decode)?,
+                    row.try_get(1).map_err(decode)?,
+                ),
+                Coverage {
+                    root: row.try_get(2).map_err(decode)?,
+                    product: row.try_get(3).map_err(decode)?,
+                    quantity: row.try_get(4).map_err(decode)?,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The lines of `orders`.
+pub(super) async fn order_lines(tx: &mut Transaction, orders: &[i64]) -> Result<Vec<i64>> {
+    tx.query(
+        "SELECT id FROM sale_order_line WHERE order_id=ANY($1) ORDER BY id",
+        &[&orders],
+    )
+    .await?
+    .iter()
+    .map(|row| row.try_get(0).map_err(decode))
+    .collect()
+}
+
+/// Those of `lines` on a confirmed order with goods that are ordered, not delivered and on no
+/// open transfer, each with its order. Goods without a transfer whose delivered quantity was
+/// entered by hand stay with the person who enters it, and so do the orders of a company without
+/// one delivery warehouse to choose.
+pub(super) async fn undelivered(tx: &mut Transaction, lines: &[i64]) -> Result<BTreeMap<i64, i64>> {
+    let sql = format!(
+        "{} SELECT DISTINCT l.id,l.order_id FROM sale_order_line l
+         JOIN sale_order o ON o.id=l.order_id AND o.state='sale'
+         JOIN product_product p ON p.id=l.product_id JOIN product_template t ON t.id=p.product_tmpl_id
+         LEFT JOIN fulfilled f ON f.id=l.id
+         WHERE l.id=ANY($1) AND l.display_type IS NULL AND l.is_downpayment IS NOT TRUE
+           AND l.product_uom_qty>0 AND (t.type='consu' OR l.bundle_snapshot->>'mode'='pick')
+           AND CASE WHEN f.id IS NOT NULL THEN l.product_uom_qty*f.per > f.gross-f.returned+f.planned
+                    ELSE COALESCE(l.qty_delivered,0)=0 AND (o.warehouse_id IS NOT NULL
+                         OR EXISTS (SELECT 1 FROM sale_stock_delivery_link link WHERE link.order_id=o.id)
+                         OR 1=(SELECT count(*) FROM stock_warehouse w WHERE w.company_id=o.company_id AND w.active
+                               AND (w.delivery_route_id IS NOT NULL OR w.delivery_steps IN ('pick_ship','pick_pack_ship'))))
+               END",
+        slots_cte()?
+    );
+    tx.query(&sql, &[&lines])
+        .await?
+        .iter()
+        .map(|row| {
+            Ok((
+                row.try_get(0).map_err(decode)?,
+                row.try_get(1).map_err(decode)?,
+            ))
+        })
+        .collect()
+}
+
+/// Product, unit and quantity that a line asks for.
+pub(super) type Ordered = (Option<i64>, Option<i64>, Decimal);
+
+/// What those of `lines` ask for that belong to a confirmed order open to changes.
+pub(super) async fn ordered(tx: &mut Transaction, lines: &[i64]) -> Result<BTreeMap<i64, Ordered>> {
+    tx.query(
+        "SELECT l.id,l.product_id,l.product_uom_id,l.product_uom_qty FROM sale_order_line l
+         JOIN sale_order o ON o.id=l.order_id
+         WHERE l.id=ANY($1) AND l.display_type IS NULL AND o.state='sale' AND o.locked IS NOT TRUE",
+        &[&lines],
+    )
+    .await?
+    .iter()
+    .map(|row| {
+        Ok((
+            row.try_get(0).map_err(decode)?,
+            (
+                row.try_get(1).map_err(decode)?,
+                row.try_get(2).map_err(decode)?,
+                row.try_get(3).map_err(decode)?,
+            ),
+        ))
+    })
+    .collect()
+}
+
+/// Detach `lines` from transfers that were all cancelled, so that the lines can be changed or
+/// deleted and start with a new delivery. The cancelled transfers stay with the order.
+pub(super) async fn release(tx: &mut Transaction, lines: &Records) -> Result<()> {
+    tx.flush().await?;
+    let released = tx
+        .query(
+            "DELETE FROM sale_stock_delivery_move_link link WHERE link.sale_line_id=ANY($1)
+               AND NOT EXISTS (SELECT 1 FROM stock_move m
+                   WHERE (m.id=link.move_id OR m.backorder_root_move_id=link.move_id) AND m.state<>'cancel')
+             RETURNING link.sale_line_id",
+            &[&lines.ids()],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get(0).map_err(decode))
+        .collect::<Result<std::collections::BTreeSet<i64>>>()?;
+    if released.is_empty() {
+        return Ok(());
+    }
+    let lines = lines.browse(released)?;
+    tx.execute(
+        "UPDATE sale_order_line SET qty_delivered=0,qty_delivered_method='manual' WHERE id=ANY($1)",
+        &[&lines.ids()],
+    )
+    .await?;
+    lines
+        .modified_external(tx, &["qty_delivered", "qty_delivered_method"])
+        .await
 }
 
 async fn lock_lines(tx: &mut Transaction, ids: &[i64]) -> Result<()> {
@@ -289,14 +431,19 @@ impl DeliveredLine {
                 ));
             }
         }
-        if !vals.contains("product_uom_id") && !vals.contains("product_id") {
+        let identity = vals.contains("product_uom_id") || vals.contains("product_id");
+        if lines.is_empty() || !(identity || vals.contains("product_uom_qty")) {
+            return sup.call(tx, lines, (vals,)).await;
+        }
+        lines.check_access(tx, Operation::Write).await?;
+        tx.flush().await?;
+        let before = ordered(tx, &lines.ids()).await?;
+        if before.is_empty() {
             return sup.call(tx, lines, (vals,)).await;
         }
         tx.savepoint(async |tx| {
-            // Check before the quantity hook can resize demand for the original item.
+            // Check before the demand can be resized for the original item.
             // The same product and unit can be sent back with a normal quantity edit.
-            lines.check_access(tx, Operation::Write).await?;
-            tx.flush().await?;
             let open = tx.query(
                 "SELECT l.product_id, l.product_uom_id FROM sale_stock_delivery_move_link link
                  JOIN sale_order_line l ON l.id=link.sale_line_id AND l.company_id=link.company_id
@@ -319,8 +466,35 @@ impl DeliveredLine {
                     }
                 }
             }
+            if let Some(product) = vals.get("product_id") {
+                let replaced = before
+                    .iter()
+                    .filter(|(_, line)| line.0.map_or(Cell::Null, Cell::Id) != *product)
+                    .map(|(id, _)| *id);
+                release(tx, &lines.browse(replaced)?).await?;
+            }
             let () = sup.call(tx, lines, (vals,)).await?;
-            refresh(tx, lines).await
+            if identity {
+                refresh(tx, lines).await?;
+            }
+            crate::delivery::follow(tx, lines.env(), &lines.ids(), &before).await
+        })
+        .await
+    }
+
+    /// Goods added to a confirmed order get their delivery with the line. A quotation gets it at
+    /// confirmation.
+    #[method(override)]
+    async fn create(
+        this: &RecordSet<SaleOrderLine>,
+        tx: &mut Transaction,
+        vals_list: Vec<RawVals>,
+        sup: Super,
+    ) -> Result<Records> {
+        tx.savepoint(async |tx| {
+            let lines: Records = sup.call(tx, this.as_records(), (vals_list,)).await?;
+            crate::delivery::follow(tx, lines.env(), &lines.ids(), &BTreeMap::new()).await?;
+            Ok(lines)
         })
         .await
     }

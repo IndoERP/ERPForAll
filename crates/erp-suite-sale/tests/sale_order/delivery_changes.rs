@@ -1,0 +1,593 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! What happens to the transfers of a sales order that changes after its confirmation: each
+//! ordered unit is delivered or on exactly one open transfer.
+use erp_addon_stock::quant_engine::{QuantChange, QuantKey, apply_quant_changes};
+
+use super::*;
+
+/// A confirmed order of three units, placed by a salesperson without Inventory rights.
+struct Sale {
+    db: TestDb,
+    installed: Orm,
+    orm: Orm,
+    company: i64,
+    warehouse: i64,
+    customer: i64,
+    salesperson: UserId,
+    goods: i64,
+    order: i64,
+    line: i64,
+}
+
+impl Sale {
+    async fn confirmed(delivery_steps: &str) -> Self {
+        let (db, installed) = cloned_sales_with_pool(8, true).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        admin(&mut tx).await;
+        let world = world(&mut tx).await;
+        let env = tx.env().with_company(world.company).unwrap();
+        let warehouse: i64 = tx
+            .query(
+                "SELECT id FROM stock_warehouse WHERE company_id=$1",
+                &[&world.company],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        if delivery_steps != "ship_only" {
+            for group in [
+                "stock.group_stock_multi_locations",
+                "stock.group_stock_adv_location",
+            ] {
+                erp_addon_base::ir_config_setting::toggle_group(&env, &mut tx, group, true)
+                    .await
+                    .unwrap();
+            }
+            env.records("stock.warehouse")
+                .unwrap()
+                .browse([warehouse])
+                .unwrap()
+                .write(
+                    &mut tx,
+                    RawVals::new().set_cell("delivery_steps", Cell::Str(delivery_steps.into())),
+                )
+                .await
+                .unwrap();
+        }
+        let types: Vec<i64> = tx
+            .query(
+                "SELECT id FROM stock_picking_type WHERE warehouse_id=$1",
+                &[&warehouse],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        env.records("stock.picking.type")
+            .unwrap()
+            .browse(types)
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("create_backorder", Cell::Str("always".into())),
+            )
+            .await
+            .unwrap();
+        let salesperson = user(&mut tx, "changing-sales", "group_sale_salesman").await;
+        let goods = product(&mut tx, "Changed goods", "consu").await;
+        let (order, line, _) =
+            order_with_product(&mut tx, &world, salesperson, goods, RawVals::new()).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        let orm = policy_orm(&db, &installed).await;
+        let sale = Self {
+            db,
+            installed,
+            orm,
+            company: world.company,
+            warehouse,
+            customer: world.customer,
+            salesperson: UserId::new(salesperson).unwrap(),
+            goods,
+            order,
+            line,
+        };
+        let mut tx = sale.sales().await;
+        let order = sale.record(&tx, "sale.order", order);
+        act(&mut tx, &order, "action_confirm").await.unwrap();
+        tx.commit().await.unwrap();
+        sale
+    }
+
+    /// A request of the salesperson.
+    async fn sales(&self) -> Transaction {
+        self.orm.begin(self.salesperson).await.unwrap()
+    }
+
+    /// A request of the warehouse.
+    async fn inventory(&self) -> Transaction {
+        self.orm
+            .begin_with(SUPERUSER_ID, Context::new().with_company_id(self.company))
+            .await
+            .unwrap()
+    }
+
+    fn record(&self, tx: &Transaction, model: &str, record: i64) -> Records {
+        tx.env().records(model).unwrap().browse([record]).unwrap()
+    }
+
+    /// The salesperson orders another quantity on a line.
+    async fn order_quantity(&self, line: i64, quantity: i64) -> erp_fields::Result<()> {
+        let mut tx = self.sales().await;
+        let line = self.record(&tx, "sale.order.line", line);
+        let written = write(
+            &mut tx,
+            &line,
+            RawVals::new().set_cell("product_uom_qty", Cell::Decimal(quantity.into())),
+        )
+        .await;
+        if written.is_ok() {
+            tx.commit().await.unwrap();
+        }
+        written
+    }
+
+    async fn stock(&self, product: i64, quantity: i64) {
+        let mut tx = self.installed.begin(SUPERUSER_ID).await.unwrap();
+        let location: i64 = tx
+            .query(
+                "SELECT lot_stock_id FROM stock_warehouse WHERE id=$1",
+                &[&self.warehouse],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        apply_quant_changes(
+            &mut tx,
+            &[QuantChange::new(
+                QuantKey::new(self.company, product, location),
+                quantity.into(),
+                Decimal::ZERO,
+            )],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    /// The warehouse checks the availability of a transfer and validates what is reserved.
+    async fn ship(&self, picking: i64) {
+        for step in ["action_assign", "button_validate"] {
+            let mut tx = self.inventory().await;
+            let picking = self.record(&tx, "stock.picking", picking);
+            act(&mut tx, &picking, step).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+    }
+
+    /// State and demand of each move that ships a line, oldest first.
+    async fn moves(&self, line: i64) -> Vec<(String, Decimal)> {
+        let mut tx = self.inventory().await;
+        tx.query(
+            "SELECT m.state,m.product_uom_qty FROM sale_stock_delivery_move_link l
+             JOIN stock_move m ON m.id=l.move_id OR m.backorder_root_move_id=l.move_id
+             WHERE l.sale_line_id=$1 ORDER BY m.id",
+            &[&line],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+    }
+
+    /// The transfers created for the order, oldest first; backorders are not among them.
+    async fn deliveries(&self) -> Vec<i64> {
+        let mut tx = self.inventory().await;
+        tx.query(
+            "SELECT picking_id FROM sale_stock_delivery_link WHERE order_id=$1 ORDER BY picking_id",
+            &[&self.order],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+    }
+
+    async fn delivered(&self, line: i64) -> Cell {
+        let mut tx = self.sales().await;
+        let line = self.record(&tx, "sale.order.line", line);
+        line.cell(&mut tx, "qty_delivered").await.unwrap()
+    }
+
+    async fn finish(self) {
+        drop(self.orm);
+        drop(self.installed);
+        self.db.cleanup().await.unwrap();
+    }
+}
+
+fn units(quantity: i64) -> Cell {
+    Cell::Decimal(quantity.into())
+}
+
+/// The demand of the moves that are neither done nor cancelled.
+fn open(moves: &[(String, Decimal)]) -> Vec<Decimal> {
+    moves
+        .iter()
+        .filter(|(state, _)| state != "done" && state != "cancel")
+        .map(|(_, quantity)| *quantity)
+        .collect()
+}
+
+#[test]
+fn goods_added_to_a_confirmed_sale_get_a_delivery_of_their_own() {
+    run(async {
+        let sale = Sale::confirmed("ship_only").await;
+        let mut tx = sale.inventory().await;
+        let table = product(&mut tx, "Added table", "consu").await;
+        let lamp = product(&mut tx, "Added lamp", "consu").await;
+        let assembly = product(&mut tx, "Added assembly", "service").await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        let first = sale.deliveries().await;
+        assert_eq!(first.len(), 1);
+
+        // One save of the order form: a raised line, two new goods lines, a service and a note.
+        let add = |product: i64, quantity: i64| {
+            Command::create(
+                RawVals::new()
+                    .set_cell("product_id", Cell::Id(product))
+                    .set_cell("product_uom_qty", units(quantity)),
+            )
+        };
+        let mut tx = sale.sales().await;
+        let order = sale.record(&tx, "sale.order", sale.order);
+        write(
+            &mut tx,
+            &order,
+            RawVals::new().set_commands(
+                "order_line",
+                [
+                    Command::update(
+                        id(sale.line),
+                        RawVals::new().set_cell("product_uom_qty", units(5)),
+                    ),
+                    add(table, 2),
+                    add(lamp, 4),
+                    add(assembly, 1),
+                    Command::create(
+                        RawVals::new()
+                            .set_cell("display_type", Cell::Str("line_note".into()))
+                            .set_cell("name", Cell::Str("Deliver to the back door".into())),
+                    ),
+                ],
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            order.cell(&mut tx, "delivery_count").await.unwrap(),
+            Cell::Int(2)
+        );
+        assert!(!flag(&mut tx, &order, "delivery_missing").await);
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let deliveries = sale.deliveries().await;
+        assert_eq!(deliveries.len(), 2, "one save makes one more transfer");
+        assert_eq!(open(&sale.moves(sale.line).await), [Decimal::from(5)]);
+        let mut tx = sale.inventory().await;
+        let added = tx
+            .query(
+                "SELECT m.product_id,m.product_uom_qty,m.sale_line_id IS NULL,p.origin,p.partner_id,
+                        p.scheduled_date >= now() AT TIME ZONE 'UTC' - interval '1 minute'
+                 FROM (SELECT m.*,l.sale_line_id FROM stock_move m
+                       LEFT JOIN sale_stock_delivery_move_link l ON l.move_id=m.id) m
+                 JOIN stock_picking p ON p.id=m.picking_id WHERE p.id=$1 ORDER BY m.id",
+                &[&deliveries[1]],
+            )
+            .await
+            .unwrap();
+        let reference = {
+            let order = sale.record(&tx, "sale.order", sale.order);
+            text(&mut tx, &order, "name").await
+        };
+        assert_eq!(added.len(), 2, "the service and the note are not shipped");
+        for (row, (product, quantity)) in added.iter().zip([(table, 2), (lamp, 4)]) {
+            assert_eq!(row.get::<_, i64>(0), product);
+            assert_eq!(row.get::<_, Decimal>(1), Decimal::from(quantity));
+            assert!(!row.get::<_, bool>(2), "the move belongs to its line");
+            assert_eq!(row.get::<_, String>(3), reference);
+            assert_eq!(row.get::<_, i64>(4), sale.customer);
+            assert!(row.get::<_, bool>(5), "nothing is planned in the past");
+        }
+        drop(tx);
+
+        // The warehouse ships the added goods, and the order knows it.
+        sale.stock(table, 2).await;
+        sale.stock(lamp, 4).await;
+        sale.ship(deliveries[1]).await;
+        let mut tx = sale.sales().await;
+        let lines: Vec<i64> = tx
+            .query(
+                "SELECT id FROM sale_order_line WHERE order_id=$1 AND product_id=ANY($2) ORDER BY id",
+                &[&sale.order, &vec![table, lamp]],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        drop(tx);
+        assert_eq!(sale.delivered(lines[0]).await, units(2));
+        assert_eq!(sale.delivered(lines[1]).await, units(4));
+
+        // A line created on its own, as an integration does, is shipped too.
+        let mut tx = sale.sales().await;
+        let line = tx
+            .env()
+            .records("sale.order.line")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("order_id", Cell::Id(sale.order))
+                        .set_cell("product_id", Cell::Id(table))
+                        .set_cell("product_uom_qty", units(1)),
+                ],
+            )
+            .await
+            .unwrap()
+            .ids()[0];
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(open(&sale.moves(line).await), [Decimal::from(1)]);
+        assert_eq!(sale.deliveries().await.len(), 3);
+        sale.finish().await;
+    });
+}
+
+#[test]
+fn raising_a_finished_delivery_sends_only_the_missing_units() {
+    run(async {
+        let sale = Sale::confirmed("ship_only").await;
+        let first = sale.deliveries().await[0];
+        sale.stock(sale.goods, 3).await;
+        sale.ship(first).await;
+        assert_eq!(sale.delivered(sale.line).await, units(3));
+
+        sale.order_quantity(sale.line, 5).await.unwrap();
+        assert_eq!(
+            sale.moves(sale.line).await,
+            [
+                ("done".to_owned(), Decimal::from(3)),
+                ("confirmed".to_owned(), Decimal::from(2)),
+            ]
+        );
+        let deliveries = sale.deliveries().await;
+        assert_eq!(deliveries.len(), 2);
+        assert_eq!(sale.delivered(sale.line).await, units(3));
+
+        // The same save again changes nothing; the next raise extends the open transfer.
+        sale.order_quantity(sale.line, 5).await.unwrap();
+        sale.order_quantity(sale.line, 6).await.unwrap();
+        assert_eq!(open(&sale.moves(sale.line).await), [Decimal::from(3)]);
+        assert_eq!(sale.deliveries().await, deliveries);
+
+        // A typing error: down to the delivered quantity and up again.
+        sale.order_quantity(sale.line, 3).await.unwrap();
+        assert!(open(&sale.moves(sale.line).await).is_empty());
+        assert!(sale.order_quantity(sale.line, 2).await.is_err());
+        sale.order_quantity(sale.line, 7).await.unwrap();
+        assert_eq!(open(&sale.moves(sale.line).await), [Decimal::from(4)]);
+        let deliveries = sale.deliveries().await;
+        assert_eq!(deliveries.len(), 3);
+
+        sale.stock(sale.goods, 4).await;
+        sale.ship(deliveries[2]).await;
+        assert_eq!(sale.delivered(sale.line).await, units(7));
+        let mut tx = sale.sales().await;
+        let order = sale.record(&tx, "sale.order", sale.order);
+        assert_eq!(
+            many2one(&mut tx, &order, "direct_delivery_id").await,
+            Some(deliveries[2])
+        );
+        assert!(!flag(&mut tx, &order, "delivery_missing").await);
+        drop(tx);
+        sale.finish().await;
+    });
+}
+
+#[test]
+fn a_cancelled_delivery_is_replaced_from_the_order() {
+    run(async {
+        let sale = Sale::confirmed("ship_only").await;
+        let cancel = async |picking: i64| {
+            let mut tx = sale.inventory().await;
+            let picking = sale.record(&tx, "stock.picking", picking);
+            act(&mut tx, &picking, "action_cancel").await.unwrap();
+            tx.commit().await.unwrap();
+        };
+        let first = sale.deliveries().await[0];
+        cancel(first).await;
+
+        // The customer postpones, comes back and wants two units.
+        let mut tx = sale.sales().await;
+        let order = sale.record(&tx, "sale.order", sale.order);
+        assert!(flag(&mut tx, &order, "delivery_missing").await);
+        act(&mut tx, &order, "action_cancel").await.unwrap();
+        act(&mut tx, &order, "action_draft").await.unwrap();
+        assert!(!flag(&mut tx, &order, "delivery_missing").await);
+        tx.commit().await.unwrap();
+        drop(tx);
+        sale.order_quantity(sale.line, 2).await.unwrap();
+        let mut tx = sale.sales().await;
+        let order = sale.record(&tx, "sale.order", sale.order);
+        act(&mut tx, &order, "action_confirm").await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let deliveries = sale.deliveries().await;
+        assert_eq!(deliveries.len(), 2);
+        assert_eq!(
+            sale.moves(sale.line).await,
+            [("confirmed".to_owned(), Decimal::from(2))]
+        );
+        let mut tx = sale.inventory().await;
+        let old = sale.record(&tx, "stock.picking", first);
+        assert_eq!(text(&mut tx, &old, "state").await, "cancel");
+        assert_eq!(
+            many2one(&mut tx, &old, "sale_order_id").await,
+            Some(sale.order),
+            "the cancelled transfer still names its order"
+        );
+        drop(tx);
+
+        // The warehouse cancels the new transfer by mistake: the order stays confirmed and sends
+        // the goods again, once.
+        cancel(deliveries[1]).await;
+        let mut second_user = sale.sales().await;
+        let same_order = sale.record(&second_user, "sale.order", sale.order);
+        assert!(flag(&mut second_user, &same_order, "delivery_missing").await);
+        let mut tx = sale.sales().await;
+        let order = sale.record(&tx, "sale.order", sale.order);
+        act(&mut tx, &order, "action_create_delivery")
+            .await
+            .unwrap();
+        assert!(!flag(&mut tx, &order, "delivery_missing").await);
+        assert_eq!(text(&mut tx, &order, "state").await, "sale");
+        refused_exact(
+            act(&mut tx, &order, "action_create_delivery").await,
+            ErrorKind::UserError,
+            "All goods of this order are delivered or on an open transfer. Raise a quantity or add a line to send more.",
+        );
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert!(
+            act(&mut second_user, &same_order, "action_create_delivery")
+                .await
+                .is_err(),
+            "a request that did not see the new transfer does not make a second one"
+        );
+        drop(second_user);
+        let deliveries = sale.deliveries().await;
+        assert_eq!(deliveries.len(), 3);
+        assert_eq!(open(&sale.moves(sale.line).await), [Decimal::from(2)]);
+        sale.stock(sale.goods, 2).await;
+        sale.ship(deliveries[2]).await;
+        assert_eq!(sale.delivered(sale.line).await, units(2));
+        sale.finish().await;
+    });
+}
+
+/// An order that was set back to draft before the upgrade keeps the link to its cancelled
+/// transfer; the upgrade releases it.
+#[test]
+fn an_order_reset_before_the_upgrade_can_be_confirmed_again() {
+    run(async {
+        let sale = Sale::confirmed("ship_only").await;
+        let first = sale.deliveries().await[0];
+        let mut tx = sale.inventory().await;
+        let picking = sale.record(&tx, "stock.picking", first);
+        act(&mut tx, &picking, "action_cancel").await.unwrap();
+        tx.execute(
+            "UPDATE sale_order SET state='draft' WHERE id=$1",
+            &[&sale.order],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = sale.inventory().await;
+        tx.batch(
+            "ALTER TABLE sale_stock_delivery_link
+             ADD CONSTRAINT sale_stock_delivery_link_order UNIQUE (order_id)",
+        )
+        .await
+        .unwrap();
+        tx.batch(include_str!(
+            "../../../../addons/sale_stock/migrations/1.5/pre-follow-up-deliveries.sql"
+        ))
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert!(sale.moves(sale.line).await.is_empty());
+
+        let mut tx = sale.sales().await;
+        let order = sale.record(&tx, "sale.order", sale.order);
+        act(&mut tx, &order, "action_confirm").await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(sale.deliveries().await.len(), 2);
+        assert_eq!(open(&sale.moves(sale.line).await), [Decimal::from(3)]);
+        sale.finish().await;
+    });
+}
+
+#[test]
+fn a_changed_quantity_reaches_every_step_of_a_staged_delivery() {
+    run(async {
+        let sale = Sale::confirmed("pick_ship").await;
+        // Demand per step of the transfers of one chain, cancelled ones included.
+        let steps = async |root: i64| -> Vec<(i64, String, Decimal)> {
+            let mut tx = sale.inventory().await;
+            tx.query(
+                "SELECT s.picking_id,m.state,m.product_uom_qty FROM stock_warehouse_transfer_stage s
+                 JOIN stock_move m ON m.picking_id=s.picking_id WHERE s.root_id=$1 ORDER BY s.step,m.id",
+                &[&root],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect()
+        };
+        let demand = |steps: &[(i64, String, Decimal)]| -> Vec<Decimal> {
+            steps.iter().map(|(_, _, quantity)| *quantity).collect()
+        };
+        let first = sale.deliveries().await[0];
+        for quantity in [5, 2] {
+            sale.order_quantity(sale.line, quantity).await.unwrap();
+            assert_eq!(
+                demand(&steps(first).await),
+                [Decimal::from(quantity), Decimal::from(quantity)],
+                "picking and shipping change together"
+            );
+        }
+
+        // Once the goods are picked, more of them need a pick of their own.
+        sale.stock(sale.goods, 6).await;
+        let pick = steps(first).await[0].0;
+        sale.ship(pick).await;
+        sale.order_quantity(sale.line, 6).await.unwrap();
+        let deliveries = sale.deliveries().await;
+        assert_eq!(deliveries.len(), 2);
+        assert_eq!(
+            demand(&steps(first).await),
+            [Decimal::from(2), Decimal::from(2)]
+        );
+        assert_eq!(
+            demand(&steps(deliveries[1]).await),
+            [Decimal::from(4), Decimal::from(4)]
+        );
+        sale.order_quantity(sale.line, 5).await.unwrap();
+        let second = steps(deliveries[1]).await;
+        assert_eq!(demand(&second), [Decimal::from(3), Decimal::from(3)]);
+
+        for picking in [first, second[0].0, deliveries[1]] {
+            sale.ship(picking).await;
+        }
+        assert_eq!(sale.delivered(sale.line).await, units(5));
+        let mut tx = sale.sales().await;
+        let order = sale.record(&tx, "sale.order", sale.order);
+        assert!(!flag(&mut tx, &order, "delivery_missing").await);
+        drop(tx);
+        sale.finish().await;
+    });
+}

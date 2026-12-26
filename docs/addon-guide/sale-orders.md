@@ -317,8 +317,23 @@ moves to link. For deployment, upgrade Inventory and verify the configured wareh
 enabling orders through the bridge. Inventory 1.13 supplies a missing route on existing active
 one-step warehouses whose outgoing operation and locations match standard topology. It
 preserves any attached route. Sales cancellation requires its linked transfer to be cancelled in
-Inventory. Previously confirmed orders are outside the confirmation hook. `SPEC-SALEDEL`
-defines the acceptance cases.
+Inventory. `SPEC-SALEDEL` defines the acceptance cases.
+
+A confirmed, unlocked order keeps its transfers in line with its lines. What is ordered, less what is
+delivered (without returns) and what is on an open transfer, gets a transfer:
+
+- A new goods line and a raised quantity extend the open transfer of the line, in every step of a
+  staged warehouse. When the line has none, or a step of it is finished, the save creates one further
+  transfer for all lines it changed. A lower quantity reduces the open transfers, the newest first.
+- `sale.order.action_create_delivery` (**Create Delivery**, shown while `delivery_missing` is set) does
+  the same for goods whose transfer was cancelled or closed short.
+- Setting a cancelled order back to a quotation detaches its lines from the cancelled transfers, and
+  the next confirmation creates a new transfer. The cancelled ones stay listed on the order.
+
+A follow-up transfer is a first-class delivery of the order: each has its own
+`sale.stock.delivery.link` row, and its moves name the first move of the line as
+`backorder_root_move_id`, so the delivered quantity counts them together. A line that already
+moved one product does not send another one.
 
 <a id="not-built-yet"></a>
 ## Not built yet

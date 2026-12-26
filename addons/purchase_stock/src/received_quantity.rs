@@ -232,8 +232,7 @@ async fn sync_open_receipts(
             trade_steps::reduce_demand(
                 tx,
                 &crate::receipt::company_scope(lines.env(), company),
-                movement,
-                remaining,
+                &[(movement, remaining)],
             )
             .await?;
         }

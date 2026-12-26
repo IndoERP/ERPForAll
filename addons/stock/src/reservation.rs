@@ -44,6 +44,7 @@ use crate::move_lines::{
 };
 use crate::move_units::{product_units, snapshots};
 use crate::picking::StockPicking;
+use crate::quant_engine::QuantError;
 use crate::warehouse_setup::without_defaults;
 
 /// The moves of `$1` that may reserve, in the order they reserve:
@@ -532,6 +533,34 @@ pub(crate) async fn assign_moves(
     sync_moves(tx, &reserving).await?;
     recompute_states(tx, &touched).await?;
     notify(records, tx, &touched, &roots).await
+}
+
+/// Reserve `moves` unless this transaction already locked a later stock balance. Balances lock in
+/// ascending order, and one save can change several products in any order: such moves keep their
+/// demand unreserved until the next Check Availability, and the save goes through.
+///
+/// # Errors
+///
+/// Every other error of [`assign_moves`].
+pub(crate) async fn assign_in_order(
+    records: &Records,
+    tx: &mut Transaction,
+    moves: &[i64],
+) -> Result<()> {
+    let reserved = tx
+        .savepoint(async |tx| assign_moves(records, tx, moves).await)
+        .await;
+    match reserved {
+        Err(error)
+            if matches!(
+                std::error::Error::source(&error).and_then(|cause| cause.downcast_ref()),
+                Some(QuantError::LockOrder { .. })
+            ) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 async fn notify(

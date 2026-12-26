@@ -8,6 +8,8 @@ use super::*;
 
 #[path = "delivery_admission.rs"]
 mod admission;
+#[path = "delivery_changes.rs"]
+mod changes;
 
 fn refused_exact(result: erp_fields::Result<()>, kind: ErrorKind, message: &str) {
     let error = result.expect_err(message);
@@ -1428,6 +1430,17 @@ fn increasing_a_partly_delivered_sale_grows_the_open_backorder() {
         let closed = tx.query(demand, &[&picking_id]).await.unwrap();
         assert_eq!(closed[0].get::<_, String>(0), "done");
         assert_eq!(closed[1].get::<_, String>(0), "cancel");
+        // The closed backorder is not revived: the missing units leave on a new transfer.
+        let order = line.related(&mut tx, "order_id").await.unwrap();
+        let next = order
+            .related(&mut tx, "direct_delivery_id")
+            .await
+            .unwrap()
+            .ids()[0];
+        assert_ne!(next, picking_id);
+        let next = tx.query(demand, &[&next]).await.unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].get::<_, Decimal>(1), Decimal::from(8));
         tx.rollback().await.unwrap();
         drop(tx);
         db.cleanup().await.unwrap();
