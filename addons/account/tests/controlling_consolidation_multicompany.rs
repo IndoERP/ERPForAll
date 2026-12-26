@@ -326,7 +326,12 @@ async fn disabling_a_previously_enabled_feature_refuses_the_workflow() {
     h.cleanup().await.unwrap();
 }
 
-async fn allocation_while_locked(tx: &mut Transaction, run: &Records, company: i64, action: &str) {
+async fn allocation_while_locked(
+    tx: &mut Transaction,
+    run: &Records,
+    company: i64,
+    action: &'static str,
+) {
     let error = tx
         .savepoint(async |tx| {
             tx.execute(
