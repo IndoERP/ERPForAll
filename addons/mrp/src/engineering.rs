@@ -153,7 +153,10 @@ impl Bom {
             parent.insert("bom_id".into(),Value::Int(next.int()?));
             let mut operations=std::collections::BTreeMap::new();
             for op in r.related(tx,"operation_ids").await?.iter(){
-                let copy=op.copy(tx,Some(parent.clone())).await?;
+                let mut values=parent.clone();
+                let origin=match op.cell(tx,"origin_id").await? {Cell::Id(first)=>first,_=>op.int()?};
+                values.insert("origin_id".into(),Value::Int(origin));
+                let copy=op.copy(tx,Some(values)).await?;
                 operations.insert(op.int()?,copy.int()?);
             }
             for line in r.related(tx,"line_ids").await?.iter(){

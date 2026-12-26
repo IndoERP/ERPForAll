@@ -250,6 +250,273 @@ fn released_inspections_gate_scans_and_keep_failed_measurement_evidence() {
 }
 
 #[test]
+fn a_control_point_stays_with_its_operation_in_a_new_revision() {
+    common::run(|| async {
+        let (db, bootstrap) = installed(&["mrp_quality"], false).await;
+        let mut setup = erp_testkit::begin_audited_fixture(&bootstrap, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut setup, "base", "main_company").await;
+        let admin = ensure_admin(&mut setup, company).await;
+        let wh = setup
+            .query(
+                "SELECT id,lot_stock_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
+                &[&company],
+            )
+            .await
+            .unwrap();
+        let raw = product(&mut setup, "Panel", "QC-PANEL").await;
+        let good = product(&mut setup, "Cabinet", "QC-CABINET").await;
+        apply_quant_changes(
+            &mut setup,
+            &[QuantChange::new(
+                QuantKey::new(company, raw, wh[0].get(1)),
+                10.into(),
+                Decimal::ZERO,
+            )],
+        )
+        .await
+        .unwrap();
+        setup.commit().await.unwrap();
+        let orm = policy_orm(&db, &bootstrap).await;
+        let user = UserId::new(admin).unwrap();
+        let mut tx = orm.begin(user).await.unwrap();
+        let center = create(
+            &mut tx,
+            "mrp.workcenter",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Assembly".into()))
+                .set_cell("company_id", Cell::Id(company)),
+        )
+        .await
+        .int()
+        .unwrap();
+        let first = create(
+            &mut tx,
+            "mrp.bom",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Cabinet".into()))
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("product_id", Cell::Id(good))
+                .set_cell("revision", Cell::Str("A".into()))
+                .set_cell(
+                    "effective_from",
+                    Cell::Date(erp_fields::Date::from_ymd(2024, 1, 1).unwrap()),
+                ),
+        )
+        .await;
+        let bom = first.int().unwrap();
+        let mut routing = vec![];
+        for (sequence, name) in [(10, "Assemble"), (20, "Inspect and pack")] {
+            routing.push(
+                create(
+                    &mut tx,
+                    "mrp.routing.operation",
+                    RawVals::new()
+                        .set_cell("bom_id", Cell::Id(bom))
+                        .set_cell("workcenter_id", Cell::Id(center))
+                        .set_cell("sequence", Cell::Int(sequence))
+                        .set_cell("name", Cell::Str(name.into())),
+                )
+                .await
+                .int()
+                .unwrap(),
+            );
+        }
+        for (product, role) in [(raw, "component"), (good, "primary")] {
+            create(
+                &mut tx,
+                "mrp.bom.line",
+                RawVals::new()
+                    .set_cell("bom_id", Cell::Id(bom))
+                    .set_cell("product_id", Cell::Id(product))
+                    .set_cell("role", Cell::Str(role.into()))
+                    .set_cell("operation_id", Cell::Id(routing[1]))
+                    .set_cell("issue_method", Cell::Str("backflush".into())),
+            )
+            .await;
+        }
+        first
+            .call::<(), ()>(&mut tx, "action_publish", ())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let mut manager = orm.begin(SUPERUSER_ID).await.unwrap();
+        let point = |operation: i64| {
+            RawVals::new()
+                .set_cell("title", Cell::Str("Doors close".into()))
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("inspection_scope", Cell::Str("production".into()))
+                .set_cell("mrp_operation_id", Cell::Id(operation))
+        };
+        create(&mut manager, "quality.point", point(routing[1])).await;
+        manager.commit().await.unwrap();
+
+        // Revision B replaces revision A, and a draft C is prepared from B.
+        let mut tx = orm.begin(user).await.unwrap();
+        let first = first.with_env(tx.env());
+        let second = revise(&mut tx, &first, "B").await;
+        let Cell::Date(from) = second.cell(&mut tx, "effective_from").await.unwrap() else {
+            panic!("a revision starts on a day")
+        };
+        first
+            .write(
+                &mut tx,
+                RawVals::new().set_cell(
+                    "effective_to",
+                    Cell::Date(erp_fields::Date::from_days(from.days() - 1)),
+                ),
+            )
+            .await
+            .unwrap();
+        second
+            .call::<(), ()>(&mut tx, "action_publish", ())
+            .await
+            .unwrap();
+        let third = revise(&mut tx, &second, "C").await;
+        let copies = [
+            operations(&mut tx, &second).await,
+            operations(&mut tx, &third).await,
+        ];
+        for copy in &copies {
+            assert_eq!(
+                copy.iter().map(|o| o.1).collect::<Vec<_>>(),
+                [Some(routing[0]), Some(routing[1])]
+            );
+        }
+
+        let order = create(
+            &mut tx,
+            "mrp.production",
+            RawVals::new()
+                .set_cell("bom_id", Cell::Id(second.int().unwrap()))
+                .set_cell("warehouse_id", Cell::Id(wh[0].get(0)))
+                .set_cell("quantity", Cell::Decimal(10.into())),
+        )
+        .await;
+        order
+            .call::<(), ()>(&mut tx, "action_release", ())
+            .await
+            .unwrap();
+        let checks = order.related(&mut tx, "mrp_check_ids").await.unwrap();
+        assert_eq!(checks.len(), 1);
+        let inspected = checks.related(&mut tx, "mrp_workorder_id").await.unwrap();
+        assert_eq!(
+            inspected
+                .related(&mut tx, "operation_id")
+                .await
+                .unwrap()
+                .int()
+                .unwrap(),
+            copies[0][1].0
+        );
+        let before = inspected.related(&mut tx, "predecessor_id").await.unwrap();
+        for (work, action) in [
+            (&before, "action_start"),
+            (&before, "action_finish"),
+            (&inspected, "action_start"),
+        ] {
+            work.call::<(), ()>(&mut tx, action, ()).await.unwrap();
+        }
+        let output: i64 = tx
+            .query(
+                "SELECT id FROM mrp_material WHERE production_id=$1 AND role='primary'",
+                &[&order.int().unwrap()],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let receive = (
+            "cabinets".to_owned(),
+            "produce".to_owned(),
+            output,
+            "10".to_owned(),
+            None::<i64>,
+        );
+        let held = order
+            .call::<_, i64>(&mut tx, "record_event", receive.clone())
+            .await
+            .unwrap_err();
+        assert!(held.to_string().contains("quality hold"), "{held}");
+        checks.call::<(), ()>(&mut tx, "do_pass", ()).await.unwrap();
+        order
+            .call::<_, i64>(&mut tx, "record_event", receive)
+            .await
+            .unwrap();
+        assert_eq!(state(&mut tx, &order, "state").await, "produced");
+        tx.commit().await.unwrap();
+
+        // An upgrade links the revisions that were made before. Where the control point was made
+        // again for revision B, that one goes on to revision C and revision A keeps its own.
+        let mut manager = orm.begin(SUPERUSER_ID).await.unwrap();
+        let migration = include_str!(
+            "../../../addons/mrp_quality/migrations/1.1/post-operations-of-earlier-revisions.sql"
+        );
+        let [second, third] = [second, third].map(|r| r.with_env(manager.env()));
+        for again in [false, true] {
+            manager
+                .execute("UPDATE mrp_routing_operation SET origin_id=NULL", &[])
+                .await
+                .unwrap();
+            if again {
+                create(&mut manager, "quality.point", point(copies[0][1].0)).await;
+                manager.flush().await.unwrap();
+            }
+            for changed in [if again { 3 } else { 4 }, 0] {
+                assert_eq!(manager.execute(migration, &[]).await.unwrap(), changed);
+            }
+            let (own, next) = if again {
+                (None, copies[0][1].0)
+            } else {
+                (Some(routing[1]), routing[1])
+            };
+            for (revision, packing) in [(&second, own), (&third, Some(next))] {
+                assert_eq!(
+                    operations(&mut manager, revision)
+                        .await
+                        .iter()
+                        .map(|o| o.1)
+                        .collect::<Vec<_>>(),
+                    [Some(routing[0]), packing],
+                    "own control point: {again}"
+                );
+            }
+        }
+        manager.rollback().await.unwrap();
+    });
+}
+
+/// The draft that New Revision opens.
+async fn revise(tx: &mut Transaction, bom: &Records, code: &str) -> Records {
+    let action: Value = bom
+        .call(tx, "action_new_revision", (code.to_owned(),))
+        .await
+        .unwrap();
+    let Value::Json(action) = action else {
+        panic!("a new revision opens its form")
+    };
+    tx.env()
+        .records("mrp.bom")
+        .unwrap()
+        .browse([action["res_id"].as_i64().unwrap()])
+        .unwrap()
+}
+
+/// The operations of a definition in sequence, each with the operation that it was copied from.
+async fn operations(tx: &mut Transaction, bom: &Records) -> Vec<(i64, Option<i64>)> {
+    tx.flush().await.unwrap();
+    tx.query(
+        "SELECT id,origin_id FROM mrp_routing_operation WHERE bom_id=$1 ORDER BY sequence",
+        &[&bom.int().unwrap()],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| (r.get(0), r.get(1)))
+    .collect()
+}
+
+#[test]
 fn a_vendor_operation_retains_one_service_po_and_requires_accepted_stock_before_finish() {
     common::run(|| async {
         let (db, bootstrap) = installed(&["mrp_subcontracting"], false).await;
