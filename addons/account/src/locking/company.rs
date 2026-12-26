@@ -238,6 +238,7 @@ impl AccountLockPolicy {
         crate::fpos::reject_fence_value(&vals)?;
         let configuration =
             crate::company::validation::prepare_write(this.as_records(), tx, &vals).await?;
+        crate::tax::company::check_price_include(this.as_records(), tx, &vals).await?;
         let calendar_changed = vals.contains("tz");
         let role_changed = crate::company::valuation::ROLE_FIELDS
             .iter()

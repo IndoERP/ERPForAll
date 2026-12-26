@@ -2,11 +2,36 @@
 //! Keep existing draft-edit privileges while preserving the source of a direct bill.
 
 use erp_addon_account::moves::{AccountMove, AccountMoveLine};
+use erp_addon_account::tax::{AccountTax, used_by};
 use erp_sdk::Operation;
 use erp_sdk::prelude::*;
 
 #[extend(AccountMove, addon = "purchase")]
 struct DirectBill {}
+
+#[extend(AccountTax, addon = "purchase")]
+struct OrderTax {}
+
+#[methods(AccountTax, addon = "purchase")]
+impl OrderTax {
+    /// The tax of an order line is in use before anything is billed.
+    #[method(override)]
+    async fn _is_used(
+        this: &RecordSet<AccountTax>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<Vec<bool>> {
+        let taxes = this.as_records();
+        let used: Vec<bool> = sup.call(tx, taxes, ()).await?;
+        let ordered = used_by(
+            taxes,
+            tx,
+            "EXISTS (SELECT 1 FROM account_tax_purchase_order_line_rel r WHERE r.account_tax_id=t.id)",
+        )
+        .await?;
+        Ok(used.into_iter().zip(ordered).map(|(a, b)| a || b).collect())
+    }
+}
 
 #[methods(AccountMove, addon = "purchase")]
 impl DirectBill {

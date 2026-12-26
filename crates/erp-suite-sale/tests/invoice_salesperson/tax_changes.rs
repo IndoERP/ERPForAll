@@ -14,6 +14,12 @@ async fn post(tx: &mut Transaction, document: &Records) {
         .unwrap();
 }
 
+async fn write(tx: &mut Transaction, record: &Records, vals: RawVals) -> erp_fields::Result<()> {
+    let record = record.clone();
+    tx.savepoint(async move |tx| record.write(tx, vals).await)
+        .await
+}
+
 fn tax_record(f: &Fixture, tx: &Transaction, tax: i64) -> Records {
     env_of(tx, f.company)
         .records("account.tax")
@@ -83,6 +89,106 @@ fn an_archived_tax_stays_on_orders_drafts_and_credit_notes() {
                 assert_eq!(booked_tax(&mut tx, document).await, dec("100"));
             }
         }
+        tx.rollback().await.unwrap();
+        drop(tx);
+        f.db.cleanup().await.unwrap();
+    });
+}
+
+#[test]
+fn a_tax_in_use_keeps_its_calculation_and_is_not_deleted() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let account = tax_account(&f, &mut tx, "ISPUSE").await;
+        for (sale, item) in [(true, f.desk), (false, f.service)] {
+            let tax = vat(&mut tx, f.company, sale, account).await;
+            let lines = [(item, 1, 1000, Some(tax))];
+            let order = order_of(&f, &mut tx, sale, RawVals::new(), &lines).await;
+            let tax = tax_record(&f, &tx, tax);
+            let rate =
+                |value: i64| RawVals::new().set_cell("amount", Cell::Decimal(Decimal::from(value)));
+            // an order alone: a new rate is possible, a deletion is not
+            write(&mut tx, &tax, rate(11)).await.unwrap();
+            write(&mut tx, &tax, rate(10)).await.unwrap();
+            let unlink = async |tx: &mut Transaction, tax: &Records| {
+                let tax = tax.clone();
+                tx.savepoint(async move |tx| tax.unlink(tx).await).await
+            };
+            let used = "A tax that is in use cannot be deleted: archive it instead.";
+            assert_eq!(
+                unlink(&mut tx, &tax).await.unwrap_err().message(),
+                used,
+                "sale: {sale}"
+            );
+
+            let document = regular(&f, &mut tx, &order, sale, None).await.unwrap();
+            post(&mut tx, &document).await;
+            for change in [
+                rate(12),
+                RawVals::new().set_cell("amount_type", text("division")),
+                RawVals::new().set_cell("price_include_override", text("tax_included")),
+                RawVals::new().set_cell("include_base_amount", Cell::Bool(true)),
+                RawVals::new().set_cell("is_base_affected", Cell::Bool(false)),
+            ] {
+                let error = write(&mut tx, &tax, change).await.unwrap_err();
+                assert_eq!(error.kind(), ErrorKind::Validation);
+                assert!(
+                    error.message().contains("Posted entries use the tax"),
+                    "{error}"
+                );
+            }
+            // the company default counts for a tax without a choice of its own
+            let company = env_of(&tx, f.company)
+                .records("res.company")
+                .unwrap()
+                .browse([f.company])
+                .unwrap();
+            let included =
+                || RawVals::new().set_cell("account_price_include", text("tax_included"));
+            let error = write(&mut tx, &company, included()).await.unwrap_err();
+            assert!(
+                error.message().contains("Price Include Override"),
+                "{error}"
+            );
+            // what calculates the same may be written
+            let same = rate(10)
+                .set_cell("invoice_label", text("VAT"))
+                .set_cell("price_include_override", text("tax_excluded"));
+            write(&mut tx, &tax, same).await.unwrap();
+            write(&mut tx, &company, included()).await.unwrap();
+            let excluded = RawVals::new().set_cell("account_price_include", text("tax_excluded"));
+            write(&mut tx, &company, excluded).await.unwrap();
+
+            let action = wizard(&mut tx, &document, "cancel").await.unwrap();
+            let credit = opened(&env_of(&tx, f.company), action, "account.move");
+            amount(&mut tx, &credit, "amount_total", 1100).await;
+
+            // a tax of zero makes no tax item, and its document still needs it
+            let zero = tax.copy(&mut tx, None).await.unwrap();
+            write(&mut tx, &zero, rate(0)).await.unwrap();
+            let free = [(item, 1, 1000, Some(zero.ids()[0]))];
+            let order = order_of(&f, &mut tx, sale, RawVals::new(), &free).await;
+            let document = regular(&f, &mut tx, &order, sale, None).await.unwrap();
+            post(&mut tx, &document).await;
+            amount(&mut tx, &document, "amount_total", 1000).await;
+            assert_eq!(unlink(&mut tx, &zero).await.unwrap_err().message(), used);
+
+            let unused = tax.copy(&mut tx, None).await.unwrap();
+            unlink(&mut tx, &unused).await.unwrap();
+        }
+        // the database refuses it too, for a document that is saved at the same moment
+        let links = tx
+            .query(
+                "SELECT conrelid::regclass::text FROM pg_constraint
+                 WHERE contype='f' AND confrelid='account_tax'::regclass AND confdeltype='r'
+                   AND conrelid::regclass::text IN ('account_move_line_account_tax_rel',
+                       'account_tax_sale_order_line_rel', 'account_tax_purchase_order_line_rel')",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(links.len(), 3);
         tx.rollback().await.unwrap();
         drop(tx);
         f.db.cleanup().await.unwrap();

@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use erp_addon_account::moves::{AccountMove, AccountMoveLine, INVOICED_UNITS_SQL};
+use erp_addon_account::tax::{AccountTax, used_by};
 use erp_sdk::BigInt;
 use erp_sdk::prelude::*;
 use erp_sdk::{FieldOp, Operation};
@@ -69,6 +70,30 @@ struct SalesInvoiceItem {
 
 #[extend(AccountMove, addon = "sale")]
 struct SalesInvoiceHeader {}
+
+#[extend(AccountTax, addon = "sale")]
+struct OrderTax {}
+
+#[methods(AccountTax, addon = "sale")]
+impl OrderTax {
+    /// The tax of an order line is in use before anything is invoiced.
+    #[method(override)]
+    async fn _is_used(
+        this: &RecordSet<AccountTax>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<Vec<bool>> {
+        let taxes = this.as_records();
+        let used: Vec<bool> = sup.call(tx, taxes, ()).await?;
+        let ordered = used_by(
+            taxes,
+            tx,
+            "EXISTS (SELECT 1 FROM account_tax_sale_order_line_rel r WHERE r.account_tax_id=t.id)",
+        )
+        .await?;
+        Ok(used.into_iter().zip(ordered).map(|(a, b)| a || b).collect())
+    }
+}
 
 const INCOMPATIBLE: &str = "A sales invoice line must match the confirmed order's billing partner, company and currency. Product items require the same product and unit. Sections and notes require the same layout type.";
 

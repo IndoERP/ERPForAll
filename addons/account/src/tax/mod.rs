@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Tax definition foundation. Calculation, children and reference probes are separate slices.
-mod company;
+pub(crate) mod company;
 pub mod compute;
 pub(crate) use company::reject_effective as reject_effective_company_defaults;
 mod defaults;
@@ -353,9 +353,18 @@ impl AccountTax {
         sup.call(tx, this.as_records(), ()).await
     }
     /// Extend this batch probe when introducing a relation that makes a tax used.
+    /// Here: the taxes of journal items, and the taxes that made a tax item.
     #[method]
-    async fn _is_used(this: &RecordSet<AccountTax>, _tx: &mut Transaction) -> Result<Vec<bool>> {
-        Ok(vec![false; this.len()])
+    async fn _is_used(this: &RecordSet<AccountTax>, tx: &mut Transaction) -> Result<Vec<bool>> {
+        used_by(
+            this.as_records(),
+            tx,
+            "EXISTS (SELECT 1 FROM account_move_line_account_tax_rel r WHERE r.account_tax_id=t.id) \
+             OR EXISTS (SELECT 1 FROM account_tax_repartition_line d \
+                        JOIN account_move_line l ON l.tax_repartition_line_id=d.id \
+                        WHERE d.tax_id=t.id)",
+        )
+        .await
     }
     #[compute(depends = [])]
     async fn _compute_is_used(
@@ -481,6 +490,29 @@ impl AccountTax {
         }
         Ok(OnchangeResult::none())
     }
+}
+
+/// Which of `taxes` meet `condition`, SQL on the tax `t`, for an implementation of `_is_used`.
+///
+/// # Errors
+///
+/// The errors of the statement.
+pub async fn used_by(taxes: &Records, tx: &mut Transaction, condition: &str) -> Result<Vec<bool>> {
+    tx.flush().await?;
+    let ids = taxes.ids();
+    let used = tx
+        .query(
+            &format!(
+                "SELECT t.id::int8 FROM account_tax t WHERE t.id=ANY($1::int8[]) AND ({condition})"
+            ),
+            &[&ids],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get::<_, i64>(0))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|error| Error::db(format!("Reading the use of the taxes: {error}")))?;
+    Ok(ids.iter().map(|id| used.contains(id)).collect())
 }
 
 fn reject_internal(vals: &RawVals) -> Result<()> {
