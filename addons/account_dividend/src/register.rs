@@ -172,6 +172,35 @@ impl Register {
         )
         .await
     }
+
+    /// Correct a register that was confirmed with a mistake. Only one register can take effect on
+    /// a date, so a second one cannot replace it. Reversed dividends keep their own lines.
+    #[method]
+    #[rpc(effect=write)]
+    pub async fn action_return(this: &RecordSet<Self>, tx: &mut Transaction) -> Result<()> {
+        let reg = this.as_records();
+        let id = reg.int()?;
+        manager(reg.env(), tx).await?;
+        lock(tx, reg, Operation::Write, true).await?;
+        if reg.cell(tx, "state").await? != Cell::Str("active".into()) {
+            return Err(Error::user(
+                "Only a confirmed register can return to draft.",
+            ));
+        }
+        let company = reg.related(tx, "company_id").await?.int()?;
+        serialize(tx, reg.env(), company).await?;
+        if !tx.query("SELECT 1 FROM account_dividend WHERE register_id=$1 AND state IN ('review','approved','posted') LIMIT 1",&[&id]).await?.is_empty(){
+            return Err(Error::user("A dividend resolution uses this register. Return that resolution to draft first, or reverse its journal if it is posted."));
+        }
+        transition(
+            tx,
+            reg,
+            RawVals::new()
+                .set_cell("state", Cell::Str("draft".into()))
+                .set_cell("confirmed_by_id", Cell::Null),
+        )
+        .await
+    }
 }
 
 async fn editable_parents(tx: &mut Transaction, lines: &Records) -> Result<()> {
