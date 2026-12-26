@@ -108,6 +108,6 @@ Open **Inventory → More → Reporting → Moves History** and filter by produc
 | 3. Quality Alert | `QA/00001` (`Solved`) | Inspection record | `0` | `10` | `$60.00` |
 | 4. Cycle Count | `Record Stock Count` | `Inventory Adj. → Main/Stock` | `+2` | `12` | `$60.00` |
 | 5. Scrap | Scrap (`Done`) | `Main/Stock → Scrap` | `-1` | **`11`** | `$60.00` |
-| 6. Sales Delivery / Replenishment | Outgoing `Main/OUT/...` (FIFO) | `Main/Stock → Customers` | `-qty` | `11 − qty` | Triggers Buy RFQ below Min Qty |
+| 6. Sales Delivery / Replenishment | Outgoing `Main/OUT/...` (FIFO) | `Main/Stock → Customers` | `-qty` | `11 − qty` | A reordering rule drafts an RFQ below Min Qty |
 
 ![Moves History displaying every validated receipt, stock count adjustment, scrap, and delivery line with lot traceability.](../assets/user-manual/inventory/moves-history.webp)

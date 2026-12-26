@@ -2,9 +2,13 @@
 //! Warehouse Buy replenishment (/016/080).
 use erp_addon_product::{SellerInfo, SellerQuery};
 use erp_addon_stock::{StockRule, StockWarehouseOrderpoint};
-use erp_sdk::Operation;
+use erp_sdk::jobs::{StepArgs, StepOutcome};
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::json;
+use erp_sdk::{Context, ErrorKind, Operation};
+
+/// Rules the hourly run handles in one transaction.
+const BATCH: i64 = 20;
 
 #[extend(StockRule, addon = "purchase_stock")]
 struct PurchaseRule {
@@ -67,7 +71,11 @@ async fn id(tx: &mut Transaction, record: &Records, field: &str) -> Result<i64> 
 }
 
 #[extend(StockWarehouseOrderpoint, addon = "purchase_stock")]
-struct BuyOrderpoint {}
+struct BuyOrderpoint {
+    /// Why the last hourly run could not draft a quotation for this rule.
+    #[field(text, readonly = true, copy = false, string = "Not Ordered")]
+    replenish_error: Option<Arc<str>>,
+}
 
 #[methods(StockWarehouseOrderpoint, addon = "purchase_stock")]
 impl BuyOrderpoint {
@@ -96,11 +104,110 @@ impl BuyOrderpoint {
         let point = this.as_records();
         point.ensure_one()?;
         point.check_access(tx, Operation::Write).await?;
-        tx.savepoint(async |tx| replenish(tx, point).await).await
+        let action = tx
+            .savepoint(async |tx| replenish(tx, point, false).await)
+            .await?;
+        set_error(tx, point, None).await?;
+        Ok(action)
+    }
+
+    /// Draft the quotations of the rules with an automatic trigger, each on its own, so that one
+    /// that cannot be ordered keeps its reason and does not hold the others back. A pending
+    /// quotation of a rule is left as it is.
+    #[method(override)]
+    async fn _replenish_due(
+        this: &RecordSet<StockWarehouseOrderpoint>,
+        tx: &mut Transaction,
+        args: StepArgs,
+        sup: Super,
+    ) -> Result<StepOutcome> {
+        // It admits the scheduler only.
+        let _: StepOutcome = sup.call(tx, this.as_records(), (args.clone(),)).await?;
+        let seen = |key: &str| {
+            args.progress
+                .as_ref()
+                .and_then(|progress| progress[key].as_i64())
+                .unwrap_or(0)
+        };
+        let mut last = (seen("company"), seen("rule"));
+        tx.flush().await?;
+        let rows = tx
+            .query(
+                "SELECT p.company_id, p.id FROM stock_warehouse_orderpoint p
+                 JOIN res_company c ON c.id=p.company_id
+                 WHERE (p.company_id,p.id)>($1::bigint,$2::bigint)
+                   AND c.active AND p.active AND p.trigger='auto'
+                   AND (p.snoozed_until IS NULL
+                        OR p.snoozed_until < (transaction_timestamp() AT TIME ZONE c.tz)::date)
+                   AND (p.route_id IS NULL OR EXISTS (SELECT 1 FROM stock_rule r
+                        WHERE r.route_id=p.route_id AND r.action='buy' AND r.active))
+                 ORDER BY p.company_id,p.id LIMIT $3",
+                &[&last.0, &last.1, &BATCH],
+            )
+            .await?;
+        for row in &rows {
+            last = (row.try_get(0).map_err(db)?, row.try_get(1).map_err(db)?);
+            let point = this
+                .env()
+                .with_context_replaced(Context::new())
+                .without_default_overrides()
+                .with_context([("allowed_company_ids", Value::list([Value::Int(last.0)]))])
+                .sudo(true)
+                .records("stock.warehouse.orderpoint")?
+                .browse([last.1])?;
+            let ordered = tx
+                .savepoint(async |tx| {
+                    if amount(tx, &point, "qty_to_order").await? > Decimal::ZERO {
+                        replenish(tx, &point, true).await?;
+                    }
+                    Ok(())
+                })
+                .await;
+            let refusal = match ordered {
+                Ok(()) => None,
+                Err(error) if is_refusal(&error) => Some(error.message().to_owned()),
+                Err(error) => return Err(error),
+            };
+            set_error(tx, &point, refusal.as_deref()).await?;
+        }
+        let progress = json!({"company": last.0, "rule": last.1});
+        let handled = rows.len() as u64;
+        Ok(if rows.len() as i64 == BATCH {
+            StepOutcome::more(progress, handled, None)
+        } else {
+            StepOutcome::done(progress, handled)
+        })
     }
 }
 
-async fn replenish(tx: &mut Transaction, point: &Records) -> Result<Value> {
+/// What concerns one rule. Transaction retries and system failures belong to the whole run.
+fn is_refusal(error: &Error) -> bool {
+    !error.retries_transaction()
+        && matches!(
+            error.kind(),
+            ErrorKind::UserError
+                | ErrorKind::Validation
+                | ErrorKind::Access
+                | ErrorKind::AccessDenied
+                | ErrorKind::Missing
+        )
+}
+
+/// Keep or clear why the hourly run could not order the rule.
+async fn set_error(tx: &mut Transaction, point: &Records, reason: Option<&str>) -> Result<()> {
+    tx.execute(
+        "UPDATE stock_warehouse_orderpoint SET replenish_error=$2
+         WHERE id=ANY($1) AND replenish_error IS DISTINCT FROM $2",
+        &[&point.ids(), &reason],
+    )
+    .await?;
+    tx.invalidate_records(point, Some(&["replenish_error"]))
+        .await
+}
+
+/// Draft the quotation of `point`, or open its pending one. A `scheduled` quotation has no buyer
+/// yet: the account of the hourly run is nobody's colleague.
+async fn replenish(tx: &mut Transaction, point: &Records, scheduled: bool) -> Result<Value> {
     tx.flush().await?;
     let point_id = point.ensure_one()?.int()?;
     // An explicit duplicate click waits for the first decision. Under repeatable read,
@@ -203,12 +310,15 @@ async fn replenish(tx: &mut Transaction, point: &Records) -> Result<Value> {
         .set_cell("product_id", Cell::Id(product))
         .set_cell("uom_id", Cell::Id(unit))
         .set_cell("product_qty", Cell::Decimal(qty));
-    let vals = RawVals::new()
+    let mut vals = RawVals::new()
         .set_cell("partner_id", Cell::Id(*partner))
         .set_cell("company_id", Cell::Id(company))
         .set_cell("warehouse_id", Cell::Id(wh))
         .set_cell("origin", point.cell(tx, "name").await?)
         .set_commands("order_line", [Command::Create(line)]);
+    if scheduled {
+        vals.insert("user_id".into(), Cell::Null);
+    }
     let order = orders.create(tx, vec![vals]).await?;
     let order_id = order.ensure_one()?.int()?;
     tx.execute("INSERT INTO purchase_stock_replenishment_link (company_id,orderpoint_id,order_id) VALUES ($1,$2,$3) ON CONFLICT (orderpoint_id) DO UPDATE SET order_id=EXCLUDED.order_id,company_id=EXCLUDED.company_id",&[&company,&point_id,&order_id]).await?;

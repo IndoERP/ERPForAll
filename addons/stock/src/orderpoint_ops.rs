@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use erp_addon_base::ir_config_setting::read_values;
 use erp_addon_uom::conversion::quantity_rounded;
 use erp_addon_uom::models::load_unit;
+use erp_sdk::jobs::{StepArgs, StepOutcome};
 use erp_sdk::money::{Increment, RoundingMode};
 use erp_sdk::sequence::draw_by_code;
 use erp_sdk::settings::SettingsScope;
@@ -289,6 +290,27 @@ impl StockWarehouseOrderpoint {
             out.set(index, StockWarehouseOrderpoint::QTY_TO_ORDER, to_order)?;
         }
         Ok(())
+    }
+
+    /// The scheduler works in every company with a rule that orders by itself.
+    #[constrains("trigger", "active", "company_id")]
+    async fn _cover_by_scheduler(
+        this: &RecordSet<StockWarehouseOrderpoint>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        crate::reservation_scheduler::cover(tx, this.env(), &this.ids()).await
+    }
+
+    /// The hourly run over the rules with an automatic trigger. Inventory alone has nobody to
+    /// order from; the purchasing bridge drafts the quotations here.
+    #[method]
+    async fn _replenish_due(
+        this: &RecordSet<StockWarehouseOrderpoint>,
+        tx: &mut Transaction,
+        _args: StepArgs,
+    ) -> Result<StepOutcome> {
+        crate::reservation_scheduler::check_scheduler(tx, this.env()).await?;
+        Ok(StepOutcome::done(erp_sdk::serde_json::json!({}), 0))
     }
 
     /// The multiple counts the same goods as the product's unit.

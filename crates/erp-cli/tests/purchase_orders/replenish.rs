@@ -729,3 +729,209 @@ fn both_order_buttons_quote_exactly_what_the_rule_shows() {
         tx.rollback().await.unwrap();
     });
 }
+
+/// Run the hourly replenishment as the queue does.
+async fn hourly_run(orm: &Orm) {
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    tx.execute(
+        "UPDATE erp_job SET run_after=clock_timestamp() WHERE kind='stock.replenish_due'",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let runner = erp_orm::jobs::JobRunner::builder(
+        orm.clone(),
+        erp_security::jobs::SecurityJobPrincipalResolver,
+    )
+    .only_caller_kinds(&["stock.replenish_due".to_owned()])
+    .unwrap()
+    .build()
+    .unwrap();
+    let job = runner.claim(1).await.unwrap().pop().unwrap();
+    runner.run_claimed(job).await.unwrap();
+    assert!(runner.claim(1).await.unwrap().is_empty(), "next in an hour");
+}
+
+/// Name, quotation lines and refusal of each rule, by age.
+async fn outcome(orm: &Orm) -> Vec<(String, Vec<Decimal>, Option<String>)> {
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    tx.query(
+        "SELECT p.name, ARRAY(SELECT l.product_qty FROM purchase_order o
+                JOIN purchase_order_line l ON l.order_id=o.id
+                WHERE o.origin=p.name AND o.state='draft' AND o.user_id IS NULL ORDER BY o.id),
+                p.replenish_error
+         FROM stock_warehouse_orderpoint p ORDER BY p.id",
+        &[],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| (row.get(0), row.get(1), row.get(2)))
+    .collect()
+}
+
+#[test]
+fn the_hourly_run_quotes_automatic_rules_and_keeps_their_refusals() {
+    run_body(|| async {
+        let (_db, orm) = installed(&["purchase_stock"]).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xmlid(&mut tx, "base", "main_company").await;
+        let admin_group = xmlid(&mut tx, "base", "group_system").await;
+        user(&mut tx, "rules-admin", &[admin_group], &[company]).await;
+        let stock_group = xmlid(&mut tx, "stock", "group_stock_manager").await;
+        let clerk = user(&mut tx, "rules-clerk", &[stock_group], &[company]).await;
+        let k = catalog(&mut tx, company).await;
+        let row = &tx
+            .query(
+                "SELECT id, lot_stock_id FROM stock_warehouse WHERE active AND company_id=$1",
+                &[&company],
+            )
+            .await
+            .unwrap()[0];
+        let (warehouse, stock): (i64, i64) = (row.get(0), row.get(1));
+        let env = tx.env().with_company(company).unwrap();
+        let create = async |tx: &mut Transaction, model: &str, vals: RawVals| -> i64 {
+            env.records(model)
+                .unwrap()
+                .create(tx, vec![vals])
+                .await
+                .unwrap()
+                .ids()[0]
+        };
+        for (name, trigger, priced) in [
+            ("no vendor", "auto", false),
+            ("automatic", "auto", true),
+            ("by hand", "manual", true),
+            ("snoozed", "auto", true),
+        ] {
+            let product = create(
+                &mut tx,
+                "product.product",
+                RawVals::new()
+                    .set_cell("name", text(name))
+                    .set_cell("is_storable", Cell::Bool(true)),
+            )
+            .await;
+            if priced {
+                create(
+                    &mut tx,
+                    "product.supplierinfo",
+                    RawVals::new()
+                        .set_cell("partner_id", Cell::Id(k.vendor))
+                        .set_cell("product_id", Cell::Id(product))
+                        .set_cell("price", Cell::Decimal(dec("4"))),
+                )
+                .await;
+            }
+            create(
+                &mut tx,
+                "stock.warehouse.orderpoint",
+                RawVals::new()
+                    .set_cell("name", text(name))
+                    .set_cell("trigger", text(trigger))
+                    .set_cell("product_id", Cell::Id(product))
+                    .set_cell("company_id", Cell::Id(company))
+                    .set_cell("warehouse_id", Cell::Id(warehouse))
+                    .set_cell("location_id", Cell::Id(stock))
+                    .set_cell("product_min_qty", Cell::Decimal(dec("10")))
+                    .set_cell("product_max_qty", Cell::Decimal(dec("40"))),
+            )
+            .await;
+        }
+        let snooze = async |tx: &mut Transaction, days: i32| {
+            tx.execute(
+                "UPDATE stock_warehouse_orderpoint
+                 SET snoozed_until=(now() AT TIME ZONE 'UTC')::date + $1::int4 WHERE name='snoozed'",
+                &[&days],
+            )
+            .await
+            .unwrap();
+        };
+        snooze(&mut tx, 0).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // Twice the same: a pending quotation is not drafted again.
+        for _ in 0..2 {
+            hourly_run(&orm).await;
+            let seen = outcome(&orm).await;
+            let refusal = seen[0].2.clone().unwrap();
+            assert!(refusal.contains("No eligible vendor price"), "{refusal}");
+            assert_eq!(
+                seen,
+                [
+                    ("no vendor".to_owned(), vec![], Some(refusal)),
+                    ("automatic".to_owned(), vec![dec("40")], None),
+                    ("by hand".to_owned(), vec![], None),
+                    ("snoozed".to_owned(), vec![], None),
+                ]
+            );
+        }
+
+        // The day after the snooze and with a vendor price both are ordered and the refusal goes.
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        snooze(&mut tx, -1).await;
+        let product: i64 = tx
+            .query(
+                "SELECT product_id FROM stock_warehouse_orderpoint WHERE name='no vendor'",
+                &[],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        tx.env()
+            .with_company(company)
+            .unwrap()
+            .records("product.supplierinfo")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("partner_id", Cell::Id(k.vendor))
+                        .set_cell("product_id", Cell::Id(product))
+                        .set_cell("price", Cell::Decimal(dec("4"))),
+                ],
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        hourly_run(&orm).await;
+        assert_eq!(
+            outcome(&orm).await,
+            [
+                ("no vendor".to_owned(), vec![dec("40")], None),
+                ("automatic".to_owned(), vec![dec("40")], None),
+                ("by hand".to_owned(), vec![], None),
+                ("snoozed".to_owned(), vec![dec("40")], None),
+            ]
+        );
+
+        // Nobody else runs it, whatever rights they have on the rules.
+        let mut tx = orm.begin(clerk).await.unwrap();
+        let args = erp_sdk::jobs::StepArgs {
+            payload: erp_sdk::serde_json::Value::Null,
+            progress: None,
+            attempt: 1,
+        };
+        let rules = tx.env().records("stock.warehouse.orderpoint").unwrap();
+        refused(
+            tx.savepoint(async move |tx| {
+                rules
+                    .call::<_, erp_sdk::jobs::StepOutcome>(tx, "_replenish_due", (args,))
+                    .await
+                    .map(|_| ())
+            })
+            .await,
+            ErrorKind::Access,
+            &["Only the stock reservation scheduler"],
+        );
+        tx.rollback().await.unwrap();
+    });
+}
