@@ -1242,6 +1242,11 @@ async fn undo_body() {
     try_call(&batch, &mut tx, "validate_batch").await.unwrap();
     let error = refusal(&right, &mut tx, "action_undo").await;
     assert!(error.contains("Reset to Draft on the batch"), "{error}");
+    assert_eq!(decimal(&batch, &mut tx, "amount").await, num("600"));
+    assert_eq!(
+        batch.cell(&mut tx, "payment_count").await.unwrap(),
+        Cell::Int(1)
+    );
     try_call(&batch, &mut tx, "action_reset_draft")
         .await
         .unwrap();
@@ -1251,6 +1256,11 @@ async fn undo_body() {
         Cell::Null
     );
     assert_eq!(decimal(&batch, &mut tx, "amount").await, num("0"));
+    assert_eq!(
+        batch.cell(&mut tx, "payment_count").await.unwrap(),
+        Cell::Int(0)
+    );
+    assert!(batch.related(&mut tx, "payment_ids").await.unwrap().is_empty());
     assert_eq!(string(&invoice, &mut tx, "payment_state").await, "not_paid");
     assert_eq!(account_balance(&mut tx, receipts).await, num("0"));
     assert_eq!(account_balance(&mut tx, b.receivable).await, num("1130"));

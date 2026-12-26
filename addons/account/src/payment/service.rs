@@ -743,7 +743,7 @@ pub(super) async fn undo_payments(tx: &mut Transaction, payments: &Records) -> R
         let rows = tx
             .query(
                 "SELECT COALESCE(p.name, p.id::text), p.move_id::int8, p.writeoff_move_id::int8, \
-                        p.company_id::int8, p.date, b.id::int8, b.name::text, \
+                        p.company_id::int8, p.date, p.id::int8, b.name::text, \
                         COALESCE(b.state, '')::text, \
                         (SELECT l.payment_ref::text FROM account_bank_batch_item i \
                          JOIN account_bank_statement_line l ON l.id = i.statement_line_id \
@@ -759,7 +759,7 @@ pub(super) async fn undo_payments(tx: &mut Transaction, payments: &Records) -> R
             )
             .await?;
         let mut entries = Vec::with_capacity(rows.len());
-        let mut batches = Vec::new();
+        let mut batched = Vec::new();
         for row in &rows {
             let name: String = row.try_get(0).map_err(db)?;
             if let Some(transaction) = row.try_get::<_, Option<String>>(8).map_err(db)? {
@@ -782,7 +782,7 @@ pub(super) async fn undo_payments(tx: &mut Transaction, payments: &Records) -> R
                          Reset to Draft on the batch first."
                     )));
                 }
-                "draft" => batches.extend(row.try_get::<_, Option<i64>>(5).map_err(db)?),
+                "draft" => batched.push(row.try_get::<_, i64>(5).map_err(db)?),
                 _ => {}
             }
             let entry: i64 = row
@@ -798,15 +798,21 @@ pub(super) async fn undo_payments(tx: &mut Transaction, payments: &Records) -> R
                 entries.push((writeoff, date));
             }
         }
-        // a cancelled payment would keep its draft batch from being sent
-        require_draft_batches(tx, &env, batches.clone()).await?;
+        // Detach through the same guarded write as cancellation. The ORM needs
+        // the old batch relation to recompute its stored amount and count.
+        if !batched.is_empty() {
+            payments
+                .browse(batched)?
+                .write(tx, RawVals::new().set_cell("batch_payment_id", Cell::Null))
+                .await?;
+            tx.flush().await?;
+        }
         // ended first: what the matches settle no longer moves the payment's status
         tx.execute(
             "UPDATE account_payment SET state = 'canceled', is_reconciled = false, \
-             is_matched = false, batch_payment_id = CASE WHEN batch_payment_id = ANY($2::int8[]) \
-                  THEN NULL ELSE batch_payment_id END, \
-             write_uid = $3, write_date = now() AT TIME ZONE 'UTC' WHERE id = ANY($1::int8[])",
-            &[&ids, &batches, &env.uid()],
+             is_matched = false, write_uid = $2, write_date = now() AT TIME ZONE 'UTC' \
+             WHERE id = ANY($1::int8[])",
+            &[&ids, &env.uid()],
         )
         .await?;
         tx.track_external(
@@ -817,13 +823,6 @@ pub(super) async fn undo_payments(tx: &mut Transaction, payments: &Records) -> R
                 .map(|(id, state, _)| (*id, text(state), text("canceled"))),
         )?;
         invalidate(tx).await?;
-        tx.invalidate_model("account.payment", Some(&["batch_payment_id"]))
-            .await?;
-        tx.invalidate_model(
-            "account.batch.payment",
-            Some(&["payment_ids", "amount", "payment_count"]),
-        )
-        .await?;
         for (entry, date) in entries {
             take_back(tx, &env, entry, date, "payment undone").await?;
         }
