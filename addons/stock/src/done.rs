@@ -114,7 +114,11 @@ const READ_PICKINGS: &str = "SELECT p.id, p.state, p.move_count, \
 const READ_MOVES: &str = "SELECT m.id, m.picking_id, m.picked, m.quantity, m.product_uom_qty, \
        m.product_id, EXISTS (SELECT 1 FROM stock_move_move_rel r \
          JOIN stock_move d ON d.id = r.move_dest_id \
-         WHERE r.move_orig_id = m.id AND d.state NOT IN ('done', 'cancel') AND NOT EXISTS (SELECT 1 FROM stock_warehouse_transfer_stage s WHERE s.picking_id=m.picking_id)) \
+         WHERE r.move_orig_id = m.id AND d.state NOT IN ('done', 'cancel') AND NOT EXISTS (SELECT 1 FROM stock_warehouse_transfer_stage s WHERE s.picking_id=m.picking_id)), \
+       EXISTS (SELECT 1 FROM stock_warehouse_transfer_stage s \
+         JOIN stock_move_move_rel r ON r.move_dest_id = m.id \
+         JOIN stock_move o ON o.id = r.move_orig_id AND o.state NOT IN ('done', 'cancel') \
+         WHERE s.picking_id = m.picking_id) \
      FROM stock_move m WHERE m.picking_id = ANY($1) AND m.state NOT IN ('done', 'cancel') \
      ORDER BY m.id";
 
@@ -406,6 +410,8 @@ struct OpenMove {
     demand: Decimal,
     product: i64,
     feeds_open: bool,
+    /// The preceding warehouse step still works on goods for this move.
+    fed_open: bool,
 }
 
 async fn product_name(tx: &mut Transaction, product: i64) -> Result<String> {
@@ -461,7 +467,8 @@ async fn validate(records: &Records, tx: &mut Transaction) -> Result<Vec<i64>> {
     if todo_pickings.is_empty() {
         return Err(StockError::AlreadyDone.into());
     }
-    crate::trade_steps::guard_ready(tx, &todo_pickings).await?;
+    crate::trade_steps::guard_ready(tx, crate::trade_steps::WAITING_TRANSFERS, &todo_pickings)
+        .await?;
     crate::package_transfer::verify_package_work(tx, &todo_pickings).await?;
     let scanned: Vec<i64> = records.call(tx, "_picked_line_pickings", ()).await?;
     // a draft transfer is confirmed on the way (without the early reservation: this unit makes one
@@ -493,6 +500,7 @@ async fn validate(records: &Records, tx: &mut Transaction) -> Result<Vec<i64>> {
             demand: row.try_get(4).map_err(decode)?,
             product: row.try_get(5).map_err(decode)?,
             feeds_open: row.try_get(6).map_err(decode)?,
+            fed_open: row.try_get(7).map_err(decode)?,
         });
     }
     // A confirmed reservation contributes to availability but only physically picked lines
@@ -565,6 +573,11 @@ async fn validate(records: &Records, tx: &mut Transaction) -> Result<Vec<i64>> {
             .map(|(_, keep)| keep);
         applied_choice |= explicit.is_some();
         let never = policy == "never" || explicit == Some(false);
+        if short && never && m.fed_open {
+            return Err(Error::user(
+                "The preceding warehouse transfer still brings goods for this step. Keep a backorder for them, or finish or cancel that transfer first.",
+            ));
+        }
         if todo && (m.quantity >= m.demand || never) {
             done_moves.push(m.id);
         } else if !todo && (m.demand.is_zero() || never) {

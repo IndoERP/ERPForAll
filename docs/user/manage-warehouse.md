@@ -48,6 +48,8 @@ The **Inventory** application gives warehouse operators real-time visibility int
    * **Always**: Automatically creates the backorder transfer without prompting. A return has no backorder: it asks you to close the remaining demand, and you can return the rest later with a new return.
    * **Never**: Closes the transfer at the received count with no backorder.
 
+In a warehouse that receives or ships in two or three steps, the next transfer can work with what the step before it finished. With `6` of `10` units received or picked, use **Check Availability** on the next transfer, validate the `6` and create a backorder. That backorder waits for the other `4`. While they are still on their way, the next transfer cannot close its remaining demand: finish or cancel the transfer that brings them first. Cancelling it also closes what waits for it.
+
 <a id="physical-inventory-and-scrap"></a>
 ## Physical Inventory Counts and Scrap Orders
 
