@@ -24,7 +24,7 @@ This chapter covers the end-to-end **Procure-to-Pay** workflow in ERPForAll—fr
 * **Purchase User**: Creates RFQs, manages product lines, and confirms orders within the company approval threshold.
 * **Purchase Administrator**: Approves orders exceeding the double-approval threshold (**Approve Order**), locks/unlocks confirmed orders, and configures Purchase Settings.
 * **Inventory User**: Validates incoming receipts and backorders under **Inventory → Operations → Receipts**.
-* **Accounting User**: Sets the **Bill Date**, posts bills to the Purchase journal, and registers vendor payments. Creating a bill from a purchase order also needs the **Purchase User** role.
+* **Accounting User** can use **Create Bill**, **Bill Remaining** and **Register Deposit** on confirmed orders they can read, set the **Bill Date**, post bills and register vendor payments. These actions do not grant permission to edit an order.
 
 <a id="request-quotation"></a>
 ## Creating a Request for Quotation (RFQ)
@@ -68,7 +68,7 @@ When goods arrive at the receiving dock:
 <a id="vendor-billing"></a>
 ## Creating and Verifying the Vendor Bill (3-Way Match)
 
-1. On the confirmed Purchase Order with received quantities, click **Create Bill** (requires both Purchase and Accounting access rights).
+1. On the confirmed Purchase Order with received quantities, click **Create Bill**.
 2. ERPForAll opens a draft Vendor Bill populated with the received quantities, agreed PO prices, purchase taxes, an automatic default **Bill Date**, and **Purchase Match** status (showing **Matched** when ordered, received, and billed quantities align under 3-Way Matching).
 3. Enter the **Vendor Invoice Number** and the **Bill Date** printed on the vendor's invoice, review line amounts against the physical supplier invoice, and click **Confirm** to post the bill (`BILL/...`).
 4. Click **Register Payment** to settle the bill and move its status to **PAID**. Back on the PO, **Billed Qty** updates and status becomes **Fully Billed**.
@@ -92,9 +92,9 @@ If received goods are damaged or rejected after validation:
 * **Warehouse Configuration Error on PO Confirmation**: Ensure the company has an active warehouse with a valid incoming operation type configured under **Inventory → Configuration → Warehouses** and **Operation Types**.
 * **Changing the Quantity of a Confirmed Order**: Change the quantity on the order line and save. The open **Receipt** follows; if it is already done, ERPForAll creates another one for the extra units. Order other products on a new request for quotation.
 * **Receipt Cancelled by Mistake**: Click **Create Receipt** on the confirmed order to receive the goods that are neither received nor on an open receipt. After **Cancel** and **Set to Draft**, confirming the order again creates a new receipt.
-* **Vendor's Order Number**: Enter it in **Vendor Reference**, also after the order was confirmed.
+* **Vendor's Order Number**: You can still update **Vendor Reference** after confirmation while the order is unlocked. Choose payment terms before confirmation.
 * **One Line Billed Too High**: The other lines can still be billed with **Bill Remaining**. Correct the draft bill, or use **Credit Note** on the posted one, for the units above the receipt.
-* **One Vendor Invoice for Several Orders**: Create a bill from each order, append its order number to the **Vendor Invoice Number** (for example, `INV-0912 / PO00012`), and add the other bills to the **Register Payment** dialog of one of them.
+* **One Vendor Invoice for Several Orders**. Save a draft vendor bill with the vendor and the original invoice number. Before posting, click **Add Purchase Order Lines**, choose a confirmed order with quantities left to bill and click **Add Lines**. Repeat for each order with the same vendor, company, currency and payment terms. Each item keeps its order link and taxes. Adding the same linked order again leaves the bill unchanged. Manual items stay on the bill, so enter only extra charges by hand. For an order with an open advance, create a separate bill from the order to deduct it.
 * **Short-Receipt Billing**: When **Received Quantities** control is enabled, ERPForAll bills only the quantities actually validated on warehouse receipts. Validate pending backorders before billing the remainder.
 
 For a complete worked walkthrough from Blanket Agreement and Alternative RFQs through backorders, 3-way billing, payment, and returns, see [Purchasing Full-Cycle Example: Procure-to-Pay End-to-End](purchasing-full-cycle-example.md).

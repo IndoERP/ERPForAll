@@ -8,7 +8,7 @@ kind: "task"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "83564b49de26d73650a5e31cfa2a80f4ece2551b077022825f5b0be3e14e7a85"
+source_hash: "94e00dca79af19fce9ba72b629c548f363ff070a1723a73ed3839f0413f35e90"
 models: []
 rpc: []
 spec_ids: []
@@ -160,7 +160,7 @@ Pajak dalam mata uang perusahaan dihitung dan dibulatkan per baris. Mintalah kon
 ## Mengatasi Kendala Posting AR/AP
 
 * **Bill Date Masih Kosong**: Tagihan pemasok wajib memiliki **Bill Date** sebelum diposting (terutama draf yang dibuat otomatis dari Pesanan Pembelian). Isi **Bill Date** pada header terlebih dahulu sebelum mengklik **Confirm**.
-* **Vendor Invoice Number Already Booked**. Jika pemasok yang sama sudah memiliki tagihan terposting dengan nomor itu, **Confirm** menolak tagihan dan menyebut dokumen sebelumnya. Koreksi nomor atau batalkan draf yang terduplikasi. Untuk mengganti tagihan terposting, lakukan **Full Refund** terlebih dahulu. Jika satu faktur mencakup beberapa pesanan, tambahkan nomor pesanan pada nomor faktur, misalnya `INV-0912 / PO00012`. Sistem tidak memeriksa tagihan tanpa nomor.
+* **Vendor Invoice Number Already Booked**. Jika pemasok yang sama sudah memiliki tagihan terposting dengan nomor itu, **Confirm** menolak tagihan dan menyebut dokumen sebelumnya. Koreksi nomor atau batalkan draf yang terduplikasi. Untuk mengganti tagihan terposting, lakukan **Full Refund** terlebih dahulu. Jika satu faktur mencakup beberapa pesanan yang bisa digabung, pertahankan nomor asli dan [tambahkan baris dari semua pesanan tersebut ke satu draf tagihan](buy-and-receive.md#vendor-billing). Sistem tidak memeriksa tagihan tanpa nomor.
 * **Tagihan dari Bulan Terkunci**: Jika **Hard Lock Date** menolak tagihan yang terlambat, biarkan **Bill Date** apa adanya, pindahkan **Accounting Date** ke bulan terbuka, lalu klik **Confirm** lagi.
 * **Koreksi Dokumen Terposting**: Faktur dan tagihan yang sudah diposting bersifat permanen demi integritas audit. Gunakan **Credit Note** / **Refund** untuk membalik kesalahan alih-alih menghapus dokumen terposting.
 * **Faktur masih terbuka setelah pembayaran**. Buka faktur, klik **Items to Reconcile**, pilih baris faktur dan pembayaran, lalu klik **Actions → Reconcile**. Jika pembayaran tidak muncul, periksa apakah pembukuan memakai pelanggan atau akun lain.
