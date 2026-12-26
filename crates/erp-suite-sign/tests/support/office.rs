@@ -974,9 +974,13 @@ pub(super) async fn a_colleague_takes_a_request_over(office: &Office<'_>) {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("Select Change Sender first"));
-    for refused in [office.sender, office.outsider] {
+    // An archived user, and an employee whose companies do not include that of the request.
+    for (refused, kind) in [
+        (office.sender, ErrorKind::Validation),
+        (office.outsider, ErrorKind::UserError),
+    ] {
         let error = change(office.admin, request, refused).await.unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Validation);
+        assert_eq!(error.kind(), kind, "{error}");
     }
     change(office.admin, request, office.clerk).await.unwrap();
 
