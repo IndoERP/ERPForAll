@@ -213,15 +213,10 @@ impl Plant {
             .call::<_, ()>(tx, "action_approve_settlement", ())
             .await
             .unwrap();
-        let mut amounts = Vec::new();
         for document in documents.iter() {
             assert_eq!(document.cell(tx, "state").await.unwrap(), text("posted"));
-            let Cell::Decimal(amount) = document.cell(tx, "amount").await.unwrap() else {
-                unreachable!("A settlement has an amount")
-            };
-            amounts.push(amount);
         }
-        amounts
+        amounts(tx, &documents).await
     }
 
     async fn approve(&self, tx: &mut Transaction, documents: &Records) {
@@ -629,6 +624,91 @@ fn orders_open_at_the_start_of_the_book_receive_output_and_close() {
         assert!(p.settle(&mut tx, &split).await.is_empty());
         split.close(&mut tx).await;
     });
+}
+
+#[test]
+fn settlement_amounts_come_from_posted_costs_and_pass_in_any_order() {
+    run(|| async {
+        let (_db, p, mut tx) = plant().await;
+        p.material(&mut tx, 8).await;
+        // Two of three pumps go back for repair, and then the same two again.
+        let order = p.order(&mut tx, "manual", 3).await;
+        order.consume(&mut tx, 6).await;
+        let mut source = order.produce(&mut tx, 3).await;
+        for _ in 0..2 {
+            order
+                .post(&mut tx, "rework", order.output, 2, Some(source))
+                .await;
+            source = order.produce(&mut tx, 2).await;
+        }
+        let accountant = order.record.with_user(p.preparer);
+        let cents = |amount| Decimal::new(amount, 2);
+        for (round, expected) in [
+            [cents(5_000_000), cents(3_333_333), cents(3_333_333)],
+            [cents(5_000_000), cents(3_333_334), cents(3_333_333)],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            order.consume(&mut tx, 1).await;
+            step(&mut tx, &accountant, "action_mrp_settle").await;
+            let drafts = order
+                .documents(&mut tx, "production_settlement", "draft")
+                .await;
+            assert_eq!(amounts(&mut tx, &drafts).await, expected);
+            let mut documents: Vec<_> = drafts.iter().collect();
+            if round == 0 {
+                // The second amount fits to the changed draft of the first receipt only.
+                let second = documents[1].with_user(p.preparer);
+                for (draft, amount) in [
+                    (&documents[0], cents(1_000_000)),
+                    (&second, cents(2_078_432)),
+                ] {
+                    draft
+                        .write(
+                            &mut tx,
+                            RawVals::new().set_cell("amount", Cell::Decimal(amount)),
+                        )
+                        .await
+                        .unwrap();
+                }
+                step(&mut tx, &second, "action_submit").await;
+                let wrong = refusal(&mut tx, &second.with_user(p.manager), "action_approve").await;
+                assert!(wrong.contains("Production costs changed"), "{wrong}");
+                step(&mut tx, &second, "action_withdraw").await;
+                step(&mut tx, &accountant, "action_mrp_settle").await;
+                assert_eq!(amounts(&mut tx, &drafts).await, expected);
+
+                let extra = documents[0].copy(&mut tx, None).await.unwrap();
+                let double = refusal(&mut tx, &accountant, "action_mrp_settle").await;
+                assert!(double.contains("more than one"), "{double}");
+                extra.unlink(&mut tx).await.unwrap();
+            } else {
+                documents.reverse();
+            }
+            for document in &documents {
+                step(&mut tx, &document.with_user(p.preparer), "action_submit").await;
+            }
+            for document in &documents {
+                step(&mut tx, &document.with_user(p.manager), "action_approve").await;
+            }
+            assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+            assert!(p.settle(&mut tx, &order).await.is_empty());
+        }
+        assert_eq!(order.stock_value(&mut tx).await, 400_000.into());
+        order.close(&mut tx).await;
+    });
+}
+
+async fn amounts(tx: &mut Transaction, documents: &Records) -> Vec<Decimal> {
+    let mut amounts = Vec::new();
+    for document in documents.iter() {
+        let Cell::Decimal(amount) = document.cell(tx, "amount").await.unwrap() else {
+            unreachable!("A settlement has an amount")
+        };
+        amounts.push(amount);
+    }
+    amounts
 }
 
 async fn attempt(tx: &mut Transaction, records: &Records, name: &'static str) -> Result<()> {

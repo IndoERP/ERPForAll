@@ -30,20 +30,6 @@ fn share(amount: Decimal, numer: Decimal, denom: Decimal, inc: Decimal) -> Resul
         .checked_mul(&ExactRatio::from_decimal(amount)?)?
         .quantize(&Increment::new(inc)?, RoundingMode::HalfAwayFromZero)?)
 }
-fn settlement_difference(
-    budget: Decimal,
-    ordered: Decimal,
-    previous: Decimal,
-    receipt: Decimal,
-    already_posted: Decimal,
-    increment: Decimal,
-) -> Result<Decimal> {
-    let next = previous.checked_add(receipt).ok_or_else(arithmetic)?;
-    share(budget, next, ordered, increment)?
-        .checked_sub(share(budget, previous, ordered, increment)?)
-        .and_then(|value| value.checked_sub(already_posted))
-        .ok_or_else(arithmetic)
-}
 struct Output {
     key: i64,
     primary: bool,
@@ -51,7 +37,8 @@ struct Output {
     fixed: Decimal,
     percent: Decimal,
 }
-/// Compute fixed outputs first, rounded cumulative shares next, and credit the exact residual to the primary output.
+/// Compute fixed outputs first, then each percentage from what the earlier ones left, and credit the exact residual to
+/// the primary output. No output gets less when the total rises.
 fn budgets(
     rows: &[Output],
     total: Decimal,
@@ -89,20 +76,23 @@ fn budgets(
     }
     let mut percent = Decimal::ZERO;
     let mut paid = Decimal::ZERO;
-    for (r, (_, v)) in rows
-        .iter()
-        .zip(&mut amounts)
-        .filter(|(r, _)| !r.primary && !r.quantity.is_zero() && r.fixed.is_zero())
-    {
+    for (r, (_, v)) in rows.iter().zip(&mut amounts).filter(|(r, _)| {
+        !r.primary && !r.quantity.is_zero() && r.fixed.is_zero() && !r.percent.is_zero()
+    }) {
+        let open = Decimal::from(100) - percent;
         percent = percent.checked_add(r.percent).ok_or_else(arithmetic)?;
         if percent > Decimal::from(100) {
             return Err(Error::validation(
                 "Secondary output shares exceed 100 percent.",
             ));
         }
-        let cumulative = share(pool, percent, 100.into(), inc)?;
-        *v = cumulative.checked_sub(paid).ok_or_else(arithmetic)?;
-        paid = cumulative;
+        *v = share(
+            pool.checked_sub(paid).ok_or_else(arithmetic)?,
+            r.percent,
+            open,
+            inc,
+        )?;
+        paid = paid.checked_add(*v).ok_or_else(arithmetic)?;
     }
     let primary = rows
         .iter()
@@ -282,9 +272,12 @@ impl FinalCost {
             taken_back,
         }))
     }
-    /// What each receipt lacks when the order costs this much.
+    /// What each receipt lacks when the order costs this much. Goods that were taken back let the
+    /// cost of the order follow these amounts. Each receipt then takes its part of what the earlier
+    /// ones left: such a part never falls when the cost rises, so `corrections` comes to an end.
     fn differences(&self, total: Decimal) -> Result<Vec<Decimal>> {
         let budgets = budgets(&self.outputs, total, self.increment, true)?;
+        let mut given = BTreeMap::<i64, Decimal>::new();
         self.receipts
             .iter()
             .map(|receipt| {
@@ -296,14 +289,26 @@ impl FinalCost {
                     .ok_or_else(|| {
                         Error::invariant("Missing production output costing evidence.")
                     })?;
-                settlement_difference(
-                    *budget,
-                    output.quantity,
-                    receipt.before,
-                    receipt.quantity,
-                    receipt.carrying,
+                let given = given.entry(output.key).or_default();
+                let (kept, units, shared) = if self.taken_back.is_empty() {
+                    let units = receipt.before.checked_add(receipt.quantity);
+                    (Decimal::ZERO, units, Some(output.quantity))
+                } else {
+                    let open = output.quantity.checked_sub(receipt.before);
+                    (*given, Some(receipt.quantity), open)
+                };
+                let next = share(
+                    budget.checked_sub(kept).ok_or_else(arithmetic)?,
+                    units.ok_or_else(arithmetic)?,
+                    shared.ok_or_else(arithmetic)?,
                     self.increment,
-                )
+                )?
+                .checked_add(kept)
+                .ok_or_else(arithmetic)?;
+                let value = next.checked_sub(std::mem::replace(given, next));
+                value
+                    .and_then(|value| value.checked_sub(receipt.carrying))
+                    .ok_or_else(arithmetic)
             })
             .collect()
     }
@@ -335,6 +340,37 @@ impl FinalCost {
         }
         Ok(total)
     }
+    /// The amount that each receipt still lacks, from posted evidence only. A correction of goods
+    /// that were taken back raises the cost of the order again, so this repeats until the amounts
+    /// explain themselves and one approval round is enough.
+    async fn corrections(
+        &self,
+        env: &Env,
+        tx: &mut Transaction,
+        prepared: Vec<Decimal>,
+    ) -> Result<Vec<Decimal>> {
+        // Rounding can leave a second answer one step away. Prepared amounts that explain
+        // themselves stay right while their adjustments are approved one by one, in any order.
+        let total = self.total_after(env, tx, &prepared).await?;
+        if self
+            .differences(total)
+            .is_ok_and(|amounts| amounts == prepared)
+        {
+            return Ok(prepared);
+        }
+        let mut amounts = self.differences(self.total)?;
+        for _ in 0..500 {
+            let total = self.total_after(env, tx, &amounts).await?;
+            let next = self.differences(total)?;
+            if next == amounts {
+                return Ok(amounts);
+            }
+            amounts = next;
+        }
+        Err(Error::user(
+            "The cost of this order cannot be settled, because nearly all of its output was taken back. Receive the finished goods again or return the components, then prepare the settlement.",
+        ))
+    }
 }
 struct Pending {
     id: i64,
@@ -344,23 +380,25 @@ struct Pending {
 }
 /// The settlement adjustments of the order that are not posted yet, by receipt.
 async fn pending(tx: &mut Transaction, order: i64, book: i64) -> Result<BTreeMap<i64, Pending>> {
-    tx.query("SELECT d.id,a.id,a.amount,a.state='submitted',a.date FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id
+    let mut documents = BTreeMap::new();
+    for row in tx.query("SELECT d.id,a.id,a.amount,a.state='submitted',a.date FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id
         JOIN stock_cost_adjustment a ON a.receipt_id=d.id AND a.kind='production_settlement' AND a.state IN ('draft','submitted')
-        WHERE e.production_id=$1 AND d.book_id=$2 ORDER BY a.id",&[&order,&book])
-        .await?
-        .iter()
-        .map(|row| {
-            Ok((
-                row.try_get(0).map_err(db)?,
-                Pending {
-                    id: row.try_get(1).map_err(db)?,
-                    amount: row.try_get(2).map_err(db)?,
-                    submitted: row.try_get(3).map_err(db)?,
-                    date: row.try_get(4).map_err(db)?,
-                },
-            ))
-        })
-        .collect()
+        WHERE e.production_id=$1 AND d.book_id=$2 ORDER BY a.id",&[&order,&book]).await?
+    {
+        let receipt: i64 = row.try_get(0).map_err(db)?;
+        let document = Pending {
+            id: row.try_get(1).map_err(db)?,
+            amount: row.try_get(2).map_err(db)?,
+            submitted: row.try_get(3).map_err(db)?,
+            date: row.try_get(4).map_err(db)?,
+        };
+        if documents.insert(receipt, document).is_some() {
+            return Err(Error::validation(format!(
+                "Receipt #{receipt} has more than one open settlement adjustment. Withdraw and delete the extra one under Cost Adjustments, then prepare the settlement again."
+            )));
+        }
+    }
+    Ok(documents)
 }
 fn output(row: &erp_sdk::Row, quantity: usize) -> Result<Output> {
     Ok(Output {
@@ -558,16 +596,15 @@ impl OrderCost {
         let cost = FinalCost::read(tx, order, book)
             .await?
             .ok_or_else(missing)?;
-        // The adjustments of one settlement belong together, in whatever order they are approved.
         let pending = pending(tx, order, book).await?;
-        let amounts: Vec<_> = cost.receipts.iter().map(|x| planned(&pending, x)).collect();
-        let total = cost.total_after(this.env(), tx, &amounts).await?;
+        let prepared = cost.receipts.iter().map(|x| planned(&pending, x)).collect();
+        let amounts = cost.corrections(this.env(), tx, prepared).await?;
         let index = cost
             .receipts
             .iter()
             .position(|receipt| r.ids() == [receipt.id])
             .ok_or_else(missing)?;
-        Ok(Some(cost.differences(total)?[index]))
+        Ok(Some(amounts[index]))
     }
 }
 fn planned(pending: &BTreeMap<i64, Pending>, receipt: &Receipt) -> Decimal {
@@ -812,28 +849,12 @@ async fn settlement(r: &Records, tx: &mut Transaction, prepare: bool) -> Result<
             continue;
         };
         let pending = pending(tx, oid, book).await?;
-        let mut amounts: Vec<_> = cost.receipts.iter().map(|x| planned(&pending, x)).collect();
-        // A correction of goods that were taken back raises the cost of the order again. Repeat
-        // until the corrections explain themselves, so that one approval round is enough.
-        let mut rounds = 0;
-        loop {
-            let total = cost.total_after(r.env(), tx, &amounts).await?;
-            let next = cost.differences(total)?;
-            if next == amounts {
-                break;
-            }
-            if !prepare {
-                return Err(Error::user(
-                    "Prepare and approve the order's cost settlement before closing.",
-                ));
-            }
-            rounds += 1;
-            if rounds > 500 {
-                return Err(Error::user(
-                    "The cost of this order cannot be settled, because nearly all of its output was taken back. Receive the finished goods again or return the components, then prepare the settlement.",
-                ));
-            }
-            amounts = next;
+        let prepared = cost.receipts.iter().map(|x| planned(&pending, x)).collect();
+        let amounts = cost.corrections(r.env(), tx, prepared).await?;
+        if !prepare && amounts.iter().any(|amount| !amount.is_zero()) {
+            return Err(Error::user(
+                "Prepare and approve the order's cost settlement before closing.",
+            ));
         }
         for (receipt, amount) in cost.receipts.iter().zip(amounts) {
             let date = today(tx, receipt.company).await?;
@@ -914,6 +935,46 @@ mod tests {
             budgets(&items, 12.into(), 1.into(), false).unwrap(),
             vec![(1, 0.into()), (2, 12.into()), (3, 0.into())]
         );
+    }
+    #[test]
+    fn a_higher_cost_lowers_no_receipt_of_an_order_with_rework() {
+        let receipt = |id: i64, material, quantity: i64, before: i64| Receipt {
+            id,
+            material,
+            wip: 1,
+            quantity: quantity.into(),
+            carrying: Decimal::ZERO,
+            before: before.into(),
+            company: 1,
+            product: material,
+            site: None,
+        };
+        let cost = FinalCost {
+            total: Decimal::ZERO,
+            increment: 1.into(),
+            outputs: vec![
+                out(1, true, 7, 0, 0),
+                out(2, false, 1, 0, 15),
+                out(3, false, 1, 0, 15),
+                out(4, false, 1, 0, 30),
+            ],
+            receipts: vec![
+                receipt(1, 1, 3, 0),
+                receipt(2, 1, 2, 3),
+                receipt(3, 1, 2, 5),
+                receipt(4, 2, 1, 0),
+                receipt(5, 3, 1, 0),
+                receipt(6, 4, 1, 0),
+            ],
+            taken_back: vec![9],
+        };
+        let mut last = cost.differences(Decimal::ZERO).unwrap();
+        for total in 1..=200 {
+            let next = cost.differences(total.into()).unwrap();
+            assert_eq!(next.iter().sum::<Decimal>(), total.into());
+            assert!(next.iter().zip(&last).all(|(now, then)| now >= then));
+            last = next;
+        }
     }
     #[test]
     fn a_receipt_takes_the_cost_of_its_units_however_the_material_was_issued() {
