@@ -271,8 +271,10 @@ The lines that Check Availability and validation create themselves never take th
   whole missing quantity. A make-to-order move without origins waits; a move with origin moves keeps its state
   until chained reservation exists. Every other move takes free, lot-less stock (on hand minus reserved) from its
   source location and the locations below it, oldest incoming date first, as one line per key, growing an
-  unpicked line of the same key. The quantity is converted to the move's unit rounding down, so a line never takes
-  more than is free.
+  unpicked line of the same key. What a move takes in total is rounded once, down in the move's unit, so it never
+  takes more than is free and never looks complete while something is missing. A line whose share is not exact in
+  that unit is counted in the product's unit: one dozen from shelves with 5 and 7 pieces gives lines of 5 and 7
+  units. Serial numbers are always reserved as single pieces.
 - `do_unreserve` deletes the unpicked lines of moves that are not picked, done or cancelled; a done move is refused.
 
 Concurrency follows ADR 0139 D2: the free stock is read once without a lock (the probe), then the chosen keys are

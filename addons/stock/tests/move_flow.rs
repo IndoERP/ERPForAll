@@ -22,6 +22,8 @@ mod header_follow;
 mod lot_selection;
 #[path = "move_flow/operation_controls.rs"]
 mod operation_controls;
+#[path = "move_flow/reservation_units.rs"]
+mod reservation_units;
 #[path = "move_flow/serial_availability.rs"]
 mod serial_availability;
 
