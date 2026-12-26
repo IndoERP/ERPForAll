@@ -683,6 +683,18 @@ fn an_assignee_completes_the_own_onboarding_task() {
         let officer = recruitment_user(&mut tx, "Hiring officer", company, group).await;
         let group = xid(&db, "base", "group_user").await;
         let colleague = recruitment_user(&mut tx, "Colleague", company, group).await;
+        let currency = cell(&mut tx, "res.company", company, "currency_id").await;
+        let foreign = create(
+            &mut tx,
+            "res.company",
+            named("Another employer").set_cell("currency_id", currency),
+        ).await;
+        let hr = xid(&db, "hr", "group_hr_user").await;
+        let outside = recruitment_user(&mut tx, "Other employer", foreign, hr).await;
+        let archived = recruitment_user(&mut tx, "Former colleague", company, hr).await;
+        records(&tx, "res.users", archived)
+            .write(&mut tx, RawVals::new().set_cell("active", Cell::Bool(false)))
+            .await.unwrap();
         let job = create(
             &mut tx,
             JOB,
@@ -724,6 +736,15 @@ fn an_assignee_completes_the_own_onboarding_task() {
         };
         let own = create(&mut tx, TASK, task("Prepare a laptop", colleague)).await;
         let other = create(&mut tx, TASK, task("Plan the first week", officer)).await;
+        for user in [outside, archived] {
+            for (model, record, field) in [(APP, app, "interviewer_id"), (TASK, own, "assignee_id")] {
+                let refused = tx.savepoint(async |tx| {
+                    records(tx, model, record)
+                        .write(tx, RawVals::new().set_cell(field, Cell::Id(user))).await
+                }).await.unwrap_err();
+                assert!(refused.kind() == ErrorKind::Access || refused.message().contains("application's company"), "{refused}");
+            }
+        }
         tx.commit().await.unwrap();
         drop(tx);
 

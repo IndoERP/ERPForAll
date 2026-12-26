@@ -368,6 +368,11 @@ impl Applicant {
             let Cell::Id(user) = row.cell(tx, "interviewer_id").await? else {
                 continue;
             };
+            if !available(tx, &row, user).await? {
+                return Err(Error::validation(
+                    "Choose an active interviewer with access to the application's company.",
+                ));
+            }
             let user = erp_sdk::UserId::new(user)?;
             if !tx
                 .user_has_group(row.env(), user, "hr_recruitment.group_interviewer")
