@@ -53,6 +53,9 @@ test("report reads and company choices follow the shell selection", async () => 
   expect(current.calls.map(call => call.args["context"])).toEqual(Array(2).fill({ allowed_company_ids: [2], lang: "en_US", tz: "UTC" }));
   expect(current.env.host.querySelector(".report-company")?.textContent).toBe("Beta");
   expect(current.env.host.querySelector('[data-filter="companies"]')).toBeNull();
+  current.postFile.mockRejectedValue(new Error("stop after inspecting the export request"));
+  click(current.env.host.querySelector("[data-action=pdf]")); await settle();
+  expect(current.postFile.mock.calls[0]?.[1]).toEqual({ report: REPORT, options, format: "pdf", context: { allowed_company_ids: [2], lang: "en_US", tz: "UTC" } });
 });
 
 test("a click on a line's name unfolds it and a second one folds it", async () => {

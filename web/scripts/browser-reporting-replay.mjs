@@ -72,7 +72,7 @@ try {
     ]);
     assert.equal(exportResponse.status(), 200);
     const request = exportResponse.request().postDataJSON();
-    assert.deepEqual(Object.keys(request).sort(), ["format", "options", "report"]);
+    assert.deepEqual(Object.keys(request).sort(), ["context", "format", "options", "report"]);
     assert.equal(request.format, format);
     assert.deepEqual(request.options.loaded_pages, Object.fromEntries(branchKeys.map(key => [key, 1])));
     assert.equal(download.suggestedFilename(), "Fixture Stock." + format);

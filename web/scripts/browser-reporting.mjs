@@ -308,7 +308,7 @@ try {
       assert.equal(download.suggestedFilename(), "contacts." + format);
       assert.deepEqual(await readFile(await download.path()), file.bytes);
       const exported = calls.findLast(c => c.path === "/erp/reporting/export").body;
-      assert.deepEqual(Object.keys(exported).sort(), ["format", "options", "report"]);
+      assert.deepEqual(Object.keys(exported).sort(), ["context", "format", "options", "report"]);
       assert.equal(exported.format, format);
       assert.equal(exported.options.search, "spa");
       assert.deepEqual(exported.options.loaded_pages, { [section]: 1 });

@@ -198,7 +198,7 @@ answers: the filter bar offers only what `filters` says the report supports, the
 `options.columns` and `options.column_groups`, a cell's `kind`, `value`, `scale` and `zero` decide how it is
 written, and `caret` lists the menu items of a line (`open` is the only one the definition provider makes). A
 provider that adds a caret item gets a menu entry with that name and the screen calls `erp_report_drill` with
-`{"item": name}`. PDF, XLSX and Print post `{report, options, format}` to `POST /erp/reporting/export`, and the
+`{"item": name}`. PDF, XLSX and Print post `{report, options, format, context}` to `POST /erp/reporting/export`, and the
 server recomputes the file; the screen never posts rows.
 
 The behavior of the screen, case by case, is in `docs/design/REPORTING.UI-matrix.md`. The browser pieces an addon
@@ -213,17 +213,19 @@ this is a download route like the pivot's (`/erp/pivot/export`): a browser sessi
 fetch, `Content-Type: application/json`, and a body bounded by `reporting.export_max_request_bytes` (over it: `413`
 naming the setting).
 
-Request body, exactly these three keys (any other key, such as `rows` or `lines`, is refused with `422`; the browser
-never posts rows):
+Request body (any other key, such as `rows` or `lines`, is refused with `422`; the browser never posts rows):
 
 ```json
 {"report": 12, "options": {"date": {"preset": "this_month"}, "unfold_all": true, "hide_zero": true, "search": "desk"},
- "format": "pdf"}
+ "format": "pdf", "context": {"allowed_company_ids": [1], "lang": "en_US", "tz": "Asia/Jakarta"}}
 ```
 
 - `report`: the `reporting.report` id; `options.report` may be left out (a different id there is refused).
 - `options`: the screen's options, as `erp_report_lines` takes them (the same strict checks).
 - `format`: `"pdf"` or `"xlsx"`.
+- `context` (optional): the context of the report calls that returned the options, checked in the same way. It sets
+  the companies, language and time zone of the file. Without it, the user's own defaults apply, and options with a
+  `provider.epoch` from another context are refused.
 
 The server recomputes the lines as the caller. Each unfolded parent starts with one page of
 `load_more_limit` children. The optional `loaded_pages` object maps an unfolded parent's canonical

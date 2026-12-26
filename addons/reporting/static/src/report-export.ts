@@ -1,6 +1,7 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 // PDF, XLSX and Print (design REPORTING.CORE §3, §12): the server recomputes the file from the options as the caller
-// (`POST /erp/reporting/export`); the screen posts the report id, the options and the format, never rows (DYNREP-037).
+// (`POST /erp/reporting/export`); the screen posts the report id, the options, the format and its own call context,
+// never rows (DYNREP-037).
 import { icon, saveFile } from "@erpforall/client";
 import type { ClientActionEnvironment, IconName } from "@erpforall/client";
 import type { Options } from "./report-data.js";
@@ -12,6 +13,8 @@ export interface ExportHost {
   readonly env: ClientActionEnvironment; readonly report: number;
   /** The options being shown, or undefined while nothing is shown yet. */
   options(): Options | undefined;
+  /** The context of the screen's own report calls: the file covers the same companies, language and days. */
+  readonly rpcContext: { context?: Record<string, unknown> };
   /** Called when an export starts or ends, so the screen can recompute which buttons are enabled. */
   changed(): void;
 }
@@ -27,7 +30,7 @@ export function exportButtons(host: ExportHost): Exports {
       if (viewer) viewer.opener = null;
       exporting = true; host.changed();
       try {
-        const { blob, fileName } = await host.env.rpc.postFile("/erp/reporting/export", { report: host.report, options, format }, FORMATS[format]);
+        const { blob, fileName } = await host.env.rpc.postFile("/erp/reporting/export", { report: host.report, options, format, ...host.rpcContext }, FORMATS[format]);
         if (viewer && !viewer.closed) {
           const url = URL.createObjectURL(blob);
           try { viewer.location.replace(url); }

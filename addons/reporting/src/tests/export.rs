@@ -91,10 +91,12 @@ fn search_keeps_matches_with_ancestors_and_descendants() {
 }
 
 #[test]
-fn a_request_has_exactly_report_options_and_format() {
+fn a_request_has_report_options_format_and_never_rows() {
     let ok = parse(br#"{"report": 3, "options": {"hide_zero": true}, "format": "xlsx"}"#).unwrap();
     assert_eq!((ok.report, ok.format), (3, Format::Xlsx));
     assert_eq!(ok.options["report"], 3);
+    let with_context = br#"{"report":3,"options":{},"format":"xlsx","context":{"tz":"UTC"}}"#;
+    assert_eq!(parse(with_context).unwrap().report, 3);
     for (body, text) in [
         (
             r#"{"report":3,"options":{},"format":"pdf","lines":[]}"#,

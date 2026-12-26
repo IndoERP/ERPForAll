@@ -198,7 +198,7 @@ export class ReportScreen implements ClientActionHandle {
       node.append(text); node.addEventListener("click", run); this.buttons.set(key, node); this.actions.append(node);
     };
     add("refresh", "Refresh", "refresh-cw", () => { if (this.shown) this.reload(this.shown.options, true); else this.failure?.retry(); });
-    this.exports = exportButtons({ env: this.env, report: this.report, options: () => this.shown ? this.requestOptions(this.shown.options) : undefined, changed: () => this.syncControls() });
+    this.exports = exportButtons({ env: this.env, report: this.report, options: () => this.shown ? this.requestOptions(this.shown.options) : undefined, rpcContext: this.rpcContext, changed: () => this.syncControls() });
     for (const [key, node] of this.exports.buttons) { this.buttons.set(key, node); this.actions.append(node); }
     this.syncControls();
   }

@@ -2,7 +2,8 @@
 //! PDF and XLSX export of a dynamic report (design, §9, §10;
 //! ).
 //!
-//! The browser posts `{"report": id, "options": {...}, "format": "pdf" | "xlsx"}` and never rows.
+//! The browser posts `{"report": id, "options": {...}, "format": "pdf" | "xlsx"}` and never rows,
+//! with the `context` of its report calls, in which the route opens the transaction.
 //! [`prepare`] recomputes the lines as the caller (every line the options unfold, within the
 //! report's page bound), applies hide zero and the search text as the screen does, refuses an
 //! answer over `reporting.export_max_rows`, and reads the company's letterhead. [`Prepared`] then
@@ -78,8 +79,9 @@ fn bad(message: impl Into<String>) -> Error {
 /// Parse the posted body.
 ///
 /// # Errors
-/// `Validation` for anything but an object with exactly `report`, `options` and `format`: a key
-/// of rows or lines is refused as unknown, the server computes them.
+/// `Validation` for anything but an object with `report`, `options`, `format` and optionally
+/// `context` (which the route has already applied): a key of rows or lines is refused as
+/// unknown, the server computes them.
 pub fn parse(body: &[u8]) -> Result<Request> {
     let value: Json = erp_sdk::serde_json::from_slice(body)
         .map_err(|error| bad(format!("The export request is not JSON: {error}.")))?;
@@ -88,7 +90,7 @@ pub fn parse(body: &[u8]) -> Result<Request> {
         .ok_or_else(|| bad("The export request must be an object."))?;
     if let Some(unknown) = object
         .keys()
-        .find(|key| !["report", "options", "format"].contains(&key.as_str()))
+        .find(|key| !["report", "options", "format", "context"].contains(&key.as_str()))
     {
         return Err(bad(format!(
             "'{unknown}' is not part of an export request: send report, options and format; the server computes the rows."
