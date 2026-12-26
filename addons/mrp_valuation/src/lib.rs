@@ -142,11 +142,56 @@ const RETAINED: &str = "
      FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id
      WHERE e.material_id=m.id AND d.book_id=$2 AND d.event IN ('production_issue','production_receipt')) kept ON true
  WHERE m.production_id=$1 AND m.role<>'component' ORDER BY m.id";
+/// Posted events without a cost in the book, and whether the book was running on their day.
+const UNVALUED: &str = "
+ SELECT e.id,e.kind,EXISTS(SELECT 1 FROM stock_move_line l JOIN res_company c ON c.id=l.company_id
+     JOIN stock_posting_book own ON own.id=$2
+     JOIN stock_posting_book live ON live.company_id=l.company_id AND live.purpose='primary' AND live.published
+     CROSS JOIN LATERAL (SELECT ((l.done_at AT TIME ZONE 'UTC') AT TIME ZONE COALESCE(NULLIF(c.tz,''),'UTC'))::date AS day) moved
+     WHERE l.move_id=e.move_id AND l.membership='done'
+       AND moved.day <@ daterange(own.effective_from,own.effective_to,'[]')
+       AND moved.day <@ daterange(live.effective_from,live.effective_to,'[]'))
+ FROM mrp_event e WHERE e.production_id=$1 AND e.state='posted' AND e.kind IN ('produce','consume','rework','unbuild')
+ AND NOT EXISTS(SELECT 1 FROM stock_cost_distribution d WHERE d.move_id=e.move_id AND d.book_id=$2
+     AND d.event IN ('production_issue','production_receipt')) ORDER BY e.id";
+
+struct Unvalued {
+    event: i64,
+    consumption: bool,
+    covered: bool,
+}
+async fn unvalued(tx: &mut Transaction, order: i64, book: i64) -> Result<Vec<Unvalued>> {
+    tx.query(UNVALUED, &[&order, &book])
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(Unvalued {
+                event: row.try_get(0).map_err(db)?,
+                consumption: row.try_get::<_, &str>(1).map_err(db)? == "consume",
+                covered: row.try_get(2).map_err(db)?,
+            })
+        })
+        .collect()
+}
+
 fn unissued() -> Error {
     Error::validation(
         "Post component consumption to the order's WIP account before receiving or settling production.",
     )
 }
+/// Components that were issued before the book started have no cost in it. Everything else
+/// needs a posted issue before output has a value.
+async fn require_earlier_issue(tx: &mut Transaction, order: i64, book: i64) -> Result<()> {
+    if unvalued(tx, order, book)
+        .await?
+        .iter()
+        .any(|gap| gap.consumption && !gap.covered)
+    {
+        return Ok(());
+    }
+    Err(unissued())
+}
+
 async fn conversion(tx: &mut Transaction, order: i64, book: i64) -> Result<Decimal> {
     tx.query("SELECT COALESCE(SUM(a.amount),0) FROM mrp_event e
         JOIN stock_cost_distribution d ON d.move_id=e.move_id AND d.book_id=$2 AND d.event='production_receipt'
@@ -163,8 +208,10 @@ async fn allocations(
     inc: Decimal,
 ) -> Result<Vec<(Output, Decimal)>> {
     let basis = tx.query(COSTS, &[&order, &book, &wip]).await?;
-    if basis[0].try_get::<_, Option<bool>>(1).map_err(db)? != Some(true) {
-        return Err(unissued());
+    match basis[0].try_get::<_, Option<bool>>(1).map_err(db)? {
+        Some(true) => {}
+        Some(false) => return Err(unissued()),
+        None => require_earlier_issue(tx, order, book).await?,
     }
     let materials: Decimal = basis[0].try_get(0).map_err(db)?;
     let total = materials
@@ -206,7 +253,7 @@ async fn interim_value(
     let mut left = expected;
     let components = tx.query(COMPONENTS, &[&order, &book, &wip]).await?;
     if components.is_empty() {
-        return Err(unissued());
+        require_earlier_issue(tx, order, book).await?;
     }
     for row in components {
         if row.try_get::<_, Option<bool>>(3).map_err(db)? != Some(true) {
@@ -307,9 +354,15 @@ impl OrderMove {
                 basis[0].try_get::<_, Option<Decimal>>(0).map_err(db)?,
                 basis[0].try_get::<_, Option<Decimal>>(1).map_err(db)?,
             ) else {
-                return Err(Error::validation(
-                    "The reversed component has no matching cost history.",
-                ));
+                let earlier = unvalued(tx, order, book)
+                    .await?
+                    .iter()
+                    .any(|gap| gap.event == original && !gap.covered);
+                return Err(Error::validation(if earlier {
+                    "This component was issued before the valuation book started, so the book has no cost to give back. Leave the issue as it is and add the units to stock with a physical count."
+                } else {
+                    "The reversed component has no matching cost history."
+                }));
             };
             let prev:Decimal=tx.query("SELECT COALESCE(SUM(d.quantity),0) FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id WHERE e.original_id=$1 AND e.kind='unbuild' AND d.book_id=$2 AND d.event='production_receipt'",&[&original,&book]).await?[0].try_get(0).map_err(db)?;
             let next = prev.checked_add(quantity).ok_or_else(arithmetic)?;
@@ -484,17 +537,22 @@ async fn settlement(r: &Records, tx: &mut Transaction, prepare: bool) -> Result<
     if prepare {
         adjustments.check_access(tx, Operation::Create).await?;
     }
-    let missing=tx.query("WITH books AS (
-          SELECT DISTINCT d.book_id FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id
-          WHERE e.production_id=$1 AND d.event IN ('production_issue','production_receipt'))
-        SELECT 1 FROM mrp_event e CROSS JOIN books b
-        WHERE e.production_id=$1 AND e.state='posted' AND e.kind IN ('produce','consume','rework','unbuild')
-          AND NOT EXISTS(SELECT 1 FROM stock_cost_distribution d WHERE d.move_id=e.move_id AND d.book_id=b.book_id
-              AND d.event IN ('production_issue','production_receipt')) LIMIT 1",&[&oid]).await?;
-    if !missing.is_empty() {
-        return Err(Error::validation(
-            "Every valuation book used on the order needs cost distributions for its posted material issues, output receipts and reversals.",
-        ));
+    // A book that has ended takes no more postings, so it cannot hold the order back.
+    let books=tx.query("SELECT DISTINCT b.id FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id
+        JOIN stock_posting_book b ON b.id=d.book_id JOIN res_company c ON c.id=b.company_id
+        WHERE e.production_id=$1 AND d.event IN ('production_issue','production_receipt')
+          AND (b.effective_to IS NULL OR b.effective_to>=(now() AT TIME ZONE COALESCE(NULLIF(c.tz,''),'UTC'))::date) ORDER BY b.id",&[&oid]).await?
+        .iter().map(|row| row.try_get(0).map_err(db)).collect::<Result<Vec<i64>>>()?;
+    for book in &books {
+        if unvalued(tx, oid, *book)
+            .await?
+            .iter()
+            .any(|gap| gap.covered)
+        {
+            return Err(Error::validation(
+                "Every valuation book used on the order needs cost distributions for its posted material issues, output receipts and reversals.",
+            ));
+        }
     }
     // Resolve each book's cost pool once. Windowed running quantities preserve the exact
     // residual on the last receipt even when the order has many partial or serial receipts.
@@ -503,7 +561,7 @@ async fn settlement(r: &Records, tx: &mut Transaction, prepare: bool) -> Result<
            AND a.kind IN ('production_settlement','conversion_cost') AND a.state='posted'),0),
        COALESCE(SUM(d.quantity) OVER(PARTITION BY d.book_id,e.material_id ORDER BY d.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0)
        FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id JOIN res_currency c ON c.id=d.currency_id
-       WHERE e.production_id=$1 AND e.kind='produce' AND e.state='posted' AND d.event='production_receipt' ORDER BY d.id",&[&oid]).await?;
+       WHERE e.production_id=$1 AND e.kind='produce' AND e.state='posted' AND d.event='production_receipt' AND d.book_id=ANY($2) ORDER BY d.id",&[&oid,&books]).await?;
     let mut pools = BTreeMap::<(i64, i64), BTreeMap<i64, (Decimal, Decimal)>>::new();
     let mut results = Vec::new();
     for row in rows {

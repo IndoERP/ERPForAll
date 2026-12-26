@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! What an order puts into stock and work in progress, and how its cost is settled.
 use super::*;
+use erp_addon_stock::{QuantChange, QuantKey, apply_quant_changes};
 
 const MATERIAL_PRICE: i64 = 50_000;
 
@@ -210,6 +211,71 @@ impl Plant {
         for document in documents.iter() {
             assert_eq!(document.cell(tx, "state").await.unwrap(), text("posted"));
         }
+    }
+
+    /// Post a debit on work in progress and return its journal item.
+    async fn debit_wip(&self, tx: &mut Transaction, amount: i64, day: Date) -> i64 {
+        let code = format!("INV5{amount}");
+        let credit = account(tx, self.f.company, &code, "expense").await;
+        let journal: i64 = tx
+            .query(
+                "SELECT id FROM account_journal WHERE company_id=$1 AND code='IVAL'",
+                &[&self.f.company],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let line = |account, balance: i64| {
+            Command::Create(
+                RawVals::new()
+                    .set_cell("name", text("Wages of the assembly line"))
+                    .set_cell("account_id", Cell::Id(account))
+                    .set_cell("balance", Cell::Decimal(balance.into())),
+            )
+        };
+        let entry = create(
+            tx,
+            "account.move",
+            RawVals::new()
+                .set_cell("company_id", Cell::Id(self.f.company))
+                .set_cell("move_type", text("entry"))
+                .set_cell("journal_id", Cell::Id(journal))
+                .set_cell("date", Cell::Date(day))
+                .set_commands("line_ids", [line(self.wip, amount), line(credit, -amount)]),
+        )
+        .await;
+        entry.call::<_, ()>(tx, "action_post", ()).await.unwrap();
+        tx.flush().await.unwrap();
+        tx.query(
+            "SELECT id FROM account_move_line WHERE move_id=$1 AND account_id=$2",
+            &[&entry.int().unwrap(), &self.wip],
+        )
+        .await
+        .unwrap()[0]
+            .get(0)
+    }
+
+    async fn charge(
+        &self,
+        tx: &mut Transaction,
+        order: &Order,
+        line: i64,
+        amount: i64,
+        day: Date,
+    ) -> erp_sdk::prelude::Result<Records> {
+        let charges = tx
+            .env()
+            .records("mrp.cost.charge")
+            .unwrap()
+            .with_user(self.preparer);
+        let vals = RawVals::new()
+            .set_cell("name", text("Assembly wages"))
+            .set_cell("production_id", Cell::Id(order.record.int().unwrap()))
+            .set_cell("book_id", Cell::Id(self.f.book))
+            .set_cell("source_line_id", Cell::Id(line))
+            .set_cell("date", Cell::Date(day))
+            .set_cell("amount", Cell::Decimal(amount.into()));
+        charges.create(tx, vec![vals]).await
     }
 
     async fn wip_balance(&self, tx: &mut Transaction) -> Decimal {
@@ -433,5 +499,77 @@ fn output_received_again_after_rework_or_unbuild_keeps_its_cost() {
         assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
         assert!(p.settle(&mut tx, &order).await.is_empty());
         order.close(&mut tx).await;
+    });
+}
+
+#[test]
+fn orders_open_at_the_start_of_the_book_receive_output_and_close() {
+    run(|| async {
+        let (_db, p, mut tx) = plant_from(1).await;
+        let bin: i64 = tx
+            .query(
+                "SELECT lot_stock_id FROM stock_warehouse WHERE id=$1",
+                &[&p.warehouse],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let key = QuantKey::new(p.f.company, p.f.item, bin);
+        apply_quant_changes(&mut tx, &[QuantChange::new(key, 24.into(), Decimal::ZERO)])
+            .await
+            .unwrap();
+        let issued = p.order(&mut tx, "manual", 10).await;
+        issued.consume(&mut tx, 20).await;
+        let split = p.order(&mut tx, "manual", 4).await;
+        let early = split.consume(&mut tx, 4).await;
+        tx.flush().await.unwrap();
+        // The change of time zone below must not move these issues into the book's first day.
+        tx.execute(
+            "UPDATE stock_move_line SET done_at=done_at-interval '2 days' WHERE product_id=$1",
+            &[&p.f.item],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+        let day = timezone(&mut tx, p.f.company, "Pacific/Kiritimati").await;
+        p.assign_wip(&mut tx, day).await;
+
+        // The opening work in progress reaches the order as a charge.
+        issued.produce(&mut tx, 10).await;
+        assert_eq!(issued.receipts(&mut tx).await, [Decimal::ZERO]);
+        let opening = p.debit_wip(&mut tx, 1_000_000, day).await;
+        let charge = p
+            .charge(&mut tx, &issued, opening, 1_000_000, day)
+            .await
+            .unwrap();
+        charge
+            .call::<_, Value>(&mut tx, "action_allocate", ())
+            .await
+            .unwrap();
+        let drafts = issued.documents(&mut tx, "conversion_cost", "draft").await;
+        p.approve(&mut tx, &drafts).await;
+        assert_eq!(issued.stock_value(&mut tx).await, 1_000_000.into());
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        issued.close(&mut tx).await;
+
+        let returned = tx
+            .savepoint(async |tx| {
+                split
+                    .attempt(tx, "unbuild", split.component, 4, Some(early))
+                    .await
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            returned.to_string().contains("before the valuation book"),
+            "{returned}"
+        );
+        p.material(&mut tx, 4).await;
+        split.consume(&mut tx, 4).await;
+        split.produce(&mut tx, 4).await;
+        assert_eq!(split.receipts(&mut tx).await, [200_000.into()]);
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        assert!(p.settle(&mut tx, &split).await.is_empty());
+        split.close(&mut tx).await;
     });
 }

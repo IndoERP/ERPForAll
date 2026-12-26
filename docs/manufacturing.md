@@ -18,6 +18,10 @@ While an order is open, each receipt takes the cost of its own units: the materi
 
 When production is finished, the settlement moves the remaining difference between the cost of the order and the value of its receipts, for example after a short close or extra material. An accountant uses **Prepare settlement** and submits the adjustments, and another Accounting Manager approves them. The order can then be closed.
 
+### Open orders at go-live
+
+A posting book has no cost for material that was issued before its first day. An order that was open on that day still receives output and closes, but its earlier material is not in the value of the output. Post the opening work in progress as a debit on the work in progress account. When the order is produced, add it to the order with **Add conversion charge**. The book cannot give back the cost of an earlier issue: add the unused units to stock with a physical count instead of an unbuild.
+
 ## Plan supply
 
 Set the warehouse and date range in **Planning → Warehouse Plans**. Open **Forecast Products** and add supply rules for the products to plan. **Prepare Forecast Grid** creates missing weekly forecast cells. Running it again preserves values that planners have already entered. **Calculate Requirements** produces proposals for review. Use **Approve Supply** to create a manufacturing order or purchase order and **Open Supply** to inspect it. **Schedule Operations** uses the available shifts, capacity and downtime. Review its result under **Work Center Schedule**.
