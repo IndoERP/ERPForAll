@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use erp_sdk::prelude::*;
-use erp_sdk::{BigInt, Operation};
+use erp_sdk::{BigInt, Operation, ValueMap};
 
 #[model(name = "sign.template", description = "Signing Template",
     company_access = direct(field = "company_id", branch = "exact", empty = "deny"))]
@@ -206,6 +206,27 @@ impl SignRequest {
     }
 
     #[method(override)]
+    async fn copy(
+        this: &RecordSet<SignRequest>,
+        tx: &mut Transaction,
+        default: Option<ValueMap>,
+        _sup: Super,
+    ) -> Result<Records> {
+        if default.is_some_and(|values| !values.is_empty()) {
+            return Err(Error::validation(
+                "Duplicate a signing request without other values, then change the draft.",
+            ));
+        }
+        let records = this.as_records();
+        records.check_access(tx, Operation::Read).await?;
+        let mut copies = Vec::with_capacity(records.len());
+        for id in records.ids() {
+            copies.push(crate::workflow::duplicate(tx, records.env(), id).await?);
+        }
+        records.browse(copies)
+    }
+
+    #[method(override)]
     async fn write(
         this: &RecordSet<SignRequest>,
         tx: &mut Transaction,
@@ -249,6 +270,20 @@ impl SignDocument {
 
 #[methods(SignTemplate)]
 impl SignTemplate {
+    #[method(override)]
+    async fn copy(
+        this: &RecordSet<SignTemplate>,
+        tx: &mut Transaction,
+        default: Option<ValueMap>,
+        sup: Super,
+    ) -> Result<Records> {
+        let copies: Records = sup.call(tx, this.as_records(), (default,)).await?;
+        for (source, copy) in this.as_records().ids().into_iter().zip(copies.ids()) {
+            crate::workflow::copy_template_files(tx, source, copy).await?;
+        }
+        Ok(copies)
+    }
+
     #[method(override)]
     async fn write(
         this: &RecordSet<SignTemplate>,

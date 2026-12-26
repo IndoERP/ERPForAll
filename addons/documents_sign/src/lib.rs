@@ -4,8 +4,8 @@ erp_sdk::addon!(
     depends = ["base", "documents", "sign"]
 );
 
-use erp_sdk::Operation;
 use erp_sdk::prelude::*;
+use erp_sdk::{Operation, ValueMap};
 erp_sdk::model_ref!(Version = "documents.version");
 erp_sdk::model_ref!(Request = "sign.request");
 erp_sdk::model_ref!(Document = "documents.document");
@@ -65,6 +65,29 @@ pub struct SigningSourceVersion {}
 #[extend(Request, addon = "documents_sign")]
 pub struct ArchivedSigningRequest {}
 
+/// Keep the exact version that `request` signs, once the caller may write its document.
+async fn link(
+    tx: &mut Transaction,
+    env: &Env,
+    request: i64,
+    version: i64,
+    document: i64,
+) -> Result<()> {
+    env.sudo(true)
+        .records("documents.sign.link")?
+        .create(
+            tx,
+            vec![
+                RawVals::new()
+                    .set_cell("request_id", Cell::Id(request))
+                    .set_cell("version_id", Cell::Id(version))
+                    .set_cell("document_id", Cell::Id(document)),
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
 struct VersionSign;
 #[methods(Version, addon = "documents_sign")]
 impl VersionSign {
@@ -107,19 +130,7 @@ impl VersionSign {
             },
             _ => return Err(Error::invariant("Sign returned an invalid action.")),
         };
-        this.env()
-            .sudo(true)
-            .records("documents.sign.link")?
-            .create(
-                tx,
-                vec![
-                    RawVals::new()
-                        .set_cell("request_id", Cell::Id(request))
-                        .set_cell("version_id", Cell::Id(version_id))
-                        .set_cell("document_id", Cell::Id(document)),
-                ],
-            )
-            .await?;
+        link(tx, this.env(), request, version_id, document).await?;
         Ok(action)
     }
 }
@@ -127,6 +138,40 @@ impl VersionSign {
 struct ArchiveResult;
 #[methods(Request, addon = "documents_sign")]
 impl ArchiveResult {
+    /// The copy signs the same version, and its result is archived beside the same document.
+    #[method(override)]
+    async fn copy(
+        this: &RecordSet<Request>,
+        tx: &mut Transaction,
+        default: Option<ValueMap>,
+        sup: Super,
+    ) -> Result<Records> {
+        let copies: Records = sup.call(tx, this.as_records(), (default,)).await?;
+        for (source, copy) in this.as_records().ids().into_iter().zip(copies.ids()) {
+            let links = tx
+                .query(
+                    "SELECT version_id, document_id FROM documents_sign_link WHERE request_id=$1",
+                    &[&source],
+                )
+                .await?;
+            let Some(row) = links.first() else {
+                continue;
+            };
+            let id = |column| {
+                row.try_get::<_, i64>(column)
+                    .map_err(|_| Error::internal("Invalid signing source."))
+            };
+            let (version, document) = (id(0)?, id(1)?);
+            this.env()
+                .records("documents.document")?
+                .browse([document])?
+                .check_access(tx, Operation::Write)
+                .await?;
+            link(tx, this.env(), copy, version, document).await?;
+        }
+        Ok(copies)
+    }
+
     #[method(override)]
     async fn _on_finalized(
         this: &RecordSet<Request>,

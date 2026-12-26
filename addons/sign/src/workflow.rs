@@ -394,18 +394,103 @@ async fn link_source(
 
 async fn copy_source(
     tx: &mut Transaction,
-    req: &Request,
+    owner: i64,
+    template: bool,
+    company: i64,
     name: &str,
     attachment: i64,
     expected_sha256: &str,
 ) -> Result<i64> {
-    let document = insert_document(tx, req.id, false, req.company, pdf_name(name)?).await?;
+    let document = insert_document(tx, owner, template, company, pdf_name(name)?).await?;
     let copy = attachments::copy(tx, attachment, "sign.document", document).await?;
     if copy.sha256 != expected_sha256 {
         return Err(inconsistent());
     }
     link_source(tx, document, copy).await?;
     Ok(document)
+}
+
+/// Give a draft or a template its own originals of `files`, with their fields.
+async fn copy_files(
+    tx: &mut Transaction,
+    files: Vec<Document>,
+    owner: i64,
+    template: bool,
+    company: i64,
+) -> Result<()> {
+    for file in files {
+        let document = copy_source(
+            tx,
+            owner,
+            template,
+            company,
+            &file.name,
+            file.attachment_id,
+            &file.source_sha256,
+        )
+        .await?;
+        replace_fields(tx, owner, template, document, file.fields).await?;
+    }
+    Ok(())
+}
+
+/// Start request `id` again as a draft of the caller: the same originals, fields and recipients,
+/// with new secrets and without any history.
+pub(crate) async fn duplicate(tx: &mut Transaction, env: &Env, id: i64) -> Result<i64> {
+    let source = request(tx, id, false).await?;
+    let requests = env.with_company(source.company)?.records("sign.request")?;
+    let name = format!(
+        "{} (copy)",
+        source.name.chars().take(173).collect::<String>()
+    );
+    let copy = new_request(&requests, tx, &name, Some(source.validity)).await?;
+    let draft = lock_draft(tx, copy).await?;
+    tx.execute(
+        "UPDATE sign_request SET template_id=(SELECT template_id FROM sign_request WHERE id=$2) WHERE id=$1",
+        &[&copy, &id],
+    )
+    .await?;
+    let files = documents(tx, id, false).await?;
+    copy_files(tx, files, copy, false, source.company).await?;
+    let people = tx
+        .query(
+            "SELECT name,email,role,sequence FROM sign_recipient WHERE request_id=$1 ORDER BY sequence,id",
+            &[&id],
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(RecipientInput {
+                name: row.try_get(0).map_err(|_| inconsistent())?,
+                email: row.try_get(1).map_err(|_| inconsistent())?,
+                role: row.try_get(2).map_err(|_| inconsistent())?,
+                sequence: row.try_get(3).map_err(|_| inconsistent())?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    replace_recipients(tx, &draft, people).await?;
+    Ok(copy)
+}
+
+/// The PDFs and fields of template `source`, for its new copy.
+pub(crate) async fn copy_template_files(
+    tx: &mut Transaction,
+    source: i64,
+    copy: i64,
+) -> Result<()> {
+    tx.flush().await?;
+    let company = tx
+        .query(
+            "SELECT company_id::bigint FROM sign_template WHERE id=$1",
+            &[&copy],
+        )
+        .await?
+        .first()
+        .ok_or_else(inconsistent)?
+        .try_get(0)
+        .map_err(|_| inconsistent())?;
+    let files = documents(tx, source, true).await?;
+    copy_files(tx, files, copy, true, company).await
 }
 
 async fn from_upload(
@@ -450,6 +535,30 @@ async fn replace_fields(
         return Err(Error::access("Choose a PDF in this Sign record."));
     }
     Ok(())
+}
+
+/// Take a PDF out of a draft or a template, with its file and its fields.
+async fn remove_document(
+    tx: &mut Transaction,
+    owner: i64,
+    template: bool,
+    document: i64,
+) -> Result<()> {
+    let files = documents(tx, owner, template).await?;
+    if !files.iter().any(|file| file.id == document) {
+        return Err(Error::access("Choose a PDF in this Sign record."));
+    }
+    if files.len() == 1 {
+        return Err(Error::validation(
+            "This is the only PDF. Add the right one first, then remove this one.",
+        ));
+    }
+    tx.env()
+        .sudo(true)
+        .records("sign.document")?
+        .browse([document])?
+        .unlink(tx)
+        .await
 }
 
 fn form(id: i64) -> Value {
@@ -706,7 +815,16 @@ impl SignRequest {
         pdf_name(&name)?;
         let id = new_request(this.as_records(), tx, &name, None).await?;
         let req = lock_draft(tx, id).await?;
-        copy_source(tx, &req, &name, attachment_id, &source.sha256).await?;
+        copy_source(
+            tx,
+            id,
+            false,
+            req.company,
+            &name,
+            attachment_id,
+            &source.sha256,
+        )
+        .await?;
         let bytes = attachments::read(tx, attachment_id, MAX_DOCUMENT_BYTES).await?;
         check_new_pdf(tx, &name, bytes).await?;
         Ok(form(id))
@@ -1088,16 +1206,6 @@ async fn prepare_request(
         &[&id, &template],
     )
     .await?;
-    for source in files {
-        let doc = copy_source(
-            tx,
-            &req,
-            &source.name,
-            source.attachment_id,
-            &source.source_sha256,
-        )
-        .await?;
-        replace_fields(tx, id, false, doc, source.fields).await?;
-    }
+    copy_files(tx, files, id, false, company).await?;
     Ok(id)
 }
