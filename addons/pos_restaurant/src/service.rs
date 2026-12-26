@@ -165,11 +165,12 @@ async fn active_checks(
 /// The next number after every one this shift has used: a finished takeaway, one that moved to a
 /// table or one that waits in the next shift does not free its number.
 async fn takeaway_name(tx: &mut Transaction, shift: &Records) -> Result<String> {
+    let register = config_id(tx, shift).await?;
     let used = privileged(shift)
         .records("pos.restaurant.check")?
         .search(
             tx,
-            &(Domain::field("config_id")?.eq(config_id(tx, shift).await?)
+            &(Domain::field("config_id")?.eq(register)
                 & Domain::field("session_id.state")?.ne("closed")
                 & Domain::field("name")?.like(TAKEAWAY)),
         )
