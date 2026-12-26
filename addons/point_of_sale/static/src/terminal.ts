@@ -126,6 +126,10 @@ function isRefusal(err: unknown): boolean {
     (err.kind === "validation" || err.kind === "permission");
 }
 
+function rewardRequest(card: MemberCardRecord, reward: MembershipRewardRecord): string {
+  return `redeem:${card.id}:reward:${reward.id}`;
+}
+
 /** A paid receipt of this device that the ERP has not accepted or refused yet. */
 function isWaiting(item: QueuedTransaction): boolean {
   return item.status === "queued" || item.status === "sending" || item.status === "unknown";
@@ -320,6 +324,8 @@ export async function terminal(
   let pendingRefund: RefundIntent | null = null;
   let refunding = false;
   let redeeming = false;
+  /** The requests of `sendOnce` that ERP has not answered yet, by name. */
+  const unanswered = new Set<string>();
 
   // Cash & Close state
   let cashEvents: PosCashEventRecord[] = [];
@@ -676,7 +682,11 @@ export async function terminal(
   async function sendOnce<T, R>(name: string, proposed: T, send: (request: T) => Promise<R>): Promise<R> {
     const partition = currentPartitionKey()!;
     const request = await storage.updateMeta<T>(partition, name, current => current ?? proposed) ?? proposed;
-    const forget = () => storage.updateMeta<T>(partition, name, () => null);
+    unanswered.add(name);
+    const forget = async () => {
+      await storage.updateMeta<T>(partition, name, () => null);
+      unanswered.delete(name);
+    };
     try {
       const answer = await send(request);
       await forget();
@@ -903,6 +913,18 @@ export async function terminal(
       partnerName: card.partner_id[1],
     }));
     announce(`Member attached: ${card.partner_id[1]}`);
+    void findUnansweredRewards(card);
+  }
+
+  /** A reload keeps the requests whose answer was lost, but not the list that marks their buttons. */
+  async function findUnansweredRewards(card: MemberCardRecord): Promise<void> {
+    const partition = currentPartitionKey()!;
+    for (const reward of programRewards) {
+      const name = rewardRequest(card, reward);
+      if (await storage.getMeta(partition, name) === null || disposed) continue;
+      unanswered.add(name);
+      render();
+    }
   }
 
   async function loadRegistersScreen(): Promise<void> {
@@ -968,6 +990,7 @@ export async function terminal(
     cashMoveAmount = "";
     cashMoveReason = "";
     pendingMovement = null;
+    unanswered.clear();
     pendingRefund = await storage.getMeta<RefundIntent>(pk, "refund");
 
     const sym = online ? await api.readCurrencySymbol(reg.currency_id[0], reg.company_id[0])
@@ -1439,7 +1462,7 @@ export async function terminal(
     const company = activeRegister.company_id[0];
     redeeming = true;
     try {
-      await sendOnce(`redeem:${card.id}:reward:${reward.id}`, `POS-RWD-${newRequestId().slice(0, 8)}`,
+      await sendOnce(rewardRequest(card, reward), `POS-RWD-${newRequestId().slice(0, 8)}`,
         reference => api.redeemReward(card.id, company, reference, reward.id, 1));
       env.notice(`Redeemed ${reward.name}.`);
       await refreshCardBalance(card, company);
@@ -2379,7 +2402,8 @@ export async function terminal(
         const rr = el("div", undefined, "pos-row-between");
         rr.append(
           el("span", `${rew.name} (${rew.points_cost} pts)`),
-          button(t("Redeem"), () => env.run(() => redeemReward(activeMemberCard!, rew)), "pos-btn pos-btn-sm"),
+          button(unanswered.has(rewardRequest(activeMemberCard, rew)) ? t("Send Redemption Again") : t("Redeem"),
+            () => env.run(() => redeemReward(activeMemberCard!, rew)), "pos-btn pos-btn-sm"),
         );
         redeemDetails.append(rr);
       }

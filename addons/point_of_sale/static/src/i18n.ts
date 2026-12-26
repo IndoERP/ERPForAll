@@ -133,6 +133,7 @@ const ID_CATALOG: Readonly<Record<string, string>> = {
   "Points to Voucher": "Poin ke Voucer",
   "Redeem Voucher": "Tukar Voucer",
   "Redeem": "Tukar",
+  "Send Redemption Again": "Kirim Ulang Penukaran",
   "Voucher issued from member points.": "Voucer berhasil diterbitkan dari poin member.",
   "Refresh Balance": "Segarkan Saldo",
   "Multiple products match \"{raw}\":": "Beberapa produk cocok dengan \"{raw}\":",

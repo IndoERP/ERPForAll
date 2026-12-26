@@ -866,11 +866,18 @@ test("a refused offline receipt shows its items and comes back as a cart, or is 
 
 test("a voucher bought with points shows its code and value, and a lost answer does not spend the points twice", async () => {
   const references: unknown[] = [];
+  const rewards: unknown[] = [];
   const shift = await openTestShift({
     alreadyOpen: true,
     memberService: true,
     rpc: (path, body) => {
-      if (path.endsWith("/membership.reward/search_read")) return Response.json([]);
+      if (path.endsWith("/membership.reward/search_read")) {
+        return Response.json([{ id: 4, name: "Tumbler", kind: "gift", points_cost: 50, quota: 0, consumed: 0 }]);
+      }
+      if (path.endsWith("/membership.card/redeem_reward_v1")) {
+        rewards.push(body["reference"]);
+        return rewards.length === 1 ? Response.json(78) : Response.json({}, { status: 503 });
+      }
       if (path.endsWith("/membership.card/refresh_balance_v1")) return Response.json("0");
       if (path.endsWith("/membership.card/redeem_voucher_v1")) {
         references.push(body["reference"]);
@@ -890,6 +897,8 @@ test("a voucher bought with points shows its code and value, and a lost answer d
     shift.findBtn("Redeem Voucher").click();
   };
   try {
+    // The answer to this reward was lost before the page was loaded again.
+    await shift.storage.putMeta(partition, "redeem:12:reward:4", "POS-RWD-earlier");
     await scan(shift, "v1");
     type(shift, "Find member card or customer…", "SAHABAT-0001");
     await press(shift, "Member");
@@ -910,6 +919,15 @@ test("a voucher bought with points shows its code and value, and a lost answer d
     // The cart of the customer is still there.
     await press(shift, "Next Transaction");
     expect(lines(shift)).toHaveLength(1);
+
+    // The button says when the next click repeats an earlier reward instead of taking points again.
+    await press(shift, "Send Redemption Again");
+    expect(rewards).toEqual(["POS-RWD-earlier"]);
+    [...shift.host.querySelectorAll("button")].find(b => b.textContent === "Redeem")!.click();
+    await expect(shift.flush()).rejects.toThrow();
+    expect(rewards).toHaveLength(2);
+    expect(rewards[1]).not.toBe("POS-RWD-earlier");
+    expect(shift.findBtn("Send Redemption Again").disabled).toBe(false);
   } finally {
     shift.handle.dispose();
   }
