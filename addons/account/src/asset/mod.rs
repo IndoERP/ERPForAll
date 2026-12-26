@@ -14,6 +14,25 @@ use crate::fiscal::calendar::{FiscalYearEnd, add_months};
 use crate::fiscal::settings::FiscalCalendar;
 use crate::moves::post_moves;
 
+/// What the board and the entries of an asset are built from: fixed once it is confirmed.
+const TERMS: [&str; 15] = [
+    "account_asset_id",
+    "account_depreciation_expense_id",
+    "account_depreciation_id",
+    "acquisition_date",
+    "asset_type",
+    "category_id",
+    "company_id",
+    "journal_id",
+    "method",
+    "method_number",
+    "method_period",
+    "method_progress_factor",
+    "original_value",
+    "prorata_temporis",
+    "salvage_value",
+];
+
 /// Installments that one click on a depreciation run posts, so that its transaction stays bounded.
 const MAX_LINES_PER_RUN: i64 = 500;
 
@@ -105,6 +124,33 @@ fn build_depreciation_schedule(
         });
     }
     Ok(rows)
+}
+
+/// Refuses, for a caller, a new record that is not a draft or that carries one of the `engine`
+/// fields; the defaults a form sends back (nothing, zero) pass.
+fn refuse_engine_values(
+    env: &Env,
+    vals_list: &[RawVals],
+    engine: &[&str],
+    message: &str,
+) -> Result<()> {
+    if env.su() {
+        return Ok(());
+    }
+    crate::moves::refuse_context_defaults(env, &["state"])?;
+    crate::moves::refuse_context_defaults(env, engine)?;
+    let draft = Cell::Str("draft".into());
+    for vals in vals_list {
+        if vals.get("state").is_some_and(|state| *state != draft)
+            || engine.iter().filter_map(|f| vals.get(f)).any(|value| {
+                !matches!(value, Cell::Null | Cell::Bool(false) | Cell::Int(0))
+                    && *value != Cell::Decimal(Decimal::ZERO)
+            })
+        {
+            return Err(Error::user(message));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn db(err: impl std::fmt::Display) -> Error {
@@ -748,6 +794,12 @@ impl AccountAsset {
                 "opening_depreciation",
             ],
         )?;
+        refuse_engine_values(
+            this.env(),
+            &vals_list,
+            &["disposal_date", "disposal_move_id"],
+            "A new asset is a draft that is not disposed of. Use Confirm and Dispose / Scrap to change that.",
+        )?;
         for vals in &mut vals_list {
             if vals.contains("history_board")
                 || vals.contains("opening_depreciation")
@@ -778,28 +830,11 @@ impl AccountAsset {
         {
             return Err(Error::user("The original depreciation board is permanent."));
         }
-        if [
-            "depreciation_line_ids",
-            "company_id",
-            "currency_id",
-            "original_value",
-            "salvage_value",
-            "acquisition_date",
-            "account_depreciation_id",
-            "account_depreciation_expense_id",
-            "account_asset_id",
-            "journal_id",
-            "asset_type",
-            "category_id",
-            "method",
-            "method_number",
-            "method_period",
-            "method_progress_factor",
-            "prorata_temporis",
-            "state",
-        ]
-        .iter()
-        .any(|f| vals.contains(f))
+        let terms = TERMS.iter().any(|f| vals.contains(f));
+        if terms
+            || ["depreciation_line_ids", "currency_id", "state"]
+                .iter()
+                .any(|f| vals.contains(f))
         {
             history::protect_assets(tx, &this.ids()).await?;
         }
@@ -823,9 +858,9 @@ impl AccountAsset {
                         "Settled, disposed, or closed assets cannot be modified.",
                     ));
                 }
-                if vals.contains("asset_type") && state != "draft" {
+                if terms && state != "draft" {
                     return Err(Error::user(
-                        "Asset Type cannot be changed after the asset has left Draft state.",
+                        "The type, class, value, dates, method, journal and accounts of an asset are fixed once it is confirmed. Its name, analytic assignment and disposal account can still change.",
                     ));
                 }
                 if dated && !matches!(state, "open" | "close") {
@@ -1116,7 +1151,9 @@ impl AccountAsset {
             v.insert("remaining_value".into(), Cell::Decimal(row.remaining));
             vals_list.push(v);
         }
+        // the caller's right to change the asset was checked above; nobody writes its board directly
         crate::moves::post::strip_default_context(asset.env())
+            .sudo(true)
             .records("account.asset.depreciation.line")?
             .create(tx, vals_list)
             .await?;
@@ -1832,6 +1869,22 @@ impl AccountAssetDepreciationRun {
             values.insert("cutoff_date".to_owned(), Value::Date(today));
         }
         Ok(values)
+    }
+
+    #[method(override)]
+    async fn create(
+        this: &RecordSet<AccountAssetDepreciationRun>,
+        tx: &mut Transaction,
+        vals_list: Vec<RawVals>,
+        sup: Super,
+    ) -> Result<Records> {
+        refuse_engine_values(
+            this.env(),
+            &vals_list,
+            &["entries_posted", "total_depreciation"],
+            "A new depreciation run is a draft without entries. Use Post Due Depreciations to post it.",
+        )?;
+        sup.call(tx, this.as_records(), (vals_list,)).await
     }
 
     #[method(override)]

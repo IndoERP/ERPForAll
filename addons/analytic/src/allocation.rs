@@ -383,6 +383,33 @@ impl AccountCostAllocationRun {
     }
 
     #[method(override)]
+    async fn create(
+        this: &RecordSet<AccountCostAllocationRun>,
+        tx: &mut Transaction,
+        vals_list: Vec<RawVals>,
+        sup: Super,
+    ) -> Result<Records> {
+        let env = this.env();
+        let executed = |vals: &RawVals| {
+            vals.get("state")
+                .is_some_and(|s| *s != Cell::Str("draft".into()))
+                || vals
+                    .get("total_allocated")
+                    .is_some_and(|total| !total.is_null() && *total != Cell::Decimal(Decimal::ZERO))
+        };
+        if !env.su()
+            && (env.context().contains("default_state")
+                || env.context().contains("default_total_allocated")
+                || vals_list.iter().any(executed))
+        {
+            return Err(Error::user(
+                "A new allocation run is a draft. Use Execute Allocation to post it.",
+            ));
+        }
+        sup.call(tx, this.as_records(), (vals_list,)).await
+    }
+
+    #[method(override)]
     async fn write(
         this: &RecordSet<AccountCostAllocationRun>,
         tx: &mut Transaction,

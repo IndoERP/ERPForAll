@@ -2548,6 +2548,21 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "reads the company-scoped boolean setting `purchase.receipt_reminder` when creating orders/vendors; callers need no settings group and only the boolean leaves",
     ),
     (
+        "account/asset/cip.rs::record_cip_lines_for_moves",
+        1,
+        "Records the CIP cost lines of entries being posted after checking the caller's write access to their CIP assets; every value comes from the posted journal items, with the default context stripped.",
+    ),
+    (
+        "account/asset/mod.rs::action_compute_depreciation_board",
+        1,
+        "Creates the draft installments of the one asset whose write access was checked and whose row was locked; dates and amounts are calculated from its stored terms, with the default context stripped.",
+    ),
+    (
+        "account/asset/settlement.rs::action_post_settlement",
+        1,
+        "Creates the receiver lines of the draft settlement whose write access was checked and whose row was locked, from its calculated shares, with the default context stripped.",
+    ),
+    (
         "account/budget/amendment.rs::action_approve",
         1,
         "invalidates/updates linked budget lines after checking caller write access and `account.group_account_manager` on the budget amendment inside a savepoint",

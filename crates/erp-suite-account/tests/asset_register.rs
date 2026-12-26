@@ -737,6 +737,265 @@ fn press_vals(company: i64, l: &Ledger, name: &str) -> RawVals {
 }
 
 #[test]
+fn an_accounting_user_changes_assets_through_their_actions_only() {
+    big_stack(accounting_user);
+}
+
+async fn accounting_user() {
+    let fx = installed().await;
+    let company = fx.company;
+    let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+    let l = ledger_accounts(&mut tx, company).await;
+    let result = account(&mut tx, company, "690000", "expense").await;
+    let building = category(&mut tx, company, &l, "CLS-BLDG", "normal").await;
+    let accounting = xml_id(&mut tx, "account", "group_account_user").await;
+    let clerk = user(&mut tx, "register.clerk", company, &[accounting]).await;
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let clerk = erp_sdk::UserId::new(clerk).unwrap();
+    let mut tx = fx.secured.begin(clerk).await.unwrap();
+    let env = tx.env().with_company(company).unwrap();
+    let model = |name: &str| env.records(name).unwrap();
+    let assets = model("account.asset");
+
+    // a new asset and a new run are drafts, whatever the call says
+    let run = |state: &str, entries: i32| {
+        RawVals::new()
+            .set_cell("name", text("January"))
+            .set_cell("company_id", Cell::Id(company))
+            .set_cell("cutoff_date", Cell::Date(d(2024, 1, 31)))
+            .set_cell("state", text(state))
+            .set_cell("entries_posted", Cell::Int(entries))
+    };
+    let vals = || press_vals(company, &l, "Press line");
+    let born_open = assets.with_context([("default_state", Value::str("open"))]);
+    let runs = model("account.asset.depreciation.run");
+    let allocations = model("account.cost.allocation.run");
+    let settlements = model("account.asset.settlement");
+    let allocation = || {
+        RawVals::new()
+            .set_cell("name", text("January"))
+            .set_cell("state", text("posted"))
+    };
+    for (records, vals, expected) in [
+        (
+            &assets,
+            vals().set_cell("state", text("open")),
+            "is a draft",
+        ),
+        (
+            &assets,
+            vals().set_cell("disposal_date", Cell::Date(d(2024, 2, 1))),
+            "is a draft",
+        ),
+        (&born_open, vals(), "default_state"),
+        (&runs, run("posted", 0), "is a draft"),
+        (&runs, run("draft", 7), "is a draft"),
+        (&allocations, allocation(), "is a draft"),
+        (
+            &settlements,
+            RawVals::new()
+                .set_cell("name", text("Never posted"))
+                .set_cell("state", text("posted")),
+            "is a draft",
+        ),
+    ] {
+        let error = tx
+            .savepoint(async |tx| records.create(tx, vec![vals]).await)
+            .await
+            .unwrap_err();
+        assert!(error.message().contains(expected), "{error}");
+    }
+
+    let press = assets
+        .create(&mut tx, vec![vals().set_cell("state", text("draft"))])
+        .await
+        .unwrap();
+    press
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("original_value", Cell::Decimal(num("1200"))),
+        )
+        .await
+        .unwrap();
+    press
+        .call::<(), ()>(&mut tx, "action_validate", ())
+        .await
+        .unwrap();
+    let january = runs.create(&mut tx, vec![run("draft", 0)]).await.unwrap();
+    january
+        .call::<(), ()>(&mut tx, "action_post_due_depreciations", ())
+        .await
+        .unwrap();
+    press
+        .call::<(), ()>(&mut tx, "action_post_next_depreciation", ())
+        .await
+        .unwrap();
+
+    // the terms of a running asset are fixed; its name and its disposal account are not
+    for (field, value) in [
+        ("original_value", Cell::Decimal(num("2000"))),
+        ("account_asset_id", Cell::Id(l.cip)),
+        ("method_number", Cell::Int(3)),
+        ("state", text("draft")),
+    ] {
+        tx.savepoint(async |tx| press.write(tx, RawVals::new().set_cell(field, value)).await)
+            .await
+            .expect_err(field);
+    }
+    press
+        .write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("name", text("Press line 1"))
+                .set_cell("account_disposal_gain_loss_id", Cell::Id(result)),
+        )
+        .await
+        .unwrap();
+
+    // the lines of the asset ledgers are written by the actions alone
+    let posted = tx
+        .query(
+            "SELECT id::int8 FROM account_asset_depreciation_line \
+             WHERE asset_id = $1 AND state = 'posted' ORDER BY id LIMIT 1",
+            &[&press.int().unwrap()],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    let posted = model("account.asset.depreciation.line")
+        .browse([posted])
+        .unwrap();
+    // also with elevated rights a posted installment stays as it is
+    for line in [&posted, &posted.with_env(env.sudo(true))] {
+        tx.savepoint(async |tx| line.unlink(tx).await)
+            .await
+            .unwrap_err();
+        tx.savepoint(async |tx| {
+            line.write(
+                tx,
+                RawVals::new().set_cell("amount", Cell::Decimal(Decimal::ZERO)),
+            )
+            .await
+        })
+        .await
+        .unwrap_err();
+    }
+    let project = assets
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", text("Wing B"))
+                    .set_cell("asset_type", text("cip"))
+                    .set_cell("acquisition_date", Cell::Date(d(2024, 2, 1)))
+                    .set_cell("journal_id", Cell::Id(l.journal))
+                    .set_cell("account_asset_id", Cell::Id(l.cip))
+                    .set_cell("company_id", Cell::Id(company)),
+            ],
+        )
+        .await
+        .unwrap();
+    let project_id = project.int().unwrap();
+    tx.savepoint(async |tx| {
+        model("account.asset.cip.line")
+            .create(
+                tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("asset_id", Cell::Id(project_id))
+                        .set_cell("date", Cell::Date(d(2024, 2, 1)))
+                        .set_cell("name", text("Never booked"))
+                        .set_cell("amount", Cell::Decimal(num("100"))),
+                ],
+            )
+            .await
+    })
+    .await
+    .unwrap_err();
+
+    // the same user still books, settles and reverses a project and undoes a depreciation
+    project
+        .call::<(), ()>(&mut tx, "action_validate", ())
+        .await
+        .unwrap();
+    entry(
+        &mut tx,
+        company,
+        l.journal,
+        d(2024, 3, 10),
+        &[(l.cip, "300"), (l.bank, "-300")],
+        Some(project_id),
+        true,
+    )
+    .await;
+    model("account.asset.settlement.rule")
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("asset_id", Cell::Id(project_id))
+                    .set_cell("name", text("Wing B structure"))
+                    .set_cell("receiver_type", text("new_asset"))
+                    .set_cell("percentage", Cell::Decimal(num("100")))
+                    .set_cell("target_category_id", Cell::Id(building)),
+            ],
+        )
+        .await
+        .unwrap();
+    let settlement = settlements
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", text("Capitalization"))
+                    .set_cell("cip_asset_id", Cell::Id(project_id))
+                    .set_cell("settlement_date", Cell::Date(d(2024, 4, 1)))
+                    .set_cell("settlement_mode", text("full")),
+            ],
+        )
+        .await
+        .unwrap();
+    settlement
+        .call::<(), ()>(&mut tx, "action_post_settlement", ())
+        .await
+        .unwrap();
+    assert_eq!(
+        settlement.related(&mut tx, "line_ids").await.unwrap().len(),
+        1
+    );
+    assert_eq!(balance_of(&mut tx, l.fixed).await, num("300"));
+    settlement
+        .call::<(), ()>(&mut tx, "action_reverse_settlement", ())
+        .await
+        .unwrap();
+    assert_eq!(balance_of(&mut tx, l.fixed).await, Decimal::ZERO);
+    press
+        .call::<(), ()>(&mut tx, "action_undo_last_depreciation", ())
+        .await
+        .unwrap();
+    entry(
+        &mut tx,
+        company,
+        l.journal,
+        d(2024, 1, 1),
+        &[(l.fixed, "1200"), (l.bank, "-1200")],
+        None,
+        true,
+    )
+    .await;
+    let accum = balance_of(&mut tx, l.accum).await;
+    assert_eq!(accum, num("-100"));
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    // the register follows the ledger: one installment and no project cost settled
+    let (total, _) = register(&fx, "2024-12-31").await;
+    assert_eq!(total, [num("1500"), Decimal::ZERO, num("100"), num("1400")]);
+}
+
+#[test]
 fn a_new_asset_gets_one_board_that_a_rebuild_keeps() {
     big_stack(one_board);
 }

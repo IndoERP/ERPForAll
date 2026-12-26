@@ -2,6 +2,7 @@
 //! Construction in Progress (CIP / Asset Under Construction) cost accumulation ledger
 //! (`account.asset.cip.line`) hooked automatically into journal entry posting and reset.
 
+use erp_sdk::Operation;
 use erp_sdk::prelude::*;
 
 use super::db;
@@ -216,6 +217,12 @@ pub async fn record_cip_lines_for_moves(
     }
     let clean_env = crate::moves::post::strip_default_context(env);
     clean_env
+        .records("account.asset")?
+        .browse(touched_assets)?
+        .check_access(tx, Operation::Write)
+        .await?;
+    clean_env
+        .sudo(true)
         .records("account.asset.cip.line")?
         .create(tx, vals_list)
         .await?;

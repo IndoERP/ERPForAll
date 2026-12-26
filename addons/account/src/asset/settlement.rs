@@ -356,6 +356,22 @@ impl AccountAssetSettlement {
     }
 
     #[method(override)]
+    async fn create(
+        this: &RecordSet<AccountAssetSettlement>,
+        tx: &mut Transaction,
+        vals_list: Vec<RawVals>,
+        sup: Super,
+    ) -> Result<Records> {
+        super::refuse_engine_values(
+            this.env(),
+            &vals_list,
+            &["total_settled", "move_id", "reversal_move_id"],
+            "A new CIP settlement is a draft without a journal entry. Use Execute Settlement to post it.",
+        )?;
+        sup.call(tx, this.as_records(), (vals_list,)).await
+    }
+
+    #[method(override)]
     async fn write(
         this: &RecordSet<AccountAssetSettlement>,
         tx: &mut Transaction,
@@ -830,7 +846,9 @@ impl AccountAssetSettlement {
         post_moves(tx, &env.records("account.move")?.browse([move_id])?).await?;
 
         if !settle_line_vals.is_empty() {
-            env.records("account.asset.settlement.line")?
+            // the caller's right to change the settlement was checked above
+            env.sudo(true)
+                .records("account.asset.settlement.line")?
                 .create(tx, settle_line_vals)
                 .await?;
         }

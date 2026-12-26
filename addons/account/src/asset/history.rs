@@ -449,9 +449,6 @@ async fn adopt(
         .browse(mids.iter().copied())?
         .check_access(tx, Operation::Write)
         .await?;
-    env.records("account.asset.depreciation.line")?
-        .check_access(tx, Operation::Create)
-        .await?;
     if tx
         .query(
             include_str!("history_checks.sql"),
@@ -604,8 +601,8 @@ impl AccountAssetDepreciationLine {
 }
 
 async fn protect_lines(tx: &mut Transaction, lines: &Records) -> Result<()> {
-    if !tx.query("SELECT 1 FROM account_asset_depreciation_line WHERE id=ANY($1) AND history_ref IS NOT NULL LIMIT 1",&[&lines.ids()]).await?.is_empty() {
-        return Err(Error::user("Issued depreciation installments cannot be edited or deleted."));
+    if !tx.query("SELECT 1 FROM account_asset_depreciation_line WHERE id=ANY($1) AND (history_ref IS NOT NULL OR state='posted') LIMIT 1",&[&lines.ids()]).await?.is_empty() {
+        return Err(Error::user("Posted or issued depreciation installments cannot be edited or deleted."));
     }
     Ok(())
 }
