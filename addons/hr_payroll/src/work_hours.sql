@@ -14,12 +14,18 @@ WITH periods AS (
       FROM periods p CROSS JOIN LATERAL
            generate_series(p.first::timestamp,p.last::timestamp,interval '1 day') d(day)
 ), scheduled AS (
-    SELECT p.id,sum(i.end_minute-i.start_minute)::numeric/60 AS hours,count(DISTINCT d.day) AS days
-      FROM periods p JOIN days d ON d.id=p.id
-      JOIN hr_leave_interval i ON i.schedule_id=p.schedule AND i.weekday=extract(isodow FROM d.day)
-     WHERE NOT EXISTS (SELECT 1 FROM hr_leave_holiday h WHERE h.company_id=$1 AND h.day=d.day
-                          AND (h.location_id IS NULL OR h.location_id=p.work_location_id))
-     GROUP BY p.id
+    -- Assigned shifts replace the weekly pattern on the local dates they cover, as for leave.
+    SELECT t.id,sum(t.minutes)::numeric/60 AS hours,count(*) AS days
+      FROM (SELECT d.id,coalesce(
+                (SELECT sum(extract(epoch FROM least(s.end_at,d.utc_end)-greatest(s.start_at,d.utc_start)))/60
+                   FROM hr_employee_shift s
+                  WHERE s.employee_id=d.employee_id AND s.start_at<d.utc_end AND s.end_at>d.utc_start),
+                (SELECT sum(i.end_minute-i.start_minute) FROM hr_leave_interval i
+                  WHERE i.schedule_id=p.schedule AND i.weekday=extract(isodow FROM d.day))) AS minutes
+              FROM periods p JOIN days d ON d.id=p.id
+             WHERE NOT EXISTS (SELECT 1 FROM hr_leave_holiday h WHERE h.company_id=$1 AND h.day=d.day
+                                  AND (h.location_id IS NULL OR h.location_id=p.work_location_id))) t
+     WHERE t.minutes>0 GROUP BY t.id
 ), attendance_days AS (
     SELECT d.id,d.day,
            sum(extract(epoch FROM least(a.check_out,d.utc_end)-greatest(a.check_in,d.utc_start))) AS seconds,

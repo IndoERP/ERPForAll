@@ -439,7 +439,9 @@ async fn check() {
     .await;
     // The leave addon has its own approval tests. Seed the persisted upstream slots here so
     // payroll independently checks accepted versus pending leave and clipped local-date hours.
-    tx.execute("UPDATE hr_employee SET work_schedule_id=(SELECT res_id FROM ir_model_data WHERE module='hr_leave' AND name='office_schedule') WHERE user_id=$1 AND company_id=$2", &[&own,&company]).await.unwrap();
+    tx.execute("UPDATE hr_employee SET work_schedule_id=(SELECT res_id FROM ir_model_data WHERE module='hr_leave' AND name='office_schedule') WHERE company_id=$1 AND (user_id=$2 OR name='My colleague')", &[&company,&own]).await.unwrap();
+    // The colleague works a 3 hour shift on a Wednesday and one of 2 hours on a Saturday.
+    tx.execute("INSERT INTO hr_employee_shift(name,employee_id,company_id,start_at,end_at) SELECT 'Short shift',e.id,e.company_id,s.start_at,s.end_at FROM hr_employee e CROSS JOIN (VALUES ('2026-01-07 01:00'::timestamp,'2026-01-07 04:00'::timestamp),('2026-01-10 01:00','2026-01-10 03:00')) s(start_at,end_at) WHERE e.company_id=$1 AND e.name='My colleague'", &[&company]).await.unwrap();
     tx.execute("INSERT INTO hr_attendance(employee_id,company_id,revision,check_in,check_out) SELECT id,company_id,1,'2025-12-31 16:00'::timestamp,'2025-12-31 19:00'::timestamp FROM hr_employee WHERE user_id=$1", &[&own]).await.unwrap();
     for (label, state) in [
         ("Frozen approved hours", "approved"),
@@ -558,23 +560,31 @@ async fn check() {
         .unwrap()
         .get(0);
     assert_eq!(leaked, 0);
-    let slip = tx
-        .env()
-        .records("hr.payslip")
-        .unwrap()
-        .search(
-            &mut tx,
-            &(erp_sdk::Domain::condition("employee_id.user_id", erp_sdk::Operator::Eq, own)
-                .unwrap()
-                & erp_sdk::Domain::condition("run_id", erp_sdk::Operator::Eq, approved).unwrap()),
-        )
-        .await
-        .unwrap();
-    let Cell::Str(context) = slip.cell(&mut tx, "calculation_context").await.unwrap() else {
-        panic!("the slip has no calculation context");
+    let hours = async |tx: &mut Transaction, person: &str| -> Value {
+        let slip = tx
+            .env()
+            .records("hr.payslip")
+            .unwrap()
+            .search(
+                tx,
+                &(erp_sdk::Domain::condition("employee_id.name", erp_sdk::Operator::Eq, person)
+                    .unwrap()
+                    & erp_sdk::Domain::condition("run_id", erp_sdk::Operator::Eq, approved)
+                        .unwrap()),
+            )
+            .await
+            .unwrap();
+        let Cell::Str(context) = slip.cell(tx, "calculation_context").await.unwrap() else {
+            panic!("the slip has no calculation context");
+        };
+        serde_json::from_str(&context).unwrap()
     };
-    let totals: Value = serde_json::from_str(&context).unwrap();
+    let totals = hours(&mut tx, "My employee").await;
     assert_eq!(totals["contract_values"]["BONUS"], "150.12345678");
+    let check = |totals: &Value, key: &str, n: i64| {
+        let value = Decimal::from_str_exact(totals[key].as_str().unwrap()).unwrap();
+        assert_eq!(value, Decimal::from(n), "{key}");
+    };
     for (key, n) in [
         ("scheduled_days", 22),
         ("scheduled_hours", 176),
@@ -582,9 +592,12 @@ async fn check() {
         ("worked_hours", 2),
         ("leave_hours", 2),
     ] {
-        let value = Decimal::from_str_exact(totals[key].as_str().unwrap()).unwrap();
-        assert_eq!(value, Decimal::from(n), "{key}");
+        check(&totals, key, n);
     }
+    // 21 office days of 8 hours, the shift instead of the Wednesday, and the Saturday shift
+    let totals = hours(&mut tx, "My colleague").await;
+    check(&totals, "scheduled_days", 23);
+    check(&totals, "scheduled_hours", 173);
     let runs = tx.env().records("hr.payslip.run").unwrap();
     runs.browse([approved])
         .unwrap()
