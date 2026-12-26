@@ -179,6 +179,28 @@ impl Office<'_> {
         document
     }
 
+    /// Take a PDF out of a request or a template.
+    pub async fn remove_pdf(
+        &self,
+        user: i64,
+        model: &str,
+        owner: i64,
+        document: i64,
+    ) -> Result<()> {
+        let mut tx = self.begin(user, &[self.company]).await;
+        let records = tx.env().records(model)?.browse([owner])?;
+        let done: Result<()> = records
+            .call(&mut tx, "erp_remove_document", (document,))
+            .await;
+        match done {
+            Ok(()) => tx.commit().await,
+            Err(error) => {
+                tx.rollback().await?;
+                Err(error)
+            }
+        }
+    }
+
     /// Duplicate a record as `user`.
     pub async fn duplicate(&self, user: i64, model: &str, id: i64) -> Result<i64> {
         let mut tx = self.begin(user, &[self.company]).await;
@@ -568,6 +590,50 @@ pub(super) async fn filing_waits_for_its_folder(office: &Office<'_>) {
     drop(tx);
     Uploader::flush_outcomes().await;
     office.prepare(request, &[address]).await;
+    // Its signed copy is filed as that of the document, so the document's own PDF has to stay.
+    let own: i64 = row!(
+        office,
+        "SELECT id::bigint FROM sign_document WHERE request_id=$1",
+        request
+    )
+    .get(0);
+    let twin = office
+        .add_pdf(
+            office.sender,
+            "sign.request",
+            request,
+            "Twin.pdf",
+            ORIGINAL_PDF,
+        )
+        .await;
+    let other = office
+        .add_pdf(
+            office.sender,
+            "sign.request",
+            request,
+            "Other contract.pdf",
+            ARCHIVE_PDF,
+        )
+        .await;
+    office
+        .remove_pdf(office.sender, "sign.request", request, twin)
+        .await
+        .unwrap();
+    let error = office
+        .remove_pdf(office.clerk, "sign.request", request, own)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Access);
+    let error = office
+        .remove_pdf(office.sender, "sign.request", request, own)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Validation);
+    assert!(error.to_string().contains("delete this draft"), "{error}");
+    office
+        .remove_pdf(office.sender, "sign.request", request, other)
+        .await
+        .unwrap();
     let set_active = async |active: bool| {
         let mut tx = office.begin(office.sender, &company).await;
         let folders = tx.env().records("documents.folder").unwrap();
@@ -738,6 +804,7 @@ pub(super) async fn a_wrong_pdf_leaves_a_draft_and_a_template(office: &Office<'_
             "sign.request",
             request,
             "Internal margin.pdf",
+            ORIGINAL_PDF,
         )
         .await;
     let file: i64 = row!(
@@ -746,30 +813,18 @@ pub(super) async fn a_wrong_pdf_leaves_a_draft_and_a_template(office: &Office<'_
         wrong
     )
     .get(0);
-    let remove = async |model: &str, user: i64, owner: i64, document: i64| {
-        let mut tx = office.begin(user, &[office.company]).await;
-        let records = tx.env().records(model).unwrap().browse([owner]).unwrap();
-        let done: Result<()> = records
-            .call(&mut tx, "erp_remove_document", (document,))
-            .await;
-        match done {
-            Ok(()) => tx.commit().await,
-            Err(error) => {
-                tx.rollback().await.unwrap();
-                Err(error)
-            }
-        }
-    };
     for (user, owner, kind) in [
         (office.sender, other, ErrorKind::Access),
         (office.clerk, request, ErrorKind::Access),
     ] {
-        let error = remove("sign.request", user, owner, wrong)
+        let error = office
+            .remove_pdf(user, "sign.request", owner, wrong)
             .await
             .unwrap_err();
         assert_eq!(error.kind(), kind);
     }
-    remove("sign.request", office.sender, request, wrong)
+    office
+        .remove_pdf(office.sender, "sign.request", request, wrong)
         .await
         .unwrap();
     let left = row!(
@@ -781,18 +836,26 @@ pub(super) async fn a_wrong_pdf_leaves_a_draft_and_a_template(office: &Office<'_
     );
     assert_eq!(left.get::<_, Vec<i64>>(0), [kept]);
     assert_eq!(left.get::<_, i64>(1), 0);
-    let error = remove("sign.request", office.sender, request, kept)
+    let error = office
+        .remove_pdf(office.sender, "sign.request", request, kept)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("Add the right one first"));
     let second = office
-        .add_pdf(office.sender, "sign.request", request, "Appendix.pdf")
+        .add_pdf(
+            office.sender,
+            "sign.request",
+            request,
+            "Appendix.pdf",
+            ORIGINAL_PDF,
+        )
         .await;
     office
         .press(office.sender, &[office.company], request, "action_send")
         .await
         .unwrap();
-    let error = remove("sign.request", office.sender, request, second)
+    let error = office
+        .remove_pdf(office.sender, "sign.request", request, second)
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Validation);
@@ -818,10 +881,22 @@ pub(super) async fn a_wrong_pdf_leaves_a_draft_and_a_template(office: &Office<'_
     tx.commit().await.unwrap();
     drop(tx);
     let contract = office
-        .add_pdf(office.admin, "sign.template", template, "Contract.pdf")
+        .add_pdf(
+            office.admin,
+            "sign.template",
+            template,
+            "Contract.pdf",
+            ORIGINAL_PDF,
+        )
         .await;
     let old = office
-        .add_pdf(office.admin, "sign.template", template, "Terms 2025.pdf")
+        .add_pdf(
+            office.admin,
+            "sign.template",
+            template,
+            "Terms 2025.pdf",
+            ORIGINAL_PDF,
+        )
         .await;
     let mut tx = office.begin(office.admin, &[office.company]).await;
     let records = tx.env().records("sign.template").unwrap();
@@ -836,7 +911,8 @@ pub(super) async fn a_wrong_pdf_leaves_a_draft_and_a_template(office: &Office<'_
     let Cellular::Json(prepared) = prepared else {
         panic!("expected the request form")
     };
-    remove("sign.template", office.admin, template, old)
+    office
+        .remove_pdf(office.admin, "sign.template", template, old)
         .await
         .unwrap();
     let copy = office
