@@ -8,7 +8,7 @@ kind: "task"
 module: "account_reporting"
 version: "next"
 lang: "id"
-source_hash: "2983444584f17a3e857b5f5bff304348c9109988f07b1b2c737bfc0c57fea9e1"
+source_hash: "c049de317ec437f23acfbc108cdab9964c894da03b70dbd5cad5cee39ea8f302"
 models: []
 rpc: []
 spec_ids: []
@@ -40,7 +40,7 @@ Buka **Accounting → More → Reporting** untuk mengakses seluruh laporan keuan
 | **Cash Flow Statement (Arus Kas)** | Arus kas operasi, investasi, dan pendanaan yang cocok dengan saldo Kas & Bank |
 | **Partner Ledger (Buku Pembantu Mitra)** | Rincian piutang dan utang dikelompokkan per pelanggan dan pemasok |
 | **Aged Receivable / Aged Payable** | Saldo piutang dan utang terbuka dikelompokkan berdasarkan umur jatuh tempo |
-| **Tax Report (Laporan Pajak)** | Dasar pengenaan pajak dan nominal pajak per kode pajak untuk pelaporan |
+| **Tax Report (Laporan Pajak)** | Buka **Sales Tax Base** atau **Purchase Tax Base** untuk melihat dasar pengenaan tiap pajak, termasuk tarif nol. Baris yang dikenai dua pajak muncul di keduanya dan hanya dihitung sekali dalam total dasar pengenaan. **Net Tax by Group** memisahkan PPN dari pajak lain. |
 | **Executive Summary** | Ringkasan KPI keuangan utama (kas, profitabilitas, rasio neraca) |
 | **Invoice Analysis / Posted Journal Activity** | Analisis pivot, grafik, dan daftar faktur serta aktivitas jurnal |
 

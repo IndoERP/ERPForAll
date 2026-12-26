@@ -39,7 +39,7 @@ Open **Accounting → More → Reporting** to access the complete statutory and 
 | **Cash Flow Statement** | Operating, Investing, and Financing cash movements reconciled to Bank & Cash balances |
 | **Partner Ledger** | Detailed receivable and payable ledger grouped by customer and vendor |
 | **Aged Receivable / Aged Payable** | Open customer and vendor balances bucketed by overdue aging intervals |
-| **Tax Report** | Net tax base and tax amounts grouped by tax code for statutory filing |
+| **Tax Report** | Expand **Sales Tax Base** or **Purchase Tax Base** for the posted base per tax, including zero rates. An item with two taxes appears under both, but counts once in the base total. **Net Tax by Group** separates VAT from other taxes. |
 | **Executive Summary** | High-level KPIs (cash, profitability, balance sheet ratios) |
 | **Invoice Analysis / Posted Journal Activity** | Pivot, graph, and list analysis of invoices and posted ledger activity |
 

@@ -1523,6 +1523,27 @@ fn invoice_analysis_and_tax_report_read_company_currency_journal_items() {
             },
         )
         .await;
+        let zero = percent_tax(&mut tx, f.company, "Exempt", "sale", sale_tax_account).await;
+        write(
+            &mut tx,
+            "account.tax",
+            zero,
+            RawVals::new().set_cell("amount", Cell::Decimal(Decimal::ZERO)),
+        )
+        .await;
+        document(
+            &mut tx,
+            f.company,
+            Document {
+                move_type: "out_invoice",
+                partner: f.books.customer,
+                journal: sales,
+                currency: None,
+                price: "80",
+                taxes: &[zero],
+            },
+        )
+        .await;
         let member = document(
             &mut tx,
             f.company,
@@ -1550,6 +1571,31 @@ fn invoice_analysis_and_tax_report_read_company_currency_journal_items() {
         assert_eq!(cells(&output, "Sales Taxes")[2], tax);
         assert_eq!(cells(&output, "Other Taxes")[2], other);
         assert_eq!(cells(&output, "Net Tax Payable")[2], tax + other);
+        assert_eq!(cells(&output, "Sales Tax Base")[3], untaxed + num("80"));
+        let mut read = reader_orm.begin(f.reader).await.unwrap();
+        let bases = runtime::report_expand(
+            &read.env(),
+            &mut read,
+            &options(report),
+            &format!("root~reporting.report~{report}|line:SALES_BASE~~"),
+            0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(cells(&bases, "Exempt")[3], num("80"));
+        assert_eq!(cells(&bases, "Sales 10")[3], untaxed);
+        let groups = runtime::report_expand(
+            &read.env(),
+            &mut read,
+            &options(report),
+            &format!("root~reporting.report~{report}|line:BY_GROUP~~"),
+            0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(cells(&groups, "Sales 10")[2], tax);
+        assert_eq!(cells(&groups, "Member 10")[2], other);
+        read.commit().await.unwrap();
     });
 }
 

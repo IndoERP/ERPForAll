@@ -795,19 +795,34 @@ fn check_line(
                     .model(&first.model)
                     .ok_or_else(|| format!("model '{}' does not exist.", first.model))?;
                 for name in &line.groupby {
-                    let ty = &spec
-                        .field(name)
-                        .ok_or_else(|| {
-                            format!(
-                                "line {code}: {} has no field {name} to group by.",
-                                first.model
-                            )
-                        })?
-                        .ty;
+                    // The ORM groups a related value through a many2one, and a
+                    // many2many by each linked record. Keep a multi-valued key at
+                    // one level so a second join cannot multiply contributions.
+                    let field = match name.split_once('.') {
+                        None => spec.field(name),
+                        Some((link, leaf)) => spec
+                            .field(link)
+                            .filter(|f| f.ty.type_name() == "many2one")
+                            .and_then(|f| f.ty.comodel())
+                            .and_then(|model| env.registry().model(model))
+                            .and_then(|model| model.field(leaf))
+                            .filter(|f| f.ty.type_name() == "many2one"),
+                    }
+                    .ok_or_else(|| {
+                        format!(
+                            "line {code}: {} has no field {name} to group by.",
+                            first.model
+                        )
+                    })?;
+                    let ty = &field.ty;
                     let kind = ty.type_name();
-                    if !matches!(kind, "many2one" | "char" | "selection" | "integer") {
+                    if !matches!(kind, "many2one" | "char" | "selection" | "integer")
+                        && !(kind == "many2many"
+                            && line.groupby.len() == 1
+                            && natives(line).next().is_none())
+                    {
                         return Err(format!(
-                            "line {code}: {name} is a {kind} field; groups are by many2one, char, selection or integer fields."
+                            "line {code}: {name} is a {kind} field. Use a many2one, char, selection, integer or a single many2many grouping on aggregate expressions."
                         ));
                     }
                     group.push(GroupField {
