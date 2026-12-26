@@ -331,6 +331,9 @@
               <field name="total_nci_profit" readonly="1"/>
             </group>
           </group>
+          <group string="Check Before Locking" invisible="not review_notes">
+            <field name="review_notes" nolabel="1" readonly="1"/>
+          </group>
           <notebook>
             <page string="Consolidation Ledger (All Posting Levels)" name="lines">
               <field name="line_ids" readonly="1"/>

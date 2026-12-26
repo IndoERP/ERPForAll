@@ -32,6 +32,7 @@ When your organization operates a holding company and one or more subsidiariesâ€
 2. Define the group header:
    * **Group Name & Code**: Identify the reporting group (for example, `Holding Consolidated Group`).
    * **Reporting Currency**: The functional currency in which consolidated statements are presented.
+   * **IC Variance Tolerance**: The largest difference between two companies with which a run can be locked. The default is 0.
 3. On the **Entities** tab, add the parent and each subsidiary with:
    * **Consolidation Method**: *Full Consolidation* (controlled subsidiaries), *Proportional*, or *Equity Method*.
    * **Ownership Percentage**: Used automatically to calculate **Non-Controlling Interest (NCI)** when ownership is below 100%.
@@ -47,7 +48,11 @@ When your organization operates a holding company and one or more subsidiariesâ€
    * **Intercompany (IC) Elimination**: Matches and eliminates intercompany receivables/payables, revenues/expenses, and internal balances across group members.
    * **Non-Controlling Interest (NCI)**: Separates minority share of subsidiary net income and equity based on ownership percentage.
    * **Automatic Balance Verification**: Confirms **Total Consolidated Assets = Total Consolidated Liabilities & Equity** (`Diff $0.00`).
-4. Review the **Totals**, **Verification**, and **Consolidation Ledger** tabs, then confirm/lock the consolidation run once audited.
+4. Review the totals, the verification and the **Consolidation Ledger**.
+5. Settle what **Check Before Locking** lists. When two companies booked the same deal differently, the run finishes and shows the difference, but it cannot be locked while the difference exceeds the **IC Variance Tolerance**:
+   * An invoice or a bill is missing: post it and execute the run again.
+   * The buyer put the goods in stock or booked a fixed asset, or a subsidiary paid a dividend to the holding: on the **Top-Side Manual Adjustments** tab, post an adjustment that debits **Intercompany Elimination Variance**. Credit **Cost of Revenue** for goods that were sold on, the asset item for goods in stock and fixed assets, or **Retained Earnings & Reserves** for a dividend. Execute the run again.
+6. Lock the run once it is audited.
 
 ![A Consolidation Run summarizes group Assets, Liabilities & Equity, Net Profit, balance verification ($0.00 difference), and consolidation ledger entries.](../assets/user-manual/accounting/consolidation-run.webp)
 
@@ -66,5 +71,5 @@ Open **Accounting â†’ More â†’ Consolidation** to review group-level outputs:
 ## Troubleshooting Consolidation Reports
 
 * **Report Shows "No data for these filters"**: Check the **Period** filter at the top of **Consolidated Balance Sheet** or **IC Reconciliation Matrix**â€”if the default filter is set to **Today**, switch it to **This year** or the exact date range covered by your completed **Consolidation Run**.
-* **Intercompany Imbalance in IC Matrix**: Open the **IC Reconciliation Matrix**, identify which two entities have an unmatched receivable/payable or revenue/expense pair, verify whether one subsidiary has an unposted draft invoice/bill, post it, and re-run consolidation.
+* **Intercompany Imbalance in IC Matrix**: Open the **IC Reconciliation Matrix**, identify which two entities have an unmatched receivable/payable or revenue/expense pair, verify whether one subsidiary has an unposted draft invoice/bill, post it, and re-run consolidation. The matrix has every difference as soon as the run is executed; the tolerance is checked when you lock it.
 * **Unmapped Local Account**: If a subsidiary posts to a newly added local account, map that account to its target **Group FS Chart** line inside the Consolidation Group before re-running the period consolidation.

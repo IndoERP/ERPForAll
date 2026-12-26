@@ -78,6 +78,85 @@ pub fn pair_ic_balances_inc(
     Ok((matched, variance))
 }
 
+/// The intercompany differences of an executed run that exceed the tolerance, unless its posted
+/// adjustments against the variance item explain them. Each pair and kind counts by itself: a
+/// missing bill leaves a receivable and a revenue that cancel out on the variance item.
+async fn open_ic_differences(
+    tx: &mut Transaction,
+    run_id: i64,
+    tolerance: Decimal,
+) -> Result<Option<String>> {
+    let pairs = tx
+        .query(
+            "SELECT a.name::text, b.name::text, p.kind, p.variance \
+             FROM ( \
+                 SELECT CASE WHEN f.ic_role IN ('ic_receivable', 'ic_payable') \
+                             THEN 'receivables and payables' ELSE 'revenue and cost' END AS kind, \
+                        CASE WHEN f.ic_role IN ('ic_receivable', 'ic_revenue') \
+                             THEN l.company_id ELSE l.trading_partner_company_id END AS seller, \
+                        CASE WHEN f.ic_role IN ('ic_receivable', 'ic_revenue') \
+                             THEN l.trading_partner_company_id ELSE l.company_id END AS buyer, \
+                        SUM(l.group_amount) AS variance \
+                 FROM account_consolidation_line l \
+                 JOIN account_consolidation_account f ON f.id = l.consolidation_account_id \
+                 WHERE l.run_id = $1 AND l.posting_level = '00_translated' \
+                   AND l.trading_partner_company_id IS NOT NULL \
+                   AND f.ic_role IN ('ic_receivable', 'ic_payable', 'ic_revenue', 'ic_expense') \
+                 GROUP BY 1, 2, 3 \
+             ) p \
+             JOIN res_company a ON a.id = p.seller \
+             JOIN res_company b ON b.id = p.buyer \
+             WHERE abs(p.variance) > $2 \
+             ORDER BY a.name, b.name, p.kind",
+            &[&run_id, &tolerance],
+        )
+        .await?;
+    let (mut debit, mut credit) = (Decimal::ZERO, Decimal::ZERO);
+    let mut listed = Vec::with_capacity(pairs.len());
+    for row in pairs {
+        let (seller, buyer): (String, String) =
+            (row.try_get(0).map_err(db)?, row.try_get(1).map_err(db)?);
+        let kind: String = row.try_get(2).map_err(db)?;
+        let variance: Decimal = row.try_get(3).map_err(db)?;
+        if variance > Decimal::ZERO {
+            debit += variance;
+        } else {
+            credit -= variance;
+        }
+        listed.push(format!(
+            "{seller} and {buyer} differ by {} in {kind}",
+            variance.abs().normalize()
+        ));
+    }
+    let adjusted = tx
+        .query(
+            "SELECT COALESCE(SUM(GREATEST(l.group_amount, 0)), 0), \
+                    COALESCE(SUM(GREATEST(-l.group_amount, 0)), 0) \
+             FROM account_consolidation_line l \
+             JOIN account_consolidation_account f ON f.id = l.consolidation_account_id \
+             WHERE l.run_id = $1 AND l.posting_level = '10_manual_adjustment' \
+               AND f.ic_role = 'ic_variance'",
+            &[&run_id],
+        )
+        .await?;
+    let adjusted = adjusted
+        .first()
+        .ok_or_else(|| Error::invariant("Missing aggregation row for variance adjustments."))?;
+    // A credit on the variance item clears a debit difference and the other way round.
+    let debit = debit - adjusted.try_get::<_, Decimal>(1).map_err(db)?;
+    let credit = credit - adjusted.try_get::<_, Decimal>(0).map_err(db)?;
+    if debit <= tolerance && credit <= tolerance {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "{}. Not explained by adjustments: {}. Post the missing documents, or explain the \
+         difference with an adjustment against Intercompany Elimination Variance. Then execute \
+         the run again.",
+        listed.join("; "),
+        (debit.max(Decimal::ZERO) + credit.max(Decimal::ZERO)).normalize()
+    )))
+}
+
 /// `account.consolidation.run`: persisted, auditable group financial consolidation run for a
 /// Consolidation Group and reporting period.
 #[model(
@@ -186,6 +265,9 @@ pub struct AccountConsolidationRun {
         string = "Group Net Profit"
     )]
     pub group_net_profit: Decimal,
+    /// What the last execution could not settle by itself, for the accountant to check.
+    #[field(text, readonly = true, copy = false, string = "Check Before Locking")]
+    pub review_notes: Option<Arc<str>>,
     /// Top-side manual consolidation journal adjustments attached to this run.
     #[field(
         one2many,
@@ -1057,11 +1139,6 @@ impl AccountConsolidationRun {
                 .copied()
                 .unwrap_or((ic_ap_fs_id.unwrap_or(ic_var_fs_id), Decimal::ZERO));
             let (matched, variance) = pair_ic_balances_inc(ar_net, ap_net, group_inc)?;
-            if variance.abs() > ic_tolerance {
-                return Err(Error::user(format!(
-                    "Intercompany AR/AP variance between company {creditor_co} and company {debtor_co} ({variance}) exceeds IC Variance Tolerance ({ic_tolerance})."
-                )));
-            }
             if !matched.is_zero() {
                 // Eliminate AR (credit = -matched) & AP (debit = +matched)
                 out_lines.push(OutLine {
@@ -1088,7 +1165,7 @@ impl AccountConsolidationRun {
                 });
             }
             if !variance.is_zero() {
-                // Eliminate remaining within-tolerance IC balance to explicit IC Elimination Variance
+                // Move the unmatched balance to IC Elimination Variance; locking checks its size.
                 let ar_rem = quantize_inc(ar_net - matched, group_inc)?;
                 let ap_rem = quantize_inc(ap_net - matched, group_inc)?;
                 if !ar_rem.is_zero() {
@@ -1168,11 +1245,6 @@ impl AccountConsolidationRun {
                 .copied()
                 .unwrap_or((ic_exp_fs_id.unwrap_or(ic_var_fs_id), Decimal::ZERO));
             let (matched, variance) = pair_ic_balances_inc(exp_net, rev_net, group_inc)?;
-            if variance.abs() > ic_tolerance {
-                return Err(Error::user(format!(
-                    "Intercompany Revenue/Expense variance between seller company {seller_co} and buyer company {buyer_co} ({variance}) exceeds IC Variance Tolerance ({ic_tolerance})."
-                )));
-            }
             if !matched.is_zero() {
                 // Eliminate IC Revenue (debit = +matched) & IC Expense (credit = -matched)
                 out_lines.push(OutLine {
@@ -1638,6 +1710,10 @@ impl AccountConsolidationRun {
                 .create(tx, vals_list)
                 .await?;
         }
+        tx.flush().await?;
+        let review_notes = open_ic_differences(tx, run_id, ic_tolerance)
+            .await?
+            .map(|open| format!("Intercompany differences exceed the tolerance: {open}"));
 
         let total_liabilities_equity = quantize_inc(-total_liab_eq_signed, group_inc)?;
         let total_assets = quantize_inc(total_assets, group_inc)?;
@@ -1653,7 +1729,7 @@ impl AccountConsolidationRun {
                 "UPDATE account_consolidation_run \
                  SET state = 'executed', total_assets = $2, total_liabilities_equity = $3, \
                      balance_check_diff = $4, total_cta = $5, total_nci_equity = $6, \
-                     total_nci_profit = $7, group_net_profit = $8, \
+                     total_nci_profit = $7, group_net_profit = $8, review_notes = $10, \
                      write_uid = $9, write_date = now() AT TIME ZONE 'UTC' \
                  WHERE id = $1 AND state <> 'locked'",
                 &[
@@ -1666,6 +1742,7 @@ impl AccountConsolidationRun {
                     &total_nci_profit,
                     &group_net_profit,
                     &uid,
+                    &review_notes,
                 ],
             )
             .await?;
@@ -1685,6 +1762,7 @@ impl AccountConsolidationRun {
                 "total_nci_equity",
                 "total_nci_profit",
                 "group_net_profit",
+                "review_notes",
                 "line_ids",
             ]),
         )
@@ -1705,8 +1783,11 @@ impl AccountConsolidationRun {
         let id = run.as_records().ids()[0];
         let rows = tx
             .query(
-                "SELECT group_id::int8, state::text, COALESCE(balance_check_diff, 0) \
-                 FROM account_consolidation_run WHERE id = $1 FOR UPDATE",
+                "SELECT r.group_id::int8, r.state::text, COALESCE(r.balance_check_diff, 0), \
+                        COALESCE(g.ic_tolerance, 0) \
+                 FROM account_consolidation_run r \
+                 JOIN account_consolidation_group g ON g.id = r.group_id \
+                 WHERE r.id = $1 FOR UPDATE OF r",
                 &[&id],
             )
             .await?;
@@ -1725,6 +1806,13 @@ impl AccountConsolidationRun {
         if !diff.is_zero() {
             return Err(Error::user(format!(
                 "Cannot lock consolidation run: Consolidated Balance Sheet is out of balance by {diff}."
+            )));
+        }
+        let tolerance: Decimal = row.try_get(3).map_err(db)?;
+        if let Some(open) = open_ic_differences(tx, id, tolerance).await? {
+            return Err(Error::user(format!(
+                "Cannot lock consolidation run: intercompany differences exceed the tolerance of {}. {open}",
+                tolerance.normalize()
             )));
         }
         let uid = run.env().uid();

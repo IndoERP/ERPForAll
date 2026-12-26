@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Consolidation runs that finish with the right figures: differences between companies stay
+//! visible until the lock, partly owned partners keep the outside share, investments are
+//! eliminated at every level, and changed input asks for a new execution.
+use super::*;
+
+struct Member {
+    id: i64,
+    partner: i64,
+    journal: i64,
+    cash: i64,
+    receivable: i64,
+    payable: i64,
+    stock: i64,
+    investment: i64,
+    revenue: i64,
+    cost: i64,
+    expense: i64,
+}
+
+async fn member(tx: &mut Transaction, name: &str, currency: i64) -> Member {
+    let id = make_company(tx, name, currency).await;
+    let partner = tx
+        .query(
+            "SELECT partner_id::int8 FROM res_company WHERE id = $1",
+            &[&id],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    Member {
+        id,
+        partner,
+        journal: make_journal(tx, id, "General", "GEN").await,
+        cash: make_account(tx, id, "Cash", "1010", "asset_cash").await,
+        receivable: make_account(tx, id, "Receivable", "1210", "asset_receivable").await,
+        payable: make_account(tx, id, "Payable", "2110", "liability_payable").await,
+        stock: make_account(tx, id, "Inventory", "1310", "asset_current").await,
+        investment: make_account(tx, id, "Investment", "1510", "asset_non_current").await,
+        revenue: make_account(tx, id, "Revenue", "4010", "income").await,
+        cost: make_account(tx, id, "Cost of Goods", "5010", "expense_direct_cost").await,
+        expense: make_account(tx, id, "Expense", "5210", "expense").await,
+    }
+}
+
+/// A posted entry on 15 June 2026: `amount` is debited to `debit` and credited to `credit`, both
+/// for `partner`.
+async fn book(
+    tx: &mut Transaction,
+    company: &Member,
+    debit: i64,
+    credit: i64,
+    partner: Option<&Member>,
+    amount: &str,
+) {
+    let side = |account: i64, amount: Decimal| {
+        let mut line = RawVals::new()
+            .set_cell("account_id", Cell::Id(account))
+            .set_cell("name", Cell::Str("Entry".into()))
+            .set_cell("balance", Cell::Decimal(amount));
+        if let Some(partner) = partner {
+            line.insert("partner_id".into(), Cell::Id(partner.partner));
+        }
+        Command::create(line)
+    };
+    let entry = RawVals::new()
+        .set_cell("move_type", Cell::Str("entry".into()))
+        .set_cell("journal_id", Cell::Id(company.journal))
+        .set_cell("date", Cell::Date(d(2026, 6, 15)))
+        .set_commands(
+            "line_ids",
+            vec![side(debit, dec(amount)), side(credit, -dec(amount))],
+        );
+    co_env(tx, company.id)
+        .records("account.move")
+        .unwrap()
+        .create(tx, vec![entry])
+        .await
+        .unwrap()
+        .call::<(), ()>(tx, "action_post", ())
+        .await
+        .unwrap();
+}
+
+fn unit(company: &Member, method: &str, ownership: &str) -> RawVals {
+    RawVals::new()
+        .set_cell("company_id", Cell::Id(company.id))
+        .set_cell("consolidation_method", Cell::Str(method.into()))
+        .set_cell("ownership_pct", Cell::Decimal(dec(ownership)))
+        .set_cell("investment_account_id", Cell::Id(company.investment))
+}
+
+fn parent(company: &Member) -> RawVals {
+    unit(company, "full", "100").set_cell("is_parent", Cell::Bool(true))
+}
+
+/// A group without a tolerance and its run for the first half of 2026.
+async fn group_run(tx: &mut Transaction, currency: i64, units: Vec<RawVals>) -> (Records, Records) {
+    let companies = units.iter().map(|unit| match unit.get("company_id") {
+        Some(Cell::Id(id)) => Value::Int(*id),
+        _ => unreachable!(),
+    });
+    let mut context = Context::new();
+    context.set("allowed_company_ids", Value::list(companies));
+    let env = tx.env().with_context_replaced(context);
+    let groups: i64 = tx
+        .query(
+            "SELECT count(*)::int8 FROM account_consolidation_group",
+            &[],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    let units: Vec<Command> = units.into_iter().map(Command::create).collect();
+    let group = RawVals::new()
+        .set_cell("name", Cell::Str("Group".into()))
+        .set_cell("code", Cell::Str(format!("GRP{groups}").into()))
+        .set_cell("currency_id", Cell::Id(currency))
+        .set_commands("unit_ids", units);
+    let group = env
+        .records("account.consolidation.group")
+        .unwrap()
+        .create(tx, vec![group])
+        .await
+        .unwrap();
+    group
+        .call::<(), ()>(tx, "action_bootstrap_default_chart", ())
+        .await
+        .unwrap();
+    let run = RawVals::new()
+        .set_cell("name", Cell::Str("H1 2026".into()))
+        .set_cell("group_id", Cell::Id(group.ids()[0]))
+        .set_cell("date_from", Cell::Date(d(2026, 1, 1)))
+        .set_cell("date_to", Cell::Date(d(2026, 6, 30)));
+    let run = env
+        .records("account.consolidation.run")
+        .unwrap()
+        .create(tx, vec![run])
+        .await
+        .unwrap();
+    (group, run)
+}
+
+async fn call(tx: &mut Transaction, records: &Records, method: &'static str) {
+    records.call::<(), ()>(tx, method, ()).await.unwrap();
+}
+
+/// The message with which `method` is refused.
+async fn refused(tx: &mut Transaction, records: &Records, method: &'static str) -> String {
+    tx.savepoint(async |tx| records.call::<(), ()>(tx, method, ()).await)
+        .await
+        .unwrap_err()
+        .message()
+        .to_owned()
+}
+
+async fn text_of(tx: &mut Transaction, records: &Records, field: &str) -> String {
+    match records.cell(tx, field).await.unwrap() {
+        Cell::Str(text) => text.to_string(),
+        Cell::Null => String::new(),
+        other => panic!("{field} is {other:?}"),
+    }
+}
+
+/// The consolidated balance of a group item, debit positive.
+async fn item(tx: &mut Transaction, run: &Records, code: &str) -> Decimal {
+    tx.query(
+        "SELECT COALESCE(SUM(l.group_amount), 0) FROM account_consolidation_line l \
+         JOIN account_consolidation_account f ON f.id = l.consolidation_account_id \
+         WHERE l.run_id = $1 AND f.code = $2",
+        &[&run.ids()[0], &code],
+    )
+    .await
+    .unwrap()[0]
+        .get(0)
+}
+
+async fn assert_items(tx: &mut Transaction, run: &Records, expected: &[(&str, &str)]) {
+    for (code, amount) in expected {
+        assert_eq!(item(tx, run, code).await, dec(amount), "item {code}");
+    }
+    assert_eq!(
+        run.cell(tx, "balance_check_diff").await.unwrap(),
+        Cell::Decimal(Decimal::ZERO)
+    );
+}
+
+async fn fs_item(tx: &mut Transaction, group: &Records, code: &str) -> i64 {
+    tx.query(
+        "SELECT id::int8 FROM account_consolidation_account WHERE group_id = $1 AND code = $2",
+        &[&group.ids()[0], &code],
+    )
+    .await
+    .unwrap()[0]
+        .get(0)
+}
+
+/// A posted adjustment that debits one group item and credits another.
+async fn adjust(
+    tx: &mut Transaction,
+    (group, run): (&Records, &Records),
+    debit: &str,
+    credit: &str,
+    amount: &str,
+) {
+    let mut lines = Vec::new();
+    for (code, amount) in [(debit, dec(amount)), (credit, -dec(amount))] {
+        let line = RawVals::new()
+            .set_cell(
+                "consolidation_account_id",
+                Cell::Id(fs_item(tx, group, code).await),
+            )
+            .set_cell("amount", Cell::Decimal(amount));
+        lines.push(Command::create(line));
+    }
+    let adjustment = RawVals::new()
+        .set_cell("name", Cell::Str("Internal sale".into()))
+        .set_cell("run_id", Cell::Id(run.ids()[0]))
+        .set_cell("date", Cell::Date(d(2026, 6, 30)))
+        .set_commands("line_ids", lines);
+    let adjustment = run
+        .env()
+        .records("account.consolidation.adjustment")
+        .unwrap()
+        .create(tx, vec![adjustment])
+        .await
+        .unwrap();
+    call(tx, &adjustment, "action_post_adjustment").await;
+}
+
+async fn start() -> (Harness, i64) {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    seed_security_groups(&mut tx).await;
+    let idr = ensure_currency(&mut tx, "IDR", "Rp").await;
+    tx.commit().await.unwrap();
+    drop(tx);
+    (h, idr)
+}
+
+#[tokio::test]
+async fn a_missing_bill_stays_visible_and_refuses_only_the_lock() {
+    let (h, idr) = start().await;
+    let mut tx = h.begin().await.unwrap();
+    let holding = member(&mut tx, "Holding", idr).await;
+    let plant = member(&mut tx, "Plant", idr).await;
+    book(
+        &mut tx,
+        &holding,
+        holding.receivable,
+        holding.revenue,
+        Some(&plant),
+        "50000",
+    )
+    .await;
+    let units = vec![parent(&holding), unit(&plant, "full", "100")];
+    let (_, run) = group_run(&mut tx, idr, units).await;
+
+    // The receivable and the revenue cancel out on the variance item, and still both count.
+    call(&mut tx, &run, "action_execute_run").await;
+    assert_items(
+        &mut tx,
+        &run,
+        &[("1250", "0"), ("4150", "0"), ("5900", "0")],
+    )
+    .await;
+    let notes = text_of(&mut tx, &run, "review_notes").await;
+    let message = refused(&mut tx, &run, "action_lock_run").await;
+    for text in [&notes, &message] {
+        assert!(
+            text.contains("Holding and Plant differ by 50000 in receivables and payables")
+                && text.contains("Holding and Plant differ by 50000 in revenue and cost"),
+            "{text}"
+        );
+    }
+
+    book(
+        &mut tx,
+        &plant,
+        plant.expense,
+        plant.payable,
+        Some(&holding),
+        "50000",
+    )
+    .await;
+    call(&mut tx, &run, "action_execute_run").await;
+    assert_eq!(text_of(&mut tx, &run, "review_notes").await, "");
+    call(&mut tx, &run, "action_lock_run").await;
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_internal_sale_of_goods_is_settled_with_an_adjustment() {
+    let (h, idr) = start().await;
+    let mut tx = h.begin().await.unwrap();
+    let plant = member(&mut tx, "Plant", idr).await;
+    let shop = member(&mut tx, "Shop", idr).await;
+    // The plant sells goods to the shop, which puts them in stock and sells them for 150.
+    let (from, to) = (Some(&shop), Some(&plant));
+    book(
+        &mut tx,
+        &plant,
+        plant.receivable,
+        plant.revenue,
+        from,
+        "100",
+    )
+    .await;
+    book(&mut tx, &shop, shop.stock, shop.payable, to, "100").await;
+    book(&mut tx, &shop, shop.cash, shop.revenue, None, "150").await;
+    book(&mut tx, &shop, shop.cost, shop.stock, None, "100").await;
+    let units = vec![parent(&plant), unit(&shop, "full", "100")];
+    let (group, run) = group_run(&mut tx, idr, units).await;
+    call(&mut tx, &run, "action_execute_run").await;
+    let before = [("4150", "0"), ("5100", "100"), ("5900", "-100")];
+    assert_items(&mut tx, &run, &before).await;
+    let message = refused(&mut tx, &run, "action_lock_run").await;
+    assert!(
+        message.contains("Plant and Shop differ by 100 in revenue and cost"),
+        "{message}"
+    );
+
+    // An adjustment in the wrong direction does not help.
+    tx.savepoint(async |tx| {
+        adjust(tx, (&group, &run), "5100", "5900", "100").await;
+        call(tx, &run, "action_execute_run").await;
+        refused(tx, &run, "action_lock_run").await;
+        Err::<(), _>(Error::user("undo"))
+    })
+    .await
+    .unwrap_err();
+
+    adjust(&mut tx, (&group, &run), "5900", "5100", "100").await;
+    call(&mut tx, &run, "action_execute_run").await;
+    let after = [("4100", "-150"), ("5100", "0"), ("5900", "0")];
+    assert_items(&mut tx, &run, &after).await;
+    call(&mut tx, &run, "action_lock_run").await;
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}

@@ -2787,6 +2787,9 @@ mod recurring_plan;
 #[path = "controlling_consolidation_multicompany/recurring_origin.rs"]
 mod recurring_origin;
 
+#[path = "controlling_consolidation_multicompany/consolidation_runs.rs"]
+mod consolidation_runs;
+
 #[tokio::test]
 async fn budget_impact_repeats_without_consumption_and_post_checks_the_latest_balance() {
     let h = harness().await;
