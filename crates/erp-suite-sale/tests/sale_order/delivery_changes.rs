@@ -1122,3 +1122,72 @@ fn goods_added_to_a_service_order_need_a_known_warehouse() {
         sale.finish().await;
     });
 }
+
+#[test]
+fn a_discount_goes_with_the_goods_that_were_sent_and_kept() {
+    use crate::discounts::{amount, bill, nothing_to_bill};
+    run(async {
+        let sale = Sale::confirmed("ship_only").await;
+        let mut tx = sale.inventory().await;
+        let env = tx.env().clone();
+        crate::lines::invoice_chart(&mut tx, &env, sale.company).await;
+        let goods = sale.record(&tx, "product.product", sale.goods);
+        let policy = RawVals::new().set_cell("invoice_policy", Cell::Str("delivery".into()));
+        write(&mut tx, &goods, policy).await.unwrap();
+        let order = sale.record(&tx, "sale.order", sale.order);
+        let priced = |quantity: i64, price: i64| {
+            RawVals::new()
+                .set_cell("product_uom_qty", units(quantity))
+                .set_cell("price_unit", units(price))
+                .set_commands("tax_ids", [Command::clear()])
+        };
+        let vals = RawVals::new().set_commands(
+            "order_line",
+            [
+                Command::update(id(sale.line), priced(4, 100)),
+                Command::create(priced(1, -40).set_cell("name", Cell::Str("Rebate".into()))),
+            ],
+        );
+        write(&mut tx, &order, vals).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // Three of four pieces go out and the customer does not wait for the last one.
+        sale.stock(sale.goods, 3).await;
+        let sent = sale.deliveries().await[0];
+        sale.ship(sent).await;
+        let mut tx = sale.inventory().await;
+        let rest: i64 = tx
+            .query(
+                "SELECT id FROM stock_picking WHERE backorder_id=$1",
+                &[&sent],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let rest = sale.record(&tx, "stock.picking", rest);
+        act(&mut tx, &rest, "action_cancel").await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        for (returned, kind, untaxed) in [(0, "out_invoice", 270), (2, "out_refund", 180)] {
+            if returned > 0 {
+                sale.take_back(sent, returned).await;
+            }
+            let mut tx = sale.inventory().await;
+            let order = sale.record(&tx, "sale.order", sale.order);
+            assert_eq!(text(&mut tx, &order, "invoice_status").await, "to invoice");
+            let document = bill(&mut tx, &order).await;
+            assert_eq!(text(&mut tx, &document, "move_type").await, kind);
+            assert_eq!(
+                amount(&mut tx, &document, "amount_untaxed").await,
+                Decimal::from(untaxed)
+            );
+            // the part of the pieces that did not go out, or came back, stays off for good
+            assert_eq!(text(&mut tx, &order, "invoice_status").await, "invoiced");
+            nothing_to_bill(&mut tx, &order).await;
+            tx.commit().await.unwrap();
+        }
+        sale.finish().await;
+    });
+}

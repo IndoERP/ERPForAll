@@ -185,10 +185,11 @@ source to `stock_move`, refuses manual edits on linked lines and notifies depend
 fields in the same transaction. Existing linked transfers are refreshed when upgrading
 `sale_stock` to 1.1. A manual service line retains its normal delivery entry.
 
-Discount lines are billed with the goods: on the first invoice that stays positive with them. They
-come back with returned goods as soon as the lines that stay billed cost less than the discount. When
-the returned goods cost less than the discount too, the draft is an invoice for the difference. An
-order whose goods all wait for delivery has nothing to invoice.
+A discount line goes with the goods: each invoice and credit note brings its billed quantity to the
+billed part of the goods with the same taxes, or of all goods when none has them, rounded down to the
+precision of quantities. A tenth of the goods bills a tenth of the discount, and a return credits the
+goods less their part of it. An order whose goods all wait for delivery has nothing to invoice. What
+is left of a discount does not keep an order open when the rest of the goods was cancelled or returned.
 
 A coupon line (`loyalty_code` is set) gives its points back to its card once: when the last line of that
 coupon is deleted or set to quantity 0, or when its order is cancelled or deleted. Its quantity takes
