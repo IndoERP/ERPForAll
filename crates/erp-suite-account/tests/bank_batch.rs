@@ -50,6 +50,11 @@ fn a_cancelled_payment_leaves_its_draft_batch() {
     accounting::big_stack(cancel_in_a_batch);
 }
 
+#[test]
+fn a_wrong_bank_match_is_undone_and_the_transaction_matched_again() {
+    accounting::big_stack(undo_a_bank_match);
+}
+
 /// A bank journal of `company` whose payments wait on the clearing account, if there is one.
 async fn bank(
     tx: &mut Transaction,
@@ -1011,6 +1016,302 @@ async fn match_registered_payments() {
         error.message()
     );
     tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+/// An accountant takes back the match of a bank transaction with the wrong invoice, a counterpart
+/// account, a payment and a batch; the ledger keeps what is matched again.
+async fn undo_a_bank_match() {
+    use accounting::*;
+    let (db, orm) = install().await;
+    let mut tx = orm.begin(erp_orm::SUPERUSER_ID).await.unwrap();
+    let company = main_company(&mut tx).await;
+    tx.commit().await.unwrap();
+    periods(&orm, company).await;
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, erp_orm::SUPERUSER_ID)
+        .await
+        .unwrap();
+    let b = books(&mut tx, company).await;
+    let clearing = account(&mut tx, company, "108000", "asset_current").await;
+    tx.env()
+        .records("account.account")
+        .unwrap()
+        .browse([clearing])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("reconcile", Cell::Bool(true)),
+        )
+        .await
+        .unwrap();
+    let (journal, cash) = bank(&mut tx, company, "UNDO", None, Some(clearing)).await;
+    let january = d(2024, 1, 10);
+    let day = d(2024, 2, 10);
+    let other = partner(&mut tx, "Another customer").await;
+    let wrong = posted_invoice(&mut tx, &b, "out_invoice", b.customer, "100", january).await;
+    let right = posted_invoice(&mut tx, &b, "out_invoice", other, "100", january).await;
+    let system = xml_id(&mut tx, "base", "group_system").await;
+    user(&mut tx, "bank-undo-admin", company, &[system]).await;
+    let accounting = xml_id(&mut tx, "account", "group_account_user").await;
+    let readonly = xml_id(&mut tx, "account", "group_account_readonly").await;
+    let accountant = user(&mut tx, "bank-undo-accountant", company, &[accounting]).await;
+    let reader = user(&mut tx, "bank-undo-reader", company, &[readonly]).await;
+    tx.commit().await.unwrap();
+    let policy = policy_orm(&db, &orm).await;
+    let mut tx = policy
+        .begin(erp_orm::UserId::new(accountant).unwrap())
+        .await
+        .unwrap();
+    let env = tx.env().with_company(company).unwrap();
+    let documents = env.records("account.move").unwrap();
+    let wrong = documents.browse(wrong.ids()).unwrap();
+    let right = documents.browse(right.ids()).unwrap();
+    let statement = env
+        .records("account.bank.statement")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", text("UNDO/1"))
+                    .set_cell("date", Cell::Date(day))
+                    .set_cell("journal_id", Cell::Id(journal))
+                    .set_cell("balance_end_real", Cell::Decimal(num("100"))),
+            ],
+        )
+        .await
+        .unwrap();
+    let transaction =
+        async |tx: &mut Transaction, amount: &str, field: &'static str, id: i64| -> Records {
+            let vals = row(day, "Transfer", amount)
+                .set_cell("journal_id", Cell::Id(journal))
+                .set_cell(field, Cell::Id(id));
+            env.records("account.bank.statement.line")
+                .unwrap()
+                .create(tx, vec![vals])
+                .await
+                .unwrap()
+        };
+    let refused = async |record: &Records, tx: &mut Transaction, method, part: &str| {
+        let error = try_call(record, tx, method).await.unwrap_err();
+        assert!(error.message().contains(part), "{}", error.message());
+    };
+
+    // The money of another customer was matched with the wrong invoice.
+    let line = transaction(&mut tx, "100", "matched_move_id", wrong.ids()[0]).await;
+    refused(
+        &line,
+        &mut tx,
+        "action_unreconcile_line",
+        "is not reconciled",
+    )
+    .await;
+    let place = RawVals::new().set_cell("statement_id", Cell::Id(statement.ids()[0]));
+    write(&line, &mut tx, place).await.unwrap();
+    try_call(&line, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(string(&wrong, &mut tx, "payment_state").await, "paid");
+    let first = line.related(&mut tx, "move_id").await.unwrap();
+    let error = first
+        .call::<_, Value>(&mut tx, "action_reverse", ())
+        .await
+        .unwrap_err();
+    assert!(
+        error.message().contains("Undo Reconciliation"),
+        "{}",
+        error.message()
+    );
+    assert_eq!(string(&statement, &mut tx, "state").await, "posted");
+    refused(
+        &line,
+        &mut tx,
+        "action_unreconcile_line",
+        "Reopen the statement",
+    )
+    .await;
+    tx.execute(
+        "UPDATE account_bank_statement SET state = 'open' WHERE id = $1",
+        &[&statement.ids()[0]],
+    )
+    .await
+    .unwrap();
+    tx.invalidate_all().await.unwrap();
+    try_call(&line, &mut tx, "action_unreconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(string(&wrong, &mut tx, "payment_state").await, "not_paid");
+    assert_eq!(
+        decimal(&wrong, &mut tx, "amount_residual").await,
+        num("100")
+    );
+    assert_eq!(account_balance(&mut tx, cash).await, num("0"));
+    for field in [
+        "move_id",
+        "matched_move_id",
+        "partner_id",
+        "counterpart_account_id",
+    ] {
+        assert_eq!(
+            line.cell(&mut tx, field).await.unwrap(),
+            Cell::Null,
+            "{field}"
+        );
+    }
+    assert_eq!(
+        line.cell(&mut tx, "is_reconciled").await.unwrap(),
+        Cell::Bool(false)
+    );
+    assert_eq!(
+        statement.cell(&mut tx, "unreconciled_count").await.unwrap(),
+        Cell::Int(1)
+    );
+    let reversal: Date = tx
+        .query(
+            "SELECT date FROM account_move WHERE full_reversal_of_id = $1 AND state = 'posted'",
+            &[&first.ids()[0]],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(reversal, day, "the bank account is right on every day");
+    let choose = RawVals::new().set_cell("matched_move_id", Cell::Id(right.ids()[0]));
+    write(&line, &mut tx, choose).await.unwrap();
+    try_call(&line, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(string(&right, &mut tx, "payment_state").await, "paid");
+    assert_eq!(string(&wrong, &mut tx, "payment_state").await, "not_paid");
+    assert_eq!(account_balance(&mut tx, cash).await, num("100"));
+    assert_eq!(unsettled_items(&mut tx, b.receivable).await, 1);
+
+    // A charge booked to an account keeps the account, so a wrong one is just replaced.
+    let fee = transaction(&mut tx, "-5", "counterpart_account_id", b.income).await;
+    try_call(&fee, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    let revenue = account_balance(&mut tx, b.income).await;
+    try_call(&fee, &mut tx, "action_unreconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(account_balance(&mut tx, b.income).await, revenue - num("5"));
+    assert_eq!(
+        fee.cell(&mut tx, "counterpart_account_id").await.unwrap(),
+        Cell::Id(b.income)
+    );
+
+    // A payment is free again after its bank transaction, and only then can it be undone.
+    let payment = async |tx: &mut Transaction, amount: &str| -> Records {
+        let payment = env
+            .records("account.payment")
+            .unwrap()
+            .create(
+                tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("date", Cell::Date(january))
+                        .set_cell("journal_id", Cell::Id(journal))
+                        .set_cell("partner_id", Cell::Id(b.customer))
+                        .set_cell("amount", Cell::Decimal(num(amount))),
+                ],
+            )
+            .await
+            .unwrap();
+        try_call(&payment, tx, "action_post").await.unwrap();
+        payment
+    };
+    let single = payment(&mut tx, "70").await;
+    let receipt = transaction(&mut tx, "70", "matched_payment_id", single.ids()[0]).await;
+    try_call(&receipt, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    refused(&single, &mut tx, "action_undo", "Undo Reconciliation").await;
+    try_call(&receipt, &mut tx, "action_unreconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(
+        single.cell(&mut tx, "is_matched").await.unwrap(),
+        Cell::Bool(false)
+    );
+    assert_eq!(account_balance(&mut tx, clearing).await, num("70"));
+    try_call(&single, &mut tx, "action_undo").await.unwrap();
+    assert_eq!(string(&single, &mut tx, "state").await, "canceled");
+    assert_eq!(account_balance(&mut tx, clearing).await, num("0"));
+    assert_eq!(unsettled_items(&mut tx, clearing).await, 0);
+
+    // A batch is sent again and can meet another transaction.
+    let batch = env
+        .records("account.batch.payment")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("date", Cell::Date(january))
+                    .set_cell("journal_id", Cell::Id(journal))
+                    .set_cell("batch_type", text("inbound")),
+            ],
+        )
+        .await
+        .unwrap();
+    for amount in ["20", "30"] {
+        let member = payment(&mut tx, amount).await;
+        let join = RawVals::new().set_cell("batch_payment_id", Cell::Id(batch.ids()[0]));
+        write(&member, &mut tx, join).await.unwrap();
+    }
+    try_call(&batch, &mut tx, "validate_batch").await.unwrap();
+    for _ in 0..2 {
+        let deposit = transaction(&mut tx, "50", "matched_batch_id", batch.ids()[0]).await;
+        try_call(&deposit, &mut tx, "action_reconcile_line")
+            .await
+            .unwrap();
+        assert_eq!(string(&batch, &mut tx, "state").await, "reconciled");
+        assert_eq!(account_balance(&mut tx, clearing).await, num("0"));
+        try_call(&deposit, &mut tx, "action_unreconcile_line")
+            .await
+            .unwrap();
+        assert_eq!(string(&batch, &mut tx, "state").await, "sent");
+        assert_eq!(account_balance(&mut tx, clearing).await, num("50"));
+        deposit.unlink(&mut tx).await.unwrap();
+    }
+    let served = erp_addon_web::metadata_test_support::test_get_views(
+        &env,
+        &mut tx,
+        "account.bank.statement.line",
+        vec![Value::list([Value::False, Value::str("form")])],
+        32 * 1024 * 1024,
+    )
+    .await
+    .unwrap();
+    assert!(
+        erp_sdk::serde_json::to_string(&served)
+            .unwrap()
+            .contains("action_unreconcile_line")
+    );
+    let ids = line.ids();
+    tx.commit().await.unwrap();
+    let mut tx = policy
+        .begin(erp_orm::UserId::new(reader).unwrap())
+        .await
+        .unwrap();
+    let theirs = tx
+        .env()
+        .records("account.bank.statement.line")
+        .unwrap()
+        .browse(ids)
+        .unwrap();
+    let error = try_call(&theirs, &mut tx, "action_unreconcile_line")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.kind(),
+        erp_sdk::ErrorKind::Access,
+        "{}",
+        error.message()
+    );
+    tx.rollback().await.unwrap();
+    drop(policy);
     drop(orm);
     db.cleanup().await.unwrap();
 }
