@@ -1215,3 +1215,72 @@ fn a_released_order_that_will_not_be_made_is_cancelled_once_its_postings_are_rev
         }
     });
 }
+
+#[test]
+fn a_production_transfer_is_reversed_on_its_order_and_not_with_a_stock_return() {
+    common::run(|| async {
+        let plant = plant().await;
+        let mut tx = plant.begin().await;
+        let [syrup, _] = plant.inputs;
+        let bom = plant
+            .bill(&mut tx, 1, &[(syrup, "2", "variable", "backflush")], None)
+            .await;
+        let order = plant.draft(&mut tx, &bom, "10").await;
+        order
+            .call::<(), ()>(&mut tx, "action_release", ())
+            .await
+            .unwrap();
+        let receipt = post(&mut tx, &order, "produce", plant.output, "10", None, None)
+            .await
+            .unwrap();
+        let scrap = post(
+            &mut tx,
+            &order,
+            "scrap",
+            syrup,
+            "1",
+            None,
+            Some("Leaking can"),
+        )
+        .await
+        .unwrap();
+        for event in order.related(&mut tx, "event_ids").await.unwrap().iter() {
+            let transfer = event.related(&mut tx, "picking_id").await.unwrap();
+            let returned = tx
+                .savepoint(async |tx| {
+                    transfer
+                        .call::<(), erp_fields::Value>(tx, "action_return", ())
+                        .await
+                })
+                .await;
+            let shown = transfer.cell(&mut tx, "show_return").await.unwrap();
+            if event.int().unwrap() == scrap {
+                assert_eq!(shown, Cell::Bool(true));
+                returned.unwrap();
+            } else {
+                assert_eq!(shown, Cell::Bool(false));
+                let refused = returned.unwrap_err().to_string();
+                let Cell::Str(name) = order.cell(&mut tx, "name").await.unwrap() else {
+                    panic!("The order has no reference")
+                };
+                assert!(refused.contains(&*name), "{refused}");
+                assert!(refused.contains("Unbuild"), "{refused}");
+            }
+        }
+        // The transaction that the message names takes the output and the order quantity back.
+        post(
+            &mut tx,
+            &order,
+            "unbuild",
+            plant.output,
+            "4",
+            Some(receipt),
+            Some("Wrong label"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(number(&mut tx, &order, "produced_qty").await, 6.into());
+        assert_eq!(state(&mut tx, &order).await, "progress");
+        assert_eq!(plant.on_hand(&mut tx, plant.output).await, 6.into());
+    });
+}

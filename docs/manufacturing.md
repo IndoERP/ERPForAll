@@ -12,6 +12,8 @@ Install the **Manufacturing Suite** (`manufacturing`) for planning, production, 
 
 ## Correct, finish or cancel an order
 
+Correct a posting on the order itself: an **Unbuild** or **Rework** transaction names the original one and takes its quantity back. The stock transfer of a posting cannot be returned, because the order would keep the old quantity.
+
 A Manufacturing Manager stops an order that will not be made with **Cancel Order** and enters the reason. First take back everything that is posted, the outputs before the components, and pause a running operation. The open operations then leave the shop floor and the schedule, and the next plan proposes the demand again. If an outside operation has a service purchase order, cancel that first. If a batch gave no usable output, take its components back with **Unbuild**, record them as **Scrap** and cancel the order. Delete an order that is still a draft.
 
 ## Cost an order

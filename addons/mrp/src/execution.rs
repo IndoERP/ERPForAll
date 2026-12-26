@@ -262,7 +262,39 @@ async fn backflush(
     }
     Ok(())
 }
+erp_sdk::model_ref!(Picking = "stock.picking");
+#[extend(Picking, addon = "mrp")]
+struct ProductionTransfer {}
+#[methods(Picking, addon = "mrp")]
+impl ProductionTransfer {
+    /// A return would change the stock and leave the quantities of the order as they are.
+    #[method(override)]
+    async fn _guard_return(
+        this: &RecordSet<Picking>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        let r = this.as_records();
+        let (): () = sup.call(tx, r, ()).await?;
+        let rows = tx
+            .query(
+                "SELECT o.name FROM mrp_event e JOIN mrp_production o ON o.id=e.production_id
+            WHERE e.picking_id=ANY($1) AND e.kind<>'scrap' ORDER BY e.id LIMIT 1",
+                &[&r.ids()],
+            )
+            .await?;
+        if let Some(row) = rows.first() {
+            return Err(Error::validation(format!(
+                "This transfer was posted by manufacturing order {}. Record an Unbuild or Rework transaction on the order to reverse it.",
+                row.try_get::<_, &str>(0).map_err(db)?
+            )));
+        }
+        Ok(())
+    }
+}
 struct Movement {
+    /// The order itself reverses this transfer.
+    reversible: bool,
     warehouse: i64,
     src: i64,
     dst: i64,
@@ -324,6 +356,14 @@ async fn stock(event: &Records, tx: &mut Transaction, m: &Movement) -> Result<()
     .await?;
     tx.invalidate_records(event, Some(&["picking_id", "move_id"]))
         .await?;
+    if m.reversible {
+        picking
+            .write(
+                tx,
+                RawVals::new().set_cell("show_return", Cell::Bool(false)),
+            )
+            .await?;
+    }
     env.records("stock.move.line")?
         .create(
             tx,
@@ -502,6 +542,7 @@ async fn post(event: &Records, tx: &mut Transaction) -> Result<()> {
         event,
         tx,
         &Movement {
+            reversible: kind != "scrap",
             warehouse: row.try_get(10).map_err(db)?,
             src,
             dst,
