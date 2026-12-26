@@ -1181,6 +1181,8 @@ mod attendance;
 mod departure;
 #[path = "hr_actions/employee_reviewers.rs"]
 mod employee_reviewers;
+#[path = "hr_actions/employee_thread.rs"]
+mod employee_thread;
 #[path = "hr_actions/shift.rs"]
 mod shift;
 

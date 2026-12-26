@@ -277,7 +277,7 @@ fn hiring_consumes_one_opening_and_creates_one_employee_and_checklist() {
     });
 }
 
-async fn with_cv_store(orm: &Orm) -> Orm {
+pub(super) async fn with_cv_store(orm: &Orm) -> Orm {
     use erp_addon_base::attachments::{StageRequest, Uploader};
     use erp_sdk::blob::{AttachmentLimits, AttachmentRuntime, MemoryStore};
     let registry = orm.registry().clone();

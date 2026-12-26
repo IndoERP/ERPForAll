@@ -642,7 +642,13 @@ Read access to `mail.message` comes from the rows of `mail/security/ir.access.cs
 model that inherits `mail.thread`, decided in the same statement as the listing: the policy
 compiler adds one branch per such model, so a search over messages of many models is one query
 and a model that shows up only on a later page is never missed. Nothing to declare on your model:
-inherit the mixin and its read rules apply. Writing, posting and unlinking messages are not part
+inherit the mixin and its read rules apply.
+
+A model that more people read than its thread is meant for narrows the thread in its own addon. `hr`
+does this for `hr.employee`, because every colleague reads the directory: an `#[access_domain]` on
+`mail.message` and on `mail.activity` leaves an employee's messages and activities to HR and to the
+people they name, `erp_sdk::attachments::PRIVATE_FILES` keeps the files of the record to the people
+who may write it, and the form shows the chatter to HR only (`addons/hr/src/employee_thread.rs`). Writing, posting and unlinking messages are not part
 of these rows yet (they map to the document's operations in a later slice).
 
 An addon that ships its own message-like model declares its own operator the same way, see
