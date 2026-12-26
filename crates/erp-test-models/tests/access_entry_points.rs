@@ -1598,6 +1598,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "write the interval and immutable retry receipt for the current internal user's active employee in the validated company; no caller-supplied employee, times, or record IDs",
     ),
     (
+        "hr/attendance_correction.rs::action_void",
+        1,
+        "mark the interval void, close it when it was open, and append its audit row after the caller's HR role, owned wizard, active company, employee, attendance access, and revision have been checked",
+    ),
+    (
         "hr/attendance_correction.rs::action_apply",
         1,
         "write the validated interval and append its before/after audit row after the caller's HR role, owned wizard, active company, employee, attendance access, and revision have been checked",

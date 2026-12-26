@@ -30,7 +30,7 @@ WITH periods AS (
     SELECT d.id,d.day,
            sum(extract(epoch FROM least(a.check_out,d.utc_end)-greatest(a.check_in,d.utc_start))) AS seconds,
            bool_or(a.check_out IS NULL) AS open
-      FROM days d JOIN hr_attendance a ON a.company_id=$1 AND a.employee_id=d.employee_id
+      FROM days d JOIN hr_attendance a ON a.company_id=$1 AND a.employee_id=d.employee_id AND a.voided IS NOT TRUE
        AND a.check_in<d.utc_end AND (a.check_out IS NULL OR a.check_out>d.utc_start)
      GROUP BY d.id,d.day
 ), attendance AS (
