@@ -9,7 +9,7 @@ use erp_sdk::{
     serde_json::{Value as Json, json},
 };
 
-fn returned(value: Value) -> Result<Json> {
+pub(super) fn returned(value: Value) -> Result<Json> {
     if let Value::Json(v) = value {
         Ok((*v).clone())
     } else {

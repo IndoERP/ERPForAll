@@ -3,8 +3,9 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "integration assertions")]
 mod support;
 
-use erp_fields::{Cell, Decimal, Value};
-use erp_orm::{Command, RawVals, Records, SUPERUSER_ID};
+use erp_fields::{Cell, Decimal, ErrorKind, RecId, Value};
+use erp_orm::{Command, Operation, Orm, RawVals, Records, SUPERUSER_ID, Transaction, UserId};
+use erp_testkit::TestDb;
 use serde_json::{Value as Json, json};
 
 fn returned(value: Value) -> Json {
@@ -14,11 +15,10 @@ fn returned(value: Value) -> Json {
     }
 }
 
-#[test]
-fn one_table_two_courses_move_cancel_and_split_one_paid_receipt() {
+fn run<F: Future<Output = ()>>(scenario: impl FnOnce() -> F + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
-        .spawn(|| {
+        .spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -28,6 +28,254 @@ fn one_table_two_courses_move_cancel_and_split_one_paid_receipt() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn one_table_two_courses_move_cancel_and_split_one_paid_receipt() {
+    run(scenario);
+}
+
+#[test]
+fn every_cashier_serves_on_the_open_shift_of_the_register() {
+    run(second_waiter);
+}
+
+/// Another cashier of the Jakarta company, who may not read a colleague's shift.
+async fn second_cashier(db: &TestDb, orm: &Orm, company: i64) -> i64 {
+    let group = support::xid(db, "point_of_sale", "group_cashier").await;
+    let mut tx = support::membership_setup(orm).await.unwrap();
+    let env = tx.env().with_company(company).unwrap();
+    let name = || Cell::Str("Budi Santoso".into());
+    let partner = env
+        .records("res.partner")
+        .unwrap()
+        .create(&mut tx, vec![RawVals::new().set_cell("name", name())])
+        .await
+        .unwrap();
+    let user = env
+        .records("res.users")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", name())
+                    .set_cell("login", Cell::Str("second-cashier@example.invalid".into()))
+                    .set_cell("partner_id", Cell::Id(partner.int().unwrap()))
+                    .set_cell("company_id", Cell::Id(company))
+                    .set_commands(
+                        "company_ids",
+                        [Command::link(RecId::from_real(company).unwrap())],
+                    )
+                    .set_commands(
+                        "group_ids",
+                        [Command::link(RecId::from_real(group).unwrap())],
+                    ),
+            ],
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    user.int().unwrap()
+}
+
+async fn acting(orm: &Orm, user: i64) -> Transaction {
+    orm.begin(UserId::new(user).unwrap()).await.unwrap()
+}
+
+fn record(tx: &Transaction, company: i64, model: &str, id: i64) -> Records {
+    let env = tx.env().with_company(company).unwrap();
+    env.records(model).unwrap().browse([id]).unwrap()
+}
+
+async fn revision(tx: &mut Transaction, check: &Records) -> i64 {
+    let Cell::Int(revision) = check.cell(tx, "revision").await.unwrap() else {
+        panic!("missing revision")
+    };
+    i64::from(revision)
+}
+
+async fn open(
+    tx: &mut Transaction,
+    session: &Records,
+    called: &str,
+    table: Option<i64>,
+) -> Records {
+    let opened = returned(
+        session
+            .call(tx, "open_check_v1", (called.to_owned(), 2i64, table))
+            .await
+            .unwrap(),
+    );
+    let checks = session.env().records("pos.restaurant.check").unwrap();
+    checks
+        .browse([opened["check_id"].as_i64().unwrap()])
+        .unwrap()
+}
+
+/// Order one item and send it to the kitchen.
+async fn order(
+    tx: &mut Transaction,
+    check: &Records,
+    product: i64,
+    station: i64,
+    qty: &str,
+) -> Records {
+    let item = json!({"product_id":product,"station_id":station,"course":1,"qty":qty});
+    let current = revision(tx, check).await;
+    let _: Value = check
+        .call(tx, "add_item_v1", (current, item.to_string()))
+        .await
+        .unwrap();
+    let sent = returned(
+        check
+            .call(tx, "send_course_v1", (current + 1, 1i64))
+            .await
+            .unwrap(),
+    );
+    let tickets = check.env().records("pos.restaurant.ticket").unwrap();
+    tickets
+        .browse([sent["ticket_ids"][0].as_i64().unwrap()])
+        .unwrap()
+}
+
+async fn pay(tx: &mut Transaction, check: &Records, method: i64) -> Decimal {
+    let current = revision(tx, check).await;
+    let quote = returned(
+        check
+            .call(
+                tx,
+                "quote_bills_v1",
+                (current, "{}".to_owned(), None::<String>),
+            )
+            .await
+            .unwrap(),
+    );
+    let total = quote["quote"]["total"].as_str().unwrap().to_owned();
+    let options = json!({"payments":[{"method_id":method,"amount":total}],"expected_total":total});
+    let _: Value = check
+        .call(
+            tx,
+            "checkout_v1",
+            (current, options.to_string(), None::<String>),
+        )
+        .await
+        .unwrap();
+    total.parse().unwrap()
+}
+
+async fn second_waiter() {
+    let (db, orm) = support::demo().await;
+    let config = support::xid(&db, "point_of_sale", "demo_register").await;
+    let product = support::xid(&db, "point_of_sale", "demo_service").await;
+    let rina = support::xid(&db, "point_of_sale", "demo_cashier").await;
+    let elsewhere = support::xid(&db, "point_of_sale", "demo_cashier_partner").await;
+    let company = support::xid(&db, "membership", "demo_operator").await;
+    let other_company = support::xid(&db, "membership", "demo_participant").await;
+    let table_a = support::xid(&db, "pos_restaurant", "demo_table_a").await;
+    let table_b = support::xid(&db, "pos_restaurant", "demo_table_b").await;
+    let kitchen = support::xid(&db, "pos_restaurant", "demo_station_kitchen").await;
+    let budi = second_cashier(&db, &orm, company).await;
+    let app = support::application(&db, &orm).await;
+
+    let mut tx = acting(&app, budi).await;
+    let register = record(&tx, company, "pos.config", config);
+    let shown = returned(
+        register
+            .call(&mut tx, "dining_shift_v1", (None::<i64>,))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(shown, json!({"session":null,"catalog":null}));
+    tx.rollback().await.unwrap();
+    drop(tx);
+
+    let shift = support::shift(&orm, config).await;
+    let mut tx = acting(&app, budi).await;
+    let register = record(&tx, company, "pos.config", config);
+    let session = record(&tx, company, "pos.session", shift);
+    let refused = session
+        .check_access(&mut tx, Operation::Read)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Access);
+    // The shift of a colleague shows who runs it and its menu, not its cash.
+    let shown = returned(
+        register
+            .call(&mut tx, "dining_shift_v1", (None::<i64>,))
+            .await
+            .unwrap(),
+    );
+    let known =
+        json!({"id":shift,"name":"Test shift","cashier_id":[rina,"Rina Wijaya"],"state":"open"});
+    assert_eq!(shown["session"], known);
+    let menu = shown["catalog"]["products"].as_array().unwrap();
+    assert!(menu.iter().any(|item| item["product_id"] == product));
+    let shown = returned(
+        register
+            .call(&mut tx, "dining_shift_v1", (Some(shift),))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(shown, json!({"session":known,"catalog":null}));
+
+    let dinner = open(&mut tx, &session, "Meja 01", Some(table_a)).await;
+    let _ = order(&mut tx, &dinner, product, kitchen, "2").await;
+    let current = revision(&mut tx, &dinner).await;
+    let _: i64 = dinner
+        .call(&mut tx, "move_table_v1", (current, table_b))
+        .await
+        .unwrap();
+    let next = open(&mut tx, &session, "Meja 01", Some(table_a)).await;
+    let current = revision(&mut tx, &dinner).await;
+    let _: i64 = next
+        .call(
+            &mut tx,
+            "merge_check_v1",
+            (1i64, dinner.int().unwrap(), current),
+        )
+        .await
+        .unwrap();
+
+    // Taking the payment stays with the cashier who counts the drawer.
+    let current = revision(&mut tx, &next).await;
+    let refused = next
+        .call::<_, Value>(
+            &mut tx,
+            "quote_bills_v1",
+            (current, "{}".to_owned(), None::<String>),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Access, "{refused}");
+    tx.commit().await.unwrap();
+    drop(tx);
+    let cash = support::xid(&db, "point_of_sale", "demo_cash").await;
+    let mut tx = acting(&app, rina).await;
+    let next = record(&tx, company, "pos.restaurant.check", next.int().unwrap());
+    assert!(pay(&mut tx, &next, cash).await > Decimal::ZERO);
+    tx.rollback().await.unwrap();
+    drop(tx);
+
+    // A cashier of another company learns nothing, not even whether the shift exists.
+    let mut tx = acting(&app, elsewhere).await;
+    let mut answers = Vec::new();
+    for id in [shift, i64::from(i32::MAX)] {
+        let refused = record(&tx, other_company, "pos.session", id)
+            .call::<_, Value>(&mut tx, "open_check_v1", (String::new(), 2i64, None::<i64>))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Access, "{refused}");
+        answers.push(refused.message().to_owned());
+    }
+    assert_eq!(answers[0], answers[1]);
+    let register = record(&tx, other_company, "pos.config", config);
+    let refused = register
+        .call::<_, Value>(&mut tx, "dining_shift_v1", (None::<i64>,))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Access, "{refused}");
+    tx.rollback().await.unwrap();
 }
 
 async fn scenario() {

@@ -1525,7 +1525,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "pos_restaurant/service.rs::privileged",
         1,
-        "Drops caller defaults for server-owned room, check and kitchen workflows. Private callers check the selected company and register, session ownership, state/revision and related table, station or product before fixed writes.",
+        "Drops caller defaults for server-owned room, check and kitchen workflows. Private callers check the cashier's right to the register or check, the drawer's owner for payment and handover, state/revision and related table, station or product before fixed reads and writes.",
     ),
     (
         "promotion/service.rs::privileged",
