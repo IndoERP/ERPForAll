@@ -60,6 +60,7 @@ Budget Availability Control monitors commitments (Purchase Orders) and actuals (
    * Enter the budget name, fiscal period range, and **Budget Control Profile**.
    * Add budget lines specifying **Account**, **Cost Center**, and **Planned Amount**.
    * Click **Confirm** and then **Approve & Activate AVC**. Once active, ERPForAll displays **Released**, **Committed**, **Actual**, and **Available** balances on the budget form.
+   * A line with only a **Cost Center** counts expenses in an operating budget, and expenses and assets in a capital budget.
 3. **Track Commitments, Amendments, and Utilization**:
    * Inspect active PO encumbrances under **Accounting → Budget Commitments**.
    * Request mid-year reallocations or top-ups cleanly under **Accounting → Budget Amendments** so original baseline vs. revised budget remains auditable.
