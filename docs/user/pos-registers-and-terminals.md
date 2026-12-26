@@ -37,6 +37,21 @@ Clicking **Point of Sale** opens **Point of Sale Dashboard** (`Point of Sale →
 
 ![Point of Sale Dashboard summarizes active registers, open shift status, daily sales, daily refunds, and the latest closing variance.](../assets/user-manual/pos/pos-dashboard.webp)
 
+<a id="cash-rounding"></a>
+## Setting up cash rounding on a register
+
+Cash rounding is off by default. Update the terminal client before enabling it.
+
+1. Ask a system administrator to open **Accounting → More → Configuration → Settings → Configure company accounting** for the register's company, enable **Configure Cash Rounding Rules** and save.
+2. As an **Accounting Administrator**, create a rule under **Accounting → Configuration → Cash Roundings**. Set **Rounding Precision** to a positive multiple of the currency increment. Choose **Add a rounding line** under **Rounding Strategy**. POS cannot use **Modify tax amount**. Pick a **Rounding Method** and select active accounts for the company under **Profit Account** (income) and **Loss Account** (expense).
+3. Close the shift. As a **Retail Manager** with accounting read access, open **Point of Sale → Configuration → Registers**, select the rule in **Cash rounding** and save. Clear this field to turn rounding off for this register.
+
+With a precision of **100** and **Half towards nearest**, a Rp12,350 sale costs Rp12,400 in cash. The customer receives Rp600 change from Rp13,000. The receipt shows Rp50 of rounding, which posts to the profit account at closing. Sales, tax and the invoice keep their original amounts.
+
+Only fully cash payments round. Each cash amount entered must be a multiple of the step. If a sale would round to zero, combine items or choose another payment method. Card, voucher and mixed payments keep the original total. Restaurants round once on the final receipt. Offline sales use the downloaded catalog's rule.
+
+Refund a rounded receipt in cash. Partial returns use the original rule on the combined value of all returns, less cash already refunded. The last return may have no cash left to pay out.
+
 <a id="terminal-sales-and-payments"></a>
 ## Selling on the Cashier Web Terminal
 
@@ -57,7 +72,7 @@ Clicking **Point of Sale** opens **Point of Sale Dashboard** (`Point of Sale →
 2. **Cash Movements** (**Point of Sale → Operations → Cash Movements** or the terminal's **Cash & Close** tab): Record explicit cash-in (float top-up) and cash-out (petty drop or safe deposit) entries with a reason so expected drawer balances stay auditable.
 3. **Receipts & Payments** (**Point of Sale → Operations → Receipts** and **Payments**): Inspect finalized receipts, line items, applied promotions, and tendered payment splits. When a customer asks for an invoice after paying, open the receipt and click **Create invoice**. This works while the shift of the receipt is open and nothing was returned; later, return the items and sell them again with an invoice.
 4. **Returns & Refunds** (requires **Customer Service Returns** or **Retail Manager**): Use the terminal's **Returns** tab to look up the original receipt, choose returned quantities, and settle the refund. When the connection drops before the answer, the tab asks you to **Send Refund Again**: ERP records it only once.
-5. **Shift Closing**: In **Cash & Close**, enter the counted closing cash to calculate any **Cash Difference** against expected cash and post the shift's closing journal entry. A Retail Manager sees the expected cash and the difference before closing. A cashier counts without them; above the tolerance, count again or ask a manager, who enters the reason and closes the shift. A shift that runs over midnight posts one entry for each business day, so that sales and tax stay in the month of their receipts. Cash totals are not rounded to coins: set **Cash Tolerance** on the register, so that small differences from change are posted without a supervisor. The terminal first sends the receipts that still wait on this device, and it does not close the shift while one of them has not arrived.
+5. **Shift Closing**: In **Cash & Close**, enter the counted closing cash to calculate any **Cash Difference** against expected cash and post the shift's closing journal entry. A Retail Manager sees the expected cash and the difference before closing. A cashier counts without them; above the tolerance, count again or ask a manager, who enters the reason and closes the shift. A shift that runs over midnight posts one entry for each business day, so that sales and tax stay in the month of their receipts. The expected drawer balance includes cash rounding. **Cash Tolerance** sets how much the count can differ from that balance before a manager must approve the closing. The terminal first sends the receipts that still wait on this device, and it does not close the shift while one of them has not arrived.
 
 ![Shift Overview tracks every register shift across Scheduled, Open, and Closed states with sales, refunds, and cash variance totals.](../assets/user-manual/pos/pos-shifts.webp)
 

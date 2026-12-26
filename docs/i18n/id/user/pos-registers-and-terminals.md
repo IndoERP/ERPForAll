@@ -8,7 +8,7 @@ kind: "task"
 module: "point_of_sale"
 version: "next"
 lang: "id"
-source_hash: "e8c710325fc173893982cb84a589bde2515f17b4b40476b6a8ff648d40195701"
+source_hash: "4df4380917678787141d8c7ffad3033bcd3feab9545af547a36a6189b97043d7"
 models: []
 rpc: []
 spec_ids: []
@@ -38,6 +38,21 @@ Mengklik **Point of Sale** langsung membuka **Point of Sale Dashboard** (`Point 
 
 ![Point of Sale Dashboard merangkum mesin kasir aktif, status shift berjalan, penjualan harian, pengembalian dana harian, serta selisih tutup kas terbaru.](../../../assets/user-manual/pos/pos-dashboard.webp)
 
+<a id="cash-rounding"></a>
+## Mengatur pembulatan tunai per mesin kasir
+
+Secara bawaan, pembulatan tunai tidak aktif. Perbarui aplikasi terminal sebelum mengaktifkannya.
+
+1. Minta administrator sistem membuka **Accounting → More → Configuration → Settings → Configure company accounting** untuk perusahaan pemilik mesin kasir, mengaktifkan **Configure Cash Rounding Rules**, lalu menyimpan perubahan.
+2. Sebagai **Accounting Administrator**, buat aturan di **Accounting → Configuration → Cash Roundings**. Isi **Rounding Precision** dengan kelipatan positif dari satuan terkecil mata uang. Pilih **Add a rounding line** pada **Rounding Strategy**. POS tidak mendukung **Modify tax amount**. Pilih **Rounding Method** serta akun aktif perusahaan untuk **Profit Account** (pendapatan) dan **Loss Account** (beban).
+3. Tutup sif. Sebagai **Retail Manager** dengan hak baca akuntansi, buka **Point of Sale → Configuration → Registers**, pilih aturan di **Cash rounding**, lalu simpan. Kosongkan kolom ini untuk menonaktifkan pembulatan pada mesin kasir tersebut.
+
+Dengan presisi **100** dan metode **Half towards nearest**, pelanggan membayar tunai Rp12.400 untuk transaksi Rp12.350. Jika pelanggan menyerahkan Rp13.000, kembaliannya Rp600. Struk menunjukkan selisih pembulatan Rp50 yang masuk ke akun pendapatan saat sif ditutup. Nilai penjualan, pajak dan faktur tetap sesuai transaksi awal.
+
+Pembulatan hanya berlaku bila seluruh pembayaran tunai. Setiap nominal tunai yang dimasukkan harus sesuai kelipatan pembulatan. Jika hasil pembulatan nol, gabungkan barang atau pilih metode pembayaran lain. Pembayaran dengan kartu, kupon atau kombinasi tunai dan nontunai tetap mengikuti total awal. Restoran membulatkan sekali pada struk akhir. Penjualan luring mengikuti aturan dari katalog yang diunduh.
+
+Kembalikan dana secara tunai untuk struk yang dibulatkan. Untuk retur sebagian, sistem membulatkan nilai gabungan semua retur sesuai aturan pada struk asal, lalu mengurangi hasilnya dengan dana yang sudah dikembalikan. Pada retur terakhir bisa jadi tidak ada lagi uang yang perlu dibayarkan.
+
 <a id="terminal-sales-and-payments"></a>
 ## Melayani Transaksi di Terminal Web Kasir
 
@@ -58,7 +73,7 @@ Mengklik **Point of Sale** langsung membuka **Point of Sale Dashboard** (`Point 
 2. **Cash Movements** (**Point of Sale → Operations → Cash Movements** atau tab **Cash & Close** di terminal): Catat setoran modal awal (kas masuk) dan penarikan kas (kas keluar/setor brankas) disertai keterangan agar saldo kas yang diharapkan selalu dapat diaudit.
 3. Buka **Point of Sale → Operations → Receipts** atau **Payments** untuk memeriksa struk selesai, rincian produk, promosi serta pembagian metode pembayaran. Jika pelanggan meminta faktur setelah membayar, buka struk lalu klik **Create invoice**. Ini berlaku selama sif struk itu masih terbuka dan belum ada retur. Setelah itu, lakukan retur lalu jual kembali dengan faktur.
 4. Untuk retur, gunakan hak **Customer Service Returns** atau **Retail Manager**. Cari struk asal di tab **Returns**, pilih kuantitas yang dikembalikan dan selesaikan pengembalian dana. Jika koneksi terputus sebelum ada jawaban, klik **Send Refund Again** saat diminta. Sistem hanya mencatatnya sekali.
-5. Di **Cash & Close**, isi hasil hitung kas penutupan untuk menghitung **Cash Difference** terhadap saldo yang diharapkan dan memposting jurnal penutupan. Retail Manager bisa melihat saldo dan selisih sebelum penutupan. Kasir menghitung tanpa melihat keduanya. Bila selisih melebihi toleransi, hitung ulang atau minta manajer mengisi alasan lalu menutup sif. Sif yang melewati tengah malam menghasilkan satu jurnal per hari kerja agar penjualan dan pajak tetap di bulan transaksi. Total kas tidak dibulatkan ke pecahan uang logam. Atur **Cash Tolerance** agar selisih kecil dari kembalian dapat diposting tanpa persetujuan atasan. Terminal mengirim dahulu struk yang tertunda di perangkat dan menunggu semuanya diterima sebelum menutup sif.
+5. Di **Cash & Close**, isi hasil hitung kas penutupan untuk menghitung **Cash Difference** terhadap saldo yang diharapkan dan memposting jurnal penutupan. Retail Manager bisa melihat saldo dan selisih sebelum penutupan. Kasir menghitung tanpa melihat keduanya. Bila selisih melebihi toleransi, hitung ulang atau minta manajer mengisi alasan lalu menutup sif. Sif yang melewati tengah malam menghasilkan satu jurnal per hari kerja agar penjualan dan pajak tetap di bulan transaksi. Saldo laci yang diharapkan sudah memperhitungkan pembulatan tunai. **Cash Tolerance** menentukan batas selisih antara hasil hitung dan saldo tersebut sebelum penutupan memerlukan persetujuan manajer. Terminal mengirim dahulu struk yang tertunda di perangkat dan menunggu semuanya diterima sebelum menutup sif.
 
 ![Shift Overview melacak setiap shift kasir dalam status Scheduled, Open, dan Closed lengkap dengan total penjualan, retur, dan selisih kas.](../../../assets/user-manual/pos/pos-shifts.webp)
 
