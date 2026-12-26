@@ -2,6 +2,7 @@
 //! Freeze the PO source and GRNI account on vendor-bill posting, including partial bills.
 //! The expense/GRNI substitution and its audit evidence roll back with the original posting.
 use crate::profile;
+mod cutover;
 mod variance;
 use erp_sdk::prelude::*;
 use std::collections::BTreeMap;
@@ -65,6 +66,12 @@ struct BillClearing {
         string = "Clearing debit in company currency"
     )]
     value: Decimal,
+    #[field(float, digits = 0, string = "Opening quantity in stock units")]
+    opening_quantity: Decimal,
+    #[field(float, digits = 0, string = "Opening clearing in company currency")]
+    opening_value: Decimal,
+    #[field(many2one,comodel="account.move",ondelete="restrict",index=true,string="Opening clearing entry")]
+    opening_move_id: Option<RecId>,
 }
 
 fn db(e: impl std::fmt::Display) -> Error {
@@ -101,6 +108,7 @@ impl InventoryBill {
             EXISTS (SELECT 1 FROM stock_cost_sale_clearing WHERE account_move_id=ANY($1) OR reversal_id=ANY($1)) OR
             EXISTS (SELECT 1 FROM stock_cost_adjustment WHERE account_move_id=ANY($1) AND state='posted') OR EXISTS (SELECT 1 FROM stock_cost_allowance WHERE account_move_id=ANY($1)) OR
             EXISTS (SELECT 1 FROM stock_cost_adjustment a JOIN account_move_line l ON l.id=a.opening_line_id WHERE a.state='posted' AND l.move_id=ANY($1)) OR
+            EXISTS (SELECT 1 FROM stock_cost_bill_clearing WHERE opening_move_id=ANY($1)) OR
             (NOT $2 AND EXISTS (SELECT 1 FROM stock_cost_bill_clearing WHERE bill_id=ANY($1)))", &[&moves.ids(),&reverse]).await?;
         if !protected.is_empty() {
             return Err(Error::validation(
@@ -273,9 +281,12 @@ impl InventoryBill {
             if !tax_items.is_empty() {
                 changes.entry(account).or_default().extend(tax_items);
             }
+            let opening=cutover::split(bills.env(),tx,company,po,product,bill,date,account,quantity,balance,reversal).await?;
+            let quantity=quantity.checked_sub(opening.quantity).ok_or_else(||Error::validation("The inventory clearing quantity exceeds decimal precision."))?;
+            let balance=balance.checked_sub(opening.value).ok_or_else(||Error::validation("The inventory clearing value exceeds decimal precision."))?;
             tx.execute("INSERT INTO stock_cost_bill_clearing(company_id,product_id,purchase_line_id,bill_id,bill_line_id,
-              account_id,recognition_date,quantity,value) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-              &[&company,&product,&po,&bill,&line,&account,&date,&quantity,&balance]).await?;
+              account_id,recognition_date,quantity,value,opening_quantity,opening_value,opening_move_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+              &[&company,&product,&po,&bill,&line,&account,&date,&quantity,&balance,&opening.quantity,&opening.value,&opening.entry]).await?;
             touch_source(tx, company, po).await?;
         }
         for (account, ids) in changes {

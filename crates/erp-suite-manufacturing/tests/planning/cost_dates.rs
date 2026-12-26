@@ -631,3 +631,51 @@ fn prepare_period_closes_only_for_missing_periodic_pools() {
         fiscal_close(&mut tx, b.f.company, end).await.unwrap();
     });
 }
+
+#[test]
+fn a_bill_spanning_activation_clears_only_the_new_receipt_against_grni() {
+    run(|| async {
+        let (_db,b,mut tx)=costed("average").await;
+        let start=b.travel(&mut tx,"Pacific/Kiritimati").await;
+        let opening_account:i64=tx.query(
+            "UPDATE stock_posting_book SET effective_from=$2 WHERE id=$1 RETURNING opening_id::bigint",
+            &[&b.f.book,&start],
+        ).await.unwrap()[0].get(0);
+        tx.invalidate_all().await.unwrap();
+        assert!(b.travel(&mut tx,"Pacific/Pago_Pago").await<start);
+        let (order,receipt)=b.order(&mut tx,100).await;
+        let rest=b.receive(&mut tx,&receipt,60).await;
+        b.travel(&mut tx,"Pacific/Kiritimati").await;
+        preserve_movement_day(&mut tx).await;
+        let opening=b.draft(&mut tx,"opening",start,60,6_000_000).await;
+        b.submit(&mut tx,&opening).await;
+        b.approve(&mut tx,&opening).await;
+        rest.call::<_,()>(&mut tx,"button_validate",()).await.unwrap();
+        assert_eq!(posted(&mut tx,b.clearing).await,whole(-4_000_000));
+        assert_eq!(posted(&mut tx,opening_account).await,whole(-6_000_000));
+        let bill=b.bill(&mut tx,&order,UNIT_PRICE).await;
+        let id=bill.int().unwrap();
+        let rows=tx.query(
+            "SELECT h.quantity,h.value,h.opening_quantity,h.opening_value,m.state
+             FROM stock_cost_bill_clearing h JOIN account_move m ON m.id=h.opening_move_id
+             WHERE h.bill_id=$1",&[&id],
+        ).await.unwrap();
+        assert_eq!(rows.len(),1);
+        for (i,expected) in [40,4_000_000,60,6_000_000].into_iter().enumerate() {
+            assert_eq!(rows[0].get::<_,Decimal>(i),whole(expected));
+        }
+        assert_eq!(rows[0].get::<_,String>(4),"posted");
+        assert_eq!(posted(&mut tx,b.clearing).await,Decimal::ZERO);
+        assert_eq!(posted(&mut tx,opening_account).await,Decimal::ZERO);
+        b.settled(&mut tx,&bill).await;
+        // The entire credit restores both accounts. Billing again consumes the same
+        // pre-activation quantity just once.
+        b.credit(&mut tx,&bill,100,UNIT_PRICE).await;
+        assert_eq!(posted(&mut tx,b.clearing).await,whole(-4_000_000));
+        assert_eq!(posted(&mut tx,opening_account).await,whole(-6_000_000));
+        let replacement=b.bill(&mut tx,&order,UNIT_PRICE).await;
+        assert_eq!(posted(&mut tx,b.clearing).await,Decimal::ZERO);
+        assert_eq!(posted(&mut tx,opening_account).await,Decimal::ZERO);
+        b.settled(&mut tx,&replacement).await;
+    });
+}
