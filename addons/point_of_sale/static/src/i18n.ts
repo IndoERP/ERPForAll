@@ -211,7 +211,7 @@ const ID_CATALOG: Readonly<Record<string, string>> = {
   "Another cashier is operating this register.": "Kasir lain sedang menggunakan register ini.",
   "View Closing Journal": "Lihat Jurnal Penutupan",
   "Open Shift Summary": "Ringkasan Shift",
-  "{count} open/unserved restaurant check(s) must be settled or served before closing.": "{count} pesanan restoran masih terbuka atau belum disajikan sebelum shift dapat ditutup.",
+  "{count} restaurant checks are open or not served yet. Finish them, or hand them over to the next shift in Floor & Kitchen.": "{count} pesanan restoran masih terbuka atau belum disajikan. Selesaikan, atau serahkan ke shift berikutnya di Floor & Kitchen.",
   "Shift closed.": "Shift berhasil ditutup.",
 
   // Sync queue statuses

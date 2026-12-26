@@ -161,7 +161,7 @@ The Membership Desk can enroll members or redeem points. Cashiers can scan a mem
 
 ### Arrange a café floor
 
-Upgrade `pos_restaurant` to 1.0.3 with its matching client assets. A retail manager can edit a floor before opening a shift. Select **Floor & Kitchen → Floor Plan**, pick a floor, then choose **Arrange tables**.
+Upgrade `pos_restaurant` to 1.1.0 with its matching client assets. A retail manager can edit a floor before opening a shift. Select **Floor & Kitchen → Floor Plan**, pick a floor, then choose **Arrange tables**.
 
 - Select a table and drag it or tap an empty destination. Use the arrow keys for small adjustments and hold Shift for single-pixel steps. Enable **Snap to grid** to line tables up. A conflicting move leaves both tables in place.
 - Pick a round, square, rectangular or oval table. Drag the corner or enter dimensions. **Seats** changes the table's actual capacity (1–1,000). The drawing shows up to 12 chairs and the exact count in the label.
@@ -169,7 +169,7 @@ Upgrade `pos_restaurant` to 1.0.3 with its matching client assets. A retail mana
 
 ### Check operations
 
-Open a check with `pos.session.open_check_v1(name, guests, table_id)`. Omit the table for takeaway. On `pos.restaurant.check`, use the current `expected_revision` for changes. Clients reload the check after a revision conflict.
+`pos.config.dining_shift_v1(known_session_id)` returns the open shift of a register and its catalog to every cashier of the company. Pass the shift that the device already shows to leave out the catalog. Open a check with `pos.session.open_check_v1(name, guests, table_id)`. Omit the table for takeaway, and leave the name empty to get the next takeaway number. Any cashier can serve on the open shift. The shift's cashier or a retail manager quotes bills, checks out and hands over. On `pos.restaurant.check`, use the current `expected_revision` for changes. Clients reload the check after a revision conflict.
 
 | Operation | Arguments after the revision |
 | --- | --- |
@@ -179,4 +179,6 @@ Open a check with `pos.session.open_check_v1(name, guests, table_id)`. Omit the 
 | `move_table_v1`, `merge_check_v1`, `cancel_check_v1` | Destination table, or source check and its revision, or no further arguments |
 | `quote_bills_v1`, `checkout_v1` | JSON string `options` with retail tender/member options and optional JSON string `split` |
 
-Split by amount with `{"amounts":["40000","60000"]}` or by item with `{"items":[{"item-41":"1"},{"item-41":"2"}]}`. The shares must cover the original check, including gifts. Checkout produces one posted retail receipt and the allocated bills. Stock fulfilment currently accepts untracked products. Items that require explicit lot or serial selection must use a stock workflow that supplies those details.
+Split by amount with `{"amounts":["40000","60000"]}` or by item with `{"items":[{"item-41":"1"},{"item-41":"2"}]}`. The shares must cover the original check, including gifts. Checkout produces one posted retail receipt and the allocated bills. A check refuses products that need a lot or serial number and bundles with choices. Sell them in the retail terminal.
+
+Open and unserved checks block the close of their shift. `pos.session.handover_shifts_v1()` lists the scheduled shifts of the same register, and `pos.session.hand_over_checks_v1(target_session_id)` moves the checks there. Paid receipts stay in the shift that took them.

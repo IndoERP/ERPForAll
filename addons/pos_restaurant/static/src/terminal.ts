@@ -17,7 +17,7 @@ import {
   type ClientActionEnvironment,
   type ClientActionHandle,
 } from "@erpforall/client";
-import { PosApi, readOptionalParamId, type PosRegisterRecord, type PosSessionRecord } from "../../../point_of_sale/static/src/api.js";
+import { PosApi, readOptionalParamId, type PosRegisterRecord } from "../../../point_of_sale/static/src/api.js";
 import { Decimal, formatMoney, parseUserDecimal } from "../../../point_of_sale/static/src/decimal.js";
 import {
   BrowserDeviceBridge,
@@ -45,9 +45,11 @@ import {
 import type { RestaurantQuoteBillsResponse, RestaurantSplitPlan, TenderInput } from "../../../point_of_sale/static/src/wire.js";
 import {
   RestaurantApi,
+  type HandoverShift,
   type RestaurantCheck,
   type RestaurantFloor,
   type RestaurantLine,
+  type RestaurantShift,
   type RestaurantStation,
   type RestaurantTable,
   type RestaurantTicket,
@@ -107,6 +109,16 @@ function ensureRestaurantTranslations(): void {
     "Apply or clear the pending item change before leaving the register.": "Terapkan atau hapus perubahan item sebelum meninggalkan register.",
     "Resolve or dismiss the conflicting change before leaving the register.": "Selesaikan atau abaikan konflik perubahan sebelum meninggalkan register.",
     "Reroute or dismiss the kitchen print job before leaving the register.": "Alihkan atau abaikan pencetakan tiket dapur sebelum meninggalkan register.",
+    "Cancelled: {count}": "Dibatalkan: {count}",
+    "New kitchen tickets: {count}": "Pesanan dapur baru: {count}",
+    "Only {cashier} or a retail manager takes payments on this shift.": "Hanya {cashier} atau manajer retail yang menerima pembayaran pada shift ini.",
+    "Handed over to {shift}. Take the payment once that shift is open.": "Sudah diserahkan ke {shift}. Terima pembayaran setelah shift itu dibuka.",
+    "Hand over checks": "Serahkan pesanan",
+    "Hand over": "Serahkan",
+    "Next shift": "Shift berikutnya",
+    "Open and unserved checks move to the shift you choose. Receipts and cash stay in this shift.": "Pesanan yang masih terbuka atau belum disajikan pindah ke shift yang dipilih. Struk dan uang kas tetap di shift ini.",
+    "Schedule the next shift of this register first, then hand over the checks.": "Jadwalkan dulu shift berikutnya untuk register ini, lalu serahkan pesanannya.",
+    "Checks handed over: {count}. You can close this shift now.": "Pesanan yang diserahkan: {count}. Shift ini sekarang dapat ditutup.",
     "Clear item": "Hapus isian item",
     "Cancel payment": "Batalkan pembayaran",
     "Return to current register": "Kembali ke register aktif",
@@ -268,7 +280,8 @@ export async function restaurantTerminal(
   let operationPending = false;
   let navigating = false;
   let register: PosRegisterRecord | null = null;
-  let session: PosSessionRecord | null = null;
+  let session: RestaurantShift | null = null;
+  let shiftSeenAt = 0;
   let currency: { symbol: string; position: "before" | "after" };
   let catalog: StoredCatalog | null = null;
   let bridgeCaps: BridgeCapabilities | null = null;
@@ -282,7 +295,9 @@ export async function restaurantTerminal(
   let activeFloorId: number | null = null;
   let activeChecks: RestaurantCheck[] = [];
   let tickets: RestaurantTicket[] = [];
-  let knownSentTicketIds = new Set<number>();
+  /** Null until the first load, so that an empty kitchen still announces its next order. */
+  let knownSentTicketIds: ReadonlySet<number> | null = null;
+  let handoverShifts: HandoverShift[] | null = null;
 
   // Check editor state
   let currentCheck: RestaurantCheck | null = null;
@@ -405,14 +420,11 @@ export async function restaurantTerminal(
       render();
       return;
     }
-    const paramSession = readOptionalParamId(env.action.params, "session_id");
     decorate = await printLayouts()?.receipt(env.rpc, register.company_id[0], env.editorLocale.lang).catch(() => {
       env.notice(t("Custom receipt unavailable. Using the standard layout."));
       return undefined;
     });
     currency = await posApi.readCurrencySymbol(register.currency_id[0], register.company_id[0]);
-    const sessions = await posApi.listTerminalSessions(register.id, register.company_id[0]);
-    session = (paramSession ? sessions.find(s => s.id === paramSession) : sessions.find(s => s.state === "open")) ?? null;
     paperWidth = paperPreference(register.company_id[0], register.id);
     floors = await restApi.listFloors(register.id, register.company_id[0]);
     activeFloorId = floors[0]?.id ?? null;
@@ -421,48 +433,75 @@ export async function restaurantTerminal(
     selectedStationId = stations[0]?.id ?? null;
     bridgeCaps = await bridge.capabilities();
 
-    if (session && session.state === "open") {
-      try {
-        const cat = await posApi.loadCatalog(session.id, register.company_id[0]);
-        catalog = applyCatalogDelta(null, cat);
-        selectedProductId = catalog.products[0]?.product_id ?? null;
-        checkoutMethodId = catalog.payment_methods[0]?.id ?? null;
-      } catch (err) {
-        // Waiters can read shared checks even when the shift owner's cashier catalog is restricted.
-        if (!(err instanceof ClientError) || err.status !== 403) throw err;
-      }
-      await refreshBoardData();
-      const check = remembered === register.id && readOptionalParamId(previous, "sessionId") === session.id
-        ? activeChecks.find(c => c.id === readOptionalParamId(previous, "checkId")) : null;
-      if (check && previous["view"] === "check") { await reloadCurrentCheck(check.id); view = "check"; }
-    }
+    await loadShift();
+    await refreshBoardData();
+    const check = session && remembered === register.id
+      ? activeChecks.find(c => c.id === readOptionalParamId(previous, "checkId")) : null;
+    if (check && previous["view"] === "check") { await reloadCurrentCheck(check.id); view = "check"; }
     render();
     schedulePoll();
   }
 
+  /** Waiters and kitchen screens share the open shift of the register, whoever runs it. */
+  async function loadShift(signal?: AbortSignal): Promise<void> {
+    if (!register) return;
+    const { shift, catalog: menu } = await restApi.diningShift(register.id, register.company_id[0], session?.id ?? null, signal);
+    if (disposed || signal?.aborted) return;
+    shiftSeenAt = Date.now();
+    if (shift?.id !== session?.id) handoverShifts = null;
+    session = shift;
+    if (!shift && view === "check") { view = "floors"; currentCheck = null; }
+    if (!menu) return;
+    catalog = applyCatalogDelta(null, menu);
+    selectedProductId = menuProducts()[0]?.product_id ?? null;
+    checkoutMethodId = catalog.payment_methods[0]?.id ?? null;
+  }
+
+  /** A check has no place for a lot, a serial number or bundle choices, so the server refuses such items. */
+  function menuProducts() {
+    return (catalog?.products ?? []).filter(p => !p.bundle && !p.bundle_unavailable
+      && (!p.storable || !p.tracking || p.tracking === "none"));
+  }
+
+  /** Several floors can each have a table 1. */
+  function tableLabel(id: number, name: string): string {
+    const floor = floors.length > 1 ? tables.find(tb => tb.id === id)?.floor_id[1] : undefined;
+    return floor ? `${floor} · ${name}` : name;
+  }
+
+  function checkLabel(check: RestaurantCheck): string {
+    if (!check.table_id) return check.name;
+    const table = tableLabel(...check.table_id);
+    return check.name === check.table_id[1] ? table : `${table} · ${check.name}`;
+  }
+
   async function refreshBoardData(): Promise<void> {
-    if (!register || !session || disposed) return;
+    if (!register || disposed) return;
     pollAbort?.abort();
     const ac = new AbortController();
     pollAbort = ac;
     try {
-      const checks = await restApi.listActiveChecks(session.id, register.company_id[0], ac.signal);
+      const checks = await restApi.listActiveChecks(register.id, register.company_id[0], ac.signal);
       if (ac.signal.aborted || disposed) return;
-      const checkIds = checks.map(c => c.id);
-      if (checkIds.length > 0) {
-        const latestTickets = await restApi.listTickets(register.company_id[0], { checkIds }, ac.signal);
+      // Open checks keep their shift open. Look for the next shift when they moved on or none are left.
+      const shiftId = session?.id;
+      const movedOn = shiftId !== undefined && checks.some(c => c.session_id[0] !== shiftId);
+      if (movedOn || ((!shiftId || !checks.length) && Date.now() - shiftSeenAt >= 30_000)) {
+        await loadShift(ac.signal);
         if (ac.signal.aborted || disposed) return;
-        // Announce & optional chime on newly arrived sent tickets in KDS
-        const newlySent = latestTickets.filter(tk => tk.state === "sent" && !knownSentTicketIds.has(tk.id));
-        if (knownSentTicketIds.size > 0 && newlySent.length > 0) {
-          announce(`${newlySent.length} new kitchen ticket(s) arrived.`);
-          if (soundEnabled) playKitchenChime();
-        }
-        knownSentTicketIds = new Set(latestTickets.filter(tk => tk.state === "sent").map(tk => tk.id));
-        tickets = latestTickets;
-      } else {
-        tickets = [];
       }
+      const checkIds = checks.map(c => c.id);
+      const latestTickets = checkIds.length
+        ? await restApi.listTickets(register.company_id[0], { checkIds }, ac.signal) : [];
+      if (ac.signal.aborted || disposed) return;
+      const sent = latestTickets.filter(tk => tk.state === "sent").map(tk => tk.id);
+      const arrived = sent.filter(id => knownSentTicketIds && !knownSentTicketIds.has(id)).length;
+      if (arrived > 0) {
+        announce(t("New kitchen tickets: {count}", { count: arrived }));
+        if (soundEnabled) playKitchenChime();
+      }
+      knownSentTicketIds = new Set(sent);
+      tickets = latestTickets;
       activeChecks = checks;
       if (currentCheck && !ac.signal.aborted && !disposed) {
         await reloadCurrentCheck(currentCheck.id, ac.signal);
@@ -604,8 +643,8 @@ export async function restaurantTerminal(
 
   function schedulePoll(): void {
     if (pollTimer !== null) clearTimeout(pollTimer);
-    if (draft || disposed || !register || session?.state !== "open" || document.visibilityState === "hidden") return;
-    pollTimer = setTimeout(() => { void refreshBoard(); }, pollBackoffMs);
+    if (draft || disposed || !register || document.visibilityState === "hidden") return;
+    pollTimer = setTimeout(() => { void refreshBoard(); }, session ? pollBackoffMs : Math.max(30_000, pollBackoffMs));
   }
 
   const onVisibilityChange = () => {
@@ -698,7 +737,7 @@ export async function restaurantTerminal(
 
   function renderFloorsView(): HTMLElement {
     const shell = el("div", undefined, "pos-floor-shell");
-    const serving = session?.state === "open";
+    const serving = session !== null;
     const manager = env.action.params["can_manager"] === true;
     if (!serving && !(manager && tables.length)) {
       const body = el("div", undefined, "pos-body");
@@ -736,8 +775,8 @@ export async function restaurantTerminal(
     leftGroup.append(floorRail, stats);
 
     const takeawayBtn = button(t("New Takeaway"), () => runOperation(async () => {
-      const num = activeChecks.filter(c => c.service_mode === "takeaway").length + 1;
-      const opened = await restApi.openCheck(session!.id, register!.company_id[0], `Takeaway #${num}`, 1, null);
+      // The server gives a nameless takeaway the next number of the shift.
+      const opened = await restApi.openCheck(session!.id, register!.company_id[0], "", 1, null);
       await reloadCurrentCheck(opened.check_id);
       await refreshBoardData();
       tableOpsOpen = false;
@@ -825,10 +864,17 @@ export async function restaurantTerminal(
       tools.prepend(zoom);
       scale(0);
     }
+    if (!draft && serving && runsShift() && activeChecks.some(c => c.session_id[0] === session!.id)) {
+      tools.append(button(t("Hand over checks"), () => runOperation(async () => {
+        handoverShifts = await restApi.listHandoverShifts(session!.id, register!.company_id[0]);
+        render();
+      }), "pos-btn"));
+    }
     if (!draft && serving) tools.append(takeawayBtn);
     if (draft) toolbar.classList.add("pos-plan-editing");
     toolbar.append(leftGroup, tools);
     shell.append(toolbar);
+    if (handoverShifts && serving && !draft) shell.append(renderHandover(handoverShifts));
     if (editor) shell.append(editor, el("div", t("Drag a table to move it. Drag its corner to resize."), "pos-arrange-hint"));
 
     const canvas = el("div", undefined, "pos-floor-canvas");
@@ -937,6 +983,46 @@ export async function restaurantTerminal(
     canvas.append(inner);
     shell.append(canvas);
     return shell;
+  }
+
+  /** The cashier who counts the drawer, or a manager. */
+  function runsShift(): boolean {
+    return session?.cashier_id[0] === uid || env.action.params["can_manager"] === true;
+  }
+
+  function renderHandover(shifts: readonly HandoverShift[]): HTMLElement {
+    const box = el("div", undefined, "pos-alert pos-alert-warn");
+    const close = () => { handoverShifts = null; render(); };
+    if (!shifts.length) {
+      box.append(el("span", t("Schedule the next shift of this register first, then hand over the checks.")),
+        button(t("Dismiss"), close, "pos-btn"));
+      return box;
+    }
+    const choice = document.createElement("select");
+    choice.className = "pos-select";
+    choice.setAttribute("aria-label", t("Next shift"));
+    for (const shift of shifts) {
+      const start = printedAt(env.editorLocale.tz, new Date(`${shift.starts_at.replace(" ", "T")}Z`)).slice(0, 16);
+      const option = document.createElement("option");
+      option.value = String(shift.id);
+      option.textContent = `${shift.name} · ${shift.cashier} · ${start}`;
+      choice.append(option);
+    }
+    box.append(
+      el("span", t("Open and unserved checks move to the shift you choose. Receipts and cash stay in this shift.")),
+      choice,
+      button(t("Hand over"), () => runOperation(async () => {
+        const count = await restApi.handOverChecks(session!.id, register!.company_id[0], Number(choice.value));
+        handoverShifts = null;
+        await refreshBoardData();
+        const done = t("Checks handed over: {count}. You can close this shift now.", { count });
+        alertMsg = { kind: "warn", text: done };
+        announce(done);
+        render();
+      }), "pos-btn pos-btn-primary"),
+      button(t("Dismiss"), close, "pos-btn"),
+    );
+    return box;
   }
 
   function renderCheckView(): HTMLElement {
@@ -1061,7 +1147,7 @@ export async function restaurantTerminal(
         for (const ft of freeTables) {
           const opt = document.createElement("option");
           opt.value = String(ft.id);
-          opt.textContent = ft.name;
+          opt.textContent = tableLabel(ft.id, ft.name);
           moveSel.append(opt);
         }
         opsDrawer.append(
@@ -1083,7 +1169,7 @@ export async function restaurantTerminal(
         for (const mc of mergeCandidates) {
           const opt = document.createElement("option");
           opt.value = `${mc.id}:${mc.revision}`;
-          opt.textContent = `${mc.name} (rev ${mc.revision})`;
+          opt.textContent = `${checkLabel(mc)} (rev ${mc.revision})`;
           mergeSel.append(opt);
         }
         opsDrawer.append(
@@ -1274,11 +1360,16 @@ export async function restaurantTerminal(
         view = "checkout";
         render();
       }), totalUnsentQty.isPositive() ? "pos-btn pos-btn-lg" : "pos-btn pos-btn-primary pos-btn-lg");
-      payBtn.disabled = activeLines.length === 0;
+      const payHint = currentCheck.session_id[0] !== session.id
+        ? t("Handed over to {shift}. Take the payment once that shift is open.", { shift: currentCheck.session_id[1] })
+        : runsShift() ? null
+          : t("Only {cashier} or a retail manager takes payments on this shift.", { cashier: session.cashier_id[1] });
+      payBtn.disabled = activeLines.length === 0 || payHint !== null;
       payBtn.prepend(icon("credit-card"));
 
       padGrid.append(fireBtn, payBtn);
       checkFoot.append(padGrid);
+      if (payHint) checkFoot.append(el("p", payHint, "pos-subtitle"));
     }
     checkPane.append(checkFoot);
 
@@ -1338,10 +1429,10 @@ export async function restaurantTerminal(
     qtyGroup.append(qtyIn);
 
     const quickAddBtn = button(t("Add Item"), () => {
-      const targetId = selectedProductId ?? catalog?.products[0]?.product_id ?? null;
+      const targetId = selectedProductId ?? menuProducts()[0]?.product_id ?? null;
       if (targetId) addDish(targetId, itemQtyInput);
     }, "pos-btn pos-btn-sm");
-    quickAddBtn.disabled = currentCheck.state !== "open" || !catalog?.products.length;
+    quickAddBtn.disabled = currentCheck.state !== "open" || !menuProducts().length;
     quickAddBtn.prepend(icon("plus"));
     noteRow.append(noteIn, qtyGroup, quickAddBtn);
 
@@ -1369,7 +1460,7 @@ export async function restaurantTerminal(
     const renderMenuGrid = () => {
       menuGrid.replaceChildren();
       const q = menuSearchQuery.trim().toLowerCase();
-      const all = catalog?.products ?? [];
+      const all = menuProducts();
       const filtered = q
         ? all.filter(p => p.name.toLowerCase().includes(q) || (p.barcode ?? "").toLowerCase().includes(q))
         : all;
@@ -1792,13 +1883,14 @@ export async function restaurantTerminal(
     for (const tk of visible) {
       const cls = tk.state === "ready" ? "pos-kds-card pos-kds-ready" : tk.state === "served" ? "pos-kds-card pos-kds-served" : "pos-kds-card";
       const card = el("article", undefined, cls);
-      const ownerCheck = activeChecks.find(c => c.id === currentCheck?.id) ?? activeChecks[0];
-      const tableText = ownerCheck?.table_id ? ownerCheck.table_id[1] : (ownerCheck?.name ?? t("Order"));
+      const owner = checkById.get(tk.check_id[0]);
+      const cancelled = Decimal.parse(tk.cancelled_qty);
+      const qty = Decimal.parse(tk.qty).sub(cancelled);
       const elapsed = formatElapsed(tk.create_date);
 
       const banner = el("div", undefined, "pos-kds-card-banner");
       banner.append(
-        el("span", tableText, "pos-kds-banner-title"),
+        el("span", owner ? checkLabel(owner) : tk.check_id[1], "pos-kds-banner-title"),
         el("span", `#${tk.id} · ${t("Course {n}", { n: tk.course })}${elapsed ? ` · ${elapsed}` : ""}`, "pos-kds-banner-meta"),
       );
       card.append(banner);
@@ -1810,20 +1902,16 @@ export async function restaurantTerminal(
         el("span", tk.station_id[1], "pos-badge"),
         el("span", stateLabel, tk.state === "ready" ? "pos-badge pos-badge-ok" : "pos-badge pos-badge-accent"),
       );
-      cardBody.append(metaRow, el("div", `${Decimal.parse(tk.qty).normalize().toString()} × ${tk.line_id[1]}`, "pos-kds-item"));
+      cardBody.append(metaRow, el("div", `${qty.normalize().toString()} × ${tk.line_id[1]}`, "pos-kds-item"));
+      if (cancelled.isPositive()) {
+        cardBody.append(el("div", t("Cancelled: {count}", { count: cancelled.normalize().toString() }), "pos-kds-note"));
+      }
       if (tk.note) cardBody.append(el("div", `${t("Kitchen note")}: ${tk.note}`, "pos-kds-note"));
       card.append(cardBody);
 
       const advance = (nextState: "ready" | "served") => runOperation(async () => {
         if (!register) return;
-        const lineRows = (await env.rpc.call("pos.restaurant.line", "read", {
-          ids: [tk.line_id[0]],
-          fields: ["check_id"],
-          context: { ...baseCtx, allowed_company_ids: [register.company_id[0]] },
-        })) as { check_id?: [number, string] }[];
-        const checkId = lineRows[0]?.check_id?.[0] ?? ownerCheck?.id;
-        if (!checkId) return;
-        const freshCheck = checkById.get(checkId) ?? (await restApi.readCheck(checkId, register.company_id[0]));
+        const freshCheck = owner ?? (await restApi.readCheck(tk.check_id[0], register.company_id[0]));
         try {
           await restApi.updateTicket(freshCheck.id, register.company_id[0], freshCheck.revision, tk.id, nextState);
         } catch (err) {
@@ -1923,7 +2011,6 @@ export async function restaurantTerminal(
       return {
         view,
         ...(register ? { configId: register.id } : {}),
-        ...(session ? { sessionId: session.id } : {}),
         ...(currentCheck ? { checkId: currentCheck.id } : {}),
       };
     },

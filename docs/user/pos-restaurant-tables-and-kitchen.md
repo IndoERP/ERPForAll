@@ -22,7 +22,7 @@ The **POS Restaurant** addon (`pos_restaurant`) extends **Point of Sale** with d
 ## Prerequisites and Roles
 
 * Install both `point_of_sale` and `pos_restaurant`, and ensure an open shift exists on the dining register in the active company.
-* **Cashier (`point_of_sale.group_cashier`)**: Operates **Restaurant → Floor & Kitchen**, manages **Restaurant Checks**, monitors **Kitchen Tickets**, and creates **Split Bills**.
+* **Cashier (`point_of_sale.group_cashier`)**: Operates **Restaurant → Floor & Kitchen**, manages **Restaurant Checks** and monitors **Kitchen Tickets**. Every cashier serves tables and cooks on the open shift of the register, also when a colleague opened it. Only the cashier of that shift, or a Retail Manager, takes payments and hands checks over.
 * **Retail Manager (`point_of_sale.group_manager`)**: Configures **Dining Floors**, **Dining Tables**, and **Preparation Stations** under **Point of Sale → More → Restaurant**.
 
 <a id="floors-tables-and-stations"></a>
@@ -49,16 +49,26 @@ On a phone, use **Order** and **Menu** to switch between the check and dishes. *
 1. Open **Point of Sale → More → Restaurant → Floor & Kitchen** (or click **Restaurant** directly from the POS Terminal header).
 2. Switch between configured floors in the top floor bar and monitor live badges for **Available** and **Occupied** tables.
 3. Each table card displays its seating capacity or active guest count, status (**Available** or **Occupied**), and elapsed seating duration (for example, `Occupied · 5h 12m`).
-4. Click an **Available** table to open a new dine-in check, or click **New Takeaway** in the top-right bar to start a counter/takeaway order without assigning a table.
-5. Click an **Occupied** table to add courses, adjust quantities, add preparation notes, or review the active check under **Point of Sale → More → Restaurant → Restaurant Checks**.
+4. Click an **Available** table to open a new dine-in check, or click **New Takeaway** in the top-right bar to start a counter/takeaway order without assigning a table. Takeaway checks are numbered through the shift (*Takeaway #1*, *Takeaway #2*).
+5. Click an **Occupied** table to add courses, adjust quantities, add preparation notes, or review the active check under **Point of Sale → More → Restaurant → Restaurant Checks**. A check that carries the name of its table takes the name of the new table when you move it.
+6. The menu leaves out products that need a lot or serial number and bundles with choices. Sell those in the **Retail Terminal**.
 
 ![The Restaurant & Kitchen floor plan displays dining floors, available versus occupied table status, guest counts, seating timers, and quick access to Kitchen Display and New Takeaway.](../assets/user-manual/pos/pos-restaurant-floor.webp)
+
+<a id="hand-over-checks"></a>
+### Hand open checks over to the next shift
+
+A shift cannot close while it has open checks or paid checks that are not served yet. When guests stay beyond the end of a shift:
+
+1. Schedule the next shift of the same register.
+2. On the floor plan, choose **Hand over checks**, select the next shift and confirm with **Hand over**. The checks, their items and their kitchen tickets move. Receipts and cash stay in the shift that took them.
+3. Close the shift and open the next one. The kitchen keeps its tickets in between. The next cashier takes the payments.
 
 <a id="kitchen-display-and-tickets"></a>
 ## Kitchen Display and Preparation Tickets
 
 1. When staff submit or update items on a table or takeaway check, ERPForAll generates structured **Kitchen Tickets** routed to the configured **Preparation Stations**.
-2. Click **Kitchen Display** in the Restaurant & Kitchen header (with its live active-ticket counter badge) or open **Point of Sale → More → Restaurant → Kitchen Tickets** to view incoming orders.
+2. Click **Kitchen Display** in the Restaurant & Kitchen header (with its live active-ticket counter badge) or open **Point of Sale → More → Restaurant → Kitchen Tickets** to view incoming orders. Each ticket names its table or takeaway check and shows the portions that are still wanted. With **Sound alerts** on, every new order rings, the first one of the day included.
 3. Kitchen and bar teams track preparation progress per ticket and mark items ready so front-of-house staff know immediately when dishes or drinks can be served.
 
 <a id="split-bills-and-settlement"></a>
@@ -72,5 +82,6 @@ On a phone, use **Order** and **Menu** to switch between the check and dishes. *
 ## Troubleshooting POS Restaurant
 
 * **No Floors or Tables Appear**: Confirm you are on a register that has at least one active **Dining Floor** and **Dining Table** configured under **Point of Sale → More → Restaurant**.
-* **Table Stays Occupied After Checkout**: Open **Restaurant Checks** and verify whether an unpaid split bill or unclosed check remains linked to that table.
+* **Table Stays Occupied After Checkout**: A paid check keeps its table until the kitchen tickets are marked served. Open **Kitchen Display** or **Restaurant Checks** and look for tickets that are not served or a check that is not paid.
+* **Split & Pay Is Disabled**: The line below the button says why. Either another cashier runs the shift, or the check was handed over to a shift that is not open yet.
 * **Restaurant Button Missing in POS Terminal**: Verify the `pos_restaurant` addon is installed and refresh the browser session.
