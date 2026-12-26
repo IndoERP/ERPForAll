@@ -1187,6 +1187,9 @@ mod shift;
 #[path = "hr_actions/leave.rs"]
 mod leave;
 
+#[path = "hr_actions/leave_entitlement.rs"]
+mod leave_entitlement;
+
 #[path = "hr_actions/leave_history.rs"]
 mod leave_history;
 

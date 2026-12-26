@@ -65,6 +65,12 @@ async fn integer(tx: &mut Transaction, rec: &Records, field: &str) -> Result<i32
 }
 const OVERLAP: &str = "This employee already has approved leave during the requested working time.";
 
+/// Collective leave ahead of the allocation makes a balance negative.
+fn duration(minutes: i64) -> String {
+    let sign = if minutes < 0 { "-" } else { "" };
+    let minutes = minutes.abs();
+    format!("{sign}{} h {:02} min", minutes / 60, minutes % 60)
+}
 struct Preview {
     minutes: i32,
     summary: String,
@@ -159,13 +165,12 @@ async fn evaluate(
             return Err(Error::validation(OVERLAP));
         }
     }
-    let mut summary = format!("Requested: {} h {:02} min.", total / 60, total % 60);
+    let mut summary = format!("Requested: {}.", duration(total));
     if kind.cell(tx, "needs_balance").await? == Cell::Bool(true) {
         match projected(tx, person, who.company, kind.int()?, end, &charges).await {
             Ok(remaining) => summary.push_str(&format!(
-                " Balance after request on {end}: {} h {:02} min.",
-                remaining / 60,
-                remaining % 60
+                " Balance after request on {end}: {}.",
+                duration(remaining)
             )),
             Err(error) if preview_only && error.kind() == erp_sdk::ErrorKind::Validation => {
                 summary.push(' ');
@@ -681,5 +686,16 @@ impl Request {
         tx: &mut Transaction,
     ) -> Result<Value> {
         erp_addon_approvals::documents::open(tx, this.as_records()).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_negative_balance_keeps_one_sign() {
+        assert_eq!(duration(-510), "-8 h 30 min");
+        assert_eq!(duration(-30), "-0 h 30 min");
+        assert_eq!(duration(125), "2 h 05 min");
     }
 }
