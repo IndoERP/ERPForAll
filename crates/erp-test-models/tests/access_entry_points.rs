@@ -2453,11 +2453,6 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "compares a bounded count of active local and shared rules on this route and destination to the caller-visible count; denies incomplete visibility, then reads and validates the selected rule as the caller",
     ),
     (
-        "purchase_stock/replenish.rs::forecast",
-        1,
-        "checks whether the caller can see every source in the orderpoint company's product and location forecast; refuses incomplete visibility and sizes the quotation from the caller's forecast",
-    ),
-    (
         "purchase/line.rs::sync_lines",
         1,
         "after the base create or write of the caller's own lines (create and write access checked by then), reads those lines' product, quantity, unit, price, discount, taxes and currency, the definitions of the taxes linked to them (kept in the order's company by `check_company`; a tax is named only in a refusal of a tax kind the computation lacks), the currency rounding, the Product Unit precision and the product's unit, and writes only the four computed amount fields of those same lines before `sync_orders`; the amount fields are read-only to every caller, and nothing read leaves the function",

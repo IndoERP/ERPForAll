@@ -5,6 +5,9 @@
 use std::collections::BTreeMap;
 
 use erp_addon_base::ir_config_setting::read_values;
+use erp_addon_uom::conversion::quantity_rounded;
+use erp_addon_uom::models::load_unit;
+use erp_sdk::money::{Increment, RoundingMode};
 use erp_sdk::sequence::draw_by_code;
 use erp_sdk::settings::SettingsScope;
 use erp_sdk::{CompanyId, Operation, ValueMap, prelude::*};
@@ -63,14 +66,63 @@ async fn next_orderpoint_name(env: &Env, tx: &mut Transaction, company_id: i64) 
     .await
 }
 
-/// Pure exact-decimal helper computing `qty_to_order` from `forecast`, `min_qty`, `max_qty`,
-/// optional `manual_qty`, and optional rounding multiple factor.
+/// What the rule `$1` has on hand at its location and below it, and what the open moves due within
+/// `$2` days add to or take from it. A move inside that tree changes neither.
+const POSITION: &str = "SELECT \
+       COALESCE((SELECT sum(q.quantity) FROM stock_quant q \
+         JOIN stock_location l ON l.id = q.location_id \
+         WHERE q.company_id = op.company_id AND q.product_id = op.product_id \
+           AND l.parent_path LIKE root.parent_path || '%'), 0), \
+       COALESCE((SELECT sum(CASE WHEN d.parent_path LIKE root.parent_path || '%' \
+                                 THEN m.product_qty ELSE -m.product_qty END) \
+         FROM stock_move m JOIN stock_location s ON s.id = m.location_id \
+         JOIN stock_location d ON d.id = m.location_dest_id \
+         WHERE m.company_id = op.company_id AND m.product_id = op.product_id \
+           AND (s.parent_path LIKE root.parent_path || '%') \
+             <> (d.parent_path LIKE root.parent_path || '%') \
+           AND m.state NOT IN ('draft', 'done', 'cancel') \
+           AND m.date <= (now() AT TIME ZONE 'UTC') + ($2::int8 * INTERVAL '1 day')), 0) \
+     FROM stock_warehouse_orderpoint op JOIN stock_location root ON root.id = op.location_id \
+     WHERE op.id = $1";
+
+/// Round `quantity` of the product's `unit` up to whole units of the rule's `multiple`. A rule
+/// saved before the two had to be of one kind keeps its quantity.
+async fn round_up(
+    env: &Env,
+    tx: &mut Transaction,
+    quantity: Decimal,
+    unit: i64,
+    multiple: i64,
+) -> Result<Decimal> {
+    let unit = load_unit(env, tx, unit).await?;
+    let multiple = load_unit(env, tx, multiple).await?;
+    if unit.root() != multiple.root() {
+        return Ok(quantity);
+    }
+    let digits = erp_addon_base::decimal_precision::precision_get(env, tx, "Product Unit").await?;
+    let count = quantity_rounded(
+        &unit,
+        &multiple,
+        quantity,
+        &Increment::unit(),
+        RoundingMode::AwayFromZero,
+    )?;
+    Ok(quantity_rounded(
+        &multiple,
+        &unit,
+        count,
+        &Increment::from_places(digits)?,
+        RoundingMode::HalfAwayFromZero,
+    )?)
+}
+
+/// Pure exact-decimal helper computing `qty_to_order` from `forecast`, `min_qty`, `max_qty` and
+/// optional `manual_qty`.
 pub fn compute_qty_to_order(
     forecast: Decimal,
     min_qty: Decimal,
     max_qty: Decimal,
     manual_qty: Decimal,
-    multiple: Option<Decimal>,
 ) -> Decimal {
     if manual_qty > Decimal::ZERO {
         return manual_qty;
@@ -78,18 +130,7 @@ pub fn compute_qty_to_order(
     if forecast >= min_qty {
         return Decimal::ZERO;
     }
-    let target = if max_qty >= min_qty { max_qty } else { min_qty };
-    let raw = target - forecast;
-    if raw <= Decimal::ZERO {
-        return Decimal::ZERO;
-    }
-    if let Some(step) = multiple
-        && step > Decimal::ZERO
-    {
-        let ratio = (raw / step).ceil();
-        return ratio * step;
-    }
-    raw
+    max_qty.max(min_qty) - forecast
 }
 
 #[methods(StockWarehouseOrderpoint, addon = "stock")]
@@ -196,11 +237,12 @@ impl StockWarehouseOrderpoint {
             tx.flush().await?;
             let rows = tx
                 .query(
-                    "SELECT op.id::int8, op.company_id::int8, op.product_id::int8, op.location_id::int8, \
-                            op.product_min_qty, op.product_max_qty, COALESCE(op.qty_to_order_manual, 0), \
-                            u.relative_factor \
+                    "SELECT op.id::int8, op.company_id::int8, pt.uom_id::int8, \
+                            op.replenishment_uom_id::int8, op.product_min_qty, op.product_max_qty, \
+                            COALESCE(op.qty_to_order_manual, 0) \
                      FROM stock_warehouse_orderpoint op \
-                     LEFT JOIN uom_uom u ON u.id = op.replenishment_uom_id \
+                     JOIN product_product pp ON pp.id = op.product_id \
+                     JOIN product_template pt ON pt.id = pp.product_tmpl_id \
                      WHERE op.id = ANY($1) ORDER BY op.id",
                     &[&ids],
                 )
@@ -209,12 +251,11 @@ impl StockWarehouseOrderpoint {
             for row in rows {
                 let id: i64 = row.try_get(0).map_err(db_err)?;
                 let company_id: i64 = row.try_get(1).map_err(db_err)?;
-                let product_id: i64 = row.try_get(2).map_err(db_err)?;
-                let location_id: i64 = row.try_get(3).map_err(db_err)?;
+                let unit: i64 = row.try_get(2).map_err(db_err)?;
+                let multiple: Option<i64> = row.try_get(3).map_err(db_err)?;
                 let min_qty: Decimal = row.try_get(4).map_err(db_err)?;
                 let max_qty: Decimal = row.try_get(5).map_err(db_err)?;
                 let manual_qty: Decimal = row.try_get(6).map_err(db_err)?;
-                let mult: Option<Decimal> = row.try_get(7).map_err(db_err)?;
 
                 let horizon = match horizons.get(&company_id) {
                     Some(&h) => h,
@@ -224,41 +265,16 @@ impl StockWarehouseOrderpoint {
                         h
                     }
                 };
-                let on_hand: Decimal = tx
-                    .query(
-                        "SELECT COALESCE(sum(quantity), 0) FROM stock_quant \
-                         WHERE company_id = $1 AND product_id = $2 AND location_id = $3",
-                        &[&company_id, &product_id, &location_id],
-                    )
-                    .await?[0]
-                    .try_get(0)
-                    .map_err(db_err)?;
-                let incoming: Decimal = tx
-                    .query(
-                        "SELECT COALESCE(sum(product_qty), 0) FROM stock_move \
-                         WHERE company_id = $1 AND product_id = $2 AND location_dest_id = $3 \
-                           AND location_id <> $3 \
-                           AND state NOT IN ('draft', 'done', 'cancel') \
-                           AND date <= (now() AT TIME ZONE 'UTC') + ($4::int8 * INTERVAL '1 day')",
-                        &[&company_id, &product_id, &location_id, &horizon],
-                    )
-                    .await?[0]
-                    .try_get(0)
-                    .map_err(db_err)?;
-                let outgoing: Decimal = tx
-                    .query(
-                        "SELECT COALESCE(sum(product_qty), 0) FROM stock_move \
-                         WHERE company_id = $1 AND product_id = $2 AND location_id = $3 \
-                           AND location_dest_id <> $3 \
-                           AND state NOT IN ('draft', 'done', 'cancel') \
-                           AND date <= (now() AT TIME ZONE 'UTC') + ($4::int8 * INTERVAL '1 day')",
-                        &[&company_id, &product_id, &location_id, &horizon],
-                    )
-                    .await?[0]
-                    .try_get(0)
-                    .map_err(db_err)?;
-                let forecast = on_hand + incoming - outgoing;
-                let to_order = compute_qty_to_order(forecast, min_qty, max_qty, manual_qty, mult);
+                let position = &tx.query(POSITION, &[&id, &horizon]).await?[0];
+                let on_hand: Decimal = position.try_get(0).map_err(db_err)?;
+                let planned: Decimal = position.try_get(1).map_err(db_err)?;
+                let forecast = on_hand + planned;
+                let mut to_order = compute_qty_to_order(forecast, min_qty, max_qty, manual_qty);
+                if let Some(multiple) = multiple
+                    && manual_qty <= Decimal::ZERO
+                {
+                    to_order = round_up(this.env(), tx, to_order, unit, multiple).await?;
+                }
                 computed.insert(id, (on_hand, forecast, to_order));
             }
         }
@@ -270,6 +286,35 @@ impl StockWarehouseOrderpoint {
             out.set(index, StockWarehouseOrderpoint::QTY_ON_HAND, on_hand)?;
             out.set(index, StockWarehouseOrderpoint::QTY_FORECAST, forecast)?;
             out.set(index, StockWarehouseOrderpoint::QTY_TO_ORDER, to_order)?;
+        }
+        Ok(())
+    }
+
+    /// The multiple counts the same goods as the product's unit.
+    #[constrains("replenishment_uom_id", "product_id")]
+    async fn _check_multiple_unit(
+        this: &RecordSet<StockWarehouseOrderpoint>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        tx.flush().await?;
+        let rows = tx
+            .query(
+                "SELECT op.replenishment_uom_id::int8, pt.uom_id::int8 \
+                 FROM stock_warehouse_orderpoint op \
+                 JOIN product_product pp ON pp.id = op.product_id \
+                 JOIN product_template pt ON pt.id = pp.product_tmpl_id \
+                 WHERE op.id = ANY($1) AND op.replenishment_uom_id <> pt.uom_id",
+                &[&this.ids()],
+            )
+            .await?;
+        for row in rows {
+            let multiple = load_unit(this.env(), tx, row.try_get(0).map_err(db_err)?).await?;
+            let unit = load_unit(this.env(), tx, row.try_get(1).map_err(db_err)?).await?;
+            if multiple.root() != unit.root() {
+                return Err(Error::validation(
+                    "The multiple of a replenishment rule must measure the same as the product's unit, for example dozens for a product kept in units.",
+                ));
+            }
         }
         Ok(())
     }
@@ -466,23 +511,23 @@ mod tests {
     }
 
     #[test]
-    fn orderpoint_qty_to_order_respects_min_max_and_multiple() {
+    fn orderpoint_qty_to_order_respects_min_and_max() {
         assert_eq!(
-            compute_qty_to_order(dec("12"), dec("10"), dec("30"), dec("0"), None),
+            compute_qty_to_order(dec("12"), dec("10"), dec("30"), dec("0")),
             dec("0")
         );
         assert_eq!(
-            compute_qty_to_order(dec("4"), dec("10"), dec("25"), dec("0"), None),
+            compute_qty_to_order(dec("4"), dec("10"), dec("25"), dec("0")),
             dec("21")
         );
-        // Rounded up to multiple of 6 -> 24
+        // A maximum below the minimum fills up to the minimum
         assert_eq!(
-            compute_qty_to_order(dec("4"), dec("10"), dec("25"), dec("0"), Some(dec("6"))),
-            dec("24")
+            compute_qty_to_order(dec("4"), dec("10"), dec("0"), dec("0")),
+            dec("6")
         );
         // Manual override takes priority
         assert_eq!(
-            compute_qty_to_order(dec("50"), dec("10"), dec("25"), dec("7.5"), None),
+            compute_qty_to_order(dec("50"), dec("10"), dec("25"), dec("7.5")),
             dec("7.5")
         );
     }
