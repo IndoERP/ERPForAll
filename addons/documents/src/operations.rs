@@ -99,15 +99,15 @@ pub(crate) async fn one_row(
         .ok_or_else(|| Error::access("The record is unavailable."))
 }
 
-struct FolderScope {
+pub(crate) struct FolderScope {
     company: i64,
     owner: Option<i64>,
-    confidential: bool,
-    private: bool,
-    active: bool,
+    pub(crate) confidential: bool,
+    pub(crate) private: bool,
+    pub(crate) active: bool,
 }
 
-async fn folder_scope(tx: &mut Transaction, env: &Env, id: i64) -> Result<FolderScope> {
+pub(crate) async fn folder_scope(tx: &mut Transaction, env: &Env, id: i64) -> Result<FolderScope> {
     let folder = env.records(FOLDER)?.browse([id])?;
     let data = one_row(
         tx,
@@ -315,6 +315,21 @@ impl Folder {
                     return Err(Error::validation("Private folders stay at the top level."));
                 }
                 check_folder_boundary(&parent, company, confidential)?;
+            }
+        }
+        if matches!(vals.get("active"), Some(Cell::Bool(false))) {
+            let filling = Domain::condition("destination_id", Operator::In, records.ids())?
+                & Domain::condition("active", Operator::Eq, true)?;
+            let rules = this
+                .env()
+                .records("documents.rule")?
+                .search_with(tx, &filling, &SearchOptions::new().limit(1))
+                .await?;
+            if let Cell::Str(rule) = rules.cell(tx, "name").await? {
+                return Err(Error::validation(format!(
+                    "The upload rule {rule} still moves files to this folder. Give the rule \
+                     another destination or switch it off, then archive the folder.",
+                )));
             }
         }
         sup.call(tx, this.as_records(), (vals,)).await

@@ -14,7 +14,7 @@ use erp_sdk::documents_worker::{Operation as WorkerOperation, Output, Processor,
 use erp_sdk::prelude::*;
 use erp_sdk::{Load, Operation};
 use erp_security::{resolver::Resolver, source::PolicySource};
-use erp_testkit::TemplateDb;
+use erp_testkit::{TemplateDb, TestDb};
 
 struct ExampleOcr;
 
@@ -168,8 +168,7 @@ fn registry_links_documents_and_approval_methods() {
     .unwrap();
 }
 
-#[test]
-fn installation_and_version_permissions() {
+fn run<F: Future<Output = ()>>(scenario: impl FnOnce() -> F + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
@@ -185,11 +184,18 @@ fn installation_and_version_permissions() {
         .unwrap();
 }
 
-async fn scenario() {
-    let snapshot = tempfile::tempdir().unwrap();
-    let root = &snapshot.path().canonicalize().unwrap();
-    snapshot_addons(root);
-    let db = TemplateDb::clone_or_init(
+#[test]
+fn installation_and_version_permissions() {
+    run(scenario);
+}
+
+#[test]
+fn an_upgrade_repairs_what_the_first_version_stored() {
+    run(upgrade);
+}
+
+async fn installed(root: &Path) -> TestDb {
+    TemplateDb::clone_or_init(
         "erp-suite-documents:documents-approvals:v2",
         |pool| async move {
             let system = system(pool, root);
@@ -213,7 +219,197 @@ async fn scenario() {
         },
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+/// The people and folders of the scenario, after its files were stored.
+struct Office {
+    orm: Orm,
+    team: i64,
+    confidential: i64,
+    rule: i64,
+    tag: i64,
+    /// Documents manager without access to confidential folders.
+    alice: i64,
+    /// Documents manager with access to confidential folders.
+    officer: i64,
+}
+
+impl Office {
+    async fn begin(&self, user: i64) -> Transaction {
+        self.orm
+            .begin(erp_orm::UserId::new(user).unwrap())
+            .await
+            .unwrap()
+    }
+}
+
+/// Why a new record, or a change of `id`, is refused. The savepoint undoes the attempt, as the end
+/// of a failed call does.
+async fn refused(tx: &mut Transaction, model: &str, id: Option<i64>, vals: RawVals) -> String {
+    let records = tx.env().records(model).unwrap();
+    tx.savepoint(async |tx| match id {
+        Some(id) => records.browse([id])?.write(tx, vals).await,
+        None => records.create(tx, vec![vals]).await.map(drop),
+    })
+    .await
+    .unwrap_err()
+    .to_string()
+}
+
+async fn count(tx: &mut Transaction, sql: &str, id: i64) -> i64 {
+    tx.flush().await.unwrap();
+    tx.query(sql, &[&id]).await.unwrap()[0].get(0)
+}
+
+fn active(on: bool) -> RawVals {
+    RawVals::new().set_cell("active", Cell::Bool(on))
+}
+
+/// A rule that is off does nothing, and a rule that would refuse uploads cannot be saved.
+async fn upload_rules(office: &Office) {
+    let notes = staged(&office.orm, office.alice, "notes.txt", b"rule is off").await;
+    // The workspace reads archived records too.
+    let context = Context::from_pairs([("active_test", Value::Bool(false))]);
+    let user = erp_orm::UserId::new(office.alice).unwrap();
+    let mut tx = office.orm.begin_with(user, context).await.unwrap();
+    browse(&tx, "documents.rule", office.rule)
+        .write(&mut tx, active(false))
+        .await
+        .unwrap();
+    let env = tx.env();
+    let receipt = create_file(&mut tx, &env, office.team, "notes.txt", &notes)
+        .await
+        .unwrap();
+    let stored = browse(&tx, "documents.document", receipt.document_id)
+        .read_with(&mut tx, &["folder_id", "tag_ids"], Load::Raw)
+        .await
+        .unwrap();
+    assert_eq!(stored[0].get("folder_id"), Some(&Value::Int(office.team)));
+    assert_eq!(stored[0].get("tag_ids"), Some(&Value::list([])));
+    let events = "SELECT count(*) FROM documents_rule_event WHERE version_id=$1";
+    assert_eq!(count(&mut tx, events, receipt.version_id).await, 0);
+    tx.rollback().await.unwrap();
+    drop(tx);
+
+    let prices = staged(&office.orm, office.officer, "prices.txt", b"sorted by rule").await;
+    let mut tx = office.begin(office.officer).await;
+    let own = make(
+        &mut tx,
+        "documents.folder",
+        named("Own").set_cell("private", Cell::Bool(true)),
+    )
+    .await;
+    let sorted = make(&mut tx, "documents.folder", named("Sorted")).await;
+    let moving = |destination| {
+        named("Sort files")
+            .set_cell("folder_id", Cell::Id(office.team))
+            .set_cell("destination_id", Cell::Id(destination))
+    };
+    for destination in [office.confidential, own] {
+        let error = refused(&mut tx, "documents.rule", None, moving(destination)).await;
+        assert!(error.contains("Choose another destination"), "{error}");
+    }
+    let rule = make(&mut tx, "documents.rule", moving(sorted)).await;
+    let change = RawVals::new().set_cell("destination_id", Cell::Id(office.confidential));
+    let error = refused(&mut tx, "documents.rule", Some(rule), change).await;
+    assert!(error.contains("Choose another destination"), "{error}");
+    let error = refused(&mut tx, "documents.folder", Some(sorted), active(false)).await;
+    assert!(error.contains("rule Sort files still moves"), "{error}");
+    let env = tx.env();
+    let receipt = create_file(&mut tx, &env, office.team, "prices.txt", &prices)
+        .await
+        .unwrap();
+    assert_eq!(
+        browse(&tx, "documents.document", receipt.document_id)
+            .cell(&mut tx, "folder_id")
+            .await
+            .unwrap(),
+        Cell::Id(sorted)
+    );
+    for (model, id) in [("documents.rule", rule), ("documents.folder", sorted)] {
+        browse(&tx, model, id)
+            .write(&mut tx, active(false))
+            .await
+            .unwrap();
+    }
+    let error = refused(&mut tx, "documents.rule", Some(rule), active(true)).await;
+    assert!(error.contains("Choose another destination"), "{error}");
+    let tagging = named("Tag own files")
+        .set_cell("folder_id", Cell::Id(own))
+        .set_cell("tag_id", Cell::Id(office.tag));
+    make(&mut tx, "documents.rule", tagging).await;
+    tx.rollback().await.unwrap();
+}
+
+/// Upgrade a database that holds what version 1.0 could store.
+async fn upgrade() {
+    let snapshot = tempfile::tempdir().unwrap();
+    let root = &snapshot.path().canonicalize().unwrap();
+    snapshot_addons(root);
+    let db = installed(root).await;
+    let system = system(db.pool().clone(), root);
+    let orm = Box::pin(system.load()).await.unwrap().orm;
+    let mut admin = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let company: i64 = admin
+        .query("SELECT id FROM res_company ORDER BY id LIMIT 1", &[])
+        .await
+        .unwrap()[0]
+        .get(0);
+    let folder = |name| named(name).set_cell("company_id", Cell::Id(company));
+    let inbox = make(&mut admin, "documents.folder", folder("Inbox")).await;
+    let sorted = make(&mut admin, "documents.folder", folder("Sorted")).await;
+    let payroll = folder("Payroll").set_cell("confidential", Cell::Bool(true));
+    let payroll = make(&mut admin, "documents.folder", payroll).await;
+    let mut rules = Vec::new();
+    for name in ["Sort files", "Hide files"] {
+        let vals = folder(name)
+            .set_cell("folder_id", Cell::Id(inbox))
+            .set_cell("destination_id", Cell::Id(sorted));
+        rules.push(make(&mut admin, "documents.rule", vals).await);
+    }
+    admin.commit().await.unwrap();
+    drop(admin);
+    let client = db.client().await.unwrap();
+    client
+        .execute(
+            "UPDATE documents_rule SET destination_id=$1 WHERE id=$2",
+            &[&payroll, &rules[1]],
+        )
+        .await
+        .unwrap();
+    client
+        .batch_execute("UPDATE ir_module_module SET latest_version='1.0.0' WHERE name='documents'")
+        .await
+        .unwrap();
+
+    let module = [ModuleName::new("documents").unwrap()];
+    let outcome =
+        Box::pin(system.button_immediate_upgrade(&system.system_env(Context::new()), &module))
+            .await
+            .unwrap();
+    assert!(outcome.post_commit.is_clean(), "{:?}", outcome.post_commit);
+    let kept: Vec<bool> = client
+        .query("SELECT active FROM documents_rule ORDER BY id", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(
+        kept,
+        [true, false],
+        "only the unusable rule is switched off"
+    );
+}
+
+async fn scenario() {
+    let snapshot = tempfile::tempdir().unwrap();
+    let root = &snapshot.path().canonicalize().unwrap();
+    snapshot_addons(root);
+    let db = installed(root).await;
     let system = system(db.pool().clone(), root);
     let installed = Box::pin(system.load()).await.unwrap().orm;
     let mut admin = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
@@ -256,6 +452,19 @@ async fn scenario() {
     .await;
     let alice = make(&mut admin, "res.users", user("doc-owner", company, manager)).await;
     let bob = make(&mut admin, "res.users", user("doc-reader", company, group)).await;
+    let confidential_group = admin
+        .query(
+            "SELECT res_id FROM ir_model_data WHERE module='documents' AND name='group_documents_confidential'",
+            &[],
+        )
+        .await
+        .unwrap()[0]
+        .get::<_, i64>(0);
+    let officer = user("doc-officer", company, manager).set_commands(
+        "group_ids",
+        [manager, confidential_group].map(|group| Command::Link(RecId::from_real(group).unwrap())),
+    );
+    let officer = make(&mut admin, "res.users", officer).await;
     let carol = make(
         &mut admin,
         "res.users",
@@ -288,7 +497,7 @@ async fn scenario() {
         named("Text Intake").set_cell("company_id", Cell::Id(company)),
     )
     .await;
-    make(
+    let rule = make(
         &mut admin,
         "documents.rule",
         named("Tag Text")
@@ -747,4 +956,16 @@ async fn scenario() {
             .is_err()
     );
     revoked.rollback().await.unwrap();
+    drop(revoked);
+
+    let office = Office {
+        orm,
+        team,
+        confidential,
+        rule,
+        tag,
+        alice,
+        officer,
+    };
+    upload_rules(&office).await;
 }
