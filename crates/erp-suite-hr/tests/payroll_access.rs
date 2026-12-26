@@ -442,7 +442,7 @@ async fn check() {
     tx.execute("UPDATE hr_employee SET work_schedule_id=(SELECT res_id FROM ir_model_data WHERE module='hr_leave' AND name='office_schedule') WHERE company_id=$1 AND (user_id=$2 OR name='My colleague')", &[&company,&own]).await.unwrap();
     // The colleague works a 3 hour shift on a Wednesday and one of 2 hours on a Saturday.
     tx.execute("INSERT INTO hr_employee_shift(name,employee_id,company_id,start_at,end_at) SELECT 'Short shift',e.id,e.company_id,s.start_at,s.end_at FROM hr_employee e CROSS JOIN (VALUES ('2026-01-07 01:00'::timestamp,'2026-01-07 04:00'::timestamp),('2026-01-10 01:00','2026-01-10 03:00')) s(start_at,end_at) WHERE e.company_id=$1 AND e.name='My colleague'", &[&company]).await.unwrap();
-    tx.execute("INSERT INTO hr_attendance(employee_id,company_id,revision,check_in,check_out) SELECT id,company_id,1,'2025-12-31 16:00'::timestamp,'2025-12-31 19:00'::timestamp FROM hr_employee WHERE user_id=$1", &[&own]).await.unwrap();
+    tx.execute("INSERT INTO hr_attendance(employee_id,company_id,revision,check_in,check_out,voided) SELECT e.id,e.company_id,1,a.start_at,a.end_at,a.voided FROM hr_employee e CROSS JOIN (VALUES ('2025-12-31 16:00'::timestamp,'2025-12-31 19:00'::timestamp,false),('2026-01-08 01:00','2026-01-08 09:00',true)) a(start_at,end_at,voided) WHERE e.user_id=$1", &[&own]).await.unwrap();
     for (label, state) in [
         ("Frozen approved hours", "approved"),
         ("Pending hours", "draft"),
