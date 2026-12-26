@@ -118,6 +118,57 @@ async fn membership(tx: &mut Transaction, env: &Env, team_id: i64, user: i64) ->
     .is_some())
 }
 
+/// Whether `vals` only correct who gets the credit for a won deal, which a sales manager may do.
+/// Reopening the deal for that would count the win again in the month of the correction.
+async fn corrects_credit(
+    tx: &mut Transaction,
+    env: &Env,
+    state: &Cell,
+    vals: &RawVals,
+) -> Result<bool> {
+    Ok(*state == Cell::Str("won".into())
+        && vals.iter_commands().next().is_none()
+        && vals
+            .iter()
+            .all(|(field, _)| ["salesperson_member_id", "user_id", "team_id"].contains(&field))
+        && (env.su() || tx.has_group(env, "sales_team.group_sale_manager").await?))
+}
+
+async fn credit_win(tx: &mut Transaction, lead: &Records, vals: &mut RawVals) -> Result<()> {
+    let env = lead.env();
+    // The form empties the membership when only the team changes. The salesperson stays.
+    if vals.contains("team_id")
+        && !vals.contains("user_id")
+        && vals.get("salesperson_member_id") == Some(&Cell::Null)
+    {
+        vals.remove("salesperson_member_id");
+    }
+    routing::apply_member(env, tx, Some(lead), vals).await?;
+    let company = as_id(lead.cell(tx, "company_id").await?, "company")?;
+    if let Some(Cell::Id(team)) = vals.get("team_id") {
+        let team = env.records("crm.team")?.browse([*team])?;
+        pipeline::assert_company(tx, &team, company).await?;
+    }
+    if let Some(user) = vals.get("user_id") {
+        let Cell::Id(user) = user else {
+            return Err(Error::validation(
+                "Choose the salesperson who gets the credit for this win.",
+            ));
+        };
+        if !routing::user_in_company(env, tx, *user, company).await? {
+            return Err(Error::validation(
+                "The salesperson does not work for this company.",
+            ));
+        }
+    }
+    for (current, credited) in [("user_id", "won_user_id"), ("team_id", "won_team_id")] {
+        if let Some(value) = vals.get(current).cloned() {
+            vals.insert(credited.into(), value);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn validate_lead(tx: &mut Transaction, lead: &Records) -> Result<()> {
     validate_lead_as(tx, lead, lead.env()).await
 }
@@ -244,7 +295,12 @@ impl CrmLead {
         {
             result = result.value("salesperson_member_id", Value::False);
         }
-        if team.is_empty() {
+        // A closed deal keeps its pipeline when only its team is corrected.
+        let closed = matches!(
+            this.get(tx, Self::STATE).await?.as_deref(),
+            Some("won" | "lost")
+        );
+        if team.is_empty() || closed {
             return Ok(result);
         }
         let selected = this.get(tx, Self::PIPELINE_ID).await?;
@@ -549,7 +605,13 @@ impl CrmLead {
             if vals.is_empty() {
                 return Ok(());
             }
-            if leads.cell(tx, "state").await? != Cell::Str("open".into()) {
+            let state = leads.cell(tx, "state").await?;
+            if corrects_credit(tx, this.env(), &state, &vals).await? {
+                credit_win(tx, leads, &mut vals).await?;
+                sup.call(tx, leads, (vals,)).await?;
+                return invalidate_quota_totals(tx).await;
+            }
+            if state != Cell::Str("open".into()) {
                 return Err(Error::user(
                     "Reopen the opportunity before changing its details.",
                 ));

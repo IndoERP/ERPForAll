@@ -61,6 +61,8 @@
               <field name="team_id"/><field name="user_id" widget="many2one_avatar" readonly="1" force_save="1"/>
               <field name="salesperson_member_id" groups="sales_team.group_sale_salesman_all_leads"
                      domain="[('active','=',True),('crm_team_id','=',team_id)]" options="{'no_create': True, 'no_open': True}" invisible="not team_id or state != 'open'"/>
+              <field name="salesperson_member_id" string="Correct Salesperson" groups="sales_team.group_sale_manager"
+                     domain="[('active','=',True),('crm_team_id','=',team_id)]" options="{'no_create': True, 'no_open': True}" invisible="not team_id or state != 'won'"/>
             </group>
             <group string="Deal outlook">
               <field name="pipeline_id"/><field name="stage_id" domain="[('pipeline_id', '=', pipeline_id)]"/>

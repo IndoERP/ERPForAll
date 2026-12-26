@@ -46,6 +46,7 @@ Clicking **CRM** in the sidebar opens **CRM Overview** (`CRM → Overview`), giv
    * Link each deal to a **Business Account** (**CRM → Business Accounts**) and individual **Contacts** (**CRM → Contacts**) so every quotation and invoice shares clean master data.
    * Use **Chatter** and **Activities** on any lead or opportunity to log call notes, schedule follow-ups, and attach proposals (supporting streaming HTTP uploads up to 128 MiB).
    * Use **Actions → Duplicate** to prepare a similar deal. The copy is open and has the same customer, contact data and deal amount, without the outcome of the original.
+4. A won opportunity is closed for changes. A **Sales Manager** can still correct its **Sales Team** and salesperson: the credit moves to them, and the closing date and won amount stay. Any other correction needs **Reopen**, which makes the next win count on its own date.
 
 ![The CRM Pipeline tracks open deals, customers, stages, expected revenue, closing dates, and deal state across list and kanban views.](../assets/user-manual/sales/crm-pipeline.webp)
 

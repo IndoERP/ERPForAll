@@ -139,7 +139,7 @@ The addon link opens the reviewed implementation or manifest. **Test** links ide
 | [trade_history_migration](../addons/trade_history_migration/src/acceptance.rs) | Restore historical acceptance | Historical evidence | Preserve recorded outcomes without a fresh confirmation | Control | [#296][296] | Source |
 | [trade_history_migration](../addons/trade_history_migration/src/completed_receipt.rs) | Restore completed receipts | Historical stock evidence | Keep original receipt provenance | Control | [#296][296] | Source |
 | [crm](../addons/crm/src/intake.rs) | Submit an inquiry | Lead intake | Validate and route the submission | Control | [#296][296] | Source |
-| [crm](../addons/crm/src/lifecycle.rs) | Win, lose or reopen an opportunity | Pipeline transitions | Keep stage and loss-reason rules | Control | [#296][296] | Source |
+| [crm](../addons/crm/src/lifecycle.rs) | Win, lose or reopen an opportunity; correct the credit of a win | Pipeline transitions | Keep stage and loss-reason rules; only a sales manager corrects credit | Control | [#296][296] | Source |
 | [crm_grid](../addons/crm_grid/manifest.toml) | Edit quotas | Grid view | Use CRM permissions | None | [#296][296] | Source |
 
 ## Inventory, quality and production
