@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 #![allow(clippy::expect_used, clippy::panic, reason = "integration assertions")]
 use erp_addon_base::attachments::{StageRequest, Uploader};
+use erp_addon_mail::{Body, PostRequest, PostSubtype, Posted};
 use erp_modules::{AddonIndex, InitOptions, ModuleName, ModuleSystem};
 use erp_orm::{Context, GenerationAttachment, Orm, SUPERUSER_ID, UserId};
 use erp_sdk::blob::{AttachmentLimits, AttachmentRuntime, MemoryStore};
@@ -201,8 +202,10 @@ async fn check_request_todo(installed: &Orm, runtime: &Orm, company: i64) {
     let named = |label: &str| RawVals::new().set_cell("name", Cell::Str(label.into()));
     let group = xml_id(&mut setup, "documents", "group_documents_user").await;
     let mut users = Vec::new();
+    let mut partners = Vec::new();
     for login in ["request-owner", "request-first", "request-second"] {
         let partner = create_row(&mut setup, "res.partner", named(login)).await;
+        partners.push(partner);
         let user = named(login)
             .set_cell("login", Cell::Str(login.into()))
             .set_cell("partner_id", Cell::Id(partner))
@@ -237,12 +240,30 @@ async fn check_request_todo(installed: &Orm, runtime: &Orm, company: i64) {
         (requests[1], "request-first"),
         (requests[0], "request-second"),
         (requests[0], "request-second"),
+        (requests[1], "request-owner"),
     ] {
         request_row(&tx, request)
             .call::<_, bool>(&mut tx, "erp_assign_user", (login.to_owned(),))
             .await
             .expect("assign");
     }
+    assert!(todos(&mut tx, requests[1]).await.is_empty());
+    // Whoever had a request before and cannot read it any more gets no messages of it either.
+    let mut told = Vec::new();
+    for request in &requests {
+        let mut message = PostRequest::new(Body::Text("Please send a scan.".to_owned()));
+        message.subtype = PostSubtype::Comment;
+        let posted: Posted = request_row(&tx, *request)
+            .call(&mut tx, "message_post", (message,))
+            .await
+            .expect("message");
+        told.push(posted.notified_partner_ids);
+    }
+    assert_eq!(told, [vec![partners[2]], vec![]]);
+    request_row(&tx, requests[1])
+        .call::<_, bool>(&mut tx, "erp_assign_user", ("request-first".to_owned(),))
+        .await
+        .expect("assign");
     let due = |user: UserId, day: &str| vec![(user.get(), day.to_owned())];
     assert_eq!(
         todos(&mut tx, requests[0]).await,
@@ -273,6 +294,12 @@ async fn check_request_todo(installed: &Orm, runtime: &Orm, company: i64) {
         todos(&mut tx, requests[0]).await,
         due(users[2], "2099-12-09")
     );
+    request_row(&tx, requests[0])
+        .write(&mut tx, RawVals::new().set_cell("deadline", Cell::Null))
+        .await
+        .expect("no deadline");
+    let today = tx.env().context_today().expect("today").to_string();
+    assert_eq!(todos(&mut tx, requests[0]).await, due(users[2], &today));
     tx.commit().await.expect("publish the deadline");
     drop(tx);
 
