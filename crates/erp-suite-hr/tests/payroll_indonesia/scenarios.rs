@@ -556,6 +556,51 @@ fn income_tax_is_settled_on_the_whole_month_and_year() {
     run_db(yearly_tax);
 }
 
+/// Who got the holiday allowance in March gets none in December, unless the officer says that it
+/// is due again; a colleague who was left out in March is paid in December.
+async fn the_holiday_allowance_is_paid_once_a_year(mut office: Office) {
+    let mut people = Vec::new();
+    for name in ["Paid in March", "Paid in December"] {
+        let person = office.employee(name).await;
+        let from = day(2023, 1, 1);
+        office.contract(person, from, RawVals::new()).await;
+        people.push(person);
+    }
+    let (from, to) = (day(2026, 3, 1), day(2026, 3, 20));
+    let skip = [(people[1], "ID_THR_ELIGIBLE", 0)];
+    let march = office.batch("thr", from, to, &skip).await;
+    office.approve(&march).await;
+    // the yearly settlement of December is not the subject here
+    let months: Vec<_> = people
+        .iter()
+        .flat_map(|person| earlier_pay(*person, YTD, [0; 3]))
+        .collect();
+    let (from, to) = (day(2026, 12, 1), day(2026, 12, 25));
+    let december = office.batch("thr", from, to, &months).await;
+    office.compute(&december).await;
+    let (amount, kept) = office.lines(&december, people[0], "ID_THR").await.remove(0);
+    assert_eq!(amount, 0);
+    assert_eq!(kept["already_paid_on"], "2026-03-20");
+    assert_eq!(
+        office.amounts(&december, people[1], "ID_THR").await,
+        [10_000_000]
+    );
+    december
+        .call::<_, ()>(&mut office.tx, "action_reset", ())
+        .await
+        .unwrap();
+    office
+        .input(&december, people[0], None, "ID_THR_ELIGIBLE", 1)
+        .await;
+    office.compute(&december).await;
+    for person in people {
+        assert_eq!(
+            office.amounts(&december, person, "ID_THR").await,
+            [10_000_000]
+        );
+    }
+}
+
 /// A daily worker who gets nothing from a batch needs no number of paid days in it and no BP21.
 async fn a_daily_worker_without_pay_needs_no_days(mut office: Office) {
     let daily = |from| {
@@ -597,10 +642,11 @@ async fn a_daily_worker_without_pay_needs_no_days(mut office: Office) {
 }
 
 async fn entitlements() {
-    let (_db, orm, companies) = companies(2).await;
+    let (_db, orm, companies) = companies(3).await;
     let mut open = companies.into_iter();
     let mut office = async || Office::open(&orm, open.next().unwrap()).await;
     a_setup_error_names_its_employees(office().await).await;
+    the_holiday_allowance_is_paid_once_a_year(office().await).await;
     a_daily_worker_without_pay_needs_no_days(office().await).await;
 }
 #[test]

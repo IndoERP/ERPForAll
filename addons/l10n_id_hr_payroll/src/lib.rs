@@ -358,6 +358,12 @@ impl CalcRow<'_> {
                 // PKWT requires an explicit event. Ending a dated wage revision alone is not a termination.
                 let event = if is_thr {
                     let eligible = match self.input("ID_THR_ELIGIBLE")? {
+                        // One allowance a year: a second one needs an explicit 1.
+                        None if let Some((slip, on)) = &prior.allowance => {
+                            audit.text("already_paid_by", slip);
+                            audit.text("already_paid_on", &on.to_string());
+                            false
+                        }
                         None => recipient != "professional",
                         Some(0) => false,
                         Some(1) if recipient != "professional" => true,
@@ -895,6 +901,9 @@ impl IndonesiaRun {
                 annual,
             )
             .await?
+        } else if code == "ID_THR" && kind == "thr" {
+            let run = this.as_records().int()?;
+            history::allowances(tx, this.env(), company, run, period, &employees).await?
         } else {
             BTreeMap::new()
         };
