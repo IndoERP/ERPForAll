@@ -438,6 +438,100 @@ async fn refusal(tx: &mut Transaction, schedule: &Records, action: &'static str)
         .to_owned()
 }
 
+async fn balance(tx: &mut Transaction, account: i64) -> Decimal {
+    tx.query(
+        "SELECT COALESCE(SUM(l.balance), 0) FROM account_move_line l \
+         JOIN account_move m ON m.id = l.move_id WHERE m.state = 'posted' AND l.account_id = $1",
+        &[&account],
+    )
+    .await
+    .unwrap()[0]
+        .get(0)
+}
+
+#[tokio::test]
+async fn a_stopped_recurring_entry_posts_nothing_more() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx, "Ended lease").await;
+    let lease = terms(&b, 24, "240000000").set_cell("entry_kind", Cell::Str("recurring".into()));
+    let schedule = schedule(&mut tx, &b, lease).await;
+    assert!(call(&mut tx, &schedule, "action_stop").await.is_err());
+    call(&mut tx, &schedule, "action_start").await.unwrap();
+    // nothing is posted yet, so the schedule can still be corrected
+    let refused = refusal(&mut tx, &schedule, "action_stop").await;
+    assert!(refused.contains("Reset it to draft"), "{refused}");
+    for _ in 0..6 {
+        call(&mut tx, &schedule, "action_post_next_entry")
+            .await
+            .unwrap();
+    }
+    let last = progress(&mut tx, &schedule).await.3;
+    let refused = refusal(&mut tx, &schedule, "action_reset_draft").await;
+    assert!(refused.contains("Stop it"), "{refused}");
+
+    call(&mut tx, &schedule, "action_stop").await.unwrap();
+    assert_eq!(
+        progress(&mut tx, &schedule).await,
+        ("disabled".to_owned(), 6, None, last)
+    );
+    let kept = periods(&mut tx, &schedule).await;
+    assert_eq!(kept.len(), 6);
+    assert!(kept.iter().all(|p| p.3 == "posted" && p.4.is_some()));
+    assert_eq!(balance(&mut tx, b.expense).await, dec("60000000"));
+    for action in [
+        "action_post_next_entry",
+        "action_stop",
+        "action_reset_draft",
+    ] {
+        assert!(call(&mut tx, &schedule, action).await.is_err(), "{action}");
+    }
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stopped_deferral_recognizes_the_rest_in_one_last_period() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx, "Ended cover").await;
+    let schedule = schedule(&mut tx, &b, terms(&b, 3, "100")).await;
+    call(&mut tx, &schedule, "action_start").await.unwrap();
+    call(&mut tx, &schedule, "action_post_next_entry")
+        .await
+        .unwrap();
+
+    call(&mut tx, &schedule, "action_stop").await.unwrap();
+    let kept = periods(&mut tx, &schedule).await;
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0].3, "posted");
+    let (sequence, date, amount, state, journal) = kept[1].clone();
+    assert_eq!(
+        (sequence, amount, state.as_str(), journal),
+        (2, dec("66.67"), "planned", None)
+    );
+    assert!(date > d(2024, 3, 31), "the last period is dated today");
+    let (state, posted, next, _) = progress(&mut tx, &schedule).await;
+    assert_eq!((state.as_str(), posted, next), ("running", 1, Some(date)));
+
+    // a second click has nothing left to shorten
+    let refused = refusal(&mut tx, &schedule, "action_stop").await;
+    assert!(refused.contains("already due"), "{refused}");
+    call(&mut tx, &schedule, "action_post_next_entry")
+        .await
+        .unwrap();
+    let (state, posted, next, _) = progress(&mut tx, &schedule).await;
+    assert_eq!((state.as_str(), posted, next), ("done", 2, None));
+    assert_eq!(balance(&mut tx, b.expense).await, dec("100"));
+    assert_eq!(balance(&mut tx, b.prepaid).await, dec("-100"));
+    let refused = refusal(&mut tx, &schedule, "action_stop").await;
+    assert!(refused.contains("Only a running schedule"), "{refused}");
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
 /// Two schedules with the same landlord and rent account, each for its own branch.
 #[tokio::test]
 async fn each_schedule_posts_to_its_own_cost_center() {
