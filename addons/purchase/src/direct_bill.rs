@@ -150,13 +150,23 @@ pub(super) enum BillRequest {
     Remaining,
 }
 
+/// Billing a confirmed order changes accounting documents, not the approved
+/// commercial terms. Read access to the source and accounting rights suffice.
+pub(super) async fn authorize_billing(tx: &mut Transaction, order: &Records) -> Result<()> {
+    order.check_access(tx, Operation::Read).await?;
+    if !order.env().su() && !tx.has_group(order.env(), "account.group_account_user").await? {
+        return Err(Error::access("An Accounting User is required to bill a purchase order."));
+    }
+    Ok(())
+}
+
 pub(super) async fn draft_or_open(
     tx: &mut Transaction,
     order: &Records,
     request: BillRequest,
     requested: Option<Decimal>,
 ) -> Result<Value> {
-    order.check_access(tx, Operation::Write).await?;
+    authorize_billing(tx, order).await?;
     authorize_fields(
         tx,
         order,
@@ -167,6 +177,7 @@ pub(super) async fn draft_or_open(
             "partner_id",
             "currency_id",
             "order_line",
+            "payment_term_id",
         ],
     )
     .await?;

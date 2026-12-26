@@ -226,7 +226,7 @@ impl PurchaseOrder {
         tx: &mut Transaction,
     ) -> Result<Value> {
         let order = this.as_records().ensure_one()?;
-        order.check_access(tx, Operation::Write).await?;
+        crate::direct_bill::authorize_billing(tx, order).await?;
         Ok(Value::Json(Arc::new(json!({
             "type": "ir.actions.act_window",
             "name": "Register Deposit",
@@ -272,7 +272,7 @@ impl PurchaseDeposit {
             None
         };
         let order = this.env().records("purchase.order")?.browse([order_id])?;
-        order.check_access(tx, Operation::Write).await?;
+        crate::direct_bill::authorize_billing(tx, &order).await?;
         authorize_fields(
             tx,
             &order,
