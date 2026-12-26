@@ -30,6 +30,7 @@
           <button name="action_post" type="object" string="Confirm" data-hotkey="q" class="btn-primary" invisible="state != 'draft'"/>
           <button name="action_cancel" type="object" string="Cancel" data-hotkey="x" invisible="state != 'draft'"/>
           <button name="action_draft" type="object" string="Reset to Draft" invisible="state not in ('canceled', 'rejected') or move_id"/>
+          <button name="action_items_to_reconcile" type="object" string="Items to Reconcile" invisible="state not in ('paid', 'reconciled')"/>
           <button name="action_undo" type="object" string="Undo Payment" groups="account.group_account_user"
                   confirm="Undo this payment? Its journal entry is reversed, the invoices it paid become due again and the payment ends as Cancelled."
                   invisible="state not in ('paid', 'reconciled')"/>

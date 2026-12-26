@@ -158,7 +158,7 @@ pub fn window(name: &str, model: &str, views: Vec<(i64, &str)>, ids: Vec<i64>) -
     ])))
 }
 
-async fn named_views(
+pub(crate) async fn named_views(
     tx: &mut Transaction,
     list_name: &str,
     form_name: &str,

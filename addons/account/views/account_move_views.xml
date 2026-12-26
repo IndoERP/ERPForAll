@@ -268,8 +268,27 @@
         <field name="debit"/>
         <field name="credit"/>
         <field name="balance"/>
+        <field name="amount_residual"/>
+        <field name="matching_number"/>
       </list>
     </field>
+  </record>
+
+  <!-- the Actions menu of chosen journal items -->
+  <record id="action_reconcile_items" model="ir.actions.server">
+    <field name="name">Reconcile</field>
+    <field name="model_id" ref="model_account_move_line"/>
+    <field name="binding_model_id" ref="model_account_move_line"/>
+    <field name="binding_view_types">list</field>
+    <field name="group_ids" eval="[Command.link(ref('account.group_account_user'))]"/>
+    <field name="state">account_match</field>
+  </record>
+  <record id="action_unreconcile_items" model="ir.actions.server">
+    <field name="name">Unreconcile</field>
+    <field name="model_id" ref="model_account_move_line"/>
+    <field name="binding_model_id" ref="model_account_move_line"/>
+    <field name="group_ids" eval="[Command.link(ref('account.group_account_user'))]"/>
+    <field name="state">account_unmatch</field>
   </record>
 
   <record id="view_move_line_search" model="ir.ui.view">
@@ -285,6 +304,7 @@
         <filter name="missing_ledger_dimensions" string="Without ledger dimensions" domain="[('dimension_set_id', '=', False)]"/>
         <filter name="posted" string="Posted" domain="[('parent_state', '=', 'posted')]"/>
         <filter name="unposted" string="Unposted" domain="[('parent_state', '!=', 'posted')]"/>
+        <filter name="to_reconcile" string="To Reconcile" domain="[('parent_state', '=', 'posted'), ('account_id.reconcile', '=', True), ('full_reconcile_id', '=', False)]"/>
         <group>
           <filter name="groupby_ledger_set" string="Posted combination" context="{'group_by': 'dimension_set_id'}"/>
           <filter name="groupby_account" string="Account" context="{'group_by': 'account_id'}"/>

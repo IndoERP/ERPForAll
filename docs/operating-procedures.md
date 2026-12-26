@@ -109,7 +109,7 @@ Set the invoice date and choose a payment term with multiple instalments. Inspec
 
 ### Reconcile a partial payment
 
-Prepare an invoice for 100 and a payment for 60 for the same partner and company. Match their open items in reconciliation and reopen the invoice. Check that 40 remains outstanding. A payment covering another partner's invoice is a separate scenario.
+Prepare an invoice for 100 and a payment for 60 for the same partner and company. Open the invoice, click **Items to Reconcile**, select both items and choose **Actions → Reconcile**. Reopen the invoice. Check that 40 remains outstanding. A payment covering another partner's invoice is a separate scenario.
 
 ### Match a bank deposit to a payment batch
 
