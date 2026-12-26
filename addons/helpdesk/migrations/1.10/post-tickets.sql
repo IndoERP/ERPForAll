@@ -14,3 +14,8 @@ UPDATE helpdesk_ticket t SET next_update_at = NULL
    AND NOT (t.next_update_at > timezone('UTC', now())
             AND EXISTS (SELECT FROM helpdesk_update u
                          WHERE u.ticket_id = t.id AND u.kind = 'promise' AND u.occurred_at >= t.paused_at));
+
+-- The sender of an imported email was kept only on its receipt, which agents cannot read.
+UPDATE helpdesk_ticket t SET email_from = i.sender
+  FROM helpdesk_incoming i
+ WHERE i.ticket_id = t.id AND i.disposition = 'new' AND t.email_from IS NULL;

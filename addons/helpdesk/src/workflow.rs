@@ -36,6 +36,7 @@ const MANAGED: &[&str] = &[
     "response_met",
     "cycle_ids",
     "customer_replied",
+    "email_from",
 ];
 const INTERNAL: &str = "__helpdesk_managed_write";
 

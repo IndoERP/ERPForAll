@@ -73,7 +73,7 @@ impl Review {
             .await?;
         let rows = tx
             .query(
-                "SELECT i.disposition::text,b.team_id::bigint FROM helpdesk_incoming i
+                "SELECT i.disposition::text,b.team_id::bigint,i.sender::text FROM helpdesk_incoming i
             JOIN helpdesk_mailbox b ON b.id=i.mailbox_id WHERE i.id=$1 FOR UPDATE OF i,b",
                 &[&receipt.int()?],
             )
@@ -99,6 +99,15 @@ impl Review {
         };
         if ticket.cell(tx, "state").await? == Cell::Str("resolved".into()) {
             ticket.call::<_, ()>(tx, "action_reopen", ()).await?;
+        }
+        // A ticket made for this message shows its agent who wrote, as an imported one does.
+        let sender: Option<String> = row.try_get(2).map_err(|_| bad())?;
+        if let Some(sender) = sender
+            && ticket.cell(tx, "partner_id").await? == Cell::Null
+            && ticket.cell(tx, "email_from").await? == Cell::Null
+        {
+            let vals = RawVals::new().set_cell("email_from", Cell::Str(sender.into()));
+            crate::workflow::managed_write(tx, &ticket, vals).await?;
         }
         crate::portal::append_public(tx, &ticket, "customer", &body, None).await?;
         crate::workflow::public_reply(tx, &ticket, false).await?;

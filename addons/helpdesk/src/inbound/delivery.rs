@@ -131,7 +131,7 @@ pub(super) async fn receive(
     } else if d.references.is_empty() {
         // A From header is not proof of ownership of a contact. Agents associate a verified
         // reporter before any existing customer can see or receive updates about this ticket.
-        let record = create_ticket(tx, &env, team, &d.subject, &d.body).await?;
+        let record = create_ticket(tx, &env, team, &d.subject, &d.body, &d.sender).await?;
         let update = crate::portal::append_public(tx, &record, "customer", &d.body, None).await?;
         for (name, content) in d.attachments {
             crate::portal::attach_public(tx, &record, update, &name, content).await?;
