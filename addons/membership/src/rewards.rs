@@ -351,7 +351,8 @@ impl Entry {
                 "Cancel the gift delivery {name} first. A redemption stays once its gift was delivered."
             )));
         }
-        let (card, program) = return_scope(tx, &entry.related(tx, "card_id").await?).await?;
+        let card = entry.related(tx, "card_id").await?;
+        let (card, program) = return_scope(tx, &card).await?;
         cycle(tx, &card, &program).await?;
         let Cell::Date(date) = entry.cell(tx, "date").await? else {
             return Err(Error::invariant("The redemption is missing its date."));
