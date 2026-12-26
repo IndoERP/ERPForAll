@@ -45,7 +45,7 @@ Commercial teams use **Pricelists**, **Discounts & Loyalty**, **Quotation Templa
   * When a quotation moves to a pricelist in another currency, its discount lines, coupons, charges typed by hand, and optional products are converted at the order date.
 * **Quotation Templates** (**Sales → Configuration → Quotation Templates**): Pre-configure standard product bundles, recurring service packages, validity periods, and optional cross-sell products (for example, *Office Starter Pack* or *Managed IT Support*) so reps assemble consistent quotes in seconds.
 * **Sales Teams** (**Sales → Configuration → Sales Teams**): Group salespeople by region, channel, or segment and assign team leaders and monthly invoicing targets.
-* **Sales Settings** (**Sales → Configuration → Settings**): Toggle discounts, pricelists, margins, quotation templates, lock confirmed sales, and default invoicing policy (ordered vs. delivered quantities).
+* **Sales Settings** (**Sales → Configuration → Settings**): Toggle discounts, pricelists, margins, quotation templates, and lock confirmed sales. The **Default Invoicing Policy** (ordered or delivered quantities) is on the company, under **Settings → Users & Companies → Companies**: new products start with it, and lines without a product follow it, except discounts and coupons.
 
 <a id="sales-reporting"></a>
 ## Analyzing Revenue and Margins with Sales Reports
