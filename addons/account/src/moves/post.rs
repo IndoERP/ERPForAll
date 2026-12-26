@@ -160,7 +160,11 @@ impl AccountMove {
                 .await?;
         }
         crate::reconcile::refuse_exchange_entries(tx, &this.ids()).await?;
-        crate::asset::history::protect_original_moves(tx, &this.ids()).await
+        crate::asset::history::protect_original_moves(tx, &this.ids()).await?;
+        if reverse {
+            crate::asset::undo::refuse_asset_entries(tx, &this.ids()).await?;
+        }
+        Ok(())
     }
 
     /// Returns cancelled entries (or, when allowed by company policy, unlocked un-reconciled
@@ -1282,7 +1286,10 @@ async fn consequences(
             reasons.push(format!("it is the journal entry of payment {payment}"));
         }
         if has_depreciation {
-            reasons.push("it is linked to a posted asset depreciation line".to_owned());
+            reasons.push(
+                "it is linked to a posted asset depreciation line (use Undo Last Depreciation on the asset)"
+                    .to_owned(),
+            );
         }
         if has_settlement {
             reasons.push(
@@ -1290,7 +1297,10 @@ async fn consequences(
             );
         }
         if has_disposal {
-            reasons.push("it is the disposal entry of a fixed asset".to_owned());
+            reasons.push(
+                "it is the disposal entry of a fixed asset (use Undo Disposal on the asset)"
+                    .to_owned(),
+            );
         }
         if has_bank_stmt {
             reasons.push("it is linked to a bank statement line".to_owned());

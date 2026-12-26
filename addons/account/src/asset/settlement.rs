@@ -971,7 +971,7 @@ impl AccountAssetSettlement {
                     let st: String = r.try_get(0).map_err(db)?;
                     if st == "disposed" {
                         return Err(Error::user(
-                            "Cannot reverse this CIP settlement because a newly capitalized Fixed Asset has already been disposed.",
+                            "Cannot reverse this CIP settlement because a newly capitalized Fixed Asset has already been disposed. Use Undo Disposal on that asset first.",
                         ));
                     }
                 }
@@ -986,7 +986,7 @@ impl AccountAssetSettlement {
                     .map_err(db)?;
                 if dep_posted > 0 {
                     return Err(Error::user(
-                        "Cannot reverse this CIP settlement because a capitalized Fixed Asset has already posted depreciation.",
+                        "Cannot reverse this CIP settlement because a capitalized Fixed Asset has already posted depreciation. Use Undo Last Depreciation on that asset first.",
                     ));
                 }
             } else if rtype == "existing_asset"
@@ -1007,7 +1007,7 @@ impl AccountAssetSettlement {
                 let salvage: Decimal = arow.try_get(2).map_err(db)?;
                 if matches!(st.as_str(), "disposed" | "close") {
                     return Err(Error::user(
-                        "Cannot reverse this CIP settlement because the target existing Fixed Asset is already disposed or closed.",
+                        "Cannot reverse this CIP settlement because the target existing Fixed Asset is already disposed or closed. Use Undo Disposal, Reopen Asset or Undo Last Depreciation on that asset first.",
                     ));
                 }
                 let posted_dep: Decimal = tx
@@ -1022,23 +1022,15 @@ impl AccountAssetSettlement {
                 let reduced_depreciable = cur_orig - amount - salvage;
                 if reduced_depreciable < posted_dep {
                     return Err(Error::user(format!(
-                        "Cannot reverse this CIP settlement: target asset has already posted {posted_dep} depreciation, exceeding its reduced depreciable value ({reduced_depreciable})."
+                        "Cannot reverse this CIP settlement: target asset has already posted {posted_dep} depreciation, exceeding its reduced depreciable value ({reduced_depreciable}). Use Undo Last Depreciation on that asset first."
                     )));
                 }
             }
         }
 
         let env = crate::moves::post::strip_default_context(doc.env());
-        let src_move = env.records("account.move")?.browse([move_id])?;
-        let rev_id = crate::moves::post::reverse_move_with_options(
-            tx,
-            &src_move,
-            None,
-            None,
-            Some("CIP Settlement Reversal"),
-        )
-        .await?;
-        post_moves(tx, &env.records("account.move")?.browse([rev_id])?).await?;
+        let rev_id =
+            super::undo::reverse_entry(tx, &env, move_id, false, "CIP Settlement Reversal").await?;
 
         let uid = doc.env().uid();
         for sl in &slines {

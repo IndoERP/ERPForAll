@@ -83,6 +83,14 @@ Budget Availability Control monitors commitments (Purchase Orders) and actuals (
 4. **Capitalize Construction in Progress (CIP)**:
    * Accumulate capital project costs on a CIP asset while under construction.
    * When commissioned, open **Accounting → CIP Settlements** to settle accumulated CIP costs into one or more final depreciable Fixed Assets.
+5. **Sell, Scrap or Close an Asset**:
+   * Post the depreciation that is due up to the day of the disposal.
+   * On the running or closed asset, enter the **Disposal Date** (leave it empty for today) and the **Disposal Gain/Loss Account**, then click **Dispose / Scrap**. The entry removes the cost and the accumulated depreciation and posts the remaining book value to that account.
+   * **Close Asset** only stops the depreciation. The book value stays in the ledger until you click **Dispose / Scrap**. **Reopen Asset** continues the depreciation.
+6. **Correct a Mistake**: Take the entries of an asset back on the asset, not with **Reverse Entry** on the journal entry, so that the asset and the ledger stay equal.
+   * **Undo Last Depreciation** reverses the entry of the last posted installment and schedules the installment again. Repeat it for earlier installments.
+   * **Undo Disposal** reverses the disposal entry and puts the asset back on the books.
+   * The reversal carries the date of the original entry. If that month is locked, it moves to the first open month.
 
 ![The Asset Depreciation Board schedules every monthly depreciation entry across the asset's useful life.](../assets/user-manual/accounting/asset-depreciation-board.webp)
 

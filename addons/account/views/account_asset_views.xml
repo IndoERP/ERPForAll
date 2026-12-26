@@ -377,9 +377,18 @@
         <header>
           <button name="action_compute_depreciation_board" type="object" string="Compute Depreciation" invisible="asset_type == 'cip' or state in ('close', 'disposed', 'settled')"/>
           <button name="action_validate" type="object" string="Confirm" class="btn-primary" invisible="state != 'draft'"/>
-          <button name="action_post_next_depreciation" type="object" string="Post Next Depreciation" class="btn-primary" invisible="asset_type == 'cip' or state != 'open'"/>
-          <button name="action_dispose_asset" type="object" string="Dispose / Scrap" invisible="asset_type == 'cip' or state != 'open'"/>
-          <button name="action_close" type="object" string="Close Asset" invisible="state != 'open'"/>
+          <button name="action_post_next_depreciation" type="object" string="Post Next Depreciation" class="btn-primary" invisible="asset_type == 'cip' or state != 'open'"
+                  confirm="Post the next scheduled depreciation entry now, even if its date is still in the future?"/>
+          <button name="action_undo_last_depreciation" type="object" string="Undo Last Depreciation" invisible="asset_type == 'cip' or state not in ('open', 'close') or value_residual == original_value"
+                  confirm="Reverse the last posted depreciation entry of this asset and schedule it again?"/>
+          <button name="action_dispose_asset" type="object" string="Dispose / Scrap" invisible="asset_type == 'cip' or state not in ('open', 'close') or original_value == 0"
+                  confirm="Remove this asset from the books? Its remaining book value is posted to the Disposal Gain/Loss Account on the Disposal Date, or today without one."/>
+          <button name="action_reopen" type="object" string="Undo Disposal" invisible="state != 'disposed'"
+                  confirm="Reverse the disposal entry and put this asset back on the books?"/>
+          <button name="action_reopen" type="object" string="Reopen Asset" invisible="state != 'close' or value_residual == 0 or value_residual == salvage_value"
+                  confirm="Continue the depreciation of this asset?"/>
+          <button name="action_close" type="object" string="Close Asset" invisible="state != 'open'"
+                  confirm="Stop the depreciation of this asset? A book value that is left stays in the ledger until you use Dispose / Scrap. Reopen Asset continues the depreciation."/>
           <field name="state" widget="statusbar" statusbar_visible="draft,cip,open,settled,close"/>
         </header>
         <sheet>
@@ -410,7 +419,7 @@
               <field name="method_period" readonly="state != 'draft'" invisible="asset_type == 'cip'"/>
               <field name="method_progress_factor" readonly="state != 'draft'" invisible="asset_type == 'cip' or method != 'degressive'"/>
               <field name="prorata_temporis" readonly="state != 'draft'" invisible="asset_type == 'cip'"/>
-              <field name="disposal_date" readonly="1" invisible="state != 'disposed'"/>
+              <field name="disposal_date" readonly="state == 'disposed'" invisible="asset_type == 'cip' or state not in ('open', 'close', 'disposed')"/>
               <field name="disposal_move_id" readonly="1" invisible="state != 'disposed'"/>
             </group>
           </group>
@@ -422,7 +431,7 @@
             <group>
               <field name="account_depreciation_id" readonly="state != 'draft'" invisible="asset_type == 'cip'"/>
               <field name="account_depreciation_expense_id" readonly="state != 'draft'" invisible="asset_type == 'cip'"/>
-              <field name="account_disposal_gain_loss_id" readonly="state != 'draft'" invisible="asset_type == 'cip'"/>
+              <field name="account_disposal_gain_loss_id" readonly="state in ('disposed', 'settled')" invisible="asset_type == 'cip'"/>
             </group>
           </group>
           <notebook>

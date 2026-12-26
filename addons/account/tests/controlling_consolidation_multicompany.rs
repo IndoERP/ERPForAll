@@ -1253,6 +1253,17 @@ async fn multicompany_asset_cip_accumulation_settlement_and_reversal() {
     assert_eq!(dep.len(), 1);
     let disposed = assets.browse([receivers[1].get::<_, i64>(0)]).unwrap();
     disposed
+        .call::<(), ()>(&mut tx, "action_post_next_depreciation", ())
+        .await
+        .unwrap();
+    disposed
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("disposal_date", Cell::Date(d(2026, 6, 30))),
+        )
+        .await
+        .unwrap();
+    disposed
         .call::<(), ()>(&mut tx, "action_dispose_asset", ())
         .await
         .unwrap();
@@ -1268,7 +1279,7 @@ async fn multicompany_asset_cip_accumulation_settlement_and_reversal() {
             dep_exp,
             dep[0].get::<_, Decimal>(1),
         ),
-        (disposal_move, op_exp, dec("7000")),
+        (disposal_move, op_exp, dec("6650")),
     ] {
         let projected:Decimal=tx.query("SELECT COALESCE(SUM(-f.amount),0) FROM account_analytic_line f
             JOIN account_move_line ml ON ml.id=f.move_line_id WHERE ml.move_id=$1 AND ml.account_id=$2
@@ -2777,6 +2788,9 @@ async fn budget_intersections_encumber_and_consume_each_distribution_slice_once(
 
 #[path = "asset_history/originals.rs"]
 mod asset_history;
+
+#[path = "controlling_consolidation_multicompany/asset_corrections.rs"]
+mod asset_corrections;
 
 #[path = "controlling_consolidation_multicompany/issued_recognition.rs"]
 mod issued_recognition;

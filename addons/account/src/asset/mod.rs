@@ -5,6 +5,7 @@
 pub mod cip;
 pub(crate) mod history;
 pub mod settlement;
+pub(crate) mod undo;
 
 use erp_sdk::Operation;
 use erp_sdk::prelude::*;
@@ -475,8 +476,13 @@ pub struct AccountAsset {
         string = "Disposal Gain/Loss Account"
     )]
     pub account_disposal_gain_loss_id: Option<RecId>,
-    /// Disposal date when scrapped or sold.
-    #[field(date, readonly = true, copy = false, string = "Disposal Date")]
+    /// Disposal date when scrapped or sold; chosen before the disposal, else the day of it.
+    #[field(
+        date,
+        copy = false,
+        string = "Disposal Date",
+        help = "The accounting date for Dispose / Scrap. Leave it empty to dispose of the asset today."
+    )]
     pub disposal_date: Option<Date>,
     /// Disposal journal entry.
     #[field(
@@ -795,24 +801,33 @@ impl AccountAsset {
             history::protect_assets(tx, &this.ids()).await?;
         }
         if !this.as_records().is_empty() && !this.env().su() {
-            if vals.contains("state")
-                || vals.contains("disposal_date")
-                || vals.contains("disposal_move_id")
-            {
+            if vals.contains("state") || vals.contains("disposal_move_id") {
                 return Err(Error::user(
-                    "Asset status and disposal fields cannot be modified directly; use asset workflow actions.",
+                    "Asset status and disposal entry cannot be modified directly; use asset workflow actions.",
                 ));
             }
-            let states = this.mapped(tx, AccountAsset::STATE).await?;
-            for state in &states {
-                if matches!(state.as_deref(), Some("settled" | "disposed" | "close")) {
+            let dated = matches!(vals.get("disposal_date"), Some(Cell::Date(_)));
+            // a closed asset can still be disposed of
+            let disposal_only = crate::moves::post::closed_fields(
+                &vals,
+                &["account_disposal_gain_loss_id", "disposal_date"],
+            )
+            .is_empty();
+            for state in this.mapped(tx, AccountAsset::STATE).await? {
+                let state = state.as_deref().unwrap_or("draft");
+                if matches!(state, "settled" | "disposed") || (state == "close" && !disposal_only) {
                     return Err(Error::user(
                         "Settled, disposed, or closed assets cannot be modified.",
                     ));
                 }
-                if vals.contains("asset_type") && state.as_deref() != Some("draft") {
+                if vals.contains("asset_type") && state != "draft" {
                     return Err(Error::user(
                         "Asset Type cannot be changed after the asset has left Draft state.",
+                    ));
+                }
+                if dated && !matches!(state, "open" | "close") {
+                    return Err(Error::user(
+                        "Choose a disposal date once the asset is running or closed.",
                     ));
                 }
             }
@@ -1195,8 +1210,9 @@ impl AccountAsset {
         post_asset_depreciation(tx, asset, aid, None).await
     }
 
-    /// Scraps / disposes a running fixed asset by derecognizing original cost & accumulated
-    /// depreciation and posting the remaining net book value to Disposal Gain/Loss.
+    /// Scraps / disposes a running or closed fixed asset on its disposal date (else today) by
+    /// derecognizing original cost & accumulated depreciation and posting the remaining net book
+    /// value to Disposal Gain/Loss.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_dispose_asset(
@@ -1218,7 +1234,8 @@ impl AccountAsset {
                         account_asset_id::int8, account_depreciation_id::int8, \
                         account_disposal_gain_loss_id::int8, analytic_account_id::int8, \
                         original_value, COALESCE(asset_type, 'normal')::text, \
-                        COALESCE(state, 'draft')::text, COALESCE(opening_depreciation,0) \
+                        COALESCE(state, 'draft')::text, COALESCE(opening_depreciation,0), \
+                        disposal_date, acquisition_date \
                  FROM account_asset WHERE id = $1 FOR UPDATE",
                 &[&aid],
             )
@@ -1243,8 +1260,10 @@ impl AccountAsset {
                 "Use CIP Settlement (to a Cost Center or Fixed Asset) instead of Asset Disposal for a CIP asset.",
             ));
         }
-        if state != "open" {
-            return Err(Error::user("Only a running fixed asset can be disposed."));
+        if !matches!(state.as_str(), "open" | "close") {
+            return Err(Error::user(
+                "Only a running or closed fixed asset can be disposed.",
+            ));
         }
         if original <= Decimal::ZERO {
             return Err(Error::validation(
@@ -1275,13 +1294,45 @@ impl AccountAsset {
                 "Set an explicit Disposal Gain/Loss Account on the asset before disposing a non-zero Net Book Value.",
             ));
         }
-        let disposal_date = erp_addon_base::company_calendar::business_date(tx, company_id).await?;
-        if let Some(last_dt) = last_posted_date
-            && disposal_date.days() < last_dt.days()
+        let today = erp_addon_base::company_calendar::business_date(tx, company_id).await?;
+        let chosen: Option<Date> = arow.try_get(12).map_err(db)?;
+        let acquired: Option<Date> = arow.try_get(13).map_err(db)?;
+        let disposal_date = chosen.unwrap_or(today);
+        if disposal_date > today {
+            return Err(Error::user(format!(
+                "The disposal date {disposal_date} is in the future. Choose {today} or an earlier day."
+            )));
+        }
+        if let Some(acquired) = acquired
+            && disposal_date < acquired
         {
             return Err(Error::user(format!(
-                "Disposal date ({disposal_date}) cannot be earlier than the last posted depreciation date ({last_dt})."
+                "The disposal date {disposal_date} is before the acquisition date {acquired}. Choose a later day."
             )));
+        }
+        if let Some(last_dt) = last_posted_date
+            && disposal_date < last_dt
+        {
+            return Err(Error::user(format!(
+                "Depreciation is posted up to {last_dt}, after the disposal date {disposal_date}. Choose a later disposal date, or use Undo Last Depreciation first."
+            )));
+        }
+        // a closed asset posts no more depreciation
+        if state == "open" {
+            let due: i64 = tx
+                .query(
+                    "SELECT count(*) FROM account_asset_depreciation_line \
+                     WHERE asset_id = $1 AND state = 'draft' AND depreciation_date <= $2",
+                    &[&aid, &disposal_date],
+                )
+                .await?[0]
+                .try_get(0)
+                .map_err(db)?;
+            if due > 0 {
+                return Err(Error::user(format!(
+                    "{due} depreciation entries up to the disposal date {disposal_date} are not posted yet. Use Post Next Depreciation for them first, or choose an earlier disposal date."
+                )));
+            }
         }
 
         let env = crate::moves::post::strip_default_context(asset.env());
@@ -1356,7 +1407,7 @@ impl AccountAsset {
             "UPDATE account_asset \
              SET state = 'disposed', disposal_date = $2, disposal_move_id = $3, \
                  write_uid = $4, write_date = now() AT TIME ZONE 'UTC' \
-             WHERE id = $1 AND state = 'open'",
+             WHERE id = $1 AND state IN ('open', 'close')",
             &[&aid, &disposal_date, &move_id, &uid],
         )
         .await?;
@@ -1373,7 +1424,8 @@ impl AccountAsset {
         .await
     }
 
-    /// Manually closes a running asset (refuses draft/settled/disposed or CIP with unsettled balance).
+    /// Stops the depreciation of a running asset; `action_reopen` continues it (refuses
+    /// draft/settled/disposed or CIP with unsettled balance).
     #[method]
     #[rpc(effect = write)]
     pub async fn action_close(this: &RecordSet<AccountAsset>, tx: &mut Transaction) -> Result<()> {

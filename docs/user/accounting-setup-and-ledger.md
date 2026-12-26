@@ -89,7 +89,7 @@ Use manual journal entries for payroll accruals, prepayments, adjustments, or in
    * Choose the **Account**, optional **Partner**, **Label**, and **Debit** or **Credit** amount (plus **Analytic Distribution** if Controlling is active).
    * Confirm that total Debits equal total Credits so the entry is balanced.
 4. Click **Save**, review the generated lines, and click **Post**. ERPForAll assigns the final sequence number (such as `GEN/2026/11/0003`) and locks the entry from direct editing.
-5. **Reversing an Entry**: If a posted manual entry needs correction or an accrual must reverse in the next period, click **Reverse Entry**, enter the reversal date and reason, and confirm. ERPForAll posts a linked reversal entry (such as `GEN/2026/11/0004`) preserving a full audit trail.
+5. **Reversing an Entry**: If a posted manual entry needs correction or an accrual must reverse in the next period, click **Reverse Entry**, enter the reversal date and reason, and confirm. ERPForAll posts a linked reversal entry (such as `GEN/2026/11/0004`) preserving a full audit trail. Entries of a depreciation, an asset disposal or a CIP settlement are taken back on the [asset or settlement](accounting-controlling-budgets-assets.md#fixed-assets-and-cip) instead.
 
 ![A posted manual journal entry shows balanced debit and credit items, sequence number, and the Reverse Entry action.](../assets/user-manual/accounting/posted-journal-entry.webp)
 
