@@ -14,6 +14,12 @@ A new book needs a **Cost variance** account under every costing method. A vendo
 
 The first implementation deliberately checks open inventory, allowance and work in progress conservatively across the book or company. Reconcile these accounts before a change. Change a balance-bearing account on the company business date so a balance cannot accumulate between validation and a future switch. The immutable log shows the actor, UTC time, changed fields, effective date and reason. Unpublishing is available only while the configuration is unused. Resolve any outstanding clearing amounts and review future assignments before enabling a new posting policy.
 
+## Stock account and cost method of goods on hand
+
+Goods on hand stay on the stock account and cost method with which they were booked. A new category of a product, a new parent of a category, and the start or end of a posting rule are therefore refused while they would give goods on hand another stock account or cost method. The message names the products. Make the change when no stock is on hand, or first publish a posting rule for the product that keeps the present account and method. A rule can start on the day after the latest posting of the product. A change between average and periodic average on the same account is allowed, and **Cost Method Transitions** carries the balance over.
+
+If an earlier version accepted such a change, every receipt and delivery of the product is refused with both accounts or methods in the message. Restore the category, or publish the posting rule for the product.
+
 ## Openings and dates of cost adjustments
 
 The opening stock of a product can be entered after its first standard price and still have the first day of the book as its date. The stock is valued at the standard price, and the difference to the opening amount goes to the cost variance account. An opening that is imported from the general ledger keeps the amount of the ledger: post **New standard cost** again to move its difference. A product with an opening or a movement in the book takes no further opening.

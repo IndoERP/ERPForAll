@@ -758,6 +758,166 @@ fn stock_on_hand_blocks_asset_changes_but_a_later_expense_change_preserves_the_j
 }
 
 #[test]
+fn a_change_of_account_waits_until_no_stock_is_on_hand() {
+    run(|| async {
+        let (_db, f, mut tx) = stock_fixture().await;
+        let raw_stock = account(&mut tx, f.company, "INV1141", "asset_current").await;
+        let goods_stock = account(&mut tx, f.company, "INV1143", "asset_current").await;
+        let mut groups = Vec::new();
+        for (name, asset) in [
+            ("Raw material", Some(raw_stock)),
+            ("Finished goods", Some(goods_stock)),
+            ("Spare parts", Some(raw_stock)),
+            ("Steel", None),
+        ] {
+            let mut values = RawVals::new().set_cell("name", text(name));
+            if asset.is_none() {
+                values = values.set_cell("parent_id", Cell::Id(groups[0]));
+            }
+            let group = create(&mut tx, "product.category", values)
+                .await
+                .int()
+                .unwrap();
+            if let Some(asset) = asset {
+                f.publish(
+                    &mut tx,
+                    f.rule(name)
+                        .set_cell("category_id", Cell::Id(group))
+                        .set_cell("asset_id", Cell::Id(asset)),
+                )
+                .await;
+            }
+            groups.push(group);
+        }
+        let [raw, goods, spares, steel] = groups[..] else {
+            unreachable!("Four categories were made")
+        };
+        let into = |group: i64| RawVals::new().set_cell("categ_id", Cell::Id(group));
+        let under = |group: i64| RawVals::new().set_cell("parent_id", Cell::Id(group));
+        let variant = tx
+            .env()
+            .records("product.product")
+            .unwrap()
+            .browse([f.item])
+            .unwrap();
+        let template = variant.related(&mut tx, "product_tmpl_id").await.unwrap();
+        let family = tx
+            .env()
+            .records("product.category")
+            .unwrap()
+            .browse([steel])
+            .unwrap();
+        template.write(&mut tx, into(steel)).await.unwrap();
+        let (_, receipt) = f.buy(&mut tx, 2, 15, RawVals::new()).await;
+        receipt
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+
+        // The product, its variant and the whole category stay on the account of the stock.
+        for (records, values) in [
+            (&template, into(goods)),
+            (&variant, into(goods)),
+            (&family, under(goods)),
+        ] {
+            let reason = tx
+                .savepoint(async |tx| records.write(tx, values).await)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(reason.contains("Distribution sample"), "{reason}");
+            assert!(reason.contains("another stock account"), "{reason}");
+        }
+        family.write(&mut tx, under(spares)).await.unwrap();
+        template.write(&mut tx, into(spares)).await.unwrap();
+        template.write(&mut tx, into(raw)).await.unwrap();
+
+        // A rule of the product itself has the same effect from its first day.
+        let mut rule = f
+            .rule("New account of the product")
+            .set_cell("book_id", Cell::Id(f.book))
+            .set_cell("variant_id", Cell::Id(f.item))
+            .set_cell(
+                "effective_from",
+                Cell::Date(Date::from_days(f.today.days() + 1)),
+            );
+        for (field, value) in [
+            ("asset_id", Cell::Id(goods_stock)),
+            ("method", text("fifo")),
+        ] {
+            let change = create(
+                &mut tx,
+                "stock.posting.rule",
+                rule.clone().set_cell(field, value),
+            )
+            .await;
+            let reason = tx
+                .savepoint(async |tx| change.call::<_, ()>(tx, "action_publish", ()).await)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(reason.contains("Distribution sample"), "{reason}");
+        }
+        rule = rule
+            .set_cell("asset_id", Cell::Id(raw_stock))
+            .set_cell("method", text("average"));
+        create(&mut tx, "stock.posting.rule", rule)
+            .await
+            .call::<_, ()>(&mut tx, "action_publish", ())
+            .await
+            .unwrap();
+
+        let stock = receipt.related(&mut tx, "location_dest_id").await.unwrap();
+        let out = stock
+            .related(&mut tx, "warehouse_id")
+            .await
+            .unwrap()
+            .cell(&mut tx, "out_type_id")
+            .await
+            .unwrap();
+        let customer = xid(&mut tx, "stock", "stock_location_customers").await;
+        f.transfer(&mut tx, out.clone(), stock.int().unwrap(), customer)
+            .await;
+
+        // A product that an earlier version let through says how its goods move again.
+        let (_, blocked) = f.buy(&mut tx, 1, 15, RawVals::new()).await;
+        let reason = tx
+            .savepoint(async |tx| {
+                tx.execute(
+                    "UPDATE product_template SET categ_id=$2 WHERE id=$1",
+                    &[&template.int().unwrap(), &goods],
+                )
+                .await?;
+                blocked.call::<_, ()>(tx, "button_validate", ()).await
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        for part in ["Distribution sample", "INV1141", "INV1143", "posting rule"] {
+            assert!(reason.contains(part), "{reason}");
+        }
+
+        f.transfer(&mut tx, out, stock.int().unwrap(), customer)
+            .await;
+        template.write(&mut tx, into(goods)).await.unwrap();
+        blocked
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        let pool = tx
+            .query(
+                "SELECT asset_account_id::bigint,quantity FROM stock_cost_pool WHERE book_id=$1 AND product_id=$2",
+                &[&f.book, &f.item],
+            )
+            .await
+            .unwrap();
+        assert_eq!(pool.len(), 1);
+        assert_eq!(pool[0].get::<_, i64>(0), goods_stock);
+        assert_eq!(pool[0].get::<_, Decimal>(1), Decimal::ONE);
+    });
+}
+
+#[test]
 fn receipt_rules_supply_bill_clearing_both_before_and_after_the_goods_arrive() {
     run(|| async {
         let (_db, f, mut tx) = stock_fixture().await;
