@@ -198,14 +198,20 @@ pub(crate) async fn restrict_followers(tx: &mut Transaction, changed: &Records) 
         let uid = UserId::new(row.try_get(0).map_err(|_| invalid())?)?;
         let eligible: bool = row.try_get(2).map_err(|_| invalid())?;
         let assigned: bool = row.try_get(3).map_err(|_| invalid())?;
-        let group = if assigned { "helpdesk.group_helpdesk_agent" } else { "helpdesk.group_helpdesk_manager" };
+        let group = if assigned {
+            "helpdesk.group_helpdesk_agent"
+        } else {
+            "helpdesk.group_helpdesk_manager"
+        };
         if eligible && tx.user_has_group(env, uid, group).await? {
             continue;
         }
         let partner: i64 = row.try_get(1).map_err(|_| invalid())?;
         let ids: Vec<i64> = row.try_get(4).map_err(|_| invalid())?;
-        env.records("helpdesk.ticket")?.browse(ids)?
-            .call::<_, ()>(tx, "unfollow", (vec![partner],)).await?;
+        env.records("helpdesk.ticket")?
+            .browse(ids)?
+            .call::<_, ()>(tx, "unfollow", (vec![partner],))
+            .await?;
     }
     Ok(())
 }
@@ -278,7 +284,9 @@ impl Team {
                 }
             }
         }
-        let check_followers = vals.contains("members_only") || vals.contains("member_ids") || vals.commands("member_ids").is_some();
+        let check_followers = vals.contains("members_only")
+            || vals.contains("member_ids")
+            || vals.commands("member_ids").is_some();
         let (): () = sup.call(tx, this.as_records(), (vals,)).await?;
         if check_followers {
             restrict_followers(tx, this.as_records()).await?;

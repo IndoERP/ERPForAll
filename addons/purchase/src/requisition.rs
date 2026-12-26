@@ -156,11 +156,18 @@ impl PurchaseRequisition {
         };
         if let Some(company) = company {
             if names.iter().any(|n| n == "currency_id") && !values.contains_key("currency_id") {
-                let currency = env.records("res.company")?.browse([company])?.cell(tx, "currency_id").await?;
+                let currency = env
+                    .records("res.company")?
+                    .browse([company])?
+                    .cell(tx, "currency_id")
+                    .await?;
                 values.insert("currency_id".into(), Value::from_cell(&currency));
             }
             if names.iter().any(|n| n == "date_start") && !values.contains_key("date_start") {
-                values.insert("date_start".into(), Value::Date(business_date(tx, company).await?));
+                values.insert(
+                    "date_start".into(),
+                    Value::Date(business_date(tx, company).await?),
+                );
             }
         }
         Ok(values)
@@ -204,8 +211,14 @@ impl PurchaseRequisition {
             {
                 vals.insert("company_id".into(), Cell::Id(cid));
             }
-            if !vals.contains("currency_id") && let Some(Cell::Id(cid)) = vals.get("company_id") {
-                let currency = env.records("res.company")?.browse([*cid])?.cell(tx, "currency_id").await?;
+            if !vals.contains("currency_id")
+                && let Some(Cell::Id(cid)) = vals.get("company_id")
+            {
+                let currency = env
+                    .records("res.company")?
+                    .browse([*cid])?
+                    .cell(tx, "currency_id")
+                    .await?;
                 vals.insert("currency_id".into(), currency);
             }
             let unnamed = match vals.get("name") {
@@ -265,7 +278,9 @@ impl PurchaseRequisition {
             return sup.call(tx, records, (vals,)).await;
         }
         let states = this.mapped(tx, PurchaseRequisition::STATE).await?;
-        let kinds = this.mapped(tx, PurchaseRequisition::REQUISITION_TYPE).await?;
+        let kinds = this
+            .mapped(tx, PurchaseRequisition::REQUISITION_TYPE)
+            .await?;
         let starts = this.mapped(tx, PurchaseRequisition::DATE_START).await?;
         let ends = this.mapped(tx, PurchaseRequisition::DATE_END).await?;
         for (idx, st) in states.iter().enumerate() {
@@ -281,8 +296,12 @@ impl PurchaseRequisition {
                     ));
                 }
                 Some("confirmed") => {
-                    for locked_field in ["company_id", "vendor_id", "requisition_type", "currency_id"] {
-                        if locked_field == "vendor_id" && kinds[idx].as_deref() == Some("purchase_template") {
+                    for locked_field in
+                        ["company_id", "vendor_id", "requisition_type", "currency_id"]
+                    {
+                        if locked_field == "vendor_id"
+                            && kinds[idx].as_deref() == Some("purchase_template")
+                        {
                             continue;
                         }
                         if vals.contains(locked_field) {
@@ -394,10 +413,16 @@ impl PurchaseRequisition {
                 "Only draft purchase agreements can be confirmed.",
             ));
         }
-        if rec.get(tx, PurchaseRequisition::REQUISITION_TYPE).await?.as_deref() == Some("blanket_order")
+        if rec
+            .get(tx, PurchaseRequisition::REQUISITION_TYPE)
+            .await?
+            .as_deref()
+            == Some("blanket_order")
             && rec.get(tx, PurchaseRequisition::VENDOR_ID).await?.is_none()
         {
-            return Err(Error::validation("Select a Vendor before confirming a blanket order."));
+            return Err(Error::validation(
+                "Select a Vendor before confirming a blanket order.",
+            ));
         }
         let rid = rec.as_records().ids()[0];
         let lines = tx
@@ -705,17 +730,25 @@ impl PurchaseRequisition {
 
 /// The agreement is already locked. Do not disclose references hidden by order rules.
 async fn refuse_open_orders(tx: &mut Transaction, agreements: &Records) -> Result<()> {
-    let open = tx.query(
-        "SELECT id::int8 FROM purchase_order WHERE requisition_id = ANY($1)
+    let open = tx
+        .query(
+            "SELECT id::int8 FROM purchase_order WHERE requisition_id = ANY($1)
          AND state IN ('draft','sent','to approve') ORDER BY id",
-        &[&agreements.ids()],
-    ).await?;
+            &[&agreements.ids()],
+        )
+        .await?;
     if open.is_empty() {
         return Ok(());
     }
-    let ids: Vec<i64> = open.iter().map(|row| row.try_get(0).map_err(db)).collect::<Result<_>>()?;
-    let orders = agreements.env().records("purchase.order")?
-        .search(tx, &Domain::condition("id", Operator::In, ids)?).await?;
+    let ids: Vec<i64> = open
+        .iter()
+        .map(|row| row.try_get(0).map_err(db))
+        .collect::<Result<_>>()?;
+    let orders = agreements
+        .env()
+        .records("purchase.order")?
+        .search(tx, &Domain::condition("id", Operator::In, ids)?)
+        .await?;
     let mut names = Vec::new();
     for name in orders.cells(tx, "name").await? {
         if let Cell::Str(name) = name {
@@ -738,12 +771,15 @@ pub(crate) async fn touch_agreements(tx: &mut Transaction, ids: &[i64]) -> Resul
         "UPDATE purchase_requisition SET write_date=write_date WHERE id IN
          (SELECT id FROM purchase_requisition WHERE id=ANY($1) ORDER BY id FOR UPDATE)",
         &[&ids],
-    ).await?;
+    )
+    .await?;
     Ok(())
 }
 
 pub(crate) fn duplicate_product(product: i64) -> Error {
-    Error::validation(format!("List product {product} only once on a purchase agreement."))
+    Error::validation(format!(
+        "List product {product} only once on a purchase agreement."
+    ))
 }
 
 /// `purchase.requisition.line`: product, agreed quantity, agreed price, ordered & remaining qty.
@@ -834,13 +870,15 @@ impl PurchaseRequisitionLine {
         let agreements = this.as_records().related(tx, "requisition_id").await?;
         touch_agreements(tx, &agreements.ids()).await?;
         tx.flush().await?;
-        let duplicate = tx.query(
-            "SELECT l.product_id::int8 FROM purchase_requisition_line l
+        let duplicate = tx
+            .query(
+                "SELECT l.product_id::int8 FROM purchase_requisition_line l
              JOIN purchase_requisition_line other ON other.requisition_id=l.requisition_id
              AND other.product_id=l.product_id AND other.id<>l.id
              WHERE l.id=ANY($1) LIMIT 1",
-            &[&this.ids()],
-        ).await?;
+                &[&this.ids()],
+            )
+            .await?;
         if let Some(row) = duplicate.first() {
             return Err(duplicate_product(row.try_get(0).map_err(db)?));
         }

@@ -373,7 +373,11 @@ async fn append_line(
 }
 
 /// Only a conversion or a copy of its items may assign the source request.
-pub(super) async fn link_source(tx: &mut Transaction, line: &Records, request_line: i64) -> Result<()> {
+pub(super) async fn link_source(
+    tx: &mut Transaction,
+    line: &Records,
+    request_line: i64,
+) -> Result<()> {
     line.write_base(
         tx,
         RawVals::new().set_cell("request_line_id", Cell::Id(request_line)),

@@ -1477,7 +1477,12 @@ async fn other_row(tx: &mut Transaction, line: &Records, row: Option<i64>) -> Re
 /// Whether the saved line `id`, priced by hand in `currency`, still has the price of its purchase
 /// agreement or approved request. The previous agreement may already have been replaced
 /// on the order. Check it in the currency and unit that supplied the line's price.
-async fn agreed_in(tx: &mut Transaction, id: i64, currency: i64, agreement: Option<i64>) -> Result<bool> {
+async fn agreed_in(
+    tx: &mut Transaction,
+    id: i64,
+    currency: i64,
+    agreement: Option<i64>,
+) -> Result<bool> {
     tx.flush().await?;
     let rows = tx
         .query(
@@ -1578,10 +1583,16 @@ async fn agreement_price(
     agreement: i64,
     product: i64,
 ) -> Result<Option<(Decimal, i64, i64)>> {
-    let line = env.records("purchase.requisition.line")?.search(tx, &Domain::and([
-        Domain::field("requisition_id")?.eq(agreement),
-        Domain::field("product_id")?.eq(product),
-    ])).await?;
+    let line = env
+        .records("purchase.requisition.line")?
+        .search(
+            tx,
+            &Domain::and([
+                Domain::field("requisition_id")?.eq(agreement),
+                Domain::field("product_id")?.eq(product),
+            ]),
+        )
+        .await?;
     if line.is_empty() {
         return Ok(None);
     }
@@ -1594,9 +1605,19 @@ async fn agreement_price(
     }
     let unit = match line.cell(tx, "product_uom_id").await? {
         Cell::Id(id) => id,
-        _ => line.related(tx, "product_id").await?.related(tx, "uom_id").await?.int()?,
+        _ => line
+            .related(tx, "product_id")
+            .await?
+            .related(tx, "uom_id")
+            .await?
+            .int()?,
     };
-    let currency = line.related(tx, "requisition_id").await?.related(tx, "currency_id").await?.int()?;
+    let currency = line
+        .related(tx, "requisition_id")
+        .await?
+        .related(tx, "currency_id")
+        .await?
+        .int()?;
     Ok(Some((price, unit, currency)))
 }
 
@@ -1618,12 +1639,17 @@ async fn price_of(
         None => None,
     };
     if let Some(agreement) = head.agreement
-        && let Some((price, from_unit, currency)) = agreement_price(tx, &company_env, agreement, product).await?
+        && let Some((price, from_unit, currency)) =
+            agreement_price(tx, &company_env, agreement, product).await?
     {
         let source = load_unit(&company_env, tx, from_unit).await?;
         let exact = price_exact(&source, &target, price)?;
         let price = in_order_currency(tx, env, head, exact, currency).await?;
-        let delay = matched_seller.as_ref().map(lead_time).transpose()?.unwrap_or(0);
+        let delay = matched_seller
+            .as_ref()
+            .map(lead_time)
+            .transpose()?
+            .unwrap_or(0);
         return Ok((price, Decimal::ZERO, None, delay));
     }
     let (price, from_unit, currency, discount, row, delay) = match matched_seller {
@@ -1813,7 +1839,9 @@ async fn reprice_line(
     given: Given,
 ) -> Result<()> {
     let mut by_hand = hand_priced(tx, line).await?;
-    if by_hand && change.former_agreement.is_some() && change.former_agreement != head.agreement
+    if by_hand
+        && change.former_agreement.is_some()
+        && change.former_agreement != head.agreement
         && let Some((_, currency, _)) = change.former
         && let [id] = line.origin().ids()[..]
         && line.cell(tx, "price_unit").await? == line.origin().cell(tx, "price_unit").await?
@@ -2364,7 +2392,10 @@ async fn head_for_onchange(
     let agreement = if order.is_empty() {
         None
     } else {
-        id_of(Some(&order.cell(tx, "requisition_id").await?), "requisition_id")?
+        id_of(
+            Some(&order.cell(tx, "requisition_id").await?),
+            "requisition_id",
+        )?
     };
     let date_order = if order.is_empty() {
         tx.now().unwrap_or_else(DateTime::now)

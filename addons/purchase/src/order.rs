@@ -54,7 +54,13 @@ const DRAFT_BILLS: &str =
     WHERE k.order_id = ANY($1) AND m.state = 'draft' ORDER BY 1";
 
 /// Fields only the operations write (5).
-const OPERATION_FIELDS: [&str; 5] = ["state", "locked", "date_approve", "mail_reminder_confirmed", "rfq_group_key"];
+const OPERATION_FIELDS: [&str; 5] = [
+    "state",
+    "locked",
+    "date_approve",
+    "mail_reminder_confirmed",
+    "rfq_group_key",
+];
 
 /// Fields a client write never sets: the operation fields and the number, given only at create.
 const WRITE_REFUSED: [&str; 6] = [
@@ -363,7 +369,13 @@ pub struct PurchaseOrder {
     )]
     pub requisition_id: Option<RecId>,
     /// Shared comparison group key linking alternative RFQs for vendor comparison.
-    #[field(char, readonly = true, copy = false, index = true, string = "Alternative Group")]
+    #[field(
+        char,
+        readonly = true,
+        copy = false,
+        index = true,
+        string = "Alternative Group"
+    )]
     pub rfq_group_key: Option<Arc<str>>,
     /// Number of sibling alternative RFQs in the same comparison group.
     #[field(
@@ -373,7 +385,11 @@ pub struct PurchaseOrder {
     )]
     pub alternative_count: i32,
     /// Whether a confirmed order has visible draft or sent alternatives still to settle.
-    #[field(boolean, compute = "_compute_alternative_count", string = "Open Alternatives")]
+    #[field(
+        boolean,
+        compute = "_compute_alternative_count",
+        string = "Open Alternatives"
+    )]
     pub has_open_alternatives: bool,
     /// Automatically remind the vendor before expected receipt date.
     #[field(boolean, default = false, string = "Ask Confirmation")]
@@ -642,7 +658,11 @@ impl PurchaseOrder {
                     former_agreement: id_cell(Some(was_agreement), "requisition_id")?,
                     former,
                 };
-                if change.vendor || change.deadline || currency != was_currency || agreement != was_agreement {
+                if change.vendor
+                    || change.deadline
+                    || currency != was_currency
+                    || agreement != was_agreement
+                {
                     changed.insert(*id, change);
                 }
             }
@@ -1351,17 +1371,27 @@ async fn check_agreements(tx: &mut Transaction, orders: &Records) -> Result<()> 
         if matches!(agreement.cell(tx, "requisition_type").await?, Cell::Str(s) if s.as_ref()=="blanket_order")
             && agreement.cell(tx, "vendor_id").await? != order.cell(tx, "partner_id").await?
         {
-            return Err(Error::validation("The vendor must match the blanket order."));
+            return Err(Error::validation(
+                "The vendor must match the blanket order.",
+            ));
         }
         let Cell::Id(company) = agreement.cell(tx, "company_id").await? else {
             return Err(Error::invariant("Agreement has no company."));
         };
         let today = erp_addon_base::company_calendar::business_date(tx, company).await?;
-        if let Cell::Date(start) = agreement.cell(tx, "date_start").await? && start > today {
-            return Err(Error::validation(format!("The purchase agreement starts on {start}.")));
+        if let Cell::Date(start) = agreement.cell(tx, "date_start").await?
+            && start > today
+        {
+            return Err(Error::validation(format!(
+                "The purchase agreement starts on {start}."
+            )));
         }
-        if let Cell::Date(end) = agreement.cell(tx, "date_end").await? && end < today {
-            return Err(Error::validation(format!("The purchase agreement expired on {end}.")));
+        if let Cell::Date(end) = agreement.cell(tx, "date_end").await?
+            && end < today
+        {
+            return Err(Error::validation(format!(
+                "The purchase agreement expired on {end}."
+            )));
         }
     }
     Ok(())

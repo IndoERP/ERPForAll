@@ -383,14 +383,25 @@ impl PurchaseAlternativeWizard {
 
 /// Keep the requested product and its cost allocation, while the new supplier proposes prices.
 async fn copy_items(tx: &mut Transaction, origin: &Records, alternative: &Records) -> Result<()> {
-    let items = origin.related(tx, "order_line").await?
+    let items = origin
+        .related(tx, "order_line")
+        .await?
         .filtered_domain(tx, &Domain::field("product_id")?.ne(false))
         .await?;
     if items.is_empty() {
         return Ok(());
     }
-    let mut vals = vec![RawVals::new().set_cell("order_id", Cell::Id(alternative.int()?)); items.len()];
-    for field in ["product_id", "product_qty", "uom_id", "name", "analytic_account_id", "analytic_distribution", "asset_id"] {
+    let mut vals =
+        vec![RawVals::new().set_cell("order_id", Cell::Id(alternative.int()?)); items.len()];
+    for field in [
+        "product_id",
+        "product_qty",
+        "uom_id",
+        "name",
+        "analytic_account_id",
+        "analytic_distribution",
+        "asset_id",
+    ] {
         for (line, value) in vals.iter_mut().zip(items.cells(tx, field).await?) {
             if !value.is_null() {
                 line.insert(field.into(), value);
@@ -398,7 +409,11 @@ async fn copy_items(tx: &mut Transaction, origin: &Records, alternative: &Record
         }
     }
     let sources = items.cells(tx, "request_line_id").await?;
-    let copies = alternative.env().records("purchase.order.line")?.create(tx, vals).await?;
+    let copies = alternative
+        .env()
+        .records("purchase.order.line")?
+        .create(tx, vals)
+        .await?;
     for (line, source) in copies.iter().zip(sources) {
         if let Cell::Id(id) = source {
             crate::request_rfq::link_source(tx, &line, id).await?;
@@ -479,13 +494,18 @@ impl PurchaseOrder {
             }
         }
         for (i, key) in keys.iter().enumerate() {
-            let (total, open) = key.as_deref()
+            let (total, open) = key
+                .as_deref()
                 .zip(companies[i])
-                .and_then(|(k,c)| counts.get(&(k.to_owned(), c.get())).copied())
+                .and_then(|(k, c)| counts.get(&(k.to_owned(), c.get())).copied())
                 .unwrap_or_default();
             let siblings = (total - i32::from(states[i].as_deref() != Some("cancel"))).max(0);
             out.set(i, PurchaseOrder::ALTERNATIVE_COUNT, siblings)?;
-            out.set(i, PurchaseOrder::HAS_OPEN_ALTERNATIVES, open && states[i].as_deref() == Some("purchase"))?;
+            out.set(
+                i,
+                PurchaseOrder::HAS_OPEN_ALTERNATIVES,
+                open && states[i].as_deref() == Some("purchase"),
+            )?;
         }
         Ok(())
     }
@@ -590,12 +610,18 @@ impl PurchaseOrder {
         winner.check_access(tx, Operation::Write).await?;
         winner.lock_for_update(tx, true).await?;
         if rec.get(tx, PurchaseOrder::STATE).await?.as_deref() != Some("purchase") {
-            return Err(Error::validation("Confirm the selected order before cancelling its alternatives."));
+            return Err(Error::validation(
+                "Confirm the selected order before cancelling its alternatives.",
+            ));
         }
         let siblings = alternatives(tx, winner, true).await?;
         if !siblings.is_empty() {
             siblings.call::<_, ()>(tx, "button_cancel", ()).await?;
-            tx.invalidate_records(winner, Some(&["alternative_count", "has_open_alternatives"])).await?;
+            tx.invalidate_records(
+                winner,
+                Some(&["alternative_count", "has_open_alternatives"]),
+            )
+            .await?;
         }
         Ok(())
     }
@@ -640,7 +666,9 @@ impl PurchaseOrder {
 /// for comparison, or just the quotations that the buyer can still decline.
 async fn alternatives(tx: &mut Transaction, order: &Records, open_only: bool) -> Result<Records> {
     let Cell::Str(key) = order.cell(tx, "rfq_group_key").await? else {
-        return Err(Error::user("This RFQ has no alternatives yet. Click Create Alternative first."));
+        return Err(Error::user(
+            "This RFQ has no alternatives yet. Click Create Alternative first.",
+        ));
     };
     if key.trim().is_empty() {
         return Err(Error::user("This RFQ has no comparison group."));
@@ -651,11 +679,18 @@ async fn alternatives(tx: &mut Transaction, order: &Records, open_only: bool) ->
     } else {
         Domain::field("state")?.ne("cancel")
     };
-    order.env().records("purchase.order")?.search(tx, &Domain::and([
-        Domain::field("rfq_group_key")?.eq(key.as_ref()),
-        Domain::field("company_id")?.eq(company),
-        state,
-    ])).await
+    order
+        .env()
+        .records("purchase.order")?
+        .search(
+            tx,
+            &Domain::and([
+                Domain::field("rfq_group_key")?.eq(key.as_ref()),
+                Domain::field("company_id")?.eq(company),
+                state,
+            ]),
+        )
+        .await
 }
 
 #[methods(PurchaseOrderLine, addon = "purchase")]

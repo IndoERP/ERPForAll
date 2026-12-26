@@ -289,11 +289,7 @@ async fn refresh_reports(
 }
 
 /// The customers with an overdue balance in `company` that have no follow-up report there.
-async fn unlisted_customers(
-    tx: &mut Transaction,
-    company: i64,
-    today: Date,
-) -> Result<Vec<i64>> {
+async fn unlisted_customers(tx: &mut Transaction, company: i64, today: Date) -> Result<Vec<i64>> {
     let sql = format!(
         "SELECT customer.id::int8 \
          FROM res_partner customer \
@@ -315,15 +311,20 @@ async fn unlisted_customers(
 
 /// A follow-up report covers a customer with all its contacts and addresses.
 async fn name_customers(tx: &mut Transaction, env: &Env, vals: &mut [RawVals]) -> Result<()> {
-    let contacts = vals.iter().map(|v| id_cell(v.get("partner_id"), "partner_id"))
+    let contacts = vals
+        .iter()
+        .map(|v| id_cell(v.get("partner_id"), "partner_id"))
         .collect::<Result<Vec<_>>>()?;
     let ids = contacts.iter().flatten().copied().collect::<BTreeSet<_>>();
     if ids.is_empty() {
         return Ok(());
     }
     let records = env.records("res.partner")?.browse(ids)?;
-    let customers: BTreeMap<_, _> = records.ids().into_iter()
-        .zip(records.cells(tx, "commercial_partner_id").await?).collect();
+    let customers: BTreeMap<_, _> = records
+        .ids()
+        .into_iter()
+        .zip(records.cells(tx, "commercial_partner_id").await?)
+        .collect();
     for (row, contact) in vals.iter_mut().zip(contacts) {
         if let Some(contact) = contact
             && let Some(customer) = id_cell(customers.get(&contact), "commercial_partner_id")?
@@ -337,11 +338,21 @@ async fn name_customers(tx: &mut Transaction, env: &Env, vals: &mut [RawVals]) -
 /// A caller may set the next reminder date but cannot rewrite the statement or its history.
 fn check_inputs(vals: &RawVals, defaults: Option<&Env>) -> Result<()> {
     for field in [
-        "reminder_log", "last_reminder_level_id", "last_reminder_date", "as_of",
-        "summary", "total_overdue", "total_due", "overdue_invoice_count", "max_days_overdue",
-        "followup_level_id", "status",
+        "reminder_log",
+        "last_reminder_level_id",
+        "last_reminder_date",
+        "as_of",
+        "summary",
+        "total_overdue",
+        "total_due",
+        "overdue_invoice_count",
+        "max_days_overdue",
+        "followup_level_id",
+        "status",
     ] {
-        if vals.contains(field) || defaults.is_some_and(|env| env.context().contains(&format!("default_{field}"))) {
+        if vals.contains(field)
+            || defaults.is_some_and(|env| env.context().contains(&format!("default_{field}")))
+        {
             return Err(Error::user(format!(
                 "The follow-up report sets {field}. Refresh the statement or log a reminder instead."
             )));
@@ -560,7 +571,9 @@ impl AccountFollowupReport {
         mut vals_list: Vec<RawVals>,
         sup: Super,
     ) -> Result<Records> {
-        this.as_records().check_access(tx, Operation::Create).await?;
+        this.as_records()
+            .check_access(tx, Operation::Create)
+            .await?;
         let mut unnamed = Vec::new();
         for (i, vals) in vals_list.iter_mut().enumerate() {
             check_inputs(vals, Some(this.env()))?;
@@ -582,11 +595,13 @@ impl AccountFollowupReport {
         if !unnamed.is_empty() {
             let count = i64::try_from(unnamed.len())
                 .map_err(|_| Error::invariant("Too many follow-up reports."))?;
-            let numbers = tx.query(
-                "SELECT nextval(pg_get_serial_sequence('account_followup_report', 'id'))::int8 \
+            let numbers = tx
+                .query(
+                    "SELECT nextval(pg_get_serial_sequence('account_followup_report', 'id'))::int8 \
                  FROM generate_series(1, $1::int8)",
-                &[&count],
-            ).await?;
+                    &[&count],
+                )
+                .await?;
             for (i, row) in unnamed.into_iter().zip(numbers) {
                 let next: i64 = row.try_get(0).map_err(db)?;
                 vals_list[i].insert("name".into(), Cell::Str(format!("FUP/{next:05}").into()));
@@ -609,8 +624,16 @@ impl AccountFollowupReport {
         let refresh = changed_owner || vals.contains("next_reminder_date");
         if changed_owner {
             this.as_records().check_access(tx, Operation::Write).await?;
-            if this.as_records().cells(tx, "last_reminder_date").await?.iter().any(|v| *v != Cell::Null) {
-                return Err(Error::user("A follow-up with reminders must keep its customer and company."));
+            if this
+                .as_records()
+                .cells(tx, "last_reminder_date")
+                .await?
+                .iter()
+                .any(|v| *v != Cell::Null)
+            {
+                return Err(Error::user(
+                    "A follow-up with reminders must keep its customer and company.",
+                ));
             }
             name_customers(tx, this.env(), std::slice::from_mut(&mut vals)).await?;
         }

@@ -224,7 +224,12 @@ async fn ensure_closed(tx: &mut Transaction, orders: &Records, op: Operation) ->
 const DISCOUNT: &str = "greatest(0,max(l.discount),100 - sum(l.price_unit*l.product_uom_qty*(100-coalesce(l.discount,0)))
                     / nullif(sum(greatest(0,l.price_unit*l.product_uom_qty)),0))";
 
-fn facts(total: Decimal, currency: i64, partner: i64, discount: &str) -> erp_sdk::serde_json::Value {
+fn facts(
+    total: Decimal,
+    currency: i64,
+    partner: i64,
+    discount: &str,
+) -> erp_sdk::serde_json::Value {
     json!({"amount_total":total.abs().to_string(),"currency_id":currency,
         "partner_id":partner,"discount":discount})
 }

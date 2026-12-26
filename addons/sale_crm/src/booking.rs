@@ -93,7 +93,8 @@ async fn value_foreign_bookings(
         let orders = orders.browse(batch.iter().copied())?;
         // The previous SQL may leave this transaction holding the new booking in the cache
         // while the table still contains the old one. Compare against the stored amount.
-        tx.invalidate_records(&orders, Some(&["crm_booking_amount"])).await?;
+        tx.invalidate_records(&orders, Some(&["crm_booking_amount"]))
+            .await?;
         // Notify the scalar booking input. Notifying the rate would overwrite typed line costs.
         orders.modified_external(tx, &["amount_untaxed"]).await?;
         tx.flush().await?;

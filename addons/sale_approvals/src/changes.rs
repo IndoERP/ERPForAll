@@ -49,9 +49,19 @@ impl ReviewedLines {
         sup: Super,
     ) -> Result<()> {
         let lines = this.as_records();
-        let commercial = ["price_unit", "discount", "tax_ids", "product_id", "product_uom_id",
-            "product_uom_qty", "bundle_choices"];
-        if !commercial.iter().any(|key| vals.contains(key) || vals.commands(key).is_some()) {
+        let commercial = [
+            "price_unit",
+            "discount",
+            "tax_ids",
+            "product_id",
+            "product_uom_id",
+            "product_uom_qty",
+            "bundle_choices",
+        ];
+        if !commercial
+            .iter()
+            .any(|key| vals.contains(key) || vals.commands(key).is_some())
+        {
             return sup.call(tx, lines, (vals,)).await;
         }
         lines.check_access(tx, Operation::Write).await?;
@@ -77,7 +87,12 @@ struct Terms {
 }
 
 async fn terms(tx: &mut Transaction, orders: &Records) -> Result<BTreeMap<i64, Terms>> {
-    if orders.is_empty() || !orders.cells(tx, "state").await?.contains(&Cell::Str("sale".into())) {
+    if orders.is_empty()
+        || !orders
+            .cells(tx, "state")
+            .await?
+            .contains(&Cell::Str("sale".into()))
+    {
         return Ok(BTreeMap::new());
     }
     orders.check_access(tx, Operation::Write).await?;
@@ -92,18 +107,29 @@ async fn terms(tx: &mut Transaction, orders: &Records) -> Result<BTreeMap<i64, T
              AND p.model='sale.order' AND p.method=$2 AND p.active
              AND p.review_mode IN ('workflow','additional'))"
     );
-    tx.query(&sql, &[&orders.ids(), &CONFIRM]).await?.into_iter().map(|row| {
-        Ok((row.try_get(0).map_err(db)?, Terms {
-            company: row.try_get(1).map_err(db)?,
-            partner: row.try_get(2).map_err(db)?,
-            currency: row.try_get(3).map_err(db)?,
-            amount: row.try_get(4).map_err(db)?,
-            discount: row.try_get(5).map_err(db)?,
-        }))
-    }).collect()
+    tx.query(&sql, &[&orders.ids(), &CONFIRM])
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok((
+                row.try_get(0).map_err(db)?,
+                Terms {
+                    company: row.try_get(1).map_err(db)?,
+                    partner: row.try_get(2).map_err(db)?,
+                    currency: row.try_get(3).map_err(db)?,
+                    amount: row.try_get(4).map_err(db)?,
+                    discount: row.try_get(5).map_err(db)?,
+                },
+            ))
+        })
+        .collect()
 }
 
-async fn check(tx: &mut Transaction, orders: &Records, before: &BTreeMap<i64, Terms>) -> Result<()> {
+async fn check(
+    tx: &mut Transaction,
+    orders: &Records,
+    before: &BTreeMap<i64, Terms>,
+) -> Result<()> {
     for (id, current) in terms(tx, orders).await? {
         let Some(old) = before.get(&id) else {
             return Err(Error::invariant("Missing approved sales terms."));
@@ -111,7 +137,12 @@ async fn check(tx: &mut Transaction, orders: &Records, before: &BTreeMap<i64, Te
         if current.amount <= old.amount && current.discount <= old.discount {
             continue;
         }
-        let values = facts(current.amount, current.currency, current.partner, &current.discount.to_string());
+        let values = facts(
+            current.amount,
+            current.currency,
+            current.partner,
+            &current.discount.to_string(),
+        );
         if routing::reviews(tx, orders, CONFIRM, current.company, &values).await? {
             return Err(Error::user(
                 "The higher total or discount needs another review. Submit a new quotation for the change.",

@@ -119,7 +119,9 @@ impl Review {
             "SELECT FROM helpdesk_update WHERE ticket_id=$1 AND kind IN ('customer','agent','promise') LIMIT 1",
             &[&ticket.int()?],
         ).await?.is_empty();
-        if let Some(sender) = sender && anonymous {
+        if let Some(sender) = sender
+            && anonymous
+        {
             let vals = RawVals::new().set_cell("email_from", Cell::Str(sender.into()));
             crate::workflow::managed_write(tx, &ticket, vals).await?;
         }
