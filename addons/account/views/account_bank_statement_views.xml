@@ -43,10 +43,10 @@
               <field name="journal_id" readonly="1"/>
               <field name="partner_id" readonly="is_reconciled or move_id"/>
               <field name="matched_move_id" widget="account.bank_document_match" readonly="is_reconciled or move_id" invisible="matched_batch_id or matched_payment_id"/>
-              <field name="more_move_ids" widget="many2many_tags" readonly="is_reconciled or move_id" invisible="not matched_move_id and not more_move_ids"/>
+              <field name="more_move_ids" widget="many2many_tags" readonly="is_reconciled or move_id" invisible="not matched_move_id and not more_move_ids" domain="[('state','=','posted'),('payment_state','in',['not_paid','partial']),('move_type','in',['out_invoice','out_refund','in_invoice','in_refund','out_receipt','in_receipt'])]"/>
               <field name="difference_account_id" readonly="is_reconciled or move_id" invisible="not matched_move_id"/>
-              <field name="matched_payment_id" readonly="is_reconciled or move_id" invisible="matched_move_id or matched_batch_id" domain="[('state','in',['paid','reconciled']),('is_matched','=',False),('batch_payment_id','=',False),('payment_type','=','inbound' if amount &gt; 0 else 'outbound'),('journal_id','=',journal_id),('amount','=',amount if amount &gt; 0 else -amount)]"/>
-              <field name="matched_batch_id" readonly="is_reconciled or move_id" invisible="matched_move_id or matched_payment_id" domain="[('state','=','sent'),('batch_type','=','inbound' if amount &gt; 0 else 'outbound'),('journal_id','=',journal_id)]"/>
+              <field name="matched_payment_id" readonly="is_reconciled or move_id" invisible="matched_move_id or matched_batch_id" domain="[('state','in',['paid','reconciled']),('is_matched','=',False),('batch_payment_id','=',False),('payment_type','=','inbound' if (amount or 0) &gt; 0 else 'outbound'),('journal_id','=',journal_id),('amount','=',(amount or 0) if (amount or 0) &gt; 0 else -(amount or 0))]"/>
+              <field name="matched_batch_id" readonly="is_reconciled or move_id" invisible="matched_move_id or matched_payment_id" domain="[('state','=','sent'),('batch_type','=','inbound' if (amount or 0) &gt; 0 else 'outbound'),('journal_id','=',journal_id)]"/>
               <field name="counterpart_account_id" readonly="is_reconciled or move_id" invisible="matched_batch_id or matched_payment_id or (matched_move_id and not is_reconciled)"/>
               <field name="move_id" readonly="1"/>
               <field name="is_reconciled" readonly="1"/>
@@ -83,10 +83,10 @@
             <group>
               <field name="partner_id" readonly="is_reconciled or move_id"/>
               <field name="matched_move_id" widget="account.bank_document_match" readonly="is_reconciled or move_id" invisible="matched_batch_id or matched_payment_id"/>
-              <field name="more_move_ids" widget="many2many_tags" readonly="is_reconciled or move_id" invisible="not matched_move_id and not more_move_ids"/>
+              <field name="more_move_ids" widget="many2many_tags" readonly="is_reconciled or move_id" invisible="not matched_move_id and not more_move_ids" domain="[('state','=','posted'),('payment_state','in',['not_paid','partial']),('move_type','in',['out_invoice','out_refund','in_invoice','in_refund','out_receipt','in_receipt'])]"/>
               <field name="difference_account_id" readonly="is_reconciled or move_id" invisible="not matched_move_id"/>
-              <field name="matched_payment_id" readonly="is_reconciled or move_id" invisible="matched_move_id or matched_batch_id" domain="[('state','in',['paid','reconciled']),('is_matched','=',False),('batch_payment_id','=',False),('payment_type','=','inbound' if amount &gt; 0 else 'outbound'),('journal_id','=',journal_id),('amount','=',amount if amount &gt; 0 else -amount)]"/>
-              <field name="matched_batch_id" readonly="is_reconciled or move_id" invisible="matched_move_id or matched_payment_id" domain="[('state','=','sent'),('batch_type','=','inbound' if amount &gt; 0 else 'outbound'),('journal_id','=',journal_id)]"/>
+              <field name="matched_payment_id" readonly="is_reconciled or move_id" invisible="matched_move_id or matched_batch_id" domain="[('state','in',['paid','reconciled']),('is_matched','=',False),('batch_payment_id','=',False),('payment_type','=','inbound' if (amount or 0) &gt; 0 else 'outbound'),('journal_id','=',journal_id),('amount','=',(amount or 0) if (amount or 0) &gt; 0 else -(amount or 0))]"/>
+              <field name="matched_batch_id" readonly="is_reconciled or move_id" invisible="matched_move_id or matched_payment_id" domain="[('state','=','sent'),('batch_type','=','inbound' if (amount or 0) &gt; 0 else 'outbound'),('journal_id','=',journal_id)]"/>
               <field name="counterpart_account_id" readonly="is_reconciled or move_id" invisible="matched_batch_id or matched_payment_id or (matched_move_id and not is_reconciled)"/>
               <field name="move_id" readonly="1" invisible="not move_id"/>
               <field name="is_reconciled" readonly="1"/>
