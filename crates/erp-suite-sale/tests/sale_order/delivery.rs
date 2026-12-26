@@ -3226,7 +3226,7 @@ fn a_package_price_that_does_not_divide_evenly_is_billed_to_the_cent() {
                 if policy == "delivery" {
                     let rows = tx
                         .query(
-                            "SELECT m.id, m.picking_id, m.product_id FROM stock_move m
+                            "SELECT m.picking_id FROM stock_move m
                                JOIN sale_stock_delivery_move_link l ON l.move_id=m.id
                               WHERE l.sale_line_id=$1 AND m.state NOT IN ('done','cancel')",
                             &[&line.ids()[0]],
@@ -3237,27 +3237,24 @@ fn a_package_price_that_does_not_divide_evenly_is_billed_to_the_cent() {
                     let picking = env
                         .records("stock.picking")
                         .unwrap()
-                        .browse([rows[0].get::<_, i64>(1)])
+                        .browse([rows[0].get::<_, i64>(0)])
                         .unwrap();
-                    act(&mut tx, &picking, "action_assign").await.unwrap();
+                    use erp_addon_stock::quant_engine::{QuantChange, QuantKey, apply_quant_changes};
+
+                    // Supply only the bundles shipping now. The rest must be backordered.
+                    let location = many2one(&mut tx, &picking, "location_id").await.unwrap();
                     let now = if *packages == 1 { 1 } else { 2 };
-                    for row in &rows {
-                        let per = if row.get::<_, i64>(2) == mouse { 3 } else { 1 };
-                        let movement = env
-                            .records("stock.move")
-                            .unwrap()
-                            .browse([row.get::<_, i64>(0)])
-                            .unwrap();
-                        let detail = movement.related(&mut tx, "move_line_ids").await.unwrap();
-                        detail.ensure_one().unwrap();
-                        write(
-                            &mut tx,
-                            &detail,
-                            RawVals::new().set_cell("quantity", decimal(now * per)),
+                    let supply = |product, count: i64| {
+                        QuantChange::new(
+                            QuantKey::new(world.company, product, location),
+                            Decimal::from(now * count),
+                            Decimal::ZERO,
                         )
+                    };
+                    apply_quant_changes(&mut tx, &[supply(keyboard, 1), supply(mouse, 3)])
                         .await
                         .unwrap();
-                    }
+                    act(&mut tx, &picking, "action_assign").await.unwrap();
                     act(&mut tx, &picking, "button_validate").await.unwrap();
                 }
                 order
