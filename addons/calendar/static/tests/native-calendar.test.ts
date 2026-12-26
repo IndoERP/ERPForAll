@@ -130,6 +130,22 @@ it.each([
     : { start_at: "2027-01-04 17:00:00", end_at: "2027-01-05 16:59:59" });
   ui.dispose();
 });
+it("answers a whole series and lets an administrator cancel for an organizer who left", async () => {
+  const { ui, rpc, reload } = setup();
+  await ui.open({ meeting: { ...guest, frequency: "weekly" } });
+  buttonIn(document, "Decline this and following meetings").click();
+  await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+  expect(rpc).toHaveBeenCalledWith(
+    "calendar.event",
+    "respond",
+    expect.objectContaining({ event_id: 17, response: "declined", following: true }),
+    expect.objectContaining({ write: true }),
+  );
+  await ui.open({ meeting: { ...guest, rsvp: null, can_cancel: true, revision: 3, frequency: "weekly" } });
+  expect(buttonIn(document, "Cancel this and following meetings")).toBeTruthy();
+  expect(buttonIn(document, "Edit this meeting")).toBeUndefined();
+  ui.dispose();
+});
 it("opens the meeting dialog from New event and lets an invitee RSVP through their detail", async () => {
   const { ui, rpc, dialogs, reload } = setup();
   await ui.create!(new Date("2027-01-05T03:00:00Z"));

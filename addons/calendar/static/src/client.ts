@@ -1,5 +1,5 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
-import "./alerts.js";
+import { replies } from "./alerts.js";
 import {
   ClientError,
   el,
@@ -225,14 +225,19 @@ export function meetingCalendar(
       card.append(
         el("p", t("Managed by the organizer in the connected calendar.")),
       );
-    } else if (row.mine) {
-      card.append(
-        button(
-          t("Edit this meeting"),
-          () => edit(instant(row.start), row),
-          true,
-        ),
-      );
+    } else if (row.mine || row.can_cancel) {
+      if (row.mine)
+        card.append(
+          button(
+            t("Edit this meeting"),
+            () => edit(instant(row.start), row),
+            true,
+          ),
+        );
+      else
+        card.append(
+          el("p", t("The organizer can no longer sign in to this company. You can cancel the meeting as an administrator.")),
+        );
       for (const following of row.frequency !== "once"
         ? [false, true]
         : [false])
@@ -262,19 +267,17 @@ export function meetingCalendar(
             },
           ),
         );
-    } else if (row.rsvp) {
-      for (const [key, label] of [
-        ["accepted", t("Accept")],
-        ["tentative", t("Maybe")],
-        ["declined", t("Decline")],
-      ] as const) {
-        const b = button(label, async () => {
-          await call("respond", { event_id: row.id, response: key }, true);
-          await reload(body);
-        });
-        b.disabled = row.rsvp === key;
-        card.append(b);
-      }
+    }
+    if (!row.external_invitation && !row.mine && row.rsvp) {
+      for (const following of row.frequency !== "once" ? [false, true] : [false])
+        for (const [key, label] of replies(following)) {
+          const b = button(label, async () => {
+            await call("respond", { event_id: row.id, response: key, following }, true);
+            await reload(body);
+          });
+          b.disabled = !following && row.rsvp === key;
+          card.append(b);
+        }
     }
     body.append(card);
   }
@@ -329,6 +332,7 @@ export function meetingCalendar(
     panel.addEventListener("input", invalidateResults);
     panel.addEventListener("change", invalidateResults);
     panel.append(
+      el("p", t("Only meetings in the companies you have selected count as busy. A colleague may have other meetings in another company.")),
       field(t("Colleagues"), who),
       field(t("Date"), when),
       range,

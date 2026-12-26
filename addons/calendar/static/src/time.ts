@@ -65,6 +65,8 @@ export interface Meeting {
   zone: string;
   all_day: boolean;
   busy_users: number[];
+  /** The organizer left: a Settings administrator may cancel the meeting. */
+  can_cancel?: boolean;
   revision?: number;
   private?: boolean;
   location?: string;

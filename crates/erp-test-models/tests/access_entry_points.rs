@@ -1250,7 +1250,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "calendar/meetings.rs::admin",
         1,
-        "Binds writes to the selected company. Creation sets the session user as organizer; update/cancel lock the organizer's event and revision; RSVP locks the caller's own attendee on that event.",
+        "Binds writes to a selected company of the caller. Creation sets the session user as organizer; update and cancel lock the organizer's event and revision, and only a Settings administrator may cancel for an organizer who can no longer sign in to that company; RSVP locks the caller's own invitations on that event or on the later events of its series.",
     ),
     (
         "crm/history.rs::close",
