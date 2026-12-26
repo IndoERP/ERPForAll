@@ -67,7 +67,13 @@ async fn install(db: &TestDb) -> (Orm, i64, i64, i64) {
         .canonicalize()
         .unwrap();
     let fixture = tempfile::tempdir().unwrap();
-    let consumer = fixture.path().join("survey_consumer");
+    // On macOS the system temporary directory can sit under the /var symlink.
+    // Resolve its parent before creating the addon. Snapshot checks stay strict.
+    let consumer = fixture
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("survey_consumer");
     fs::create_dir(&consumer).unwrap();
     fs::write(
         consumer.join("manifest.toml"),
