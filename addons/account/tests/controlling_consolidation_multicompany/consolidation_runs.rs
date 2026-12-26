@@ -1048,11 +1048,13 @@ async fn a_run_includes_the_branches_of_its_entities() {
     let mut tx = h.begin().await.unwrap();
     let holding = member(&mut tx, "Holding", idr).await;
     let plant = member(&mut tx, "Plant", idr).await;
-    let id = make_company(&mut tx, "Plant Surabaya", idr).await;
     let companies = tx.env().records("res.company").unwrap();
-    let below = RawVals::new().set_cell("parent_id", Cell::Id(plant.id));
-    let companies = companies.browse([id]).unwrap();
-    companies.write(&mut tx, below).await.unwrap();
+    let below = RawVals::new()
+        .set_cell("name", Cell::Str("Plant Surabaya".into()))
+        .set_cell("currency_id", Cell::Id(idr))
+        .set_cell("parent_id", Cell::Id(plant.id));
+    let below = companies.create(&mut tx, vec![below]).await.unwrap();
+    let id = below.ids()[0];
     let partner = tx
         .query(
             "SELECT partner_id::int8 FROM res_company WHERE id = $1",
