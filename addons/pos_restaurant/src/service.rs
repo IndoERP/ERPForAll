@@ -112,6 +112,27 @@ async fn served_shift(tx: &mut Transaction, s: &Records) -> Result<Records> {
     }
 }
 
+/// A check has no place for a lot, a serial number or bundle choices. Refuse the item before it is
+/// cooked: once served, a check that the receipt refuses can be neither paid nor cancelled.
+async fn sold_by_quantity(tx: &mut Transaction, product: &Records) -> Result<()> {
+    let template = product.related(tx, "product_tmpl_id").await?;
+    if template.cell(tx, "type").await? == Cell::Str("combo".into())
+        || template.cell(tx, "is_prepacked_bundle").await? == Cell::Bool(true)
+    {
+        return Err(Error::validation(
+            "A restaurant check cannot hold a bundle. Add its items one by one, or sell it in the Retail Terminal.",
+        ));
+    }
+    if product.cell(tx, "is_storable").await? == Cell::Bool(true)
+        && template.cell(tx, "tracking").await? != Cell::Str("none".into())
+    {
+        return Err(Error::validation(
+            "A restaurant check cannot hold a product with lot or serial numbers. Sell it in the Retail Terminal, where you can enter its number.",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn session(tx: &mut Transaction, check: &Records) -> Result<Records> {
     linked(tx, check, "session_id", "pos.session").await
 }
@@ -371,7 +392,7 @@ impl Check {
         let cfg = config_id(tx, c).await?;
         let station = visible(tx, c.env(), "pos.restaurant.station", station_id).await?;
         check_scope(tx, cfg, &station, false).await?;
-        visible(tx, c.env(), "product.product", product_id).await?;
+        let product = visible(tx, c.env(), "product.product", product_id).await?;
         let assortment = visible(tx, c.env(), "pos.config", cfg)
             .await?
             .cell(tx, "product_ids")
@@ -381,6 +402,7 @@ impl Check {
                 "Choose an item from the register assortment.",
             ));
         }
+        sold_by_quantity(tx, &product).await?;
         if children(tx, c, "pos.restaurant.line", "check_id")
             .await?
             .ids()
