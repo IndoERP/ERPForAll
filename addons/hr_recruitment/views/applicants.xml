@@ -75,6 +75,8 @@
             <group string="Vacancy">
               <field name="company_id"/><field name="job_id"/><field name="recruiter_id"/>
               <field name="interviewer_id"/>
+              <field name="existing_employee_id" invisible="state != 'offer'"
+                     domain="[('company_id', '=', company_id), ('active', 'in', [True, False])]"/>
             </group>
             <group string="Follow-up">
               <field name="next_action"/><field name="next_action_date"/>

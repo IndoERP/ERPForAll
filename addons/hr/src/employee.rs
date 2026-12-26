@@ -990,6 +990,11 @@ impl HrEmployee {
             {
                 vals = vals.set_cell("department_id", Cell::Id(dept_id));
             }
+            if matches!(row.cell(tx, "employee_type_id").await?, Cell::Null)
+                && let kind @ Cell::Id(_) = job.cell(tx, "employee_type_id").await?
+            {
+                vals = vals.set_cell("employee_type_id", kind);
+            }
             if !vals.is_empty() {
                 row.write_base(tx, vals).await?;
             }
