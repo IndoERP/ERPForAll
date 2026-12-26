@@ -424,6 +424,15 @@ async fn returned(f: &Fixture, tx: &mut Transaction, picking: i64) -> (i64, i64)
 async fn returned_goods_go_back_to_the_owner_they_left() {
     let f = fixture().await;
     let mut tx = f.h.begin().await.unwrap();
+    f.write_as(
+        &mut tx,
+        "stock.picking.type",
+        &[f.delivery_type],
+        RawVals::new().set_cell("sequence_code", text("OUT")),
+        false,
+    )
+    .await
+    .unwrap();
     let mut owners = Vec::new();
     for name in ["Consignor X", "Consignor Y"] {
         owners.push(
@@ -460,6 +469,8 @@ async fn returned_goods_go_back_to_the_owner_they_left() {
         assert_eq!(on_hand(&mut tx, f.p, f.l, None).await, Decimal::ZERO);
     }
 
+    tx.commit().await.unwrap();
+    let mut tx = f.h.begin().await.unwrap();
     // goods of two owners: only a person knows whose pieces came back
     let mixed = product(&mut tx, f.company, "Mixed", true).await;
     stock(&mut tx, mixed, x, "2").await;

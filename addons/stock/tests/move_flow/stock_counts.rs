@@ -323,6 +323,8 @@ async fn a_recorded_count_asks_for_the_package_and_owner_of_the_goods() {
     )
     .await
     .unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = f.h.begin().await.unwrap();
     let exact = || RawVals::new().set_cell("exact_scope", Cell::Bool(true));
 
     for (item, counted, chosen, needle, stored) in [
@@ -461,6 +463,8 @@ async fn stock_from_before_a_tracking_change_is_counted_down_and_in_again() {
     record_count(&f, &mut tx, f.p, "0", RawVals::new())
         .await
         .unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = f.h.begin().await.unwrap();
     record_count(&f, &mut tx, f.p, "10", on_lot(lot))
         .await
         .unwrap();
@@ -494,6 +498,8 @@ async fn stock_from_before_a_tracking_change_is_counted_down_and_in_again() {
     record_count(&f, &mut tx, f.p, "0", on_lot(lot))
         .await
         .unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = f.h.begin().await.unwrap();
     // nothing on hand: nothing to warn about
     assert_eq!(tracking_warning(&f, &mut tx, template, "lot").await, None);
     record_count(&f, &mut tx, f.p, "10", RawVals::new())

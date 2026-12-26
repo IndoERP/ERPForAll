@@ -56,6 +56,8 @@ async fn inventory_tracking_changes_only_without_open_lines_and_stock() {
         Some((dec("15"), Decimal::ZERO))
     );
 
+    tx.commit().await.unwrap();
+    let mut tx = f.h.begin().await.unwrap();
     // the other way: neither the option nor the product type may leave the reservation behind
     f.stock(&mut tx, f.p, "10").await;
     f.ready_delivery(&mut tx, f.p, "4").await;
