@@ -50,6 +50,49 @@ pub(crate) async fn ensure_group_company_access(
     Ok(())
 }
 
+/// The groups of units, items or mappings.
+async fn groups_of(tx: &mut Transaction, records: &Records) -> Result<Vec<i64>> {
+    let mut groups: Vec<i64> = records
+        .cells(tx, "group_id")
+        .await?
+        .into_iter()
+        .filter_map(|group| match group {
+            Cell::Id(id) => Some(id),
+            _ => None,
+        })
+        .collect();
+    groups.sort_unstable();
+    groups.dedup();
+    Ok(groups)
+}
+
+/// Sets the runs `runs` and those of `groups` back to draft unless they are locked: the stored
+/// figures no longer match the input, so they have to be executed again. A draft run is written
+/// too, so that an execution that is under way at the same time starts again.
+pub(crate) async fn reopen_runs(
+    tx: &mut Transaction,
+    env: &Env,
+    runs: &[i64],
+    groups: &[i64],
+) -> Result<()> {
+    tx.flush().await?;
+    let reopened = tx
+        .query(
+            "UPDATE account_consolidation_run \
+             SET state = 'draft', write_uid = $3, write_date = now() AT TIME ZONE 'UTC' \
+             WHERE (id = ANY($1::int8[]) OR group_id = ANY($2::int8[])) AND state <> 'locked' \
+             RETURNING id::int8",
+            &[&runs, &groups, &env.uid()],
+        )
+        .await?;
+    let reopened = reopened
+        .iter()
+        .map(|row| row.try_get(0).map_err(db))
+        .collect::<Result<Vec<i64>>>()?;
+    let reopened = env.records("account.consolidation.run")?.browse(reopened)?;
+    tx.invalidate_records(&reopened, Some(&["state"])).await
+}
+
 /// Extends `res.partner` with a Trading Partner Company link for automatic intercompany
 /// transaction identification and elimination across group entities.
 #[extend(ResPartner, addon = "account")]
@@ -381,7 +424,20 @@ impl AccountConsolidationGroup {
                 ensure_group_company_access(tx, this.env(), gid).await?;
             }
         }
-        sup.call(tx, this.as_records(), (vals,)).await
+        let translation = [
+            "currency_id",
+            "closing_rate_type_code",
+            "average_rate_type_code",
+            "historical_rate_type_code",
+            "fallback_to_spot",
+        ]
+        .iter()
+        .any(|name| vals.contains(name));
+        sup.call(tx, this.as_records(), (vals,)).await?;
+        if translation {
+            reopen_runs(tx, this.env(), &[], &this.as_records().ids()).await?;
+        }
+        Ok(())
     }
 
     #[method(override)]
@@ -703,6 +759,45 @@ pub struct AccountConsolidationUnit {
 
 #[methods(AccountConsolidationUnit, addon = "account")]
 impl AccountConsolidationUnit {
+    #[method(override)]
+    async fn create(
+        this: &RecordSet<AccountConsolidationUnit>,
+        tx: &mut Transaction,
+        vals_list: Vec<RawVals>,
+        sup: Super,
+    ) -> Result<Records> {
+        let created: Records = sup.call(tx, this.as_records(), (vals_list,)).await?;
+        let groups = groups_of(tx, &created).await?;
+        reopen_runs(tx, this.env(), &[], &groups).await?;
+        Ok(created)
+    }
+
+    #[method(override)]
+    async fn write(
+        this: &RecordSet<AccountConsolidationUnit>,
+        tx: &mut Transaction,
+        vals: RawVals,
+        sup: Super,
+    ) -> Result<()> {
+        let mut groups = groups_of(tx, this.as_records()).await?;
+        if let Some(Cell::Id(group)) = vals.get("group_id") {
+            groups.push(*group);
+        }
+        sup.call(tx, this.as_records(), (vals,)).await?;
+        reopen_runs(tx, this.env(), &[], &groups).await
+    }
+
+    #[method(override)]
+    async fn unlink(
+        this: &RecordSet<AccountConsolidationUnit>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        let groups = groups_of(tx, this.as_records()).await?;
+        sup.call(tx, this.as_records(), ()).await?;
+        reopen_runs(tx, this.env(), &[], &groups).await
+    }
+
     #[constrains(
         "ownership_pct",
         "is_parent",
@@ -876,19 +971,18 @@ impl AccountConsolidationAccount {
         vals: RawVals,
         sup: Super,
     ) -> Result<()> {
-        if !this.env().su() {
-            let group_ids: std::collections::BTreeSet<i64> = this
-                .mapped(tx, AccountConsolidationAccount::GROUP_ID)
-                .await?
-                .into_iter()
-                .flatten()
-                .map(|id| id.get())
-                .collect();
-            for gid in group_ids {
-                ensure_group_company_access(tx, this.env(), gid).await?;
-            }
+        let groups = groups_of(tx, this.as_records()).await?;
+        for gid in &groups {
+            ensure_group_company_access(tx, this.env(), *gid).await?;
         }
-        sup.call(tx, this.as_records(), (vals,)).await
+        let treatment = ["group_id", "code", "section", "rate_method", "ic_role"]
+            .iter()
+            .any(|name| vals.contains(name));
+        sup.call(tx, this.as_records(), (vals,)).await?;
+        if treatment {
+            reopen_runs(tx, this.env(), &[], &groups).await?;
+        }
+        Ok(())
     }
 
     #[method(override)]
@@ -897,17 +991,8 @@ impl AccountConsolidationAccount {
         tx: &mut Transaction,
         sup: Super,
     ) -> Result<()> {
-        if !this.env().su() {
-            let group_ids: std::collections::BTreeSet<i64> = this
-                .mapped(tx, AccountConsolidationAccount::GROUP_ID)
-                .await?
-                .into_iter()
-                .flatten()
-                .map(|id| id.get())
-                .collect();
-            for gid in group_ids {
-                ensure_group_company_access(tx, this.env(), gid).await?;
-            }
+        for gid in groups_of(tx, this.as_records()).await? {
+            ensure_group_company_access(tx, this.env(), gid).await?;
         }
         sup.call(tx, this.as_records(), ()).await
     }
@@ -968,6 +1053,45 @@ pub struct AccountConsolidationAccountMap {
 
 #[methods(AccountConsolidationAccountMap, addon = "account")]
 impl AccountConsolidationAccountMap {
+    #[method(override)]
+    async fn create(
+        this: &RecordSet<AccountConsolidationAccountMap>,
+        tx: &mut Transaction,
+        vals_list: Vec<RawVals>,
+        sup: Super,
+    ) -> Result<Records> {
+        let created: Records = sup.call(tx, this.as_records(), (vals_list,)).await?;
+        let groups = groups_of(tx, &created).await?;
+        reopen_runs(tx, this.env(), &[], &groups).await?;
+        Ok(created)
+    }
+
+    #[method(override)]
+    async fn write(
+        this: &RecordSet<AccountConsolidationAccountMap>,
+        tx: &mut Transaction,
+        vals: RawVals,
+        sup: Super,
+    ) -> Result<()> {
+        let mut groups = groups_of(tx, this.as_records()).await?;
+        if let Some(Cell::Id(group)) = vals.get("group_id") {
+            groups.push(*group);
+        }
+        sup.call(tx, this.as_records(), (vals,)).await?;
+        reopen_runs(tx, this.env(), &[], &groups).await
+    }
+
+    #[method(override)]
+    async fn unlink(
+        this: &RecordSet<AccountConsolidationAccountMap>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        let groups = groups_of(tx, this.as_records()).await?;
+        sup.call(tx, this.as_records(), ()).await?;
+        reopen_runs(tx, this.env(), &[], &groups).await
+    }
+
     #[constrains("group_id", "company_id", "account_id", "consolidation_account_id")]
     async fn _check_mapping_integrity(
         this: &RecordSet<AccountConsolidationAccountMap>,

@@ -156,6 +156,17 @@ async fn refused(tx: &mut Transaction, records: &Records, method: &'static str) 
         .to_owned()
 }
 
+/// The run went back to draft, so its old figures cannot be locked. Executes it again.
+async fn execute_again(tx: &mut Transaction, run: &Records) {
+    assert_eq!(text_of(tx, run, "state").await, "draft");
+    let message = refused(tx, run, "action_lock_run").await;
+    assert!(
+        message.contains("Execute the consolidation run"),
+        "{message}"
+    );
+    call(tx, run, "action_execute_run").await;
+}
+
 /// Runs `steps` and rolls them back.
 async fn undone(tx: &mut Transaction, steps: impl AsyncFnOnce(&mut Transaction)) {
     let undo = tx
@@ -485,17 +496,40 @@ async fn changed_input_asks_for_a_new_execution_before_the_lock() {
     call(&mut tx, &run, "action_execute_run").await;
 
     adjust(&mut tx, (&group, &run), "5100", "1300", "50").await;
-    assert_eq!(text_of(&mut tx, &run, "state").await, "draft");
-    assert!(
-        refused(&mut tx, &run, "action_lock_run")
-            .await
-            .contains("Execute the consolidation run")
-    );
-    call(&mut tx, &run, "action_execute_run").await;
+    execute_again(&mut tx, &run).await;
     assert_eq!(
         run.cell(&mut tx, "total_assets").await.unwrap(),
         Cell::Decimal(dec("950"))
     );
+
+    // Before 1.51 the run stayed executed. The upgrade finds those without their adjustment.
+    undone(&mut tx, async |tx| {
+        for stale in [false, true] {
+            if stale {
+                adjust(tx, (&group, &run), "5100", "1300", "20").await;
+                tx.execute(
+                    "UPDATE account_consolidation_run SET state = 'executed'",
+                    &[],
+                )
+                .await
+                .unwrap();
+            }
+            let from = erp_sdk::migrations::SemverVersion::new(1, 50, 0);
+            erp_addon_account::consolidation::engine::reopen_runs_without_their_adjustments(
+                tx, &from,
+            )
+            .await
+            .unwrap();
+            let states = tx
+                .query("SELECT state::text FROM account_consolidation_run", &[])
+                .await
+                .unwrap();
+            assert_eq!(states.len(), 1);
+            let expected = if stale { "draft" } else { "executed" };
+            assert_eq!(states[0].get::<_, String>(0), expected);
+        }
+    })
+    .await;
 
     // The rest is what an accountant may do, over the form or over the API.
     tx.execute(
@@ -544,6 +578,32 @@ async fn changed_input_asks_for_a_new_execution_before_the_lock() {
     }
 
     call(&mut tx, &run, "action_execute_run").await;
+    // The set-up of the group decides on the figures too.
+    let plant = member(&mut tx, "Plant", idr).await;
+    let added = unit(&plant, "full", "100").set_cell("group_id", Cell::Id(group.ids()[0]));
+    let units = run.env().records("account.consolidation.unit").unwrap();
+    let added = units.create(&mut tx, vec![added]).await.unwrap();
+    execute_again(&mut tx, &run).await;
+    let share = RawVals::new().set_cell("ownership_pct", Cell::Decimal(dec("80")));
+    added.write(&mut tx, share).await.unwrap();
+    execute_again(&mut tx, &run).await;
+    added.unlink(&mut tx).await.unwrap();
+    execute_again(&mut tx, &run).await;
+    let rate = |code: &'static str| {
+        RawVals::new().set_cell("closing_rate_type_code", Cell::Str(code.into()))
+    };
+    group.write(&mut tx, rate("spot")).await.unwrap();
+    execute_again(&mut tx, &run).await;
+    let item = fs_item(&mut tx, &group, "4150").await;
+    let items = run.env().records("account.consolidation.account").unwrap();
+    let role = RawVals::new().set_cell("ic_role", Cell::Str("none".into()));
+    let item = items.browse([item]).unwrap();
+    item.write(&mut tx, role).await.unwrap();
+    execute_again(&mut tx, &run).await;
+    let name = RawVals::new().set_cell("name", Cell::Str("Internal Revenue".into()));
+    item.write(&mut tx, name).await.unwrap();
+    assert_eq!(text_of(&mut tx, &run, "state").await, "executed");
+
     let copy = accountant.copy(&mut tx, None).await.unwrap();
     assert_eq!(text_of(&mut tx, &copy, "state").await, "draft");
     assert_eq!(
@@ -551,6 +611,8 @@ async fn changed_input_asks_for_a_new_execution_before_the_lock() {
         Cell::Null
     );
     call(&mut tx, &run, "action_lock_run").await;
+    group.write(&mut tx, rate("closing")).await.unwrap();
+    assert_eq!(text_of(&mut tx, &run, "state").await, "locked");
     tx.rollback().await.unwrap();
     drop(tx);
     h.cleanup().await.unwrap();
@@ -603,20 +665,34 @@ async fn earnings_of_a_subsidiary_are_not_eliminated_as_share_capital() {
     assert_eq!(text_of(&mut tx, &run, "review_notes").await, "");
 
     // A mapping that an earlier release wrote by itself looks like a choice: the run says so.
-    let share_capital = fs_item(&mut tx, &group, "3100").await;
-    tx.execute(
-        "UPDATE account_consolidation_account_map SET consolidation_account_id = $1 \
-         WHERE account_id = $2",
-        &[&share_capital, &earnings],
-    )
-    .await
-    .unwrap();
-    call(&mut tx, &run, "action_execute_run").await;
-    let notes = text_of(&mut tx, &run, "review_notes").await;
-    assert!(
-        notes.contains("share capital of Plant: 3010 Capital, 3020 Laba Ditahan"),
-        "{notes}"
-    );
+    let mapping = tx
+        .query(
+            "SELECT id::int8 FROM account_consolidation_account_map WHERE account_id = $1",
+            &[&earnings],
+        )
+        .await
+        .unwrap()[0]
+        .get::<_, i64>(0);
+    for (code, goodwill, reserves) in [("3100", "0", "-100"), ("3200", "200", "-300")] {
+        let vals = RawVals::new().set_cell(
+            "consolidation_account_id",
+            Cell::Id(fs_item(&mut tx, &group, code).await),
+        );
+        let command = Command::update(RecId::from_real(mapping).unwrap(), vals);
+        group
+            .write(
+                &mut tx,
+                RawVals::new().set_commands("mapping_ids", vec![command]),
+            )
+            .await
+            .unwrap();
+        execute_again(&mut tx, &run).await;
+        assert_items(&mut tx, &run, &[("1600", goodwill), ("3200", reserves)]).await;
+        let notes = text_of(&mut tx, &run, "review_notes").await;
+        let named = notes.contains("share capital of Plant: 3010 Capital, 3020 Laba Ditahan");
+        assert_eq!(named, code == "3100", "{notes}");
+    }
+    call(&mut tx, &run, "action_lock_run").await;
     tx.rollback().await.unwrap();
     drop(tx);
     h.cleanup().await.unwrap();

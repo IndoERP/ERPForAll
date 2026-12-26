@@ -12,7 +12,7 @@ use erp_sdk::{ErrorKind, Operation};
 
 use super::{
     AccountConsolidationGroup, db, default_fs_code_for_account_type, ensure_group_company_access,
-    strip_default_context,
+    reopen_runs, strip_default_context,
 };
 
 fn quantize_inc(value: Decimal, inc: &Increment) -> Result<Decimal> {
@@ -249,6 +249,32 @@ async fn open_ic_differences(
          Intercompany Elimination Variance. Then execute the run again.",
         listed.join("; ")
     )))
+}
+
+/// Before 1.51 a run stayed executed when an adjustment was posted after the execution. Its ledger
+/// does not have that adjustment, so it has to be executed again before it can be locked.
+#[erp_sdk::migration(addon = "account", version = "1.51", stage = post)]
+pub async fn reopen_runs_without_their_adjustments(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE account_consolidation_run r SET state = 'draft' \
+         WHERE r.state = 'executed' AND EXISTS ( \
+             SELECT 1 FROM ( \
+                 SELECT l.consolidation_account_id AS item, l.amount \
+                 FROM account_consolidation_adjustment_line l \
+                 JOIN account_consolidation_adjustment a ON a.id = l.adjustment_id \
+                 WHERE a.run_id = r.id AND a.state = 'posted' \
+                 UNION ALL \
+                 SELECT l.consolidation_account_id, -l.group_amount \
+                 FROM account_consolidation_line l \
+                 WHERE l.run_id = r.id AND l.posting_level = '10_manual_adjustment' \
+             ) x GROUP BY x.item HAVING SUM(x.amount) <> 0)",
+        &[],
+    )
+    .await?;
+    Ok(())
 }
 
 /// `account.consolidation.run`: persisted, auditable group financial consolidation run for a
@@ -1545,7 +1571,7 @@ impl AccountConsolidationRun {
         for (company, accounts) in &unit_capital_accounts {
             if accounts.len() > 1 {
                 notes.push(format!(
-                    "Counted as share capital of {}: {}. Map accounts with earlier profits to Retained Earnings & Reserves on the Entity Account Mappings tab of the group.",
+                    "Counted as share capital of {}: {}. Map accounts with earlier profits to Retained Earnings & Reserves on the Entity Account Mappings tab of the group. Then execute the run again.",
                     company_name[company],
                     account_names(run.env(), tx, *company, accounts.iter().copied()).await?
                 ));
@@ -1599,7 +1625,7 @@ impl AccountConsolidationRun {
                 .collect();
             match candidates.as_slice() {
                 [] => notes.push(format!(
-                    "An investment of {} ({}) has no partner and is not eliminated, which is right only for a company outside the group. Otherwise use the company that was bought as the partner of the investment entry.",
+                    "An investment of {} ({}) has no partner and is not eliminated, which is right only for a company outside the group. Otherwise use the company that was bought as the partner of the investment entry and execute the run again.",
                     company_name[&untagged.0],
                     untagged.2.normalize()
                 )),
@@ -1616,7 +1642,7 @@ impl AccountConsolidationRun {
         }
         for (unit, _) in &uninvested {
             notes.push(format!(
-                "The share capital of {0} is not eliminated, because no investment in it was found. Select the Investment in Subsidiary Account on the unit of the company that holds {0}, and use {0} as the partner of the investment entry.",
+                "The share capital of {0} is not eliminated, because no investment in it was found. Select the Investment in Subsidiary Account on the unit of the company that holds {0}, and use {0} as the partner of the investment entry. Then execute the run again.",
                 unit.company_name
             ));
         }
@@ -2318,23 +2344,7 @@ impl AccountConsolidationAdjustment {
         }
         tx.invalidate_records(adj.as_records(), Some(&["state"]))
             .await?;
-        // The figures of an executed run do not have this adjustment: it has to be executed again.
-        let reopened = tx
-            .execute(
-                "UPDATE account_consolidation_run \
-                 SET state = 'draft', write_uid = $2, write_date = now() AT TIME ZONE 'UTC' \
-                 WHERE id = $1 AND state = 'executed'",
-                &[&run_id, &uid],
-            )
-            .await?;
-        if reopened > 0 {
-            let run = adj
-                .env()
-                .records("account.consolidation.run")?
-                .browse([run_id])?;
-            tx.invalidate_records(&run, Some(&["state"])).await?;
-        }
-        Ok(())
+        reopen_runs(tx, adj.env(), &[run_id], &[]).await
     }
 }
 
