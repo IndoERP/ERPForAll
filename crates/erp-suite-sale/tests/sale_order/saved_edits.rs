@@ -657,3 +657,63 @@ fn a_copied_quotation_keeps_special_prices_and_added_options() {
         assert_eq!(totals(tx, &copied).await, sums(["520", "0", "520"]));
     });
 }
+
+#[test]
+fn a_template_line_without_a_description_takes_the_name_of_its_product() {
+    run(async {
+        let (_db, orm) = cloned_sale().await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let tx = &mut tx;
+        let world = world(tx).await;
+        let chair = product(tx, "Chair", "100", &[]).await;
+        let section = RawVals::new()
+            .set_cell("display_type", Cell::Str("line_section".into()))
+            .set_cell("name", Cell::Str("Furniture".into()));
+        let template = create(
+            tx,
+            "sale.order.template",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Office".into()))
+                .set_commands(
+                    "line_ids",
+                    [
+                        Command::create(section),
+                        Command::create(of(chair).set_cell("name", Cell::Str("Chair, oak".into()))),
+                    ],
+                ),
+        )
+        .await;
+        let lines = template.related(tx, "line_ids").await.unwrap();
+        let line = |index: usize| lines.browse([lines.ids()[index]]).unwrap();
+        let cleared = || RawVals::new().set_cell("name", Cell::Null);
+        refused(
+            write(tx, &line(0), cleared()).await,
+            ErrorKind::Validation,
+            "Each quotation template line requires a product or a description.",
+        );
+        write(tx, &line(1), cleared()).await.unwrap();
+        assert_eq!(text(tx, &line(1), "name").await, "Chair");
+        // a description cleared before is not in the way
+        tx.flush().await.unwrap();
+        tx.execute(
+            "UPDATE sale_order_template_line SET name = NULL WHERE id = $1",
+            &[&lines.ids()[1]],
+        )
+        .await
+        .unwrap();
+        let template =
+            RawVals::new().set_cell("sale_order_template_id", Cell::Id(template.ids()[0]));
+        let quotation = order(tx, &world, template).await;
+        let _: Value = quotation
+            .call(tx, "action_apply_template", ())
+            .await
+            .unwrap();
+        let lines = quotation.related(tx, "order_line").await.unwrap();
+        let mut names = Vec::new();
+        for line in lines.iter() {
+            names.push(text(tx, &line, "name").await);
+        }
+        assert_eq!(names, ["Furniture", "Chair"]);
+        assert_eq!(totals(tx, &quotation).await, sums(["100", "0", "100"]));
+    });
+}
