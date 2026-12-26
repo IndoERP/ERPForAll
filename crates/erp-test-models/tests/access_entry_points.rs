@@ -1473,9 +1473,14 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "Checks only the assigned cashier's allowed companies during shift validation, together with the employee/cashier/company match; no restricted user fields are returned.",
     ),
     (
-        "point_of_sale/operations.rs::action_open",
+        "point_of_sale/operations.rs::open",
         1,
-        "After checking the scheduled shift's cashier or manager, company, state and employee assignment, locks the register and writes the derived live-register and opening state.",
+        "After checking the scheduled shift's cashier or manager, company, state, cash rounding and the reason for a difference, locks the register and writes the opening cash, its difference and reason, and the live-register and opening state.",
+    ),
+    (
+        "point_of_sale/operations.rs::last_count",
+        1,
+        "Reads one amount, the cash counted when the register's previous shift closed, for a caller who can read that register or a shift on it. That shift may belong to another cashier; nothing else of it is returned.",
     ),
     (
         "point_of_sale/operations.rs::action_cancel",

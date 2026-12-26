@@ -59,6 +59,7 @@ export interface PosSessionRecord {
   readonly starts_at: string;
   readonly ends_at: string;
   readonly opening_cash: string;
+  readonly expected_opening: string;
   readonly counted_cash: string;
   readonly expected_cash: string;
   readonly cash_difference: string;
@@ -159,6 +160,36 @@ function shiftState(raw: unknown): PosSessionRecord["state"] {
   throw new Error(`Invalid pos.session state "${strOrEmpty(raw)}".`);
 }
 
+const SESSION_FIELDS = [
+  "id", "name", "config_id", "company_id", "cashier_id", "currency_id", "state",
+  "starts_at", "ends_at", "opening_cash", "expected_opening", "counted_cash", "expected_cash",
+  "cash_difference", "sales", "refunds", "closing_note", "closing_journal_id",
+];
+
+function sessionRecord(raw: unknown, path: string): PosSessionRecord {
+  const r = asObject(raw, path);
+  return {
+    id: asPositiveId(r["id"], `${path}.id`),
+    name: asNonEmptyString(r["name"], `${path}.name`),
+    config_id: requiredM2o(r["config_id"], `${path}.config_id`),
+    company_id: requiredM2o(r["company_id"], `${path}.company_id`),
+    cashier_id: requiredM2o(r["cashier_id"], `${path}.cashier_id`),
+    currency_id: requiredM2o(r["currency_id"], `${path}.currency_id`),
+    state: shiftState(r["state"]),
+    starts_at: strOrEmpty(r["starts_at"]),
+    ends_at: strOrEmpty(r["ends_at"]),
+    opening_cash: numStr(r["opening_cash"]),
+    expected_opening: numStr(r["expected_opening"]),
+    counted_cash: numStr(r["counted_cash"]),
+    expected_cash: numStr(r["expected_cash"]),
+    cash_difference: numStr(r["cash_difference"]),
+    sales: numStr(r["sales"]),
+    refunds: numStr(r["refunds"]),
+    closing_note: strOrEmpty(r["closing_note"]),
+    closing_journal_id: m2o(r["closing_journal_id"]),
+  };
+}
+
 const SESSION_PAGE_SIZE = 50;
 
 export class PosApi {
@@ -233,39 +264,14 @@ export class PosApi {
       "search_read",
       {
         domain,
-        fields: [
-          "id", "name", "config_id", "company_id", "cashier_id", "currency_id", "state",
-          "starts_at", "ends_at", "opening_cash", "counted_cash", "expected_cash",
-          "cash_difference", "sales", "refunds", "closing_note", "closing_journal_id",
-        ],
+        fields: SESSION_FIELDS,
         order: activeOnly ? "state asc, starts_at asc, id asc" : "starts_at desc, id desc",
         limit: SESSION_PAGE_SIZE,
         context: this.ctx(companyId),
       },
       { ...(signal ? { signal } : {}) },
     );
-    return asArray(raw, "pos.session", 100).map((item, i) => {
-      const r = asObject(item, `pos.session[${i}]`);
-      return {
-        id: asPositiveId(r["id"], `pos.session[${i}].id`),
-        name: asNonEmptyString(r["name"], `pos.session[${i}].name`),
-        config_id: requiredM2o(r["config_id"], `pos.session[${i}].config_id`),
-        company_id: requiredM2o(r["company_id"], `pos.session[${i}].company_id`),
-        cashier_id: requiredM2o(r["cashier_id"], `pos.session[${i}].cashier_id`),
-        currency_id: requiredM2o(r["currency_id"], `pos.session[${i}].currency_id`),
-        state: shiftState(r["state"]),
-        starts_at: strOrEmpty(r["starts_at"]),
-        ends_at: strOrEmpty(r["ends_at"]),
-        opening_cash: numStr(r["opening_cash"]),
-        counted_cash: numStr(r["counted_cash"]),
-        expected_cash: numStr(r["expected_cash"]),
-        cash_difference: numStr(r["cash_difference"]),
-        sales: numStr(r["sales"]),
-        refunds: numStr(r["refunds"]),
-        closing_note: strOrEmpty(r["closing_note"]),
-        closing_journal_id: m2o(r["closing_journal_id"]),
-      };
-    });
+    return asArray(raw, "pos.session", 100).map((item, i) => sessionRecord(item, `pos.session[${i}]`));
   }
 
   async readSession(sessionId: number, companyId: number, signal?: AbortSignal): Promise<PosSessionRecord> {
@@ -274,44 +280,27 @@ export class PosApi {
       "read",
       {
         ids: [sessionId],
-        fields: [
-          "id", "name", "config_id", "company_id", "cashier_id", "currency_id", "state",
-          "starts_at", "ends_at", "opening_cash", "counted_cash", "expected_cash",
-          "cash_difference", "sales", "refunds", "closing_note", "closing_journal_id",
-        ],
+        fields: SESSION_FIELDS,
         context: this.ctx(companyId),
       },
       { ...(signal ? { signal } : {}) },
     );
     const rows = asArray(raw, "pos.session.read", 1);
     if (rows.length === 0) throw new Error(`Shift ${sessionId} not found.`);
-    const r = asObject(rows[0], "pos.session");
-    return {
-      id: asPositiveId(r["id"], "pos.session.id"),
-      name: asNonEmptyString(r["name"], "pos.session.name"),
-      config_id: requiredM2o(r["config_id"], "pos.session.config_id"),
-      company_id: requiredM2o(r["company_id"], "pos.session.company_id"),
-      cashier_id: requiredM2o(r["cashier_id"], "pos.session.cashier_id"),
-      currency_id: requiredM2o(r["currency_id"], "pos.session.currency_id"),
-      state: shiftState(r["state"]),
-      starts_at: strOrEmpty(r["starts_at"]),
-      ends_at: strOrEmpty(r["ends_at"]),
-      opening_cash: numStr(r["opening_cash"]),
-      counted_cash: numStr(r["counted_cash"]),
-      expected_cash: numStr(r["expected_cash"]),
-      cash_difference: numStr(r["cash_difference"]),
-      sales: numStr(r["sales"]),
-      refunds: numStr(r["refunds"]),
-      closing_note: strOrEmpty(r["closing_note"]),
-      closing_journal_id: m2o(r["closing_journal_id"]),
-    };
+    return sessionRecord(rows[0], "pos.session");
   }
 
-  async openSession(sessionId: number, companyId: number, idempotencyKey = newRequestId()): Promise<PosSessionRecord> {
+  async openSession(
+    sessionId: number,
+    companyId: number,
+    counted: string,
+    reason: string,
+    idempotencyKey = newRequestId(),
+  ): Promise<PosSessionRecord> {
     await this.rpc.call(
       "pos.session",
-      "action_open",
-      { ids: [sessionId], context: this.ctx(companyId) },
+      "open_v1",
+      { ids: [sessionId], counted, reason, context: this.ctx(companyId) },
       { write: true, idempotencyKey },
     );
     return this.readSession(sessionId, companyId);

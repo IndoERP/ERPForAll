@@ -37,6 +37,41 @@ pub struct CloseWizard {
     pub note: Option<Arc<str>>,
 }
 
+#[model(name="pos.open.wizard", description="Open Register", kind="transient", company_access=parent(edge="session_id"))]
+pub struct OpenWizard {
+    #[field(
+        many2one,
+        comodel = "pos.session",
+        required = true,
+        ondelete = "cascade",
+        string = "Register session"
+    )]
+    pub session_id: Option<RecId>,
+    #[field(
+        many2one,
+        comodel = "res.currency",
+        related = "session_id.currency_id",
+        store = true
+    )]
+    pub currency_id: Option<RecId>,
+    #[field(
+        monetary,
+        currency_field = "currency_id",
+        related = "session_id.expected_opening",
+        string = "Expected in drawer"
+    )]
+    pub expected: Decimal,
+    #[field(
+        monetary,
+        currency_field = "currency_id",
+        string = "Counted cash",
+        required = true
+    )]
+    pub counted: Decimal,
+    #[field(text, string = "Reason for the difference")]
+    pub reason: Option<Arc<str>>,
+}
+
 #[model(name="pos.cash.wizard", description="Cash In / Out", kind="transient", company_access=parent(edge="session_id"))]
 pub struct CashWizard {
     #[field(
@@ -232,6 +267,13 @@ async fn writable(tx: &mut Transaction, wizard: &Records) -> Result<Records> {
     Ok(wizard.with_env(wizard.env().without_default_overrides()))
 }
 
+async fn note(w: &Records, tx: &mut Transaction, field: &str) -> Result<String> {
+    match w.cell(tx, field).await? {
+        Cell::Null => Ok(String::new()),
+        value => text(value),
+    }
+}
+
 async fn session_dialog(
     tx: &mut Transaction,
     shift: &Records,
@@ -254,6 +296,26 @@ async fn session_dialog(
 impl PosSession {
     #[method]
     #[rpc(effect=read)]
+    async fn action_open_wizard(
+        this: &RecordSet<PosSession>,
+        tx: &mut Transaction,
+    ) -> Result<Value> {
+        let shift = this.as_records();
+        session_env(shift, tx, false).await?;
+        if state(shift, tx).await? != "scheduled" {
+            return Err(invalid("Open a scheduled session."));
+        }
+        let float = amount(shift.cell(tx, "opening_cash").await?)?;
+        Ok(dialog(
+            "pos.open.wizard",
+            "Open shift",
+            json!({"default_session_id": shift.int()?, "default_counted": float.to_string()}),
+            None,
+        ))
+    }
+
+    #[method]
+    #[rpc(effect=read)]
     async fn action_close_wizard(
         this: &RecordSet<PosSession>,
         tx: &mut Transaction,
@@ -271,6 +333,23 @@ impl PosSession {
     }
 }
 
+#[methods(OpenWizard, addon = "point_of_sale")]
+impl OpenWizard {
+    #[method]
+    #[rpc(effect=write)]
+    async fn action_confirm(this: &RecordSet<OpenWizard>, tx: &mut Transaction) -> Result<Value> {
+        let w = writable(tx, this.as_records()).await?;
+        let counted = amount(w.cell(tx, "counted").await?)?;
+        let reason = note(&w, tx, "reason").await?;
+        w.related(tx, "session_id")
+            .await?
+            .call::<_, ()>(tx, "open_v1", (counted.to_string(), reason))
+            .await?;
+        w.unlink(tx).await?;
+        Ok(done("Shift opened", "The register is ready for sales."))
+    }
+}
+
 #[methods(CloseWizard, addon = "point_of_sale")]
 impl CloseWizard {
     #[method]
@@ -278,10 +357,7 @@ impl CloseWizard {
     async fn action_confirm(this: &RecordSet<CloseWizard>, tx: &mut Transaction) -> Result<Value> {
         let w = writable(tx, this.as_records()).await?;
         let counted = amount(w.cell(tx, "counted").await?)?;
-        let note = match w.cell(tx, "note").await? {
-            Cell::Null => String::new(),
-            value => text(value)?,
-        };
+        let note = note(&w, tx, "note").await?;
         w.related(tx, "session_id")
             .await?
             .call::<_, ()>(tx, "close_v1", (counted.to_string(), note))
