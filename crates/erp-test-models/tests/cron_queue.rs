@@ -782,6 +782,121 @@ async fn changing_a_cron_that_belongs_to_another_user_is_refused_for_a_non_syste
     assert_eq!(job(&h, theirs, "run_as_user").await, "9");
 }
 
+/// Refuses the jobs of an archived user, as the resolver of a server does.
+struct ActiveUsers;
+
+impl erp_orm::jobs::JobPrincipalResolver for ActiveUsers {
+    fn admit<'a>(
+        &'a self,
+        tx: &'a mut erp_orm::Transaction,
+        stored: &'a erp_orm::jobs::StoredPrincipal,
+    ) -> BoxFuture<'a, Result<erp_orm::Principal, erp_orm::jobs::PrincipalRefusal>> {
+        Box::pin(async move {
+            let refused = || erp_orm::jobs::PrincipalRefusal::new("subject_unavailable");
+            let rows = tx
+                .query(
+                    "SELECT 1 FROM res_users WHERE id = $1 AND active",
+                    &[&stored.subject.get()],
+                )
+                .await
+                .map_err(|_| refused())?;
+            if rows.is_empty() {
+                return Err(refused());
+            }
+            Ok(tx.env().principal().clone())
+        })
+    }
+}
+
+/// The administrator who made a scheduled action left. Another one sees that it stands still and
+/// takes it over, before or after its job was refused.
+#[tokio::test]
+async fn the_schedule_of_an_archived_user_says_so_and_can_be_taken_over() {
+    let _serial = SERIAL.lock().await;
+    let h = harness().await;
+    exec(
+        &h,
+        "INSERT INTO res_users (id, name, login, active, share) OVERRIDING SYSTEM VALUE VALUES \
+         (7, 'u7', 'u7', true, false), (9, 'u9', 'u9', true, false)",
+    )
+    .await;
+    let a = action(&h).await;
+    let mut crons = Vec::new();
+    for _ in 0..3 {
+        crons.push(cron(&h, a, 7, &[]).await.unwrap());
+    }
+    let [waiting, refused, off] = crons[..] else {
+        unreachable!()
+    };
+    let as_nine = async |id: i64, vals: RawVals| {
+        let mut tx = h.orm().begin(UserId::new(9).unwrap()).await.unwrap();
+        let cron = tx.env().records("ir.cron").unwrap().browse([id]).unwrap();
+        let result = cron.write(&mut tx, vals).await;
+        if result.is_ok() {
+            tx.commit().await.unwrap();
+        }
+        result
+    };
+    let take = || RawVals::new().set_cell("user_id", Cell::Id(9));
+    let notices = async || {
+        let mut tx = h.orm().begin(UserId::new(9).unwrap()).await.unwrap();
+        let model = tx.env().records("ir.cron").unwrap();
+        let said = model
+            .browse(crons.clone())
+            .unwrap()
+            .cells(&mut tx, "notice")
+            .await
+            .unwrap();
+        let filter = erp_sdk::Domain::field("active").unwrap().eq(true)
+            & erp_sdk::Domain::field("user_id.active").unwrap().eq(false);
+        let found = model.search(&mut tx, &filter).await.unwrap().ids();
+        for (id, notice) in crons.iter().zip(&said) {
+            assert_eq!(found.contains(id), *notice != Cell::Null, "{id} {notice:?}");
+        }
+        said.iter().map(|n| *n != Cell::Null).collect::<Vec<_>>()
+    };
+    // the schedule of a colleague who is there is not taken over
+    let error = as_nine(waiting, take()).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Access);
+    assert_eq!(notices().await, [false, false, false]);
+
+    exec(
+        &h,
+        &format!(
+            "UPDATE res_users SET active = false WHERE id = 7; \
+             UPDATE ir_cron SET active = false WHERE id = {off}"
+        ),
+    )
+    .await;
+    assert_eq!(notices().await, [true, true, false]);
+    script(&[]);
+    let runner = || {
+        erp_orm::jobs::JobRunner::builder(h.orm().clone(), ActiveUsers)
+            .build()
+            .unwrap()
+    };
+    exec(
+        &h,
+        "UPDATE erp_job SET run_after = clock_timestamp() + interval '1 day'",
+    )
+    .await;
+    make_due(&h, refused).await;
+    runner().tick().await.unwrap();
+    assert_eq!(job(&h, refused, "state").await, "dead");
+    assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+
+    for id in [waiting, refused] {
+        as_nine(id, take()).await.unwrap();
+        let live = "SELECT string_agg(run_as_user::text || state, ',') FROM erp_job \
+                    WHERE state <> 'dead' AND dedup_key = 'base.cron:";
+        assert_eq!(cell(&h, &format!("{live}{id}'")).await, "9ready");
+        make_due(&h, id).await;
+    }
+    assert_eq!(notices().await, [false, false, false]);
+    runner().tick().await.unwrap();
+    assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+}
+
 /// A4 and.2: a user keeps the job row of its own cron without switching to
 /// the superuser, on create and on write, attributed to the user; the core entry a user keeps its
 /// schedule with never replaces the row of another principal, nor names another user or a
