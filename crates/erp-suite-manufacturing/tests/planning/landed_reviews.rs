@@ -1241,11 +1241,22 @@ fn a_partly_approved_landed_cost_can_be_withdrawn_resubmitted_and_completed_late
             .await
             .unwrap_err();
         assert!(refused.to_string().contains("track inventory"), "{refused}");
-        let costs = tx.env().with_company(company).unwrap().records("stock.landed.cost").unwrap()
+        let costs = tx
+            .env()
+            .with_company(company)
+            .unwrap()
+            .records("stock.landed.cost")
+            .unwrap()
             .with_context([("tz", Value::str("Pacific/Kiritimati"))]);
-        let defaults: erp_sdk::ValueMap = costs.call(&mut tx, "default_get", (vec!["date".to_owned()],)).await.unwrap();
+        let defaults: erp_sdk::ValueMap = costs
+            .call(&mut tx, "default_get", (vec!["date".to_owned()],))
+            .await
+            .unwrap();
         assert_eq!(defaults.get("date"), Some(&Value::Date(today)));
-        let doc = costs.create(&mut tx, vec![charge(&receipts[0])]).await.unwrap();
+        let doc = costs
+            .create(&mut tx, vec![charge(&receipts[0])])
+            .await
+            .unwrap();
         assert_eq!(doc.cell(&mut tx, "date").await.unwrap(), Cell::Date(today));
         let id = doc.int().unwrap();
         let ahead = Date::from_days(today.days() + 1);

@@ -249,7 +249,12 @@ fn automatic_draft_for_an_own_order_does_not_grant_manual_invoicing() {
         let seller = user(&mut tx, "automatic-draft-seller", "group_sale_salesman").await;
         let service = super::lines::product(&mut tx, "Installation", "service", "order").await;
         let quote = async |tx: &mut Transaction| {
-            let order = order(tx, &world, RawVals::new().set_cell("user_id", Cell::Id(seller))).await;
+            let order = order(
+                tx,
+                &world,
+                RawVals::new().set_cell("user_id", Cell::Id(seller)),
+            )
+            .await;
             line(tx, &order, 2, "1000000", &[], of(service)).await;
             order
         };
@@ -272,11 +277,23 @@ fn automatic_draft_for_an_own_order_does_not_grant_manual_invoicing() {
         assert_eq!(draft.len(), 1);
         assert_eq!(text(&mut tx, &draft, "move_type").await, "out_invoice");
         assert_eq!(text(&mut tx, &draft, "state").await, "draft");
-        assert_eq!(amount(&mut tx, &draft, "amount_total").await, dec("2000000"));
-        assert_eq!(many2one(&mut tx, &draft, "invoice_user_id").await, Some(seller));
+        assert_eq!(
+            amount(&mut tx, &draft, "amount_total").await,
+            dec("2000000")
+        );
+        assert_eq!(
+            many2one(&mut tx, &draft, "invoice_user_id").await,
+            Some(seller)
+        );
 
         let manual = orders.browse(manual.ids()).unwrap();
-        let denied = press(&mut tx, &manual.with_env(seller_env), "action_create_draft_invoice").await.unwrap_err();
+        let denied = press(
+            &mut tx,
+            &manual.with_env(seller_env),
+            "action_create_draft_invoice",
+        )
+        .await
+        .unwrap_err();
         assert_eq!(denied.kind(), ErrorKind::Access, "{denied}");
         assert!(automatic_bill(&mut tx, &manual).await.is_empty());
         tx.rollback().await.unwrap();

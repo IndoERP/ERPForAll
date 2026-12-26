@@ -275,22 +275,42 @@ fn million_advance_eight_hundred_thousand_claim_and_cash_return_clear_the_ledger
         .await;
         // An employee travelling across the date line sees the company's date
         // both on the form and when submitting a draft without an explicit date.
-        let business_date = erp_addon_base::company_calendar::business_date(&mut tx, company).await.unwrap();
+        let business_date = erp_addon_base::company_calendar::business_date(&mut tx, company)
+            .await
+            .unwrap();
         let zone = if business_date == Date::context_today("Pacific/Kiritimati").unwrap() {
             "Pacific/Pago_Pago"
         } else {
             "Pacific/Kiritimati"
         };
-        let expenses = tx.env().records("hr.expense").unwrap().with_context([("tz", Value::str(zone))]);
-        let defaults: erp_sdk::ValueMap = expenses.call(&mut tx, "default_get", (vec!["date".to_owned()],)).await.unwrap();
+        let expenses = tx
+            .env()
+            .records("hr.expense")
+            .unwrap()
+            .with_context([("tz", Value::str(zone))]);
+        let defaults: erp_sdk::ValueMap = expenses
+            .call(&mut tx, "default_get", (vec!["date".to_owned()],))
+            .await
+            .unwrap();
         assert_eq!(defaults.get("date"), Some(&Value::Date(business_date)));
-        let draft = expenses.create(&mut tx, vec![RawVals::new()
-            .set_cell("employee_id", Cell::Id(alice))
-            .set_cell("category_id", Cell::Id(category.int().unwrap()))
-            .set_cell("currency_id", Cell::Id(currency))
-            .set_cell("name", Cell::Str("Business day".into()))
-            .set_cell("amount_total", amount(10))]).await.unwrap();
-        assert_eq!(draft.cell(&mut tx, "date").await.unwrap(), Cell::Date(business_date));
+        let draft = expenses
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("employee_id", Cell::Id(alice))
+                        .set_cell("category_id", Cell::Id(category.int().unwrap()))
+                        .set_cell("currency_id", Cell::Id(currency))
+                        .set_cell("name", Cell::Str("Business day".into()))
+                        .set_cell("amount_total", amount(10)),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            draft.cell(&mut tx, "date").await.unwrap(),
+            Cell::Date(business_date)
+        );
         draft.unlink(&mut tx).await.unwrap();
         let advance = create(
             &mut tx,

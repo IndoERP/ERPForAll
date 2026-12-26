@@ -1237,7 +1237,8 @@ impl StockLandedCost {
             let date = match vals.get("date") {
                 Some(Cell::Date(d)) => *d,
                 None | Some(Cell::Null) => {
-                    let day = erp_addon_base::company_calendar::business_date(tx, company_id).await?;
+                    let day =
+                        erp_addon_base::company_calendar::business_date(tx, company_id).await?;
                     vals.insert("date".into(), Cell::Date(day));
                     day
                 }

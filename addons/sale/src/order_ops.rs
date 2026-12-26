@@ -8,8 +8,8 @@
 use std::collections::BTreeSet;
 
 use erp_addon_mail::{Body, PostRequest, Posted};
-use erp_sdk::{Context, Operation};
 use erp_sdk::prelude::*;
+use erp_sdk::{Context, Operation};
 
 use crate::order::{Header, SaleOrder, headers};
 
@@ -341,8 +341,14 @@ impl SaleOrder {
                         // Confirmation and review already ran as the seller. Only the
                         // configured draft runs for Accounting, without returning its action.
                         let company = crate::create_invoice::admitted_company(tx, &single).await?;
-                        let env = single.env().with_context_replaced(Context::new().with_company_id(company)).sudo(true);
-                        let _: Value = single.with_env(env).call(tx, "action_create_draft_invoice", ()).await?;
+                        let env = single
+                            .env()
+                            .with_context_replaced(Context::new().with_company_id(company))
+                            .sudo(true);
+                        let _: Value = single
+                            .with_env(env)
+                            .call(tx, "action_create_draft_invoice", ())
+                            .await?;
                     }
                 }
             }

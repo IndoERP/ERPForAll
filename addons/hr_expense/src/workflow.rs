@@ -268,7 +268,8 @@ impl Expense {
                 vals.insert("currency_id".into(), Value::Int(c.ensure_one()?.int()?));
             }
         }
-        if fields.iter().any(|f| f == "date") && !vals.contains_key("date")
+        if fields.iter().any(|f| f == "date")
+            && !vals.contains_key("date")
             && let Some(company) = env.company_id()?
         {
             let day = erp_addon_base::company_calendar::business_date(tx, company).await?;
@@ -286,7 +287,8 @@ impl Expense {
         capture_company(tx, this.as_records(), &mut rows).await?;
         for vals in &mut rows {
             protected(this.env(), vals, true)?;
-            if !vals.contains("date") && this.env().context().get("default_date").is_none()
+            if !vals.contains("date")
+                && this.env().context().get("default_date").is_none()
                 && let Some(Cell::Id(company)) = vals.get("company_id")
             {
                 let day = erp_addon_base::company_calendar::business_date(tx, *company).await?;
