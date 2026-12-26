@@ -198,7 +198,7 @@
           </group>
           <notebook>
             <page string="Budget Lines" name="lines">
-              <field name="line_ids" readonly="state in ('validate', 'done', 'cancel')"/>
+              <field name="line_ids" context="{'default_date_from': date_from, 'default_date_to': date_to}" readonly="state in ('validate', 'done', 'cancel')"/>
             </page>
           </notebook>
         </sheet>

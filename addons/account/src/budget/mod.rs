@@ -613,6 +613,7 @@ impl AccountBudget {
             &[&ids],
         )
         .await?;
+        check_budget_periods(tx, &ids, &[]).await?;
         tx.execute(
             "UPDATE account_budget_line l \
              SET original_amount = CASE WHEN COALESCE(l.original_amount, 0) = 0 \
@@ -1287,8 +1288,42 @@ pub struct AccountBudgetLine {
     pub avc_status: Option<Arc<str>>,
 }
 
+async fn check_budget_periods(tx: &mut Transaction, budgets: &[i64], lines: &[i64]) -> Result<()> {
+    let invalid = if budgets.is_empty() {
+        tx.query(
+            "SELECT 1 FROM account_budget_line l JOIN account_budget b ON b.id=l.budget_id
+             WHERE l.id=ANY($1::bigint[]) AND (l.date_from > l.date_to
+               OR l.date_from < b.date_from OR l.date_to > b.date_to) LIMIT 1",
+            &[&lines],
+        ).await?
+    } else {
+        tx.query(
+            "SELECT 1 FROM account_budget b LEFT JOIN account_budget_line l ON l.budget_id=b.id
+             WHERE b.id=ANY($1::bigint[]) AND (b.date_to < b.date_from OR l.date_from > l.date_to
+               OR l.date_from < b.date_from OR l.date_to > b.date_to) LIMIT 1",
+            &[&budgets],
+        ).await?
+    };
+    if !invalid.is_empty() {
+        return Err(Error::validation(
+            "Choose a start date on or before the end date and keep each line inside its budget period.",
+        ));
+    }
+    Ok(())
+}
+
 #[methods(AccountBudgetLine, addon = "account")]
 impl AccountBudgetLine {
+    #[constrains("budget_id", "date_from", "date_to")]
+    async fn _check_period(
+        this: &RecordSet<AccountBudgetLine>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        tx.flush_model(this.as_records().model_id()).await?;
+        check_budget_periods(tx, &[], &this.ids()).await
+    }
+
+
     #[constrains("account_group_id", "budget_id")]
     async fn _bind_account_group(
         this: &RecordSet<AccountBudgetLine>,
@@ -1361,6 +1396,22 @@ impl AccountBudgetLine {
     ) -> Result<Records> {
         for vals in &mut vals_list {
             normalize_budget_line_vals(vals);
+            let budget_id = match vals.get("budget_id") {
+                Some(Cell::Id(id)) => Some(*id),
+                None => match this.env().context().get("default_budget_id") {
+                    Some(Value::Int(id)) => Some(id),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(id) = budget_id {
+                for (field, key) in [("date_from", "default_date_from"), ("date_to", "default_date_to")] {
+                    if !vals.contains(field) && !this.env().context().contains(key) {
+                        let budget = this.env().records("account.budget")?.browse([id])?;
+                        vals.insert(field.into(), budget.cell(tx, field).await?);
+                    }
+                }
+            }
         }
         tx.savepoint(async move |tx| {
             let created: Records = sup.call(tx, this.as_records(), (vals_list,)).await?;
@@ -1383,8 +1434,34 @@ impl AccountBudgetLine {
                 "Budget lines cannot be transferred between budgets.",
             ));
         }
-        require_editable_budget(tx, this.as_records()).await?;
-        sup.call(tx, this.as_records(), (vals,)).await
+        let lines = this.as_records();
+        require_editable_budget(tx, lines).await?;
+        let from_planned = vals.contains("planned_amount") && !vals.contains("original_amount");
+        let from_original = vals.contains("original_amount") || vals.contains("revision_amount");
+        let release = !vals.contains("released_amount");
+        if lines.is_empty() || !(from_planned || from_original || vals.contains("release_pct")) {
+            return sup.call(tx, lines, (vals,)).await;
+        }
+        let (): () = sup.call(tx, lines, (vals,)).await?;
+        tx.flush_model(lines.model_id()).await?;
+        // A multi-edit can span lines with different revisions, release rates and currencies.
+        tx.execute(
+            "UPDATE account_budget_line l SET
+                 original_amount = CASE WHEN $2 THEN planned_amount - revision_amount ELSE original_amount END,
+                 planned_amount = CASE WHEN $2 THEN planned_amount ELSE original_amount + revision_amount END,
+                 released_amount = CASE WHEN $3 THEN ROUND(
+                    (CASE WHEN $2 THEN planned_amount ELSE original_amount + revision_amount END)
+                    * release_pct / 100.0, COALESCE(cur.decimal_places, 2)) ELSE released_amount END
+             FROM res_currency cur WHERE cur.id=l.currency_id AND l.id=ANY($1::bigint[])",
+            &[&lines.ids(), &from_planned, &release],
+        ).await?;
+        tx.invalidate_records(lines, Some(&[
+            "original_amount", "planned_amount", "released_amount", "available_amount",
+        ])).await?;
+        let budgets = lines.related(tx, "budget_id").await?;
+        tx.invalidate_records(&budgets, Some(&[
+            "total_original", "total_planned", "total_released", "total_available",
+        ])).await
     }
 
     #[method(override)]
