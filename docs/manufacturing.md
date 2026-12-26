@@ -24,7 +24,7 @@ If only a part of a charge is posted and the rest must change, withdraw the subm
 
 ### Settle and close
 
-The settlement moves the remaining difference between the cost of the order and the value of its receipts, for example after a short close or extra material. An accountant uses **Prepare settlement** and **Submit settlement**, and another Accounting Manager uses **Approve and post settlement**. The **Cost settlement** tab lists the adjustments. The order can then be closed. Closing also requires that every recorded charge is posted in full.
+The settlement moves the remaining difference between the cost of the order and the value of its receipts, for example after a short close or extra material. An accountant uses **Prepare settlement** and **Submit settlement**, and another Accounting Manager uses **Approve and post settlement**. The **Cost settlement** tab lists the adjustments. One round is enough, also for an order with rework. If the cost of the order changes in the meantime, select **Withdraw settlement** and prepare it again. The order can then be closed. Closing also requires that every recorded charge is posted in full.
 
 ### Open orders at go-live
 

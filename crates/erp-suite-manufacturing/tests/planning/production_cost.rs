@@ -474,7 +474,7 @@ fn every_batch_enters_stock_at_the_cost_of_its_units() {
 fn output_received_again_after_rework_or_unbuild_keeps_its_cost() {
     run(|| async {
         let (_db, p, mut tx) = plant().await;
-        p.material(&mut tx, 40).await;
+        p.material(&mut tx, 60).await;
         let order = p.order(&mut tx, "manual", 10).await;
         order.consume(&mut tx, 20).await;
         let first = order.produce(&mut tx, 10).await;
@@ -488,6 +488,31 @@ fn output_received_again_after_rework_or_unbuild_keeps_its_cost() {
             [1_000_000.into(), 200_000.into()]
         );
         assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        assert!(p.settle(&mut tx, &order).await.is_empty());
+
+        // Material that is recorded late raises the cost of the ten pumps from 100,000 to 160,000.
+        // The two repaired pumps take their part of the first correction back into the order.
+        order.consume(&mut tx, 6).await;
+        let accountant = order.record.with_user(p.preparer);
+        step(&mut tx, &accountant, "action_mrp_settle").await;
+        step(&mut tx, &accountant, "action_submit_settlement").await;
+        order.consume(&mut tx, 6).await;
+        let changed = refusal(
+            &mut tx,
+            &order.record.with_user(p.manager),
+            "action_approve_settlement",
+        )
+        .await;
+        assert!(changed.contains("Production costs changed"), "{changed}");
+        let submitted = refusal(&mut tx, &accountant, "action_mrp_settle").await;
+        assert!(submitted.contains("Withdraw the settlement"), "{submitted}");
+        step(&mut tx, &accountant, "action_withdraw_settlement").await;
+        assert_eq!(
+            p.settle(&mut tx, &order).await,
+            [600_000.into(), 120_000.into()]
+        );
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        assert_eq!(order.stock_value(&mut tx).await, 1_600_000.into());
         assert!(p.settle(&mut tx, &order).await.is_empty());
         order.close(&mut tx).await;
 

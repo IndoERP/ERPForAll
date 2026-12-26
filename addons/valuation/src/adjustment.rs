@@ -3,7 +3,7 @@
 use erp_sdk::{Operation, prelude::*};
 
 mod allowance;
-mod attribution;
+pub(crate) mod attribution;
 mod downstream;
 mod estimate;
 mod landed;

@@ -9,7 +9,7 @@ erp_sdk::addon!(
 mod charge;
 use erp_sdk::Operation;
 use erp_sdk::money::{ExactRatio, Increment, RoundingMode};
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::BTreeMap;
 erp_sdk::model_ref!(Move = "stock.move");
 erp_sdk::model_ref!(Distribution = "stock.cost.distribution");
 erp_sdk::model_ref!(Production = "mrp.production");
@@ -199,33 +199,168 @@ async fn conversion(tx: &mut Transaction, order: i64, book: i64) -> Result<Decim
         WHERE e.production_id=$1 AND e.kind='produce'",&[&order,&book]).await?[0].try_get(0).map_err(db)
 }
 
-/// Split the cost that reached the order over everything it produced.
-async fn allocations(
-    tx: &mut Transaction,
-    order: i64,
-    book: i64,
+const RECEIPTS: &str = "
+ SELECT d.id,e.material_id,d.counterpart_account_id,d.quantity,
+ d.source_value+COALESCE((SELECT SUM(a.amount) FROM stock_cost_adjustment a WHERE a.receipt_id=d.id
+     AND a.kind IN ('production_settlement','conversion_cost') AND a.state='posted'),0),
+ COALESCE(SUM(d.quantity) OVER(PARTITION BY e.material_id ORDER BY d.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0),
+ d.company_id,d.product_id,d.site_id
+ FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id
+ WHERE e.production_id=$1 AND e.kind='produce' AND e.state='posted' AND d.book_id=$2 AND d.event='production_receipt' ORDER BY d.id";
+struct Receipt {
+    id: i64,
+    material: i64,
     wip: i64,
-    inc: Decimal,
-) -> Result<Vec<(Output, Decimal)>> {
-    let basis = tx.query(COSTS, &[&order, &book, &wip]).await?;
-    match basis[0].try_get::<_, Option<bool>>(1).map_err(db)? {
-        Some(true) => {}
-        Some(false) => return Err(unissued()),
-        None => require_earlier_issue(tx, order, book).await?,
+    quantity: Decimal,
+    carrying: Decimal,
+    before: Decimal,
+    company: i64,
+    product: i64,
+    site: Option<i64>,
+}
+/// The cost that reached a finished order in one book, and the receipts that share it.
+struct FinalCost {
+    total: Decimal,
+    increment: Decimal,
+    outputs: Vec<Output>,
+    receipts: Vec<Receipt>,
+    /// Issues that took finished goods back into the order for rework or unbuild.
+    taken_back: Vec<i64>,
+}
+impl FinalCost {
+    /// Nothing to settle without a receipt in the book.
+    async fn read(tx: &mut Transaction, order: i64, book: i64) -> Result<Option<Self>> {
+        let receipts = tx
+            .query(RECEIPTS, &[&order, &book])
+            .await?
+            .iter()
+            .map(|row| {
+                Ok(Receipt {
+                    id: row.try_get(0).map_err(db)?,
+                    material: row.try_get(1).map_err(db)?,
+                    wip: row.try_get(2).map_err(db)?,
+                    quantity: row.try_get(3).map_err(db)?,
+                    carrying: row.try_get(4).map_err(db)?,
+                    before: row.try_get(5).map_err(db)?,
+                    company: row.try_get(6).map_err(db)?,
+                    product: row.try_get(7).map_err(db)?,
+                    site: row.try_get(8).map_err(db)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let Some(wip) = receipts.first().map(|receipt| receipt.wip) else {
+            return Ok(None);
+        };
+        let basis = tx.query(COSTS, &[&order, &book, &wip]).await?;
+        match basis[0].try_get::<_, Option<bool>>(1).map_err(db)? {
+            Some(true) => {}
+            Some(false) => return Err(unissued()),
+            None => require_earlier_issue(tx, order, book).await?,
+        }
+        if receipts.iter().any(|receipt| receipt.wip != wip) {
+            return Err(unissued());
+        }
+        let total = basis[0]
+            .try_get::<_, Decimal>(0)
+            .map_err(db)?
+            .checked_add(conversion(tx, order, book).await?)
+            .ok_or_else(arithmetic)?;
+        let mut outputs = Vec::new();
+        for row in tx.query(OUTPUTS, &[&order, &book]).await? {
+            outputs.push(output(&row, 5)?);
+        }
+        let taken_back = tx.query("SELECT d.id FROM mrp_event e JOIN mrp_material m ON m.id=e.material_id
+            JOIN stock_cost_distribution d ON d.move_id=e.move_id
+            WHERE e.production_id=$1 AND m.role<>'component' AND d.book_id=$2 AND d.event='production_issue' ORDER BY d.id",&[&order,&book]).await?
+            .iter().map(|row| row.try_get(0).map_err(db)).collect::<Result<Vec<_>>>()?;
+        let increment = tx.query("SELECT c.rounding FROM stock_cost_distribution d JOIN res_currency c ON c.id=d.currency_id WHERE d.id=$1",&[&receipts[0].id]).await?[0].try_get(0).map_err(db)?;
+        Ok(Some(Self {
+            total,
+            increment,
+            outputs,
+            receipts,
+            taken_back,
+        }))
     }
-    let materials: Decimal = basis[0].try_get(0).map_err(db)?;
-    let total = materials
-        .checked_add(conversion(tx, order, book).await?)
-        .ok_or_else(arithmetic)?;
-    let mut outputs = Vec::new();
-    for row in tx.query(OUTPUTS, &[&order, &book]).await? {
-        outputs.push(output(&row, 5)?);
+    /// What each receipt lacks when the order costs this much.
+    fn differences(&self, total: Decimal) -> Result<Vec<Decimal>> {
+        let budgets = budgets(&self.outputs, total, self.increment, true)?;
+        self.receipts
+            .iter()
+            .map(|receipt| {
+                let (output, (_, budget)) = self
+                    .outputs
+                    .iter()
+                    .zip(&budgets)
+                    .find(|(output, _)| output.key == receipt.material)
+                    .ok_or_else(|| {
+                        Error::invariant("Missing production output costing evidence.")
+                    })?;
+                settlement_difference(
+                    *budget,
+                    output.quantity,
+                    receipt.before,
+                    receipt.quantity,
+                    receipt.carrying,
+                    self.increment,
+                )
+            })
+            .collect()
     }
-    let values = budgets(&outputs, total, inc, true)?;
-    Ok(outputs
-        .into_iter()
-        .zip(values.into_iter().map(|(_, v)| v))
-        .collect())
+    /// The cost of the order once these corrections of its receipts are posted. Goods that were
+    /// taken back later bring their part of a correction back into the order.
+    // shortcut: every approval replays all pending corrections, keep the parts of one round when
+    // orders with rework reach hundreds of receipts.
+    async fn total_after(
+        &self,
+        env: &Env,
+        tx: &mut Transaction,
+        amounts: &[Decimal],
+    ) -> Result<Decimal> {
+        let mut total = self.total;
+        for (receipt, amount) in self.receipts.iter().zip(amounts) {
+            if amount.is_zero() || self.taken_back.last().is_none_or(|last| *last < receipt.id) {
+                continue;
+            }
+            let part: Decimal = env
+                .records("stock.cost.distribution")?
+                .browse([receipt.id])?
+                .call(
+                    tx,
+                    "_production_returned_cost",
+                    (self.taken_back.clone(), *amount, self.increment),
+                )
+                .await?;
+            total = total.checked_add(part).ok_or_else(arithmetic)?;
+        }
+        Ok(total)
+    }
+}
+struct Pending {
+    id: i64,
+    amount: Decimal,
+    submitted: bool,
+    date: Date,
+}
+/// The settlement adjustments of the order that are not posted yet, by receipt.
+async fn pending(tx: &mut Transaction, order: i64, book: i64) -> Result<BTreeMap<i64, Pending>> {
+    tx.query("SELECT d.id,a.id,a.amount,a.state='submitted',a.date FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id
+        JOIN stock_cost_adjustment a ON a.receipt_id=d.id AND a.kind='production_settlement' AND a.state IN ('draft','submitted')
+        WHERE e.production_id=$1 AND d.book_id=$2 ORDER BY a.id",&[&order,&book])
+        .await?
+        .iter()
+        .map(|row| {
+            Ok((
+                row.try_get(0).map_err(db)?,
+                Pending {
+                    id: row.try_get(1).map_err(db)?,
+                    amount: row.try_get(2).map_err(db)?,
+                    submitted: row.try_get(3).map_err(db)?,
+                    date: row.try_get(4).map_err(db)?,
+                },
+            ))
+        })
+        .collect()
 }
 fn output(row: &erp_sdk::Row, quantity: usize) -> Result<Output> {
     Ok(Output {
@@ -411,35 +546,34 @@ impl OrderCost {
         sup: Super,
     ) -> Result<Option<Decimal>> {
         let r = this.ensure_one()?.as_records();
-        let rows=tx.query("SELECT o.id,e.material_id,d.book_id,d.counterpart_account_id,d.quantity,d.source_value,
-            COALESCE((SELECT SUM(a.amount) FROM stock_cost_adjustment a WHERE a.receipt_id=d.id AND a.kind IN ('production_settlement','conversion_cost') AND a.state='posted'),0)
+        let rows=tx.query("SELECT o.id,d.book_id
             FROM stock_cost_distribution d JOIN mrp_event e ON e.move_id=d.move_id JOIN mrp_production o ON o.id=e.production_id
             WHERE d.id=$1 AND e.kind='produce' AND e.state='posted' AND d.event='production_receipt' AND o.state IN ('produced','closed') FOR UPDATE OF o",&[&r.int()?]).await?;
         let Some(row) = rows.first() else {
             return sup.call(tx, r, (increment,)).await;
         };
         let order: i64 = row.try_get(0).map_err(db)?;
-        let material: i64 = row.try_get(1).map_err(db)?;
-        let book: i64 = row.try_get(2).map_err(db)?;
-        let wip: i64 = row.try_get(3).map_err(db)?;
-        let (m, total) = allocations(tx, order, book, wip, increment)
+        let book: i64 = row.try_get(1).map_err(db)?;
+        let missing = || Error::invariant("Missing production result.");
+        let cost = FinalCost::read(tx, order, book)
             .await?
-            .into_iter()
-            .find(|(m, _)| m.key == material)
-            .ok_or_else(|| Error::invariant("Missing production result."))?;
-        let before:Decimal=tx.query("SELECT COALESCE(SUM(d.quantity),0) FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id WHERE e.material_id=$1 AND d.book_id=$2 AND d.id<$3 AND d.event='production_receipt'",&[&material,&book,&r.int()?]).await?[0].try_get(0).map_err(db)?;
-        let base: Decimal = row.try_get(5).map_err(db)?;
-        let posted: Decimal = row.try_get(6).map_err(db)?;
-        let carrying = base.checked_add(posted).ok_or_else(arithmetic)?;
-        Ok(Some(settlement_difference(
-            total,
-            m.quantity,
-            before,
-            row.try_get(4).map_err(db)?,
-            carrying,
-            increment,
-        )?))
+            .ok_or_else(missing)?;
+        // The adjustments of one settlement belong together, in whatever order they are approved.
+        let pending = pending(tx, order, book).await?;
+        let amounts: Vec<_> = cost.receipts.iter().map(|x| planned(&pending, x)).collect();
+        let total = cost.total_after(this.env(), tx, &amounts).await?;
+        let index = cost
+            .receipts
+            .iter()
+            .position(|receipt| r.ids() == [receipt.id])
+            .ok_or_else(missing)?;
+        Ok(Some(cost.differences(total)?[index]))
     }
+}
+fn planned(pending: &BTreeMap<i64, Pending>, receipt: &Receipt) -> Decimal {
+    pending
+        .get(&receipt.id)
+        .map_or(Decimal::ZERO, |document| document.amount)
 }
 #[extend(Production, addon = "mrp_valuation")]
 struct CostOrder {
@@ -672,88 +806,84 @@ async fn settlement(r: &Records, tx: &mut Transaction, prepare: bool) -> Result<
             ));
         }
     }
-    // Resolve each book's cost pool once. Windowed running quantities preserve the exact
-    // residual on the last receipt even when the order has many partial or serial receipts.
-    let rows=tx.query("SELECT d.id,d.book_id,d.company_id,d.product_id,d.site_id,c.rounding,e.material_id,d.counterpart_account_id,d.quantity,
-       d.source_value+COALESCE((SELECT SUM(a.amount) FROM stock_cost_adjustment a WHERE a.receipt_id=d.id
-           AND a.kind IN ('production_settlement','conversion_cost') AND a.state='posted'),0),
-       COALESCE(SUM(d.quantity) OVER(PARTITION BY d.book_id,e.material_id ORDER BY d.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0)
-       FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id JOIN res_currency c ON c.id=d.currency_id
-       WHERE e.production_id=$1 AND e.kind='produce' AND e.state='posted' AND d.event='production_receipt' AND d.book_id=ANY($2) ORDER BY d.id",&[&oid,&books]).await?;
-    let mut pools = BTreeMap::<(i64, i64), BTreeMap<i64, (Decimal, Decimal)>>::new();
     let mut results = Vec::new();
-    for row in rows {
-        let receipt: i64 = row.try_get(0).map_err(db)?;
-        let book: i64 = row.try_get(1).map_err(db)?;
-        let inc: Decimal = row.try_get(5).map_err(db)?;
-        let material: i64 = row.try_get(6).map_err(db)?;
-        let wip: i64 = row.try_get(7).map_err(db)?;
-        let pool = match pools.entry((book, wip)) {
-            Entry::Occupied(v) => v.into_mut(),
-            Entry::Vacant(v) => v.insert(
-                allocations(tx, oid, book, wip, inc)
-                    .await?
-                    .into_iter()
-                    .map(|(m, budget)| (m.key, (m.quantity, budget)))
-                    .collect(),
-            ),
-        };
-        let (quantity, budget) = pool
-            .get(&material)
-            .ok_or_else(|| Error::invariant("Missing production output costing evidence."))?;
-        let amount = settlement_difference(
-            *budget,
-            *quantity,
-            row.try_get(10).map_err(db)?,
-            row.try_get(8).map_err(db)?,
-            row.try_get(9).map_err(db)?,
-            inc,
-        )?;
-        if amount.is_zero() {
+    for book in books {
+        let Some(cost) = FinalCost::read(tx, oid, book).await? else {
             continue;
-        }
-        if !prepare {
-            return Err(Error::user(
-                "Prepare and approve the order's cost settlement before closing.",
-            ));
-        }
-        let pending=tx.query("SELECT id,amount FROM stock_cost_adjustment WHERE receipt_id=$1 AND kind='production_settlement' AND state IN ('draft','submitted') ORDER BY id",&[&receipt]).await?;
-        if let Some(existing) = pending.first() {
-            if existing.try_get::<_, Decimal>(1).map_err(db)? != amount {
+        };
+        let pending = pending(tx, oid, book).await?;
+        let mut amounts: Vec<_> = cost.receipts.iter().map(|x| planned(&pending, x)).collect();
+        // A correction of goods that were taken back raises the cost of the order again. Repeat
+        // until the corrections explain themselves, so that one approval round is enough.
+        let mut rounds = 0;
+        loop {
+            let total = cost.total_after(r.env(), tx, &amounts).await?;
+            let next = cost.differences(total)?;
+            if next == amounts {
+                break;
+            }
+            if !prepare {
                 return Err(Error::user(
-                    "Withdraw and update the pending settlement to match the recalculated amount.",
+                    "Prepare and approve the order's cost settlement before closing.",
                 ));
             }
-            results.push(existing.try_get(0).map_err(db)?);
-            continue;
+            rounds += 1;
+            if rounds > 500 {
+                return Err(Error::user(
+                    "The cost of this order cannot be settled, because nearly all of its output was taken back. Receive the finished goods again or return the components, then prepare the settlement.",
+                ));
+            }
+            amounts = next;
         }
-        let mut v = RawVals::new()
-            .set_cell("kind", Cell::Str("production_settlement".into()))
-            .set_cell(
-                "name",
-                Cell::Str(format!("Production #{oid} · receipt #{receipt}").into()),
-            )
-            .set_cell(
-                "reason",
-                Cell::Str("Allocate the final order cost to the goods actually received.".into()),
-            )
-            .set_cell(
-                "date",
-                Cell::Date(today(tx, row.try_get(2).map_err(db)?).await?),
-            )
-            .set_cell("amount", Cell::Decimal(amount))
-            .set_cell("receipt_id", Cell::Id(receipt));
-        for (index, field) in [
-            (1, "target_book_id"),
-            (2, "company_id"),
-            (3, "product_id"),
-            (4, "site_id"),
-        ] {
-            if let Some(id) = row.try_get::<_, Option<i64>>(index).map_err(db)? {
-                v.insert(field.into(), Cell::Id(id));
+        for (receipt, amount) in cost.receipts.iter().zip(amounts) {
+            let date = today(tx, receipt.company).await?;
+            if let Some(document) = pending.get(&receipt.id) {
+                if document.submitted && document.amount != amount {
+                    return Err(Error::user(
+                        "The cost of this order changed after the settlement was submitted. Withdraw the settlement, then prepare it again.",
+                    ));
+                }
+                let draft = adjustments.browse([document.id])?;
+                if amount.is_zero() {
+                    draft.unlink(tx).await?;
+                    continue;
+                }
+                if !document.submitted && (document.amount != amount || document.date != date) {
+                    draft
+                        .write(
+                            tx,
+                            RawVals::new()
+                                .set_cell("amount", Cell::Decimal(amount))
+                                .set_cell("date", Cell::Date(date)),
+                        )
+                        .await?;
+                }
+                results.push(document.id);
+            } else if !amount.is_zero() {
+                let mut v = RawVals::new()
+                    .set_cell("kind", Cell::Str("production_settlement".into()))
+                    .set_cell(
+                        "name",
+                        Cell::Str(format!("Production #{oid} · receipt #{}", receipt.id).into()),
+                    )
+                    .set_cell(
+                        "reason",
+                        Cell::Str(
+                            "Allocate the final order cost to the goods actually received.".into(),
+                        ),
+                    )
+                    .set_cell("date", Cell::Date(date))
+                    .set_cell("amount", Cell::Decimal(amount))
+                    .set_cell("receipt_id", Cell::Id(receipt.id))
+                    .set_cell("target_book_id", Cell::Id(book))
+                    .set_cell("company_id", Cell::Id(receipt.company))
+                    .set_cell("product_id", Cell::Id(receipt.product));
+                if let Some(site) = receipt.site {
+                    v.insert("site_id".into(), Cell::Id(site));
+                }
+                results.push(adjustments.create(tx, vec![v]).await?.int()?);
             }
         }
-        results.push(adjustments.create(tx, vec![v]).await?.int()?);
     }
     Ok(results)
 }
