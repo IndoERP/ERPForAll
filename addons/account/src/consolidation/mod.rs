@@ -4,6 +4,7 @@
 //! `account.consolidation.account.map`) and Trading Partner intercompany tagging.
 
 pub mod engine;
+mod rates;
 
 use erp_addon_base::ResPartner;
 use erp_sdk::Operation;

@@ -23,7 +23,10 @@ When your organization operates a holding company and one or more subsidiaries�
 
 1. Ensure **Group Consolidation** is enabled under **Accounting → More → Configuration → Settings** (see [Controlling, Budgets & Fixed Assets](accounting-controlling-budgets-assets.md#enable-enterprise-finance)).
 2. Verify that all participating subsidiaries are created under **Settings → Users & Companies → Companies** and that your user account has access to the holding and subsidiary companies. Only a user who has every company of a group active in the company switcher sees its runs, adjustments and consolidated reports.
-3. Maintain up-to-date closing and average currency exchange rates under **Settings → Reference Data → Currencies** for any foreign-currency subsidiary.
+3. For any foreign-currency subsidiary, maintain these exchange rates under **Settings → Reference Data → Currencies**. A rate counts from its date until the next one, so a rate that you add later leaves earlier amounts as they were.
+   * **Closing**: one rate at the end of each period.
+   * **Monthly Average**: one rate per month, dated in that month.
+   * **Historical**: one rate per capital payment, dated on the day of the payment.
 
 <a id="configure-consolidation-group"></a>
 ## Configuring a Consolidation Group and Group FS Chart
@@ -46,7 +49,8 @@ When your organization operates a holding company and one or more subsidiaries�
 1. Open **Accounting → More → Consolidation → Consolidation Runs** and click **New**.
 2. Select the **Consolidation Group**, target **Period** (start and end dates), and run description (for example, `Holding consolidation Jan–Nov 2026`).
 3. Run the consolidation calculation. ERPForAll executes:
-   * **Currency Translation & CTA**: Translates foreign-subsidiary balance sheet items at closing rate, P&L items at average rate, and historical equity at historical rate, posting the difference automatically to **Cumulative Translation Adjustment (CTA)**.
+   * **Currency Translation & CTA**: Translates foreign-subsidiary balance sheet items at closing rate, P&L items at the average rate of their month, and historical equity at the historical rate of its posting date, posting the difference automatically to **Cumulative Translation Adjustment (CTA)**.
+     Profits of earlier years keep the average rate of their month, so retained earnings start with the profit that the run of that year showed. A month without an average rate uses the nearest one, for an earlier year the historical rate, and **Check Before Locking** names such months of the period.
    * **Intercompany (IC) Elimination**: Matches and eliminates intercompany receivables/payables, revenues/expenses, and internal balances across group members.
    * **Non-Controlling Interest (NCI)**: Separates minority share of subsidiary net income and equity based on ownership percentage.
    * **Automatic Balance Verification**: Confirms **Total Consolidated Assets = Total Consolidated Liabilities & Equity** (`Diff $0.00`).
