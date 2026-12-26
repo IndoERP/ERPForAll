@@ -392,7 +392,7 @@ fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
                 ("name", Cell::Str("News".into())),
                 ("code", Cell::Str("mailing.news".into())),
                 ("subject", Cell::Str("Halo {name}".into())),
-                ("body", Cell::Str("See {link}".into())),
+                ("body", Cell::Str("See {link}. ({link})".into())),
             ])],
         )
         .await[0];
@@ -529,6 +529,13 @@ fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
         sent.sort_by(|a, b| a.recipient.cmp(&b.recipient));
         sent.dedup_by(|a, b| a.recipient == b.recipient);
         assert_eq!(sent.len(), 45);
+        // The full stop and the brackets of the template stay outside the links.
+        for email in &sent {
+            let url = email.body.split(['(', ')']).nth(1).unwrap();
+            let link = format!("<a href=\"{url}\">{url}</a>");
+            let html = email.html.as_deref().unwrap();
+            assert!(html.contains(&format!(">See {link}. ({link})\n")), "{html}");
+        }
         assert!(
             sent.iter()
                 .any(|email| email.recipient == "reader3@example.test"
