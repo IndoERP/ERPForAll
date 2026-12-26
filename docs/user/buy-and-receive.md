@@ -33,6 +33,7 @@ This chapter covers the end-to-end **Procure-to-Pay** workflow in ERPForAll—fr
 2. Select the **Vendor** (to browse your supplier directory directly, open **Purchase → Orders → Vendors**, which activates the **Vendors** filter chip by default) and check **Order Deadline**, **Expected Arrival**, **Currency**, and **Buyer**.
 3. Under the **Products** tab, click **Add a line** and choose the product, **Quantity**, **Unit**, **Unit Price** (auto-filled when a Vendor Pricelist matches), and **Taxes**.
 4. Click **Save**. ERPForAll assigns a purchase sequence number (for example, `PO00023`) and computes untaxed, tax, and grand totals.
+5. Click **Send by Email** to send the request to the vendor with its PDF. Check the address and the text first. A confirmed order can be sent the same way.
 
 <a id="confirm-and-approve"></a>
 ## Confirming and Approving the Purchase Order
