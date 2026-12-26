@@ -600,6 +600,125 @@ async fn changed_bank_account() {
     }
 }
 
+/// The deferral entry of a bill is posted with it, so a workflow that covers journal entries of its
+/// journal stops the bill: the refusal says which journal to leave out.
+#[test]
+fn an_approved_bill_with_a_service_period_names_the_entry_that_a_workflow_stops() {
+    big_stack(deferred_bill);
+}
+
+async fn deferred_bill() {
+    let (db, installed) = install("account_approvals").await;
+    let b = setup(&installed, false).await;
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let prepaid = account(&mut tx, b.company, "1410", "asset_current").await;
+    tx.env()
+        .records("res.company")
+        .unwrap()
+        .browse([b.company])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("deferral_from_lines", Cell::Bool(true))
+                .set_cell("deferral_start", text("automatic"))
+                .set_cell("deferral_method", text("equal"))
+                .set_cell("expense_accrual_account_id", Cell::Id(prepaid))
+                .set_cell("automatic_entry_default_journal_id", Cell::Id(b.general)),
+        )
+        .await
+        .unwrap();
+    let amount = r#"["company_amount",">=",40000000]"#;
+    let conditions = async |tx: &mut Transaction, conditions: String| {
+        tx.execute(
+            "UPDATE ir_approval_policy SET applies_when = $2 WHERE company_id = $1",
+            &[&b.company, &conditions],
+        )
+        .await
+        .unwrap();
+    };
+    conditions(&mut tx, format!("[{amount}]")).await;
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let orm = policy_orm(&db, &installed).await;
+    let mut tx = begin(&orm, b.accountant).await;
+    let bill = tx
+        .env()
+        .records("account.move")
+        .unwrap()
+        .create(&mut tx, vec![document(&b, "in_invoice", 48_000_000)])
+        .await
+        .unwrap();
+    bill.related(&mut tx, "invoice_line_ids")
+        .await
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new()
+                .set_cell(
+                    "service_start_date",
+                    Cell::Date(Date::from_ymd(2024, 1, 1).unwrap()),
+                )
+                .set_cell(
+                    "service_end_date",
+                    Cell::Date(Date::from_ymd(2024, 12, 31).unwrap()),
+                ),
+        )
+        .await
+        .unwrap();
+    submit(&mut tx, &bill).await.unwrap();
+    let id = bill.int().unwrap();
+    assert_eq!(request(&mut tx, id).await.2, 2);
+    tx.commit().await.unwrap();
+    drop(tx);
+    decide(&orm, b.manager, id, true).await;
+    decide(&orm, b.finance, id, true).await;
+
+    let mut tx = begin(&orm, b.accountant).await;
+    let bill = tx
+        .env()
+        .records("account.move")
+        .unwrap()
+        .browse([id])
+        .unwrap();
+    let approved = request(&mut tx, id).await;
+    let refused = tx
+        .savepoint(async |tx| submit(tx, &bill).await)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message().contains("Deferral: ") && refused.message().contains("journal GL"),
+        "{refused}"
+    );
+    assert_eq!(bill.cell(&mut tx, "state").await.unwrap(), text("draft"));
+    assert_eq!(request(&mut tx, id).await, approved);
+
+    // the entries of the automatic journal are left out, as the message says
+    conditions(
+        &mut tx,
+        format!(r#"[["journal_id","!=",{}],{amount}]"#, b.general),
+    )
+    .await;
+    submit(&mut tx, &bill).await.unwrap();
+    assert_eq!(bill.cell(&mut tx, "state").await.unwrap(), text("posted"));
+    let schedule = tx
+        .query(
+            "SELECT e.state::text, e.total_amount, m.state::text FROM account_recurring_entry e \
+             JOIN account_move m ON m.id = e.deferral_move_id WHERE e.origin_move_id = $1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(schedule.len(), 1);
+    assert_eq!(schedule[0].get::<_, String>(0), "running");
+    assert_eq!(schedule[0].get::<_, Decimal>(1), Decimal::from(48_000_000));
+    assert_eq!(schedule[0].get::<_, String>(2), "posted");
+    tx.rollback().await.unwrap();
+}
+
 #[test]
 fn budget_review_is_company_scoped_and_survives_deactivation() {
     big_stack(budgets);
