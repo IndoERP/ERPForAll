@@ -9,7 +9,7 @@ use erp_sdk::prelude::*;
 use crate::smart_buttons::{domain_window, journal_entry_views, leaf, row_of, the_one};
 
 /// Draft entries and unreconciled bank transactions of the company and its branches, dated on or
-/// before `date`, as stored.
+/// before `date`, as stored. A bank transaction of zero books nothing and cannot be reconciled.
 pub(super) async fn open_items(
     tx: &mut Transaction,
     company: i64,
@@ -23,7 +23,7 @@ pub(super) async fn open_items(
                      WHERE m.state = 'draft' AND m.date <= $2)::int4, \
                  (SELECT count(*) FROM account_bank_statement_line l \
                      JOIN tree ON tree.id = l.company_id \
-                     WHERE l.is_reconciled IS NOT TRUE AND l.date <= $2)::int4",
+                     WHERE l.is_reconciled IS NOT TRUE AND l.amount <> 0 AND l.date <= $2)::int4",
             &[&company, &date],
         )
         .await?;
@@ -108,6 +108,7 @@ impl ClosingNotice {
     ) -> Result<Value> {
         let mut domain = closed_domain(this.as_records(), tx).await?;
         domain.push(leaf("is_reconciled", "=", Value::False));
+        domain.push(leaf("amount", "!=", Value::Int(0)));
         Ok(domain_window(
             "Bank Lines in Closed Months",
             "account.bank.statement.line",

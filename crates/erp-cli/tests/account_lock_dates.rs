@@ -1128,6 +1128,7 @@ async fn open_items_body() {
         )
         .await
         .unwrap();
+    // a line of zero cannot be reconciled, so it neither counts nor holds up the hard lock
     let line = tx
         .env()
         .with_company(branch)
@@ -1136,16 +1137,19 @@ async fn open_items_body() {
         .unwrap()
         .create(
             &mut tx,
-            vec![
-                RawVals::new()
-                    .set_cell("journal_id", Cell::Id(bank))
-                    .set_cell("date", Cell::Date(d(2024, 1, 30)))
-                    .set_cell("payment_ref", text("Deposit"))
-                    .set_cell("amount", dec("12")),
-            ],
+            [("Deposit", "12"), ("Balance carried forward", "0")]
+                .map(|(label, amount)| {
+                    RawVals::new()
+                        .set_cell("journal_id", Cell::Id(bank))
+                        .set_cell("date", Cell::Date(d(2024, 1, 30)))
+                        .set_cell("payment_ref", text(label))
+                        .set_cell("amount", dec(amount))
+                })
+                .to_vec(),
         )
         .await
         .unwrap();
+    let line = line.browse([line.ids()[0]]).unwrap();
     let record = company_record(&tx, company);
     for (date, count) in [
         (None, 0),
