@@ -43,6 +43,8 @@ Released funds less open request reservations, open PO commitments and actuals g
 
 Approving a budget first counts the confirmed POs, approved requests and bills that already exist in its period. This works for an accountant without purchase rights. Approval succeeds even when they exceed the limit: the line then shows **Exceeded** and a negative available amount, and a hard stop refuses the next purchase. **Refresh Availability** repeats the count. The upgrade to this version runs it once for every active budget.
 
+An open PO that is moved in from another system counts in the active budget of its order date as soon as it is restored. Because the order exists already, a hard stop does not refuse it: the budget line shows **Exceeded** and the next purchase is refused. Orders that were restored before this version are counted by **Refresh Availability**.
+
 Open Budget Availability Control in Accounting Reporting and expand the budget. **Reserved (PR)** opens the request reservations behind a budget line. **Committed (PO)** opens its remaining PO commitments. **Actual** opens the journal items or analytic items used by the line's dimensions. The date selector chooses budgets and lines whose dates overlap the report window. Each line's actuals cover its own budget period. **Revisions** opens the approved amendment lines targeting that line. The original, released and available amounts open the budget line itself. Record and company permissions apply when opening these details.
 
 

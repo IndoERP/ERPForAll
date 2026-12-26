@@ -320,6 +320,11 @@ pub(super) async fn adopt(
                     .set_cell("date_approve", Cell::DateTime(approval)),
             )
             .await?;
+        if !locked {
+            order
+                .call::<_, ()>(tx, "_record_restored_commitment", ())
+                .await?;
+        }
     }
     for (id, qty) in lines
         .ids()
