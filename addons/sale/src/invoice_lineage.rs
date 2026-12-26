@@ -712,7 +712,6 @@ async fn assign_sources(
                 .set_cell("invoice_item_id", Cell::Id(invoice))
                 .set_cell("sale_line_id", Cell::Id(sale));
             if let Some(slot) = slot {
-                let source = sales.browse([sale])?;
                 let item = items.browse([invoice])?;
                 let (price, qty) = accepted_installment(tx, &item).await?;
                 allocated.insert((sale, slot.get()));
