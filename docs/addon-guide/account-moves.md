@@ -43,7 +43,7 @@ then id (no copy of the entry number on the line).
 - **Company**: the active company when the journal belongs to it or to one of its parents, else the journal's company.
 - **Currency**: the journal's, else the company's. A line takes the entry's currency.
 - **Date**: today in the caller's time zone. **Type**: `entry` (invoice types arrive with the invoicing tasks).
-- Changing the journal of a draft clears its number (`name`), unless the same write gives one.
+- **Number** (`name`): empty. Only posting gives a number; a value or a `default_name` context key is refused.
 
 <a id="debit-credit-and-balance"></a>
 ## Debit, credit and balance
@@ -134,17 +134,21 @@ superuser mode) and write access to every entry, and is atomic: a refusal leaves
     a lock date committed after the posting transaction began fails the posting with a serialization error
     (`40001`) and the unit of work is retried under the new date, and a lock-date change waits for postings in
     flight.
-  - A draft that carries a name is refused with the collected checks: a posted entry never returns to draft, so
-    such a name was written by hand, and it could repeat a posted number or take one the chain gives out later.
-    Clear the name to post the entry.
+  - A draft that carries a number is refused with the collected checks where posted entries cannot be reset: such a
+    number was written by hand under an earlier version, and it could repeat a posted number or take one the chain
+    gives out later. Clear the number or change the journal to post the entry. Where posted entries can be reset, a
+    draft keeps the number it was given, and a number that another entry of the journal has is refused.
   - The draft invoices of the batch are first rebuilt from their product lines (`invoice::sync_lines`), so a price,
     quantity, discount or tax written on an invoice line directly is in the tax line, the receivable or payable
     line and the totals before the invoice checks read them. This part writes each changed line and header on its
     own.
   - A re-dated entry keeps its company-currency balances; they are not converted again at the new date.
-- `button_draft` ([`reset_moves`]) returns cancelled entries to draft. A posted entry is refused: every company's
-  posting policy is reversal-only (ADR 0146) until the opt-in policy exists; a posted entry is corrected by a
-  reversal (not available yet).
+- `button_draft` ([`reset_moves`]) returns cancelled entries to draft. A posted entry is refused and corrected by a
+  reversal, unless the company has **Allow Resetting Posted Entries** on (`allow_posted_reset`, off by default).
+  - An entry that was posted before keeps its number. As a draft it can be changed within the journal, type and
+    numbering period of that number; another journal, type or period, clearing the number and deleting the entry are
+    refused. When a lock date would move it into another period, posting refuses it. Cancel such an entry and enter a
+    new one: the cancelled entry keeps the number, so the journal has no gap.
 - `button_cancel` ([`cancel_moves`]) cancels draft entries; a posted one is refused for the same reason.
 - A posted plain entry is reversed once, in full. The form opens the dialog `account.move.reversal`, which posts the
   reversal and matches its open items with those of the original, per account, partner and currency.
