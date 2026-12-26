@@ -696,6 +696,69 @@ fn departure_registers_and_cancels() {
     });
 }
 
+/// Without Contract History the departure ends the contract on the employee. Restoring or clearing
+/// the date empties that end again; an end that the departure did not write stays.
+#[test]
+fn a_withdrawn_departure_empties_the_contract_end_it_wrote() {
+    run(|| async {
+        let (db, orm) = cloned_installed().await;
+        let company = xid(&db, "base", "main_company").await;
+        let reason = xid(&db, "hr", "hr_departure_reason_resigned").await;
+        let leaving = date(2026, 6, 30);
+        let agreed = date(2026, 12, 31);
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        for (update, end) in [(true, None), (false, Some(agreed))] {
+            for by_button in [true, false] {
+                let mut vals = employee("Stays", company, None);
+                if let Some(day) = end {
+                    vals = vals.set_cell("contract_date_end", Cell::Date(day));
+                }
+                let person = create(&mut tx, "hr.employee", vals).await;
+                let dialog = create(
+                    &mut tx,
+                    "hr.departure.wizard",
+                    RawVals::new()
+                        .set_cell("employee_id", Cell::Id(person))
+                        .set_cell("departure_reason_id", Cell::Id(reason))
+                        .set_cell("departure_date", Cell::Date(leaving))
+                        .set_cell("update_contract_end", Cell::Bool(update)),
+                )
+                .await;
+                call(
+                    &mut tx,
+                    "hr.departure.wizard",
+                    dialog,
+                    "action_register_departure",
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    cell(&mut tx, "hr.employee", person, "contract_date_end").await,
+                    Cell::Date(end.unwrap_or(leaving))
+                );
+                if by_button {
+                    call(&mut tx, "hr.employee", person, "action_cancel_departure")
+                        .await
+                        .unwrap();
+                } else {
+                    records(&tx, "hr.employee", person)
+                        .write(
+                            &mut tx,
+                            RawVals::new().set_cell("departure_date", Cell::Null),
+                        )
+                        .await
+                        .unwrap();
+                }
+                assert_eq!(
+                    cell(&mut tx, "hr.employee", person, "contract_date_end").await,
+                    end.map_or(Cell::Null, Cell::Date)
+                );
+            }
+        }
+        tx.rollback().await.unwrap();
+    });
+}
+
 /// Generated badge codes are 12 digits, differ between employees and cannot repeat within one
 /// company; another company may use the same code.
 #[test]
