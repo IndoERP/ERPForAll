@@ -118,6 +118,10 @@ Suppose the customer returns `1` table (`$427.50`) after delivery and payment:
 | 6b. Partial Credit Note | `RINV/2026/00004` (Posted) | Accounting | `0` | Dr Revenue `$427.50` / Cr Receivable `$427.50` |
 | **Net Final Position** | — | **All** | **`-2` units sold** | **Net Revenue `$855.00`, `$427.50` credit/refund** |
 
+The order stays **Fully Invoiced**. With billing on ordered quantities, a physical return alone
+does not issue a credit. Once the returned unit is credited it is no longer due on a new invoice.
+If a replacement is delivered, that unit becomes billable again.
+
 Verify the final commercial results under **Sales → Reporting → Sales Report** and **Sales Pivot & Graph**, and confirm the posted ledger entries in **Accounting → More → Reporting → Profit and Loss** and **Partner Ledger**.
 
 ![Sales Report confirms S00021 revenue rolled up under PT Sumber Makmur Sejahtera with drill-down and export.](../assets/user-manual/sales/sales-report.webp)

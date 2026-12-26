@@ -1081,7 +1081,8 @@ impl SaleOrderLine {
     }
 
     /// On a confirmed order, the ordered (policy `order`) or delivered (policy `delivery`)
-    /// quantity less the invoiced one; zero otherwise (
+    /// quantity less the invoiced one. An ordered unit that was both returned and
+    /// credited stays off the next invoice until a replacement is sent.
     #[compute(depends = ["state", "product_uom_qty", "qty_delivered", "qty_invoiced", "invoice_policy", "invoice_item_link_ids", "invoice_item_link_ids.invoice_item_id.quantity", "invoice_item_link_ids.invoice_item_id.move_id.state", "invoice_item_link_ids.invoice_item_id.move_id.move_type"])]
     async fn _compute_qty_to_invoice(
         this: &RecordSet<SaleOrderLine>,
@@ -1097,6 +1098,20 @@ impl SaleOrderLine {
         let invoiced = this.mapped(tx, SaleOrderLine::QTY_INVOICED).await?;
         let snapshots = this.as_records().cells(tx, "bundle_snapshot").await?;
         let records = this.as_records();
+        let candidates = records.browse_ids(records.rec_ids().iter().copied().enumerate().filter_map(|(i,id)| {
+            if states[i].as_deref() == Some("sale")
+                && policies[i].as_deref() == Some("order")
+                && ordered[i] > invoiced[i] && ordered[i] > delivered[i] {
+                id.as_real().or(id.origin()).map(RecId::from)
+            } else {
+                None
+            }
+        }));
+        let credited: BTreeMap<RecId,Decimal> = if candidates.is_empty() {
+            BTreeMap::new()
+        } else {
+            candidates.call(tx,"_credited_returns",()).await?
+        };
         let rows = states
             .into_iter()
             .zip(kinds)
@@ -1110,6 +1125,13 @@ impl SaleOrderLine {
                     Error::validation("A sales order line quantity is out of range.")
                 })
             };
+            let on_order = || -> Result<Decimal> {
+                let pending = left(ordered)?;
+                let id = records.rec_ids()[index];
+                let returned = id.as_real().or(id.origin())
+                    .and_then(|id| credited.get(&RecId::from(id))).copied().unwrap_or_default();
+                Ok(pending - returned.min(pending.max(Decimal::ZERO)))
+            };
             let quantity = match (open, policy.as_deref()) {
                 (true, Some(policy)) if matches!(snapshots[index], Cell::Json(_)) => {
                     let snap = crate::bundle::snapshot(&snapshots[index])?
@@ -1119,16 +1141,14 @@ impl SaleOrderLine {
                         let quantities =
                             crate::bundle::invoice_balance(tx, &line, policy, &snap).await?;
                         crate::bundle::pending_packages(&snap, &quantities.outstanding)?
+                    } else if policy == "delivery" {
+                        left(delivered)?
                     } else {
-                        left(if policy == "delivery" {
-                            delivered
-                        } else {
-                            ordered
-                        })?
+                        on_order()?
                     }
                 }
                 (true, Some("delivery")) => left(delivered)?,
-                (true, _) => left(ordered)?,
+                (true, _) => on_order()?,
                 (false, _) => Decimal::ZERO,
             };
             out.set(index, SaleOrderLine::QTY_TO_INVOICE, quantity)?;
@@ -1194,6 +1214,7 @@ impl SaleOrderLine {
             {
                 "upselling"
             } else if line.invoiced >= line.ordered
+                || (policy.as_deref()==Some("order") && !packages.contains(&rec_id.get()))
                 || (billed_packages.contains(&rec_id.get())
                     && (policy.as_deref() == Some("order")
                         || finished_deliveries.contains(&rec_id)))
@@ -1244,6 +1265,15 @@ impl SaleOrderLine {
     /// knows no other method and answers none: a manual line keeps its hand-entered quantity.
     #[method]
     async fn _prepare_qty_delivered(
+        _this: &RecordSet<SaleOrderLine>,
+        _tx: &mut Transaction,
+    ) -> Result<BTreeMap<RecId, Decimal>> {
+        Ok(BTreeMap::new())
+    }
+
+    /// Stock can match returned goods to credit quantities on their original sale lines.
+    #[method]
+    async fn _credited_returns(
         _this: &RecordSet<SaleOrderLine>,
         _tx: &mut Transaction,
     ) -> Result<BTreeMap<RecId, Decimal>> {

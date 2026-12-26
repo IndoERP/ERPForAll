@@ -380,6 +380,34 @@ impl DeliveredLine {
     }
 
     #[method(override)]
+    async fn _credited_returns(
+        this: &RecordSet<SaleOrderLine>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<BTreeMap<RecId, Decimal>> {
+        let lines = this.as_records();
+        let mut totals: BTreeMap<RecId,Decimal> = sup.call(tx, lines, ()).await?;
+        // Reserve the same draft and posted credits as qty_invoiced. An exchange
+        // reduces the physical return balance, a correction without goods does not.
+        let sql = format!(
+            "{} SELECT f.id, LEAST(f.returned,SUM(i.quantity))
+               FROM fulfilled f JOIN sale_invoice_item k ON k.sale_line_id=f.id
+               JOIN account_move_line i ON i.id=k.invoice_item_id AND i.display_type='product'
+               JOIN account_move m ON m.id=i.move_id
+              WHERE f.bundle_slot IS NULL AND f.returned>0
+                AND m.move_type='out_refund' AND m.state IN ('draft','posted')
+              GROUP BY f.id, f.returned HAVING SUM(i.quantity)>0",
+            slots_cte()?
+        );
+        for row in tx.query(&sql,&[&lines.ids()]).await? {
+            let id=RecId::from_real(row.try_get(0).map_err(decode)?)
+                .ok_or_else(|| Error::invariant("Invalid linked sales line."))?;
+            totals.insert(id,row.try_get(1).map_err(decode)?);
+        }
+        Ok(totals)
+    }
+
+    #[method(override)]
     async fn _prepare_qty_delivered(
         this: &RecordSet<SaleOrderLine>,
         tx: &mut Transaction,
@@ -595,8 +623,8 @@ async fn backfill_delivered(tx: &mut Transaction, _from: &SemverVersion) -> Resu
     }
 }
 
-/// Goods that replace returned ones count as delivered since 1.5. No order is refused here for how
-/// its packages came back.
+/// Since 1.5 replacements count as delivered and credited returns reduce ordered billing.
+/// Notify even lines whose delivered count is unchanged so their stored billing status follows.
 #[erp_sdk::migration(addon="sale_stock",version="1.5",stage=post)]
 async fn count_replacements(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
     tx.flush().await?;
