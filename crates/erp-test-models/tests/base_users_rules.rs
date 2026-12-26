@@ -976,7 +976,7 @@ async fn new_users_start_in_the_time_zone_of_their_company() {
         users.value(tx, "tz").await.unwrap()
     };
     // made before there was a company
-    assert_eq!(zone(&mut tx, b.admin).await, Value::Bool(false));
+    assert_eq!(zone(&mut tx, b.admin).await, Value::False);
     let currency = erp_testkit::fixtures::seed_currency_in(&mut tx)
         .await
         .unwrap();
@@ -1041,7 +1041,7 @@ async fn new_users_start_in_the_time_zone_of_their_company() {
         .write_values(&mut tx, &map(&[("phone", s("021"))]))
         .await
         .unwrap();
-    assert_eq!(zone(&mut tx, b.admin).await, Value::Bool(false));
+    assert_eq!(zone(&mut tx, b.admin).await, Value::False);
     drop(tx);
     h.cleanup().await.unwrap();
 }
