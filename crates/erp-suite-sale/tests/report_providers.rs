@@ -491,7 +491,7 @@ fn partner_suffix(partner: i64) -> String {
 
 /// The group of `product` in a report by product, under the line `section` of "Sales by Product".
 fn product_suffix(section: &str, product: i64) -> String {
-    format!("{section}|group:product_id~product.product~{product}")
+    format!("|line:{section}~~|group:product_id~product.product~{product}")
 }
 
 /// The lines of `report` in March 2026, with its options.
