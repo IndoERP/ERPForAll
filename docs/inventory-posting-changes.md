@@ -34,6 +34,8 @@ You can prepare a cost adjustment before its accounting date, but you can only s
 
 A **Period close** can be posted when the goods of the next month already moved, as long as the accounting period of its date is open. The close takes the quantity and value that the product had at the end of its date, and its entry has that date. Movements of later days keep their cost. **Preview Close** shows the closing stock of that day.
 
+Select open regular periods in **Fiscal Periods** and choose **Prepare Inventory Closes**. This creates a draft per primary periodic-average pool with movements that still needs a close. It skips existing drafts and submitted or posted closes. Review the dates and amounts in **Inventory Cost Adjustments** before submission.
+
 With the periodic weighted average, close the months in their order. Goods that left after the closing date did so at the cost before the close, so the stock can be left with a small difference, also when nothing is on hand. The next close puts that difference on the goods issued in its own month. Units that a customer brought back after the closing date keep the cost at which they came back.
 
 The fiscal close accepts a product whose periodic average was closed on the last day of the month or on a later day, because a later close also settles the months before it.

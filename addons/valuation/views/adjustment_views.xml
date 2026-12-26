@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
 <erp>
+  <record id="action_prepare_inventory_closes" model="ir.actions.server">
+    <field name="name">Prepare Inventory Closes</field>
+    <field name="model_id" ref="account.model_account_fiscal_period"/>
+    <field name="binding_model_id" ref="account.model_account_fiscal_period"/>
+    <field name="binding_view_types">list</field>
+    <field name="group_ids" eval="[Command.link(ref('account.group_account_user'))]"/>
+    <field name="state">valuation_prepare_closes</field>
+  </record>
   <record id="action_submit_inventory" model="ir.actions.server">
     <field name="name">Submit Openings and Closes</field>
     <field name="model_id" ref="model_stock_cost_adjustment"/>
