@@ -1076,7 +1076,8 @@ fn obj(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     Value::Map(Arc::new(map))
 }
 
-/// The values an `onchange` call on a new task suggests after `changed` was set.
+/// The values an `onchange` call on a new task suggests after `changed` was set, or for the first
+/// call of a form (no changed field) when it is empty.
 async fn suggest(
     tx: &mut Transaction,
     values: Vec<(&'static str, Value)>,
@@ -1108,7 +1109,10 @@ async fn suggest_in(
             "onchange",
             &obj([
                 ("values", obj(values)),
-                ("field_names", Value::list([Value::str(changed)])),
+                (
+                    "field_names",
+                    Value::list((!changed.is_empty()).then(|| Value::str(changed))),
+                ),
                 ("fields_spec", spec),
             ]),
         )
@@ -1189,6 +1193,30 @@ async fn the_form_suggests_the_stage_project_and_customer() {
     .await;
     assert_eq!(suggested_id(&values, "project_id"), Some(website));
     assert_eq!(suggested_id(&values, "partner_id"), Some(acme));
+
+    // the form of a new line on the Subtasks page starts with the project of the open task and
+    // sends it before that task: the customer of the task goes before the project's
+    let globex = partner(&mut tx, "Globex").await;
+    for (customer, expected) in [(Value::Int(globex), globex), (Value::False, acme)] {
+        let open_task = obj([
+            ("id", Value::Bool(false)),
+            ("project_id", Value::Int(website)),
+            ("partner_id", customer),
+        ]);
+        let values = suggest_in(
+            &mut tx,
+            &[("default_project_id", Value::Int(website))],
+            vec![
+                ("project_id", Value::Int(website)),
+                ("parent_id", open_task),
+            ],
+            "",
+        )
+        .await;
+        assert_eq!(suggested_id(&values, "project_id"), Some(website));
+        assert_eq!(suggested_id(&values, "stage_id"), Some(website_stages[0]));
+        assert_eq!(suggested_id(&values, "partner_id"), Some(expected));
+    }
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }
