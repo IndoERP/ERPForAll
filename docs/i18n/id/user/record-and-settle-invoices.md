@@ -8,7 +8,7 @@ kind: "task"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "841c043ffcfded7e6733a58d3580760abf09d06f838ef8384dc7bd8a5f085206"
+source_hash: "406e67f79f5aea8a887c54d7d7816249bb114791100346d26b062e430a8f8d5d"
 models: []
 rpc: []
 spec_ids: []
@@ -32,7 +32,7 @@ Pastikan hal berikut sebelum mencatat transaksi AR/AP:
 ## Membuat dan Memposting Faktur Pelanggan
 
 1. Buka **Accounting → Customers → Invoices**. Strip dasbor di bagian atas menampilkan kartu ikon **Draft**, **Posted**, dan **Unpaid** lengkap dengan pemilih periode inline—klik kartu mana pun untuk menyaring seketika. Klik **+ New** untuk membuat faktur.
-2. Pilih **Customer**, periksa **Invoice Date**, **Payment Terms** (atau **Due Date**), **Journal**, dan **Currency** (jurnal, perusahaan, dan tanggal bawaan terisi otomatis).
+2. Pilih **Customer**, periksa **Invoice Date**, **Payment Terms** (atau **Due Date**), **Journal**, dan **Currency** (jurnal, perusahaan, dan tanggal bawaan terisi otomatis). Pelanggan dapat berupa kontak atau alamat penagihan suatu perusahaan. Faktur ditujukan kepada kontak tersebut, sedangkan nilai faktur dan pembayarannya tetap tercatat atas nama perusahaan.
 3. Pada tab **Invoice Lines**, klik **Add a line** untuk memilih **Product** (atau isi deskripsi), **Quantity**, **Unit Price**, **Discount (%)** bila ada, serta **Taxes** (misalnya `VAT 11% (Sales)`).
 4. Klik **Save** lalu tinjau **Untaxed Amount**, **Tax**, dan **Total**.
 5. Klik **Confirm** (atau **Post**). ERPForAll menerbitkan nomor faktur resmi (misalnya `INV/2026/00025`), memposting jurnal piutang serta pendapatan/pajak, dan menampilkan tombol **Send by Email** (dengan **Preview PDF**), **Register Payment**, serta **Credit Note**.
@@ -48,19 +48,28 @@ Anda dapat melunasi faktur atau tagihan pemasok sekaligus maupun dalam beberapa 
 2. Pilih **Journal** (seperti *Main Bank* atau *Petty Cash Box*), **Payment Method**, **Payment Date**, dan **Amount**:
    * **Pembayaran Parsial**: Masukkan nominal lebih kecil dari sisa tagihan (misalnya `$100.00` dari `$333.00`). ERPForAll menghitung **Payment Difference** (`$233.00`) dan otomatis memilih **Keep open** agar sisa piutang tetap terbuka.
    * **Penghapusan Selisih (Write-Off)**: Jika selisih merupakan biaya administrasi bank, pembulatan, atau potongan pelunasan cepat, pilih **Mark as fully paid** lalu tentukan akun dan keterangan write-off.
-3. Klik **Create Payment**.
+3. Klik **Pay**.
 4. Pada pembayaran parsial, **Amount Due** pada faktur langsung berkurang dan pembayaran tertaut di smart button **Payments**. Ulangi **Register Payment** untuk melunasi sisanya hingga status faktur menjadi **PAID** dengan Amount Due `$0.00`.
 
 ![Dialog Register Payment otomatis menghitung selisih pembayaran parsial agar Anda dapat membiarkan sisa terbuka atau menghapusnya.](../../../assets/user-manual/accounting/register-payment-partial.webp)
 
 ![Setelah lunas penuh, faktur menampilkan lencana PAID, Amount Due nol, dan tombol pintar Payments yang menautkan seluruh pembayaran.](../../../assets/user-manual/accounting/customer-invoice-paid.webp)
 
+**Dokumen mata uang asing** dilunasi dalam mata uang yang sama. Pembayaran USD 1.000 melunasi faktur USD 1.000 berapa pun kurs pada tanggal pembayaran. Jika kurs berubah sejak tanggal faktur, ERPForAll mencatat selisihnya dalam mata uang perusahaan ke **Exchange gain account** atau **Exchange loss account** melalui **Exchange difference journal**. Manajer akuntansi mengatur ketiganya di **Settings → Accounting → Company accounting**. Membatalkan pencocokan pembayaran juga membalik entri selisih kurs.
+
+<a id="block-payment"></a>
+### Menahan pembayaran selama pemeriksaan
+
+Klik **Block Payment** pada faktur, tagihan, atau nota kredit yang sudah diposting dan perlu diperiksa, misalnya jika tagihan melebihi jumlah barang yang diterima. **Payment Status** berubah menjadi **Blocked** dan **Register Payment** menolak pembayaran. Anda masih dapat menerbitkan nota kredit. **Amount Due** berkurang dan sisanya tetap ditahan. Manajer akuntansi mengklik **Release Payment** saat dokumen sudah boleh dibayar. Gunakan filter **Blocked for Payment** pada daftar faktur atau tagihan untuk menemukannya.
+
+Penahanan tidak menghentikan pembayaran yang sudah ada atau yang dibuat melalui **Payments** tanpa memilih tagihan. Periksa tagihan pemasok yang ditahan sebelum mencocokkan pembayaran secara manual.
+
 <a id="credit-notes"></a>
 ## Menerbitkan Nota Kredit dan Pengembalian (Refund)
 
 Buka faktur pelanggan atau tagihan pemasok yang sudah diposting, lalu pilih **Credit Note**. Isi alasan dan tanggal pembalikan, lalu pilih metode sesuai jenis koreksi.
 
-- **Partial Refund** membuka draf dengan sisa kuantitas dan harga yang masih dapat dikreditkan. Sisakan baris untuk barang atau jasa yang dikembalikan, sesuaikan kuantitasnya, lalu konfirmasi nota kredit.
+- **Partial Refund** membuka draf dengan sisa kuantitas dan harga yang masih dapat dikreditkan. Sisakan baris untuk barang atau jasa yang dikembalikan, sesuaikan kuantitasnya, lalu konfirmasi nota kredit. Jika dokumen awal memotong uang muka, kurangi **Unit Price** pada baris **Advance applied** dalam proporsi yang sama, atau hapus baris tersebut agar seluruh harga barang dikreditkan. Nota kredit terakhir mengambil sisa nilai persis, termasuk pembulatan pajak.
 - **Price Correction (No Returned Units)** mempertahankan jumlah unit yang sudah ditagih pada pesanan. Masukkan seluruh nilai koreksi untuk setiap baris di **Unit Price**. Biarkan **Quantity** dan **Discount** bernilai nol. Metode ini tidak berlaku untuk pajak tetap per unit.
 - **Full Refund** mengajukan pembalikan dan rekonsiliasi seluruh nilai dokumen asal. Jika nota kredit sebagian sudah diposting, gunakan **Partial Refund** untuk sisa nilainya.
 
@@ -74,7 +83,7 @@ Setelah persetujuan, sistem memeriksa kembali sisa kuantitas dan nominal saat po
 1. Buka **Accounting → Vendors → Bills** lalu klik **New** (atau buat draf tagihan langsung dari Pesanan Pembelian—lihat [Pembelian dan Penerimaan Barang](buy-and-receive.md)).
 2. Pilih **Vendor**, masukkan **Bill Date** dan nomor **Reference** faktur pemasok, serta periksa **Journal** dan **Accounting Date**.
 3. Tambahkan baris beban atau persediaan pada **Invoice Lines**, periksa pajak masukan dan totalnya, klik **Save**, lalu klik **Confirm** untuk memposting (menghasilkan nomor seperti `BILL/2026/11/0021`).
-4. Klik **Register Payment** saat melakukan pembayaran agar jurnal pengeluaran kas/bank tercatat dan status tagihan berubah menjadi **PAID**.
+4. Klik **Register Payment** saat melakukan pembayaran agar jurnal pengeluaran kas/bank tercatat dan status tagihan berubah menjadi **PAID**. Pembayaran ditujukan ke **Recipient Bank** yang tercantum pada tagihan. Anda dapat mengubahnya dalam dialog pembayaran. Jika beberapa tagihan dari pemasok yang sama mencantumkan rekening berbeda, sistem membuat satu pembayaran per rekening.
 
 ![Tagihan Pemasok yang sudah diposting mencatat kewajiban utang dan menyediakan aksi Register Payment serta retur pemasok.](../../../assets/user-manual/accounting/vendor-bill-posted.webp)
 
@@ -91,7 +100,7 @@ Beberapa otoritas pajak menerbitkan kurs sendiri, sering kali setiap minggu. Paj
 
 **Masukkan setiap kurs baru:** langkah ini dilakukan oleh akuntan. Buka **Accounting → More → Configuration → Tax Exchange Rates**, lalu klik **New**. Pilih **Currency**, masukkan nilai yang diterbitkan pada **Company Currency per Unit**, misalnya `16.300`, dan isi hari pertama berlakunya kurs pada **Valid From**. Kurs berlaku tujuh hari sejak hari pertamanya. Jika otoritas pajak memperpanjangnya, masukkan lagi dengan hari pertama yang baru.
 
-Kurs ini milik perusahaan induk, dan cabangnya ikut memakainya. Hanya administrator yang dapat memasukkan kurs pajak untuk semua perusahaan: mereka mengosongkan **Company**. Kurs milik perusahaan yang masih berlaku dipakai lebih dulu daripada kurs untuk semua perusahaan. Kurs biasa tetap diurus administrator di **Settings → Reference Data → Currencies**.
+Kurs ini milik perusahaan induk, dan cabangnya ikut memakainya. Hanya administrator yang dapat memasukkan kurs pajak untuk semua perusahaan: mereka mengosongkan **Company**. Kurs milik perusahaan yang masih berlaku dipakai lebih dulu daripada kurs untuk semua perusahaan. Manajer akuntansi memasukkan kurs biasa perusahaan di **Accounting → More → Configuration → Exchange Rates**. Kurs biasa untuk semua perusahaan tetap diurus administrator di **Settings → Reference Data → Currencies**.
 
 Faktur USD 1.000 dengan pajak 11%, kurs spot 16.500, dan kurs pajak 16.300 dibukukan sebagai berikut:
 
@@ -115,7 +124,7 @@ Pajak dalam mata uang perusahaan dihitung dan dibulatkan per baris. Mintalah kon
 <a id="batch-followups-recurring"></a>
 ## Pembayaran Massal, Penagihan (Follow-Up), dan Entri Berulang
 
-* **Batch Payments** (**Customers → Batch Payments** / **Vendors → Batch Payments**): Mengelompokkan beberapa pembayaran dari jurnal yang sama ke satu slip setoran atau batch transfer bank agar satu baris rekening koran dapat merekonsiliasi banyak faktur sekaligus.
+* **Batch Payments** (**Customers → Batch Payments** / **Vendors → Batch Payments**): Mengelompokkan beberapa pembayaran dari jurnal yang sama ke satu slip setoran atau batch transfer bank agar satu baris rekening koran dapat merekonsiliasi banyak faktur sekaligus. Buka tiap pembayaran dan pilih kelompok pembayaran yang masih berupa draf pada **Batch Payment**. Pembayaran melalui **Register Payment** langsung berstatus **Reconciled** dengan fakturnya dan masih bisa dimasukkan ke kelompok sampai dicocokkan dengan bank. **Cancel** pada draf pembayaran juga mengeluarkannya dari kelompok draf. Klik **Validate** pada kelompok pembayaran, lalu pilih kelompok tersebut di **Match Payment Batch** pada transaksi bank.
 * **Follow-up Reports** (**Customers → Follow-up Reports**): Memantau piutang pelanggan jatuh tempo berdasarkan tingkat penagihan (**Configuration → Follow-up Levels**) agar tim keuangan dapat menindaklanjuti secara sistematis.
 * **Recurring & Deferred Entries** (**Accounting → More → Accounting → Recurring & Deferred**): Mengotomatisasi pengakuan pendapatan berkala, amortisasi biaya dibayar di muka, atau jadwal jurnal berulang bulanan.
 

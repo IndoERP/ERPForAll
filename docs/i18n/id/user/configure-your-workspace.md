@@ -8,7 +8,7 @@ kind: "task"
 module: "base"
 version: "next"
 lang: "id"
-source_hash: "0a6025777fd62a16678e3a3ffc6d958246a92525c7851cae658f4e596aef23d8"
+source_hash: "24cac396b4d683d26f6a595276f5ee9cd3f182e63e85ba6c516092a9b3c88d05"
 models: []
 rpc: []
 spec_ids: []
@@ -49,7 +49,7 @@ Anda dapat membuka pengaturan dari aplikasi **Settings** atau langsung lewat **C
 Dari menu atas **Settings**, buka **Users & Companies**:
 
 1. **Users** (**Settings → Users & Companies → Users**): Membuat akun pengguna internal, menetapkan perusahaan yang diizinkan, perusahaan bawaan, serta peran akses per aplikasi (misalnya Accounting Read-Only vs Accountant, Purchase User vs Administrator, HR User vs Officer). Setiap pengguna baru juga mendapat kontak dengan nama dan alamat emailnya, yang tampil sebagai penulis pesannya.
-2. **Companies** (**Settings → Users & Companies → Companies**): Mengelola nama hukum, mata uang utama, alamat, NPWP/Tax ID, logo, dan hierarki induk/anak untuk struktur multi-perusahaan.
+2. **Companies** (**Settings → Users & Companies → Companies**): Mengelola nama hukum, mata uang utama, alamat, NPWP/Tax ID, logo, dan hierarki induk/anak untuk struktur multi-perusahaan. Perubahan nama perusahaan juga memperbarui nama kontak yang tercetak pada alamat dokumen. Periksa mata uang sebelum transaksi pertama. Setelah perusahaan atau cabangnya memiliki entri jurnal, termasuk draf, mata uang tidak bisa diubah. Buat perusahaan baru untuk pembukuan dalam mata uang lain.
 3. **Groups** (**Settings → Users & Companies → Groups**): Meninjau grup fitur seperti Pelacakan Lot & Nomor Seri, Budgeting & AVC, atau Konsolidasi Grup.
 4. **Preferensi Pribadi, Konfirmasi Identitas & Ubah Kata Sandi**:
    * Klik nama profil Anda di pojok kanan atas lalu pilih **My preferences** untuk mengganti bahasa antarmuka, tema terang/gelap/sistem, preferensi notifikasi, atau kata sandi.
@@ -103,7 +103,9 @@ Klik **Discuss** pada bilah navigasi atas (atau buka **Discuss** dari App Switch
 ### Mengirim Dokumen & Email Eksternal
 * **Email Eksternal dari Chatter**: Pengguna dengan hak tulis pada dokumen dapat mengklik **Email…** di Chatter, memilih kontak penerima atau mengetik alamat email, melampirkan berkas dari dokumen tersebut, lalu mengklik **Queue email**.
 * **Kirim Penawaran & Faktur via Email**: **Quotations** (draf/terkonfirmasi) dan **Customer Invoices** terposting menyediakan **Send by Email** yang otomatis melampirkan PDF dokumen terformat. Gunakan **Preview PDF** untuk memeriksa PDF persis sebelum masuk antrean kirim (jika dokumen diubah setelah pratinjau, buang draf lalu buka ulang agar PDF diperbarui).
-* **Template Email, SMTP Relay & Kesehatan Antrean**: Administrator mengatur relay SMTP per perusahaan, menyunting **Document Email Templates** (mendukung placeholder `{document}` dan `{total}` sesuai bahasa penerima), serta memantau status pengiriman atau mencoba ulang pesan melalui **Settings → Technical → Mail → Outgoing Email / Outgoing Mail Queue**.
+* **Mengirim RFQ dan pesanan pembelian**. Klik **Send by Email** pada RFQ atau pesanan yang sudah dikonfirmasi untuk mengirim dokumen beserta PDF kepada pemasok. RFQ berstatus **RFQ Sent** begitu email masuk antrean.
+* **Templat email, relay SMTP dan antrean**. Administrator dapat mengatur relay SMTP per perusahaan, menyunting **Document Email Templates** dalam bahasa penerima dengan `{document}` dan `{total}` (total beserta mata uangnya), memantau pengiriman atau mencoba ulang lewat **Settings → Technical → Mail → Outgoing Email / Outgoing Mail Queue**.
+* **Email yang belum tiba**. Periksa status setiap alamat di bawah pesan Anda dalam Chatter untuk mengetahui apakah email terkirim, tertunda, atau gagal. Setelah penolakan sementara, sistem mencoba lagi selama sekitar lima jam. Jika pesan gagal dikirim atau ada kemungkinan tidak sampai, Anda menerima aktivitas pada dokumen terkait dengan alasan dan langkah berikutnya.
 
 <a id="ai-workspace-safe-drafts"></a>
 ## Menggunakan AI Assistant, Canvas Studio, Saved Insights, dan Implementation Projects
