@@ -38,7 +38,7 @@ async fn offered(orm: &Orm, uid: i64, person: i64) -> (Value, Value) {
 }
 
 /// Save the dialog as `uid`; `options` are the boxes the person changed.
-async fn wizard(
+pub(super) async fn wizard(
     db: &TestDb,
     orm: &Orm,
     uid: i64,
@@ -60,7 +60,7 @@ async fn wizard(
 }
 
 /// Confirm a saved dialog as `uid` in its own transaction, like the web client: the message.
-async fn confirm(orm: &Orm, uid: i64, wizard: i64) -> erp_fields::Result<String> {
+pub(super) async fn confirm(orm: &Orm, uid: i64, wizard: i64) -> erp_fields::Result<String> {
     orm.run(erp_sdk::UserId::new(uid)?, Context::new(), async |tx| {
         let action: Value = records(tx, WIZARD, wizard)
             .call(tx, "action_register_departure", ())

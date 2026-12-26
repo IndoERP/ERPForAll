@@ -195,6 +195,103 @@ fn manager_in_another_company_leaves_review_to_hr_on_form_and_inbox() {
 }
 
 #[test]
+fn leave_of_a_team_goes_to_hr_when_the_manager_or_their_user_leaves() {
+    run(|| async {
+        let (db, orm) = installed("erp-suite-hr:hr_leave:v1", "hr_leave").await;
+        let (company, worker, officer, other, person) = attendance::people(&db, &orm).await;
+        let schedule = xid(&db, "hr_leave", "office_schedule").await;
+        let model = "hr.leave.request";
+        let begin = async |uid| orm.begin(erp_sdk::UserId::new(uid).unwrap()).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let row = tx
+            .query(
+                "SELECT e.id::bigint, u.id::bigint FROM hr_employee e, res_users u
+                  WHERE e.user_id=$1 AND u.login='att-admin'",
+                &[&other],
+            )
+            .await
+            .unwrap();
+        let (manager, admin): (i64, i64) = (row[0].get(0), row[0].get(1));
+        records(&tx, "hr.employee", person)
+            .write(
+                &mut tx,
+                RawVals::new()
+                    .set_cell("work_schedule_id", Cell::Id(schedule))
+                    .set_cell("parent_id", Cell::Id(manager)),
+            )
+            .await
+            .unwrap();
+        let kind = create(
+            &mut tx,
+            "hr.leave.type",
+            named("Family leave")
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("needs_balance", Cell::Bool(false)),
+        )
+        .await;
+        tx.commit().await.unwrap();
+        let submit = async |day| {
+            let mut tx = begin(worker).await;
+            let values = named("Family leave")
+                .set_cell("employee_id", Cell::Id(person))
+                .set_cell("type_id", Cell::Id(kind))
+                .set_cell("start_on", Cell::Date(date(2037, 1, day)))
+                .set_cell("end_on", Cell::Date(date(2037, 1, day)));
+            let id = create(&mut tx, model, values).await;
+            call(&mut tx, model, id, "action_submit").await.unwrap();
+            tx.commit().await.unwrap();
+            id
+        };
+        // HR approves when it is their turn: the answer.
+        let hr_approves = async |id| {
+            let mut tx = begin(officer).await;
+            let turn = cell(&mut tx, model, id, "may_review").await == Cell::Bool(true);
+            if turn {
+                call(&mut tx, model, id, "action_approve").await.unwrap();
+                assert_eq!(
+                    cell(&mut tx, model, id, "state").await,
+                    Cell::Str("approved".into())
+                );
+                tx.commit().await.unwrap();
+            }
+            turn
+        };
+        let account = async |active| {
+            let mut tx = begin(admin).await;
+            records(&tx, "res.users", other)
+                .write(
+                    &mut tx,
+                    RawVals::new().set_cell("active", Cell::Bool(active)),
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        };
+
+        let first = submit(5).await;
+        let second = submit(6).await;
+        assert!(!hr_approves(first).await, "the manager decides");
+        account(false).await;
+        assert!(hr_approves(first).await);
+        let while_archived = submit(7).await;
+        assert!(hr_approves(while_archived).await);
+        account(true).await;
+        assert!(!hr_approves(second).await, "the manager is back");
+
+        let dialog = departure::wizard(&db, &orm, admin, manager, &[]).await;
+        assert_eq!(
+            departure::confirm(&orm, admin, dialog).await.unwrap(),
+            "The employee is archived. The linked user is archived. One employee still has this person as the manager. Choose a new manager."
+        );
+        assert!(hr_approves(second).await);
+        let after = submit(8).await;
+        assert!(hr_approves(after).await);
+    });
+}
+
+#[test]
 fn assigned_leave_reviewer_follows_pending_requests_without_balance_access() {
     run(|| async {
         let (db, orm) = installed("erp-suite-hr:hr_leave:v1", "hr_leave").await;

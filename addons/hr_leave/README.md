@@ -4,7 +4,7 @@
 
 In [Advanced setup](../../docs/install.md#choose-your-starting-applications), select **Time Off** (`hr_leave`). For calendar availability and timesheet capacity, see [Workforce apps](../../docs/workforce.md).
 
-An internal user opens **Leave → My leave** to check available hours or start a request. Link the user to an active employee in the selected company. HR officers can submit on an employee’s behalf. An HR manager can set a **Leave reviewer** on an employee. With no assignment, the employee’s manager in the same company reviews the request. HR handles requests without a linked manager. A type requiring HR approval needs a different person to confirm the second step. Employees cannot approve their own requests.
+An internal user opens **Leave → My leave** to check available hours or start a request. Link the user to an active employee in the selected company. HR officers can submit on an employee’s behalf. An HR manager can set a **Leave reviewer** on an employee. With no assignment, the employee’s manager in the same company reviews the request. HR handles requests when there is no manager, when the manager has no user, and when the manager or their user is archived. A type requiring HR approval needs a different person to confirm the second step. Employees cannot approve their own requests.
 
 Changing the reviewer updates pending first steps in both the form and inbox. Completed decisions keep their original signers. A dedicated reviewer sees the pending request and its duration. The assignment gives no access to balances, allocations or the employee’s capacity. A leave type configured for HR first goes directly to HR.
 

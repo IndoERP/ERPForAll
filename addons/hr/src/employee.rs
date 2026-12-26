@@ -656,6 +656,7 @@ impl HrEmployee {
             || vals.contains("parent_id")
             || vals.contains("user_id")
             || vals.contains("company_id");
+        let archiving = vals.contains("active");
         let employees = this.as_records();
         let terms = ["contract_date_start", "contract_date_end", "wage"]
             .iter()
@@ -718,6 +719,8 @@ impl HrEmployee {
             let _: () = employees
                 .call(tx, "_refresh_document_reviewers", ())
                 .await?;
+        } else if archiving && saved {
+            review::reroute_teams(tx, this.env(), &employees.ids(), &[]).await?;
         }
         Ok(())
     }
