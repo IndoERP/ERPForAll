@@ -504,14 +504,22 @@ async fn late_cost(
     let opening = if row.try_get::<_, &str>(5).map_err(db)? == "opening" {
         let original = Method::parse(row.try_get::<_, &str>(6).map_err(db)?)?;
         if !matches!(mode, Method::MovingAverage | Method::Fifo)
-            || original != mode || d.landed_line.is_some() || ap_account.is_some()
+            || original != mode
+            || d.landed_line.is_some()
+            || ap_account.is_some()
         {
             return Err(Error::validation(
                 "Correct an opening directly on the original moving average or FIFO book.",
             ));
         }
-        Some(row.try_get::<_, Option<i64>>(4).map_err(db)?.or(p.opening_id)
-            .ok_or_else(|| Error::validation("Configure the opening inventory clearing account."))?)
+        Some(
+            row.try_get::<_, Option<i64>>(4)
+                .map_err(db)?
+                .or(p.opening_id)
+                .ok_or_else(|| {
+                    Error::validation("Configure the opening inventory clearing account.")
+                })?,
+        )
     } else {
         None
     };

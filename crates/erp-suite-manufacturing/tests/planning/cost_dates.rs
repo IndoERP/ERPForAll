@@ -231,7 +231,9 @@ fn correcting_an_opening_follows_both_stock_and_goods_already_sold() {
         for method in ["average", "fifo"] {
             let (_db, b, mut tx) = costed(method).await;
             b.on_hand(&mut tx, 100).await;
-            let opening = b.draft(&mut tx, "opening", b.f.today, 100, 100_000_000).await;
+            let opening = b
+                .draft(&mut tx, "opening", b.f.today, 100, 100_000_000)
+                .await;
             b.submit(&mut tx, &opening).await;
             b.approve(&mut tx, &opening).await;
             let row = tx.query(
@@ -241,20 +243,46 @@ fn correcting_an_opening_follows_both_stock_and_goods_already_sold() {
             let source: i64 = row.get(0);
             let clearing: i64 = row.get(1);
             b.sell(&mut tx, 10).await;
-            let correction = b.draft(&mut tx, "landed_cost", b.f.today, 0, -90_000_000).await;
-            correction.write(&mut tx, RawVals::new().set_cell("receipt_id", Cell::Id(source))).await.unwrap();
+            let correction = b
+                .draft(&mut tx, "landed_cost", b.f.today, 0, -90_000_000)
+                .await;
+            correction
+                .write(
+                    &mut tx,
+                    RawVals::new().set_cell("receipt_id", Cell::Id(source)),
+                )
+                .await
+                .unwrap();
             b.submit(&mut tx, &correction).await;
             b.approve(&mut tx, &correction).await;
             b.approve(&mut tx, &correction).await;
-            assert_eq!(b.pool(&mut tx).await, (whole(90),whole(9_000_000),b.f.today));
+            assert_eq!(
+                b.pool(&mut tx).await,
+                (whole(90), whole(9_000_000), b.f.today)
+            );
             assert_eq!(posted(&mut tx, b.cost).await, whole(1_000_000));
             assert_eq!(posted(&mut tx, clearing).await, whole(-10_000_000));
             b.sell(&mut tx, 1).await;
-            assert_eq!(b.pool(&mut tx).await, (whole(89),whole(8_900_000),b.f.today));
-            let excess = b.draft(&mut tx, "landed_cost", b.f.today, 0, -10_000_001).await;
-            excess.write(&mut tx, RawVals::new().set_cell("receipt_id", Cell::Id(source))).await.unwrap();
+            assert_eq!(
+                b.pool(&mut tx).await,
+                (whole(89), whole(8_900_000), b.f.today)
+            );
+            let excess = b
+                .draft(&mut tx, "landed_cost", b.f.today, 0, -10_000_001)
+                .await;
+            excess
+                .write(
+                    &mut tx,
+                    RawVals::new().set_cell("receipt_id", Cell::Id(source)),
+                )
+                .await
+                .unwrap();
             b.submit(&mut tx, &excess).await;
-            assert!(b.denied(&mut tx, &excess).await.contains("exceeds the original"));
+            assert!(
+                b.denied(&mut tx, &excess)
+                    .await
+                    .contains("exceeds the original")
+            );
         }
     });
 }
