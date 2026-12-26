@@ -751,7 +751,7 @@ async fn range_audit(
         ));
     }
     let today = row.env().context_today()?;
-    let reference = config.render(next, today.clamp(from, to), from)?;
+    let reference = config.render(next, today.clamp(from, to), from, today)?;
     check_names(tx, row.env(), &config, vec![reference]).await?;
     let key = format!(
         "base.sequence.{}.range.{}",
