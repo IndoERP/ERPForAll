@@ -326,17 +326,19 @@ impl EmployeePay {
 }
 /// The names of the employees in `domain` for a message, the first ten.
 async fn employee_names(tx: &mut Transaction, env: &Env, domain: Json) -> Result<Option<String>> {
-    let found = rows(tx, env, "hr.employee", domain, &["name"]).await?;
-    let mut names = found
+    let names = rows(tx, env, "hr.employee", domain, &["name"])
+        .await?
         .iter()
-        .take(10)
-        .map(|row| text(row, "name"))
-        .collect::<Result<Vec<_>>>()?
-        .join(", ");
-    if found.len() > 10 {
-        names.push_str(&format!(" and {} more", found.len() - 10));
+        .map(|row| text(row, "name").map(str::to_owned))
+        .collect::<Result<Vec<_>>>()?;
+    Ok((!names.is_empty()).then(|| listed(&names)))
+}
+fn listed(names: &[String]) -> String {
+    let mut text = names[..names.len().min(10)].join(", ");
+    if names.len() > 10 {
+        text.push_str(&format!(" and {} more", names.len() - 10));
     }
-    Ok((!found.is_empty()).then_some(names))
+    text
 }
 fn narrow(domain: &mut Json, condition: Json) -> Result<()> {
     domain
@@ -577,6 +579,7 @@ async fn load_contracts(
             .contract_values
             .insert(text(&row, "code")?.to_owned(), number(&row, "amount")?);
     }
+    let mut forgotten = BTreeMap::new();
     for row in tx
         .query(
             include_str!("work_hours.sql"),
@@ -586,20 +589,36 @@ async fn load_contracts(
     {
         let err = |e| Error::db(format!("Payroll time entries: {e}"));
         let contract: i64 = row.try_get(0).map_err(err)?;
-        if row.try_get::<_, bool>(4).map_err(err)? {
-            return Err(Error::validation(
-                "Close the open attendance before computing payroll.",
-            ));
-        }
-        let ctx = &mut pay[*by_contract
+        let index = *by_contract
             .get(&contract)
-            .ok_or_else(|| Error::invariant("Unexpected attendance contract."))?]
-        .ctx;
+            .ok_or_else(|| Error::invariant("Unexpected attendance contract."))?;
+        if let Some(since) = row.try_get::<_, Option<String>>(4).map_err(err)? {
+            forgotten.insert(pay[index].employee, since);
+        }
+        let ctx = &mut pay[index].ctx;
         ctx.worked_hours = row.try_get(1).map_err(err)?;
         ctx.worked_days = Decimal::from(row.try_get::<_, i64>(2).map_err(err)?);
         ctx.leave_hours = row.try_get(3).map_err(err)?;
         ctx.scheduled_hours = row.try_get(5).map_err(err)?;
         ctx.scheduled_days = Decimal::from(row.try_get::<_, i64>(6).map_err(err)?);
+    }
+    if !forgotten.is_empty() {
+        let who = json!([
+            ["id", "in", forgotten.keys().collect::<Vec<_>>()],
+            ["active", "in", [true, false]]
+        ]);
+        let names = rows(tx, run.env(), "hr.employee", who, &["id", "name"])
+            .await?
+            .iter()
+            .map(|row| {
+                let since = forgotten.get(&id(row, "id")?).map_or("", String::as_str);
+                Ok(format!("{} ({since})", text(row, "name")?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        return Err(Error::validation(format!(
+            "The check-out is missing on the attendance of these employees: {}. Correct it in Attendance Records before computing payroll.",
+            listed(&names)
+        )));
     }
     let mut by_employee = BTreeMap::<i64, Vec<usize>>::new();
     for (index, employee) in pay.iter().enumerate() {

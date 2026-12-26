@@ -28,17 +28,24 @@ WITH periods AS (
      WHERE t.minutes>0 GROUP BY t.id
 ), attendance_days AS (
     SELECT d.id,d.day,
-           sum(extract(epoch FROM least(a.check_out,d.utc_end)-greatest(a.check_in,d.utc_start))) AS seconds,
-           bool_or(a.check_out IS NULL) AS open
+           sum(extract(epoch FROM least(a.check_out,d.utc_end)-greatest(a.check_in,d.utc_start))) AS seconds
       FROM days d JOIN hr_attendance a ON a.company_id=$1 AND a.employee_id=d.employee_id AND a.voided IS NOT TRUE
-       AND a.check_in<d.utc_end AND (a.check_out IS NULL OR a.check_out>d.utc_start)
+       AND a.check_in<d.utc_end AND a.check_out>d.utc_start
      GROUP BY d.id,d.day
 ), attendance AS (
-    SELECT id,sum(seconds)/3600 AS hours,count(*) AS days,bool_or(open) AS open FROM attendance_days GROUP BY id
+    SELECT id,sum(seconds)/3600 AS hours,count(*) AS days FROM attendance_days GROUP BY id
+), forgotten AS (
+    -- A month can be paid before it ends, while people are at work: a running shift adds its hours
+    -- once it is closed. When the days of the batch are over, or when the shift is open for longer
+    -- than anybody works, its hours would be missing for good.
+    SELECT p.id,((a.check_in AT TIME ZONE 'UTC') AT TIME ZONE p.tz)::date::text AS since
+      FROM periods p JOIN hr_attendance a ON a.company_id=$1 AND a.employee_id=p.employee_id AND a.check_out IS NULL
+       AND a.check_in<((p.last+1)::timestamp AT TIME ZONE p.tz) AT TIME ZONE 'UTC'
+       AND (p.last<(now() AT TIME ZONE p.tz)::date OR a.check_in<(now() AT TIME ZONE 'UTC')-interval '16 hours')
 ), leave_hours AS (
     SELECT p.id,sum(extract(epoch FROM (s.end_at-s.start_at)))/3600 AS hours
       FROM periods p JOIN hr_leave_request r ON r.company_id=$1 AND r.employee_id=p.employee_id AND r.state='approved'
       JOIN hr_leave_slot s ON s.request_id=r.id AND s.day BETWEEN p.first AND p.last GROUP BY p.id
 )
-SELECT p.id,coalesce(a.hours,0)::numeric,coalesce(a.days,0)::bigint,coalesce(l.hours,0)::numeric,coalesce(a.open,false),coalesce(s.hours,0)::numeric,coalesce(s.days,0)::bigint
-  FROM periods p LEFT JOIN attendance a ON a.id=p.id LEFT JOIN leave_hours l ON l.id=p.id LEFT JOIN scheduled s ON s.id=p.id
+SELECT p.id,coalesce(a.hours,0)::numeric,coalesce(a.days,0)::bigint,coalesce(l.hours,0)::numeric,f.since,coalesce(s.hours,0)::numeric,coalesce(s.days,0)::bigint
+  FROM periods p LEFT JOIN attendance a ON a.id=p.id LEFT JOIN leave_hours l ON l.id=p.id LEFT JOIN scheduled s ON s.id=p.id LEFT JOIN forgotten f ON f.id=p.id
