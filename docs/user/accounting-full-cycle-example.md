@@ -60,7 +60,7 @@ This worked walkthrough demonstrates a full **Record-to-Report** accounting cycl
 <a id="step-3-ap-vendor-bill"></a>
 ## Step 3: Record and Settle a Vendor Bill (`BILL/2026/11/0021`)
 
-1. Open **Accounting → Vendors → Bills → New**, select `Baja Sentosa Abadi`, enter **Bill Date** and **Reference**, add `1` line @ `$200.00`, click **Save**, and **Confirm** (`BILL/2026/11/0021`).
+1. Open **Accounting → Vendors → Bills → New**, select `Baja Sentosa Abadi`, enter **Bill Date** and **Vendor Invoice Number**, add `1` line @ `$200.00`, click **Save**, and **Confirm** (`BILL/2026/11/0021`).
 2. Click **Register Payment**, pay `$200.00` from `Main Bank`, and confirm the bill updates to **PAID** with `$0.00` Amount Due.
 
 ![Posted Vendor Bill BILL/2026/11/0021 for Baja Sentosa Abadi ($200.00) ready for payment registration.](../assets/user-manual/accounting/vendor-bill-posted.webp)

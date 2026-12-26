@@ -714,7 +714,7 @@ fn opening_a_blank_invoice_then_selecting_a_customer_uses_the_customers_salesper
 }
 
 #[test]
-fn purchase_order_bill_carries_the_order_number() {
+fn purchase_order_bill_leaves_the_vendors_number_open() {
     run(async {
         let f = setup().await;
         let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
@@ -726,7 +726,7 @@ fn purchase_order_bill_carries_the_order_number() {
         let (order, bill) = vendor_bill(&f, &mut tx, details).await;
         let name = order.cell(&mut tx, "name").await.unwrap();
         assert_eq!(bill.cell(&mut tx, "invoice_origin").await.unwrap(), name);
-        assert_eq!(bill.cell(&mut tx, "ref").await.unwrap(), name);
+        assert_eq!(bill.cell(&mut tx, "ref").await.unwrap(), Cell::Null);
         assert_eq!(
             order.cell(&mut tx, "partner_ref").await.unwrap(),
             text("Vendor order 7")

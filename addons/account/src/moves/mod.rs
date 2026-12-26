@@ -67,6 +67,10 @@ pub(crate) const TEXT_LINE_TYPES: [&str; 3] = ["line_section", "line_subsection"
     check_company_auto = true,
     company_access = direct(field = "company_id", branch = "exact", empty = "deny"),
     owner_only_stored_fields = [],
+    indexes = [(
+        "_vendor_number",
+        "(company_id, lower(regexp_replace(ref, '\\s', '', 'g'))) WHERE ref IS NOT NULL AND move_type IN ('in_invoice', 'in_receipt')"
+    )],
     unique_indexes = [(
         "_full_reversal",
         "(full_reversal_of_id) WHERE full_reversal_of_id IS NOT NULL AND state <> 'cancel'",
@@ -716,6 +720,7 @@ impl AccountMove {
             vals.remove("name");
         }
         let records = this.as_records();
+        let renumbered = vals.contains("ref");
         let changes = crate::invoice::bank::write_bank_changes(tx, records, &vals).await?;
         if records.len() == 1 {
             if let Some(bank) = changes.assign.keys().next() {
@@ -766,6 +771,9 @@ impl AccountMove {
         }
         if lines_changed && !skip {
             check_balanced(tx, &this.ids()).await?;
+        }
+        if renumbered {
+            crate::invoice::post::refuse_repeated_numbers(tx, this.as_records()).await?;
         }
         Ok(())
     }

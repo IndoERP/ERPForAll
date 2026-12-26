@@ -79,7 +79,7 @@ Suppose only `6` of the `10` monitors arrive on the first truck:
 2. ERPForAll drafts a Vendor Bill linked via **`1 Purchase Orders`** with:
    * `10` units × `$50.00` = **`$500.00`**
    * **Purchase Match: `Matched`** (Ordered `10` = Received `10` = Billed `10` under Three-Way Matching).
-3. Enter the supplier's **Bill Date** (for example, `11/26/2026`), verify the invoice reference, and click **Confirm** to post **`BILL/2026/11/0022`**.
+3. Enter the supplier's **Bill Date** (for example, `11/26/2026`) and **Vendor Invoice Number**, and click **Confirm** to post **`BILL/2026/11/0022`**.
    * Accounting posts **Debit Inventory / Purchases `$500.00`** / **Credit Accounts Payable `$500.00`**.
    * Back on `PO00023`, **Billed Qty = `10`** and billing status becomes **Fully Billed**.
 
