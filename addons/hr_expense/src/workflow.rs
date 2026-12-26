@@ -18,6 +18,8 @@ const MANAGED: &[&str] = &[
     "exchange_factor",
     "settlement_ids",
     "expense_ids",
+    "company_currency_id",
+    "department_id",
 ];
 #[derive(Default)]
 struct Updating(bool);
@@ -320,8 +322,8 @@ impl Expense {
             }
             accounting::distribution(tx, r).await?;
             let currency = r.related(tx, "currency_id").await?;
-            let home = r.related(tx, "company_currency_id").await?;
             let company = r.related(tx, "company_id").await?;
+            let home = company.related(tx, "currency_id").await?;
             let Cell::Date(date) = r.cell(tx, "date").await? else {
                 return Err(Error::validation("Enter the receipt date."));
             };
