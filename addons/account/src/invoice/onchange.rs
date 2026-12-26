@@ -626,9 +626,10 @@ impl AccountMove {
         Ok(OnchangeResult::none())
     }
 
-    /// Live `onchange` when `journal_id` or `company_id` changes on a draft entry/invoice:
-    /// derives `currency_id` from the journal or falls back to the company currency so switching
-    /// journals never leaves `currency_id` unset.
+    /// Live `onchange` when `journal_id` or `company_id` changes on a draft entry/invoice: takes
+    /// the currency of the journal. A journal without one keeps the currency of the entry, because
+    /// no price is converted. Without either, and after a change of the company, it is the
+    /// company's currency.
     #[onchange("journal_id", "company_id")]
     async fn _onchange_journal_currency(
         this: &RecordSet<AccountMove>,
@@ -642,16 +643,26 @@ impl AccountMove {
         }
         let env = this.env();
         let mut currency = None;
+        let mut keep = env.context().contains("default_currency_id");
         if let Some(jid) = id_of(&entry.cell(tx, "journal_id").await?, "journal_id")? {
             let jrec = env.records("account.journal")?.browse([jid])?;
             currency = id_of(&jrec.cell(tx, "currency_id").await?, "currency_id")?;
-            if id_of(&entry.cell(tx, "company_id").await?, "company_id")?.is_none()
-                && let Some(jcomp) = id_of(&jrec.cell(tx, "company_id").await?, "company_id")?
-            {
-                entry
-                    .write_base(tx, RawVals::new().set_cell("company_id", Cell::Id(jcomp)))
-                    .await?;
+            let company = id_of(&entry.cell(tx, "company_id").await?, "company_id")?;
+            if let Some(jcomp) = id_of(&jrec.cell(tx, "company_id").await?, "company_id")? {
+                if let Some(company) = company {
+                    // a journal of another company is left from before the company changed
+                    keep |= super::company_line(tx, env, company)
+                        .await?
+                        .contains(&jcomp);
+                } else {
+                    entry
+                        .write_base(tx, RawVals::new().set_cell("company_id", Cell::Id(jcomp)))
+                        .await?;
+                }
             }
+        }
+        if currency.is_none() && keep {
+            currency = id_of(&entry.cell(tx, "currency_id").await?, "currency_id")?;
         }
         if currency.is_none() {
             let company = match id_of(&entry.cell(tx, "company_id").await?, "company_id")? {
