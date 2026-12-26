@@ -194,6 +194,7 @@ pub async fn check(tx: &mut Transaction, currency: i64) {
             departed_employees_are_paid_until_the_last_day(tx, &office, &leaver, &colleague).await;
             a_new_contract_stays_on_the_payroll(tx, &office).await;
             a_partial_month_is_paid_in_whole_rupiah(tx, &office).await;
+            the_bank_file_names_everybody_it_leaves_out(tx, &office).await;
             Err::<(), _>(Error::user("undo the payroll office"))
         })
         .await
@@ -440,4 +441,92 @@ async fn a_partial_month_is_paid_in_whole_rupiah(tx: &mut Transaction, office: &
         assert_eq!(total, Cell::Decimal(Decimal::from(15_666_667)));
         assert_eq!(same, content);
     }
+}
+
+/// One employee to recover money from and one without a bank channel do not stop the file of the
+/// others: the dialog names both with their amounts. Finance completes the missing channel once,
+/// and can then pay only that employee.
+async fn the_bank_file_names_everybody_it_leaves_out(tx: &mut Transaction, office: &Office) {
+    let account = |vals: RawVals, number: &str| {
+        vals.set_cell("bank_account_number", Cell::Str(number.into()))
+            .set_cell("payroll_bank_channel", Cell::Str("mandiri".into()))
+            .set_cell("payroll_bank_code", Cell::Str("008".into()))
+    };
+    let batch = office
+        .batch(tx, "adjustment", day(12, 1), day(12, 31))
+        .await;
+    let mut people = Vec::new();
+    for (name, number, amount) in [
+        ("Overpaid", Some("003333333333"), -500_000),
+        ("Underpaid", Some("004444444444"), 300_000),
+        ("New hire", None, 200_000),
+    ] {
+        let mut vals = named(name, office.company);
+        if let Some(number) = number {
+            vals = account(vals, number);
+        }
+        let person = create(tx, "hr.employee", vals).await;
+        office
+            .contract(tx, &person, day(1, 1), None, 1_000_000)
+            .await;
+        office.input(tx, &batch, &person, amount).await;
+        people.push(person);
+    }
+    compute(tx, &batch).await;
+    batch.call::<_, ()>(tx, "action_approve", ()).await.unwrap();
+
+    let dialog = bank_file(tx, &batch, "mandiri").await;
+    let (recipients, total, content) = generate(tx, &dialog).await;
+    assert_eq!(recipients, Cell::Int(1));
+    assert_eq!(total, Cell::Decimal(Decimal::from(300_000)));
+    assert!(content.contains("004444444444,Underpaid,"), "{content}");
+    assert_eq!(
+        dialog.cell(tx, "left_out").await.unwrap(),
+        Cell::Str(
+            "Overpaid: -500000 (to recover from the employee)\nNew hire: 200000 (no bank channel)"
+                .into()
+        )
+    );
+
+    let new_hire = Cell::Id(people[2].int().unwrap());
+    let details = |number: &str| {
+        RawVals::new()
+            .set_cell("confirm_missing", Cell::Bool(true))
+            .set_cell("beneficiary_employee_id", new_hire.clone())
+            .set_cell("beneficiary_channel", Cell::Str("mandiri".into()))
+            .set_cell("beneficiary_name", Cell::Str("New hire".into()))
+            .set_cell("beneficiary_bank", Cell::Str("008".into()))
+            .set_cell("beneficiary_account", Cell::Str(number.into()))
+            .set_cell("only_employee_id", new_hire.clone())
+    };
+    dialog.write(tx, details("005555555555")).await.unwrap();
+    for _ in 0..2 {
+        dialog
+            .call::<_, Value>(tx, "action_confirm_beneficiary", ())
+            .await
+            .unwrap();
+    }
+    let (recipients, total, content) = generate(tx, &dialog).await;
+    assert_eq!(recipients, Cell::Int(1));
+    assert_eq!(total, Cell::Decimal(Decimal::from(200_000)));
+    assert!(content.contains("005555555555,New hire,"), "{content}");
+    assert_eq!(dialog.cell(tx, "left_out").await.unwrap(), Cell::Null);
+
+    dialog.write(tx, details("006666666666")).await.unwrap();
+    let error = tx
+        .savepoint(async |tx| {
+            dialog
+                .call::<_, Value>(tx, "action_confirm_beneficiary", ())
+                .await
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("already frozen"), "{error}");
+    dialog
+        .write(tx, RawVals::new().set_cell("only_employee_id", Cell::Null))
+        .await
+        .unwrap();
+    let (recipients, total, _) = generate(tx, &dialog).await;
+    assert_eq!(recipients, Cell::Int(2));
+    assert_eq!(total, Cell::Decimal(Decimal::from(500_000)));
 }

@@ -29,6 +29,8 @@ struct Wizard {
     debit_account: Option<Arc<str>>,
     #[field(char, string = "CUZ File ID")]
     file_id: Option<Arc<str>>,
+    #[field(many2one, comodel = "hr.employee", string = "Only this employee")]
+    only_employee_id: Option<RecId>,
     #[field(boolean, string = "Confirm a missing beneficiary")]
     confirm_missing: bool,
     #[field(many2one, comodel = "hr.employee", string = "Employee to confirm")]
@@ -45,6 +47,8 @@ struct Wizard {
     recipients: i32,
     #[field(float, digits = 0, readonly = true, string = "Total IDR")]
     total: Decimal,
+    #[field(text, readonly = true, string = "Not in this file (IDR)")]
+    left_out: Option<Arc<str>>,
     #[field(char, readonly = true)]
     filename: Option<Arc<str>>,
     #[field(binary, readonly = true, string = "Bank file")]
@@ -84,7 +88,7 @@ async fn input(tx: &mut Transaction, wizard: &Records, field: &str) -> Result<St
 
 #[derive(Default)]
 struct Generating(bool);
-const OUTPUTS: [&str; 4] = ["recipients", "total", "filename", "content"];
+const OUTPUTS: [&str; 5] = ["recipients", "total", "left_out", "filename", "content"];
 #[methods(Wizard, addon = "l10n_id_hr_payroll_bank")]
 impl Wizard {
     #[method(override)]
@@ -153,7 +157,11 @@ impl Wizard {
             Cell::Str(s) => s,
             _ => Arc::from(""),
         };
-        let payments = payments(tx, &run, &key).await?;
+        let only = match r.cell(tx, "only_employee_id").await? {
+            Cell::Id(id) => Some(id),
+            _ => None,
+        };
+        let (payments, left_out) = payments(tx, &run, &key, only).await?;
         let (data, total) = render(channel, date, &file_id, &source, &payments)?;
         let name = format!("{}-{}-{}.{}", key, run.int()?, date, channel.extension());
         tx.extension::<Generating>().0 = true;
@@ -169,6 +177,14 @@ impl Wizard {
                         ),
                     )
                     .set_cell("total", Cell::Decimal(total))
+                    .set_cell(
+                        "left_out",
+                        if left_out.is_empty() {
+                            Cell::Null
+                        } else {
+                            Cell::Str(left_out.join("\n").into())
+                        },
+                    )
                     .set_cell("filename", Cell::Str(name.into()))
                     .set_cell("content", Cell::Bytes(data.into())),
             )

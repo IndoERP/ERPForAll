@@ -76,14 +76,17 @@ impl Beneficiary {
     }
     #[method(override)]
     async fn write(
-        _this: &RecordSet<Beneficiary>,
-        _tx: &mut Transaction,
-        _vals: RawVals,
-        _sup: Super,
+        this: &RecordSet<Beneficiary>,
+        tx: &mut Transaction,
+        vals: RawVals,
+        sup: Super,
     ) -> Result<()> {
-        Err(Error::validation(
-            "Approved payment destinations are immutable.",
-        ))
+        if !tx.extension::<Capturing>().0 {
+            return Err(Error::validation(
+                "Approved payment destinations are immutable.",
+            ));
+        }
+        sup.call(tx, this.as_records(), (vals,)).await
     }
     #[method(override)]
     async fn unlink(
@@ -343,30 +346,60 @@ async fn frozen(
     Ok(result)
 }
 
+fn channel_label(channel: &str) -> &str {
+    match channel {
+        "bsi" => "BSI CUZ",
+        "mandiri" => "Mandiri Kopra",
+        _ => "no bank channel",
+    }
+}
+
+/// The payments of `channel`, or only the one of `only`, and one line for each employee of the
+/// batch who is not in the file, with the amount.
 pub(super) async fn payments(
     tx: &mut Transaction,
     run: &Records,
     channel: &str,
-) -> Result<Vec<Payment>> {
-    let totals = employee_totals(tx, run, None).await?;
-    let mut destinations = frozen(tx, run, None).await?;
+    only: Option<i64>,
+) -> Result<(Vec<Payment>, Vec<String>)> {
+    let totals = employee_totals(tx, run, only).await?;
+    let mut destinations = frozen(tx, run, only).await?;
+    let mut names = BTreeMap::new();
+    for row in run
+        .env()
+        .records("hr.employee")?
+        .browse(totals.keys().copied())?
+        .read_with(tx, &["id", "name"], Load::Raw)
+        .await?
+    {
+        names.insert(key(&row, "id")?, string(&row, "name"));
+    }
     let mut payments = Vec::new();
+    let mut left_out = Vec::new();
     // Slips computed before payroll rounded to whole rupiah can still have a fraction.
     let rupiah = Increment::new(Decimal::ONE)?;
     for (employee, amount) in totals {
         let amount = rupiah.quantize(amount, RoundingMode::HalfAwayFromZero)?;
+        let name = names.get(&employee).map_or("", String::as_str);
+        if amount.is_sign_negative() {
+            left_out.push(format!(
+                "{name}: {} (to recover from the employee)",
+                amount.normalize()
+            ));
+            continue;
+        }
         let destination = destinations.remove(&employee).ok_or_else(|| {
             Error::validation(format!(
-                "Confirm the missing beneficiary for employee {employee} in this payroll batch."
+                "Confirm the missing beneficiary for {name} in this payroll batch."
             ))
         })?;
         if destination.channel != channel {
+            left_out.push(format!(
+                "{name}: {} ({})",
+                amount.normalize(),
+                channel_label(&destination.channel)
+            ));
             continue;
-        }
-        if amount.is_sign_negative() {
-            return Err(Error::validation(format!(
-                "Resolve negative net pay for employee {employee} before preparing the bank file."
-            )));
         }
         payments.push(Payment {
             name: destination.name,
@@ -376,7 +409,7 @@ pub(super) async fn payments(
             reference: format!("PAY-{}-{employee}", run.int()?),
         });
     }
-    Ok(payments)
+    Ok((payments, left_out))
 }
 
 pub(super) async fn confirm(
@@ -392,14 +425,16 @@ pub(super) async fn confirm(
             "Choose a payable employee in this approved payroll batch.",
         ));
     }
-    if let Some(existing) = frozen(tx, run, Some(id)).await?.get(&id) {
-        return if existing == &destination {
-            Ok(())
-        } else {
-            Err(Error::validation(
+    let existing = frozen(tx, run, Some(id)).await?.remove(&id);
+    if let Some(existing) = &existing {
+        if existing == &destination {
+            return Ok(());
+        }
+        if existing.channel != "none" {
+            return Err(Error::validation(
                 "The approved payment destination is already frozen.",
-            ))
-        };
+            ));
+        }
     }
     employee.check_access(tx, Operation::Read).await?;
     if employee.related(tx, "company_id").await?.int()?
@@ -407,5 +442,21 @@ pub(super) async fn confirm(
     {
         return Err(Error::validation("Employee and payroll companies differ."));
     }
-    store(tx, run, vec![destination.values(run.int()?, id)]).await
+    let values = destination.values(run.int()?, id);
+    if existing.is_none() {
+        return store(tx, run, vec![values]).await;
+    }
+    // The employee was approved without a bank channel. Finance completes it once; the row keeps
+    // the user and the time of this only change.
+    let row = run
+        .env()
+        .without_default_overrides()
+        .sudo(true)
+        .records("hr.payroll.bank.beneficiary")?
+        .search(tx, &selection(run, Some(id))?)
+        .await?;
+    tx.extension::<Capturing>().0 = true;
+    let result = row.write(tx, values).await;
+    tx.extension::<Capturing>().0 = false;
+    result
 }
