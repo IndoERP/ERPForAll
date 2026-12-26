@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Email campaigns run by ordinary campaign operators, with the real policy, queue and outbox and
-//! a relay that the test switches.
+//! Email campaigns run by ordinary campaign operators and emails of single documents, with the real
+//! policy, queue and outbox and a relay that the test switches.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -20,8 +20,10 @@ use std::sync::{Arc, Mutex};
 use erp_addon_mail::outgoing::{Delivery, Envelope, PreparedSender, Transport, TransportService};
 use erp_modules::{AddonIndex, InitOptions, ModuleName, ModuleSystem};
 use erp_orm::jobs::{JobRunner, StepArgs, StepOutcome};
-use erp_orm::{BeginOptions, Context, GenerationAttachment, Orm, Records, SUPERUSER_ID, UserId};
-use erp_sdk::{BoxFuture, Cell, DateTime, Error, RawVals, Result, Transaction, Value};
+use erp_orm::{
+    BeginOptions, Command, Context, GenerationAttachment, Orm, Records, SUPERUSER_ID, UserId,
+};
+use erp_sdk::{BoxFuture, Cell, DateTime, Error, RawVals, RecId, Result, Transaction, Value};
 use erp_testkit::{TemplateDb, TestDb};
 use serde_json::json;
 
@@ -29,6 +31,8 @@ use serde_json::json;
 enum Mode {
     Unconfigured,
     Refuse,
+    Busy,
+    Silent,
     Accept,
 }
 
@@ -40,10 +44,11 @@ struct Relay {
 impl Transport for Relay {
     fn prepare<'a>(
         &'a self,
-        _tx: &'a mut Transaction,
-        _company: i64,
+        tx: &'a mut Transaction,
+        company: i64,
     ) -> BoxFuture<'a, Result<Box<dyn PreparedSender>>> {
         Box::pin(async move {
+            assert_eq!(tx.env().company_id()?, Some(company));
             let mode = *self.mode.lock().unwrap();
             if matches!(mode, Mode::Unconfigured) {
                 return Err(Error::validation("No relay for this company."));
@@ -58,21 +63,28 @@ struct Sender(Mode, Arc<Mutex<Vec<Envelope>>>);
 impl PreparedSender for Sender {
     fn send(self: Box<Self>, email: Envelope) -> BoxFuture<'static, Delivery> {
         Box::pin(async move {
-            if matches!(self.0, Mode::Refuse) {
-                return Delivery::Permanent("The relay refused the sender address.");
+            match self.0 {
+                Mode::Refuse => Delivery::Permanent("The relay refused the sender address."),
+                Mode::Busy => Delivery::Temporary("The mailbox is busy."),
+                Mode::Silent => Delivery::Uncertain("The relay did not answer."),
+                Mode::Accept | Mode::Unconfigured => {
+                    self.1.lock().unwrap().push(email);
+                    Delivery::Accepted
+                }
             }
-            self.1.lock().unwrap().push(email);
-            Delivery::Accepted
         })
     }
 }
 
-/// A company with two campaign operators and a website account.
+/// A company with two campaign operators and a website account. The administrator works in a
+/// second company as well.
 struct World {
     db: TestDb,
     orm: Orm,
     relay: Arc<Relay>,
     company: i64,
+    second: i64,
+    admin: i64,
     author: i64,
     colleague: i64,
     website: i64,
@@ -151,7 +163,32 @@ impl World {
             .await
             .unwrap();
         let company = number(&mut tx, "SELECT min(id)::bigint FROM res_company", 0).await;
-        report_access::admin(&mut tx, company).await;
+        let admin = report_access::admin(&mut tx, company).await;
+        let currency = number(
+            &mut tx,
+            "SELECT currency_id::bigint FROM res_company WHERE id=$1::bigint",
+            company,
+        )
+        .await;
+        let second = create(
+            &mut tx,
+            "res.company",
+            vec![vals(&[
+                ("name", Cell::Str("Second company".into())),
+                ("currency_id", Cell::Id(currency)),
+            ])],
+        )
+        .await[0];
+        open(&tx, "res.users", admin)
+            .write(
+                &mut tx,
+                RawVals::new().set_commands(
+                    "company_ids",
+                    [Command::link(RecId::from_real(second).unwrap())],
+                ),
+            )
+            .await
+            .unwrap();
         let marketer = [("mass_mailing", "group_marketer")];
         let author = report_access::user(&mut tx, "author", company, &marketer).await;
         let colleague = report_access::user(&mut tx, "colleague", company, &marketer).await;
@@ -188,6 +225,8 @@ impl World {
             orm,
             relay,
             company,
+            second,
+            admin,
             author,
             colleague,
             website,
@@ -219,6 +258,69 @@ impl World {
 
     fn sent(&self) -> Vec<Envelope> {
         std::mem::take(&mut *self.relay.sent.lock().unwrap())
+    }
+
+    /// The administrator with `companies` selected, the current one first.
+    async fn office(&self, companies: &[i64]) -> Transaction {
+        let selected = Value::list(companies.iter().map(|id| Value::Int(*id)));
+        erp_testkit::begin_audited_fixture_with(
+            &self.orm,
+            BeginOptions::new(UserId::new(self.admin).unwrap())
+                .context(Context::from_pairs([("allowed_company_ids", selected)])),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Email a contact of the second company from its chatter while the first one is current.
+    /// Returns the delivery.
+    async fn email(&self, contact: i64, subject: &str) -> i64 {
+        let mut tx = self.office(&[self.company, self.second]).await;
+        let draft = create(
+            &mut tx,
+            "mail.external.compose",
+            vec![vals(&[
+                ("model", Cell::Str("res.partner".into())),
+                ("res_id", Cell::Id(contact)),
+                ("email_to", Cell::Str("customer@example.test".into())),
+                ("subject", Cell::Str(subject.into())),
+                ("body", Cell::Str("See our offer.".into())),
+            ])],
+        )
+        .await[0];
+        open(&tx, "mail.external.compose", draft)
+            .call::<(), Value>(&mut tx, "action_send_email", ())
+            .await
+            .unwrap();
+        let id = number(&mut tx, "SELECT max(id)::bigint FROM mail_outgoing", 0).await;
+        tx.commit().await.unwrap();
+        id
+    }
+
+    /// The state of a delivery and the open notes on `contact`: assignee, summary and note.
+    async fn told(&self, delivery: i64, contact: i64) -> (String, Vec<(i64, String, String)>) {
+        let mut tx = self.begin(self.author).await;
+        let state = tx
+            .query(
+                "SELECT state::text FROM mail_outgoing WHERE id=$1::bigint",
+                &[&delivery],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let notes = tx
+            .query(
+                "SELECT user_id::bigint,summary::text,note::text FROM mail_activity
+                  WHERE res_model='res.partner' AND res_id=$1::bigint AND active ORDER BY id",
+                &[&contact],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect();
+        tx.rollback().await.unwrap();
+        (state, notes)
     }
 
     fn runner(&self) -> JobRunner {
@@ -858,5 +960,135 @@ fn consent_keeps_the_latest_decision_and_events_count_on_the_company_day() {
             1
         );
         world.db.cleanup().await.unwrap();
+    });
+}
+
+#[test]
+fn the_sender_of_a_document_email_hears_that_it_did_not_arrive() {
+    run(async {
+        let world = World::new().await;
+        let mut tx = world.office(&[world.second]).await;
+        let contact = create(
+            &mut tx,
+            "res.partner",
+            vec![vals(&[
+                ("name", Cell::Str("Customer".into())),
+                ("company_id", Cell::Id(world.second)),
+            ])],
+        )
+        .await[0];
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // Refused for good: one note for the sender, also after the same email failed again.
+        world.relay(Mode::Refuse);
+        let failed = "Email \"Offer 7\" to customer@example.test was not delivered";
+        let mut last = 0;
+        for _ in 0..2 {
+            last = world.email(contact, "Offer 7").await;
+            world.work().await;
+            let (state, notes) = world.told(last, contact).await;
+            assert_eq!(state, "failed");
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert_eq!((notes[0].0, notes[0].1.as_str()), (world.admin, failed));
+            assert!(
+                notes[0]
+                    .2
+                    .starts_with("The relay refused the sender address.\n"),
+                "{notes:?}"
+            );
+            assert!(notes[0].2.contains("send the document again"), "{notes:?}");
+        }
+
+        // The administrator repairs the cause and sends it again with the first company current.
+        world.relay(Mode::Accept);
+        let mut tx = world.office(&[world.company, world.second]).await;
+        open(&tx, "mail.outgoing", last)
+            .call::<(), bool>(&mut tx, "action_retry", ())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        world.work().await;
+        assert_eq!(
+            world.told(last, contact).await,
+            ("accepted".to_owned(), vec![])
+        );
+        assert_eq!(world.sent().len(), 1);
+
+        // No answer after the content was sent: it may have arrived.
+        world.relay(Mode::Silent);
+        let silent = world.email(contact, "Offer 8").await;
+        world.work().await;
+        let (state, notes) = world.told(silent, contact).await;
+        assert_eq!(state, "uncertain");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(
+            notes[0].1,
+            "Email \"Offer 8\" to customer@example.test may not have arrived"
+        );
+
+        // A busy relay is asked again for hours; only the last refusal is told.
+        world.relay(Mode::Busy);
+        let busy = world.email(contact, "Offer 9").await;
+        for (made, wait) in [(0, 30), (1, 60), (7, 3600), (10, 3600), (11, 0)] {
+            let mut tx = world.begin(world.author).await;
+            tx.execute(
+                "UPDATE mail_outgoing SET attempts=$2::integer WHERE id=$1::bigint",
+                &[&busy, &made],
+            )
+            .await
+            .unwrap();
+            tx.execute(
+                "UPDATE erp_job SET run_after=clock_timestamp() WHERE state='ready'",
+                &[],
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            drop(tx);
+            world.work().await;
+            let (state, notes) = world.told(busy, contact).await;
+            if wait == 0 {
+                assert_eq!(state, "failed");
+                assert_eq!(notes.len(), 2);
+                assert!(notes[1].2.starts_with("The mailbox is busy."));
+                continue;
+            }
+            assert_eq!((state.as_str(), notes.len()), ("pending", 1));
+            let left = world
+                .count(
+                    "SELECT round(extract(epoch FROM j.run_after-clock_timestamp()))::bigint
+                       FROM erp_job j JOIN mail_outgoing m ON m.job_uuid::uuid=j.job_uuid
+                      WHERE m.id=$1::bigint",
+                    busy,
+                )
+                .await;
+            assert!((wait - 10..=wait).contains(&left), "{made}: {left}");
+        }
+
+        // A job that is gone is noticed by the server; it tells the sender once.
+        world.relay(Mode::Accept);
+        let lost = world.email(contact, "Offer 10").await;
+        for _ in 0..2 {
+            let mut tx = erp_testkit::begin_audited_fixture(&world.orm, SUPERUSER_ID)
+                .await
+                .unwrap();
+            tx.execute(
+                "DELETE FROM erp_job j USING mail_outgoing m
+                  WHERE m.id=$1::bigint AND j.job_uuid=m.job_uuid::uuid",
+                &[&lost],
+            )
+            .await
+            .unwrap();
+            erp_addon_mail::outgoing::recover_stopped(&mut tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            drop(tx);
+            let (state, notes) = world.told(lost, contact).await;
+            assert_eq!((state.as_str(), notes.len()), ("failed", 3));
+            assert_eq!(notes[2].0, world.admin);
+        }
     });
 }

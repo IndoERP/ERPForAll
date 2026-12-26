@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Explicitly authorized external email. Each frozen message has one durable job per recipient.
 
+mod notice;
 mod worker;
+pub use notice::recover_stopped;
 pub(crate) use worker::link_kind;
 pub use worker::{Delivery, Envelope, PreparedSender, Transport, TransportService};
 

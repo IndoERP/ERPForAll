@@ -10,6 +10,15 @@ use erp_sdk::{BoxFuture, Operation};
 use std::sync::Mutex;
 use std::time::Duration;
 
+/// Attempts until a temporary refusal is final. With [`retry_wait`] they span five hours, so a
+/// relay that restarts, limits its rate or asks for a later attempt still gets the email.
+const MAX_ATTEMPTS: i32 = 12;
+
+/// The wait after a temporary refusal of `attempt`: 30 seconds, doubled up to an hour.
+fn retry_wait(attempt: i32) -> Duration {
+    Duration::from_secs((30u64 << (attempt - 1).clamp(0, 7)).min(3600))
+}
+
 pub struct Envelope {
     pub recipient: String,
     pub reply_to: Option<String>,
@@ -191,6 +200,9 @@ async fn record_result(
                 .await?;
         }
     }
+    if state != "pending" {
+        super::notice::tell_sender(tx, id).await?;
+    }
     Ok(())
 }
 
@@ -246,7 +258,7 @@ impl JobHandler for SendExternal {
                 Delivery::Accepted => ("accepted", None),
                 Delivery::Uncertain(reason) => ("uncertain", Some(reason)),
                 Delivery::Permanent(reason) => ("failed", Some(reason)),
-                Delivery::Temporary(reason) if attempt >= 5 => ("failed", Some(reason)),
+                Delivery::Temporary(reason) if attempt >= MAX_ATTEMPTS => ("failed", Some(reason)),
                 Delivery::Temporary(reason) => ("pending", Some(reason)),
             };
             ctx.chunk(move |tx| {
@@ -261,8 +273,7 @@ impl JobHandler for SendExternal {
             })
             .await?;
             if state == "pending" {
-                let seconds = 30u64 << (attempt - 1).clamp(0, 4);
-                return Ok(RunOutcome::RescheduleAfter(Duration::from_secs(seconds)));
+                return Ok(RunOutcome::RescheduleAfter(retry_wait(attempt)));
             }
             Ok(RunOutcome::Done)
         })
