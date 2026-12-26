@@ -492,7 +492,12 @@ async fn process_book(
 
 /// The last issue is the most recent carrying cost of an empty pool. A later
 /// catalog edit must not change the value of units rediscovered in this warehouse.
-async fn empty_pool_gain_cost(env: &Env, tx: &mut Transaction, unit: Unit, date: Date) -> Result<Decimal> {
+async fn empty_pool_gain_cost(
+    env: &Env,
+    tx: &mut Transaction,
+    unit: Unit,
+    date: Date,
+) -> Result<Decimal> {
     let history = tx.query(
         "SELECT value, quantity FROM stock_cost_distribution
          WHERE company_id=$1 AND book_id=$2 AND product_id=$3 AND cost_site_id IS NOT DISTINCT FROM $4
