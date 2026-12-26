@@ -10,7 +10,9 @@ mod work_statement;
 use crate::{Ticket, workflow};
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{Value as Json, json};
-use erp_sdk::{Context, Operation, PrincipalKind, ValueMap, client_actions::ClientActionDecl};
+use erp_sdk::{
+    Context, ErrorKind, Operation, PrincipalKind, ValueMap, client_actions::ClientActionDecl,
+};
 
 const AGENT: &str = "helpdesk.group_helpdesk_agent";
 const MAX_BODY: usize = 64 * 1024;
@@ -676,10 +678,12 @@ impl Ticket {
 }
 
 async fn readable_ticket(tx: &mut Transaction, env: &Env, id: i64) -> Result<Records> {
-    if tx.has_group(env, AGENT).await? {
-        agent_ticket(tx, env, id, Operation::Read).await
-    } else {
-        let customer = Customer::identify(tx, env).await?;
-        customer.ticket(tx, id).await.map(|(ticket, _)| ticket)
+    match agent_ticket(tx, env, id, Operation::Read).await {
+        // An agent can also be the reporter of a ticket that only its team's members read.
+        Err(refused) if refused.kind() == ErrorKind::Access => {
+            let customer = Customer::identify(tx, env).await?;
+            customer.ticket(tx, id).await.map(|(ticket, _)| ticket)
+        }
+        found => found,
     }
 }

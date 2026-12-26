@@ -19,10 +19,20 @@ On a saved team, use **Manage agents** to add or remove members by name. On a ro
 tag, use **Manage specialists** to record who covers that specialty. Routing considers agents
 who cover all the ticket's tags and selects the one with the fewest open tickets. The ticket
 records the reason for the assignment. If no one qualifies, it appears in **Unassigned**
-for manual triage. Use **Assign agent** on the ticket for a manual handoff. The queue also
+for manual triage. Use **Assign agent** on the ticket for a manual handoff, and **Move to another
+team** when a different team should handle it. The queue also
 has filters for approaching SLA deadlines and overdue
 customer updates. **Reporting → Resolution history** preserves previous resolution cycles
 when a customer reopens a ticket.
+
+### Keep a team's tickets private
+
+Every Helpdesk agent of a company can read and answer the tickets of all its teams. For an HR desk or
+another team that handles private matters, turn on **Only members see the tickets** on the team. Its
+tickets are then open to the team's agents, to the agent a ticket is assigned to and to the Helpdesk
+managers. Other agents can still move a ticket to the team, and lose sight of it with that step.
+Reporters keep their own tickets under **My Support Tickets**, also when they are agents of another
+team.
 
 ### Let employees submit their own tickets
 

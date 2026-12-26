@@ -74,6 +74,7 @@
         <header>
           <button name="action_take" type="object" string="Take ticket" invisible="user_id or state == 'resolved'"/>
           <button name="action_staff" type="object" string="Assign agent" invisible="not active"/>
+          <button name="action_move" type="object" string="Move to another team" invisible="not active"/>
           <button name="action_public_conversation" type="object" string="Reply to customer"/>
           <button name="action_resolve" type="object" string="Resolve" invisible="state == 'resolved'"/>
           <button name="action_reopen" type="object" string="Reopen" invisible="not active or state != 'resolved'"/>
@@ -89,7 +90,7 @@
             <group><field name="partner_id"/>
               <field name="shared_partner_ids" widget="many2many_tags" options="{'no_create': True}"
                      domain="[('partner_share','=',False)]" invisible="not team_employee_enabled"/>
-              <field name="team_id"/><field name="user_id" readonly="1"/><field name="assignment_reason" readonly="1"/></group>
+              <field name="team_id" readonly="id"/><field name="user_id" readonly="1"/><field name="assignment_reason" readonly="1"/></group>
             <group><field name="stage_id"/><field name="state" readonly="1"/><field name="priority" widget="priority"/><field name="tag_ids" widget="many2many_tags" domain="[('team_id','=',team_id)]"/></group>
           </group>
           <notebook>

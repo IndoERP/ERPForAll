@@ -645,11 +645,14 @@ impl Ticket {
                 reroute = true;
             }
             let (): () = sup.call(tx, records, (vals,)).await?;
+            // The caller could write this ticket, and the write may have moved it to a team whose
+            // tickets they do not read.
+            let written = records.sudo(true);
             if reroute {
-                assign(tx, records).await?;
+                assign(tx, &written).await?;
             }
             if let Some(state) = status {
-                crate::portal::record_status(tx, records, &state).await?;
+                crate::portal::record_status(tx, &written, &state).await?;
             }
             Ok(())
         })

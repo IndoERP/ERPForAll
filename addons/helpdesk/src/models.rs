@@ -24,6 +24,13 @@ pub struct Team {
     #[field(boolean, string = "Accept employee tickets", default = false)]
     pub employee_enabled: bool,
     #[field(
+        boolean,
+        string = "Only members see the tickets",
+        default = false,
+        help = "Agents outside the team cannot read or answer its tickets. Helpdesk managers can."
+    )]
+    pub members_only: bool,
+    #[field(
         many2many,
         comodel = "res.users",
         relation = "helpdesk_team_user_rel",

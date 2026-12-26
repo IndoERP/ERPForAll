@@ -3,6 +3,7 @@
 use super::*;
 use erp_addon_mail::{Body, PostRequest, Posted};
 use erp_orm::{ApiKeyId, MethodAllow, ModelAllow, PrincipalBuilder, Scope};
+use erp_sdk::prelude::Domain;
 use erp_testkit::TestDb;
 use std::collections::BTreeSet;
 
@@ -368,6 +369,139 @@ fn an_employee_submits_a_ticket_and_reaches_only_their_own() {
             .unwrap_err();
         assert_eq!(refused.kind(), ErrorKind::UserError, "{refused}");
     });
+}
+
+#[test]
+fn only_members_and_managers_read_the_tickets_of_a_private_team() {
+    common::run(|| async {
+        let w = world().await;
+        let mut tx = erp_testkit::begin_audited_fixture(&w.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut tx, "base", "main_company").await;
+        let agents = xid(&mut tx, "helpdesk", "group_helpdesk_agent").await;
+        let managers = xid(&mut tx, "helpdesk", "group_helpdesk_manager").await;
+        let (member, _) = employee(&mut tx, "member", &[company], agents).await;
+        let (manager, _) = employee(&mut tx, "manager", &[company], managers).await;
+        browse(&tx, "helpdesk.team", w.desk)
+            .write(
+                &mut tx,
+                RawVals::new()
+                    .set_cell("members_only", Cell::Bool(true))
+                    .set_commands(
+                        "member_ids",
+                        [Command::Set(vec![RecId::from_real(member).unwrap()])],
+                    ),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let ticket = w.ticket().await;
+        let id = ("ticket_id", Value::Int(ticket));
+
+        // Its members and the managers read and answer it.
+        for uid in [member, manager] {
+            let mut tx = start(&w.orm, uid).await;
+            assert_eq!(found(&mut tx, "helpdesk.ticket").await, [ticket]);
+            reply(&mut tx, "agent_reply", ticket, "We look into it.")
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let mut tx = start(&w.orm, member).await;
+        browse(&tx, "helpdesk.ticket", ticket)
+            .call::<_, ()>(&mut tx, "action_resolve", ())
+            .await
+            .unwrap();
+        assert_eq!(found(&mut tx, "helpdesk.sla.cycle").await.len(), 1);
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // To an agent of another team it does not exist, nor does its service history.
+        let mut tx = start(&w.orm, w.agent.0).await;
+        assert!(found(&mut tx, "helpdesk.ticket").await.is_empty());
+        assert!(found(&mut tx, "helpdesk.sla.cycle").await.is_empty());
+        for refused in [
+            call(&mut tx, "agent_detail", std::slice::from_ref(&id)).await,
+            call(&mut tx, "portal_detail", std::slice::from_ref(&id)).await,
+            reply(&mut tx, "agent_reply", ticket, "Let me help.").await,
+        ] {
+            assert_eq!(refused.unwrap_err().kind(), ErrorKind::Access);
+        }
+
+        // That agent reports a ticket to the team and follows it as every reporter does.
+        let own_id = submit(&mut tx, w.desk).await.unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        let own = ("ticket_id", Value::Int(own_id));
+        let detail = reply(&mut tx, "portal_reply", own_id, "More about it.")
+            .await
+            .unwrap();
+        let answer = update(&detail, "More about it.");
+        for (method, more) in [
+            ("portal_detail", vec![]),
+            ("public_history", vec![("before_id", &answer["id"])]),
+            ("portal_file", vec![("file_id", &answer["files"][0]["id"])]),
+        ] {
+            let mut args = vec![own.clone()];
+            args.extend(more.iter().map(|(k, v)| (*k, v.as_i64().unwrap().into())));
+            call(&mut tx, method, &args).await.unwrap();
+        }
+        let refused = call(&mut tx, "agent_detail", std::slice::from_ref(&own)).await;
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::Access);
+
+        // They hand a ticket over to the team and lose sight of it. The dialog ends on the list.
+        let handed = create(
+            &mut tx,
+            "helpdesk.ticket",
+            RawVals::new()
+                .set_cell("team_id", Cell::Id(w.support))
+                .set_cell("name", Cell::Str("Complaint".into())),
+        )
+        .await;
+        let end = move_to(&mut tx, handed, w.desk).await;
+        assert_eq!(end["res_model"], "helpdesk.ticket");
+        assert!(found(&mut tx, "helpdesk.ticket").await.is_empty());
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = start(&w.orm, manager).await;
+        let record = browse(&tx, "helpdesk.ticket", handed);
+        assert_eq!(
+            record.cell(&mut tx, "user_id").await.unwrap(),
+            Cell::Id(member)
+        );
+        let end = move_to(&mut tx, handed, w.support).await;
+        assert_eq!(end["type"], "ir.actions.act_window_close");
+        assert_eq!(
+            record.cell(&mut tx, "team_id").await.unwrap(),
+            Cell::Id(w.support)
+        );
+    });
+}
+
+/// The ids of every record of `model` that the caller's rules show.
+async fn found(tx: &mut Transaction, model: &str) -> Vec<i64> {
+    let records = tx.env().records(model).unwrap();
+    records.search(tx, &Domain::TRUE).await.unwrap().ids()
+}
+
+/// Move a ticket as its form does: the button opens the dialog, and the dialog applies it.
+async fn move_to(tx: &mut Transaction, ticket: i64, team: i64) -> Json {
+    let record = browse(tx, "helpdesk.ticket", ticket);
+    let dialog = call_on(tx, record, "action_move", &[]).await.unwrap();
+    assert_eq!(dialog["context"]["default_ticket_id"], ticket);
+    let handover = create(
+        tx,
+        "helpdesk.handover",
+        RawVals::new()
+            .set_cell("ticket_id", Cell::Id(ticket))
+            .set_cell("team_id", Cell::Id(team)),
+    )
+    .await;
+    let handover = browse(tx, "helpdesk.handover", handover);
+    call_on(tx, handover, "action_apply", &[]).await.unwrap()
 }
 
 #[test]
