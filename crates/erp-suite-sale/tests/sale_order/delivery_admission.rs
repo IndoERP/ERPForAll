@@ -532,6 +532,9 @@ fn pick_pack_ship_short_pick_limits_native_downstream_transfers_and_delivery_qua
         tx.rollback().await.unwrap();
         drop(tx);
 
+        // One of the three reserved pieces is broken: two are left to pick.
+        scrap_from(&orm, world.company, ids[0], goods).await;
+
         for (stage, id) in ids.iter().enumerate() {
             let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
             let env = tx.env().with_company(world.company).unwrap();
@@ -545,9 +548,6 @@ fn pick_pack_ship_short_pick_limits_native_downstream_transfers_and_delivery_qua
                 .unwrap();
             tx.commit().await.unwrap();
             drop(tx);
-            if stage == 0 {
-                scrap_from(&orm, world.company, *id, goods).await;
-            }
 
             // Retain the ascending balance-lock guard: reservations and
             // physical movements in later stages must not reuse earlier locks.
@@ -578,8 +578,21 @@ fn pick_pack_ship_short_pick_limits_native_downstream_transfers_and_delivery_qua
     });
 }
 
-/// Scrap one piece of `goods` through the Scrap button of the open transfer `picking`.
+/// Free the reservation of the open transfer `picking` and scrap one piece of `goods` through its
+/// Scrap button.
 async fn scrap_from(orm: &Orm, company: i64, picking: i64, goods: i64) {
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = tx.env().with_company(company).unwrap();
+    env.records("stock.picking")
+        .unwrap()
+        .browse([picking])
+        .unwrap()
+        .call::<(), ()>(&mut tx, "do_unreserve", ())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
     let env = tx.env().with_company(company).unwrap();
     let transfer = env
