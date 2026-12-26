@@ -215,6 +215,27 @@ fn a_combined_vendor_bill_checks_terms_advances_and_its_other_orders_before_canc
                 Cell::Decimal(120.into())
             );
         }
+        // Matching the second PO by editing the draft must not hide a
+        // disagreement with the first PO's implicit vendor terms.
+        let wrong = order_picker(&mut tx, &bill, later.int().unwrap()).await;
+        bill.write(
+            &mut tx,
+            RawVals::new().set_cell("invoice_payment_term_id", Cell::Id(term)),
+        )
+        .await
+        .unwrap();
+        let mismatch = tx
+            .savepoint(async |tx| wrong.call::<_, Value>(tx, "action_apply", ()).await)
+            .await
+            .unwrap_err();
+        assert!(mismatch.message().contains("different payment terms"), "{mismatch}");
+        assert_eq!(bill.cell(&mut tx, "amount_total").await.unwrap(), Cell::Decimal(120.into()));
+        bill.write(
+            &mut tx,
+            RawVals::new().set_cell("invoice_payment_term_id", Cell::Null),
+        )
+        .await
+        .unwrap();
         let second = confirmed_purchase(&f, &mut tx, RawVals::new()).await;
         let wrong_vendor = env_of(&tx, f.company)
             .records("account.move")

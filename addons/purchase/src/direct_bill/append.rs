@@ -3,6 +3,7 @@
 //! identify only the items being appended, even for repeated products.
 use super::*;
 use erp_addon_account::moves::AccountMove;
+use std::collections::BTreeSet;
 
 #[extend(AccountMove, addon = "purchase")]
 struct PurchaseBill {}
@@ -134,31 +135,38 @@ async fn append(tx: &mut Transaction, bill: &Records, order: &Records) -> Result
     let bill_id = bill.int()?;
     let limit = erp_sdk::params::get_int(tx, &crate::ADDON, SOURCE_LIMIT).await?;
     let history = crate::bill_history::read(tx, &env, company, order_id, limit).await?;
-    // A lost response may be retried even after the clerk edited the quantity
-    // or removed an imported item. Never restore or bill those units twice.
-    if !tx.query("SELECT 1 FROM purchase_direct_bill_line WHERE bill_id=$1 AND order_id=$2 AND company_id=$3 LIMIT 1",
-        &[&bill_id, &order_id, &company]).await?.is_empty() {
+    let links = tx
+        .query(
+            "SELECT order_id FROM purchase_direct_bill_line WHERE bill_id=$1 LIMIT $2",
+            &[&bill_id, &(limit + 1)],
+        )
+        .await?;
+    let mut orders = BTreeSet::new();
+    for row in &links {
+        orders.insert(row.try_get::<_, i64>(0).map_err(decode)?);
+    }
+    // Retry a lost response without restoring items the clerk has removed.
+    if !orders.insert(order_id) {
         return document_action(tx, bill_id).await;
     }
-    let mut term = order.cell(tx, "payment_term_id").await?;
-    if term.is_null() {
-        term = bill
-            .related(tx, "partner_id")
+    // A draft's payment terms may have been edited since the previous import.
+    // Apply the same vendor default to every source with no explicit terms.
+    let orders = env.records("purchase.order")?.browse(orders)?;
+    authorize_fields(tx, &orders, &["payment_term_id"]).await?;
+    let terms = orders.cells(tx, "payment_term_id").await?;
+    let vendor_term = if terms.iter().any(Cell::is_null) {
+        bill.related(tx, "partner_id")
             .await?
             .cell(tx, "property_supplier_payment_term_id")
-            .await?;
-    }
-    if bill.cell(tx, "invoice_payment_term_id").await? != term
-        || !tx
-            .query(
-                "SELECT 1 FROM purchase_direct_bill_line l JOIN purchase_order o ON o.id=l.order_id
-            JOIN account_move b ON b.id=l.bill_id WHERE b.id=$1 AND o.payment_term_id IS NOT NULL
-            AND o.payment_term_id IS DISTINCT FROM b.invoice_payment_term_id LIMIT 1",
-                &[&bill_id],
-            )
             .await?
-            .is_empty()
-    {
+    } else {
+        Cell::Null
+    };
+    let target = bill.cell(tx, "invoice_payment_term_id").await?;
+    if terms.iter().any(|term| {
+        let effective = if term.is_null() { &vendor_term } else { term };
+        effective != &target
+    }) {
         return Err(Error::validation(
             "Use a separate bill for orders with different payment terms.",
         ));
@@ -205,7 +213,7 @@ async fn append(tx: &mut Transaction, bill: &Records, order: &Records) -> Result
             "There are no remaining quantities to bill on that purchase order.",
         ));
     }
-    let used = existing.max(i64::try_from(history.link_count).map_err(decode)?);
+    let used = existing.max(i64::try_from(history.link_count.max(links.len())).map_err(decode)?);
     if used
         .checked_add(i64::try_from(items.len()).map_err(decode)?)
         .is_none_or(|n| n > limit)
