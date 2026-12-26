@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Employees without a Helpdesk role use the reporter's screen in the teams that accept them.
 use super::*;
-use erp_addon_mail::{Body, PostRequest, Posted};
+use erp_addon_mail::{Body, PostRequest, PostSubtype, PostType, Posted};
 use erp_orm::{ApiKeyId, MethodAllow, ModelAllow, PrincipalBuilder, Scope};
 use erp_sdk::prelude::Domain;
 use erp_testkit::TestDb;
@@ -542,11 +542,22 @@ fn only_members_and_managers_read_the_tickets_of_a_private_team() {
                 .set_cell("name", Cell::Str("Complaint".into())),
         )
         .await;
+        comment(&mut tx, handed).await;
         let end = move_to(&mut tx, handed, w.desk).await;
         assert_eq!(end["res_model"], "helpdesk.ticket");
         assert!(found(&mut tx, "helpdesk.ticket").await.is_empty());
         assert!(found(&mut tx, "helpdesk.handover").await.is_empty());
         tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = start(&w.orm, member).await;
+        let private = comment(&mut tx, handed).await;
+        assert!(!private.notified_partner_ids.contains(&w.agent.1));
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = start(&w.orm, w.agent.0).await;
+        assert!(!browse(&tx, "mail.message", private.message_id)
+            .has_access(&mut tx, Operation::Read).await.unwrap());
         drop(tx);
 
         let mut tx = start(&w.orm, manager).await;
@@ -561,6 +572,78 @@ fn only_members_and_managers_read_the_tickets_of_a_private_team() {
             record.cell(&mut tx, "team_id").await.unwrap(),
             Cell::Id(w.support)
         );
+    });
+}
+
+/// A chatter comment subscribes its author and notifies existing followers.
+async fn comment(tx: &mut Transaction, ticket: i64) -> Posted {
+    let mut post = PostRequest::new(Body::Text("Discuss within the team.".into()));
+    post.subtype = PostSubtype::Comment;
+    post.message_type = PostType::Comment;
+    browse(tx, "helpdesk.ticket", ticket)
+        .call(tx, "message_post", (post,))
+        .await
+        .unwrap()
+}
+
+#[test]
+fn making_a_team_private_and_removing_a_member_stop_their_ticket_notifications() {
+    common::run(|| async {
+        let w = world().await;
+        let ticket = w.ticket().await;
+        let mut tx = erp_testkit::begin_audited_fixture(&w.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut tx, "base", "main_company").await;
+        let agents = xid(&mut tx, "helpdesk", "group_helpdesk_agent").await;
+        let managers = xid(&mut tx, "helpdesk", "group_helpdesk_manager").await;
+        let member = employee(&mut tx, "member", &[company], agents).await;
+        let manager = employee(&mut tx, "manager", &[company], managers).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        for uid in [w.agent.0, member.0, manager.0] {
+            let mut tx = start(&w.orm, uid).await;
+            let posted = comment(&mut tx, ticket).await;
+            if uid == manager.0 {
+                assert!(posted.notified_partner_ids.contains(&w.agent.1));
+                assert!(posted.notified_partner_ids.contains(&member.1));
+            }
+            tx.commit().await.unwrap();
+        }
+        let mut tx = start(&w.orm, manager.0).await;
+        let team = browse(&tx, "helpdesk.team", w.desk);
+        let uid = RecId::from_real(member.0).unwrap();
+        team.write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("members_only", Cell::Bool(true))
+                .set_commands("member_ids", [Command::link(uid)]),
+        )
+        .await
+        .unwrap();
+        let private = comment(&mut tx, ticket).await;
+        assert!(!private.notified_partner_ids.contains(&w.agent.1));
+        assert!(private.notified_partner_ids.contains(&member.1));
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = start(&w.orm, member.0).await;
+        assert!(comment(&mut tx, ticket).await.notified_partner_ids.contains(&manager.1));
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = start(&w.orm, manager.0).await;
+        browse(&tx, "helpdesk.team", w.desk)
+            .write(
+                &mut tx,
+                RawVals::new().set_commands("member_ids", [Command::unlink(uid)]),
+            )
+            .await
+            .unwrap();
+        let posted = comment(&mut tx, ticket).await;
+        assert!(!posted.notified_partner_ids.contains(&member.1));
+        assert!(!posted.notified_partner_ids.contains(&w.agent.1));
     });
 }
 

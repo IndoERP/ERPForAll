@@ -1360,7 +1360,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "helpdesk/workflow.rs::write",
         1,
-        "After the caller's checked write on this ticket, which may have moved it to a team whose tickets they do not read, assigns it within its team and records its public status.",
+        "After the caller's checked write on this ticket, which may have moved it to a team whose tickets they do not read, assigns it within its team, removes followers who lost ticket access and records its public status.",
     ),
     (
         "hr_expense/accounting.rs::publish_actuals",
