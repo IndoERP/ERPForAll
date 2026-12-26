@@ -45,6 +45,11 @@ fn a_vendor_batch_and_single_payments_meet_their_bank_transactions() {
     accounting::big_stack(match_registered_payments);
 }
 
+#[test]
+fn a_cancelled_payment_leaves_its_draft_batch() {
+    accounting::big_stack(cancel_in_a_batch);
+}
+
 /// A bank journal of `company` whose payments wait on the clearing account, if there is one.
 async fn bank(
     tx: &mut Transaction,
@@ -679,6 +684,91 @@ async fn settle_several_documents() {
     assert_eq!(account_balance(&mut tx, charges).await, num("41600"));
     assert_eq!(account_balance(&mut tx, r.loss).await, num("30000"));
     tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+async fn cancel_in_a_batch() {
+    use accounting::*;
+    let (db, orm) = install().await;
+    let (mut tx, r) = rupiah_books(&orm, &[(d(2024, 1, 1), "16000")]).await;
+    let b = &r.books;
+    let clearing = account(&mut tx, b.company, "106000", "asset_current").await;
+    let (journal, _) = bank(&mut tx, b.company, "IDRB", None, Some(clearing)).await;
+    let env = tx.env().with_company(b.company).unwrap();
+    let vals = RawVals::new()
+        .set_cell("date", Cell::Date(d(2024, 1, 10)))
+        .set_cell("journal_id", Cell::Id(journal));
+    let batch = create(&mut tx, &env, "account.batch.payment", vals.clone()).await;
+    let mut ids = Vec::new();
+    for amount in ["100", "200", "400"] {
+        let vals = vals
+            .clone()
+            .set_cell("partner_id", Cell::Id(b.customer))
+            .set_cell("amount", Cell::Decimal(num(amount)))
+            .set_cell("batch_payment_id", Cell::Id(batch));
+        ids.push(create(&mut tx, &env, "account.payment", vals).await);
+    }
+    let batch = env
+        .records("account.batch.payment")
+        .unwrap()
+        .browse([batch])
+        .unwrap();
+    let payments = env.records("account.payment").unwrap();
+    let holds = async |tx: &mut Transaction, amount: &str, count: i32| {
+        assert_eq!(decimal(&batch, tx, "amount").await, num(amount));
+        assert_eq!(
+            batch.cell(tx, "payment_count").await.unwrap(),
+            Cell::Int(count)
+        );
+    };
+    holds(&mut tx, "700", 3).await;
+
+    let dropped = payments.browse([ids[1]]).unwrap();
+    try_call(&dropped, &mut tx, "action_cancel").await.unwrap();
+    assert_eq!(string(&dropped, &mut tx, "state").await, "canceled");
+    assert_eq!(
+        dropped.cell(&mut tx, "batch_payment_id").await.unwrap(),
+        Cell::Null
+    );
+    holds(&mut tx, "500", 2).await;
+
+    // a payment that was cancelled inside its batch before: the refusal names it and the way out
+    let earlier = payments.browse([ids[2]]).unwrap();
+    tx.execute(
+        "UPDATE account_payment SET state = 'canceled' WHERE id = $1",
+        &[&ids[2]],
+    )
+    .await
+    .unwrap();
+    tx.invalidate_all().await.unwrap();
+    let error = try_call(&batch, &mut tx, "validate_batch")
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .message()
+            .starts_with("The payment of 2024-01-10 with ")
+            && error.message().contains("Reset it to draft first."),
+        "{}",
+        error.message()
+    );
+    for step in ["action_draft", "action_cancel"] {
+        try_call(&earlier, &mut tx, step).await.unwrap();
+    }
+    holds(&mut tx, "100", 1).await;
+    try_call(&batch, &mut tx, "validate_batch").await.unwrap();
+    assert_eq!(string(&batch, &mut tx, "state").await, "sent");
+    let sent = payments.browse([ids[0]]).unwrap();
+    let error = try_call(&sent, &mut tx, "action_cancel").await.unwrap_err();
+    assert!(
+        error.message().contains("is confirmed: cancelling it"),
+        "{}",
+        error.message()
+    );
+    holds(&mut tx, "100", 1).await;
+    tx.rollback().await.unwrap();
+    drop(tx);
     drop(orm);
     db.cleanup().await.unwrap();
 }

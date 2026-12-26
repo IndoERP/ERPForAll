@@ -586,19 +586,48 @@ async fn entry_vals(tx: &mut Transaction, env: &Env, d: &Draft) -> Result<(RawVa
 
 /// Cancels the payments of `payments` (partial): a draft, rejected or cancelled
 /// payment becomes cancelled; a confirmed one is refused (its posted entry is undone by
-/// a reversal, not by cancelling it).
+/// a reversal, not by cancelling it). A draft leaves its draft batch first, so the batch neither
+/// counts it nor is held up by it.
 ///
 /// # Errors
 ///
 /// As [`post_payments`]; `UserError` for a confirmed payment.
 pub async fn cancel_payments(tx: &mut Transaction, payments: &Records) -> Result<()> {
-    set_states(
-        tx,
-        payments,
-        "canceled",
-        &["draft", "rejected", "canceled"],
-        "cancelling it",
-    )
+    if payments.is_empty() {
+        return Ok(());
+    }
+    authorize(tx, payments).await?;
+    tx.savepoint(async |tx| {
+        tx.flush().await?;
+        let rows = tx
+            .query(
+                "SELECT p.id::int8 FROM account_payment p \
+                 JOIN account_batch_payment b ON b.id = p.batch_payment_id \
+                 WHERE p.id = ANY($1::int8[]) AND p.state = 'draft' AND b.state = 'draft' \
+                 ORDER BY p.id",
+                &[&payments.ids()],
+            )
+            .await?;
+        let batched: Vec<i64> = rows
+            .iter()
+            .map(|row| row.try_get(0).map_err(db))
+            .collect::<Result<_>>()?;
+        if !batched.is_empty() {
+            // locks the batch before the payments, as validating the batch does
+            payments
+                .browse(batched)?
+                .write(tx, RawVals::new().set_cell("batch_payment_id", Cell::Null))
+                .await?;
+        }
+        set_states(
+            tx,
+            payments,
+            "canceled",
+            &["draft", "rejected", "canceled"],
+            "cancelling it",
+        )
+        .await
+    })
     .await
 }
 
