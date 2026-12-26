@@ -270,10 +270,6 @@ fn goods_added_to_a_confirmed_sale_get_a_delivery_of_their_own() {
         )
         .await
         .unwrap();
-        assert_eq!(
-            order.cell(&mut tx, "delivery_count").await.unwrap(),
-            Cell::Int(2)
-        );
         assert!(!flag(&mut tx, &order, "delivery_missing").await);
         tx.commit().await.unwrap();
         drop(tx);
@@ -293,10 +289,12 @@ fn goods_added_to_a_confirmed_sale_get_a_delivery_of_their_own() {
             )
             .await
             .unwrap();
-        let reference = {
-            let order = sale.record(&tx, "sale.order", sale.order);
-            text(&mut tx, &order, "name").await
-        };
+        let order = sale.record(&tx, "sale.order", sale.order);
+        let reference = text(&mut tx, &order, "name").await;
+        assert_eq!(
+            order.cell(&mut tx, "delivery_count").await.unwrap(),
+            Cell::Int(2)
+        );
         assert_eq!(added.len(), 2, "the service and the note are not shipped");
         for (row, (product, quantity)) in added.iter().zip([(table, 2), (lamp, 4)]) {
             assert_eq!(row.get::<_, i64>(0), product);
@@ -392,7 +390,8 @@ fn raising_a_finished_delivery_sends_only_the_missing_units() {
         sale.stock(sale.goods, 4).await;
         sale.ship(deliveries[2]).await;
         assert_eq!(sale.delivered(sale.line).await, units(7));
-        let mut tx = sale.sales().await;
+        // The salesperson has no Inventory rights: the transfer is shown to the warehouse.
+        let mut tx = sale.inventory().await;
         let order = sale.record(&tx, "sale.order", sale.order);
         assert_eq!(
             many2one(&mut tx, &order, "direct_delivery_id").await,

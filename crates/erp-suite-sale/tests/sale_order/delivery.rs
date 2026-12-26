@@ -1431,12 +1431,14 @@ fn increasing_a_partly_delivered_sale_grows_the_open_backorder() {
         assert_eq!(closed[0].get::<_, String>(0), "done");
         assert_eq!(closed[1].get::<_, String>(0), "cancel");
         // The closed backorder is not revived: the missing units leave on a new transfer.
-        let order = line.related(&mut tx, "order_id").await.unwrap();
-        let next = order
-            .related(&mut tx, "direct_delivery_id")
+        let next: i64 = tx
+            .query(
+                "SELECT max(picking_id) FROM sale_stock_delivery_link WHERE order_id=$1",
+                &[&order_id],
+            )
             .await
-            .unwrap()
-            .ids()[0];
+            .unwrap()[0]
+            .get(0);
         assert_ne!(next, picking_id);
         let next = tx.query(demand, &[&next]).await.unwrap();
         assert_eq!(next.len(), 1);

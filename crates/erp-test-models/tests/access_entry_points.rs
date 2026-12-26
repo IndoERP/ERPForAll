@@ -1675,7 +1675,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "sale_stock/delivery.rs::delivery_env",
         1,
-        "creates the admitted quotation's outgoing transfer and exact moves, or reduces only the open shipment linked to a writable, row-locked sales line in the same company, product and unit. The private company-scoped environment drops default overrides, retains the caller identity, and returns no Stock records or new access rights to the caller",
+        "creates the outgoing transfer and exact moves of admitted demand of an order, changes the demand of only the open shipment linked to a writable sales line in the same company, product and unit, or writes the order's new address and promised date to its own open transfers after the write check on the order. The private company-scoped environment drops default overrides, retains the caller identity, and returns no Stock records or new access rights to the caller",
     ),
     (
         "account/fiscal/settings.rs::read",
@@ -2960,7 +2960,17 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "stock/trade_steps.rs::confirm",
         1,
-        "Creates, chains and confirms the internal stage transfers behind the receipt or delivery a trade order just created. Operation types and locations come only from `resolve`, which takes them from the warehouse's own generated internal types of that company; company, partner, origin, products and quantities are those of the order its two callers (`sale_stock` `_action_confirm`, `purchase_stock` `_approve`) admitted after the caller's write check. Nothing is read back or returned.",
+        "Creates, chains and confirms the internal stage transfers behind the receipt or delivery a trade order just created. Operation types and locations come only from `resolve`, which takes them from the warehouse's own generated internal types of that company; company, partner, origin, products and quantities are those of the order its two callers (the delivery of `sale_stock`, the receipt of `purchase_stock`) admitted after the caller's write check, at confirmation or for goods the confirmed order still misses. Nothing is read back or returned.",
+    ),
+    (
+        "stock/trade_steps.rs::increase_demand",
+        1,
+        "Raises the open moves behind an order line whose raise the sales or purchase bridge admitted. `carriers` first checks the caller's write right on the order moves and their transfers and locks the chain; the order moves are then written with the caller's rights, and only the internal stage moves linked to them within the same warehouse operation, and the reservations, elevated. Only `product_uom_qty` is written; only the unchanged move ids of the caller are returned.",
+    ),
+    (
+        "stock/trade_steps.rs::reduce_demand",
+        1,
+        "Lowers the open moves behind an order line that asks for less. `carriers` first checks the caller's write right on the order moves and their transfers and locks the chain; the order moves are then written with the caller's rights, and only the internal stage moves linked to them within the same warehouse operation are written, released, cancelled when empty and reserved again elevated. Picked goods refuse the change; nothing is returned.",
     ),
     (
         "stock/trade_steps.rs::settle_short_supply",
