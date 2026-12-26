@@ -521,6 +521,83 @@ fn an_upgrade_lets_a_second_application_name_the_same_employee() {
     });
 }
 
+/// A rejection by mistake is undone on the same application, with its CV and history.
+#[test]
+fn a_rejected_application_can_be_reopened() {
+    run(|| async {
+        let (db, orm) = installed("erp-suite-hr:recruitment:v3", "hr_recruitment").await;
+        let orm = with_cv_store(&orm).await;
+        let company = xid(&db, "base", "main_company").await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let admin = xid(&db, "base", "group_system").await;
+        recruitment_user(&mut tx, "Recruitment administrator", company, admin).await;
+        let group = xid(&db, "hr", "group_hr_user").await;
+        let officer = recruitment_user(&mut tx, "Hiring officer", company, group).await;
+        let group = xid(&db, "hr_recruitment", "group_interviewer").await;
+        let interviewer = recruitment_user(&mut tx, "Interviewer", company, group).await;
+        let job = create(
+            &mut tx,
+            JOB,
+            named("Planner")
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("recruitment_open", Cell::Bool(true)),
+        )
+        .await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = orm
+            .begin(erp_orm::UserId::new(officer).unwrap())
+            .await
+            .unwrap();
+        let cv = erp_sdk::prelude::Blob::from(b"%PDF-1.4\nSynthetic CV\n%%EOF\n".to_vec());
+        let id = create(
+            &mut tx,
+            APP,
+            named("Candidate")
+                .set_cell("job_id", Cell::Id(job))
+                .set_cell("cv", Cell::Bytes(cv))
+                .set_cell("interviewer_id", Cell::Id(interviewer)),
+        )
+        .await;
+        let file = cell(&mut tx, APP, id, "cv_attachment_id").await;
+        assert_ne!(file, Cell::Null);
+        for action in ["action_screen", "action_interview", "action_reject"] {
+            stage(&mut tx, id, action).await.unwrap();
+        }
+        assert!(
+            tx.savepoint(async |tx| stage(tx, id, "action_offer").await)
+                .await
+                .is_err()
+        );
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = orm
+            .begin(erp_orm::UserId::new(interviewer).unwrap())
+            .await
+            .unwrap();
+        assert!(stage(&mut tx, id, "action_screen").await.is_err());
+        tx.rollback().await.unwrap();
+        drop(tx);
+        let mut tx = orm
+            .begin(erp_orm::UserId::new(officer).unwrap())
+            .await
+            .unwrap();
+        stage(&mut tx, id, "action_screen").await.unwrap();
+        assert_eq!(
+            cell(&mut tx, APP, id, "state").await,
+            Cell::Str("screening".into())
+        );
+        assert_eq!(cell(&mut tx, APP, id, "cv_attachment_id").await, file);
+        for action in ["action_interview", "action_offer", "action_hire"] {
+            stage(&mut tx, id, action).await.unwrap();
+        }
+        assert!(stage(&mut tx, id, "action_screen").await.is_err());
+        tx.rollback().await.unwrap();
+    });
+}
+
 async fn with_cv_store(orm: &Orm) -> Orm {
     use erp_addon_base::attachments::{StageRequest, Uploader};
     use erp_sdk::blob::{AttachmentLimits, AttachmentRuntime, MemoryStore};
