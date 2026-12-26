@@ -1055,6 +1055,61 @@ async fn rights() {
                 .unwrap();
         }
     }
+    // Posted entries keep both journals in their ledger, from the journal and from the ledger form.
+    let journals = tx.env().records("account.journal").unwrap();
+    let ledger = tx
+        .env()
+        .records("account.journal.group")
+        .unwrap()
+        .browse([alternate])
+        .unwrap();
+    for (record, vals) in [
+        (
+            journals.browse([alt_journal]).unwrap(),
+            RawVals::new().set_cell("journal_group_id", Cell::Null),
+        ),
+        (
+            journals.browse([f.journal]).unwrap(),
+            RawVals::new().set_cell("journal_group_id", Cell::Id(alternate)),
+        ),
+        (
+            ledger.clone(),
+            RawVals::new().set_commands(
+                "included_journal_ids",
+                vec![erp_sdk::Command::unlink(
+                    RecId::from_real(alt_journal).unwrap(),
+                )],
+            ),
+        ),
+        (
+            ledger,
+            RawVals::new().set_commands(
+                "included_journal_ids",
+                vec![erp_sdk::Command::link(RecId::from_real(f.journal).unwrap())],
+            ),
+        ),
+    ] {
+        let error = tx
+            .savepoint(async move |tx| record.write(tx, vals).await)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), erp_sdk::ErrorKind::Validation, "{error}");
+        assert!(
+            error.message().contains("has posted entries, so it stays"),
+            "{error}"
+        );
+    }
+    journals
+        .browse([alt_journal])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("journal_group_id", Cell::Id(alternate))
+                .set_cell("name", text("Management adjustments")),
+        )
+        .await
+        .unwrap();
     let other = other_company(&mut tx, f.company).await;
     tx.commit().await.unwrap();
     periods(&f.orm, other).await;

@@ -201,6 +201,10 @@ stats, chart; `addons/account/src/journal/dashboard.rs`). The kanban `account.ac
 included. Like the reference it has no company. A ledger that a journal uses, archived journals included, cannot be
 deleted (`journal_group_id` is `restrict`): the reference empties the ledger of the journals of every company.
 
+The reports read the ledger of an entry from its journal, so a journal with posted entries keeps its ledger: a write
+that changes `journal_group_id`, from the journal or from the ledger form, is refused. Create a separate journal for
+the other ledger.
+
 <a id="data-and-security"></a>
 ## Data and security
 
