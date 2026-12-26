@@ -232,7 +232,11 @@ pub(super) fn invalid_row() -> Error {
 pub async fn enqueue(tx: &mut Transaction, request: OutgoingRequest<'_>) -> Result<Vec<i64>> {
     let addresses = recipients(&request)?;
     let env = tx.env();
-    if env.company_id()? != Some(request.company_id) {
+    if !env
+        .companies()?
+        .iter()
+        .any(|company| company.get() == request.company_id)
+    {
         return Err(Error::access("Select the company that owns this email."));
     }
     tx.savepoint(async |tx| enqueue_message(tx, &env, &request, &addresses).await)
@@ -313,21 +317,32 @@ async fn enqueue_message(
     Ok(ids)
 }
 
-/// Give each delivery its own job, run as the caller.
+/// Give each delivery its own job, run as the caller in the company of the email.
 async fn arm(tx: &mut Transaction, env: &Env, ids: &[i64]) -> Result<()> {
-    let requests = ids
-        .iter()
-        .map(|id| EnqueueRequest::new(KIND).payload(&json!({"id":id})))
-        .collect::<Result<Vec<_>>>()?;
-    let jobs = tx.enqueue_many(env, requests).await?;
-    let uuids = jobs
-        .iter()
-        .map(|j| j.job().uuid().to_string())
-        .collect::<Vec<_>>();
-    tx.execute(
-        "UPDATE mail_outgoing m SET job_uuid=p.job_uuid FROM unnest($1::bigint[],$2::text[]) p(id,job_uuid) WHERE m.id=p.id",
-        &[&ids,&uuids],
-    ).await?;
+    let companies = tx
+        .query(
+            "SELECT company_id::bigint,array_agg(id::bigint ORDER BY id) FROM mail_outgoing
+              WHERE id=ANY($1::bigint[]) GROUP BY company_id ORDER BY company_id",
+            &[&ids],
+        )
+        .await?;
+    for row in &companies {
+        let env = env.with_company(row.try_get(0).map_err(|_| invalid_row())?)?;
+        let ids: Vec<i64> = row.try_get(1).map_err(|_| invalid_row())?;
+        let requests = ids
+            .iter()
+            .map(|id| EnqueueRequest::new(KIND).payload(&json!({"id":id})))
+            .collect::<Result<Vec<_>>>()?;
+        let jobs = tx.enqueue_many(&env, requests).await?;
+        let uuids = jobs
+            .iter()
+            .map(|j| j.job().uuid().to_string())
+            .collect::<Vec<_>>();
+        tx.execute(
+            "UPDATE mail_outgoing m SET job_uuid=p.job_uuid FROM unnest($1::bigint[],$2::text[]) p(id,job_uuid) WHERE m.id=p.id",
+            &[&ids,&uuids],
+        ).await?;
+    }
     Ok(())
 }
 
