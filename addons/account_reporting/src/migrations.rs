@@ -1261,3 +1261,21 @@ async fn invoice_totals_with_tax_exchange(
     }
     check_definitions(tx).await
 }
+
+/// Income follows its ledger account, including credits. Secondary allocations stay together
+/// under costs. Manual entries without a ledger account retain their sign convention.
+#[erp_sdk::migration(addon = "account_reporting", version = "1.27", stage = post)]
+async fn classify_analytic_postings(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
+    let sales = r#"[["active","=",true],"|",["general_account_id.internal_group","=","income"],"&","&",["general_account_id","=",false],["cost_kind","=","primary"],["amount",">",0]]"#;
+    let costs = r#"[["active","=",true],"!","|",["general_account_id.internal_group","=","income"],"&","&",["general_account_id","=",false],["cost_kind","=","primary"],["amount",">",0]]"#;
+    for (name, sign, current) in [
+        ("analytic_rep_rev_qty", ">", sales),
+        ("analytic_rep_rev_amt", ">", sales),
+        ("analytic_rep_cost_qty", "<", costs),
+        ("analytic_rep_cost_amt", "<", costs),
+    ] {
+        let old = format!(r#"[["active","=",true],["amount","{sign}",0]]"#);
+        set_if(tx, EXPR, name, "domain", Some(&old), Some(current)).await?;
+    }
+    Ok(())
+}
