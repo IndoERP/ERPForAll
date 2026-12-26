@@ -102,6 +102,52 @@ fn portal_customer_reviews_and_signs_only_their_sent_quotation_once() {
         sending.commit().await.unwrap();
         drop(sending);
 
+        // The offer ends with the day of the company, wherever the database server stands.
+        for (zone, expired) in [("Pacific/Kiritimati", true), ("Pacific/Pago_Pago", false)] {
+            let mut office = orm.begin(SUPERUSER_ID).await.unwrap();
+            office
+                .execute(
+                    "UPDATE sale_order SET validity_date=(now() AT TIME ZONE 'Pacific/Pago_Pago')::date WHERE id=$1",
+                    &[&qid],
+                )
+                .await
+                .unwrap();
+            office
+                .execute(
+                    "UPDATE res_company SET tz=$2 WHERE id=$1",
+                    &[&buyer.company, &zone],
+                )
+                .await
+                .unwrap();
+            office.commit().await.unwrap();
+            let mut tx = orm.begin(UserId::new(uid).unwrap()).await.unwrap();
+            let orders = tx
+                .env()
+                .with_company(buyer.company)
+                .unwrap()
+                .records("sale.order")
+                .unwrap();
+            let Value::Json(offer) = orders
+                .call::<_, Value>(&mut tx, "portal_quotation", (qid,))
+                .await
+                .unwrap()
+            else {
+                panic!("expected quote")
+            };
+            assert_eq!(offer["expired"], expired, "{zone}");
+            if expired {
+                let revision = offer["revision"].as_str().unwrap().to_owned();
+                let refused = orders
+                    .call::<_, ()>(&mut tx, "portal_accept_quotation", (qid, revision, true))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    refused.message().contains("Contact your salesperson"),
+                    "{refused:?}"
+                );
+            }
+        }
+
         let mut tx = orm.begin(UserId::new(uid).unwrap()).await.unwrap();
         let orders = tx
             .env()
