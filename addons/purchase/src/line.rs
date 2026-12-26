@@ -858,34 +858,39 @@ async fn write_lines(
     let priced = price_given(&vals)?;
     let products = lines.cells(tx, "product_id").await?;
     let units = lines.cells(tx, "uom_id").await?;
-    let mut refilled = Vec::new();
-    let mut repriced = Vec::new();
-    for (i, id) in lines.ids().into_iter().enumerate() {
-        let product = names_another(&vals, "product_id", products.get(i))?;
-        if product {
-            refilled.push(id);
-        }
-        // an agreed price does not follow the quantity
-        let quantity = written.contains("product_qty") && negotiable(&heads[&orders[&id]].state);
-        if !priced && (product || quantity || names_another(&vals, "uom_id", units.get(i))?) {
-            repriced.push(id);
-        }
-    }
     let before = approved_totals(tx, &env, &heads).await?;
     sup.call(tx, lines, (vals,)).await?;
-    for id in refilled {
-        refill_for_product(tx, &env, &heads[&orders[&id]], id, &written).await?;
+    let replaced: Vec<bool> = lines
+        .cells(tx, "product_id")
+        .await?
+        .iter()
+        .zip(&products)
+        .map(|(now, before)| now != before)
+        .collect();
+    if written.contains("product_id") {
+        for (id, &replaced) in lines.ids().into_iter().zip(&replaced) {
+            let head = &heads[&orders[&id]];
+            refill_for_product(tx, &env, head, id, &written, replaced).await?;
+        }
     }
     if written.contains("product_id") || written.contains("uom_id") {
         erp_addon_product::packaging::OrderUnits::Purchase
             .check(tx, lines)
             .await?;
     }
-    for id in repriced {
-        let line = env.records("purchase.order.line")?.browse([id])?;
-        let head = heads[&orders[&id]].pricing();
-        let discounted = written.contains("discount");
-        reprice_line(tx, &line, &head, HeadChange::default(), discounted).await?;
+    if !priced {
+        let changed = lines.cells(tx, "uom_id").await?;
+        for (i, id) in lines.ids().into_iter().enumerate() {
+            let head = &heads[&orders[&id]];
+            // an agreed price does not follow the quantity
+            let quantity = written.contains("product_qty") && negotiable(&head.state);
+            if replaced[i] || changed[i] != units[i] || quantity {
+                let line = env.records("purchase.order.line")?.browse([id])?;
+                let discounted = written.contains("discount");
+                let change = HeadChange::default();
+                reprice_line(tx, &line, &head.pricing(), change, discounted).await?;
+            }
+        }
     }
     sync_lines(tx, &env, lines).await?;
     refuse_unapproved_raise(tx, &env, &heads, &before).await?;
@@ -948,6 +953,7 @@ async fn refill_for_product(
     head: &OrderHead,
     id: i64,
     written: &BTreeSet<String>,
+    replaced: bool,
 ) -> Result<()> {
     let line = env.records("purchase.order.line")?.browse([id])?;
     let Some(product) = id_of(Some(&line.cell(tx, "product_id").await?), "product_id")? else {
@@ -976,9 +982,11 @@ async fn refill_for_product(
     }
     // the vendor price row and discount of the former product are no longer this line's; a line
     // priced again takes the new ones, a hand-priced line has none
-    set = set.set_cell("selected_seller_id", Cell::Null);
-    if !written.contains("discount") {
-        set = set.set_cell("discount", Cell::Decimal(Decimal::ZERO));
+    if replaced {
+        set = set.set_cell("selected_seller_id", Cell::Null);
+        if !written.contains("discount") {
+            set = set.set_cell("discount", Cell::Decimal(Decimal::ZERO));
+        }
     }
     line.write_base(tx, set).await
 }
@@ -1055,12 +1063,6 @@ fn id_of(cell: Option<&Cell>, field: &str) -> Result<Option<i64>> {
             "{field} takes a record id, not {other:?}."
         ))),
     }
-}
-
-/// Whether `vals` give the many2one `field` another record than `current`.
-fn names_another(vals: &RawVals, field: &str, current: Option<&Cell>) -> Result<bool> {
-    let given = vals.get(field);
-    Ok(given.is_some() && id_of(given, field)? != id_of(current, field)?)
 }
 
 fn ids_of(cell: &Cell) -> Vec<i64> {

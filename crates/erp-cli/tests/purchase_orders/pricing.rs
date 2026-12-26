@@ -100,6 +100,26 @@ fn p(price: &str, discount: &str, subtotal: &str) -> [Decimal; 3] {
     [price, discount, subtotal].map(|value| dec(value).normalize())
 }
 
+/// The taxes an onchange answers as the command that sets them; the answer links every tax.
+fn taxes_after(commands: &Value) -> Value {
+    let Value::List(commands) = commands else {
+        panic!("invalid tax commands {commands:?}")
+    };
+    let ids = commands.iter().filter_map(|command| match command {
+        Value::List(command) => match &command[..] {
+            [Value::Int(4), id, ..] => Some(id.clone()),
+            [Value::Int(5), ..] => None,
+            other => panic!("unexpected tax command {other:?}"),
+        },
+        other => panic!("invalid tax command {other:?}"),
+    });
+    Value::list([Value::list([
+        Value::Int(6),
+        Value::Int(0),
+        Value::list(ids.collect::<Vec<_>>()),
+    ])])
+}
+
 /// Changes the saved `line` in its form and saves its order as the web client does: an onchange
 /// after every change, then only the keys that changed, whether the user or an onchange did it.
 async fn edit(
@@ -142,10 +162,15 @@ async fn edit(
             panic!("the onchange answers no values")
         };
         for (name, value) in set.iter() {
+            let value = if name == "tax_ids" {
+                taxes_after(value)
+            } else {
+                value.clone()
+            };
             values.insert(name.clone(), value.clone());
             // the vendor price row is read-only in the form
             if name != "selected_seller_id" {
-                sent.insert(name.clone(), value.clone());
+                sent.insert(name.clone(), value);
             }
         }
     }
