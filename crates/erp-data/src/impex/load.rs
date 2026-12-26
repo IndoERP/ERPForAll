@@ -434,7 +434,9 @@ fn duplicate_line<'a>(
 ) -> Result<Option<(String, &'a str)>> {
     for (key, raw) in &record.entries {
         let Raw::Records(lines) = raw else { continue };
-        let Some(field) = key.field().and_then(|name| spec.field(name)) else { continue };
+        let Some(field) = key.field().and_then(|name| spec.field(name)) else {
+            continue;
+        };
         if !matches!(field.ty, FieldType::One2many { .. }) {
             continue;
         }
@@ -443,11 +445,18 @@ fn duplicate_line<'a>(
             // A reference-only cell may list several lines separated by commas.
             let inline = lines.len() == 1 && line.entries.iter().all(|(key, _)| key.is_reference());
             for column in ["id", ".id"] {
-                let Some(Raw::Text(text)) = line.get_field(column) else { continue };
-                for id in text.split(|character| inline && character == ',').filter(|id| !id.is_empty()) {
+                let Some(Raw::Text(text)) = line.get_field(column) else {
+                    continue;
+                };
+                for id in text
+                    .split(|character| inline && character == ',')
+                    .filter(|id| !id.is_empty())
+                {
                     let key = if column == "id" {
                         OwnId::External(settings.qualify(id))
-                    } else if let Ok(dbid) = id.trim().parse::<i64>() && dbid > 0 {
+                    } else if let Ok(dbid) = id.trim().parse::<i64>()
+                        && dbid > 0
+                    {
                         OwnId::Database(child.id, dbid)
                     } else {
                         continue;
@@ -612,7 +621,9 @@ impl Loader<'_, '_> {
                     .push(field_message(item.rows, item_record_index, issue));
             }
             let xid = own(item, "id").map(|x| self.options.settings.qualify(x));
-            let own_id = xid.clone().map(OwnId::External)
+            let own_id = xid
+                .clone()
+                .map(OwnId::External)
                 .or_else(|| dbid.map(|id| OwnId::Database(self.spec().id, id)));
             if let Some(id) = own_id
                 && !self.own_ids.insert(id)
@@ -637,7 +648,11 @@ impl Loader<'_, '_> {
                 continue;
             }
             if let Some((column, id)) = duplicate_line(
-                self.registry, self.records.spec(), &item.record, &self.options.settings, &mut self.own_ids,
+                self.registry,
+                self.records.spec(),
+                &item.record,
+                &self.options.settings,
+                &mut self.own_ids,
             )? {
                 self.messages.push(
                     ImportMessage::at(MessageType::Error, item.rows, item_record_index,

@@ -445,12 +445,20 @@ async fn first_invoice() {
         .unwrap();
     assert_eq!(codes(&mut tx, id, "equity").await, ["311000"]);
     for owner in [branch, id, id, branch] {
-        companies.browse([owner]).unwrap().call::<_, ()>(&mut tx, ACTIVATE, ()).await.unwrap();
+        companies
+            .browse([owner])
+            .unwrap()
+            .call::<_, ()>(&mut tx, ACTIVATE, ())
+            .await
+            .unwrap();
         assert!(codes(&mut tx, branch, "%").await.is_empty());
     }
     assert_eq!(codes(&mut tx, id, "%").await, accounts);
     assert_eq!(rows(&mut tx, JOURNALS, id).await, journals);
-    assert_eq!(rows(&mut tx, ITEMS, move_id).await, ["112100 1000000 0", "411000 0 1000000"]);
+    assert_eq!(
+        rows(&mut tx, ITEMS, move_id).await,
+        ["112100 1000000 0", "411000 0 1000000"]
+    );
     tx.rollback().await.unwrap();
 }
 

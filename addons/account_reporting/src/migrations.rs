@@ -1375,15 +1375,33 @@ async fn split_fiscal_earnings(tx: &mut Transaction, _from: &SemverVersion) -> R
 #[erp_sdk::migration(addon = "account_reporting", version = "1.27", stage = post)]
 async fn exclude_earnings_transfers(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
     for (key, previous) in [
-        ("profit_loss_op_income_booked", r#"[["parent_state","=","posted"],["journal_id.journal_group_id","=",false],["account_id.account_type","=","income"]]"#),
-        ("profit_loss_cogs_amount", r#"[["parent_state","=","posted"],["journal_id.journal_group_id","=",false],["account_id.account_type","=","expense_direct_cost"]]"#),
-        ("profit_loss_other_income_booked", r#"[["parent_state","=","posted"],["journal_id.journal_group_id","=",false],["account_id.account_type","=","income_other"]]"#),
-        ("profit_loss_op_expense_amount", r#"[["parent_state","=","posted"],["journal_id.journal_group_id","=",false],["account_id.account_type","in",["expense","expense_other"]]]"#),
-        ("profit_loss_depreciation_amount", r#"[["parent_state","=","posted"],["journal_id.journal_group_id","=",false],["account_id.account_type","=","expense_depreciation"]]"#),
+        (
+            "profit_loss_op_income_booked",
+            r#"[["parent_state","=","posted"],["journal_id.journal_group_id","=",false],["account_id.account_type","=","income"]]"#,
+        ),
+        (
+            "profit_loss_cogs_amount",
+            r#"[["parent_state","=","posted"],["journal_id.journal_group_id","=",false],["account_id.account_type","=","expense_direct_cost"]]"#,
+        ),
+        (
+            "profit_loss_other_income_booked",
+            r#"[["parent_state","=","posted"],["journal_id.journal_group_id","=",false],["account_id.account_type","=","income_other"]]"#,
+        ),
+        (
+            "profit_loss_op_expense_amount",
+            r#"[["parent_state","=","posted"],["journal_id.journal_group_id","=",false],["account_id.account_type","in",["expense","expense_other"]]]"#,
+        ),
+        (
+            "profit_loss_depreciation_amount",
+            r#"[["parent_state","=","posted"],["journal_id.journal_group_id","=",false],["account_id.account_type","=","expense_depreciation"]]"#,
+        ),
         ("exec_sum_income_raw", PL_INCOME),
         ("exec_sum_expense_amt", PL_EXPENSE),
     ] {
-        let updated = previous.replace(r#"["account_id.account_type""#, r#"["move_id.is_closing_entry","!=",true],["account_id.account_type""#);
+        let updated = previous.replace(
+            r#"["account_id.account_type""#,
+            r#"["move_id.is_closing_entry","!=",true],["account_id.account_type""#,
+        );
         set_if(tx, EXPR, key, "domain", Some(previous), Some(&updated)).await?;
     }
     check_definitions(tx).await

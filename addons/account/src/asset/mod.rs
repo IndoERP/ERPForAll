@@ -712,11 +712,16 @@ async fn check_asset_assignment(
 
 #[methods(AccountAsset, addon = "account")]
 impl AccountAsset {
-    #[constrains("opening_depreciation", "first_depreciation_date", "acquisition_date", "original_value", "salvage_value", "asset_type", "method")]
-    async fn _check_opening(
-        this: &RecordSet<AccountAsset>,
-        tx: &mut Transaction,
-    ) -> Result<()> {
+    #[constrains(
+        "opening_depreciation",
+        "first_depreciation_date",
+        "acquisition_date",
+        "original_value",
+        "salvage_value",
+        "asset_type",
+        "method"
+    )]
+    async fn _check_opening(this: &RecordSet<AccountAsset>, tx: &mut Transaction) -> Result<()> {
         tx.flush_model(this.as_records().model_id()).await?;
         let invalid = tx.query(
             "SELECT 1 FROM account_asset a WHERE a.id=ANY($1::bigint[]) AND a.history_board IS NULL
@@ -917,7 +922,9 @@ impl AccountAsset {
         if vals.contains("opening_depreciation") || vals.contains("first_depreciation_date") {
             for state in this.mapped(tx, AccountAsset::STATE).await? {
                 if state.as_deref() != Some("draft") {
-                    return Err(Error::user("Opening depreciation is fixed when the asset is confirmed."));
+                    return Err(Error::user(
+                        "Opening depreciation is fixed when the asset is confirmed.",
+                    ));
                 }
             }
         }
@@ -1218,11 +1225,15 @@ impl AccountAsset {
         let cutoff: Option<Date> = arow.try_get(13).map_err(db)?;
         let mut skipped = 0;
         if !opening.is_zero() {
-            let cutoff = cutoff.ok_or_else(|| Error::validation(
-                "Enter the first remaining depreciation date for the opening balance.",
-            ))?;
+            let cutoff = cutoff.ok_or_else(|| {
+                Error::validation(
+                    "Enter the first remaining depreciation date for the opening balance.",
+                )
+            })?;
             if !(1..=600).contains(&periods) || !(1..=120).contains(&months) {
-                return Err(Error::validation("Choose 1 to 600 periods of 1 to 120 months each."));
+                return Err(Error::validation(
+                    "Choose 1 to 600 periods of 1 to 120 months each.",
+                ));
             }
             let count = periods + i32::from(first < Decimal::ONE);
             while skipped < count && add_months(start, skipped * months)? < cutoff {
@@ -1234,20 +1245,21 @@ impl AccountAsset {
                 ));
             }
         }
-        let schedule = if opening > Decimal::ZERO && opening == orig - salvage && posted_count == 0 {
+        let schedule = if opening > Decimal::ZERO && opening == orig - salvage && posted_count == 0
+        {
             Vec::new()
         } else {
             build_depreciation_schedule(
-            orig - salvage - opening - posted_sum,
-            start,
-            periods,
-            months,
-            degressive,
-            factor,
-            first,
-            posted_count + skipped,
-            scale,
-        )?
+                orig - salvage - opening - posted_sum,
+                start,
+                periods,
+                months,
+                degressive,
+                factor,
+                first,
+                posted_count + skipped,
+                scale,
+            )?
         };
 
         tx.execute(

@@ -514,18 +514,35 @@ async fn check_closing_entry(
     taxed: bool,
 ) -> Result<()> {
     if !env.su() && !tx.has_group(env, "account.group_account_manager").await? {
-        return Err(Error::access("Only an accounting manager may post a closing entry."));
+        return Err(Error::access(
+            "Only an accounting manager may post a closing entry.",
+        ));
     }
     if entry.move_type != "entry" || entry.journal_type != "general" || entry.payment || taxed {
-        return Err(Error::validation("Use an untaxed miscellaneous journal entry to close earnings."));
+        return Err(Error::validation(
+            "Use an untaxed miscellaneous journal entry to close earnings.",
+        ));
     }
-    let year = FiscalCalendar::read(tx, entry.root_company).await?.year_end().fiscal_year_of(date)?;
+    let year = FiscalCalendar::read(tx, entry.root_company)
+        .await?
+        .year_end()
+        .fiscal_year_of(date)?;
     // Concurrent closing attempts must retry against the newly posted balances.
-    tx.execute("UPDATE res_company SET write_date=write_date WHERE id=$1", &[&entry.company]).await?;
-    let result = tx.query(include_str!("closing_entry.sql"),
-        &[&entry.id, &entry.company, &year.date_from(), &date]).await?;
+    tx.execute(
+        "UPDATE res_company SET write_date=write_date WHERE id=$1",
+        &[&entry.company],
+    )
+    .await?;
+    let result = tx
+        .query(
+            include_str!("closing_entry.sql"),
+            &[&entry.id, &entry.company, &year.date_from(), &date],
+        )
+        .await?;
     let [row] = result.as_slice() else {
-        return Err(Error::validation("Closing entries require a statutory journal."));
+        return Err(Error::validation(
+            "Closing entries require a statutory journal.",
+        ));
     };
     let reversal: bool = row.try_get(0).map_err(db)?;
     let transfer: bool = row.try_get(1).map_err(db)?;

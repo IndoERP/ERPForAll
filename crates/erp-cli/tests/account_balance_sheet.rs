@@ -43,8 +43,15 @@ async fn statement() {
     fiscal_year_end(&mut tx, company, 30, 6).await.unwrap();
     tx.commit().await.unwrap();
     drop(tx);
-    erp_addon_account::fiscal::ensure_periods(orm, erp_sdk::BeginOptions::new(SUPERUSER_ID),
-        company, d(2024,1,1), d(2025,6,30)).await.unwrap();
+    erp_addon_account::fiscal::ensure_periods(
+        orm,
+        erp_sdk::BeginOptions::new(SUPERUSER_ID),
+        company,
+        d(2024, 1, 1),
+        d(2025, 6, 30),
+    )
+    .await
+    .unwrap();
     let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
         .await
         .unwrap();
@@ -98,23 +105,43 @@ async fn statement() {
     posted_entry(&mut tx, &b, b.bank, b.income, None, "100", d(2024, 7, 1)).await;
     // A partial transfer, or one passed off as a closing entry before fiscal year end,
     // must never erase an operating result.
-    let transfer = |date, amount| RawVals::new()
-        .set_cell("date", Cell::Date(date))
-        .set_cell("is_closing_entry", Cell::Bool(true))
-        .set_commands("line_ids", [(b.income, num(amount)), (equity, -num(amount))].map(|(account, value)| {
-            Command::create(RawVals::new().set_cell("account_id", Cell::Id(account))
-                .set_cell("balance", Cell::Decimal(value)))
-        }));
+    let transfer = |date, amount| {
+        RawVals::new()
+            .set_cell("date", Cell::Date(date))
+            .set_cell("is_closing_entry", Cell::Bool(true))
+            .set_commands(
+                "line_ids",
+                [(b.income, num(amount)), (equity, -num(amount))].map(|(account, value)| {
+                    Command::create(
+                        RawVals::new()
+                            .set_cell("account_id", Cell::Id(account))
+                            .set_cell("balance", Cell::Decimal(value)),
+                    )
+                }),
+            )
+    };
     let journal = moves(&tx, company);
-    for bad in [transfer(d(2025,6,29), "100"), transfer(d(2025,6,30), "10")] {
-        let err = tx.savepoint(async |tx| {
-            let entry = journal.create(tx, vec![bad]).await?;
-            entry.call::<_, ()>(tx, "action_post", ()).await
-        }).await.unwrap_err();
+    for bad in [
+        transfer(d(2025, 6, 29), "100"),
+        transfer(d(2025, 6, 30), "10"),
+    ] {
+        let err = tx
+            .savepoint(async |tx| {
+                let entry = journal.create(tx, vec![bad]).await?;
+                entry.call::<_, ()>(tx, "action_post", ()).await
+            })
+            .await
+            .unwrap_err();
         assert!(err.message().contains("full balance"), "{err}");
     }
-    let closing = journal.create(&mut tx, vec![transfer(d(2025,6,30), "100")]).await.unwrap();
-    closing.call::<_, ()>(&mut tx, "action_post", ()).await.unwrap();
+    let closing = journal
+        .create(&mut tx, vec![transfer(d(2025, 6, 30), "100")])
+        .await
+        .unwrap();
+    closing
+        .call::<_, ()>(&mut tx, "action_post", ())
+        .await
+        .unwrap();
     assert!(try_call(&closing, &mut tx, "action_post").await.is_err());
     let profit = xml_id(&mut tx, "account_reporting", "report_profit_loss").await;
     let summary = xml_id(&mut tx, "account_reporting", "report_executive_summary").await;
@@ -245,11 +272,25 @@ async fn statement() {
         }
     }
     for id in [profit, summary, report] {
-        let period = if id == report { json!({"preset":"custom","to":"2025-06-30"}) }
-            else { json!({"preset":"custom","from":"2024-07-01","to":"2025-06-30"}) };
-        let data = runtime::report_lines(&tx.env(), &mut tx, &json!({"report":id,"companies":[company],"date":period})).await.unwrap();
+        let period = if id == report {
+            json!({"preset":"custom","to":"2025-06-30"})
+        } else {
+            json!({"preset":"custom","from":"2024-07-01","to":"2025-06-30"})
+        };
+        let data = runtime::report_lines(
+            &tx.env(),
+            &mut tx,
+            &json!({"report":id,"companies":[company],"date":period}),
+        )
+        .await
+        .unwrap();
         let amount = |name: &str| {
-            let row = data["lines"].as_array().unwrap().iter().find(|r| r["name"] == name).unwrap();
+            let row = data["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["name"] == name)
+                .unwrap();
             num(row["cells"][0]["value"].as_str().unwrap())
         };
         if id == report {
