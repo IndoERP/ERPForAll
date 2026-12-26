@@ -48,6 +48,7 @@ import {
   defaultSelection,
   displayLines,
   frozenUnitPrice,
+  paymentTotal,
   quoteOffline,
   resolveBundle,
   type StoredCatalog,
@@ -317,6 +318,7 @@ export async function terminal(
   let activeReceiptQueueId: string | null = null;
   let recentOrders: PosOrderSummary[] = [];
   let returnOrder: PosOrderSummary | null = null;
+  let cashReturnOnly = false;
   let returnLines: ReturnItem[] = [];
   let returnRequest = 0;
   let returnQtys = new Map<number, string>();
@@ -1102,6 +1104,7 @@ export async function terminal(
     render();
 
     try {
+      const displayedAdjustment = Decimal.parse(activeQuote?.cash_rounding ?? "0");
       const latestQuote = await refreshQuoteNow();
       if (!latestQuote) throw new Error("Unable to price this receipt before payment.");
 
@@ -1113,7 +1116,9 @@ export async function terminal(
         }
       }
 
-      const totalDec = Decimal.parse(latestQuote.total);
+      const adjustment = Decimal.parse(latestQuote.cash_rounding ?? "0");
+      if (!displayedAdjustment.eq(adjustment)) throw new Error(t("Cash rounding changed. Review the new total."));
+      const totalDec = Decimal.parse(latestQuote.total).add(adjustment);
       let paid = Decimal.ZERO;
       let cashPaid = Decimal.ZERO;
       for (const item of tenders) {
@@ -1133,6 +1138,7 @@ export async function terminal(
       const withExpected: CartPayloadInput = {
         ...finalInput,
         expected_total: latestQuote.total,
+        ...(latestQuote.cash_rule ? { expected_cash_rounding: adjustment.toString() } : {}),
         ...(!online && activeCatalog ? { catalog_id: activeCatalog.catalog_id } : {}),
       };
       const payloadJson = encodeCartPayload(withExpected);
@@ -1148,7 +1154,7 @@ export async function terminal(
         draftId,
         cartKey,
         payloadJson,
-        expectedTotal: latestQuote.total,
+        expectedTotal: latestQuote.cash_rule ? totalDec.toString() : latestQuote.total,
         cashReceived: cashPaid.toString(),
         businessDate: latestQuote.business_date,
         catalogId: !online && activeCatalog ? activeCatalog.catalog_id : null,
@@ -1251,6 +1257,7 @@ export async function terminal(
       discount: quote.discount,
       tax: quote.tax,
       total: quote.total,
+      ...(quote.cash_rounding !== undefined ? { cashRounding: quote.cash_rounding } : {}),
       change,
       payments: usedTenders.map(tnd => ({ label: tnd.methodName, amount: tnd.amount })),
     };
@@ -1320,6 +1327,11 @@ export async function terminal(
     if (disposed || request !== returnRequest || activeRegister?.company_id[0] !== company) return;
     returnLines = returnItems(records, receipt.lines);
     returnOrder = ord;
+    cashReturnOnly = receipt.cash_rounding !== undefined;
+    if (cashReturnOnly) {
+      returnMode = "method";
+      returnMethodId = activeCatalog?.payment_methods.find(m => m.kind === "cash")?.id ?? null;
+    }
     const entered = keep ? returnQtys : null;
     returnQtys = new Map(returnLines.map(l => {
       const qty = entered?.get(l.id) ?? l.remaining.toString();
@@ -2527,7 +2539,8 @@ export async function terminal(
       if (!activeDraft || activeDraft.lines.length === 0) return;
       tab = "pay";
       const received = tenders.reduce((sum, item) => sum.add(Decimal.parse(item.amount)), Decimal.ZERO);
-      tenderAmountInput = Decimal.parse(totalVal).sub(received).max(Decimal.ZERO).toString();
+      const due = activeQuote ? paymentTotal(activeQuote, activeCatalog?.payment_methods ?? [], tenders, selectedMethodId) : Decimal.parse(totalVal);
+      tenderAmountInput = due.sub(received).max(Decimal.ZERO).toString();
       void refreshQuoteNow();
     }, "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
     payBtn.disabled = itemCount === 0 || drainModePaused;
@@ -2546,7 +2559,9 @@ export async function terminal(
     const body = el("div", undefined, "pos-body");
     const split = el("div", undefined, "pos-split-screen");
 
-    const totalDec = Decimal.parse(activeQuote?.total ?? "0");
+    const methods = activeCatalog?.payment_methods ?? [];
+    const totalDec = paymentTotal(activeQuote, methods, tenders, selectedMethodId);
+    const adjustment = totalDec.sub(Decimal.parse(activeQuote?.total ?? "0"));
     let paidDec = Decimal.ZERO;
     for (const item of tenders) paidDec = paidDec.add(Decimal.parse(item.amount));
     const remaining = totalDec.sub(paidDec).max(Decimal.ZERO);
@@ -2573,13 +2588,13 @@ export async function terminal(
       leftCard.append(offNote);
     }
 
-    const methods = activeCatalog?.payment_methods ?? [];
     const methodRow = el("div", undefined, "pos-row");
     for (const m of methods) {
       const disabledOffline = !online && m.kind !== "cash";
       const btn = button(m.name, () => {
         selectedMethodId = m.id;
-        tenderAmountInput = remaining.isPositive() ? remaining.toString() : totalDec.toString();
+        const due = paymentTotal(activeQuote, methods, tenders, selectedMethodId);
+        tenderAmountInput = (due.gt(paidDec) ? due.sub(paidDec) : due).toString();
         render();
       }, selectedMethodId === m.id ? "pos-btn pos-btn-active" : "pos-btn");
       btn.disabled = disabledOffline || submittingPayment;
@@ -2723,6 +2738,7 @@ export async function terminal(
 
     const kpiBox = el("div", undefined, "pos-kpi-box");
     const sum = el("div", undefined, "pos-summary-grid");
+    if (!adjustment.isZero()) sum.append(el("span", t("Cash rounding")), el("span", money(adjustment), "pos-num"));
     sum.append(
       el("span", t("Total")), el("strong", money(totalDec), "pos-num"),
       el("span", t("Total paid")), el("span", money(paidDec), "pos-num"),
@@ -2772,6 +2788,7 @@ export async function terminal(
     const canConfirm =
       !submittingPayment &&
       !quoteUpdating &&
+      activeQuote !== null &&
       !drainModePaused &&
       paidDec.gte(totalDec) &&
       (!activeDraft?.invoice || activeDraft.partnerId !== null) &&
@@ -2947,12 +2964,13 @@ export async function terminal(
         button(t("Refund method"), () => { returnMode = "method"; render(); }, returnMode === "method" ? "pos-btn pos-btn-active" : "pos-btn"),
         button(t("Issue refund voucher"), () => { returnMode = "voucher"; render(); }, returnMode === "voucher" ? "pos-btn pos-btn-active" : "pos-btn"),
       );
-      retCard.append(modeSeg);
+      if (cashReturnOnly) retCard.append(el("p", t("Refund this receipt in cash.")));
+      else retCard.append(modeSeg);
 
       if (returnMode === "method") {
         const sel = document.createElement("select");
         sel.className = "pos-select";
-        for (const m of (activeCatalog?.payment_methods ?? []).filter(m => m.kind !== "voucher")) {
+        for (const m of (activeCatalog?.payment_methods ?? []).filter(m => cashReturnOnly ? m.kind === "cash" : m.kind !== "voucher")) {
           const opt = document.createElement("option");
           opt.value = String(m.id);
           opt.textContent = m.name;
@@ -2964,7 +2982,7 @@ export async function terminal(
       }
 
       const procBtn = button(t("Process Refund"), () => env.run(processRefund), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
-      procBtn.disabled = !online || refunding;
+      procBtn.disabled = !online || refunding || (cashReturnOnly && returnMethodId === null);
       retCard.append(procBtn);
     }
 

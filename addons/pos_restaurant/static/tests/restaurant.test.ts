@@ -674,6 +674,37 @@ test("The cashier says who had what, and every guest gets a bill before paying",
   room.handle!.dispose();
 });
 
+test("Cash checkout rounds once for the receipt and keeps the quoted food total", async () => {
+  const quote = {
+    ...RESTAURANT_QUOTE_BILLS_FIXTURE.quote, total: "13702.95", rounding: "0.01",
+    cash_rule: { method: "HALF-UP", step: "100" },
+  };
+  const room = await diningRoom({
+    "pos.restaurant.check/quote_bills_v1": () => ({
+      revision: 1, quote, bills: [{ ...RESTAURANT_QUOTE_BILLS_FIXTURE.bills[0], total: quote.total }],
+    }),
+    "pos.restaurant.check/checkout_v1": () => RESTAURANT_CHECKOUT_FIXTURE,
+    "pos.order/receipt_v1": () => ({ ...JAKARTA_RECEIPT_FIXTURE, ...quote, signed_total: quote.total, cash_rounding: "-2.95" }),
+  });
+  room.check(40, "Meja 01", [10, "Meja 01"]);
+  room.line(411, [40, "Meja 01"], rice, kitchen, "1");
+  await room.start();
+  await room.press("Meja 01");
+  await room.press("Split & Pay");
+  const amount = () => room.host.querySelector<HTMLInputElement>(".pos-input-amount")!.value;
+  expect(amount()).toBe("13700");
+  await room.press("QRIS");
+  expect(amount()).toBe("13702.95");
+  await room.press("Tunai");
+  await room.press("Add Tender");
+  await room.press("Confirm Checkout");
+  const checkout = room.calls.find(call => call.path.endsWith("checkout_v1"))!;
+  expect(JSON.parse(String(checkout.body["options"]))).toMatchObject({
+    expected_total: "13702.95", expected_cash_rounding: "-2.95", payments: [{ method_id: 8, amount: "13700" }],
+  });
+  room.handle!.dispose();
+});
+
 test("A restaurant checkout re-quotes for the selected customer, card and invoice", async () => {
   const quotes: Row[] = [];
   const room = await diningRoom({

@@ -218,6 +218,7 @@ export class PosQueueCoordinator {
           state: receipt.state,
           total: receipt.total,
           change: receipt.change,
+          ...(receipt.cash_rounding !== undefined ? { cash_rounding: receipt.cash_rounding } : {}),
         }, startedMs);
         return;
       }
@@ -276,6 +277,7 @@ export class PosQueueCoordinator {
         state: receipt.state,
         total: receipt.total,
         change: receipt.change,
+        ...(receipt.cash_rounding !== undefined ? { cash_rounding: receipt.cash_rounding } : {}),
       };
     } catch {
       // Empty or failed read never proves the submit failed; caller falls back to idempotent replay.

@@ -86,6 +86,7 @@ export interface ReceiptDocument {
   readonly tax: string;
   readonly total: string;
   readonly change: string;
+  readonly cashRounding?: string;
   readonly payments: readonly { readonly label: string; readonly amount: string }[];
   readonly issuedVoucherCode?: string;
   /** Set when the document hands over a voucher and sells nothing. */
@@ -147,6 +148,7 @@ export function buildReceiptDocument(input: {
     tax: input.receipt.tax,
     total: input.receipt.signed_total,
     change: input.receipt.change,
+    ...(input.receipt.cash_rounding !== undefined ? { cashRounding: input.receipt.cash_rounding } : {}),
     payments: input.receipt.payments.map(p => ({
       label: methodNames.get(p.method_id) ?? `#${p.method_id}`,
       amount: p.amount,
@@ -290,7 +292,14 @@ export function renderReceiptElement(doc: ReceiptDocument, widthMm: PaperWidthMm
   addRow(t("Subtotal"), money(doc.subtotal));
   if (!Decimal.parse(doc.discount).isZero()) addRow(t("Discount"), `-${money(doc.discount)}`);
   if (!Decimal.parse(doc.tax).isZero()) addRow(t("Tax"), money(doc.tax));
-  addRow(t("Total"), money(doc.total), true);
+  const adjustment = Decimal.parse(doc.cashRounding ?? "0");
+  if (!adjustment.isZero()) {
+    addRow(t("Total"), money(doc.total));
+    addRow(t("Cash rounding"), money(doc.cashRounding!));
+    addRow(t("Cash total"), money(Decimal.parse(doc.total).add(adjustment).toString()), true);
+  } else {
+    addRow(t("Total"), money(doc.total), true);
+  }
   if (!doc.issuedVoucher) paper.append(totals);
 
   const tenders = el("div", undefined, "pos-receipt-tenders");

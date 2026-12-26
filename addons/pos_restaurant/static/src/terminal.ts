@@ -32,7 +32,7 @@ import {
 } from "../../../point_of_sale/static/src/devices.js";
 import { positions, placeTables, serializePlan, type Positions } from "./floor.js";
 import { ensurePosTranslations } from "../../../point_of_sale/static/src/i18n.js";
-import { applyCatalogDelta, frozenUnitPrice, type StoredCatalog } from "../../../point_of_sale/static/src/offline-pricing.js";
+import { applyCatalogDelta, frozenUnitPrice, paymentTotal, type StoredCatalog } from "../../../point_of_sale/static/src/offline-pricing.js";
 import { CatalogPage } from "../../../point_of_sale/static/src/catalog-page.js";
 import { compactNavigation } from "../../../point_of_sale/static/src/navigation.js";
 import { createPosStandaloneController } from "../../../point_of_sale/static/src/pwa.js";
@@ -1665,7 +1665,9 @@ export async function restaurantTerminal(
     const key = planKey(plan);
     billQuote = await restApi.quoteBills(check.id, register!.company_id[0], check.revision, checkoutOptions(), plan);
     quotedPlan = key;
-    if (!checkoutTenders.length) checkoutAmountInput = billQuote.quote.total;
+    if (!checkoutTenders.length) {
+      checkoutAmountInput = paymentTotal(billQuote.quote, catalog?.payment_methods ?? [], checkoutTenders, checkoutMethodId).toString();
+    }
   }
 
   /** The split on screen, only if it is the one that the shown amounts belong to. */
@@ -1971,7 +1973,8 @@ export async function restaurantTerminal(
     // Right: Shared retail tender payment & single checkout
     const right = el("div", undefined, "pos-card");
     const totalVal = billQuote?.quote.total ?? "0";
-    const totalDec = Decimal.parse(totalVal);
+    const totalDec = paymentTotal(billQuote?.quote, catalog?.payment_methods ?? [], checkoutTenders, checkoutMethodId);
+    const adjustment = totalDec.sub(Decimal.parse(totalVal));
     let paidDec = Decimal.ZERO;
     for (const tnd of checkoutTenders) paidDec = paidDec.add(Decimal.parse(tnd.amount));
     const remDec = totalDec.sub(paidDec).max(Decimal.ZERO);
@@ -1983,6 +1986,7 @@ export async function restaurantTerminal(
 
     const kpiBox = el("div", undefined, "pos-kpi-box");
     const sum = el("div", undefined, "pos-summary-grid");
+    if (!adjustment.isZero()) sum.append(el("span", t("Cash rounding")), el("span", money(adjustment), "pos-num"));
     sum.append(
       el("span", t("Total")), el("strong", money(totalDec), "pos-num"),
       el("span", t("Total paid")), el("span", money(paidDec), "pos-num"),
@@ -2003,7 +2007,14 @@ export async function restaurantTerminal(
     const mRow = el("div", undefined, "pos-row");
     for (const m of catalog?.payment_methods ?? []) {
       if (m.kind === "voucher" && !register.membership_program_id) continue;
-      mRow.append(button(m.name, () => { checkoutMethodId = m.id; render(); }, checkoutMethodId === m.id ? "pos-btn pos-btn-active" : "pos-btn"));
+      mRow.append(button(m.name, () => {
+        checkoutMethodId = m.id;
+        if (billQuote?.quote.cash_rule) {
+          const due = paymentTotal(billQuote.quote, catalog?.payment_methods ?? [], checkoutTenders, checkoutMethodId);
+          checkoutAmountInput = due.sub(paidDec).max(Decimal.ZERO).toString();
+        }
+        render();
+      }, checkoutMethodId === m.id ? "pos-btn pos-btn-active" : "pos-btn"));
     }
 
     const quickRow = el("div", undefined, "pos-quick-grid");
@@ -2108,7 +2119,10 @@ export async function restaurantTerminal(
             currentCheck!.id,
             register!.company_id[0],
             rev,
-            { ...checkoutOptions(), expected_total: quoted.quote.total },
+            {
+              ...checkoutOptions(), expected_total: quoted.quote.total,
+              ...(quoted.quote.cash_rule ? { expected_cash_rounding: adjustment.toString() } : {}),
+            },
             plan,
           );
           settledOrderId = res.order_id;

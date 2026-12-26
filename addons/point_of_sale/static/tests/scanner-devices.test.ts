@@ -99,6 +99,18 @@ describe("Receipt rendering & Device bridge print semantics", () => {
     expect(el58.textContent).toContain("********0001");
     expect(el58.textContent).not.toContain("SAHABAT-0001");
 
+    const rounded = buildReceiptDocument({
+      storeName: "Contoh", registerCode: "JKT", cashierName: "Contoh", referenceKey: "coins",
+      receipt: { ...JAKARTA_RECEIPT_FIXTURE, signed_total: "13702.95", rounding: "0.01", cash_rounding: "-2.95", change: "300" },
+      paymentMethods: JAKARTA_CATALOG_FIXTURE.payment_methods,
+    });
+    for (const width of [58, 80] as const) {
+      const slip = renderReceiptElement(rounded, width).textContent;
+      expect(slip).toContain("-Rp2,95");
+      expect(slip).toContain("Rp13.700,00");
+      expect(slip).toContain("Rp300,00");
+    }
+
     const dupDoc = { ...doc, duplicate: true, duplicateReason: "Paper jammed" };
     const el80 = renderReceiptElement(dupDoc, 80);
     expect(el80.textContent).toContain("DUPLICATE");

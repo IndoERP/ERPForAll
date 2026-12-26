@@ -331,7 +331,20 @@ export interface PromotionCatalogSnapshot {
   readonly rules: readonly PromotionSnapshotRule[];
 }
 
+export interface CashRule {
+  readonly step: string;
+  readonly method: "HALF-UP" | "UP" | "DOWN";
+}
+
+function decodeCashRule(raw: unknown): CashRule {
+  const rule = asObject(raw, "cash_rule", ["step", "method"]);
+  const method = rule["method"];
+  if (method !== "HALF-UP" && method !== "UP" && method !== "DOWN") fail("Invalid cash rounding method.");
+  return { step: asPositiveDecimalString(rule["step"], "cash_rule.step"), method };
+}
+
 export interface CatalogResponse {
+  readonly cash_rule?: CashRule;
   readonly version: 1 | 2;
   readonly catalog_id: number;
   readonly previous_id: number | null;
@@ -473,6 +486,7 @@ export function decodeCatalogResponse(raw: unknown): CatalogResponse {
     "business_date",
     "currency_id",
     "rounding",
+    "cash_rule",
     "products",
     "gift_products",
     "removed_product_ids",
@@ -492,6 +506,7 @@ export function decodeCatalogResponse(raw: unknown): CatalogResponse {
     business_date: asIsoDate(o["business_date"], "catalog_v1.business_date"),
     currency_id: asPositiveId(o["currency_id"], "catalog_v1.currency_id"),
     rounding,
+    ...(o["cash_rule"] !== undefined ? { cash_rule: decodeCashRule(o["cash_rule"]) } : {}),
     products: asArray(o["products"], "catalog_v1.products", 20_000).map((p, i) =>
       decodeCatalogProduct(p, `catalog_v1.products[${i}]`, true),
     ),
@@ -542,6 +557,7 @@ export interface CartPayloadInput {
   readonly invoice?: boolean;
   readonly catalog_id?: number | null;
   readonly expected_total?: string | null;
+  readonly expected_cash_rounding?: string;
 }
 
 export function validateTenders(payments: readonly TenderInput[], label = "payments"): readonly TenderInput[] {
@@ -615,6 +631,9 @@ export function encodeCartPayload(input: CartPayloadInput): string {
     if (Decimal.parse(expected).isNegative()) fail("cart.expected_total must be nonnegative.");
     payload["expected_total"] = expected;
   }
+  if (input.expected_cash_rounding !== undefined) {
+    payload["expected_cash_rounding"] = asDecimalString(input.expected_cash_rounding, "cart.expected_cash_rounding");
+  }
 
   const encoded = JSON.stringify(payload);
   if (UTF8.encode(encoded).byteLength > MAX_PAYLOAD_BYTES) {
@@ -682,6 +701,8 @@ export interface PromotionQuoteSummary {
 }
 
 export interface QuoteResponse {
+  readonly cash_rule?: CashRule;
+  readonly cash_rounding?: string;
   readonly version: 1;
   readonly business_date: string;
   readonly rounding: string;
@@ -764,6 +785,8 @@ export function decodeQuoteResponse(raw: unknown): QuoteResponse {
     version: 1,
     business_date: asIsoDate(o["business_date"], "quote_v1.business_date"),
     rounding: asPositiveDecimalString(o["rounding"], "quote_v1.rounding"),
+    ...(o["cash_rule"] !== undefined ? { cash_rule: decodeCashRule(o["cash_rule"]) } : {}),
+    ...(o["cash_rounding"] !== undefined ? { cash_rounding: asDecimalString(o["cash_rounding"], "quote_v1.cash_rounding") } : {}),
     partner_id: asOptionalId(o["partner_id"], "quote_v1.partner_id"),
     lines: asArray(o["lines"], "quote_v1.lines", 512).map((l, i) => decodeQuotedLine(l, `quote_v1.lines[${i}]`)),
     total: asDecimalString(o["total"], "quote_v1.total"),
@@ -786,11 +809,12 @@ export interface SubmitResponse {
   readonly state: OrderState;
   readonly total: string;
   readonly change: string;
+  readonly cash_rounding?: string;
   readonly issued_voucher?: IssuedVoucher;
 }
 
 export function decodeSubmitResponse(raw: unknown): SubmitResponse {
-  const o = asObject(raw, "submit_v1", ["order_id", "receipt", "state", "total", "change", "issued_voucher"]);
+  const o = asObject(raw, "submit_v1", ["order_id", "receipt", "state", "total", "change", "cash_rounding", "issued_voucher"]);
   const state = asString(o["state"], "submit_v1.state", 32);
   if (state !== "paid" && state !== "refund" && state !== "review") {
     fail(`Unexpected receipt state "${state}".`);
@@ -809,6 +833,7 @@ export function decodeSubmitResponse(raw: unknown): SubmitResponse {
     state,
     total: asDecimalString(o["total"], "submit_v1.total"),
     change: asDecimalString(o["change"], "submit_v1.change"),
+    ...(o["cash_rounding"] !== undefined ? { cash_rounding: asDecimalString(o["cash_rounding"], "submit_v1.cash_rounding") } : {}),
     ...(issued_voucher ? { issued_voucher } : {}),
   };
 }
@@ -832,6 +857,7 @@ export interface ReceiptResponse {
   readonly tax: string;
   readonly discount: string;
   readonly change: string;
+  readonly cash_rounding?: string;
   readonly payments: readonly ReceiptPaymentLine[];
   readonly promotion?: PromotionQuoteSummary;
 }
@@ -856,6 +882,7 @@ export function decodeReceiptResponse(raw: unknown): ReceiptResponse {
     tax: asDecimalString(o["tax"], "receipt_v1.tax"),
     discount: asDecimalString(o["discount"], "receipt_v1.discount"),
     change: asDecimalString(o["change"], "receipt_v1.change"),
+    ...(o["cash_rounding"] !== undefined ? { cash_rounding: asDecimalString(o["cash_rounding"], "receipt_v1.cash_rounding") } : {}),
     payments: asArray(o["payments"], "receipt_v1.payments", MAX_TENDERS).map((p, i) => {
       const row = asObject(p, `receipt_v1.payments[${i}]`, ["method_id", "amount"]);
       return {
@@ -1044,6 +1071,7 @@ export interface RestaurantCheckoutOptions {
   readonly invoice?: boolean;
   readonly code?: string | null;
   readonly expected_total?: string | null;
+  readonly expected_cash_rounding?: string;
 }
 
 export function encodeRestaurantCheckoutOptions(options: RestaurantCheckoutOptions): string {
@@ -1060,6 +1088,9 @@ export function encodeRestaurantCheckoutOptions(options: RestaurantCheckoutOptio
   }
   if (options.expected_total !== undefined && options.expected_total !== null) {
     out["expected_total"] = asDecimalString(options.expected_total, "restaurant.options.expected_total");
+  }
+  if (options.expected_cash_rounding !== undefined) {
+    out["expected_cash_rounding"] = asDecimalString(options.expected_cash_rounding, "restaurant.options.expected_cash_rounding");
   }
   return JSON.stringify(out);
 }

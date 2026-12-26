@@ -35,6 +35,17 @@ Installation does not make a shared restaurant check available offline. Check th
 
 When demo data is enabled, the two example IDR registers are in Jakarta and Bandung. The demo member earns 10 points on a Rp100,000 sale in Jakarta. In Bandung the member exchanges 5 points for a Rp500 voucher and spends it with Rp49,500 cash on a Rp50,000 purchase. The two closed shifts and their settlement documents can be inspected alongside two scheduled shifts for practice. The Jakarta campaign has an optional `DEMO10` promotion code. All menus use the native ERP back office.
 
+### Optional cash rounding
+
+Registers start with no cash rounding rule. To accept coins in fixed increments, enable **Configure Cash Rounding Rules** on the company. Under **Accounting → Configuration → Cash Roundings**, choose **Add a rounding line**, a positive multiple of the currency increment, and active profit (income) and loss (expense) accounts for that company. Choose nearest with ties up, up, or down. A manager with accounting read access can select this rule on the register while the shift is closed.
+
+For example, a receipt of Rp13,702.95 rounded to the nearest Rp100 costs Rp13,700 in cash. The receipt shows a rounding adjustment of −Rp2.95 and change of Rp300 from Rp14,000. The shift closes with Rp13,700 in the drawer and a Rp2.95 expense. Sales, tax, membership rewards and the invoice keep the original amounts. The closing entry settles any invoice receivable in full. Cash variance remains reserved for a difference between the counted and expected cash.
+
+- Only a fully cash payment rounds. Each tender on it must fit the step. A bank, voucher or mixed payment keeps the original total. A nonzero amount that would round to zero is refused.
+- A restaurant rounds once on the final receipt. Guest bills show their share of the original food and tax total.
+- Return a cash-rounded sale in cash. The register uses the original rule even after a change. Partial returns round the cumulative amount returned and pay the difference from earlier returns.
+- Upgrade the browser client before selecting a rule. Earlier catalogs and receipts retain their existing totals. A downloaded catalog fixes its own step, direction and posting accounts for later replay.
+
 ## Choose a shift
 
 1. Open **Terminal** in the intended company. Use **Switch register** to change registers. Times follow the user's configured time zone.
@@ -51,6 +62,8 @@ To use the shared inbox, enable **Late point-of-sale receipts** for the company 
 Declining preserves the receipt and its evidence. The original cashier or a manager can use **Resubmit for review** after investigating. **Approval history** shows the decisions. Retrying a settled receipt returns the original result.
 
 ## JSON-2 v1
+
+When cash rounding is configured, catalogs and quotes include `cash_rule` with decimal-string `step` and `method` (`HALF-UP`, `UP` or `DOWN`). Replace this property on every catalog delta, removing it when absent. A quote with cash tenders includes `cash_rounding`. Add it to `total` for the cash due. Submit the unchanged `expected_total` and the quoted adjustment in `expected_cash_rounding` to detect a pricing change. On a printed receipt, add the signed `cash_rounding` to `signed_total`. Absent adjustments count as zero.
 
 Use the existing authenticated `POST /json/2/{model}/{method}` route with the caller's selected company. Record methods take `ids: [id]`. Use the framework's UUID `Idempotency-Key` header for a retried write. In addition, each register receipt has a stable business key scoped to its originating shift.
 
