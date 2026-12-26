@@ -1914,8 +1914,10 @@ async fn a_partner_rule_assigns_the_income_or_expense_in_its_company_only() {
     let rule = company()
         .set_cell("partner_id", Cell::Id(b.customer))
         .set_cell("analytic_account_id", Cell::Id(center));
-    env.records("account.analytic.distribution.model").unwrap()
-        .create(&mut tx, vec![rule]).await.unwrap();
+    let rules = env.records("account.analytic.distribution.model").unwrap();
+    let err = try_create(&rules, &mut tx, rule.clone().set_cell("percentage", Cell::Decimal(d("50")))).await.unwrap_err();
+    assert!(err.to_string().contains("Use Analytic Distribution"), "{err}");
+    rules.create(&mut tx, vec![rule]).await.unwrap();
 
     for (kind, tax, qty, expected, units) in [
         ("out_invoice", b.sale_tax, "2", "1000", "2"),
