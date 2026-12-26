@@ -304,7 +304,14 @@ async fn category_revenue(
         ),
         (
             &lines,
-            ["company_id", "move_id", "display_type", "balance", "account_id"].as_slice(),
+            [
+                "company_id",
+                "move_id",
+                "display_type",
+                "balance",
+                "account_id",
+            ]
+            .as_slice(),
         ),
         (&accounts, ["internal_group"].as_slice()),
     ] {

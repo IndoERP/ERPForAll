@@ -107,7 +107,8 @@ pub(super) async fn keep(
     tx.execute(
         "UPDATE hr_payslip_run SET write_date=write_date WHERE id=$1",
         &[&run.int()?],
-    ).await?;
+    )
+    .await?;
     let earlier: Option<i64> = tx
         .query(
             "SELECT max(f.id) FROM hr_payroll_bank_file f \

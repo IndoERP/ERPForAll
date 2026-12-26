@@ -473,7 +473,10 @@ impl ReportProvider for BudgetAvcReport {
             let root = LineId::root(report.id);
             let mut out = Vec::new();
             let mut spending = BudgetMetrics::default();
-            let mut revenue = BudgetMetrics { is_revenue: true, ..Default::default() };
+            let mut revenue = BudgetMetrics {
+                is_revenue: true,
+                ..Default::default()
+            };
 
             for row in rows.iter().map(Value::Row) {
                 let bid = int_field(&row, "id")?;
@@ -879,7 +882,10 @@ mod budget_avc_tests {
     #[test]
     fn totals_separate_spending_and_revenue_and_exclude_pending_budgets() {
         for is_revenue in [false, true] {
-            let mut total = BudgetMetrics { is_revenue, ..Default::default() };
+            let mut total = BudgetMetrics {
+                is_revenue,
+                ..Default::default()
+            };
             for (state, revenue, released) in [
                 ("validate", false, 100),
                 ("validate", true, 60),
@@ -887,15 +893,24 @@ mod budget_avc_tests {
                 ("confirm", true, 50),
                 ("done", false, 20),
             ] {
-                total.include_approved(state, BudgetMetrics {
-                    is_revenue: revenue,
-                    released: Decimal::from(released),
-                    actual: Decimal::from(released / 2),
-                    ..Default::default()
-                });
+                total.include_approved(
+                    state,
+                    BudgetMetrics {
+                        is_revenue: revenue,
+                        released: Decimal::from(released),
+                        actual: Decimal::from(released / 2),
+                        ..Default::default()
+                    },
+                );
             }
-            assert_eq!(total.released, Decimal::from(if is_revenue { 60 } else { 120 }));
-            assert_eq!(total.available(), Decimal::from(if is_revenue { 30 } else { 60 }));
+            assert_eq!(
+                total.released,
+                Decimal::from(if is_revenue { 60 } else { 120 })
+            );
+            assert_eq!(
+                total.available(),
+                Decimal::from(if is_revenue { 30 } else { 60 })
+            );
         }
     }
 

@@ -327,11 +327,24 @@ async fn disabling_a_previously_enabled_feature_refuses_the_workflow() {
 }
 
 async fn allocation_while_locked(tx: &mut Transaction, run: &Records, company: i64, action: &str) {
-    let error = tx.savepoint(async |tx| {
-        tx.execute("UPDATE res_company SET fiscalyear_lock_date='2026-06-30' WHERE id=$1", &[&company]).await?;
-        run.call::<(), ()>(tx, action, ()).await
-    }).await.unwrap_err();
-    assert!(error.message().contains("Cannot change the cost allocation") && error.message().contains("locked"), "{error}");
+    let error = tx
+        .savepoint(async |tx| {
+            tx.execute(
+                "UPDATE res_company SET fiscalyear_lock_date='2026-06-30' WHERE id=$1",
+                &[&company],
+            )
+            .await?;
+            run.call::<(), ()>(tx, action, ()).await
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("Cannot change the cost allocation")
+            && error.message().contains("locked"),
+        "{error}"
+    );
 }
 
 #[tokio::test]
@@ -726,11 +739,24 @@ async fn multicompany_cost_center_isolation_locks_and_skf_allocation() {
         .unwrap();
     let period_end = Cell::Date(d(2026, 6, 30));
     assert_eq!(run.cell(&mut tx, "posting_date").await.unwrap(), period_end);
-    run.write(&mut tx, RawVals::new().set_cell("posting_date", Cell::Date(d(2026, 7, 5)))).await.unwrap();
-    let error = run.call::<(), ()>(&mut tx, "action_execute_allocation", ()).await.unwrap_err();
-    assert!(error.message().contains("within the allocation period"), "{error}");
+    run.write(
+        &mut tx,
+        RawVals::new().set_cell("posting_date", Cell::Date(d(2026, 7, 5))),
+    )
+    .await
+    .unwrap();
+    let error = run
+        .call::<(), ()>(&mut tx, "action_execute_allocation", ())
+        .await
+        .unwrap_err();
+    assert!(
+        error.message().contains("within the allocation period"),
+        "{error}"
+    );
     assert!(run.related(&mut tx, "line_ids").await.unwrap().is_empty());
-    run.write(&mut tx, RawVals::new().set_cell("posting_date", period_end)).await.unwrap();
+    run.write(&mut tx, RawVals::new().set_cell("posting_date", period_end))
+        .await
+        .unwrap();
     allocation_while_locked(&mut tx, &run, co_a, "action_execute_allocation").await;
     run.call::<(), ()>(&mut tx, "action_execute_allocation", ())
         .await
@@ -828,23 +854,49 @@ async fn multicompany_cost_center_isolation_locks_and_skf_allocation() {
     let second = run.copy(&mut tx, None).await.unwrap().int().unwrap();
     tx.commit().await.unwrap();
     drop(tx);
-    let draft = |tx: &Transaction, id| co_env(tx, co_a)
-        .records("account.cost.allocation.run").unwrap().browse([id]).unwrap();
+    let draft = |tx: &Transaction, id| {
+        co_env(tx, co_a)
+            .records("account.cost.allocation.run")
+            .unwrap()
+            .browse([id])
+            .unwrap()
+    };
     let mut stale = h.begin().await.unwrap();
     let other = draft(&stale, second);
-    assert_eq!(other.cell(&mut stale, "state").await.unwrap(), Cell::Str("draft".into()));
+    assert_eq!(
+        other.cell(&mut stale, "state").await.unwrap(),
+        Cell::Str("draft".into())
+    );
     let mut tx = h.begin().await.unwrap();
-    draft(&tx, first).call::<(), ()>(&mut tx, "action_execute_allocation", ()).await.unwrap();
+    draft(&tx, first)
+        .call::<(), ()>(&mut tx, "action_execute_allocation", ())
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     drop(tx);
-    let refused = other.call::<(), ()>(&mut stale, "action_execute_allocation", ()).await.unwrap_err();
+    let refused = other
+        .call::<(), ()>(&mut stale, "action_execute_allocation", ())
+        .await
+        .unwrap_err();
     assert_eq!(refused.sqlstate(), Some("40001"), "{refused}");
     stale.rollback().await.unwrap();
     drop(stale);
     let mut tx = h.begin().await.unwrap();
-    let refused = draft(&tx, second).call::<(), ()>(&mut tx, "action_execute_allocation", ()).await.unwrap_err();
-    assert!(refused.message().contains("already covers this cycle"), "{refused}");
-    assert!(draft(&tx, second).related(&mut tx, "line_ids").await.unwrap().is_empty());
+    let refused = draft(&tx, second)
+        .call::<(), ()>(&mut tx, "action_execute_allocation", ())
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message().contains("already covers this cycle"),
+        "{refused}"
+    );
+    assert!(
+        draft(&tx, second)
+            .related(&mut tx, "line_ids")
+            .await
+            .unwrap()
+            .is_empty()
+    );
     tx.rollback().await.unwrap();
     drop(tx);
     h.cleanup().await.unwrap();
@@ -2554,28 +2606,75 @@ async fn budget_actuals_filter_by_category_live_refresh_and_bank_statement_autop
     );
 
     // Two charges on the same mandatory account belong to different cost centers.
-    env.records("account.account").unwrap().browse([exp_acct]).unwrap().write(
-        &mut tx, RawVals::new().set_cell("cost_center_policy", Cell::Str("mandatory".into())),
-    ).await.unwrap();
-    let other = env.records("account.analytic.account").unwrap().create(&mut tx, vec![
-        RawVals::new().set_cell("name", Cell::Str("Second office".into()))
-            .set_cell("plan_id", Cell::Id(plan)).set_cell("company_id", Cell::Id(co))
-    ]).await.unwrap().int().unwrap();
+    env.records("account.account")
+        .unwrap()
+        .browse([exp_acct])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("cost_center_policy", Cell::Str("mandatory".into())),
+        )
+        .await
+        .unwrap();
+    let other = env
+        .records("account.analytic.account")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", Cell::Str("Second office".into()))
+                    .set_cell("plan_id", Cell::Id(plan))
+                    .set_cell("company_id", Cell::Id(co)),
+            ],
+        )
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
     for center in [cc, other] {
-        let charge = env.records("account.bank.statement.line").unwrap().create(&mut tx, vec![
-            RawVals::new().set_cell("journal_id", Cell::Id(bank_jrn))
-                .set_cell("date", Cell::Date(d(2026,5,16)))
-                .set_cell("payment_ref", Cell::Str("Bank fee".into()))
-                .set_cell("amount", Cell::Decimal(dec("-25")))
-                .set_cell("counterpart_account_id", Cell::Id(exp_acct))
-                .set_cell("analytic_distribution", Cell::Json(erp_sdk::serde_json::json!({center.to_string():100}).into()))
-        ]).await.unwrap();
-        charge.call::<_, ()>(&mut tx, "action_reconcile_line", ()).await.unwrap();
-        assert!(charge.call::<_, ()>(&mut tx, "action_reconcile_line", ()).await.is_err());
-        let mv = charge.related(&mut tx, "move_id").await.unwrap().int().unwrap();
+        let charge = env
+            .records("account.bank.statement.line")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("journal_id", Cell::Id(bank_jrn))
+                        .set_cell("date", Cell::Date(d(2026, 5, 16)))
+                        .set_cell("payment_ref", Cell::Str("Bank fee".into()))
+                        .set_cell("amount", Cell::Decimal(dec("-25")))
+                        .set_cell("counterpart_account_id", Cell::Id(exp_acct))
+                        .set_cell(
+                            "analytic_distribution",
+                            Cell::Json(erp_sdk::serde_json::json!({center.to_string():100}).into()),
+                        ),
+                ],
+            )
+            .await
+            .unwrap();
+        charge
+            .call::<_, ()>(&mut tx, "action_reconcile_line", ())
+            .await
+            .unwrap();
+        assert!(
+            charge
+                .call::<_, ()>(&mut tx, "action_reconcile_line", ())
+                .await
+                .is_err()
+        );
+        let mv = charge
+            .related(&mut tx, "move_id")
+            .await
+            .unwrap()
+            .int()
+            .unwrap();
         let rows = tx.query("SELECT a.account_id,a.amount,l.account_id FROM account_analytic_line a JOIN account_move_line l ON a.move_line_id=l.id WHERE l.move_id=$1", &[&mv]).await.unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0].get(0), rows[0].get(1), rows[0].get(2)), (center, dec("-25"), exp_acct));
+        assert_eq!(
+            (rows[0].get(0), rows[0].get(1), rows[0].get(2)),
+            (center, dec("-25"), exp_acct)
+        );
     }
 
     tx.rollback().await.unwrap();

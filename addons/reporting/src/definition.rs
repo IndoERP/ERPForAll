@@ -108,14 +108,25 @@ impl Engine {
                 // Sums, ratios and references to other lines have no single local domain.
                 let source = match term {
                     Term::Neg(value) => value,
-                    Term::Bin(b'-', left, right) if matches!(left.as_ref(), Term::Num(n) if n.is_zero()) => right,
+                    Term::Bin(b'-', left, right) if matches!(left.as_ref(), Term::Num(n) if n.is_zero()) => {
+                        right
+                    }
                     _ => return None,
                 };
-                let Term::Ref(reference) = source.as_ref() else { return None };
-                if reference.code.as_ref().is_some_and(|code| code != &line.code) {
+                let Term::Ref(reference) = source.as_ref() else {
+                    return None;
+                };
+                if reference
+                    .code
+                    .as_ref()
+                    .is_some_and(|code| code != &line.code)
+                {
                     return None;
                 }
-                let expr = line.exprs.iter().find(|expr| expr.label == reference.label)?;
+                let expr = line
+                    .exprs
+                    .iter()
+                    .find(|expr| expr.label == reference.label)?;
                 match &expr.engine {
                     Self::Aggregate(agg) => Some((agg, None)),
                     _ => None,
@@ -1404,9 +1415,9 @@ fn cells(
         .iter()
         .map(|column| {
             line.is_some_and(|line| {
-                line.exprs
-                    .iter()
-                    .any(|expr| expr.label == column.label && expr.engine.drill_source(line).is_some())
+                line.exprs.iter().any(|expr| {
+                    expr.label == column.label && expr.engine.drill_source(line).is_some()
+                })
             })
         })
         .collect();

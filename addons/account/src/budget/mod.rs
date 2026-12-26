@@ -465,7 +465,9 @@ impl AccountBudget {
                 }
             }
         }
-        this.as_records().check_access(tx, Operation::Unlink).await?;
+        this.as_records()
+            .check_access(tx, Operation::Unlink)
+            .await?;
         this.as_records().lock_for_update(tx, true).await?;
         check_budget_exposure(tx, &this.ids(), &[], true).await?;
         sup.call(tx, this.as_records(), ()).await
@@ -1018,8 +1020,9 @@ async fn check_budget_exposure(
     lines: &[i64],
     deleting: bool,
 ) -> Result<()> {
-    let blocked = tx.query(
-        "WITH selected AS (
+    let blocked = tx
+        .query(
+            "WITH selected AS (
              SELECT id, revision_amount FROM account_budget_line WHERE budget_id=ANY($1::bigint[])
              UNION ALL
              SELECT id, revision_amount FROM account_budget_line WHERE id=ANY($2::bigint[])
@@ -1030,8 +1033,9 @@ async fn check_budget_exposure(
              OR EXISTS (SELECT 1 FROM account_budget_commitment c
                         WHERE c.budget_line_id=l.id AND c.state IN ('open','partially_billed'))
          LIMIT 1",
-        &[&budgets, &lines, &deleting],
-    ).await?;
+            &[&budgets, &lines, &deleting],
+        )
+        .await?;
     if !blocked.is_empty() {
         return Err(Error::user(if deleting {
             "Keep budgets and lines that have revisions, carried funds or open procurement commitments."
@@ -1084,13 +1088,19 @@ async fn set_budget_state(
     }
     if requires_manager
         && !this.env().su()
-        && !tx.has_group(this.env(), "account.group_account_manager").await?
+        && !tx
+            .has_group(this.env(), "account.group_account_manager")
+            .await?
     {
         return Err(Error::access(
             "Only an Accounting Manager can close, reopen, reset or cancel an approved budget.",
         ));
     }
-    let target = if target == "reopen" { "validate" } else { target };
+    let target = if target == "reopen" {
+        "validate"
+    } else {
+        target
+    };
     if matches!(target, "draft" | "cancel" | "done") {
         check_budget_exposure(tx, &ids, &[], false).await?;
     }
@@ -1313,14 +1323,16 @@ async fn check_budget_periods(tx: &mut Transaction, budgets: &[i64], lines: &[i6
              WHERE l.id=ANY($1::bigint[]) AND (l.date_from > l.date_to
                OR l.date_from < b.date_from OR l.date_to > b.date_to) LIMIT 1",
             &[&lines],
-        ).await?
+        )
+        .await?
     } else {
         tx.query(
             "SELECT 1 FROM account_budget b LEFT JOIN account_budget_line l ON l.budget_id=b.id
              WHERE b.id=ANY($1::bigint[]) AND (b.date_to < b.date_from OR l.date_from > l.date_to
                OR l.date_from < b.date_from OR l.date_to > b.date_to) LIMIT 1",
             &[&budgets],
-        ).await?
+        )
+        .await?
     };
     if !invalid.is_empty() {
         return Err(Error::validation(
@@ -1340,7 +1352,6 @@ impl AccountBudgetLine {
         tx.flush_model(this.as_records().model_id()).await?;
         check_budget_periods(tx, &[], &this.ids()).await
     }
-
 
     #[constrains("account_group_id", "budget_id")]
     async fn _bind_account_group(
@@ -1415,7 +1426,9 @@ impl AccountBudgetLine {
         for vals in &mut vals_list {
             if !this.env().su() {
                 if decimal_cell(vals.get("revision_amount")).is_some_and(|v| !v.is_zero()) {
-                    return Err(Error::user("Only an approved amendment can revise the budget."));
+                    return Err(Error::user(
+                        "Only an approved amendment can revise the budget.",
+                    ));
                 }
                 vals.insert("revision_amount".into(), Cell::Decimal(Decimal::ZERO));
             }
@@ -1429,7 +1442,10 @@ impl AccountBudgetLine {
                 _ => None,
             };
             if let Some(id) = budget_id {
-                for (field, key) in [("date_from", "default_date_from"), ("date_to", "default_date_to")] {
+                for (field, key) in [
+                    ("date_from", "default_date_from"),
+                    ("date_to", "default_date_to"),
+                ] {
                     if !vals.contains(field) && !this.env().context().contains(key) {
                         let budget = this.env().records("account.budget")?.browse([id])?;
                         vals.insert(field.into(), budget.cell(tx, field).await?);
@@ -1459,7 +1475,9 @@ impl AccountBudgetLine {
             ));
         }
         if !this.env().su() && vals.contains("revision_amount") {
-            return Err(Error::user("Only an approved amendment can revise the budget."));
+            return Err(Error::user(
+                "Only an approved amendment can revise the budget.",
+            ));
         }
         let lines = this.as_records();
         require_editable_budget(tx, lines).await?;
@@ -1482,13 +1500,27 @@ impl AccountBudgetLine {
              FROM res_currency cur WHERE cur.id=l.currency_id AND l.id=ANY($1::bigint[])",
             &[&lines.ids(), &from_planned, &release],
         ).await?;
-        tx.invalidate_records(lines, Some(&[
-            "original_amount", "planned_amount", "released_amount", "available_amount",
-        ])).await?;
+        tx.invalidate_records(
+            lines,
+            Some(&[
+                "original_amount",
+                "planned_amount",
+                "released_amount",
+                "available_amount",
+            ]),
+        )
+        .await?;
         let budgets = lines.related(tx, "budget_id").await?;
-        tx.invalidate_records(&budgets, Some(&[
-            "total_original", "total_planned", "total_released", "total_available",
-        ])).await
+        tx.invalidate_records(
+            &budgets,
+            Some(&[
+                "total_original",
+                "total_planned",
+                "total_released",
+                "total_available",
+            ]),
+        )
+        .await
     }
 
     #[method(override)]
@@ -1498,7 +1530,9 @@ impl AccountBudgetLine {
         sup: Super,
     ) -> Result<()> {
         require_editable_budget(tx, this.as_records()).await?;
-        this.as_records().check_access(tx, Operation::Unlink).await?;
+        this.as_records()
+            .check_access(tx, Operation::Unlink)
+            .await?;
         this.as_records().lock_for_update(tx, true).await?;
         check_budget_exposure(tx, &[], &this.ids(), true).await?;
         sup.call(tx, this.as_records(), ()).await
@@ -1526,12 +1560,9 @@ async fn require_editable_budget(tx: &mut Transaction, lines: &Records) -> Resul
     let budgets = lines.related(tx, "budget_id").await?;
     budgets.check_access(tx, Operation::Write).await?;
     budgets.lock_for_update(tx, true).await?;
-    if budgets
-        .cells(tx, "state")
-        .await?
-        .iter()
-        .any(|state| matches!(state, Cell::Str(value) if matches!(value.as_ref(), "validate" | "done")))
-    {
+    if budgets.cells(tx, "state").await?.iter().any(
+        |state| matches!(state, Cell::Str(value) if matches!(value.as_ref(), "validate" | "done")),
+    ) {
         return Err(Error::user(
             "Lines of an approved or closed budget cannot be changed directly. Submit a Budget Amendment.",
         ));

@@ -370,16 +370,25 @@ async fn check_allocation_period(
 ) -> Result<()> {
     use crate::locking::{JournalClass, LockCheck, LockVerdict, TaxImpact, check_lock_dates};
     let run = this.ensure_one()?;
-    run.as_records().check_access(tx, erp_sdk::Operation::Write).await?;
-    let company = run.get(tx, AccountCostAllocationRun::COMPANY_ID).await?
-        .ok_or_else(|| Error::validation("Select an allocation company."))?.get();
-    let date = run.get(tx, AccountCostAllocationRun::POSTING_DATE).await?
+    run.as_records()
+        .check_access(tx, erp_sdk::Operation::Write)
+        .await?;
+    let company = run
+        .get(tx, AccountCostAllocationRun::COMPANY_ID)
+        .await?
+        .ok_or_else(|| Error::validation("Select an allocation company."))?
+        .get();
+    let date = run
+        .get(tx, AccountCostAllocationRun::POSTING_DATE)
+        .await?
         .ok_or_else(|| Error::validation("Select an allocation posting date."))?;
     let check = LockCheck::new(company, date, JournalClass::Other, TaxImpact::None)?;
     crate::fiscal::ensure::ensure_for_rows(tx, run.env(), &[(company, date)]).await?;
     for verdict in check_lock_dates(tx, &[check]).await? {
         if let LockVerdict::Refused(reason) = verdict {
-            return Err(Error::user(format!("Cannot change the cost allocation. {reason}")));
+            return Err(Error::user(format!(
+                "Cannot change the cost allocation. {reason}"
+            )));
         }
     }
     Ok(())

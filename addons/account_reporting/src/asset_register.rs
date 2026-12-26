@@ -180,23 +180,42 @@ async fn activity(
             ]))
         }
     };
-    let costs = cx.env().records("account.asset.cip.line")?._read_group(
-        cx.tx(),
-        ReadGroup::new(Domain::and([scope("asset_id")?,cond(json!([["date", "<=", day(to)]]))?]))
-            .groupby(["asset_id"]).aggregates(["amount:sum"]),
-    ).await?;
+    let costs = cx
+        .env()
+        .records("account.asset.cip.line")?
+        ._read_group(
+            cx.tx(),
+            ReadGroup::new(Domain::and([
+                scope("asset_id")?,
+                cond(json!([["date", "<=", day(to)]]))?,
+            ]))
+            .groupby(["asset_id"])
+            .aggregates(["amount:sum"]),
+        )
+        .await?;
     for row in costs.rows() {
         if let Some(id) = gid(row.first()) {
             amounts.entry(id).or_default().project_cost += gnum(row.get(1))?;
         }
     }
-    let settlements = cx.env().records("account.asset.settlement")?._read_group(
-        cx.tx(),
-        ReadGroup::new(Domain::and([scope("cip_asset_id")?, cond(json!([
-            ["move_id.date", "<=", day(to)],
-            "|", ["state", "=", "posted"], ["reversal_move_id.date", ">", day(to)]
-        ]))?])).groupby(["cip_asset_id"]).aggregates(["total_settled:sum"]),
-    ).await?;
+    let settlements = cx
+        .env()
+        .records("account.asset.settlement")?
+        ._read_group(
+            cx.tx(),
+            ReadGroup::new(Domain::and([
+                scope("cip_asset_id")?,
+                cond(json!([
+                    ["move_id.date", "<=", day(to)],
+                    "|",
+                    ["state", "=", "posted"],
+                    ["reversal_move_id.date", ">", day(to)]
+                ]))?,
+            ]))
+            .groupby(["cip_asset_id"])
+            .aggregates(["total_settled:sum"]),
+        )
+        .await?;
     for row in settlements.rows() {
         if let Some(id) = gid(row.first()) {
             let a = amounts.entry(id).or_default();
@@ -205,29 +224,57 @@ async fn activity(
         }
     }
     for (sign, dates) in [
-        (-Decimal::ONE, json!([["settlement_id.state", "=", "posted"],
-            ["settlement_id.move_id.date", ">", day(to)]])),
-        (Decimal::ONE, json!([["settlement_id.move_id.date", "<=", day(to)],
-            ["settlement_id.reversal_move_id.date", ">", day(to)]])),
+        (
+            -Decimal::ONE,
+            json!([
+                ["settlement_id.state", "=", "posted"],
+                ["settlement_id.move_id.date", ">", day(to)]
+            ]),
+        ),
+        (
+            Decimal::ONE,
+            json!([
+                ["settlement_id.move_id.date", "<=", day(to)],
+                ["settlement_id.reversal_move_id.date", ">", day(to)]
+            ]),
+        ),
     ] {
-        let transfers = cx.env().records("account.asset.settlement.line")?._read_group(
-            cx.tx(),
-            ReadGroup::new(Domain::and([scope("target_asset_id")?, cond(dates)?]))
-                .groupby(["target_asset_id"]).aggregates(["amount:sum"]),
-        ).await?;
+        let transfers = cx
+            .env()
+            .records("account.asset.settlement.line")?
+            ._read_group(
+                cx.tx(),
+                ReadGroup::new(Domain::and([scope("target_asset_id")?, cond(dates)?]))
+                    .groupby(["target_asset_id"])
+                    .aggregates(["amount:sum"]),
+            )
+            .await?;
         for row in transfers.rows() {
             if let Some(id) = gid(row.first()) {
                 amounts.entry(id).or_default().cost_adjustment += sign * gnum(row.get(1))?;
             }
         }
     }
-    let depreciation = cx.env().records("account.asset.depreciation.line")?._read_group(
-        cx.tx(),
-        ReadGroup::new(Domain::and([scope("asset_id")?,cond(json!([
-            ["state", "=", "posted"], "|", ["move_id.date", "<=", day(to)],
-            "&", ["move_id", "=", false], ["depreciation_date", "<=", day(to)]
-        ]))?])).groupby(["asset_id"]).aggregates(["amount:sum"]),
-    ).await?;
+    let depreciation = cx
+        .env()
+        .records("account.asset.depreciation.line")?
+        ._read_group(
+            cx.tx(),
+            ReadGroup::new(Domain::and([
+                scope("asset_id")?,
+                cond(json!([
+                    ["state", "=", "posted"],
+                    "|",
+                    ["move_id.date", "<=", day(to)],
+                    "&",
+                    ["move_id", "=", false],
+                    ["depreciation_date", "<=", day(to)]
+                ]))?,
+            ]))
+            .groupby(["asset_id"])
+            .aggregates(["amount:sum"]),
+        )
+        .await?;
     for row in depreciation.rows() {
         if let Some(id) = gid(row.first()) {
             amounts.entry(id).or_default().posted += gnum(row.get(1))?;
@@ -410,23 +457,44 @@ impl ReportProvider for AssetRegisterReport {
             }
 
             let mut changes = activity(cx, company, to, None).await?;
-            let disposed = asset_rec.search(cx.tx(), &cond(json!([
-                ["company_id", "=", company], ["state", "=", "disposed"],
-                ["acquisition_date", "<=", day(to)], ["disposal_date", ">", day(to)]
-            ]))?).await?;
+            let disposed = asset_rec
+                .search(
+                    cx.tx(),
+                    &cond(json!([
+                        ["company_id", "=", company],
+                        ["state", "=", "disposed"],
+                        ["acquisition_date", "<=", day(to)],
+                        ["disposal_date", ">", day(to)]
+                    ]))?,
+                )
+                .await?;
             for id in disposed.ids() {
                 changes.entry(id).or_default();
             }
             if !changes.is_empty() {
-                let rows = asset_rec.browse(changes.keys().copied())?.read_rows(
-                    cx.tx(),
-                    &["id", "category_id", "state", "disposal_date", "original_value", "opening_depreciation"],
-                    Load::Raw,
-                ).await?;
+                let rows = asset_rec
+                    .browse(changes.keys().copied())?
+                    .read_rows(
+                        cx.tx(),
+                        &[
+                            "id",
+                            "category_id",
+                            "state",
+                            "disposal_date",
+                            "original_value",
+                            "opening_depreciation",
+                        ],
+                        Load::Raw,
+                    )
+                    .await?;
                 for row in rows.iter().map(Value::Row) {
                     let id = int_field(&row, "id")?;
-                    let Some(a) = changes.get(&id) else { continue; };
-                    let entry = by_cat.entry(opt_int_field(&row, "category_id")?).or_default();
+                    let Some(a) = changes.get(&id) else {
+                        continue;
+                    };
+                    let entry = by_cat
+                        .entry(opt_int_field(&row, "category_id")?)
+                        .or_default();
                     entry.gross += a.project_cost + a.cost_adjustment;
                     entry.settled += a.settled;
                     entry.depreciation += a.posted;
@@ -435,7 +503,8 @@ impl ReportProvider for AssetRegisterReport {
                         entry.nbv += a.cost_adjustment - a.posted;
                     } else if disposed_later(&row, to)? {
                         entry.nbv += dec_field(&row, "original_value")? + a.cost_adjustment
-                            - dec_field(&row, "opening_depreciation")? - a.posted;
+                            - dec_field(&row, "opening_depreciation")?
+                            - a.posted;
                     }
                 }
             }
@@ -601,7 +670,12 @@ impl ReportProvider for AssetRegisterReport {
                     let open = a.project_cost - a.settled;
                     AssetTotals {
                         kind_text: "CIP".to_owned(),
-                        state_text: if a.has_settlement && open.is_zero() { "settled" } else { "cip" }.to_owned(),
+                        state_text: if a.has_settlement && open.is_zero() {
+                            "settled"
+                        } else {
+                            "cip"
+                        }
+                        .to_owned(),
                         gross: a.project_cost,
                         settled: a.settled,
                         depreciation: Decimal::ZERO,
@@ -610,7 +684,11 @@ impl ReportProvider for AssetRegisterReport {
                 } else {
                     let orig = dec_field(&row, "original_value")? + a.cost_adjustment;
                     let accumulated = a.posted + dec_field(&row, "opening_depreciation")?;
-                    let state = if state == "disposed" && disposed_later(&row, to)? { "open".to_owned() } else { state };
+                    let state = if state == "disposed" && disposed_later(&row, to)? {
+                        "open".to_owned()
+                    } else {
+                        state
+                    };
                     let nbv = if state == "disposed" {
                         Decimal::ZERO
                     } else {

@@ -1289,7 +1289,15 @@ async fn enable_historical_aging(tx: &mut Transaction, _from: &SemverVersion) ->
 /// under costs. Manual entries without a ledger account retain their sign convention.
 #[erp_sdk::migration(addon = "account_reporting", version = "1.27", stage = post)]
 async fn classify_analytic_postings(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
-    set_if(tx, COLUMN, "cc_rep_col_budget", "name", Some("Budget Released"), Some("Budget Released (Full Period)")).await?;
+    set_if(
+        tx,
+        COLUMN,
+        "cc_rep_col_budget",
+        "name",
+        Some("Budget Released"),
+        Some("Budget Released (Full Period)"),
+    )
+    .await?;
     let sales = r#"[["active","=",true],"|",["general_account_id.internal_group","=","income"],"&","&",["general_account_id","=",false],["cost_kind","=","primary"],["amount",">",0]]"#;
     let costs = r#"[["active","=",true],"!","|",["general_account_id.internal_group","=","income"],"&","&",["general_account_id","=",false],["cost_kind","=","primary"],["amount",">",0]]"#;
     for (name, sign, current) in [
@@ -1308,18 +1316,57 @@ async fn classify_analytic_postings(tx: &mut Transaction, _from: &SemverVersion)
 /// rather than silently counting it again in the newly installed prior-years line.
 #[erp_sdk::migration(addon = "account_reporting", version = "1.27", stage = post)]
 async fn split_fiscal_earnings(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
-    if builtin(tx, EXPR, "position_prior_earnings_booked").await?.is_none() {
+    if builtin(tx, EXPR, "position_prior_earnings_booked")
+        .await?
+        .is_none()
+    {
         return Ok(());
     }
     let domain = r#"[["parent_state","=","posted"],["journal_id.journal_group_id","=",false],["account_id.account_type","in",["income","income_other","expense","expense_other","expense_depreciation","expense_direct_cost"]]]"#;
-    set_when(tx, EXPR, "position_earnings_booked", &[
-        ("date_scope", Some("from_beginning")), ("field", Some("balance")),
-        ("domain", Some(domain)), ("date_field", Some("date")),
-    ], "date_scope", Some("strict_range")).await?;
-    if shipped(tx, EXPR, "position_earnings_booked", &[("date_scope", Some("strict_range"))]).await?.is_none() {
-        return Err(Error::validation("Review account_reporting.position_earnings_booked before upgrading. Set its date scope to Within the Period so prior earnings are counted only once."));
+    set_when(
+        tx,
+        EXPR,
+        "position_earnings_booked",
+        &[
+            ("date_scope", Some("from_beginning")),
+            ("field", Some("balance")),
+            ("domain", Some(domain)),
+            ("date_field", Some("date")),
+        ],
+        "date_scope",
+        Some("strict_range"),
+    )
+    .await?;
+    if shipped(
+        tx,
+        EXPR,
+        "position_earnings_booked",
+        &[("date_scope", Some("strict_range"))],
+    )
+    .await?
+    .is_none()
+    {
+        return Err(Error::validation(
+            "Review account_reporting.position_earnings_booked before upgrading. Set its date scope to Within the Period so prior earnings are counted only once.",
+        ));
     }
-    set_if(tx, LINE, "position_earnings", "name", Some("Unallocated Earnings"), Some("Current Year Earnings")).await?;
-    set_if(tx, LINE, "position_capital", "sequence", Some("32"), Some("33")).await?;
+    set_if(
+        tx,
+        LINE,
+        "position_earnings",
+        "name",
+        Some("Unallocated Earnings"),
+        Some("Current Year Earnings"),
+    )
+    .await?;
+    set_if(
+        tx,
+        LINE,
+        "position_capital",
+        "sequence",
+        Some("32"),
+        Some("33"),
+    )
+    .await?;
     check_definitions(tx).await
 }

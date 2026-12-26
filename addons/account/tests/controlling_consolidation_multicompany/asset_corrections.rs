@@ -157,9 +157,14 @@ async fn protected_pair(tx: &mut Transaction, asset: &Records, original: &Record
         assert!(error.contains("already undone on asset"), "{error}");
         let error = refused(tx, move_, "button_draft").await;
         assert!(error.contains("asset operation that was undone"), "{error}");
-        let error = tx.savepoint(async |tx| {
-            move_.write(tx, RawVals::new().set_cell("undone_asset_id", Cell::Null)).await
-        }).await.unwrap_err();
+        let error = tx
+            .savepoint(async |tx| {
+                move_
+                    .write(tx, RawVals::new().set_cell("undone_asset_id", Cell::Null))
+                    .await
+            })
+            .await
+            .unwrap_err();
         assert!(error.message().contains("Only the asset"), "{error}");
         assert_eq!(state(tx, move_).await, "posted");
     }
@@ -183,7 +188,9 @@ async fn depreciation_and_disposal_are_undone_on_the_asset() {
     tx.execute(
         "UPDATE res_company SET allow_posted_reset=true WHERE id=$1",
         &[&b.company],
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     let hundred = dec("100");
 
     // a board computed before the value was corrected is built again on Confirm

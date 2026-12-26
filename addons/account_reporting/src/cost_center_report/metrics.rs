@@ -243,7 +243,9 @@ pub(super) fn cost_items(company: i64, from: Date, to: Date) -> Result<Domain> {
         ["active", "=", true],
         ["date", ">=", day(from)],
         ["date", "<=", day(to)],
-        "|", ["general_account_id", "=", false], ["general_account_id.internal_group", "!=", "income"]
+        "|",
+        ["general_account_id", "=", false],
+        ["general_account_id.internal_group", "!=", "income"]
     ]))
 }
 
@@ -261,9 +263,9 @@ pub(super) async fn actuals(
         ._read_group(
             cx.tx(),
             ReadGroup::new(cost_items(company, from, to)?)
-            .groupby(["dimension_key", "cost_kind"])
-            .aggregates(["amount:sum"])
-            .limit(MAX_GROUPS + 1),
+                .groupby(["dimension_key", "cost_kind"])
+                .aggregates(["amount:sum"])
+                .limit(MAX_GROUPS + 1),
         )
         .await?;
     if grouped.len() as u64 > MAX_GROUPS {

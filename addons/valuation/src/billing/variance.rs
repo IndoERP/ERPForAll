@@ -227,13 +227,18 @@ impl BillClearing {
         let mut date = crate::adjustment::today(tx, company)
             .await?
             .max(bills[0].try_get(4).map_err(db)?);
-        let mut drafts = tx.query(
-            "SELECT a.id FROM stock_cost_bill_variance v
+        let mut drafts = tx
+            .query(
+                "SELECT a.id FROM stock_cost_bill_variance v
              JOIN stock_cost_adjustment a ON a.id=v.adjustment_id
              WHERE v.company_id=$1 AND v.purchase_line_id=$2
                AND a.state NOT IN ('posted','superseded') ORDER BY a.id",
-            &[&company, &po],
-        ).await?.iter().map(|row| row.try_get::<_, i64>(0).map_err(db)).collect::<Result<Vec<_>>>()?;
+                &[&company, &po],
+            )
+            .await?
+            .iter()
+            .map(|row| row.try_get::<_, i64>(0).map_err(db))
+            .collect::<Result<Vec<_>>>()?;
         if !drafts.is_empty() {
             return Ok(action(drafts));
         }
@@ -277,7 +282,9 @@ impl BillClearing {
                 quantities.push(units);
             } else {
                 // A fully returned receipt cannot take another correction.
-                to_allocate = to_allocate.checked_sub(booked).ok_or_else(difference_error)?;
+                to_allocate = to_allocate
+                    .checked_sub(booked)
+                    .ok_or_else(difference_error)?;
             }
         }
         if billed != qty {

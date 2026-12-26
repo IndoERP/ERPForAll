@@ -230,7 +230,11 @@ async fn detail_pages(
     let values: Vec<_> = targets.keys().copied().collect();
     let domain = Domain::and([
         metrics::cost_items(company, from, options.period.to)?,
-        cond(json!([["dimension_ids", "any", [["account_id", "in", values]]]]))?,
+        cond(json!([[
+            "dimension_ids",
+            "any",
+            [["account_id", "in", values]]
+        ]]))?,
     ]);
     let items = cx.env().records("account.analytic.line")?;
     let fields = ["id", "name", "cost_kind", "amount"];
@@ -489,7 +493,11 @@ impl ReportProvider for CostCenterReport {
                         "primary" => {
                             let dom = Domain::and([
                                 metrics::cost_items(company, from, to)?,
-                                cond(json!([["dimension_ids", "any", [["account_id", "in", values]]]]))?,
+                                cond(json!([[
+                                    "dimension_ids",
+                                    "any",
+                                    [["account_id", "in", values]]
+                                ]]))?,
                                 cond(json!([["cost_kind", "=", "primary"]]))?,
                             ]);
                             Ok(json!({
@@ -505,7 +513,11 @@ impl ReportProvider for CostCenterReport {
                         "secondary" => {
                             let dom = Domain::and([
                                 metrics::cost_items(company, from, to)?,
-                                cond(json!([["dimension_ids", "any", [["account_id", "in", values]]]]))?,
+                                cond(json!([[
+                                    "dimension_ids",
+                                    "any",
+                                    [["account_id", "in", values]]
+                                ]]))?,
                                 cond(json!([["cost_kind", "!=", "primary"]]))?,
                             ]);
                             Ok(json!({
@@ -565,7 +577,11 @@ impl ReportProvider for CostCenterReport {
                         "actual" => {
                             let dom = Domain::and([
                                 metrics::cost_items(company, from, to)?,
-                                cond(json!([["dimension_ids", "any", [["account_id", "in", values]]]]))?,
+                                cond(json!([[
+                                    "dimension_ids",
+                                    "any",
+                                    [["account_id", "in", values]]
+                                ]]))?,
                             ]);
                             Ok(json!({
                                 "type": "ir.actions.act_window",

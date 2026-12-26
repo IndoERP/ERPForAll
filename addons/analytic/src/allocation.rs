@@ -391,7 +391,8 @@ impl AccountCostAllocationRun {
     ) -> Result<OnchangeResult> {
         let run = this.as_records();
         if let end @ Cell::Date(_) = run.cell(tx, "date_to").await? {
-            run.write_base(tx, RawVals::new().set_cell("posting_date", end)).await?;
+            run.write_base(tx, RawVals::new().set_cell("posting_date", end))
+                .await?;
         }
         Ok(OnchangeResult::none())
     }
@@ -423,7 +424,9 @@ impl AccountCostAllocationRun {
         let mut vals_list = vals_list;
         if !env.context().contains("default_posting_date") {
             for vals in &mut vals_list {
-                if !vals.contains("posting_date") && let Some(Cell::Date(end)) = vals.get("date_to") {
+                if !vals.contains("posting_date")
+                    && let Some(Cell::Date(end)) = vals.get("date_to")
+                {
                     vals.insert("posting_date".into(), Cell::Date(*end));
                 }
             }

@@ -202,11 +202,7 @@ pub(super) async fn historical_residuals(
     let limit = cx.bounds().max_filter_source_rows;
     let ids = env
         .records("account.move.line")?
-        .search_with(
-            cx.tx(),
-            base,
-            &SearchOptions::new().limit(limit as u64 + 1),
-        )
+        .search_with(cx.tx(), base, &SearchOptions::new().limit(limit as u64 + 1))
         .await?
         .ids();
     if ids.len() > limit {
@@ -243,7 +239,8 @@ pub(super) async fn historical_residuals(
             .try_get(2)
             .map_err(|e| Error::db(format!("Reading historical residual: {e}")))?;
         if !residual.is_zero() {
-            let id = row.try_get(0)
+            let id = row
+                .try_get(0)
                 .map_err(|e| Error::db(format!("Reading historical journal item: {e}")))?;
             residuals.insert(id, residual);
         }

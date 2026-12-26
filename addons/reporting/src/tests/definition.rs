@@ -149,13 +149,18 @@ fn grouped_values_preserve_offsets_nulls_and_typed_comparison_keys() {
 
 #[test]
 fn negated_same_line_aggregates_keep_their_drill_domain() {
-    let mut income = line("INCOME", None, vec![], &[
-        ("flipped", "0 - booked"),
-        ("negative", "-booked"),
-        ("remote", "0 - OTHER.booked"),
-        ("offset", "1 - booked"),
-        ("arithmetic", "0 - (booked + booked)"),
-    ]);
+    let mut income = line(
+        "INCOME",
+        None,
+        vec![],
+        &[
+            ("flipped", "0 - booked"),
+            ("negative", "-booked"),
+            ("remote", "0 - OTHER.booked"),
+            ("offset", "1 - booked"),
+            ("arithmetic", "0 - (booked + booked)"),
+        ],
+    );
     income.exprs.push(ExprDef {
         label: "booked".into(),
         engine: Engine::Aggregate(Agg {
@@ -168,6 +173,11 @@ fn negated_same_line_aggregates_keep_their_drill_domain() {
         }),
     });
     for expr in &income.exprs {
-        assert_eq!(expr.engine.drill_source(&income).is_some(), matches!(expr.label.as_str(), "booked" | "flipped" | "negative"), "{}", expr.label);
+        assert_eq!(
+            expr.engine.drill_source(&income).is_some(),
+            matches!(expr.label.as_str(), "booked" | "flipped" | "negative"),
+            "{}",
+            expr.label
+        );
     }
 }

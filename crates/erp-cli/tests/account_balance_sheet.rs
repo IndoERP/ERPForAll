@@ -126,7 +126,10 @@ async fn statement() {
             })
             .count();
         tx.capture_statements(false);
-        assert_eq!(reads, 3, "one grouped ledger read for each of cumulative, current and prior scopes");
+        assert_eq!(
+            reads, 3,
+            "one grouped ledger read for each of cumulative, current and prior scopes"
+        );
         let expanded = output["lines"].as_array().unwrap();
         let root = expanded
             .iter()
@@ -145,12 +148,30 @@ async fn statement() {
             .collect();
         assert_eq!(from_all, details.iter().collect::<Vec<_>>());
 
-        let capital_row = expanded.iter().find(|row| row["name"] == "Retained Earnings & Capital").unwrap();
+        let capital_row = expanded
+            .iter()
+            .find(|row| row["name"] == "Retained Earnings & Capital")
+            .unwrap();
         assert_eq!(capital_row["cells"][0]["drillable"], true);
-        let drill = runtime::report_drill(&tx.env(), &mut tx, &all,
-            capital_row["id"].as_str().unwrap(), &json!({"cell":0})).await.unwrap();
-        let items = tx.env().records("account.move.line").unwrap().search(&mut tx,
-            &erp_sdk::Domain::from_json(&drill["domain"]).unwrap()).await.unwrap();
+        let drill = runtime::report_drill(
+            &tx.env(),
+            &mut tx,
+            &all,
+            capital_row["id"].as_str().unwrap(),
+            &json!({"cell":0}),
+        )
+        .await
+        .unwrap();
+        let items = tx
+            .env()
+            .records("account.move.line")
+            .unwrap()
+            .search(
+                &mut tx,
+                &erp_sdk::Domain::from_json(&drill["domain"]).unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(items.len(), if date == "2024-02-29" { 1 } else { 3 });
         let amount = |name: &str| {
             let row = output["lines"]
@@ -169,7 +190,9 @@ async fn statement() {
         assert_eq!(amount("Equity"), num("1080"));
         assert_eq!(
             amount("Equity"),
-            amount("Retained Earnings & Capital") + amount("Current Year Earnings") + amount("Previous Years Unallocated Earnings")
+            amount("Retained Earnings & Capital")
+                + amount("Current Year Earnings")
+                + amount("Previous Years Unallocated Earnings")
         );
         assert_eq!(amount("Assets"), amount("Liabilities and Equity"));
         assert_eq!(
@@ -179,7 +202,9 @@ async fn statement() {
     }
     let options = json!({"report":report,"companies":[company],"date":{"preset":"custom","to":"2024-07-31"},
         "comparison":{"mode":"custom","to":"2024-06-30"}});
-    let output = runtime::report_lines(&tx.env(), &mut tx, &options).await.unwrap();
+    let output = runtime::report_lines(&tx.env(), &mut tx, &options)
+        .await
+        .unwrap();
     let lines = output["lines"].as_array().unwrap();
     for (label, now, previous) in [
         ("Current Year Earnings", "100", "300"),
@@ -189,7 +214,11 @@ async fn statement() {
     ] {
         let row = lines.iter().find(|row| row["name"] == label).unwrap();
         for (column, expected) in [now, previous].into_iter().enumerate() {
-            assert_eq!(num(row["cells"][column]["value"].as_str().unwrap()), num(expected), "{label}");
+            assert_eq!(
+                num(row["cells"][column]["value"].as_str().unwrap()),
+                num(expected),
+                "{label}"
+            );
         }
     }
 }

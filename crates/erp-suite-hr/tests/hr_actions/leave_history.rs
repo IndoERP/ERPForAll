@@ -203,11 +203,17 @@ fn original_leave_replays_signed_decisions_and_validates_entitlements_atomically
         let adopted = records(&tx, "hr.leave.allocation", grant);
         let vals = RawVals::new().set_cell("minutes", Cell::Int(600));
         assert_eq!(
-            tx.savepoint(async |tx| adopted.write(tx, vals).await).await.unwrap_err().kind(),
+            tx.savepoint(async |tx| adopted.write(tx, vals).await)
+                .await
+                .unwrap_err()
+                .kind(),
             ErrorKind::Validation
         );
         assert_eq!(
-            tx.savepoint(async |tx| adopted.unlink(tx).await).await.unwrap_err().kind(),
+            tx.savepoint(async |tx| adopted.unlink(tx).await)
+                .await
+                .unwrap_err()
+                .kind(),
             ErrorKind::Validation
         );
         let mut duplicate = receipt.clone();

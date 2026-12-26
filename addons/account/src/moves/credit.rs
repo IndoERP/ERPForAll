@@ -223,8 +223,12 @@ impl DiscountBase {
         units: Decimal,
         precision: &Increment,
     ) -> Result<Decimal> {
-        let part = matching.and_then(Self::part).or_else(|| self.part()).unwrap_or(Decimal::ONE);
-        let due = units.checked_mul(part)
+        let part = matching
+            .and_then(Self::part)
+            .or_else(|| self.part())
+            .unwrap_or(Decimal::ONE);
+        let due = units
+            .checked_mul(part)
             .ok_or_else(|| Error::validation("Discount exceeds the supported quantity."))?;
         Ok(precision.quantize(due, RoundingMode::TowardZero)?)
     }

@@ -36,8 +36,9 @@ async fn pull_rule(
     let target = env.records("stock.location")?.browse([destination])?;
     selection.check_access(tx, Operation::Read).await?;
     target.check_access(tx, Operation::Read).await?;
-    let rules = tx.query(
-        "SELECT r.id, src.id, t.id, r.procure_method = 'make_to_order'
+    let rules = tx
+        .query(
+            "SELECT r.id, src.id, t.id, r.procure_method = 'make_to_order'
          FROM stock_rule r JOIN stock_route rt ON rt.id = r.route_id
          JOIN stock_location src ON src.id = r.location_src_id
          JOIN stock_picking_type t ON t.id = r.picking_type_id
@@ -48,19 +49,32 @@ async fn pull_rule(
            AND (src.company_id IS NULL OR src.company_id = $2)
            AND t.active AND t.company_id = $2 AND t.code = 'internal'
          ORDER BY r.sequence, r.id LIMIT 1",
-        &[&route, &company, &destination],
-    ).await?;
+            &[&route, &company, &destination],
+        )
+        .await?;
     let Some(row) = rules.first() else {
-        let (Cell::Str(name), Cell::Str(place)) = (selection.cell(tx, "name").await?, target.cell(tx, "name").await?) else {
+        let (Cell::Str(name), Cell::Str(place)) = (
+            selection.cell(tx, "name").await?,
+            target.cell(tx, "name").await?,
+        ) else {
             return Err(Error::invariant("Missing route or location name."));
         };
-        return Err(Error::user(format!("Route '{name}' has no active internal pull rule supplying '{place}'.")));
+        return Err(Error::user(format!(
+            "Route '{name}' has no active internal pull rule supplying '{place}'."
+        )));
     };
     let rule = row.try_get(0).map_err(db_err)?;
     let source = row.try_get(1).map_err(db_err)?;
     let operation = row.try_get(2).map_err(db_err)?;
-    for (model, id) in [("stock.rule", rule), ("stock.location", source), ("stock.picking.type", operation)] {
-        env.records(model)?.browse([id])?.check_access(tx, Operation::Read).await?;
+    for (model, id) in [
+        ("stock.rule", rule),
+        ("stock.location", source),
+        ("stock.picking.type", operation),
+    ] {
+        env.records(model)?
+            .browse([id])?
+            .check_access(tx, Operation::Read)
+            .await?;
     }
     Ok((rule, source, operation, row.try_get(3).map_err(db_err)?))
 }
@@ -397,7 +411,8 @@ impl StockWarehouseOrderpoint {
         records.check_access(tx, Operation::Write).await?;
         let id = records.ensure_one()?.int()?;
         records.lock_for_update(tx, true).await?;
-        tx.invalidate_records(&records, Some(&["qty_to_order"])).await?;
+        tx.invalidate_records(&records, Some(&["qty_to_order"]))
+            .await?;
         let to_order = match records.cell(tx, "qty_to_order").await? {
             Cell::Decimal(v) => v,
             _ => Decimal::ZERO,
@@ -438,18 +453,24 @@ impl StockWarehouseOrderpoint {
 
         let env = records.env();
         let (source, dock, picking_type_id, pull) = if let Some(rid) = route_id {
-            let buy = tx.query(
-                "SELECT 1 FROM stock_rule WHERE route_id = $1 AND action = 'buy' AND active
+            let buy = tx
+                .query(
+                    "SELECT 1 FROM stock_rule WHERE route_id = $1 AND action = 'buy' AND active
                  AND (company_id IS NULL OR company_id = $2) AND location_dest_id = $3 LIMIT 1",
-                &[&rid, &company_id, &location_id],
-            ).await?;
+                    &[&rid, &company_id, &location_id],
+                )
+                .await?;
             if !buy.is_empty() {
-                return records.call::<(), Value>(tx, "action_replenish_buy", ()).await;
+                return records
+                    .call::<(), Value>(tx, "action_replenish_buy", ())
+                    .await;
             }
-            let (rule, source, operation, mto) = pull_rule(tx, env, rid, company_id, location_id).await?;
+            let (rule, source, operation, mto) =
+                pull_rule(tx, env, rid, company_id, location_id).await?;
             (source, location_id, operation, Some((rule, mto)))
         } else {
-            let dock = dock.ok_or_else(|| Error::user("Set the input location on the warehouse."))?;
+            let dock =
+                dock.ok_or_else(|| Error::user("Set the input location on the warehouse."))?;
             let vendor: i64 = tx
                 .query(
                     "SELECT id::int8 FROM stock_location WHERE usage = 'supplier' AND active

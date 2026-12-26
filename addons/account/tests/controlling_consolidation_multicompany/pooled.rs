@@ -281,20 +281,46 @@ async fn group_members_share_one_limit_and_carry_the_same_scope_into_the_next_ye
         .await
         .unwrap();
     let cancelled = budget(&mut tx, company, 2027).await;
-    cancelled.call::<_, ()>(&mut tx, "action_budget_cancel", ()).await.unwrap();
+    cancelled
+        .call::<_, ()>(&mut tx, "action_budget_cancel", ())
+        .await
+        .unwrap();
     let closed = budget(&mut tx, company, 2027).await;
-    closed.call::<_, ()>(&mut tx, "action_budget_validate", ()).await.unwrap();
-    closed.call::<_, ()>(&mut tx, "action_budget_done", ()).await.unwrap();
+    closed
+        .call::<_, ()>(&mut tx, "action_budget_validate", ())
+        .await
+        .unwrap();
+    closed
+        .call::<_, ()>(&mut tx, "action_budget_done", ())
+        .await
+        .unwrap();
     let revenue = budget(&mut tx, company, 2027).await;
-    revenue.write(&mut tx, RawVals::new().set_cell("budget_type", Cell::Str("revenue".into()))).await.unwrap();
+    revenue
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("budget_type", Cell::Str("revenue".into())),
+        )
+        .await
+        .unwrap();
     let earlier = budget(&mut tx, company, 2025).await;
     for wrong in [cancelled, closed, revenue, earlier] {
-        let denied = tx.savepoint(async |tx| {
-            carry.write(tx, RawVals::new().set_cell("target_budget_id", Cell::Id(wrong.ids()[0]))).await?;
-            carry.call::<_, ()>(tx, "action_approve", ()).await
-        }).await.unwrap_err();
+        let denied = tx
+            .savepoint(async |tx| {
+                carry
+                    .write(
+                        tx,
+                        RawVals::new().set_cell("target_budget_id", Cell::Id(wrong.ids()[0])),
+                    )
+                    .await?;
+                carry.call::<_, ()>(tx, "action_approve", ()).await
+            })
+            .await
+            .unwrap_err();
         assert!(denied.message().contains("later budget"), "{denied}");
-        assert_eq!(line.cell(&mut tx, "available_amount").await.unwrap(), Cell::Decimal(dec("15")));
+        assert_eq!(
+            line.cell(&mut tx, "available_amount").await.unwrap(),
+            Cell::Decimal(dec("15"))
+        );
     }
     carry
         .call::<_, ()>(&mut tx, "action_approve", ())
@@ -317,12 +343,27 @@ async fn group_members_share_one_limit_and_carry_the_same_scope_into_the_next_ye
         Cell::Decimal(dec("15"))
     );
     for record in [&carried, &next] {
-        let denied = tx.savepoint(async |tx| record.unlink(tx).await).await.unwrap_err();
+        let denied = tx
+            .savepoint(async |tx| record.unlink(tx).await)
+            .await
+            .unwrap_err();
         assert!(denied.message().contains("carried funds"), "{denied}");
     }
-    carried.write(&mut tx, RawVals::new().set_cell("planned_amount", Cell::Decimal(dec("135")))).await.unwrap();
-    assert_eq!(carried.cell(&mut tx, "revision_amount").await.unwrap(), Cell::Decimal(dec("15")));
-    assert_eq!(carried.cell(&mut tx, "original_amount").await.unwrap(), Cell::Decimal(dec("120")));
+    carried
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("planned_amount", Cell::Decimal(dec("135"))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        carried.cell(&mut tx, "revision_amount").await.unwrap(),
+        Cell::Decimal(dec("15"))
+    );
+    assert_eq!(
+        carried.cell(&mut tx, "original_amount").await.unwrap(),
+        Cell::Decimal(dec("120"))
+    );
 }
 
 #[tokio::test]
@@ -547,30 +588,84 @@ async fn draft_edits_keep_the_budget_period_baseline_and_release_on_approval() {
         .set_cell("budget_id", Cell::Id(next.ids()[0]))
         .set_cell("planned_amount", Cell::Decimal(dec("100")));
     for invalid in [
-        vals.clone().set_cell("date_from", Cell::Date(d(2026, 12, 31))),
-        vals.clone().set_cell("date_from", Cell::Date(d(2027, 3, 1)))
+        vals.clone()
+            .set_cell("date_from", Cell::Date(d(2026, 12, 31))),
+        vals.clone()
+            .set_cell("date_from", Cell::Date(d(2027, 3, 1)))
             .set_cell("date_to", Cell::Date(d(2027, 2, 28))),
     ] {
-        let error = tx.savepoint(async |tx| lines.create(tx, vec![invalid]).await).await.unwrap_err();
+        let error = tx
+            .savepoint(async |tx| lines.create(tx, vec![invalid]).await)
+            .await
+            .unwrap_err();
         assert!(error.message().contains("budget period"), "{error}");
     }
     let line = lines.create(&mut tx, vec![vals]).await.unwrap();
-    assert_eq!(line.cell(&mut tx, "date_from").await.unwrap(), Cell::Date(d(2027, 1, 1)));
-    assert_eq!(line.cell(&mut tx, "date_to").await.unwrap(), Cell::Date(d(2027, 12, 31)));
-    line.write(&mut tx, RawVals::new().set_cell("original_amount", Cell::Decimal(dec("120")))).await.unwrap();
-    assert_eq!(line.cell(&mut tx, "planned_amount").await.unwrap(), Cell::Decimal(dec("120")));
-    line.write(&mut tx, RawVals::new().set_cell("planned_amount", Cell::Decimal(dec("150")))).await.unwrap();
-    assert_eq!(line.cell(&mut tx, "released_amount").await.unwrap(), Cell::Decimal(dec("150")));
-    line.write(&mut tx, RawVals::new().set_cell("release_pct", Cell::Decimal(dec("75")))).await.unwrap();
-    next.write(&mut tx, RawVals::new().set_cell("date_to", Cell::Date(d(2027, 10, 31)))).await.unwrap();
-    let error = tx.savepoint(async |tx| next.call::<_, ()>(tx, "action_budget_validate", ()).await)
-        .await.unwrap_err();
+    assert_eq!(
+        line.cell(&mut tx, "date_from").await.unwrap(),
+        Cell::Date(d(2027, 1, 1))
+    );
+    assert_eq!(
+        line.cell(&mut tx, "date_to").await.unwrap(),
+        Cell::Date(d(2027, 12, 31))
+    );
+    line.write(
+        &mut tx,
+        RawVals::new().set_cell("original_amount", Cell::Decimal(dec("120"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        line.cell(&mut tx, "planned_amount").await.unwrap(),
+        Cell::Decimal(dec("120"))
+    );
+    line.write(
+        &mut tx,
+        RawVals::new().set_cell("planned_amount", Cell::Decimal(dec("150"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        line.cell(&mut tx, "released_amount").await.unwrap(),
+        Cell::Decimal(dec("150"))
+    );
+    line.write(
+        &mut tx,
+        RawVals::new().set_cell("release_pct", Cell::Decimal(dec("75"))),
+    )
+    .await
+    .unwrap();
+    next.write(
+        &mut tx,
+        RawVals::new().set_cell("date_to", Cell::Date(d(2027, 10, 31))),
+    )
+    .await
+    .unwrap();
+    let error = tx
+        .savepoint(async |tx| next.call::<_, ()>(tx, "action_budget_validate", ()).await)
+        .await
+        .unwrap_err();
     assert!(error.message().contains("budget period"), "{error}");
-    line.write(&mut tx, RawVals::new().set_cell("date_to", Cell::Date(d(2027, 10, 31)))).await.unwrap();
-    next.call::<_, ()>(&mut tx, "action_budget_confirm", ()).await.unwrap();
-    next.call::<_, ()>(&mut tx, "action_budget_validate", ()).await.unwrap();
+    line.write(
+        &mut tx,
+        RawVals::new().set_cell("date_to", Cell::Date(d(2027, 10, 31))),
+    )
+    .await
+    .unwrap();
+    next.call::<_, ()>(&mut tx, "action_budget_confirm", ())
+        .await
+        .unwrap();
+    next.call::<_, ()>(&mut tx, "action_budget_validate", ())
+        .await
+        .unwrap();
     for field in ["original_amount", "planned_amount"] {
-        assert_eq!(line.cell(&mut tx, field).await.unwrap(), Cell::Decimal(dec("150")));
+        assert_eq!(
+            line.cell(&mut tx, field).await.unwrap(),
+            Cell::Decimal(dec("150"))
+        );
     }
-    assert_eq!(next.cell(&mut tx, "total_released").await.unwrap(), Cell::Decimal(dec("112.50")));
+    assert_eq!(
+        next.cell(&mut tx, "total_released").await.unwrap(),
+        Cell::Decimal(dec("112.50"))
+    );
 }

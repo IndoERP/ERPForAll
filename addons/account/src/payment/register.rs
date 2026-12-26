@@ -1094,7 +1094,10 @@ impl AccountPaymentRegister {
             let mut l2 = RawVals::new();
             l2.insert("move_id".into(), Cell::Id(wo_move_id));
             l2.insert("account_id".into(), Cell::Id(wo_account));
-            let distribution = wizard.as_records().cell(tx, "analytic_distribution").await?;
+            let distribution = wizard
+                .as_records()
+                .cell(tx, "analytic_distribution")
+                .await?;
             if !distribution.is_null() {
                 l2.insert("analytic_distribution".into(), distribution);
             }

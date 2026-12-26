@@ -272,18 +272,30 @@ async fn concurrent_bank_exports(orm: &Orm, office: &Office) {
             .set_cell("bank_account_number", Cell::Str("001111111111".into()))
             .set_cell("payroll_bank_channel", Cell::Str("bsi".into()))
             .set_cell("payroll_bank_code", Cell::Str("451".into())),
-    ).await;
-    office.contract(&mut setup, &employee, day(1, 1), None, 1_000_000).await;
-    let batch = office.batch(&mut setup, "regular", day(1, 1), day(1, 31)).await;
+    )
+    .await;
+    office
+        .contract(&mut setup, &employee, day(1, 1), None, 1_000_000)
+        .await;
+    let batch = office
+        .batch(&mut setup, "regular", day(1, 1), day(1, 31))
+        .await;
     compute(&mut setup, &batch).await;
-    batch.call::<_, ()>(&mut setup, "action_approve", ()).await.unwrap();
+    batch
+        .call::<_, ()>(&mut setup, "action_approve", ())
+        .await
+        .unwrap();
     let first = bank_file(&mut setup, &batch, "bsi").await.int().unwrap();
     let second = bank_file(&mut setup, &batch, "bsi").await.int().unwrap();
     setup.commit().await.unwrap();
     drop(setup);
 
     let dialog = |tx: &Transaction, id: i64| {
-        tx.env().records("hr.payroll.bank.export").unwrap().browse([id]).unwrap()
+        tx.env()
+            .records("hr.payroll.bank.export")
+            .unwrap()
+            .browse([id])
+            .unwrap()
     };
     let mut stale = orm.begin_with(SUPERUSER_ID, context.clone()).await.unwrap();
     let other = dialog(&stale, second);
@@ -294,13 +306,19 @@ async fn concurrent_bank_exports(orm: &Orm, office: &Office) {
     winner.commit().await.unwrap();
     drop(winner);
 
-    let conflict = other.call::<_, Value>(&mut stale, "action_generate", ()).await.unwrap_err();
+    let conflict = other
+        .call::<_, Value>(&mut stale, "action_generate", ())
+        .await
+        .unwrap_err();
     assert_eq!(conflict.sqlstate(), Some("40001"), "{conflict}");
     stale.rollback().await.unwrap();
     drop(stale);
     let mut retry = orm.begin_with(SUPERUSER_ID, context).await.unwrap();
     let other = dialog(&retry, second);
-    let refused = other.call::<_, Value>(&mut retry, "action_generate", ()).await.unwrap_err();
+    let refused = other
+        .call::<_, Value>(&mut retry, "action_generate", ())
+        .await
+        .unwrap_err();
     assert!(refused.message().contains("already prepared"));
     let files = retry.env().records("hr.payroll.bank.file").unwrap();
     let domain = Domain::field("run_id").unwrap().eq(batch.int().unwrap());

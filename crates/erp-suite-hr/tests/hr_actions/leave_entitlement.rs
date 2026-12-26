@@ -292,9 +292,15 @@ fn hr_managers_correct_an_allocation_while_approved_leave_stays_covered() {
         for user in [leave.officer, leave.worker] {
             let mut tx = leave.begin(user).await;
             let grant = records(&tx, "hr.leave.allocation", typed_wrong);
-            let refused = tx.savepoint(async |tx| grant.write(tx, minutes(5760)).await).await.unwrap_err();
+            let refused = tx
+                .savepoint(async |tx| grant.write(tx, minutes(5760)).await)
+                .await
+                .unwrap_err();
             assert_eq!(refused.kind(), ErrorKind::Access);
-            let refused = tx.savepoint(async |tx| grant.unlink(tx).await).await.unwrap_err();
+            let refused = tx
+                .savepoint(async |tx| grant.unlink(tx).await)
+                .await
+                .unwrap_err();
             assert_eq!(refused.kind(), ErrorKind::Access);
             tx.rollback().await.unwrap();
         }
@@ -315,8 +321,12 @@ fn hr_managers_correct_an_allocation_while_approved_leave_stays_covered() {
         let moved = RawVals::new().set_cell("type_id", Cell::Id(bonus));
         // A refused ORM write aborts its transaction. Keep the successful edits for
         // the manager's next action, as separate requests would.
-        let refused = tx.savepoint(async |tx| records(tx, "hr.leave.allocation", accrual)
-            .write(tx, moved).await)
+        let refused = tx
+            .savepoint(async |tx| {
+                records(tx, "hr.leave.allocation", accrual)
+                    .write(tx, moved)
+                    .await
+            })
             .await
             .unwrap_err();
         assert_eq!(refused.kind(), ErrorKind::Validation);
@@ -346,10 +356,16 @@ fn hr_managers_correct_an_allocation_while_approved_leave_stays_covered() {
 
         let mut tx = leave.begin(leave.admin).await;
         let grant = records(&tx, "hr.leave.allocation", typed_wrong);
-        let refused = tx.savepoint(async |tx| grant.write(tx, minutes(240)).await).await.unwrap_err();
+        let refused = tx
+            .savepoint(async |tx| grant.write(tx, minutes(240)).await)
+            .await
+            .unwrap_err();
         assert_eq!(refused.kind(), ErrorKind::Validation);
         assert!(refused.message().contains("short by 240"), "{refused}");
-        let refused = tx.savepoint(async |tx| grant.unlink(tx).await).await.unwrap_err();
+        let refused = tx
+            .savepoint(async |tx| grant.unlink(tx).await)
+            .await
+            .unwrap_err();
         assert_eq!(refused.kind(), ErrorKind::Validation);
         assert_eq!(
             cell(&mut tx, "hr.leave.allocation", typed_wrong, "minutes").await,

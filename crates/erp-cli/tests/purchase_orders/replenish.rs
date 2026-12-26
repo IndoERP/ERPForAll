@@ -205,7 +205,13 @@ fn shared_destination_keeps_buy_rules_local_and_requires_complete_local_access()
         let buyer_group = xmlid(&mut tx, "purchase", "group_purchase_user").await;
         let stock_group = xmlid(&mut tx, "stock", "group_stock_user").await;
         let reader = user(&mut tx, "cross-dock-reader", &[stock_group], &[main]).await;
-        let clerk = user(&mut tx, "cross-dock-clerk", &[stock_group, buyer_group], &[main]).await;
+        let clerk = user(
+            &mut tx,
+            "cross-dock-clerk",
+            &[stock_group, buyer_group],
+            &[main],
+        )
+        .await;
         let manager_group = xmlid(&mut tx, "stock", "group_stock_manager").await;
         let buyer = user(
             &mut tx,
@@ -373,18 +379,39 @@ fn shared_destination_keeps_buy_rules_local_and_requires_complete_local_access()
         let orm = purchase_policy_orm(&db, &orm, &[]).await;
         for (uid, can_buy) in [(reader, false), (clerk, true)] {
             let mut tx = orm.begin(uid).await.unwrap();
-            let rule = tx.env().with_company(main).unwrap()
-                .records("stock.warehouse.orderpoint").unwrap().browse([point]).unwrap();
-            let result = rule.call::<(), Value>(&mut tx, "action_replenish_buy", ()).await;
+            let rule = tx
+                .env()
+                .with_company(main)
+                .unwrap()
+                .records("stock.warehouse.orderpoint")
+                .unwrap()
+                .browse([point])
+                .unwrap();
+            let result = rule
+                .call::<(), Value>(&mut tx, "action_replenish_buy", ())
+                .await;
             if can_buy {
                 let Value::Json(rfq) = result.unwrap() else {
                     panic!("expected a buyer with read-only stock access to get an RFQ")
                 };
                 assert_eq!(rfq["res_model"], "purchase.order");
-                assert_eq!(rule.cell(&mut tx, "qty_to_order_manual").await.unwrap(), Cell::Decimal(Decimal::ZERO));
-                assert!(rule.write(&mut tx, RawVals::new().set_cell("product_min_qty", Cell::Decimal(dec("2")))).await.is_err());
+                assert_eq!(
+                    rule.cell(&mut tx, "qty_to_order_manual").await.unwrap(),
+                    Cell::Decimal(Decimal::ZERO)
+                );
+                assert!(
+                    rule.write(
+                        &mut tx,
+                        RawVals::new().set_cell("product_min_qty", Cell::Decimal(dec("2")))
+                    )
+                    .await
+                    .is_err()
+                );
             } else {
-                assert!(result.is_err(), "inventory access alone must not allow buying");
+                assert!(
+                    result.is_err(),
+                    "inventory access alone must not allow buying"
+                );
             }
             tx.rollback().await.unwrap();
         }

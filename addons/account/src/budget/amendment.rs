@@ -596,9 +596,11 @@ impl AccountBudgetAmendment {
                     tx.execute(
                         "UPDATE account_budget SET write_date = write_date WHERE id=$1",
                         &[&tgt_bid],
-                    ).await?;
-                    let matches = tx.query(
-                        "SELECT l.id::bigint, l.date_from, l.date_to, l.revision_amount,
+                    )
+                    .await?;
+                    let matches = tx
+                        .query(
+                            "SELECT l.id::bigint, l.date_from, l.date_to, l.revision_amount,
                                 l.planned_amount, l.released_amount
                          FROM account_budget_line l JOIN account_budget_line src ON src.id=$1
                          WHERE l.budget_id=$2
@@ -611,8 +613,9 @@ impl AccountBudgetAmendment {
                              = ARRAY(SELECT account_id FROM account_budget_line_dimension
                                      WHERE budget_line_id=src.id ORDER BY account_id)
                          ORDER BY l.id FOR UPDATE OF l",
-                        &[&bl_id, &tgt_bid],
-                    ).await?;
+                            &[&bl_id, &tgt_bid],
+                        )
+                        .await?;
                     if let Some(existing) = matches.first()
                         && (matches.len() > 1
                             || existing.try_get::<_, Date>(1).map_err(db)? != t_from
@@ -651,13 +654,19 @@ impl AccountBudgetAmendment {
                         let revised = existing.try_get::<_, Decimal>(3).map_err(db)? + total_moved;
                         let planned = existing.try_get::<_, Decimal>(4).map_err(db)? + total_moved;
                         let released = existing.try_get::<_, Decimal>(5).map_err(db)? + total_moved;
-                        env.records("account.budget.line")?.browse([id])?.write(
-                            tx,
-                            RawVals::new()
-                                .set_cell("revision_amount", Cell::Decimal(revised))
-                                .set_cell("released_amount", Cell::Decimal(released))
-                                .set_cell("release_pct", Cell::Decimal(calc_release_pct(released, planned))),
-                        ).await?;
+                        env.records("account.budget.line")?
+                            .browse([id])?
+                            .write(
+                                tx,
+                                RawVals::new()
+                                    .set_cell("revision_amount", Cell::Decimal(revised))
+                                    .set_cell("released_amount", Cell::Decimal(released))
+                                    .set_cell(
+                                        "release_pct",
+                                        Cell::Decimal(calc_release_pct(released, planned)),
+                                    ),
+                            )
+                            .await?;
                         id
                     } else {
                         let mut new_bl = RawVals::new();

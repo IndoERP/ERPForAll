@@ -113,10 +113,21 @@ pub(super) async fn reverse_entry(
 
 /// Keep permanent references before clearing a reusable schedule line or disposal link.
 /// This also covers a posted manual reversal adopted by the undo action.
-async fn undo_asset_entry(tx: &mut Transaction, asset: &Records, entry: i64, reason: &str) -> Result<()> {
+async fn undo_asset_entry(
+    tx: &mut Transaction,
+    asset: &Records,
+    entry: i64,
+    reason: &str,
+) -> Result<()> {
     let reversal = reverse_entry(tx, asset.env(), entry, true, reason).await?;
-    asset.env().records("account.move")?.browse([entry, reversal])?
-        .write_base(tx, RawVals::new().set_cell("undone_asset_id", Cell::Id(asset.int()?)))
+    asset
+        .env()
+        .records("account.move")?
+        .browse([entry, reversal])?
+        .write_base(
+            tx,
+            RawVals::new().set_cell("undone_asset_id", Cell::Id(asset.int()?)),
+        )
         .await
 }
 

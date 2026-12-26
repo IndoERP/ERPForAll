@@ -664,7 +664,9 @@ fn a_second_price_difference_leaves_the_first_corrected_receipt_settled() {
             b.deliver(&mut tx, &receipt).await;
         }
         assert_eq!(posted(&mut tx, b.cost).await, whole(550_000));
-        rest.call::<_, ()>(&mut tx, "button_validate", ()).await.unwrap();
+        rest.call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
         let second = b.bill(&mut tx, &order, 110_000).await;
         let request = b.review(&mut tx, &second).await;
         let changes = tx.query(
@@ -678,12 +680,16 @@ fn a_second_price_difference_leaves_the_first_corrected_receipt_settled() {
         assert_eq!(changes[0].get::<_, i64>(0), rest.int().unwrap());
         assert_eq!(changes[0].get::<_, Decimal>(1), whole(50_000));
         b.approve(&mut tx, &request).await;
-        b.balances(&mut tx, [
-            ("stock", b.stock, 550_000),
-            ("goods received", b.clearing, 0),
-            ("variance", b.variance, 0),
-            ("cost of sales", b.cost, 550_000),
-        ]).await;
+        b.balances(
+            &mut tx,
+            [
+                ("stock", b.stock, 550_000),
+                ("goods received", b.clearing, 0),
+                ("variance", b.variance, 0),
+                ("cost of sales", b.cost, 550_000),
+            ],
+        )
+        .await;
         b.settled(&mut tx, &second).await;
     });
 }

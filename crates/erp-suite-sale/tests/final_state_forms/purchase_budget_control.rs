@@ -676,10 +676,22 @@ fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_comp
         assert_eq!(carried, new_lines[0]);
         let target = shop.record(&tx, "account.budget.line", carried);
         assert_eq!(new.related(&mut tx, "line_ids").await.unwrap().len(), 2);
-        assert_eq!(target.cell(&mut tx, "original_amount").await.unwrap(), number(500));
-        assert_eq!(target.cell(&mut tx, "revision_amount").await.unwrap(), number(500));
-        assert_eq!(target.cell(&mut tx, "planned_amount").await.unwrap(), number(1000));
-        assert_eq!(target.cell(&mut tx, "released_amount").await.unwrap(), number(1000));
+        assert_eq!(
+            target.cell(&mut tx, "original_amount").await.unwrap(),
+            number(500)
+        );
+        assert_eq!(
+            target.cell(&mut tx, "revision_amount").await.unwrap(),
+            number(500)
+        );
+        assert_eq!(
+            target.cell(&mut tx, "planned_amount").await.unwrap(),
+            number(1000)
+        );
+        assert_eq!(
+            target.cell(&mut tx, "released_amount").await.unwrap(),
+            number(1000)
+        );
         assert_eq!(stages(&mut tx, carried).await, amounts(200, 0, 0));
 
         // ordered in January, in two parts: the reservation becomes a commitment where it is now
@@ -751,11 +763,19 @@ fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_comp
         assert_eq!(stages(&mut tx, old_lines[1]).await, amounts(20, 130, 0));
 
         let refused = call(&mut tx, &old, "action_budget_done").await.unwrap_err();
-        assert!(refused.message().contains("carry them forward"), "{refused}");
+        assert!(
+            refused.message().contains("carry them forward"),
+            "{refused}"
+        );
         assert_eq!(old.cell(&mut tx, "state").await.unwrap(), text("validate"));
         // Older installations could close a budget with open commitments. Simulate that
         // history to test existing orders and the manager's path back to an active budget.
-        tx.execute("UPDATE account_budget SET state='done' WHERE id=$1", &[&old.ids()[0]]).await.unwrap();
+        tx.execute(
+            "UPDATE account_budget SET state='done' WHERE id=$1",
+            &[&old.ids()[0]],
+        )
+        .await
+        .unwrap();
         tx.invalidate_records(&old, Some(&["state"])).await.unwrap();
         // an order that is on it already stays, also when the next year is refreshed or it changes
         call(&mut tx, &new, "action_refresh_practical")

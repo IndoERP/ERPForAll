@@ -203,7 +203,9 @@ async fn rebuild_board(tx: &mut Transaction, asset: &RecordSet<AccountAsset>) ->
         .await?[0]
         .try_get(0)
         .map_err(db)?;
-    if left > taken && !matches!(asset.as_records().cell(tx, "method").await?, Cell::Str(v) if v.as_ref() == "none") {
+    if left > taken
+        && !matches!(asset.as_records().cell(tx, "method").await?, Cell::Str(v) if v.as_ref() == "none")
+    {
         return AccountAsset::action_compute_depreciation_board(asset, tx).await;
     }
     tx.execute(
@@ -1150,7 +1152,11 @@ impl AccountAsset {
         let degressive = match method.as_str() {
             "linear" => false,
             "degressive" => true,
-            "none" => return Err(Error::user("This asset uses No Depreciation and has no depreciation board.")),
+            "none" => {
+                return Err(Error::user(
+                    "This asset uses No Depreciation and has no depreciation board.",
+                ));
+            }
             other => {
                 return Err(Error::validation(format!(
                     "Unknown depreciation method '{other}'."
@@ -1458,8 +1464,9 @@ impl AccountAsset {
 
         // Dr Accumulated Depreciation (if any)
         if !accum_dep.is_zero() {
-            let dep_acc = dep_acc
-                .ok_or_else(|| Error::validation("Asset has no Accumulated Depreciation account."))?;
+            let dep_acc = dep_acc.ok_or_else(|| {
+                Error::validation("Asset has no Accumulated Depreciation account.")
+            })?;
             let mut dr_dep = RawVals::new();
             dr_dep.insert("move_id".into(), Cell::Id(move_id));
             dr_dep.insert("account_id".into(), Cell::Id(dep_acc));

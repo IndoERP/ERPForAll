@@ -288,7 +288,8 @@ async fn value(
             )));
         };
         if units.is_zero() {
-            missing.insert(product.ok_or_else(|| Error::invariant("A stock line has no product."))?);
+            missing
+                .insert(product.ok_or_else(|| Error::invariant("A stock line has no product."))?);
             continue;
         }
         // Multiply the exact share, then round once per displayed group.
@@ -298,11 +299,13 @@ async fn value(
         *sum = sum.checked_add(&worth)?;
     }
     if !missing.is_empty() {
-        let visible = env.records("product.product")?
+        let visible = env
+            .records("product.product")?
             .browse(missing.iter().copied().take(5))?
-            .filtered_access(cx.tx(), erp_sdk::Operation::Read).await?;
+            .filtered_access(cx.tx(), erp_sdk::Operation::Read)
+            .await?;
         let names = visible.cells(cx.tx(), "display_name").await?;
-        let labels: BTreeMap<_,_> = visible.ids().into_iter().zip(names).collect();
+        let labels: BTreeMap<_, _> = visible.ids().into_iter().zip(names).collect();
         return Err(missing_openings(&missing, &labels));
     }
     if request.group.is_none() && sums.is_empty() {
@@ -319,10 +322,15 @@ async fn value(
 }
 
 fn missing_openings(products: &BTreeSet<i64>, labels: &BTreeMap<i64, Cell>) -> Error {
-    let examples = products.iter().take(5).map(|id| match labels.get(id) {
-        Some(Cell::Str(name)) => format!("{name} (product id {id})"),
-        _ => format!("product id {id}"),
-    }).collect::<Vec<_>>().join(", ");
+    let examples = products
+        .iter()
+        .take(5)
+        .map(|id| match labels.get(id) {
+            Some(Cell::Str(name)) => format!("{name} (product id {id})"),
+            _ => format!("product id {id}"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     Error::validation(format!(
         "Products with physical stock but no financial balance in the active inventory book ({}) include {examples}. Review their approved opening inventory.",
         products.len(),

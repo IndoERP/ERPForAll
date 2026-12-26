@@ -134,21 +134,36 @@ async fn discovery() {
     let mut setup = upgraded.orm.begin(SUPERUSER_ID).await.unwrap();
     let b = books(&mut setup, main).await;
     let deposit = account(&mut setup, main, "211900", "liability_current").await;
-    let line = |account, price| Command::create(RawVals::new()
-        .set_cell("name", text("Order"))
-        .set_cell("account_id", Cell::Id(account)).set_cell("quantity", Cell::Decimal(Decimal::ONE))
-        .set_cell("price_unit", Cell::Decimal(num(price))));
+    let line = |account, price| {
+        Command::create(
+            RawVals::new()
+                .set_cell("name", text("Order"))
+                .set_cell("account_id", Cell::Id(account))
+                .set_cell("quantity", Cell::Decimal(Decimal::ONE))
+                .set_cell("price_unit", Cell::Decimal(num(price))),
+        )
+    };
     for (month, lines) in [
         (1, vec![line(deposit, "30")]),
         (2, vec![line(b.income, "100"), line(deposit, "-30")]),
     ] {
-        let invoice = moves(&setup, main).create(&mut setup, vec![
-            RawVals::new().set_cell("move_type", text("out_invoice"))
-                .set_cell("partner_id", Cell::Id(b.customer))
-                .set_cell("invoice_date", Cell::Date(d(2024, month, 1)))
-                .set_commands("invoice_line_ids", lines)
-        ]).await.unwrap();
-        invoice.call::<_, ()>(&mut setup, "action_post", ()).await.unwrap();
+        let invoice = moves(&setup, main)
+            .create(
+                &mut setup,
+                vec![
+                    RawVals::new()
+                        .set_cell("move_type", text("out_invoice"))
+                        .set_cell("partner_id", Cell::Id(b.customer))
+                        .set_cell("invoice_date", Cell::Date(d(2024, month, 1)))
+                        .set_commands("invoice_line_ids", lines),
+                ],
+            )
+            .await
+            .unwrap();
+        invoice
+            .call::<_, ()>(&mut setup, "action_post", ())
+            .await
+            .unwrap();
     }
     setup.commit().await.unwrap();
     let orm = policy_orm(&db, &upgraded.orm).await;
@@ -160,10 +175,21 @@ async fn discovery() {
     let env = tx.env();
     // Revenue follows income accounts, excluding both the deposit and its final deduction.
     for (date, amount, count) in [("2024-01-01", "0", 0), ("2024-02-01", "100", 1)] {
-        let result = env.with_company(main).unwrap().records("account.move").unwrap()
-            .call::<_, Value>(&mut tx, "revenue_by_product_category", (date.to_owned(), date.to_owned()))
-            .await.unwrap();
-        let Value::Json(report) = result else { panic!("Expected revenue totals") };
+        let result = env
+            .with_company(main)
+            .unwrap()
+            .records("account.move")
+            .unwrap()
+            .call::<_, Value>(
+                &mut tx,
+                "revenue_by_product_category",
+                (date.to_owned(), date.to_owned()),
+            )
+            .await
+            .unwrap();
+        let Value::Json(report) = result else {
+            panic!("Expected revenue totals")
+        };
         assert_eq!(num(report["total"].as_str().unwrap()), num(amount));
         assert_eq!(report["line_count"], count);
     }

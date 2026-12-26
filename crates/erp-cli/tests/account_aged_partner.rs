@@ -225,20 +225,61 @@ async fn buckets() {
     let payable = xml_id(&mut tx, "account_reporting", "report_aged_payable").await;
     let mut history = Vec::new();
     for (report, account, partner, amount, first_paid, rest) in [
-        (f.report, f.books.receivable, history_partner, "100", "-40", "-60"),
+        (
+            f.report,
+            f.books.receivable,
+            history_partner,
+            "100",
+            "-40",
+            "-60",
+        ),
         (payable, f.books.payable, f.books.vendor, "-100", "40", "60"),
     ] {
-        let doc = posted_entry(&mut tx, &f.books, account, f.books.income, Some(partner), amount, d(2024, 2, 5)).await;
-        let early = posted_entry(&mut tx, &f.books, account, f.books.bank, Some(partner), first_paid, d(2024, 2, 10)).await;
-        let late = posted_entry(&mut tx, &f.books, account, f.books.bank, Some(partner), rest, d(2024, 3, 1)).await;
+        let doc = posted_entry(
+            &mut tx,
+            &f.books,
+            account,
+            f.books.income,
+            Some(partner),
+            amount,
+            d(2024, 2, 5),
+        )
+        .await;
+        let early = posted_entry(
+            &mut tx,
+            &f.books,
+            account,
+            f.books.bank,
+            Some(partner),
+            first_paid,
+            d(2024, 2, 10),
+        )
+        .await;
+        let late = posted_entry(
+            &mut tx,
+            &f.books,
+            account,
+            f.books.bank,
+            Some(partner),
+            rest,
+            d(2024, 3, 1),
+        )
+        .await;
         let item = items_on(&mut tx, &[&doc], account).await;
         for payment in [&early, &late] {
-            let lines = item.union(&items_on(&mut tx, &[payment], account).await).unwrap();
+            let lines = item
+                .union(&items_on(&mut tx, &[payment], account).await)
+                .unwrap();
             try_call(&lines, &mut tx, "reconcile").await.unwrap();
         }
         history.push((report, partner, item.int().unwrap()));
     }
-    tx.execute("UPDATE account_reconcile_coverage SET safe_from='2024-02-01' WHERE name='partial_matches'", &[]).await.unwrap();
+    tx.execute(
+        "UPDATE account_reconcile_coverage SET safe_from='2024-02-01' WHERE name='partial_matches'",
+        &[],
+    )
+    .await
+    .unwrap();
     let first_items = items_on(&mut tx, &[&first], f.books.receivable).await.ids();
     let gl = xml_id(&mut tx, "account_reporting", "report_general_ledger").await;
     tx.commit().await.unwrap();
@@ -395,16 +436,32 @@ async fn buckets() {
         let lines = rows(&runtime::report_lines(&env, &mut tx, past).await.unwrap());
         let partner = partner_row(&lines, partner);
         assert_eq!(amount(&partner, total), num("60"));
-        let details = rows(&runtime::report_expand(&env, &mut tx, past, id_of(&partner), 0).await.unwrap());
+        let details = rows(
+            &runtime::report_expand(&env, &mut tx, past, id_of(&partner), 0)
+                .await
+                .unwrap(),
+        );
         assert_eq!(details.len(), 1);
         assert_eq!(amount(&details[0], total), num("60"));
-        let action = runtime::report_drill(&env, &mut tx, past, id_of(&partner), &json!({"cell":total})).await.unwrap();
+        let action =
+            runtime::report_drill(&env, &mut tx, past, id_of(&partner), &json!({"cell":total}))
+                .await
+                .unwrap();
         assert_eq!(drilled(&mut tx, &action).await, (Decimal::ZERO, vec![item]));
     }
     // A date earlier than certified history must still be refused.
-    let early = options(&mut tx, &f, json!({"date":{"preset":"custom","to":"2024-01-31"}})).await.unwrap();
+    let early = options(
+        &mut tx,
+        &f,
+        json!({"date":{"preset":"custom","to":"2024-01-31"}}),
+    )
+    .await
+    .unwrap();
     let got = refusal(runtime::report_lines(&env, &mut tx, &early).await).await;
-    assert!(got.contains("Reconciliation history is available from 2024-02-01"), "{got}");
+    assert!(
+        got.contains("Reconciliation history is available from 2024-02-01"),
+        "{got}"
+    );
 
     // line id and target refusals
     let root = format!("root~reporting.report~{}", f.report);

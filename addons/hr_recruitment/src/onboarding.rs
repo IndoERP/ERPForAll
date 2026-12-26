@@ -58,7 +58,9 @@ impl OnboardingTask {
             };
             let applicant = task.related(tx, "applicant_id").await?;
             if !available(tx, &applicant, user).await?
-                || !tx.user_has_group(task.env(), erp_sdk::UserId::new(user)?, "base.group_user").await?
+                || !tx
+                    .user_has_group(task.env(), erp_sdk::UserId::new(user)?, "base.group_user")
+                    .await?
             {
                 return Err(Error::validation(
                     "Assign onboarding to an active internal user with access to the application's company. For the initial task, check the recruiter.",

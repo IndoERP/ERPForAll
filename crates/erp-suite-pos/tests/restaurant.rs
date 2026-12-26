@@ -203,23 +203,46 @@ fn serving_every_ticket_on_a_paid_check_frees_its_table_once() {
         let other = open(&mut tx, &session, "", None).await;
         let separate = order(&mut tx, &other, product, kitchen, "1").await;
         pay(&mut tx, &check, cash).await;
-        assert_eq!(check.cell(&mut tx, "state").await.unwrap(), Cell::Str("paid".into()));
+        assert_eq!(
+            check.cell(&mut tx, "state").await.unwrap(),
+            Cell::Str("paid".into())
+        );
         let rev = revision(&mut tx, &check).await;
-        let stale = check.call::<_, i64>(&mut tx, "serve_all_v1", (rev - 1,)).await.unwrap_err();
+        let stale = check
+            .call::<_, i64>(&mut tx, "serve_all_v1", (rev - 1,))
+            .await
+            .unwrap_err();
         assert_eq!(stale.kind(), ErrorKind::Conflict);
         let next: i64 = check.call(&mut tx, "serve_all_v1", (rev,)).await.unwrap();
         assert_eq!(next, rev + 1);
-        assert!(check.call::<_, i64>(&mut tx, "serve_all_v1", (rev,)).await.is_err());
+        assert!(
+            check
+                .call::<_, i64>(&mut tx, "serve_all_v1", (rev,))
+                .await
+                .is_err()
+        );
         for ticket in [first, second] {
-            assert_eq!(ticket.cell(&mut tx, "state").await.unwrap(), Cell::Str("served".into()));
+            assert_eq!(
+                ticket.cell(&mut tx, "state").await.unwrap(),
+                Cell::Str("served".into())
+            );
         }
-        assert_eq!(separate.cell(&mut tx, "state").await.unwrap(), Cell::Str("sent".into()));
-        assert_eq!(check.cell(&mut tx, "state").await.unwrap(), Cell::Str("closed".into()));
+        assert_eq!(
+            separate.cell(&mut tx, "state").await.unwrap(),
+            Cell::Str("sent".into())
+        );
+        assert_eq!(
+            check.cell(&mut tx, "state").await.unwrap(),
+            Cell::Str("closed".into())
+        );
         let fresh = open(&mut tx, &session, "Meja 01", Some(table)).await;
         assert_ne!(fresh.int().unwrap(), check.int().unwrap());
         let rev = revision(&mut tx, &other).await;
         let _: i64 = other.call(&mut tx, "serve_all_v1", (rev,)).await.unwrap();
-        assert_eq!(other.cell(&mut tx, "state").await.unwrap(), Cell::Str("open".into()));
+        assert_eq!(
+            other.cell(&mut tx, "state").await.unwrap(),
+            Cell::Str("open".into())
+        );
         tx.rollback().await.unwrap();
     });
 }
@@ -339,12 +362,21 @@ async fn second_waiter() {
     // A waiter may correct the guest count of an open check, including after a merge.
     let rev = revision(&mut tx, &next).await;
     for guests in [0i64, 1001] {
-        let err = next.call::<_, i64>(&mut tx, "set_guests_v1", (rev, guests)).await.unwrap_err();
+        let err = next
+            .call::<_, i64>(&mut tx, "set_guests_v1", (rev, guests))
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Validation);
     }
-    let updated: i64 = next.call(&mut tx, "set_guests_v1", (rev, 5i64)).await.unwrap();
+    let updated: i64 = next
+        .call(&mut tx, "set_guests_v1", (rev, 5i64))
+        .await
+        .unwrap();
     assert_eq!(updated, rev + 1);
-    let stale = next.call::<_, i64>(&mut tx, "set_guests_v1", (rev, 6i64)).await.unwrap_err();
+    let stale = next
+        .call::<_, i64>(&mut tx, "set_guests_v1", (rev, 6i64))
+        .await
+        .unwrap_err();
     assert_eq!(stale.kind(), ErrorKind::Conflict);
     assert_eq!(next.cell(&mut tx, "guests").await.unwrap(), Cell::Int(5));
 
@@ -366,7 +398,11 @@ async fn second_waiter() {
     let next = record(&tx, company, "pos.restaurant.check", next.int().unwrap());
     assert!(pay(&mut tx, &next, cash).await > Decimal::ZERO);
     let rev = revision(&mut tx, &next).await;
-    assert!(next.call::<_, i64>(&mut tx, "set_guests_v1", (rev, 1i64)).await.is_err());
+    assert!(
+        next.call::<_, i64>(&mut tx, "set_guests_v1", (rev, 1i64))
+            .await
+            .is_err()
+    );
     tx.rollback().await.unwrap();
     drop(tx);
 

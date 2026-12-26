@@ -483,8 +483,18 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
 
         // The return transfer credits its share of the discount. With three pieces it must
         // leave exactly the last third for the last credit, even with rounded quantities.
-        let item = tx.env().records("product.product").unwrap().browse([setup.item]).unwrap();
-        item.write(&mut tx, RawVals::new().set_cell("invoice_policy", text("delivery"))).await.unwrap();
+        let item = tx
+            .env()
+            .records("product.product")
+            .unwrap()
+            .browse([setup.item])
+            .unwrap();
+        item.write(
+            &mut tx,
+            RawVals::new().set_cell("invoice_policy", text("delivery")),
+        )
+        .await
+        .unwrap();
         let unit = item.cell(&mut tx, "uom_id").await.unwrap();
         let order = create(
             &mut tx,
@@ -495,18 +505,23 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
                 .set_commands(
                     "order_line",
                     [
-                        Command::Create(RawVals::new()
-                            .set_cell("product_id", Cell::Id(setup.item))
-                            .set_cell("product_uom_qty", Cell::Decimal(Decimal::from(3)))
-                            .set_cell("price_unit", Cell::Decimal(Decimal::from(100)))),
-                        Command::Create(RawVals::new()
-                            .set_cell("name", text("Order discount"))
-                            .set_cell("product_uom_id", unit)
-                            .set_cell("product_uom_qty", Cell::Decimal(Decimal::ONE))
-                            .set_cell("price_unit", Cell::Decimal(Decimal::from(-30)))),
+                        Command::Create(
+                            RawVals::new()
+                                .set_cell("product_id", Cell::Id(setup.item))
+                                .set_cell("product_uom_qty", Cell::Decimal(Decimal::from(3)))
+                                .set_cell("price_unit", Cell::Decimal(Decimal::from(100))),
+                        ),
+                        Command::Create(
+                            RawVals::new()
+                                .set_cell("name", text("Order discount"))
+                                .set_cell("product_uom_id", unit)
+                                .set_cell("product_uom_qty", Cell::Decimal(Decimal::ONE))
+                                .set_cell("price_unit", Cell::Decimal(Decimal::from(-30))),
+                        ),
                     ],
                 ),
-        ).await;
+        )
+        .await;
         action_done(&order, &mut tx, "action_confirm").await;
         let delivery = order.related(&mut tx, "direct_delivery_id").await.unwrap();
         action_done(&delivery, &mut tx, "action_assign").await;
@@ -514,7 +529,10 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
         let delivered = delivery.related(&mut tx, "move_line_ids").await.unwrap();
         let invoice = document(&mut tx, &order, "action_create_draft_invoice").await;
         action_done(&invoice, &mut tx, "action_post").await;
-        assert_eq!(invoice.cell(&mut tx, "amount_total").await.unwrap(), Cell::Decimal(Decimal::from(270)));
+        assert_eq!(
+            invoice.cell(&mut tx, "amount_total").await.unwrap(),
+            Cell::Decimal(Decimal::from(270))
+        );
         let mut credited = Decimal::ZERO;
         for _ in 0..3 {
             let returned = return_one(&mut tx, &delivery, &delivered).await;
@@ -525,10 +543,22 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
             assert!(total > Decimal::ZERO && total < Decimal::from(100));
             credited += total;
             action_done(&credit, &mut tx, "action_post").await;
-            let retry = returned.call::<_, Value>(&mut tx, "action_credit_return", ()).await.unwrap_err();
-            assert!(retry.message().contains("awaiting a credit note"), "{retry}");
-            let again = order.call::<_, Value>(&mut tx, "action_create_draft_invoice", ()).await.unwrap_err();
-            assert!(again.message().contains("no remaining quantities"), "{again}");
+            let retry = returned
+                .call::<_, Value>(&mut tx, "action_credit_return", ())
+                .await
+                .unwrap_err();
+            assert!(
+                retry.message().contains("awaiting a credit note"),
+                "{retry}"
+            );
+            let again = order
+                .call::<_, Value>(&mut tx, "action_create_draft_invoice", ())
+                .await
+                .unwrap_err();
+            assert!(
+                again.message().contains("no remaining quantities"),
+                "{again}"
+            );
         }
         assert_eq!(credited, Decimal::from(270));
     });

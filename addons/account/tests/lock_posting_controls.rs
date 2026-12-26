@@ -315,18 +315,44 @@ async fn locked_postings_keep_their_statement_classification() {
     let used = account(&mut tx, company, "61101", "expense").await;
     let unused = account(&mut tx, company, "61102", "expense").await;
     let entry = draft(&mut tx, company, journal, used, cash, d(2024, 1, 20)).await;
-    entry.call::<_, ()>(&mut tx, "action_post", ()).await.unwrap();
-    change_lock_dates(&mut tx, company,
+    entry
+        .call::<_, ()>(&mut tx, "action_post", ())
+        .await
+        .unwrap();
+    change_lock_dates(
+        &mut tx,
+        company,
         &LockPatch::new().set(LockField::FiscalYear, Some(d(2024, 1, 31))),
-    ).await.unwrap();
-    let accounts = tx.env().with_company(company).unwrap().records("account.account").unwrap();
+    )
+    .await
+    .unwrap();
+    let accounts = tx
+        .env()
+        .with_company(company)
+        .unwrap()
+        .records("account.account")
+        .unwrap();
     let classify = |kind| RawVals::new().set_cell("account_type", text(kind));
     let expense = accounts.browse([used]).unwrap();
-    let err = expense.write(&mut tx, classify("asset_current")).await.unwrap_err();
-    assert!(err.message().contains("Cannot change the account type"), "{err}");
-    assert_eq!(expense.cell(&mut tx, "account_type").await.unwrap(), text("expense"));
+    let err = expense
+        .write(&mut tx, classify("asset_current"))
+        .await
+        .unwrap_err();
+    assert!(
+        err.message().contains("Cannot change the account type"),
+        "{err}"
+    );
+    assert_eq!(
+        expense.cell(&mut tx, "account_type").await.unwrap(),
+        text("expense")
+    );
     expense.write(&mut tx, classify("expense")).await.unwrap();
-    accounts.browse([unused]).unwrap().write(&mut tx, classify("asset_current")).await.unwrap();
+    accounts
+        .browse([unused])
+        .unwrap()
+        .write(&mut tx, classify("asset_current"))
+        .await
+        .unwrap();
     tx.rollback().await.unwrap();
     drop(tx);
     h.cleanup().await.unwrap();

@@ -1905,18 +1905,38 @@ async fn a_partner_rule_assigns_the_income_or_expense_in_its_company_only() {
     let b = books(&mut tx, "Support services").await;
     let env = tx.env().with_company(b.company).unwrap();
     let named = || RawVals::new().set_cell("name", text("Service desk"));
-    let plan = env.records("account.analytic.plan").unwrap()
-        .create(&mut tx, vec![named()]).await.unwrap().int().unwrap();
+    let plan = env
+        .records("account.analytic.plan")
+        .unwrap()
+        .create(&mut tx, vec![named()])
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
     let company = || named().set_cell("company_id", Cell::Id(b.company));
-    let center = env.records("account.analytic.account").unwrap()
+    let center = env
+        .records("account.analytic.account")
+        .unwrap()
         .create(&mut tx, vec![company().set_cell("plan_id", Cell::Id(plan))])
-        .await.unwrap().int().unwrap();
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
     let rule = company()
         .set_cell("partner_id", Cell::Id(b.customer))
         .set_cell("analytic_account_id", Cell::Id(center));
     let rules = env.records("account.analytic.distribution.model").unwrap();
-    let err = try_create(&rules, &mut tx, rule.clone().set_cell("percentage", Cell::Decimal(d("50")))).await.unwrap_err();
-    assert!(err.to_string().contains("Use Analytic Distribution"), "{err}");
+    let err = try_create(
+        &rules,
+        &mut tx,
+        rule.clone().set_cell("percentage", Cell::Decimal(d("50"))),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("Use Analytic Distribution"),
+        "{err}"
+    );
     rules.create(&mut tx, vec![rule]).await.unwrap();
 
     for (kind, tax, qty, expected, units) in [
@@ -1926,34 +1946,53 @@ async fn a_partner_rule_assigns_the_income_or_expense_in_its_company_only() {
         ("in_refund", b.purchase_tax, "1", "500", "-1"),
     ] {
         let line = product_line(qty, "500", "0", &[tax]);
-        let entry = moves(&tx, b.company).create(
-            &mut tx, vec![invoice(kind, b.customer, vec![line])],
-        ).await.unwrap();
-        entry.call::<(), ()>(&mut tx, "action_post", ()).await.unwrap();
+        let entry = moves(&tx, b.company)
+            .create(&mut tx, vec![invoice(kind, b.customer, vec![line])])
+            .await
+            .unwrap();
+        entry
+            .call::<(), ()>(&mut tx, "action_post", ())
+            .await
+            .unwrap();
         tx.flush().await.unwrap();
-        let facts = tx.query(
-            "SELECT l.display_type::text, l.analytic_account_id, f.amount, f.unit_amount
+        let facts = tx
+            .query(
+                "SELECT l.display_type::text, l.analytic_account_id, f.amount, f.unit_amount
              FROM account_move_line l LEFT JOIN account_analytic_line f ON f.move_line_id=l.id
              WHERE l.move_id=$1 AND (l.analytic_account_id IS NOT NULL OR f.id IS NOT NULL)",
-            &[&entry.int().unwrap()],
-        ).await.unwrap();
+                &[&entry.int().unwrap()],
+            )
+            .await
+            .unwrap();
         assert_eq!(facts.len(), 1, "{kind}");
-        assert_eq!(facts[0].get::<_,String>(0), "product");
-        assert_eq!(facts[0].get::<_,i64>(1), center);
-        assert_eq!(facts[0].get::<_,Decimal>(2), d(expected));
-        assert_eq!(facts[0].get::<_,Decimal>(3), d(units));
+        assert_eq!(facts[0].get::<_, String>(0), "product");
+        assert_eq!(facts[0].get::<_, i64>(1), center);
+        assert_eq!(facts[0].get::<_, Decimal>(2), d(expected));
+        assert_eq!(facts[0].get::<_, Decimal>(3), d(units));
     }
 
     let child = branch(&mut tx, "Service branch", b.company).await;
     journal(&mut tx, child, "BR", "sale", Some(b.income)).await;
-    let vals = invoice("out_invoice", b.customer, vec![product_line("1", "10", "0", &[])]);
+    let vals = invoice(
+        "out_invoice",
+        b.customer,
+        vec![product_line("1", "10", "0", &[])],
+    );
     let entry = moves(&tx, child).create(&mut tx, vec![vals]).await.unwrap();
-    entry.call::<(), ()>(&mut tx, "action_post", ()).await.unwrap();
+    entry
+        .call::<(), ()>(&mut tx, "action_post", ())
+        .await
+        .unwrap();
     tx.flush().await.unwrap();
-    assert!(tx.query(
-        "SELECT FROM account_move_line WHERE move_id=$1 AND analytic_account_id IS NOT NULL",
-        &[&entry.int().unwrap()],
-    ).await.unwrap().is_empty());
+    assert!(
+        tx.query(
+            "SELECT FROM account_move_line WHERE move_id=$1 AND analytic_account_id IS NOT NULL",
+            &[&entry.int().unwrap()],
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }

@@ -871,7 +871,9 @@ fn refuse_sync_owned_defaults(env: &Env) -> Result<()> {
 
 fn refuse_service_owned_links(vals: &RawVals) -> Result<()> {
     if vals.contains("undone_asset_id") {
-        return Err(Error::user("Only the asset can record an undone asset operation."));
+        return Err(Error::user(
+            "Only the asset can record an undone asset operation.",
+        ));
     }
     if vals.contains("price_only_credit") {
         return Err(Error::user(

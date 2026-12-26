@@ -672,9 +672,14 @@ impl Check {
         let rev = lock_check(tx, check, expected_revision, true).await?;
         let paid = string(tx, check, "state").await? == "paid";
         if !paid {
-            for line in children(tx, check, "pos.restaurant.line", "check_id").await?.iter() {
+            for line in children(tx, check, "pos.restaurant.line", "check_id")
+                .await?
+                .iter()
+            {
                 if kitchen::dispatched(tx, &line).await? < number(tx, &line, "qty").await? {
-                    return Err(Error::validation("Send every item to the kitchen before marking the check served."));
+                    return Err(Error::validation(
+                        "Send every item to the kitchen before marking the check served.",
+                    ));
                 }
             }
         }
@@ -685,10 +690,17 @@ impl Check {
             .await?
             .with_env(check.env().clone());
         if pending.is_empty() {
-            return Err(Error::validation("There are no remaining tickets to serve."));
+            return Err(Error::validation(
+                "There are no remaining tickets to serve.",
+            ));
         }
         pending.check_access(tx, Operation::Read).await?;
-        write(tx, &pending, RawVals::new().set_cell("state", Cell::Str("served".into()))).await?;
+        write(
+            tx,
+            &pending,
+            RawVals::new().set_cell("state", Cell::Str("served".into())),
+        )
+        .await?;
         let mut vals = RawVals::new();
         if paid {
             vals.insert("state".into(), Cell::Str("closed".into()));
@@ -710,7 +722,13 @@ impl Check {
         if !(1..=i64::from(MAX_GUESTS)).contains(&guests) {
             return Err(Error::validation("Enter 1 to 1000 guests."));
         }
-        bump(tx, check, rev, RawVals::new().set_cell("guests", Cell::Int(guests as i32))).await?;
+        bump(
+            tx,
+            check,
+            rev,
+            RawVals::new().set_cell("guests", Cell::Int(guests as i32)),
+        )
+        .await?;
         Ok(i64::from(rev))
     }
 

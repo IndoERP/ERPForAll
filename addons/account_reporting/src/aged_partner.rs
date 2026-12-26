@@ -256,13 +256,21 @@ impl Aged {
         ]))?;
         let history = if as_of < today {
             if !lines.is_empty() {
-                let partners = lines.iter().map(|line| match locate(report, line)? {
-                    Located::Partner(id) | Located::Item(id, _) => Ok(id),
-                }).collect::<Result<Vec<_>>>()?;
+                let partners = lines
+                    .iter()
+                    .map(|line| match locate(report, line)? {
+                        Located::Partner(id) | Located::Item(id, _) => Ok(id),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 base = base & partner_filter(&partners)?;
             }
             let open = historical_residuals(cx, *company, as_of, &base).await?;
-            base = base & cond(json!([["id", "in", open.keys().copied().collect::<Vec<_>>()]]))?;
+            base = base
+                & cond(json!([[
+                    "id",
+                    "in",
+                    open.keys().copied().collect::<Vec<_>>()
+                ]]))?;
             Some(open)
         } else {
             base = base & cond(json!([["full_reconcile_id", "=", false]]))?;
@@ -349,7 +357,9 @@ impl Scope<'_> {
         let residual = match &self.history {
             Some(open) => {
                 let id = int_of(row, "id", &self.report.name)?;
-                *open.get(&id).ok_or_else(|| Error::invariant("Missing historical journal item balance."))?
+                *open
+                    .get(&id)
+                    .ok_or_else(|| Error::invariant("Missing historical journal item balance."))?
             }
             None => dec_of(row, "amount_residual", &self.report.name)?,
         };
@@ -581,7 +591,11 @@ async fn expand_partners(
         &partners,
         "date_maturity, date, id",
         page,
-        if scope.history.is_some() { &ITEM_FIELDS[..ITEM_FIELDS.len()-1] } else { &ITEM_FIELDS },
+        if scope.history.is_some() {
+            &ITEM_FIELDS[..ITEM_FIELDS.len() - 1]
+        } else {
+            &ITEM_FIELDS
+        },
     )
     .await?;
     let mut result = Vec::with_capacity(ids.len());
@@ -726,7 +740,9 @@ impl ReportProvider for Aged {
     ) -> BoxFuture<'a, Result<Expansion>> {
         Box::pin(async move {
             locate(report, line)?;
-            let scope = self.scope(cx, report, options, std::slice::from_ref(line)).await?;
+            let scope = self
+                .scope(cx, report, options, std::slice::from_ref(line))
+                .await?;
             expand_partners(&scope, cx, std::slice::from_ref(line), page)
                 .await?
                 .pop()
@@ -759,7 +775,9 @@ impl ReportProvider for Aged {
     ) -> BoxFuture<'a, Result<Json>> {
         Box::pin(async move {
             locate(report, line)?;
-            let scope = self.scope(cx, report, options, std::slice::from_ref(line)).await?;
+            let scope = self
+                .scope(cx, report, options, std::slice::from_ref(line))
+                .await?;
             drill_line(&scope, cx, line, target).await
         })
     }
