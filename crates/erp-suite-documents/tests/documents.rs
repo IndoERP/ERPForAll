@@ -678,6 +678,46 @@ async fn folder_names(office: &Office) {
     tx.rollback().await.unwrap();
 }
 
+/// A Documents user asks a colleague or an outsider for a file without help from a manager.
+async fn request_of_a_user(office: &Office) {
+    let mut tx = office.begin(office.alice).await;
+    let request = |folder| named("Tax card").set_cell("folder_id", Cell::Id(folder));
+    let other = make(&mut tx, "documents.request", request(office.team)).await;
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let mut tx = office.begin(office.bob).await;
+    no_read(&mut tx, "documents.request", other).await;
+    refused(
+        &mut tx,
+        "documents.request",
+        None,
+        request(office.confidential),
+    )
+    .await;
+    let own = make(&mut tx, "documents.request", request(office.team)).await;
+    let own = browse(&tx, "documents.request", own);
+    assert!(
+        own.call::<_, bool>(&mut tx, "erp_assign_user", ("doc-owner".to_owned(),))
+            .await
+            .unwrap()
+    );
+    own.call::<_, String>(&mut tx, "erp_share_public", (600_i64,))
+        .await
+        .unwrap();
+    for step in ["erp_revoke_public", "action_cancel"] {
+        assert!(
+            own.call::<_, bool>(&mut tx, step, ()).await.unwrap(),
+            "{step}"
+        );
+    }
+    assert_eq!(
+        own.cell(&mut tx, "state").await.unwrap(),
+        Cell::Str("cancelled".into())
+    );
+    tx.rollback().await.unwrap();
+}
+
 /// Upgrade a database that holds what version 1.0 could store.
 async fn upgrade() {
     let snapshot = tempfile::tempdir().unwrap();
@@ -1340,4 +1380,5 @@ async fn scenario() {
     merged_files(&office).await;
     request_deadline(&office).await;
     folder_names(&office).await;
+    request_of_a_user(&office).await;
 }

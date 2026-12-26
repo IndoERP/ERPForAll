@@ -18,7 +18,7 @@ version_document_write,Write versions of writable documents,model_documents_vers
 version_sealed_scope,Editable version staging,model_documents_version,,u,"[('sealed', '=', False)]"
 tag_user,Read document tags,model_documents_tag,documents.group_documents_user,r,
 tag_manager,Manage document tags,model_documents_tag,documents.group_documents_manager,crud,
-request_user,Assigned intake,model_documents_request,documents.group_documents_user,ru,"['|', ('assignee_id', '=', user.id), ('create_uid', '=', user.id)]"
+request_user,Own and assigned intake,model_documents_request,documents.group_documents_user,cru,"['|', ('assignee_id', '=', user.id), ('create_uid', '=', user.id)]"
 request_manager,Manage intake requests,model_documents_request,documents.group_documents_manager,cru,
 request_folder_scope,Requests for accessible folders,model_documents_request,,crud,"[('folder_id', 'access', 'read')]"
 extraction_user,Read and process version text,model_documents_extraction,documents.group_documents_user,cru,
