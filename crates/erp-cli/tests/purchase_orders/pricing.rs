@@ -1160,6 +1160,46 @@ fn a_call_for_tenders_can_issue_the_same_items_to_different_vendors() {
 }
 
 #[test]
+fn selecting_an_agreement_prices_the_form_and_saved_lines_in_order_units_and_currency() {
+    run(async {
+        let w = world().await;
+        let mut tx = w.orm.begin(SUPERUSER_ID).await.unwrap();
+        let tx = &mut tx;
+        let env = tx.env().with_company(w.main).unwrap();
+        let eur = foreign(tx, w.main, "EUR", "2").await;
+        let agreement = env.records("purchase.requisition").unwrap().create(tx, vec![
+            RawVals::new().set_cell("currency_id", Cell::Id(eur))
+                .set_cell("vendor_id", Cell::Id(w.k.vendor))
+                .set_commands("line_ids", [
+                    Command::Create(line_vals(w.k.nut).set_cell("product_qty", decimal("30")).set_cell("price_unit", decimal("9"))),
+                    Command::Create(line_vals(w.k.bolt).set_cell("product_qty", decimal("2"))
+                        .set_cell("product_uom_id", Cell::Id(w.k.dozen))
+                        .set_cell("price_unit", decimal("96"))),
+                ]),
+        ]).await.unwrap();
+        act(tx, &agreement, "action_confirm").await.unwrap();
+        let id = agreement.ids()[0];
+        let (po, lines) = draft(tx, &w, vec![line_vals(w.k.nut).set_cell("product_qty", decimal("12"))]).await;
+        let nut = &lines[0];
+        let shown = preview(tx, &po, "requisition_id", Value::Int(id)).await;
+        assert_eq!(shown[&nut.ids()[0]]["price_unit"], number("4.5"));
+        write(tx, &po, RawVals::new().set_cell("requisition_id", Cell::Id(id))).await.unwrap();
+        assert_eq!(priced(tx, nut).await, p("4.5", "0", "54"));
+        assert_eq!(cell(tx, nut, "selected_seller_id").await, Cell::Null);
+        let bolt = env.records("purchase.order.line").unwrap().create(tx, vec![
+            line_vals(w.k.bolt).set_cell("order_id", Cell::Id(po.ids()[0]))
+                .set_cell("uom_id", Cell::Id(w.k.unit)).set_cell("product_qty", decimal("3"))
+        ]).await.unwrap();
+        assert_eq!(priced(tx, &bolt).await, p("4", "0", "12"));
+        write(tx, &po, RawVals::new().set_cell("currency_id", Cell::Id(eur))).await.unwrap();
+        assert_eq!(priced(tx, nut).await, p("9", "0", "108"));
+        assert_eq!(priced(tx, &bolt).await, p("8", "0", "24"));
+        write(tx, &po, RawVals::new().set_cell("requisition_id", Cell::Null)).await.unwrap();
+        assert_eq!(priced(tx, nut).await, p("6", "10", "64.8"));
+    });
+}
+
+#[test]
 fn an_agreed_or_approved_price_stays_on_its_rfq() {
     run(async {
         let w = world().await;
@@ -1259,9 +1299,8 @@ fn an_agreed_or_approved_price_stays_on_its_rfq() {
             p("2.5", "0", "10"),
             "without an agreed price the line costs what the product does"
         );
-        if requested.ids() != called.ids() {
-            found.extend(lines_of(tx, &[w.main], &requested).await);
-        }
+        assert_ne!(requested.ids(), called.ids(), "a request does not consume an unrelated agreement");
+        found.extend(lines_of(tx, &[w.main], &requested).await);
         assert_eq!(found.len(), 2);
         let upgrade = erp_modules::migrations::MIGRATIONS
             .iter()

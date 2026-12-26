@@ -1122,6 +1122,7 @@ pub(crate) struct HeadChange {
     pub(crate) deadline: bool,
     /// The vendor, currency and deadline a saved order had before.
     pub(crate) former: Option<(i64, i64, DateTime)>,
+    pub(crate) former_agreement: Option<i64>,
 }
 
 /// What the same write gives for a line that is priced again.
@@ -1187,6 +1188,7 @@ struct OrderHead {
     company: i64,
     currency: i64,
     partner: i64,
+    agreement: Option<i64>,
     date_order: DateTime,
 }
 
@@ -1201,6 +1203,7 @@ impl OrderHead {
             company: self.company,
             currency: self.currency,
             partner: Some(self.partner),
+            agreement: self.agreement,
             date_order: self.date_order,
         }
     }
@@ -1327,6 +1330,7 @@ async fn order_heads(
         "company_id",
         "currency_id",
         "partner_id",
+        "requisition_id",
         "date_order",
     ];
     tx.invalidate_records(&orders, Some(&fields)).await?;
@@ -1361,6 +1365,7 @@ async fn order_heads(
                 company: required("company_id")?,
                 currency: required("currency_id")?,
                 partner: required("partner_id")?,
+                agreement: id_of(Some(cell("requisition_id")?), "requisition_id")?,
                 date_order: match cell("date_order")? {
                     Cell::DateTime(at) => *at,
                     other => return Err(Error::invariant(format!("order {id} date {other:?}"))),
@@ -1459,9 +1464,9 @@ async fn other_row(tx: &mut Transaction, line: &Records, row: Option<i64>) -> Re
 }
 
 /// Whether the saved line `id`, priced by hand in `currency`, still has the price of its purchase
-/// agreement or approved request. Both are in the company currency, so in another one the price
-/// was converted before; a price typed over the agreed one is like any other set by hand.
-async fn agreed_in(tx: &mut Transaction, id: i64, currency: i64) -> Result<bool> {
+/// agreement or approved request. The previous agreement may already have been replaced
+/// on the order. Check it in the currency and unit that supplied the line's price.
+async fn agreed_in(tx: &mut Transaction, id: i64, currency: i64, agreement: Option<i64>) -> Result<bool> {
     tx.flush().await?;
     let rows = tx
         .query(
@@ -1470,13 +1475,12 @@ async fn agreed_in(tx: &mut Transaction, id: i64, currency: i64) -> Result<bool>
              JOIN res_company c ON c.id=o.company_id
              LEFT JOIN purchase_request_line r ON r.id=l.request_line_id
              LEFT JOIN purchase_requisition_line a
-               ON a.requisition_id=o.requisition_id AND a.product_id=l.product_id
+               ON a.requisition_id=$3::int8 AND a.product_id=l.product_id
              WHERE l.id=$1::int8 AND l.price_unit>0 AND l.technical_price_unit=0
-               AND COALESCE(r.id, a.id) IS NOT NULL
-               AND (l.price_unit IN (r.price_unit, a.price_unit) OR r.uom_id<>l.uom_id
-                    OR c.currency_id<>$2::int8)
+               AND ((r.price_unit>0 AND (l.price_unit=r.price_unit OR r.uom_id<>l.uom_id OR c.currency_id<>$2::int8))
+                 OR (a.price_unit>0 AND (l.price_unit=a.price_unit OR a.product_uom_id<>l.uom_id OR a.currency_id<>$2::int8)))
              LIMIT 1",
-            &[&id, &currency],
+            &[&id, &currency, &agreement],
         )
         .await?;
     Ok(!rows.is_empty())
@@ -1555,6 +1559,36 @@ async fn seller_for(
         .await
 }
 
+/// A positive agreed price is net, in the agreement's unit and currency. An older
+/// agreement may still list a product twice, in which case no single price is safe.
+async fn agreement_price(
+    tx: &mut Transaction,
+    env: &Env,
+    agreement: i64,
+    product: i64,
+) -> Result<Option<(Decimal, i64, i64)>> {
+    let line = env.records("purchase.requisition.line")?.search(tx, &Domain::and([
+        Domain::field("requisition_id")?.eq(agreement),
+        Domain::field("product_id")?.eq(product),
+    ])).await?;
+    if line.is_empty() {
+        return Ok(None);
+    }
+    if line.len() > 1 {
+        return Err(crate::requisition::duplicate_product(product));
+    }
+    let price = amount(&line.cell(tx, "price_unit").await?, "price_unit")?;
+    if price <= Decimal::ZERO {
+        return Ok(None);
+    }
+    let unit = match line.cell(tx, "product_uom_id").await? {
+        Cell::Id(id) => id,
+        _ => line.related(tx, "product_id").await?.related(tx, "uom_id").await?.int()?,
+    };
+    let currency = line.related(tx, "requisition_id").await?.related(tx, "currency_id").await?.int()?;
+    Ok(Some((price, unit, currency)))
+}
+
 /// The price, discount, vendor price row and lead time of a line of `product` in `unit`: the
 /// vendor price when one applies, else the product cost; converted to `unit` and the order's
 /// currency at the deadline's date.
@@ -1572,6 +1606,15 @@ async fn price_of(
         Some(partner) => seller_for(tx, env, head, partner, product, quantity, unit).await?,
         None => None,
     };
+    if let Some(agreement) = head.agreement
+        && let Some((price, from_unit, currency)) = agreement_price(tx, &company_env, agreement, product).await?
+    {
+        let source = load_unit(&company_env, tx, from_unit).await?;
+        let exact = price_exact(&source, &target, price)?;
+        let price = in_order_currency(tx, env, head, exact, currency).await?;
+        let delay = matched_seller.as_ref().map(lead_time).transpose()?.unwrap_or(0);
+        return Ok((price, Decimal::ZERO, None, delay));
+    }
     let (price, from_unit, currency, discount, row, delay) = match matched_seller {
         Some(info) => {
             let v = info.values();
@@ -1758,7 +1801,15 @@ async fn reprice_line(
     change: HeadChange,
     given: Given,
 ) -> Result<()> {
-    let by_hand = hand_priced(tx, line).await?;
+    let mut by_hand = hand_priced(tx, line).await?;
+    if by_hand && change.former_agreement.is_some() && change.former_agreement != head.agreement
+        && let Some((_, currency, _)) = change.former
+        && let [id] = line.origin().ids()[..]
+        && line.cell(tx, "price_unit").await? == line.origin().cell(tx, "price_unit").await?
+        && agreed_in(tx, id, currency, change.former_agreement).await?
+    {
+        by_hand = false;
+    }
     let former_currency = change
         .former
         .map(|(_, currency, _)| currency)
@@ -1805,7 +1856,7 @@ async fn reprice_line(
             && by_hand
             && !typed
             && let [id] = saved.ids()[..]
-            && agreed_in(tx, id, currency).await?
+            && agreed_in(tx, id, currency, change.former_agreement).await?
         {
             let agreed = ExactRatio::from_decimal(amount(&kept, "price_unit")?)?;
             let converted = in_order_currency(tx, &env, head, agreed, currency).await?;
@@ -2274,6 +2325,7 @@ struct OnchangeHead {
     company: i64,
     currency: i64,
     partner: Option<i64>,
+    agreement: Option<i64>,
     date_order: DateTime,
 }
 
@@ -2297,6 +2349,11 @@ async fn head_for_onchange(
         None
     } else {
         id_of(Some(&order.cell(tx, "partner_id").await?), "partner_id")?
+    };
+    let agreement = if order.is_empty() {
+        None
+    } else {
+        id_of(Some(&order.cell(tx, "requisition_id").await?), "requisition_id")?
     };
     let date_order = if order.is_empty() {
         tx.now().unwrap_or_else(DateTime::now)
@@ -2330,6 +2387,7 @@ async fn head_for_onchange(
         company,
         currency,
         partner,
+        agreement,
         date_order,
     }))
 }
@@ -2601,6 +2659,7 @@ pub(crate) async fn onchange_order_pricing(
         change.vendor |= head.partner != Some(partner);
         change.deadline |= head.date_order != former.date_order;
         change.former = Some((partner, former.currency, former.date_order));
+        change.former_agreement = former.agreement;
     }
     let closed = matches!(
         order.cell(tx, "state").await?,

@@ -107,7 +107,8 @@ Editing an unrelated field retains a historical line's existing unit.
 What a create leaves out is filled from the product and the order:
 
 - unit: the product's unit; description: its purchase description; taxes: its vendor taxes of the order company;
-- unit price and discount: the vendor price for the order's vendor, quantity, unit and deadline date, through
+- unit price and discount: the positive net price of the product on the selected agreement, without a vendor discount.
+  Otherwise use the vendor price for the order's vendor, quantity, unit and deadline date, through
   the product seller service (`_select_seller_exact` of `product.product`, run under the order's company), else
   the product cost; converted to the line unit and the order currency, then rounded once to the digits of
   Product Price;
@@ -135,12 +136,12 @@ itself, or keeps the agreed price. The form leaves the unit price out when it eq
 differs from the technical price sent with it was typed. The technical price without a product, unit or quantity,
 and the stored company and vendor of a line, are never written through the line.
 
-A new vendor, currency or deadline on the order prices its lines again too, before the line changes of the same
+A new agreement, vendor, currency or deadline on the order prices its lines again too, before the line changes of the same
 write. The onchange of the form uses the same function, so a save stores what the form showed. A price set by hand
 stays, its discount until the vendor changes. A price given in the same write as the new vendor, or as a deadline
 that selects another vendor price, is net: it has no discount unless the write gives one. The price that an RFQ took
-from its agreement or purchase request is an amount in the company currency, so a new currency converts it at the
-deadline's date; a price typed over it stays as typed. A new vendor or deadline moves the planned date of a line when it is
+from its agreement uses the agreement currency. An approved request uses the company currency. Changing the
+quotation currency converts these amounts at the deadline's date. A price typed over one stays as typed. A new vendor or deadline moves the planned date of a line when it is
 the one the former vendor and deadline propose; any other date was set by hand and stays. A new
 vendor also replaces the taxes of a line when they are a proposal: the product's vendor taxes, as they are or as a
 fiscal position of the company maps them. Any other set was chosen by hand and stays.

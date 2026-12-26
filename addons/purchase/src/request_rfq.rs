@@ -289,6 +289,8 @@ async fn quotation(
         ["state", "in", ["draft", "sent"]],
         ["company_id", "=", company],
         ["currency_id", "=", currency],
+        ["requisition_id", "=", false],
+        ["rfq_group_key", "=", false],
         ["partner_id", "=", vendor]
     ]))?;
     let order = orders

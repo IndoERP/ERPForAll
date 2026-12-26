@@ -95,7 +95,7 @@ const AMOUNT_FIELDS: [&str; 7] = [
 const RESYNC_FIELDS: [&str; 3] = ["currency_id", "date_order", "company_id"];
 
 /// A change of these fields prices the lines of an order again.
-const PRICING_FIELDS: [&str; 3] = ["partner_id", "currency_id", "date_order"];
+const PRICING_FIELDS: [&str; 4] = ["partner_id", "currency_id", "date_order", "requisition_id"];
 
 /// `purchase.order`: vendor, company, currency, deadline, buyer and the lifecycle state.
 #[model(
@@ -479,7 +479,7 @@ impl PurchaseOrder {
     }
 
     /// Proposes the line prices in the new currency before Save.
-    #[onchange("currency_id")]
+    #[onchange("currency_id", "requisition_id")]
     async fn _onchange_order_pricing(
         this: &RecordSet<PurchaseOrder>,
         tx: &mut Transaction,
@@ -620,8 +620,8 @@ impl PurchaseOrder {
             sup.call(tx, this.as_records(), (vals,)).await?;
             let after = pricing_cells(tx, this.as_records()).await?;
             let mut changed = BTreeMap::new();
-            for (id, [partner, currency, deadline]) in &after {
-                let [was_partner, was_currency, was_deadline] = &before[id];
+            for (id, [partner, currency, deadline, agreement]) in &after {
+                let [was_partner, was_currency, was_deadline, was_agreement] = &before[id];
                 let former = match (
                     id_cell(Some(was_partner), "partner_id")?,
                     id_cell(Some(was_currency), "currency_id")?,
@@ -635,9 +635,10 @@ impl PurchaseOrder {
                 let change = HeadChange {
                     vendor: partner != was_partner,
                     deadline: deadline != was_deadline,
+                    former_agreement: id_cell(Some(was_agreement), "requisition_id")?,
                     former,
                 };
-                if change.vendor || change.deadline || currency != was_currency {
+                if change.vendor || change.deadline || currency != was_currency || agreement != was_agreement {
                     changed.insert(*id, change);
                 }
             }
@@ -1363,14 +1364,15 @@ async fn check_agreements(tx: &mut Transaction, orders: &Records) -> Result<()> 
 }
 
 /// The [`PRICING_FIELDS`] of each order.
-async fn pricing_cells(tx: &mut Transaction, orders: &Records) -> Result<BTreeMap<i64, [Cell; 3]>> {
+async fn pricing_cells(tx: &mut Transaction, orders: &Records) -> Result<BTreeMap<i64, [Cell; 4]>> {
     let mut cells = BTreeMap::new();
     for order in orders.iter() {
-        let [partner, currency, deadline] = PRICING_FIELDS;
+        let [partner, currency, deadline, agreement] = PRICING_FIELDS;
         let row = [
             order.cell(tx, partner).await?,
             order.cell(tx, currency).await?,
             order.cell(tx, deadline).await?,
+            order.cell(tx, agreement).await?,
         ];
         cells.insert(order.int()?, row);
     }
