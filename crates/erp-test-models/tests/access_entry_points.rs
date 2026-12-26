@@ -2823,6 +2823,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "Reached only from `restore_original` and `restore_originals`, which require an HR manager; after read access to the company, employee and leave type (same company, one of the caller's), creates one historical request receipt and its decision rows from the parsed fixed fields. A linked decision maker must be readable by the caller.",
     ),
     (
+        "hr/employee.rs::write",
+        1,
+        "Before a wage or contract date is written on an employee, reads only whether that employee has a contract that counts, which decides the refusal; nothing about the contract is returned.",
+    ),
+    (
         "hr_payroll/workflow.rs::create",
         1,
         "After the caller has created the contract, copies only the salary structure of the same employee's latest contract in the same company to it when the caller gave none; the caller cannot see that field.",
