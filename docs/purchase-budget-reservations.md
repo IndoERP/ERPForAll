@@ -19,6 +19,10 @@ A department has a released budget of Rp120,000. Its approved request is for ten
 
 Conversion releases the estimate for the converted quantity and records the accepted order value. At confirmation only the Rp8,000 price increase consumes additional availability. Cancelling an unbilled PO reopens the converted quantity on an eligible open request. Closing the request releases its unused estimate. Existing PO commitments and posted journal entries retain their source documents. Posting or reversing a linked bill changes the PO and actual stages according to the linked bill lines. A refund on its own does not create another purchase request.
 
+## Which budget line a purchase uses
+
+A budget line with only a cost center or other dimensions counts expenses in an operating budget, and expenses and assets in a capital budget. Its availability check, preview and actual amount use the same rule. A fixed asset bought for that cost center does not consume the operating budget.
+
 ## Preview budget impact
 
 With Advanced Budgeting enabled, save a draft vendor bill or credit note and choose **Preview budget impact**. Each matching budget line shows the period, company currency, current balances, signed changes, projected balances and expected AVC decision. A linked credit may reopen a purchase commitment in an earlier period. That period appears separately. The profile can exclude commitments from its decision while the availability figures include all three stages.

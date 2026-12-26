@@ -303,6 +303,167 @@ async fn group_members_share_one_limit_and_carry_the_same_scope_into_the_next_ye
 }
 
 #[tokio::test]
+async fn a_cost_center_budget_checks_the_same_items_as_its_actual() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    seed_security_groups(&mut tx).await;
+    let currency = ensure_currency(&mut tx, "USD", "$").await;
+    let company = make_company(&mut tx, "Asset buyer", currency).await;
+    let expense = make_account(&mut tx, company, "Repairs", "6100", "expense").await;
+    let fixed = make_account(&mut tx, company, "Servers", "1700", "asset_fixed").await;
+    make_account(&mut tx, company, "Payable", "2100", "liability_payable").await;
+    let journal = make_journal(&mut tx, company, "Bills", "BIL").await;
+    tx.execute(
+        "UPDATE account_journal SET type='purchase',default_account_id=$2 WHERE id=$1",
+        &[&journal, &expense],
+    )
+    .await
+    .unwrap();
+    let plan = make_plan(&mut tx, "Departments").await;
+    let env = co_env(&tx, company);
+    let text = |s: &str| Cell::Str(s.into());
+    let add = async |tx: &mut Transaction, model: &str, vals: RawVals| {
+        env.records(model)
+            .unwrap()
+            .create(tx, vec![vals])
+            .await
+            .unwrap()
+            .ids()[0]
+    };
+    let mut centers = Vec::new();
+    for code in ["IT", "LAB"] {
+        let vals = RawVals::new()
+            .set_cell("name", text(code))
+            .set_cell("code", text(code))
+            .set_cell("plan_id", Cell::Id(plan))
+            .set_cell("company_id", Cell::Id(company));
+        centers.push(add(&mut tx, "account.analytic.account", vals).await);
+    }
+    let strict = RawVals::new()
+        .set_cell("name", text("Strict"))
+        .set_cell("code", text("STOP"))
+        .set_cell("avc_mode", text("hard_stop"))
+        .set_cell("company_id", Cell::Id(company));
+    let strict = add(&mut tx, "account.budget.profile", strict).await;
+    let mut lines = Vec::new();
+    for (kind, center) in [("opex", centers[0]), ("capex", centers[1])] {
+        let head = budget(&mut tx, company, 2026).await;
+        head.write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("budget_type", text(kind))
+                .set_cell("profile_id", Cell::Id(strict)),
+        )
+        .await
+        .unwrap();
+        let vals = RawVals::new()
+            .set_cell("name", text(kind))
+            .set_cell("budget_id", Cell::Id(head.ids()[0]))
+            .set_cell("analytic_account_id", Cell::Id(center))
+            .set_cell("date_from", Cell::Date(d(2026, 1, 1)))
+            .set_cell("date_to", Cell::Date(d(2026, 12, 31)))
+            .set_cell("original_amount", Cell::Decimal(dec("100")));
+        lines.push(add(&mut tx, "account.budget.line", vals).await);
+        head.call::<_, ()>(&mut tx, "action_budget_validate", ())
+            .await
+            .unwrap();
+    }
+    let vendor = RawVals::new().set_cell("name", text("Server vendor"));
+    let vendor = add(&mut tx, "res.partner", vendor).await;
+    let bill = |account: i64, center: i64, price: &str| {
+        RawVals::new()
+            .set_cell("move_type", text("in_invoice"))
+            .set_cell("partner_id", Cell::Id(vendor))
+            .set_cell("journal_id", Cell::Id(journal))
+            .set_cell("invoice_date", Cell::Date(d(2026, 5, 12)))
+            .set_commands(
+                "invoice_line_ids",
+                [Command::create(
+                    RawVals::new()
+                        .set_cell("name", text("Item"))
+                        .set_cell("account_id", Cell::Id(account))
+                        .set_cell("analytic_account_id", Cell::Id(center))
+                        .set_cell("quantity", Cell::Decimal(Decimal::ONE))
+                        .set_cell("price_unit", Cell::Decimal(dec(price))),
+                )],
+            )
+    };
+    let practical = async |tx: &mut Transaction, line: i64| -> Decimal {
+        tx.query(
+            "SELECT practical_amount FROM account_budget_line WHERE id=$1",
+            &[&line],
+        )
+        .await
+        .unwrap()[0]
+            .get(0)
+    };
+    let moves = env.records("account.move").unwrap();
+
+    // a server on the fixed asset account belongs to no operating budget
+    let server = add(&mut tx, "account.move", bill(fixed, centers[0], "500")).await;
+    let server = moves.browse([server]).unwrap();
+    let Value::Json(preview) = server
+        .call::<_, Value>(&mut tx, "preview_budget_impact", ())
+        .await
+        .unwrap()
+    else {
+        panic!("expected a preview")
+    };
+    assert_eq!(preview["rows"].as_array().unwrap().len(), 0);
+    server
+        .call::<_, ()>(&mut tx, "action_post", ())
+        .await
+        .unwrap();
+    assert_eq!(practical(&mut tx, lines[0]).await, Decimal::ZERO);
+
+    // the capital budget of the other cost center does count it
+    let blocked = add(&mut tx, "account.move", bill(fixed, centers[1], "500")).await;
+    let blocked = moves.browse([blocked]).unwrap();
+    let error = tx
+        .savepoint(async |tx| blocked.call::<_, ()>(tx, "action_post", ()).await)
+        .await
+        .unwrap_err();
+    assert!(error.message().contains("Hard Limit"), "{error}");
+
+    // moving an asset into expense consumes the budget: the credit on the asset is no saving
+    let item = |account: i64, amount: &str, center: Cell| {
+        Command::create(
+            RawVals::new()
+                .set_cell("name", text("Write-off"))
+                .set_cell("account_id", Cell::Id(account))
+                .set_cell("analytic_account_id", center)
+                .set_cell("balance", Cell::Decimal(dec(amount)))
+                .set_cell("amount_currency", Cell::Decimal(dec(amount))),
+        )
+    };
+    let general = make_journal(&mut tx, company, "General", "GEN").await;
+    for (amount, credit, refused) in [("120", "-120", true), ("90", "-90", false)] {
+        let vals = RawVals::new()
+            .set_cell("move_type", text("entry"))
+            .set_cell("company_id", Cell::Id(company))
+            .set_cell("journal_id", Cell::Id(general))
+            .set_cell("date", Cell::Date(d(2026, 5, 13)))
+            .set_commands(
+                "line_ids",
+                [
+                    item(expense, amount, Cell::Id(centers[0])),
+                    item(fixed, credit, Cell::Id(centers[0])),
+                ],
+            );
+        let entry = add(&mut tx, "account.move", vals).await;
+        let entry = moves.browse([entry]).unwrap();
+        let posted = tx
+            .savepoint(async |tx| entry.call::<_, ()>(tx, "action_post", ()).await)
+            .await;
+        assert_eq!(posted.is_err(), refused, "{posted:?}");
+    }
+    assert_eq!(practical(&mut tx, lines[0]).await, dec("90"));
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
+#[tokio::test]
 async fn attaching_a_group_fences_a_membership_edit_from_an_older_snapshot() {
     let h = harness().await;
     let mut setup = h.begin().await.unwrap();
