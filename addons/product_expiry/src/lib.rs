@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use erp_addon_product::ProductTemplate;
-use erp_addon_stock::{StockLot, StockMoveLine, StockPicking};
+use erp_addon_stock::{StockLot, StockMoveLine, StockPicking, automatic_transfer};
 use erp_sdk::prelude::*;
 use erp_sdk::settings::{ScopeKind, SettingDecl};
 
@@ -625,29 +625,35 @@ fn decode(e: impl std::error::Error + Send + Sync + 'static) -> Error {
     Error::db("The expiration dates of a transfer could not be read.").with_source(e)
 }
 
-/// The date on an arriving line is the date of its lot.
+/// The date on an arriving line is the date of its lot, and no expired lot goes to a customer.
 async fn check_completed_lots(lines: &Records, tx: &mut Transaction) -> Result<()> {
     tx.flush().await?;
     let rows = tx
         .query(
-            "SELECT l.lot_id::int8, l.product_id::int8, lot.expiration_date, \
-                    CASE WHEN src.usage NOT IN ('internal', 'transit') THEN l.expiration_date END \
+            "SELECT l.lot_id::int8, l.product_id::int8, l.picking_id::int8, lot.expiration_date, \
+                    CASE WHEN src.usage NOT IN ('internal', 'transit') THEN l.expiration_date END, \
+                    dst.usage = 'customer' \
              FROM stock_move_line l JOIN stock_lot lot ON lot.id = l.lot_id \
              JOIN stock_location src ON src.id = l.location_id \
+             JOIN stock_location dst ON dst.id = l.location_dest_id \
              WHERE l.id = ANY($1) AND (lot.expiration_date IS NOT NULL OR l.expiration_date IS NOT NULL) \
              ORDER BY l.id",
             &[&lines.ids()],
         )
         .await?;
     let env = lines.env();
+    let now = tx.now().unwrap_or_else(DateTime::now);
     let mut dated = BTreeMap::<i64, DateTime>::new();
     for row in rows {
         let lot_id: i64 = row.try_get(0).map_err(decode)?;
         let product: i64 = row.try_get(1).map_err(decode)?;
-        let expiration: Option<DateTime> = row.try_get(2).map_err(decode)?;
-        let arrived: Option<DateTime> = row.try_get(3).map_err(decode)?;
+        let picking: Option<i64> = row.try_get(2).map_err(decode)?;
+        let mut expiration: Option<DateTime> = row.try_get(3).map_err(decode)?;
+        let arrived: Option<DateTime> = row.try_get(4).map_err(decode)?;
+        let shipped: bool = row.try_get(5).map_err(decode)?;
         let lot = env.records("stock.lot")?.browse([lot_id])?;
-        match (arrived, expiration.or_else(|| dated.get(&lot_id).copied())) {
+        expiration = expiration.or_else(|| dated.get(&lot_id).copied());
+        match (arrived, expiration) {
             (Some(date), None) => {
                 lot.write(
                     tx,
@@ -655,6 +661,7 @@ async fn check_completed_lots(lines: &Records, tx: &mut Transaction) -> Result<(
                 )
                 .await?;
                 dated.insert(lot_id, date);
+                expiration = Some(date);
             }
             (Some(date), Some(own)) if !same_day(env, date, own)? => {
                 return Err(Error::user(format!(
@@ -665,6 +672,17 @@ async fn check_completed_lots(lines: &Records, tx: &mut Transaction) -> Result<(
                 )));
             }
             _ => {}
+        }
+        // The goods of an automatic transfer have already been handed over.
+        if shipped
+            && let Some(own) = expiration.filter(|date| *date <= now)
+            && !picking.is_some_and(|id| automatic_transfer::is_automatic(tx, id))
+        {
+            return Err(Error::user(format!(
+                "{} expired on {}. Choose another lot, scrap this one, or correct the expiration date on the lot.",
+                lot_label(&lot, tx, product).await?,
+                Date::context_today_at(env.tz(), own)?,
+            )));
         }
     }
     Ok(())
