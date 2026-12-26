@@ -739,32 +739,32 @@ async fn another_unit_brings_its_own_price() {
     let b = books(&mut tx, "Wholesale").await;
     let env = tx.env().with_company(b.company).unwrap();
     let drinks = category(&mut tx, "Drinks", None).await;
-    let units = env.records("uom.uom").unwrap();
-    let unit = |name: &str, factor: &str| {
-        RawVals::new()
-            .set_cell("name", text(name))
-            .set_cell("relative_factor", Cell::Decimal(d(factor)))
-    };
-    let made = units
-        .create(&mut tx, vec![unit("Bottle", "1"), unit("Kilogram", "1")])
-        .await
-        .unwrap();
-    let [bottle, kilogram] = made.ids()[..] else {
-        panic!("two units")
-    };
-    let carton = units
-        .create(
-            &mut tx,
-            vec![unit("Carton of 24", "24").set_cell("relative_uom_id", Cell::Id(bottle))],
+    // The schema-only invoice harness has no unit reference guard triggers.
+    // Seed the same stored factors as the product fixture above.
+    let rows = tx
+        .query(
+            "INSERT INTO uom_uom (name, active, relative_factor, factor, sequence)
+         VALUES (jsonb_build_object('en_US','Bottle'),true,1,1,1),
+                (jsonb_build_object('en_US','Kilogram'),true,1,1,2)
+         RETURNING id::int8",
+            &[],
         )
         .await
-        .unwrap()
-        .ids()[0];
+        .unwrap();
+    let bottle: i64 = rows[0].get(0);
+    let kilogram: i64 = rows[1].get(0);
+    let carton: i64 = tx
+        .query(
+            "INSERT INTO uom_uom (name, active, relative_uom_id, relative_factor, factor, sequence)
+         VALUES (jsonb_build_object('en_US','Carton of 24'),true,$1,24,24,3)
+         RETURNING id::int8",
+            &[&bottle],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
     let (_, water) = variant(&mut tx, drinks).await;
     let (_, unpriced) = variant(&mut tx, drinks).await;
-    tx.execute("UPDATE product_template SET uom_id = $1", &[&bottle])
-        .await
-        .unwrap();
     tx.execute(
         "UPDATE product_product SET lst_price = 3000, \
          standard_price = jsonb_build_object($2::int8::text, '2000'::text) WHERE id = $1",
