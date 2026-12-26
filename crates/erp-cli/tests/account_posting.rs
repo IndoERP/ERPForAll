@@ -2515,21 +2515,32 @@ async fn reset_number_body() {
     );
     try_call(&copied, &mut tx, "button_cancel").await.unwrap();
 
-    // the month is locked while the entry is a draft: it does not move to another one
+    // A cancelled entry keeps its number. It still blocks posting the duplicate.
     try_call(&first, &mut tx, "button_draft").await.unwrap();
+    let error = try_call(&first, &mut tx, "action_post").await.unwrap_err();
+    assert!(
+        error.message().contains(number) && error.message().contains("Another entry"),
+        "{}",
+        error.message()
+    );
+    try_call(&first, &mut tx, "button_cancel").await.unwrap();
+
+    // Check the period lock on the other entry, whose number has no duplicate.
+    let second = entries.browse([entries.ids()[1]]).unwrap();
+    try_call(&second, &mut tx, "button_draft").await.unwrap();
     tx.execute(
         "UPDATE res_company SET fiscalyear_lock_date = '2024-01-31' WHERE id = $1",
         &[&company],
     )
     .await
     .unwrap();
-    let error = try_call(&first, &mut tx, "action_post").await.unwrap_err();
+    let error = try_call(&second, &mut tx, "action_post").await.unwrap_err();
     assert!(
-        error.message().contains(number) && error.message().contains("locked period"),
+        error.message().contains("MISC/2024/01/0002") && error.message().contains("locked period"),
         "{}",
         error.message()
     );
-    try_call(&first, &mut tx, "button_cancel").await.unwrap();
+    try_call(&second, &mut tx, "button_cancel").await.unwrap();
     let next = model
         .create(&mut tx, vec![original(d(2024, 2, 1), 8)])
         .await
@@ -2553,7 +2564,7 @@ async fn reset_number_body() {
         [
             row(number, "cancel", d(2024, 1, 11)),
             row(number, "cancel", d(2024, 1, 12)),
-            row("MISC/2024/01/0002", "posted", d(2024, 1, 20)),
+            row("MISC/2024/01/0002", "cancel", d(2024, 1, 20)),
             row("MISC/2024/02/0001", "posted", d(2024, 2, 1)),
         ]
     );
