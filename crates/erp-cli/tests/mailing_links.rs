@@ -71,7 +71,15 @@ fn recipients_unsubscribe_and_follow_links_that_carry_added_parameters() {
             );
             assert_eq!(header(&reply, "referrer-policy"), "no-referrer");
         }
-        assert_eq!(get(&format!("/erp/mailing/o/{OPEN}?x=1")).status, 200);
+        let pixel = native_http::request_bytes(
+            native.port,
+            "GET",
+            &format!("/erp/mailing/o/{OPEN}?x=1"),
+            &[],
+            b"",
+            Duration::from_secs(30),
+        );
+        assert_eq!(pixel.status, 200);
         assert_eq!(number("SELECT click_count::bigint FROM link_tracker"), 2);
         assert_eq!(
             number("SELECT (click_count*10+open_count)::bigint FROM mailing_trace"),
