@@ -55,7 +55,7 @@ const RELEASE_MATERIALS:&str="WITH RECURSIVE expansion AS (
       WHERE x.depth<64)
   INSERT INTO mrp_material (company_id,production_id,bom_line_id,product_id,uom_id,workorder_id,role,planned_qty,done_qty,allocation_percent,fixed_cost,issue_method,create_uid,write_uid,create_date,write_date)
    SELECT o.company_id,o.id,l.id,l.product_id,t.uom_id,w.id,l.role,
-          GREATEST(round(CASE WHEN l.basis='fixed' THEN l.quantity ELSE l.quantity*x.scale END,unit.digits),round(power(10::numeric,-unit.digits),unit.digits)),0,l.allocation_percent,l.fixed_cost,l.issue_method,$2,$2,now(),now()
+          GREATEST(round(CASE WHEN l.basis='fixed' THEN l.quantity ELSE l.quantity*x.scale END,unit.digits),round(power(10::numeric,-unit.digits),unit.digits)),0,l.allocation_percent,l.fixed_cost,l.issue_method,$2,$2,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC'
      FROM expansion x JOIN mrp_bom_line l ON l.bom_id=x.revision JOIN mrp_production o ON o.id=$1
      JOIN product_product p ON p.id=l.product_id JOIN product_template t ON t.id=p.product_tmpl_id
      LEFT JOIN mrp_workorder w ON w.production_id=o.id AND w.operation_id=COALESCE(x.root_operation,l.operation_id)
@@ -298,13 +298,13 @@ impl Production {
         let uid = this.env().uid();
         let centers = tx.query("WITH created AS (INSERT INTO mrp_workorder (name,company_id,production_id,operation_id,workcenter_id,sequence,instructions,duration_minutes,state,actual_minutes,create_uid,write_uid,create_date,write_date)
            SELECT o.name||' · '||op.name,o.company_id,o.id,op.id,op.workcenter_id,op.sequence,op.instructions,
-                  greatest(round(CASE WHEN op.basis='fixed' THEN op.duration_minutes ELSE op.duration_minutes*o.quantity/b.quantity END,8),0.00000001),'ready',0,$2,$2,now(),now()
+                  greatest(round(CASE WHEN op.basis='fixed' THEN op.duration_minutes ELSE op.duration_minutes*o.quantity/b.quantity END,8),0.00000001),'ready',0,$2,$2,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC'
              FROM mrp_production o JOIN mrp_bom b ON b.id=o.bom_id JOIN mrp_routing_operation op ON op.bom_id=b.id WHERE o.id=$1 ORDER BY op.sequence RETURNING workcenter_id) SELECT DISTINCT workcenter_id FROM created",&[&id,&uid]).await?;
         tx.execute("WITH steps AS (SELECT id, lag(id) OVER (ORDER BY sequence,id) AS previous FROM mrp_workorder WHERE production_id=$1)
             UPDATE mrp_workorder w SET predecessor_id=s.previous FROM steps s WHERE s.id=w.id AND s.previous IS NOT NULL",&[&id]).await?;
         tx.execute(RELEASE_MATERIALS, &[&id, &uid]).await?;
         tx.execute(
-            "UPDATE mrp_production SET state='released',write_uid=$2,write_date=now() WHERE id=$1",
+            "UPDATE mrp_production SET state='released',write_uid=$2,write_date=now() AT TIME ZONE 'UTC' WHERE id=$1",
             &[&id, &uid],
         )
         .await?;
@@ -341,7 +341,7 @@ impl Production {
         {
             return Ok(());
         }
-        let count=tx.execute("UPDATE mrp_production SET short_close_reason=$2,state='produced',write_uid=$3,write_date=now()
+        let count=tx.execute("UPDATE mrp_production SET short_close_reason=$2,state='produced',write_uid=$3,write_date=now() AT TIME ZONE 'UTC'
             WHERE id=$1 AND state='progress' AND produced_qty>0 AND produced_qty<quantity",&[&r.int()?,&reason,&r.env().uid()]).await?;
         if count != 1 {
             return Err(invalid(
@@ -401,14 +401,14 @@ impl Production {
         }
         let uid = r.env().uid();
         // Finished operations keep their times. The others leave the shop floor and the schedule.
-        let stopped=tx.query("UPDATE mrp_workorder SET state='cancel',planned_start=NULL,planned_end=NULL,write_uid=$2,write_date=now()
+        let stopped=tx.query("UPDATE mrp_workorder SET state='cancel',planned_start=NULL,planned_end=NULL,write_uid=$2,write_date=now() AT TIME ZONE 'UTC'
             WHERE production_id=$1 AND state<>'done' RETURNING id",&[&id,&uid]).await?
             .iter().map(|row| row.try_get::<_,i64>(0).map_err(db)).collect::<Result<Vec<_>>>()?;
         if !stopped.is_empty() {
             r.env().records("mrp.workorder")?.browse(stopped)?.modified_external(tx, &["state", "planned_start", "planned_end"]).await?;
         }
         tx.execute(
-            "UPDATE mrp_production SET state='cancel',cancel_reason=$2,write_uid=$3,write_date=now() WHERE id=$1",
+            "UPDATE mrp_production SET state='cancel',cancel_reason=$2,write_uid=$3,write_date=now() AT TIME ZONE 'UTC' WHERE id=$1",
             &[&id, &reason, &uid],
         )
         .await?;
@@ -438,7 +438,7 @@ impl Production {
         }
         r.call::<(), ()>(tx, "_mrp_before_close", ()).await?;
         tx.execute(
-            "UPDATE mrp_production SET state='closed',write_uid=$2,write_date=now() WHERE id=$1",
+            "UPDATE mrp_production SET state='closed',write_uid=$2,write_date=now() AT TIME ZONE 'UTC' WHERE id=$1",
             &[&id, &this.env().uid()],
         )
         .await?;

@@ -586,6 +586,9 @@ async fn revoked_links(office: &Office) {
         .call::<_, bool>(&mut tx, "erp_assign_user", ("doc-reader".to_owned(),))
         .await
         .unwrap();
+    tx.execute("SET LOCAL TIME ZONE 'Asia/Jakarta'", &[])
+        .await
+        .unwrap();
     let mut tokens = Vec::new();
     for (model, id) in [
         ("documents.version", file.version_id),
@@ -596,6 +599,20 @@ async fn revoked_links(office: &Office) {
             .await
             .unwrap();
         tokens.push(link.split_once('#').unwrap().1.to_owned());
+    }
+    // Audit timestamps have no zone. Link expiry is an instant.
+    let grants = tx
+        .query(
+            "SELECT create_date = (now() AT TIME ZONE 'UTC'), write_date = create_date,
+                expires_at > clock_timestamp() FROM documents_public_grant
+          WHERE version_id=$1 OR request_id=$2",
+            &[&file.version_id, &request],
+        )
+        .await
+        .unwrap();
+    assert_eq!(grants.len(), 2);
+    for grant in grants {
+        assert!(grant.get::<_, bool>(0) && grant.get::<_, bool>(1) && grant.get::<_, bool>(2));
     }
     tx.commit().await.unwrap();
     drop(tx);

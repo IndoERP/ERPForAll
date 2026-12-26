@@ -564,7 +564,7 @@ async fn post(event: &Records, tx: &mut Transaction) -> Result<()> {
     .await?;
     let uid = event.env().uid();
     tx.execute(
-        "UPDATE mrp_material SET done_qty=$2,write_uid=$3,write_date=now() WHERE id=$1",
+        "UPDATE mrp_material SET done_qty=$2,write_uid=$3,write_date=now() AT TIME ZONE 'UTC' WHERE id=$1",
         &[&material, &actual, &uid],
     )
     .await?;
@@ -574,9 +574,9 @@ async fn post(event: &Records, tx: &mut Transaction) -> Result<()> {
     } else {
         "progress"
     };
-    tx.execute("UPDATE mrp_production SET short_close_reason=CASE WHEN produced_qty<>$2 THEN NULL ELSE short_close_reason END,produced_qty=$2,state=$3,write_uid=$4,write_date=now() WHERE id=$1",&[&oid,&new_produced,&new_state,&uid]).await?;
+    tx.execute("UPDATE mrp_production SET short_close_reason=CASE WHEN produced_qty<>$2 THEN NULL ELSE short_close_reason END,produced_qty=$2,state=$3,write_uid=$4,write_date=now() AT TIME ZONE 'UTC' WHERE id=$1",&[&oid,&new_produced,&new_state,&uid]).await?;
     tx.execute(
-        "UPDATE mrp_event SET state='posted',write_uid=$2,write_date=now() WHERE id=$1",
+        "UPDATE mrp_event SET state='posted',write_uid=$2,write_date=now() AT TIME ZONE 'UTC' WHERE id=$1",
         &[&id, &uid],
     )
     .await?;

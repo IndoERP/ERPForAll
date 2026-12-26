@@ -349,7 +349,7 @@ pub(crate) async fn issue(
     tx.execute(
         "INSERT INTO documents_public_grant
          (digest, issuer_id, company_id, version_id, request_id, expires_at, create_uid, write_uid, create_date, write_date)
-         VALUES ($1,$2,$3,$4,$5,clock_timestamp()+make_interval(secs=>$6::bigint::double precision),$2,$2,now(),now())
+         VALUES ($1,$2,$3,$4,$5,clock_timestamp()+make_interval(secs=>$6::bigint::double precision),$2,$2,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC')
          ON CONFLICT (issuer_id, company_id, version_id, request_id) DO UPDATE
          SET digest=excluded.digest, expires_at=excluded.expires_at, write_date=excluded.write_date",
         &[&hashed, &env.uid(), &company, &version, &request, &lifetime_seconds],

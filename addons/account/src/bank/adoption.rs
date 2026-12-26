@@ -285,7 +285,7 @@ pub(super) async fn acknowledge_cleared_suspense(
             "Clear the original suspense journal item before acknowledging this bank transaction.",
         ));
     }
-    tx.execute("UPDATE account_bank_statement_line SET is_reconciled=true,write_uid=$2,write_date=now() WHERE id=$1", &[&line.ids()[0],&env.uid()]).await?;
+    tx.execute("UPDATE account_bank_statement_line SET is_reconciled=true,write_uid=$2,write_date=now() AT TIME ZONE 'UTC' WHERE id=$1", &[&line.ids()[0],&env.uid()]).await?;
     tx.invalidate_records(line, Some(&["is_reconciled", "write_uid", "write_date"]))
         .await
 }
@@ -324,7 +324,7 @@ pub(crate) async fn reopen_suspense(tx: &mut Transaction, lines: &[i64]) -> Resu
         }
     }
     let env = tx.env();
-    tx.execute("UPDATE account_bank_statement_line SET is_reconciled=false, write_uid=$2, write_date=now() WHERE id=ANY($1)",
+    tx.execute("UPDATE account_bank_statement_line SET is_reconciled=false, write_uid=$2, write_date=now() AT TIME ZONE 'UTC' WHERE id=ANY($1)",
                 &[&banks,&env.uid()]).await?;
     tx.invalidate_records(
         &env.records("account.bank.statement.line")?.browse(banks)?,

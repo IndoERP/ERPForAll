@@ -172,7 +172,7 @@ impl FileRequest {
         // Keep the write scoped to the one authorized open request and one eligible recipient.
         tx.execute(
             "UPDATE documents_request SET assignee_id=$2, write_uid=$3,
-                    write_date=now() WHERE id=$1",
+                    write_date=now() AT TIME ZONE 'UTC' WHERE id=$1",
             &[&id, &assignee, &env.uid()],
         )
         .await?;
