@@ -274,6 +274,56 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
         assert!(receipts[2].get::<_, Option<i64>>(1).is_none());
         assert_eq!(receipts[3].get::<_, String>(0), "review");
         assert!(receipts[3].get::<_, Option<i64>>(1).is_none());
+        // Mail that the team can no longer take waits for review. It does not stop the mailbox.
+        tx.execute(
+            "UPDATE helpdesk_team SET active=false WHERE id=$1",
+            &[&team],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+        mail["references"] = json!([]);
+        mail["message_id"] = "closed-team@example.org".into();
+        mail["delivery_key"] = "4/11".into();
+        mailbox
+            .call::<_, ()>(&mut tx, "receive_v1", (mail.to_string(),))
+            .await
+            .unwrap();
+        let held = tx
+            .query(
+                "SELECT disposition::text,ticket_id::bigint,reason::text FROM helpdesk_incoming
+                 WHERE delivery_key='4/11'",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(held[0].get::<_, String>(0), "review");
+        assert!(held[0].get::<_, Option<i64>>(1).is_none());
+        let reason: String = held[0].get(2);
+        assert!(reason.contains("Choose an active support team"), "{reason}");
+        mail["references"] = json!([outgoing[0].get::<_, String>(0)]);
+        mail["sender_verified"] = true.into();
+        mail["message_id"] = "later-reply@example.org".into();
+        mail["delivery_key"] = "4/12".into();
+        mailbox
+            .call::<_, ()>(&mut tx, "receive_v1", (mail.to_string(),))
+            .await
+            .unwrap();
+        assert_eq!(
+            tx.query(
+                "SELECT ticket_id::bigint FROM helpdesk_incoming
+                 WHERE delivery_key='4/12' AND disposition='reply'",
+                &[],
+            )
+            .await
+            .unwrap()[0]
+                .get::<_, i64>(0),
+            ticket_id
+        );
+        tx.execute("UPDATE helpdesk_team SET active=true WHERE id=$1", &[&team])
+            .await
+            .unwrap();
+        tx.invalidate_all().await.unwrap();
         mailbox
             .call::<_, ()>(&mut tx, "connection_v1", ("synced".to_owned(),))
             .await
@@ -307,6 +357,20 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
             )
             .await
             .unwrap();
+        let desk = tx
+            .env()
+            .records("helpdesk.team")
+            .unwrap()
+            .browse([team])
+            .unwrap();
+        let refused = tx
+            .savepoint(async |tx| desk.action_archive(tx).await)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message().contains("support@example.org"),
+            "{refused}"
+        );
         let review = tx
             .env()
             .records("helpdesk.incoming.review")

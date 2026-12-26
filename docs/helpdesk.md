@@ -140,6 +140,7 @@ Configure the company's SMTP relay and job runner as described in [deployment](d
 Under **Helpdesk → Configuration → Mailboxes**, create a binding with the team's support
 address, team, and a dedicated internal connector user. Give that user an RPC key in the mailbox
 company. Each team has one reply address. Use a dedicated support inbox for each binding.
+Turn off the mailbox before you archive its team.
 The separate connector process polls IMAP over verified TLS and calls JSON-2 with its own key.
 
 Install the connector on the machine that can access the inbox. Use Python 3.11+ on Linux or
@@ -211,5 +212,6 @@ Authentication-Results header from the configured trusted receiving MTA. Leave t
 unset when that boundary cannot be verified. Those replies go to the manager's review queue.
 After checking an ambiguous message, use **Review and Route** to publish it to a ticket.
 Unsupported MIME, oversized messages and ambiguous replies
-are retained in the source mailbox for review. The mailbox form shows connection status and
+are retained in the source mailbox for review. A message that Helpdesk cannot turn into a ticket also
+waits there, with the cause as its reason, and the import continues with the next one. The mailbox form shows connection status and
 last successful sync. A neutralized database refuses imports.
