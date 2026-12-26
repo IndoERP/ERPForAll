@@ -3,11 +3,13 @@
 //! keeps its income or expense account. When its document is posted in a company that opted in
 //! (`res.company.deferral_from_lines`), the line gets a schedule that moves its amount to the
 //! company's deferral account on the document's date and brings it back over the service period.
-//! A credit note copies the service period of the line it corrects, so its schedule offsets the
-//! original one period by period, also when the company has changed its policy since.
+//! A credit note copies the service period of the line it corrects and follows that line's
+//! schedule, also when the company has changed its policy since: its own schedule offsets the
+//! original one period by period, and without an original one it has none.
 
 use std::collections::BTreeMap;
 
+use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable};
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::Value as Json;
 
@@ -145,10 +147,12 @@ pub(super) async fn deferred_parts(
 
 /// Makes the deferral schedules of the product lines of the just posted invoices and bills
 /// `move_ids` that carry a service period, in companies that opted in, and starts them unless
-/// the company starts its deferrals by hand. A line that credits a line with a started schedule
-/// gets one whatever the company's policy is now, with the accounts, journal and method of that
-/// schedule, and it starts at once. A line whose service ends within the fiscal period of its
-/// document defers nothing and gets no schedule.
+/// the company starts its deferrals by hand. For a line that credits another one, the schedule of
+/// that line decides instead of the policy: without one the whole amount was recognized with its
+/// document, so the credit is too. Else the credit takes its accounts, journal and method, and
+/// starts if it has started. It takes its terms too, unless the credit note was given a service
+/// period of its own. A line whose service ends within the fiscal period of its document defers
+/// nothing and gets no schedule.
 ///
 /// # Errors
 ///
@@ -173,24 +177,32 @@ pub(crate) async fn generate_for_moves(
                     l.bill_dimension_allocation IS NOT NULL \
                       AND l.bill_dimension_allocation <> 'null'::jsonb, \
                     co.id::int8, co.name::text, \
-                    o.id IS NOT NULL OR COALESCE(co.deferral_start, 'automatic') = 'automatic', \
+                    CASE WHEN o.id IS NULL \
+                         THEN COALESCE(co.deferral_start, 'automatic') = 'automatic' \
+                         ELSE o.state <> 'draft' END, \
                     COALESCE(o.allocation_method, co.deferral_method, 'daily')::text, \
                     co.revenue_accrual_account_id::int8, co.expense_accrual_account_id::int8, \
                     COALESCE(o.journal_id, co.automatic_entry_default_journal_id)::int8, \
                     source.id::int8, o.total_amount, \
                     CASE WHEN o.debit_account_id = source.account_id THEN o.credit_account_id \
                          ELSE o.debit_account_id END::int8, \
-                    (SELECT MAX(p.date) FROM account_recurring_period p WHERE p.entry_id = o.id) \
+                    (SELECT MAX(p.date) FROM account_recurring_period p WHERE p.entry_id = o.id), \
+                    terms.start_date, terms.end_date, terms.total_periods, terms.period_months, \
+                    co.currency_id::int8 \
              FROM account_move_line l \
              JOIN account_move m ON m.id = l.move_id \
              JOIN res_company co ON co.id = m.company_id \
              LEFT JOIN account_account a ON a.id = l.account_id \
              LEFT JOIN account_recurring_entry o \
-               ON o.origin_line_id = l.analytic_reversal_line_id AND o.state <> 'draft' \
+               ON o.origin_line_id = l.analytic_reversal_line_id \
              LEFT JOIN account_move_line source ON source.id = o.origin_line_id \
+             LEFT JOIN account_recurring_entry terms ON terms.id = o.id \
+              AND source.service_start_date = l.service_start_date \
+              AND source.service_end_date = l.service_end_date \
              WHERE l.move_id = ANY($1::int8[]) AND l.display_type = 'product' \
                AND (l.service_start_date IS NOT NULL OR l.service_end_date IS NOT NULL) \
-               AND (co.deferral_from_lines OR o.id IS NOT NULL) \
+               AND CASE WHEN l.analytic_reversal_line_id IS NULL THEN co.deferral_from_lines \
+                        ELSE o.id IS NOT NULL END \
              ORDER BY l.id",
             &[&move_ids],
         )
@@ -242,16 +254,40 @@ pub(crate) async fn generate_for_moves(
         if last.unwrap_or(to) <= year_end.period_of(document_date)?.date_to {
             continue;
         }
+        let terms: Option<Date> = row.try_get(23).map_err(db)?;
         let mut parts = booked_parts(tx, line).await?;
+        // the total of the original schedule, when it was edited, and what its line booked
+        let mut edited = None;
         if let (Some(source), Some(total)) = (
             row.try_get::<_, Option<i64>>(19).map_err(db)?,
             row.try_get::<_, Option<Decimal>>(20).map_err(db)?,
-        ) && deferred_parts(tx, source, total).await?.len() == 1
-        {
-            parts.truncate(1);
+        ) {
+            let original = deferred_parts(tx, source, total).await?;
+            if original.len() == 1 {
+                parts.truncate(1);
+            }
+            let booked = sum(&original)?.abs();
+            edited = (terms.is_some() && !booked.is_zero() && booked != total)
+                .then_some((total, booked));
         }
         let balance = sum(&parts)?;
-        if balance.is_zero() {
+        let mut amount = balance.abs();
+        if let Some((total, booked)) = edited {
+            let currency = RecId::from_real(row.try_get(27).map_err(db)?)
+                .ok_or_else(|| Error::invariant("Invalid company currency id."))?;
+            let share = amount
+                .checked_mul(total)
+                .and_then(|product| product.checked_div(booked))
+                .ok_or_else(|| {
+                    Error::validation("A deferred amount exceeds the range of amounts.")
+                })?;
+            let rounding = RoundingTable::load(env, tx, &[currency]).await?;
+            amount = rounding
+                .get(currency)?
+                .increment()
+                .quantize(share, CURRENCY_ROUNDING_MODE)?;
+        }
+        if amount.is_zero() {
             continue;
         }
 
@@ -303,14 +339,22 @@ pub(crate) async fn generate_for_moves(
             .set_cell("journal_id", Cell::Id(journal))
             .set_cell("debit_account_id", Cell::Id(debit))
             .set_cell("credit_account_id", Cell::Id(credit))
-            .set_cell("start_date", Cell::Date(from))
-            .set_cell("end_date", Cell::Date(to))
-            .set_cell("total_amount", Cell::Decimal(balance.abs()));
-        if method == "equal" {
-            let months = i32::try_from(months_started(from, to)).map_err(|_| {
-                Error::validation(format!("{named}: the service period is too long."))
-            })?;
-            vals = vals.set_cell("total_periods", Cell::Int(months));
+            .set_cell("start_date", Cell::Date(terms.unwrap_or(from)))
+            .set_cell("total_amount", Cell::Decimal(amount));
+        if terms.is_some() {
+            let end: Option<Date> = row.try_get(24).map_err(db)?;
+            vals = vals
+                .set_cell("end_date", end.map_or(Cell::Null, Cell::Date))
+                .set_cell("total_periods", Cell::Int(row.try_get(25).map_err(db)?))
+                .set_cell("period_months", Cell::Int(row.try_get(26).map_err(db)?));
+        } else {
+            vals = vals.set_cell("end_date", Cell::Date(to));
+            if method == "equal" {
+                let months = i32::try_from(months_started(from, to)).map_err(|_| {
+                    Error::validation(format!("{named}: the service period is too long."))
+                })?;
+                vals = vals.set_cell("total_periods", Cell::Int(months));
+            }
         }
         vals = vals.set_cell("allocation_method", Cell::Str(method.into()));
         if let Some(partner) = row.try_get::<_, Option<i64>>(8).map_err(db)? {
