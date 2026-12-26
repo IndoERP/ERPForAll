@@ -109,7 +109,12 @@ impl SalesOpportunity {
         for row in &values {
             crate::booking::refuse_override(row, this.env().context())?;
         }
-        sup.call(tx, this.as_records(), (values,)).await
+        let orders: Records = sup.call(tx, this.as_records(), (values,)).await?;
+        let leads = orders.related(tx, "opportunity_id").await?;
+        if !leads.is_empty() {
+            leads.check_access(tx, Operation::Write).await?;
+        }
+        Ok(orders)
     }
 
     #[method(override)]
@@ -133,6 +138,16 @@ impl SalesOpportunity {
                     ));
                 }
                 let previous = order.related(tx, "opportunity_id").await?;
+                // Confirming and cancelling act on the deal without asking again, so a new link
+                // needs the caller's own right to change that deal.
+                if let Some(Cell::Id(lead)) = vals.get("opportunity_id")
+                    && previous.ids() != [*lead]
+                {
+                    previous
+                        .browse([*lead])?
+                        .check_access(tx, Operation::Write)
+                        .await?;
+                }
                 if !previous.is_empty() {
                     // The right to edit the quotation covers its present link, also when the
                     // deal has moved to a colleague since.

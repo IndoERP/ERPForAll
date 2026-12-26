@@ -427,6 +427,14 @@ fn a_salesperson_finishes_quotations_after_their_deals_moved_to_a_colleague() {
         .await
         .unwrap_err();
         assert_eq!(chosen.kind().http_status(), 403);
+        let vals = RawVals::new()
+            .set_cell("partner_id", Cell::Id(world.customer))
+            .set_cell("opportunity_id", Cell::Id(deals[1].0));
+        let created = tx
+            .savepoint(async |tx| orders.create(tx, vec![vals]).await)
+            .await
+            .unwrap_err();
+        assert_eq!(created.kind().http_status(), 403);
 
         let cancelled = orders.browse([deals[2].1]).unwrap();
         act(&mut tx, &cancelled, "action_cancel").await.unwrap();
