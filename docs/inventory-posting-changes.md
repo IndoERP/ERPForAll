@@ -40,6 +40,8 @@ Tax that you cannot reclaim is not part of a price difference. A tax without an 
 
 Goods that you received or delivered before the start date of the book have no entries in it. You can still return them. They leave or enter stock at the present unit cost. A vendor return is posted against the account of the original bill, or against the receipt clearing account if there is no bill. A customer return is posted against the cost of sales.
 
+A customer can bring goods back to another warehouse than the one that sold them, also when each warehouse has its own cost pool. They enter that warehouse at the cost of the original delivery, on the stock account of that warehouse. A cost correction that is approved later does not follow them. Its share for the returned goods stays in the cost of sales. A vendor return leaves from the warehouse that received the goods.
+
 ## Invoice-date expenses
 
 Install Sales integrated with Inventory. Assign **Stock Interim (Delivered)** as a separate current asset on a primary book. Set the recognition start date. A rule may override the account. Linked sales order deliveries use the interim account. POS and other unlinked deliveries retain direct cost recognition. Supplier-to-customer dropshipments have no owned inventory issue. Use a dedicated inventory loss location to expense samples and donations.
