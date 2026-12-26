@@ -1016,6 +1016,8 @@ fn goods_brought_back_to_another_warehouse_enter_it_at_their_original_cost() {
         .await
         .unwrap();
         tx.invalidate_all().await.unwrap();
+        // An order takes the only warehouse by itself, so it comes before the second one.
+        let (order, receipt) = b.order(&mut tx, 10).await;
         let store = create(
             &mut tx,
             "stock.warehouse",
@@ -1033,7 +1035,6 @@ fn goods_brought_back_to_another_warehouse_enter_it_at_their_original_cost() {
                 .set_cell("asset_id", Cell::Id(second)),
         )
         .await;
-        let (order, receipt) = b.order(&mut tx, 10).await;
         receipt
             .call::<_, ()>(&mut tx, "button_validate", ())
             .await
