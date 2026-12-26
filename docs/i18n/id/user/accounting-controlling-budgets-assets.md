@@ -8,7 +8,7 @@ kind: "task"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "c4dbadd44340e413496275687926ffb0b2d3c8a568dc0d5ad62e10edd0c4fd34"
+source_hash: "9477ced7f86c727580336bd87d4f78e607748a6ccadeabf97ee875218486e21e"
 models: []
 rpc: []
 spec_ids: []
@@ -59,14 +59,17 @@ Budget Availability Control memantau komitmen (Pesanan Pembelian) dan realisasi 
 2. **Membuat dan Mengaktifkan Anggaran**:
    * Buka **Accounting → More → Accounting → Budgets** lalu klik **New**.
    * Isi nama anggaran, rentang periode fiskal, dan **Budget Control Profile**.
-   * Tambahkan baris anggaran berisi **Account**, **Cost Center**, dan **Planned Amount**.
+   * Tambahkan baris dengan **Account**, **Cost Center**, dan **Current Budget**. Tanggal awal dan akhir mengikuti anggaran. Periode baris dapat diperpendek dalam rentang itu. Perubahan **Current Budget** memperbarui **Original Budget** setelah dikurangi revisi. **Release %** menentukan jumlah yang dapat digunakan.
    * Klik **Confirm** lalu **Approve & Activate AVC**. Saat aktif, form anggaran menampilkan saldo **Released**, **Committed**, **Actual**, dan **Available**.
    * Persetujuan menghitung pesanan terkonfirmasi, permintaan disetujui dan tagihan terposting yang sudah ada dalam periode tersebut. Jika nilainya melampaui batas, anggaran tetap disetujui dan baris menampilkan **Exceeded**. Klik **Refresh Availability** untuk menghitung ulang.
    * Baris dengan **Cost Center** saja menghitung beban pada anggaran operasional, serta beban dan aset pada anggaran modal.
 3. **Memantau Komitmen, Amandemen, dan Utilisasi**:
    * Tinjau komitmen PO aktif di **Accounting → Budget Commitments**.
    * Ajukan realokasi atau penambahan anggaran tengah tahun melalui **Accounting → Budget Amendments** agar baseline awal dan anggaran revisi tetap terdokumentasi.
-   * Pantau persentase serapan anggaran seluruh perusahaan di **Reporting → Budget Availability Control**.
+   * **Reporting → Budget Availability Control** memisahkan total anggaran belanja dan target pendapatan. Anggaran yang menunggu persetujuan muncul dalam daftar dan belum masuk kedua total.
+4. **Menutup tahun anggaran**
+   * Lepaskan reservasi dan komitmen pembelian yang masih terbuka atau pindahkan melalui **Budget Amendments → Year-End Carryforward**. Pilih anggaran periode berikutnya dengan jenis dan perusahaan yang sama. Baris yang cakupannya sama dan mencakup seluruh periode tujuan menerima dana sebagai revisi. Jika belum ada baris yang sesuai, amandemen membuatnya.
+   * Hanya Accounting Manager yang dapat menutup, membatalkan atau mengembalikan anggaran yang sudah disetujui ke draf. Klik **Reopen** untuk membuka kembali anggaran tertutup, misalnya untuk menyelesaikan komitmen yang masih terbuka sebelum pembaruan sistem.
 
 ![Anggaran AVC aktif melacak nominal Released, Committed, Actual, dan Available sesuai Budget Control Profile.](../../../assets/user-manual/accounting/budget-avc.webp)
 
@@ -78,6 +81,8 @@ Budget Availability Control memantau komitmen (Pesanan Pembelian) dan realisasi 
    * Buka **Accounting → More → Accounting → Assets & CIP** lalu klik **New**.
    * Isi nama aset, kode, **Asset Class** (otomatis mengisi akun Aset Tetap, Akumulasi Penyusutan, dan Beban Penyusutan bawaan beserta metode serta masa manfaat), **Asset Type** (*Fixed Asset* atau *Construction in Progress*), tanggal perolehan, dan nilai perolehan.
    * Tinjau atau sesuaikan isian **Fixed Asset / CIP Account**, **Accumulated Depreciation Account**, dan **Depreciation Expense Account** bila perlu.
+   * Untuk tanah dan aset lain yang tidak disusutkan, pilih **No Depreciation** pada aset atau kelas, biarkan nilai sisa nol lalu klik **Confirm**. Aset ini tidak memerlukan akun atau jadwal penyusutan.
+   * Untuk aset yang sudah digunakan, masukkan biaya perolehan awal, tanggal perolehan dan masa manfaat penuh. Isi **Opening Accumulated Depreciation** dengan jumlah yang sudah dibukukan dan tentukan **First Remaining Depreciation Date**. Jadwal melewati angsuran sebelumnya dan membagi sisa nilai yang dapat disusutkan ke angsuran berikutnya. Contohnya, setelah 24 angsuran bulanan sebesar 5 untuk aset seharga 480 dengan masa manfaat 96 bulan, masukkan 120. Sisa 72 angsuran masing-masing sebesar 5. Jurnal saldo awal harus sudah memuat 120 tersebut. Konfirmasi aset tidak membukukannya lagi.
 3. **Menghitung Penyusutan & Menjalankan Aset**:
    * Klik **Compute Depreciation** untuk menyusun **Depreciation Board** per periode.
    * Dengan **Pro-Rata Temporis**, penyusutan pertama mencakup tanggal akuisisi hingga akhir periodenya berdasarkan 30 hari per bulan. Tambahan satu angsuran di akhir mencakup sisanya. Periode beberapa bulan mengikuti tahun fiskal. Untuk penyusutan tahunan dengan tahun kalender, pembelian pada 16 Oktober menghasilkan penyusutan pertama sebesar 2,5 dari 12 bulan.
@@ -85,10 +90,11 @@ Budget Availability Control memantau komitmen (Pesanan Pembelian) dan realisasi 
    * Gunakan **Post Next Depreciation** pada aset untuk satu angsuran atau buka **Accounting → Depreciation Runs** untuk semua aset berjalan. Setiap langkah memposting hingga 500 entri. Jika masih ada angsuran jatuh tempo, status tetap draf. Klik **Post Remaining Depreciations** sampai status menjadi **Posted**.
 4. **Kapitalisasi Aset Dalam Penyelesaian (CIP)**:
    * Selama pembangunan, pilih proyek pada **Asset / CIP** di baris pesanan pembelian, tagihan dan jurnal agar baris memakai akun proyek. Pajak tagihan yang tidak dapat dikembalikan dan tidak memiliki akun pajak sendiri juga menjadi biaya proyek.
-   * Saat aset siap digunakan, buka **Accounting → CIP Settlements** untuk mengalihkan biaya CIP ke satu atau beberapa aset tetap yang dapat disusutkan. Penyelesaian mencakup biaya hingga **Settlement Date**. Biaya berikutnya tetap di CIP hingga penyelesaian selanjutnya.
+   * Saat aset siap digunakan, buka **Accounting → CIP Settlements** untuk mengalihkan biaya CIP ke satu atau beberapa aset tetap. Penyelesaian mencakup biaya hingga **Settlement Date**. Biaya berikutnya tetap di CIP hingga penyelesaian selanjutnya.
    * Gunakan **Share %** dengan total 100 atau isi **Fixed Amount** jika persentase semua aturan nol. Sistem menolak campuran kedua metode.
    * Tagihan atau kredit yang diposting setelah penyelesaian membuka kembali proyek. Ubah aturan ke **Existing Fixed Asset (Post-Capitalization)** dengan aset penerima biaya awal, lalu lakukan penyelesaian lagi. Kredit menurunkan nilai aset dan harus memakai **Full Final Settlement**.
    * **Reverse Settlement** membatalkan penyelesaian. Jika penyelesaian berikutnya menambahkan biaya pada aset yang dibuat sebelumnya, batalkan penyelesaian berikutnya lebih dahulu.
+   * Pada **Asset & CIP History Sheet**, gunakan tanggal tutup buku untuk memeriksa penyelesaian, pembalikan, penyusutan dan pelepasan yang sudah terjadi hingga tanggal tersebut.
 5. **Menjual, melepas atau menutup aset**
    * Posting penyusutan yang jatuh tempo sampai hari pelepasan.
    * Pada aset berjalan atau tertutup, isi **Disposal Date** (kosongkan untuk hari ini) dan **Disposal Gain/Loss Account** lalu klik **Dispose / Scrap**. Jurnal menghapus biaya perolehan dan akumulasi penyusutan serta membukukan sisa nilai buku ke akun tersebut.

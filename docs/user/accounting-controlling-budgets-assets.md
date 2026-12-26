@@ -60,14 +60,17 @@ Budget Availability Control monitors commitments (Purchase Orders) and actuals (
 2. **Create and Activate a Budget**:
    * Open **Accounting → More → Accounting → Budgets** and click **New**.
    * Enter the budget name, fiscal period range, and **Budget Control Profile**.
-   * Add budget lines specifying **Account**, **Cost Center**, and **Planned Amount**.
+   * Add lines with **Account**, **Cost Center**, and **Current Budget**. Each line starts with the budget dates. You can shorten its period within those dates. Editing **Current Budget** updates **Original Budget** after deducting revisions. **Release %** sets the amount available for spending.
    * Click **Confirm** and then **Approve & Activate AVC**. Once active, ERPForAll displays **Released**, **Committed**, **Actual**, and **Available** balances on the budget form.
    * Approval counts the confirmed orders, approved requests and posted bills that already exist in the period. If they exceed a line, the budget is still approved and the line shows **Exceeded**. **Refresh Availability** repeats the count.
    * A line with only a **Cost Center** counts expenses in an operating budget, and expenses and assets in a capital budget.
 3. **Track Commitments, Amendments, and Utilization**:
    * Inspect active PO encumbrances under **Accounting → Budget Commitments**.
    * Request mid-year reallocations or top-ups cleanly under **Accounting → Budget Amendments** so original baseline vs. revised budget remains auditable.
-   * Monitor company-wide utilization percentage under **Reporting → Budget Availability Control**.
+   * **Reporting → Budget Availability Control** totals spending budgets and revenue targets separately. Budgets awaiting approval appear in the list and stay out of both totals.
+4. **Close the year**
+   * Release open purchase reservations and commitments or transfer them through **Budget Amendments → Year-End Carryforward**. Select a later budget of the same type and company. A matching line for the entire target period receives the funds as a revision. If there is no matching line, the amendment creates one.
+   * Only an Accounting Manager can close, cancel or reset an approved budget. Use **Reopen** to restore a closed budget, for example to clear commitments left open before an upgrade.
 
 ![An active AVC Budget tracks Released, Committed, Actual, and Available amounts under your chosen Budget Control Profile.](../assets/user-manual/accounting/budget-avc.webp)
 
@@ -79,6 +82,8 @@ Budget Availability Control monitors commitments (Purchase Orders) and actuals (
    * Open **Accounting → More → Accounting → Assets & CIP** and click **New**.
    * Enter the asset name, code, **Asset Class** (which automatically prefills default Fixed Asset, Accumulated Depreciation, and Depreciation Expense accounts as well as method and periods), **Asset Type** (*Fixed Asset* or *Construction in Progress*), acquisition date, and acquisition value.
    * Review or override the prefilled **Fixed Asset / CIP Account**, **Accumulated Depreciation Account**, and **Depreciation Expense Account** fields if needed.
+   * For land and other assets that keep their cost, choose **No Depreciation** on the asset or class, leave the salvage value at zero and click **Confirm**. No depreciation accounts or schedule are needed.
+   * For an asset already in use, enter the original cost, acquisition date and full useful life. Enter the amount already booked in **Opening Accumulated Depreciation** and set **First Remaining Depreciation Date**. The board skips earlier installments and spreads the remaining depreciable value over the rest. For example, after 24 monthly installments of 5 on an asset costing 480 with a 96-month life, enter 120. The remaining 72 installments are 5 each. The opening journal must already contain the 120. Confirming the asset does not post it again.
 3. **Compute Depreciation & Run Asset**:
    * Click **Compute Depreciation** to generate the period-by-period **Depreciation Board**.
    * With **Pro-Rata Temporis**, the first installment covers the acquisition date to the end of its period, with 30 days to a month, and one more installment takes the rest at the end. Periods of several months follow the fiscal year: with yearly installments, an asset bought on 16 October in a calendar year starts with 2.5 of 12 months.
@@ -86,10 +91,11 @@ Budget Availability Control monitors commitments (Purchase Orders) and actuals (
    * Post periodic depreciation individually via **Post Next Depreciation** on the asset form or in batch across all running assets under **Accounting → Depreciation Runs**. A run posts up to 500 entries at a time. If more are due it stays a draft; click **Post Remaining Depreciations** until its state is **Posted**.
 4. **Capitalize Construction in Progress (CIP)**:
    * Accumulate capital project costs on a CIP asset while under construction. Choose the project in **Asset / CIP** on the lines of its purchase orders, bills and journal entries; the line then takes the account of the project. Tax on a bill that has no tax account of its own, because nobody gives it back, is cost of the project too.
-   * When commissioned, open **Accounting → CIP Settlements** to settle accumulated CIP costs into one or more final depreciable Fixed Assets. A settlement takes the costs up to its **Settlement Date**; later costs stay under construction for the next settlement.
+   * When commissioned, open **Accounting → CIP Settlements** to settle accumulated CIP costs into one or more fixed assets. A settlement takes the costs up to its **Settlement Date**. Later costs stay under construction for the next settlement.
    * The settlement rules divide the cost by **Share %**, 100 in total, or by **Fixed Amount** when the share of every rule is 0. A mix of both is refused.
    * A bill or a credit that is posted after the project was settled opens it again. Change the settlement rules to **Existing Fixed Asset (Post-Capitalization)** with the asset that took the first cost, then settle again. A credit lowers the value of that asset and is settled with **Full Final Settlement**.
    * **Reverse Settlement** takes a settlement back. If a later settlement added cost to the asset that an earlier one created, reverse the later one first.
+   * In the **Asset & CIP History Sheet**, use the closing date to check what had been settled, reversed, depreciated or disposed of by that day.
 5. **Sell, Scrap or Close an Asset**:
    * Post the depreciation that is due up to the day of the disposal.
    * On the running or closed asset, enter the **Disposal Date** (leave it empty for today) and the **Disposal Gain/Loss Account**, then click **Dispose / Scrap**. The entry removes the cost and the accumulated depreciation and posts the remaining book value to that account.
