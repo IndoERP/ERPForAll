@@ -608,11 +608,9 @@ impl Ticket {
             if let Some(stage_id) = as_id(vals.get("stage_id")) {
                 let stage = this.env().records("helpdesk.stage")?.browse([stage_id])?;
                 let state = string(tx, &stage, "state").await?;
-                let previous = string(tx, records, "state").await?;
-                if state != previous {
-                    // A closed historical assignment need not be an eligible assignment today.
-                    if previous.as_ref() == "resolved" && !vals.contains("user_id")
-                        && records.cell(tx, "sla_team_id").await? == Cell::Null
+                if state != string(tx, records, "state").await? {
+                    // The owner of a closed or waiting ticket may have left the team meanwhile.
+                    if matches!(state.as_ref(), "new" | "open") && !vals.contains("user_id")
                         && let Cell::Id(owner) = records.cell(tx, "user_id").await?
                     {
                         let team = records.related(tx, "team_id").await?;
