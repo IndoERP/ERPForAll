@@ -190,7 +190,7 @@ impl Buyer {
         bill
     }
 
-    /// Bill an order together with one unit of a service, all with this tax.
+    /// Bill an order together with one unit of a service that has this tax, as the goods can have.
     async fn bill_with_service(
         &self,
         tx: &mut Transaction,
@@ -198,15 +198,18 @@ impl Buyer {
         service: i64,
         account: i64,
         tax: i64,
+        taxed_goods: bool,
     ) -> Records {
         let taxed = || Command::Set(vec![RecId::from_real(tax).unwrap()]);
         let bill = document(tx, order, "action_create_vendor_bill", "account.move").await;
-        bill.related(tx, "invoice_line_ids")
-            .await
-            .unwrap()
-            .write(tx, RawVals::new().set_commands("tax_ids", [taxed()]))
-            .await
-            .unwrap();
+        if taxed_goods {
+            bill.related(tx, "invoice_line_ids")
+                .await
+                .unwrap()
+                .write(tx, RawVals::new().set_commands("tax_ids", [taxed()]))
+                .await
+                .unwrap();
+        }
         bill.write(
             tx,
             RawVals::new().set_commands(
@@ -677,7 +680,7 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
             .await
             .unwrap();
         let bill = b
-            .bill_with_service(&mut tx, &order, service, handling, tax)
+            .bill_with_service(&mut tx, &order, service, handling, tax, true)
             .await;
         b.balances(
             &mut tx,
@@ -733,7 +736,7 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
             .await
             .unwrap();
         let bill = b
-            .bill_with_service(&mut tx, &order, service, b.expense, tax)
+            .bill_with_service(&mut tx, &order, service, b.expense, tax, true)
             .await;
         b.balances(
             &mut tx,
@@ -762,6 +765,18 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
             )
             .await;
         }
+
+        // Tax of the service on the same bill is no cost of the goods.
+        let (order, receipt) = b.order(&mut tx, 1).await;
+        receipt
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        let bill = b
+            .bill_with_service(&mut tx, &order, service, handling, tax, false)
+            .await;
+        let hint = b.settled(&mut tx, &bill).await;
+        assert!(!hint.contains("landed cost"), "{hint}");
     });
 }
 
