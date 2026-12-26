@@ -1471,7 +1471,17 @@ fn partner_ledger_unreconciled_uses_the_requested_cutoff() {
 async fn partner_ledger_unreconciled() {
     let f = fixture().await;
     let mut tx = f.orm.begin(SUPERUSER_ID).await.unwrap();
-    let p = partner(&mut tx, "Historical customer").await;
+    let firm = partner(&mut tx, "Historical customer").await;
+    let p = partner(&mut tx, "Historical customer - Finance").await;
+    let below = RawVals::new().set_cell("parent_id", Cell::Id(firm));
+    let contacts = tx.env().records("res.partner").unwrap();
+    contacts
+        .browse([p])
+        .unwrap()
+        .write(&mut tx, below)
+        .await
+        .unwrap();
+    tx.flush().await.unwrap();
     let ar = (f.books.receivable, f.books.bank);
     let invoice = partner_entry(&mut tx, &f, ar, Some(p), "120", d(2024, 1, 31)).await;
     let first = partner_entry(&mut tx, &f, ar, Some(p), "-50", d(2024, 2, 2)).await;
@@ -1503,6 +1513,16 @@ async fn partner_ledger_unreconciled() {
     let (year, month, day) = removed.ymd();
     let removed = format!("{year:04}-{month:02}-{day:02}");
     let report = xml_id(&mut tx, "account_reporting", "report_partner_ledger").await;
+    // An upgrade moves the items of a contact to its firm; the removed match still names the contact.
+    for table in [
+        "account_move_line SET partner_id = $1 WHERE id",
+        "account_open_item SET partner_id = $1 WHERE line_id",
+    ] {
+        let ids = invoice.union(&first).unwrap().ids();
+        tx.execute(&format!("UPDATE {table} = ANY($2)"), &[&firm, &ids])
+            .await
+            .unwrap();
+    }
     tx.commit().await.unwrap();
 
     let mut tx = f.orm.begin(f.reader).await.unwrap();

@@ -13,8 +13,8 @@ use erp_sdk::prelude::*;
 
 use super::rates::{EARLIER_PROFIT, RunRates};
 use super::{
-    AccountConsolidationGroup, db, default_fs_code_for_account_type, ensure_group_company_access,
-    partner_company_sql, reopen_runs, strip_default_context,
+    AccountConsolidationGroup, ITEM_CONTACT, db, default_fs_code_for_account_type,
+    ensure_group_company_access, partner_company_sql, reopen_runs, strip_default_context,
 };
 
 fn quantize_inc(value: Decimal, inc: &Increment) -> Result<Decimal> {
@@ -1068,7 +1068,8 @@ impl AccountConsolidationRun {
                                 COALESCE(t.tagged, {})::int8, t.day, SUM(t.balance), SUM(t.earlier) \
                          FROM ( \
                              SELECT l.account_id, a.account_type, \
-                                    l.trading_partner_company_id AS tagged, l.partner_id, \
+                                    l.trading_partner_company_id AS tagged, \
+                                    {ITEM_CONTACT} AS contact_id, \
                                     CASE WHEN l.account_id = ANY($4::int8[]) THEN l.date \
                                          WHEN $5 AND NOT COALESCE(a.include_initial_balance, true) \
                                          THEN date_trunc('month', l.date)::date \
@@ -1079,6 +1080,7 @@ impl AccountConsolidationRun {
                                                   AND l.date < $2 THEN l.balance ELSE 0 END) AS earlier \
                              FROM account_move_line l \
                              JOIN account_move m ON m.id = l.move_id \
+                             LEFT JOIN res_partner h ON h.id = m.partner_id \
                              JOIN account_journal j ON j.id = m.journal_id \
                              JOIN account_account a ON a.id = l.account_id \
                              WHERE l.company_id = ANY($1::int8[]) AND l.parent_state = 'posted' \
@@ -1086,7 +1088,7 @@ impl AccountConsolidationRun {
                                AND l.date <= $3 AND a.account_type <> 'off_balance' \
                              GROUP BY 1, 2, 3, 4, 5 \
                          ) t GROUP BY 1, 2, 3, 4",
-                        partner_company_sql("t.partner_id")
+                        partner_company_sql("t.contact_id")
                     ),
                     &[&companies, &date_from, &date_to, &daily, &foreign],
                 )

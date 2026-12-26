@@ -787,12 +787,15 @@ async fn stamp_trading_partners_for_moves(tx: &mut Transaction, move_ids: &[i64]
         .execute(
             &format!(
                 "UPDATE account_move_line l SET trading_partner_company_id = t.company_id \
-                 FROM (SELECT x.partner_id, {} AS company_id \
-                       FROM (SELECT DISTINCT partner_id FROM account_move_line \
-                             WHERE move_id = ANY($1::int8[]) AND partner_id IS NOT NULL) x) t \
-                 WHERE l.move_id = ANY($1::int8[]) AND l.partner_id = t.partner_id \
+                 FROM (SELECT x.move_id, x.partner_id, {} AS company_id \
+                       FROM (SELECT DISTINCT l.move_id, l.partner_id, {} AS contact_id \
+                             FROM account_move_line l JOIN account_move m ON m.id = l.move_id \
+                             LEFT JOIN res_partner h ON h.id = m.partner_id \
+                             WHERE l.move_id = ANY($1::int8[]) AND l.partner_id IS NOT NULL) x) t \
+                 WHERE l.move_id = t.move_id AND l.partner_id = t.partner_id \
                    AND l.trading_partner_company_id IS NULL AND t.company_id <> l.company_id",
-                crate::consolidation::partner_company_sql("x.partner_id")
+                crate::consolidation::partner_company_sql("x.contact_id"),
+                crate::consolidation::ITEM_CONTACT
             ),
             &[&move_ids],
         )
