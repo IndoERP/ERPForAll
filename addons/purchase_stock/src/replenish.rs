@@ -71,6 +71,21 @@ struct BuyOrderpoint {}
 
 #[methods(StockWarehouseOrderpoint, addon = "purchase_stock")]
 impl BuyOrderpoint {
+    /// A rule without a route buys, as Request Quotation does. Goods nobody ordered are no receipt.
+    #[method(override)]
+    async fn action_replenish(
+        this: &RecordSet<StockWarehouseOrderpoint>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<Value> {
+        let point = this.as_records();
+        point.check_access(tx, Operation::Write).await?;
+        if point.ensure_one()?.cell(tx, "route_id").await? == Cell::Null {
+            return point.call(tx, "action_replenish_buy", ()).await;
+        }
+        sup.call(tx, point, ()).await
+    }
+
     /// Create the vendor's draft quotation for a short Buy rule, or reopen its pending quotation.
     #[method]
     #[rpc(effect=write)]

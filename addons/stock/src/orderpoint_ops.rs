@@ -13,6 +13,7 @@ use erp_sdk::settings::SettingsScope;
 use erp_sdk::{CompanyId, Operation, ValueMap, prelude::*};
 
 use crate::orderpoint::StockWarehouseOrderpoint;
+use crate::trade_steps::{self, Direction, StageLine};
 
 const HORIZON_KEY: &str = "stock.horizon_days";
 
@@ -320,7 +321,8 @@ impl StockWarehouseOrderpoint {
     }
 
     /// Execute manual replenishment (`Order Once`) for this reordering rule, creating a receipt
-    /// transfer (or delegating to `action_replenish_buy` if a Buy route is selected).
+    /// through the warehouse's receiving steps (or delegating to `action_replenish_buy` if a Buy
+    /// route is selected).
     #[method]
     #[rpc(effect = write)]
     pub async fn action_replenish(
@@ -343,7 +345,9 @@ impl StockWarehouseOrderpoint {
             .query(
                 "SELECT op.name, op.company_id::int8, op.product_id::int8, op.location_id::int8, \
                         op.warehouse_id::int8, op.route_id::int8, pt.uom_id::int8, \
-                        w.in_type_id::int8 \
+                        w.in_type_id::int8, w.reception_steps, \
+                        CASE WHEN w.lot_stock_id = op.location_id AND w.reception_steps <> 'one_step' \
+                             THEN w.wh_input_stock_loc_id ELSE op.location_id END::int8 \
                  FROM stock_warehouse_orderpoint op \
                  JOIN product_product pp ON pp.id = op.product_id \
                  JOIN product_template pt ON pt.id = pp.product_tmpl_id \
@@ -359,10 +363,12 @@ impl StockWarehouseOrderpoint {
         let company_id: i64 = r.try_get(1).map_err(db_err)?;
         let product_id: i64 = r.try_get(2).map_err(db_err)?;
         let location_id: i64 = r.try_get(3).map_err(db_err)?;
-        let _warehouse_id: i64 = r.try_get(4).map_err(db_err)?;
+        let warehouse_id: i64 = r.try_get(4).map_err(db_err)?;
         let route_id: Option<i64> = r.try_get(5).map_err(db_err)?;
         let uom_id: i64 = r.try_get(6).map_err(db_err)?;
         let in_type_id: Option<i64> = r.try_get(7).map_err(db_err)?;
+        let policy: String = r.try_get(8).map_err(db_err)?;
+        let dock: Option<i64> = r.try_get(9).map_err(db_err)?;
 
         // Check if the chosen route uses a `buy` rule and purchase_stock exposes `action_replenish_buy`
         if let Some(rid) = route_id {
@@ -389,7 +395,23 @@ impl StockWarehouseOrderpoint {
             .await?;
         }
 
-        // Otherwise create a replenishment incoming transfer into `location_id`.
+        // Otherwise create a replenishment incoming transfer into `location_id`, received at the
+        // warehouse's own stock location in the warehouse's steps.
+        let dock = dock.ok_or_else(|| Error::user("Set the input location on the warehouse."))?;
+        let steps = if dock == location_id {
+            Vec::new()
+        } else {
+            trade_steps::resolve(
+                tx,
+                warehouse_id,
+                company_id,
+                Direction::Incoming,
+                &policy,
+                location_id,
+                dock,
+            )
+            .await?
+        };
         let vendor_loc: i64 = tx
             .query(
                 "SELECT id::int8 FROM stock_location WHERE usage = 'supplier' AND active IS TRUE ORDER BY id LIMIT 1",
@@ -408,7 +430,7 @@ impl StockWarehouseOrderpoint {
         pick_vals.insert("company_id".into(), Cell::Id(company_id));
         pick_vals.insert("picking_type_id".into(), Cell::Id(picking_type_id));
         pick_vals.insert("location_id".into(), Cell::Id(vendor_loc));
-        pick_vals.insert("location_dest_id".into(), Cell::Id(location_id));
+        pick_vals.insert("location_dest_id".into(), Cell::Id(dock));
         pick_vals.insert("origin".into(), Cell::Str(op_name.clone().into()));
         let created_pick = env
             .records("stock.picking")?
@@ -428,13 +450,31 @@ impl StockWarehouseOrderpoint {
         mv_vals.insert("product_uom_qty".into(), Cell::Decimal(to_order));
         mv_vals.insert("uom_id".into(), Cell::Id(uom_id));
         mv_vals.insert("location_id".into(), Cell::Id(vendor_loc));
-        mv_vals.insert("location_dest_id".into(), Cell::Id(location_id));
-        mv_vals.insert("origin".into(), Cell::Str(op_name.into()));
-        env.records("stock.move")?.create(tx, vec![mv_vals]).await?;
+        mv_vals.insert("location_dest_id".into(), Cell::Id(dock));
+        mv_vals.insert("origin".into(), Cell::Str(op_name.clone().into()));
+        let created_move = env.records("stock.move")?.create(tx, vec![mv_vals]).await?;
         tx.flush().await?;
-        created_pick
-            .call::<(), ()>(tx, "action_confirm", ())
-            .await?;
+        let scheduled = DateTime::now();
+        trade_steps::confirm(
+            tx,
+            &created_pick,
+            &created_move.ids(),
+            company_id,
+            warehouse_id,
+            Direction::Incoming,
+            &steps,
+            &[StageLine {
+                product: product_id,
+                unit: Some(uom_id),
+                quantity: to_order,
+                scheduled,
+                root: None,
+            }],
+            None,
+            &op_name,
+            scheduled,
+        )
+        .await?;
 
         // Reset manual override once ordered
         records

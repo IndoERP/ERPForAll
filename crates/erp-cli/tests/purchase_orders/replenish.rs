@@ -558,7 +558,7 @@ async fn shows(tx: &mut Transaction, point: &Records) -> [Decimal; 3] {
 }
 
 #[test]
-fn a_quotation_asks_for_exactly_what_the_rule_shows() {
+fn both_order_buttons_quote_exactly_what_the_rule_shows() {
     run_body(|| async {
         let (_db, orm) = installed(&["purchase_stock"]).await;
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
@@ -654,17 +654,15 @@ fn a_quotation_asks_for_exactly_what_the_rule_shows() {
         // Goods on a shelf below the rule's location are on hand there.
         assert_eq!(shows(&mut tx, &point).await, ["50", "50", "0"].map(dec));
         let before = documents(&mut tx).await;
-        let refusal = point.clone();
-        refused(
-            tx.savepoint(async move |tx| {
-                refusal
-                    .call::<(), Value>(tx, "action_replenish_buy", ())
-                    .await
-            })
-            .await,
-            ErrorKind::UserError,
-            &["Stock already meets this rule's minimum."],
-        );
+        for button in ["action_replenish", "action_replenish_buy"] {
+            let point = point.clone();
+            refused(
+                tx.savepoint(async move |tx| point.call::<(), Value>(tx, button, ()).await)
+                    .await,
+                ErrorKind::UserError,
+                &["Stock already meets this rule's minimum."],
+            );
+        }
         assert_eq!(documents(&mut tx).await, before);
 
         // A move between the shelves changes nothing; a delivery takes goods away.
@@ -681,9 +679,11 @@ fn a_quotation_asks_for_exactly_what_the_rule_shows() {
         .await;
         assert_eq!(shows(&mut tx, &point).await, ["50", "4", "36"].map(dec));
 
+        // Order Once buys when the rule names no route: a quotation, not a receipt nobody ordered.
         let before = documents(&mut tx).await;
-        let first = quote(&mut tx, "action_replenish_buy").await;
+        let first = quote(&mut tx, "action_replenish").await;
         assert_eq!(first.1, dec("36"));
+        assert_eq!(quote(&mut tx, "action_replenish").await, first);
         assert_eq!(quote(&mut tx, "action_replenish_buy").await, first);
         assert_eq!(documents(&mut tx).await, (before.0 + 1, before.1));
 

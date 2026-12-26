@@ -135,7 +135,7 @@ pub async fn confirm(
     direction: Direction,
     steps: &[InternalStep],
     lines: &[StageLine],
-    partner: i64,
+    partner: impl Into<Option<i64>>,
     origin: &str,
     scheduled: DateTime,
 ) -> Result<()> {
@@ -166,13 +166,14 @@ pub async fn confirm(
     // The bridges have admitted all order lines; the elevated writes are restricted to the
     // generated warehouse stages above. A purchase-only actor never gains editable internal work.
     let env: Env = primary.env().without_default_overrides().sudo(true);
+    let partner = partner.into().map_or(Cell::Null, Cell::Id);
     let root = primary.ensure_one()?.int()?;
     let mut chain = Vec::with_capacity(steps.len() + 1);
     for step in steps {
         let common = RawVals::new()
             .set_cell("company_id", Cell::Id(company))
             .set_cell("origin", Cell::Str(origin.into()))
-            .set_cell("partner_id", Cell::Id(partner))
+            .set_cell("partner_id", partner.clone())
             .set_cell("picking_type_id", Cell::Id(step.operation))
             .set_cell("location_id", Cell::Id(step.source))
             .set_cell("location_dest_id", Cell::Id(step.destination));
