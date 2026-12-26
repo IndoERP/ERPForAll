@@ -383,7 +383,9 @@ fn rules(window: &Window, user: i64, now: DateTime) -> Result<Vec<Rule>> {
             ),
             priority: "due",
             order: "scheduled_at asc, id asc",
-            filter: state.eq("scheduled") & due("scheduled_at", &instant)?,
+            // Without a date a campaign is due as soon as it is queued.
+            filter: state.eq("scheduled")
+                & (due("scheduled_at", &instant)? | Domain::field("scheduled_at")?.eq(false)),
         },
         Rule {
             key: "documents_due",
