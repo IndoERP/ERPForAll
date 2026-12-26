@@ -286,7 +286,8 @@ async fn configured_accounts(
 }
 
 /// The account that a vendor bill of `company` will propose for each product, for budgets that
-/// must know it before the bill exists. A product without a known account is left out.
+/// must know it before the bill exists. A product without a known account is left out. The vendor is
+/// not known here, so an account that its fiscal position replaces on the bill is not foreseen.
 ///
 /// # Errors
 ///
@@ -305,6 +306,7 @@ pub async fn expected_bill_accounts(
         let document = Document {
             company,
             sale: false,
+            partner: None,
             journal: crate::invoice::find_journal(tx, &env, company, "purchase", None).await?,
             date: Some(date),
         };
@@ -336,12 +338,14 @@ pub async fn expected_bill_accounts(
     Ok(found)
 }
 
+/// What decides the default accounts of an invoice.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Document {
-    company: i64,
-    sale: bool,
-    journal: Option<i64>,
-    date: Option<Date>,
+pub(crate) struct Document {
+    pub(crate) company: i64,
+    pub(crate) sale: bool,
+    pub(crate) partner: Option<i64>,
+    pub(crate) journal: Option<i64>,
+    pub(crate) date: Option<Date>,
 }
 
 struct PendingLine {
@@ -406,34 +410,31 @@ impl Fallbacks {
     }
 }
 
-/// The account that a line of each product gets on a document of this company, journal and date.
+/// The account that a line of each product gets on `document`.
 pub(crate) async fn propose(
     tx: &mut Transaction,
     env: &Env,
-    company: i64,
-    sale: bool,
-    journal: Option<i64>,
-    date: Option<Date>,
+    document: Document,
     products: &BTreeSet<i64>,
 ) -> Result<BTreeMap<i64, i64>> {
-    let mut found = product_accounts(tx, env, company, sale, products).await?;
-    if found.len() < products.len() {
-        let document = Document {
-            company,
-            sale,
-            journal,
-            date,
-        };
-        if let Some(account) = Fallbacks::default().get(tx, env, document, true).await? {
-            for product in products {
-                found.entry(*product).or_insert(account);
-            }
+    let env = env.with_company(document.company)?;
+    let mut found = product_accounts(tx, &env, document.company, document.sale, products).await?;
+    if found.len() < products.len()
+        && let Some(account) = Fallbacks::default().get(tx, &env, document, true).await?
+    {
+        for product in products {
+            found.entry(*product).or_insert(account);
         }
+    }
+    let accounts = found.values().copied().collect();
+    let mapped = crate::fpos::partner_accounts(tx, &env, document.partner, accounts).await?;
+    for account in found.values_mut() {
+        *account = mapped.get(account).copied().unwrap_or(*account);
     }
     Ok(found)
 }
 
-/// What decides the default accounts on each invoice among the entries `ids`.
+/// The invoices among the entries `ids`.
 async fn documents(
     tx: &mut Transaction,
     env: &Env,
@@ -442,14 +443,16 @@ async fn documents(
     let moves = env.records("account.move")?.browse(ids)?;
     let kinds = moves.cells(tx, "move_type").await?;
     let companies = moves.cells(tx, "company_id").await?;
+    let partners = moves.cells(tx, "partner_id").await?;
     let journals = moves.cells(tx, "journal_id").await?;
     let dates = moves.cells(tx, "date").await?;
     let mut docs = BTreeMap::new();
-    for ((((id, kind), company), journal), date) in moves
+    for (((((id, kind), company), partner), journal), date) in moves
         .ids()
         .into_iter()
         .zip(kinds)
         .zip(companies)
+        .zip(partners)
         .zip(journals)
         .zip(dates)
     {
@@ -469,6 +472,7 @@ async fn documents(
             Document {
                 company,
                 sale: crate::invoice::is_sale(&kind),
+                partner: id_cell(Some(&partner), "partner_id")?,
                 journal: id_cell(Some(&journal), "journal_id")?,
                 date,
             },
@@ -505,18 +509,9 @@ pub(crate) async fn on_new_product(
     let docs = documents(tx, lines.env(), owners.values().copied().collect()).await?;
     let mut proposed = BTreeMap::new();
     for doc in docs.values().copied().collect::<BTreeSet<_>>() {
-        let env = lines.env().with_company(doc.company)?;
-        let account = propose(
-            tx,
-            &env,
-            doc.company,
-            doc.sale,
-            doc.journal,
-            doc.date,
-            &BTreeSet::from([product]),
-        )
-        .await?
-        .remove(&product);
+        let account = propose(tx, lines.env(), doc, &BTreeSet::from([product]))
+            .await?
+            .remove(&product);
         proposed.insert(doc, account);
     }
     let mut groups: BTreeMap<Option<i64>, Vec<i64>> = BTreeMap::new();
@@ -587,6 +582,7 @@ pub(crate) async fn fill_new(tx: &mut Transaction, env: &Env, lines: &mut [RawVa
         }
     }
     let mut fallback = Fallbacks::default();
+    let mut proposed: BTreeMap<(i64, Option<i64>), Vec<(usize, i64)>> = BTreeMap::new();
     for ((company, sale), group) in groups {
         let variants = group.iter().filter_map(|line| line.product).collect();
         let accounts = product_accounts(tx, env, company, sale, &variants).await?;
@@ -599,7 +595,19 @@ pub(crate) async fn fill_new(tx: &mut Transaction, env: &Env, lines: &mut [RawVa
                     .await?
                     .ok_or_else(|| Error::user("Choose a posting account on the invoice line or configure a default account on the product, category, company or journal."))?,
             };
-            lines[line.index].insert("account_id".into(), Cell::Id(account));
+            proposed
+                .entry((company, line.document.partner))
+                .or_default()
+                .push((line.index, account));
+        }
+    }
+    for ((company, partner), found) in proposed {
+        let env = env.with_company(company)?;
+        let accounts = found.iter().map(|(_, account)| *account).collect();
+        let mapped = crate::fpos::partner_accounts(tx, &env, partner, accounts).await?;
+        for (index, account) in found {
+            let account = mapped.get(&account).copied().unwrap_or(account);
+            lines[index].insert("account_id".into(), Cell::Id(account));
         }
     }
     Ok(())

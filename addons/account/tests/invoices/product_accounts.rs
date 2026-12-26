@@ -617,3 +617,115 @@ async fn another_product_moves_the_line_to_its_account() {
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }
+
+/// The account mapping of a fiscal position replaces the account that a line would get by default,
+/// for the partners of that position and on both sides. An account that was chosen stays.
+#[tokio::test]
+async fn a_fiscal_position_maps_the_default_account() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx, "Exporters").await;
+    let env = tx.env().with_company(b.company).unwrap();
+    let services = category(&mut tx, "Services", None).await;
+    let (_, product) = variant(&mut tx, services).await;
+    let (_, second) = variant(&mut tx, services).await;
+    let export_sales = account(&mut tx, b.company, "400300", "income").await;
+    let import_costs = account(&mut tx, b.company, "600300", "expense").await;
+    let mapping = |from: i64, to: i64| {
+        Command::create(
+            RawVals::new()
+                .set_cell("account_src_id", Cell::Id(from))
+                .set_cell("account_dest_id", Cell::Id(to)),
+        )
+    };
+    let position = env
+        .records("account.fiscal.position")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", text("Abroad"))
+                    .set_cell("company_id", Cell::Id(b.company))
+                    .set_commands(
+                        "account_ids",
+                        [
+                            mapping(b.income, export_sales),
+                            mapping(b.expense, import_costs),
+                        ],
+                    ),
+            ],
+        )
+        .await
+        .unwrap()
+        .ids()[0];
+    let abroad = partner(&mut tx, "Buyer abroad").await;
+    env.records("res.partner")
+        .unwrap()
+        .browse([abroad])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("property_account_position_id", Cell::Id(position)),
+        )
+        .await
+        .unwrap();
+    let model = moves(&tx, b.company);
+    for (kind, partner, chosen, expected) in [
+        ("out_invoice", abroad, None, export_sales),
+        ("in_invoice", abroad, None, import_costs),
+        ("out_invoice", abroad, Some(b.income), b.income),
+        ("out_invoice", b.customer, None, b.income),
+    ] {
+        let doc = model
+            .create(
+                &mut tx,
+                vec![invoice(kind, partner, vec![line(product, chosen)])],
+            )
+            .await
+            .unwrap();
+        assert_eq!(postings(&doc, &mut tx).await, [expected], "{kind}");
+        // the same for the product that replaces the first one
+        let lines = doc.related(&mut tx, "invoice_line_ids").await.unwrap();
+        lines
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("product_id", Cell::Id(second)),
+            )
+            .await
+            .unwrap();
+        let expected = if chosen.is_some() {
+            export_sales
+        } else {
+            expected
+        };
+        assert_eq!(postings(&doc, &mut tx).await, [expected], "{kind}");
+    }
+    let lines = env.records("account.move.line").unwrap();
+    for (partner, expected) in [(abroad, export_sales), (b.customer, b.income)] {
+        let [shown] = onchange::onchange(
+            &lines,
+            &mut tx,
+            vec![
+                (
+                    "move_id",
+                    onchange::dict(vec![
+                        ("id", Value::False),
+                        ("move_type", Value::str("out_invoice")),
+                        ("company_id", Value::Int(b.company)),
+                        ("journal_id", Value::Int(b.sale)),
+                        ("partner_id", Value::Int(partner)),
+                    ]),
+                ),
+                ("display_type", Value::str("product")),
+                ("product_id", Value::Int(product)),
+            ],
+            "product_id",
+            ["account_id"],
+        )
+        .await;
+        assert_eq!(shown, Some(Value::Int(expected)));
+    }
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}

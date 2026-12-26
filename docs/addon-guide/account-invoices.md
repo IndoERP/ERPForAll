@@ -60,8 +60,9 @@ that changes its lines, partner, currency, type, journal, company or dates. For 
 4. writes the header totals, the amount due and the payment state when one of them changed.
 
 A new product line without an account takes the one of its product, of the nearest product category that has one, of
-the company's defaults or of the journal, in this order; without any the save is refused. Another product on a draft
-line brings its own account and taxes, on the form and on save, unless the write gives them. When creating a draft without a journal, the addon searches sale or purchase journals for the company and its parents in journal order. If the draft supplies a foreign `currency_id` (directly or through `default_currency_id`), a journal in that currency takes priority. Without a match it takes the first eligible journal and keeps the requested document currency.
+the company's defaults or of the journal, in this order; without any the save is refused. The fiscal position of the
+customer or vendor then replaces it as its account mapping says; an account that is given stays. Another product on a
+draft line brings its own account and taxes, on the form and on save, unless the write gives them. When creating a draft without a journal, the addon searches sale or purchase journals for the company and its parents in journal order. If the draft supplies a foreign `currency_id` (directly or through `default_currency_id`), a journal in that currency takes priority. Without a match it takes the first eligible journal and keeps the requested document currency.
 A currency change moves every product, tax and receivable or payable line to the new currency: the amount in
 currency is written with it, so the balance is converted at the new currency's rate on the accounting date (a
 currency without a rate is refused naming it).
@@ -122,5 +123,5 @@ The posting service calls `invoice::post::check_postable(tx, env, move_ids)` and
 <a id="not-yet"></a>
 ## Not yet
 
-Receipts, early payment discount and cash rounding of payment terms, fiscal positions, cash rounding, payments, the overdue search filter (the
+Receipts, early payment discount and cash rounding of payment terms, cash rounding, payments, the overdue search filter (the
 client cannot compare with today's date in a domain yet), unit conversion of the product price.
