@@ -84,6 +84,28 @@ impl ProductTemplateAttributeLine {
         Ok(())
     }
 
+    /// Nothing can create the variants of an attribute that makes them on demand, so a product
+    /// with one would have no variant to buy or sell. Products that have one already keep it.
+    #[constrains("attribute_id")]
+    async fn _check_creation_mode(
+        this: &RecordSet<ProductTemplateAttributeLine>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        let attributes = this.as_records().related(tx, "attribute_id").await?;
+        for attribute in attributes.iter() {
+            if attribute.cell(tx, "create_variant").await? == Cell::Str("dynamic".into()) {
+                let name = match attribute.cell(tx, "name").await? {
+                    Cell::Str(name) => name.to_string(),
+                    _ => String::new(),
+                };
+                return Err(Error::user(format!(
+                    "The attribute {name} creates its variants Dynamically, which orders do not support yet: the product would have no variant to sell. Set the variant creation of the attribute to Instantly, or to Never when it needs no stock of its own."
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Ensure every value belongs to the declared attribute.
     #[constrains("attribute_id", "value_ids")]
     async fn _check_value_attribute_match(

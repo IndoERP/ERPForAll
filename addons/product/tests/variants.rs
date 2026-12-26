@@ -278,76 +278,33 @@ async fn test_variant_generation_always_matrix() {
     );
 }
 
+/// An attribute that creates its variants on demand would leave a product without any variant to
+/// sell, so it is refused on a product and says what to choose instead.
 #[tokio::test]
-async fn test_variant_generation_dynamic_deferred() {
+async fn an_attribute_that_creates_variants_dynamically_is_refused_on_a_product() {
     let h = harness().await;
     let mut tx = h.begin().await.unwrap();
-    let attr_model = tx.env().records("product.attribute").unwrap();
-    let val_model = tx.env().records("product.attribute.value").unwrap();
-    let tmpl_model = tx.env().records("product.template").unwrap();
-    let ptal_model = tx.env().records("product.template.attribute.line").unwrap();
-    let prod_model = tx.env().records("product.product").unwrap();
-
-    let dyn_attr = attr_model
-        .create(
-            &mut tx,
-            vec![
-                RawVals::new()
-                    .set_cell("name", Cell::Str("Custom Inscription".into()))
-                    .set_cell("create_variant", Cell::Str("dynamic".into())),
-            ],
-        )
+    let (inscription, values) = attribute(&mut tx, "Inscription", "dynamic", &["Engraved"]).await;
+    let ring = product(&mut tx, RawVals::new().set_cell("name", text("Ring"))).await;
+    let before = variants(&mut tx, ring).await;
+    let error = tx
+        .savepoint(async |tx| {
+            tx.env()
+                .records("product.template.attribute.line")?
+                .create(tx, vec![line_values(ring, inscription, &values)])
+                .await
+        })
         .await
-        .unwrap();
-    let dyn_attr_id = dyn_attr.rec_ids()[0].get();
-
-    let val1 = val_model
-        .create(
-            &mut tx,
-            vec![
-                RawVals::new()
-                    .set_cell("name", Cell::Str("Engraved".into()))
-                    .set_cell("attribute_id", Cell::Id(dyn_attr_id)),
-            ],
-        )
-        .await
-        .unwrap()
-        .rec_ids()[0]
-        .get();
-
-    let tmpl = tmpl_model
-        .create(
-            &mut tx,
-            vec![RawVals::new().set_cell("name", Cell::Str("Ring".into()))],
-        )
-        .await
-        .unwrap();
-    let tmpl_id = tmpl.rec_ids()[0].get();
-
-    ptal_model
-        .create(
-            &mut tx,
-            vec![
-                RawVals::new()
-                    .set_cell("product_tmpl_id", Cell::Id(tmpl_id))
-                    .set_cell("attribute_id", Cell::Id(dyn_attr_id))
-                    .set_cell(
-                        "value_ids",
-                        Cell::Ids(vec![RecId::from_real(val1).unwrap()].into()),
-                    ),
-            ],
-        )
-        .await
-        .unwrap();
-
-    // Mode dynamic: no Cartesian variants generated up front
-    let d = Domain::condition("product_tmpl_id", Operator::Eq, tmpl_id).unwrap();
-    let variants = prod_model.search(&mut tx, &d).await.unwrap();
-    assert_eq!(
-        variants.len(),
-        0,
-        "No variants should be generated up front for dynamic attributes"
+        .unwrap_err();
+    assert_eq!(error.kind(), erp_sdk::ErrorKind::UserError);
+    assert!(
+        error.message().contains("Inscription")
+            && error.message().contains("Instantly")
+            && error.message().contains("Never"),
+        "{error}"
     );
+    assert_eq!(variants(&mut tx, ring).await, before);
+    assert_eq!(before.len(), 1);
 }
 
 #[tokio::test]
