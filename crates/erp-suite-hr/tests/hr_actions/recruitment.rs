@@ -809,6 +809,12 @@ pub(super) async fn with_cv_store(orm: &Orm) -> Orm {
         orm.rebuild(registry.clone())
             .generation_attachment(erp_orm::GenerationAttachment::new(
                 registry.clone(),
+                orm.env(SUPERUSER_ID, Context::new())
+                    .generation_attachment::<erp_views::PublishedViewTypes>()
+                    .unwrap(),
+            ))
+            .generation_attachment(erp_orm::GenerationAttachment::new(
+                registry.clone(),
                 store.clone(),
             ))
     };
