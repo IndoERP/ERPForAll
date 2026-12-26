@@ -98,8 +98,9 @@ pub(crate) async fn remind_when_due(
             "SELECT o.state='purchase' AND o.receipt_reminder_email
                     AND NOT COALESCE(o.mail_reminder_confirmed,false)
                     AND COALESCE((SELECT bool_or(COALESCE(l.qty_received,0)<l.product_qty)
-                        FROM purchase_order_line l
-                        WHERE l.order_id=o.id AND l.qty_received_method IS NOT NULL),true),
+                        FROM purchase_order_line l JOIN product_product v ON v.id=l.product_id
+                        JOIN product_template t ON t.id=v.product_tmpl_id AND t.type<>'service'
+                        WHERE l.order_id=o.id),true),
                     COALESCE((o.date_planned AT TIME ZONE 'UTC' AT TIME ZONE c.tz)::date
                         -(transaction_timestamp() AT TIME ZONE c.tz)::date
                         BETWEEN 0 AND o.reminder_date_before_receipt,false)

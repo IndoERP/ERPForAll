@@ -377,8 +377,7 @@ fn an_order_that_asks_for_it_reminds_its_vendor_once_before_the_goods_are_due() 
         assert_eq!(next_look(&mut tx, &unasked).await, None);
         let lines = received.related(&mut tx, "order_line").await.unwrap();
         tx.execute(
-            "UPDATE purchase_order_line SET qty_received = product_qty, qty_received_method = 'manual'
-              WHERE id = ANY($1)",
+            "UPDATE purchase_order_line SET qty_received = product_qty WHERE id = ANY($1)",
             &[&lines.ids()],
         )
         .await
