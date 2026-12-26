@@ -243,6 +243,7 @@ pub async fn check(db: &TestDb, orm: &Orm, currency: i64) {
     departed_employees_are_paid_until_the_last_day(tx, &office, &leaver, &colleague).await;
     a_new_contract_stays_on_the_payroll(tx, &office).await;
     a_late_joiner_gets_a_regular_batch_of_their_own(tx, &office).await;
+    a_running_shift_does_not_stop_the_payroll(tx, &office).await;
     a_line_outside_net_pay_keeps_its_fraction(tx, &office, &colleague).await;
     a_partial_month_is_paid_in_whole_rupiah(tx, &office).await;
     the_bank_file_names_everybody_it_leaves_out(tx, &office).await;
@@ -503,6 +504,72 @@ async fn a_late_joiner_gets_a_regular_batch_of_their_own(tx: &mut Transaction, o
         .await
         .unwrap_err();
     assert!(error.to_string().contains("Only draft"), "{error}");
+}
+
+/// The month is paid while people are at work. A check-in without a check-out stops the batch when
+/// it is from an earlier day, or when the days of the batch are over, and the message says whose.
+async fn a_running_shift_does_not_stop_the_payroll(tx: &mut Transaction, office: &Office) {
+    let worker = office.person(tx, "Night worker").await;
+    office
+        .contract(tx, &worker, day(1, 1), None, 5_000_000)
+        .await;
+    let dates = "SELECT (now() AT TIME ZONE tz)::date,(now() AT TIME ZONE tz)::date-1 \
+                 FROM res_company WHERE id=$1";
+    let dates = tx.query(dates, &[&office.company]).await.unwrap();
+    let mut batches = Vec::new();
+    for column in 0..2 {
+        let date: Date = dates[0].get(column);
+        let batch = office.batch(tx, "regular", date, date).await;
+        let only = vec![RecId::from_real(worker.int().unwrap()).unwrap()];
+        batch
+            .write(
+                tx,
+                RawVals::new().set_commands("employee_ids", [Command::Set(only)]),
+            )
+            .await
+            .unwrap();
+        batches.push(batch);
+    }
+    let (today, yesterday) = (&batches[0], &batches[1]);
+    let check_in = async |tx: &mut Transaction, moment: &str| {
+        tx.execute(
+            &format!(
+                "INSERT INTO hr_attendance(employee_id,company_id,revision,check_in) \
+                 SELECT $1,id,1,({moment}) AT TIME ZONE 'UTC' FROM res_company WHERE id=$2 \
+                 ON CONFLICT (employee_id) WHERE check_out IS NULL \
+                 DO UPDATE SET check_in=excluded.check_in"
+            ),
+            &[&worker.int().unwrap(), &office.company],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+    };
+    check_in(tx, "now()").await;
+    compute(tx, today).await;
+    assert_eq!(paid(tx, today, &worker).await.len(), 1);
+    // an hour before midnight: today it may still run, but yesterday is over
+    check_in(
+        tx,
+        "((now() AT TIME ZONE tz)::date::timestamp-interval '1 hour') AT TIME ZONE tz",
+    )
+    .await;
+    let error = refused(tx, yesterday).await;
+    assert!(
+        error.contains("Night worker") && error.contains("Attendance Records"),
+        "{error}"
+    );
+    check_in(tx, "now()-interval '2 days'").await;
+    today.call::<_, ()>(tx, "action_reset", ()).await.unwrap();
+    let error = refused(tx, today).await;
+    assert!(error.contains("Night worker (20"), "{error}");
+    tx.execute(
+        "DELETE FROM hr_attendance WHERE employee_id=$1",
+        &[&worker.int().unwrap()],
+    )
+    .await
+    .unwrap();
+    tx.invalidate_all().await.unwrap();
 }
 
 /// Only what goes into net pay is rounded to whole rupiah. An entry of 2.5 hours stays 2.5 for the
