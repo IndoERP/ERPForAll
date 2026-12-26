@@ -481,6 +481,7 @@ async fn delivery_and_completion(
     orm: &Orm,
     company: i64,
     sender: i64,
+    home: i64,
     mailbox: &Mutex<Vec<Envelope>>,
     bridge: bool,
 ) {
@@ -488,7 +489,7 @@ async fn delivery_and_completion(
     let upload = stage_pdf(orm, company, sender, ORIGINAL_PDF).await;
     let mut tx = orm.begin_opts(caller(sender, company)).await.unwrap();
     let (request, document, source) = if bridge {
-        prepare_bridge_request(&mut tx, &upload).await
+        prepare_bridge_request(&mut tx, &upload, company, home).await
     } else {
         let draft = tx
             .env()
@@ -702,7 +703,12 @@ async fn stage_pdf(orm: &Orm, company: i64, sender: i64, mut bytes: &[u8]) -> St
     upload.id.as_str().to_owned()
 }
 
-async fn prepare_bridge_request(tx: &mut Transaction, upload: &str) -> (i64, i64, Option<Source>) {
+async fn prepare_bridge_request(
+    tx: &mut Transaction,
+    upload: &str,
+    company: i64,
+    home: i64,
+) -> (i64, i64, Option<Source>) {
     let env = tx.env();
     let folder = env
         .records("documents.folder")
@@ -718,7 +724,10 @@ async fn prepare_bridge_request(tx: &mut Transaction, upload: &str) -> (i64, i64
     let receipt = erp_addon_documents::create_file(tx, &env, folder, "contract.pdf", upload)
         .await
         .unwrap();
+    // The user has another company selected first. The company of the document signs.
     let action = env
+        .with_company(home)
+        .unwrap()
         .records("documents.version")
         .unwrap()
         .browse([receipt.version_id])
@@ -730,6 +739,14 @@ async fn prepare_bridge_request(tx: &mut Transaction, upload: &str) -> (i64, i64
         panic!("expected the new Sign request action");
     };
     let request = action["res_id"].as_i64().unwrap();
+    let owner = tx
+        .query(
+            "SELECT company_id FROM sign_request WHERE id=$1",
+            &[&request],
+        )
+        .await
+        .unwrap();
+    assert_eq!(owner[0].get::<_, i64>(0), company);
     let sign_document = tx
         .query(
             "SELECT id,source_attachment_id,source_sha256 FROM sign_document WHERE request_id=$1",

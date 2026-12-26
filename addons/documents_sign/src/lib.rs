@@ -81,14 +81,17 @@ impl VersionSign {
             return Err(Error::validation("Choose a published document version."));
         }
         let document = relation(version.cell(tx, "document_id").await?)?;
-        this.env()
+        let source = this
+            .env()
             .records("documents.document")?
-            .browse([document])?
-            .check_access(tx, Operation::Write)
-            .await?;
+            .browse([document])?;
+        source.check_access(tx, Operation::Write).await?;
+        let company = relation(source.cell(tx, "company_id").await?)?;
         let attachment = relation(version.cell(tx, "attachment_id").await?)?;
+        // The company of the document signs, whichever company the user selected first.
         let action: Value = this
             .env()
+            .with_company(company)?
             .records("sign.request")?
             .call(tx, "erp_from_attachment", (attachment,))
             .await?;
