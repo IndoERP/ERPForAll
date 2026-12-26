@@ -130,6 +130,9 @@ function isWaiting(item: QueuedTransaction): boolean {
   return item.status === "queued" || item.status === "sending" || item.status === "unknown";
 }
 
+const PROBE_MIN_MS = 3_000;
+const PROBE_MAX_MS = 60_000;
+
 interface ActiveTender extends TenderInput {
   readonly methodName: string;
   readonly kind: "cash" | "bank" | "voucher";
@@ -229,6 +232,8 @@ export async function terminal(
 
   let disposed = false;
   let online = overrides.initialOnline ?? (typeof navigator !== "undefined" ? navigator.onLine : true);
+  let probeTimer: ReturnType<typeof setTimeout> | null = null;
+  let probeWait = PROBE_MIN_MS;
   let drainModePaused = false;
   let tab: ScreenTab = "registers";
   let extrasOpen = -1;
@@ -493,6 +498,7 @@ export async function terminal(
         const quoted = await api.quote(activeSession.id, activeRegister.company_id[0], cartInput, ac.signal);
         if (disposed || seq !== quoteSequence) return null;
         activeQuote = quoted;
+        probeWait = PROBE_MIN_MS;
         offlineBlockers = [];
         offlineCodeNeedsOnline = false;
         quoteUpdating = false;
@@ -508,6 +514,7 @@ export async function terminal(
           return null;
         }
         online = false;
+        watchServer();
       }
     }
 
@@ -533,6 +540,30 @@ export async function terminal(
     quoteUpdating = false;
     render();
     return null;
+  }
+
+  function stopWatching(): void {
+    if (probeTimer !== null) clearTimeout(probeTimer);
+    probeTimer = null;
+  }
+
+  /** The browser reports only its own network. After a failed request the terminal asks the server itself. */
+  function watchServer(): void {
+    stopWatching();
+    probeTimer = setTimeout(() => { void probeServer(); }, probeWait);
+    probeWait = Math.min(probeWait * 2, PROBE_MAX_MS);
+  }
+
+  async function probeServer(): Promise<void> {
+    stopWatching();
+    const reached = await api.listRegisters(currentCompanyId).then(
+      () => true,
+      err => !(err instanceof ClientError && (err.kind === "network" || err.kind === "server")),
+    );
+    if (disposed || online) return;
+    // A payment in progress has decided how to send its receipt; do not change the connection under it.
+    if (reached && !submittingPayment) onOnline();
+    else watchServer();
   }
 
   /**
@@ -2869,6 +2900,7 @@ export async function terminal(
       el("h2", t("Sync Queue"), "pos-title"),
       button(t("Check Status"), () => env.run(async () => {
         await queueCoordinator?.drainOnce(true);
+        if (!online) await probeServer();
         render();
       }), "pos-btn"),
     );
@@ -2909,6 +2941,7 @@ export async function terminal(
         if (item.status === "queued" || item.status === "unknown" || item.status === "sending") {
           actCell.append(button(t("Check Status"), () => env.run(async () => {
             await queueCoordinator?.checkStatus(item.id);
+            if (!online) await probeServer();
             render();
           }), "pos-btn pos-btn-sm"));
         } else if (item.orderId !== null) {
@@ -3177,6 +3210,7 @@ export async function terminal(
 
   // Connectivity & hardware listeners (all cleaned up in dispose)
   const onOnline = () => {
+    stopWatching();
     online = true;
     announce(t("Online"));
     void queueCoordinator?.drainOnce(true);
@@ -3184,6 +3218,7 @@ export async function terminal(
     render();
   };
   const onOffline = () => {
+    stopWatching();
     online = false;
     announce(t("Offline"));
     if (tab === "sell" || tab === "pay") scheduleQuote(true);
@@ -3231,6 +3266,7 @@ export async function terminal(
       if (disposed) return;
       disposed = true;
       if (quoteTimer !== null) clearTimeout(quoteTimer);
+      stopWatching();
       quoteAbort?.abort();
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);

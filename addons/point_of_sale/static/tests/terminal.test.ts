@@ -14,6 +14,7 @@ import {
 } from "./fixtures.js";
 
 afterEach(() => {
+  vi.useRealTimers();
   document.body.replaceChildren();
 });
 
@@ -689,6 +690,42 @@ test("a refund whose answer was lost is sent again as the same request and count
     expect(await shift.storage.getMeta(partition, "refund")).toBeNull();
     expect(shift.findBtn("Process Refund").disabled).toBe(false);
     expect(JSON.parse(sent[3]!.payload).key).not.toBe(JSON.parse(sent[0]!.payload).key);
+  } finally {
+    shift.handle.dispose();
+  }
+});
+
+test("after a lost request the terminal finds the server again by itself and sends the offline receipt", async () => {
+  let down = false;
+  const shift = await openTestShift({
+    alreadyOpen: true,
+    rpc: () => {
+      if (down) throw new TypeError("Failed to fetch");
+      return undefined;
+    },
+  });
+  const badge = () => shift.host.querySelector(".pos-status-dot")?.parentElement?.textContent;
+  try {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    down = true;
+    await scan(shift, "o1");
+    expect(badge()).toBe("Offline");
+    await press(shift, "Pay Rp50,000");
+    expect(shift.findBtn("QRIS").disabled).toBe(true);
+    await press(shift, "Add Tender");
+    await press(shift, "Receive Rp50,000");
+    expect((await shift.storage.getQueue(partition))[0]?.status).toBe("queued");
+    expect(shift.submitCalls).toBe(0);
+
+    // Still unreachable: ask again later.
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(badge()).toBe("Offline");
+    down = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await shift.flush();
+    expect(badge()).toBe("Online");
+    expect(shift.submitCalls).toBe(1);
+    expect((await shift.storage.getQueue(partition))[0]?.status).toBe("acknowledged");
   } finally {
     shift.handle.dispose();
   }
