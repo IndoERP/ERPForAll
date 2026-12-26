@@ -104,7 +104,7 @@ document one of type `liability_payable`:
 per evaluated tax. Supported: percent, fixed and division taxes, groups of taxes (their children are evaluated at the
 group's place), price-included taxes, taxes that affect the base of later ones, ordering by sequence then id, and
 rounding per line (half away from zero, ADR 0046). Python code taxes and reverse charge are refused with a message that they are not available yet. Groups are supported by the module but the database has no child taxes yet, so a group tax on a line
-is refused with a message saying so. The company has no "round globally" choice yet.
+is refused with a message saying so. Rounding on the document total is not available; the company form shows its tax rounding read-only.
 
 <a id="posting-checks"></a>
 ## Posting checks

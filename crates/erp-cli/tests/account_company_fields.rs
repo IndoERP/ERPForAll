@@ -257,7 +257,7 @@ async fn defaults_body() {
             c.cell(&mut tx, "tax_calculation_rounding_method")
                 .await
                 .unwrap(),
-            text("round_globally")
+            text("round_per_line")
         );
         assert_eq!(
             c.cell(&mut tx, "anglo_saxon_accounting").await.unwrap(),
@@ -425,10 +425,29 @@ async fn validation_body() {
     write(
         &c,
         &mut tx,
-        RawVals::new().set_cell("tax_calculation_rounding_method", text("round_per_line")),
+        RawVals::new().set_cell("tax_calculation_rounding_method", text("round_globally")),
     )
     .await
     .unwrap();
+    // the upgrade corrects the former default
+    tx.flush().await.unwrap();
+    erp_addon_account::company::state_tax_rounding(
+        &mut tx,
+        &erp_sdk::migrations::SemverVersion::new(1, 50, 0),
+    )
+    .await
+    .unwrap();
+    let kept: Vec<String> = tx
+        .query(
+            "SELECT DISTINCT tax_calculation_rounding_method::text FROM res_company",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(kept, ["round_per_line"]);
     let unknown_chart = write(
         &c,
         &mut tx,
@@ -1333,6 +1352,13 @@ async fn settings_body() {
             "{field}"
         );
     }
+    // taxes are always rounded on each line, so the setting is shown and cannot be changed
+    let arch = view.arch();
+    let start = arch
+        .find("<field name=\"tax_calculation_rounding_method\"")
+        .unwrap();
+    let tag = &arch[start..start + arch[start..].find('>').unwrap()];
+    assert!(tag.contains("readonly=\"1\""), "{tag}");
     let c = env
         .records("res.company")
         .unwrap()

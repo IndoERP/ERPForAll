@@ -17,7 +17,7 @@ An administrator can start with ordinary sales, purchasing, receipts and invoici
 
 ## Accounting settings that store preferences
 
-The company accounting form identifies seven stored preferences whose processing is pending. These cover Anglo-Saxon accounting, cash-basis taxes, credit-limit enforcement, invoice totals in words, invoice QR codes, quick entry and automatic posting of vendor bills. Their saved values are visible read-only. Enabling cash-rounding configuration allows the maintenance of rounding rules. Applying these rules to the final invoice total needs a separate implementation.
+The company accounting form identifies eight stored preferences whose processing is pending. These cover Anglo-Saxon accounting, tax rounding, cash-basis taxes, credit-limit enforcement, invoice totals in words, invoice QR codes, quick entry and automatic posting of vendor bills. Their saved values are visible read-only. Taxes are rounded on each line; rounding on the document total is not available. Enabling cash-rounding configuration allows the maintenance of rounding rules. Applying these rules to the final invoice total needs a separate implementation.
 
 ## Deferrals
 
