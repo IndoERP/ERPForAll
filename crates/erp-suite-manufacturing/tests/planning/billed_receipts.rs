@@ -181,7 +181,7 @@ impl Buyer {
         back
     }
 
-    async fn credit(&self, tx: &mut Transaction, bill: &Records, quantity: i64) {
+    async fn credit(&self, tx: &mut Transaction, bill: &Records, quantity: i64, price: i64) {
         let credit = document(tx, bill, "action_reverse", "account.move").await;
         credit
             .related(tx, "invoice_line_ids")
@@ -189,7 +189,9 @@ impl Buyer {
             .unwrap()
             .write(
                 tx,
-                RawVals::new().set_cell("quantity", Cell::Decimal(whole(quantity))),
+                RawVals::new()
+                    .set_cell("quantity", Cell::Decimal(whole(quantity)))
+                    .set_cell("price_unit", Cell::Decimal(whole(price))),
             )
             .await
             .unwrap();
@@ -386,7 +388,7 @@ fn a_vendor_return_undoes_the_approved_price_difference_of_the_units_it_takes_ba
                 whole(returned * 110_000),
                 "the vendor owes the price that was billed"
             );
-            b.credit(&mut tx, &bill, returned).await;
+            b.credit(&mut tx, &bill, returned, 110_000).await;
             b.balances(
                 &mut tx,
                 [
@@ -401,6 +403,28 @@ fn a_vendor_return_undoes_the_approved_price_difference_of_the_units_it_takes_ba
             // A return and a later receipt are requests of their own.
             b.hand_over(&mut tx, b.operator).await;
         }
+
+        // Everything goes back and the vendor credits less than was billed.
+        let (order, receipt) = b.order(&mut tx, 2).await;
+        receipt
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        let bill = b.bill(&mut tx, &order, 110_000).await;
+        b.give_back(&mut tx, &receipt, 2).await;
+        b.credit(&mut tx, &bill, 2, UNIT_PRICE).await;
+        assert_eq!(posted(&mut tx, b.clearing).await, whole(20_000));
+        let refused = b
+            .clearing_of(&mut tx, &bill)
+            .await
+            .call::<_, Value>(&mut tx, "action_review_difference", ())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("20000") && refused.contains("journal entry"),
+            "{refused}"
+        );
     });
 }
 
@@ -863,7 +887,7 @@ fn goods_moved_before_the_book_started_return_at_their_present_cost() {
         // Against the account of the old bill, which the vendor credit then reduces.
         b.give_back(&mut tx, &billed, 2).await;
         assert_eq!(posted(&mut tx, b.expense).await, whole(1_180_000));
-        b.credit(&mut tx, &bill, 2).await;
+        b.credit(&mut tx, &bill, 2, UNIT_PRICE).await;
         assert_eq!(posted(&mut tx, b.expense).await, whole(980_000));
         // Without a bill, against the account that the coming bill uses.
         b.give_back(&mut tx, &unbilled, 1).await;

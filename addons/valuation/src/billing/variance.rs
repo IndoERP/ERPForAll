@@ -158,9 +158,11 @@ fn prorate(quantities: &[Decimal], amount: Decimal, rounding: Decimal) -> Result
         remaining = remaining.checked_sub(q).ok_or_else(difference_error)?;
     }
     if !value.is_zero() {
-        return Err(Error::validation(
-            "No remaining receipt can absorb this price difference.",
-        ));
+        return Err(Error::validation(format!(
+            "All units of this purchase line went back to the vendor, so no receipt can take the \
+             difference of {value}. Post a journal entry that moves it from the receipt clearing \
+             account to the cost variance account."
+        )));
     }
     Ok(parts)
 }
