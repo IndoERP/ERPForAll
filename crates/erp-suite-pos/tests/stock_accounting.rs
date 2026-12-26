@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "integration assertions")]
 mod support;
 
+use erp_addon_stock::{QuantChange, QuantKey, apply_quant_changes};
 use erp_fields::{Cell, Decimal, Value};
 use erp_orm::{Command, Context, RawVals, Records, SUPERUSER_ID, Transaction, UserId};
 use erp_sdk::prelude::{Domain, Operator};
@@ -56,6 +57,12 @@ fn a_paid_receipt_gets_its_invoice_while_the_shift_is_open() {
 fn a_shift_over_midnight_posts_each_business_day_by_itself() {
     run(night_shift());
 }
+
+#[test]
+fn goods_on_a_shelf_below_the_register_are_sold_from_that_shelf() {
+    run(shelf_stock());
+}
+
 fn money(value: &Json) -> Decimal {
     value.as_str().unwrap().parse().unwrap()
 }
@@ -255,6 +262,188 @@ async fn night_shift() {
     assert_eq!(
         own.cell(&mut tx, "closing_journal_id").await.unwrap(),
         Cell::Null
+    );
+    tx.rollback().await.unwrap();
+    drop(tx);
+    db.cleanup().await.unwrap();
+}
+
+/// Quantity of a product in exactly this location.
+async fn on_hand(tx: &mut Transaction, product: i64, location: i64) -> Decimal {
+    tx.query(
+        "SELECT COALESCE(sum(quantity),0) FROM stock_quant WHERE product_id=$1 AND location_id=$2",
+        &[&product, &location],
+    )
+    .await
+    .unwrap()[0]
+        .try_get(0)
+        .unwrap()
+}
+
+/// Bring a product to these quantities in these locations.
+async fn put(tx: &mut Transaction, company: i64, product: i64, wanted: &[(i64, i64)]) {
+    let mut changes = Vec::new();
+    for &(location, qty) in wanted {
+        let change = Decimal::from(qty) - on_hand(tx, product, location).await;
+        if !change.is_zero() {
+            changes.push(QuantChange::new(
+                QuantKey::new(company, product, location),
+                change,
+                Decimal::ZERO,
+            ));
+        }
+    }
+    apply_quant_changes(tx, &changes).await.unwrap();
+    tx.invalidate_all().await.unwrap();
+}
+
+/// The register delivers from a location whose goods lie in a shelf below it.
+async fn shelf_stock() {
+    let (db, orm) = support::demo().await;
+    let store = support::xid(&db, "point_of_sale", "demo_register").await;
+    let coffee = support::xid(&db, "point_of_sale", "demo_coffee").await;
+    let office = support::xid(&db, "point_of_sale", "demo_bundle_office").await;
+    let keyboard = support::xid(&db, "point_of_sale", "demo_bundle_keyboard").await;
+    let mouse = support::xid(&db, "point_of_sale", "demo_bundle_mouse").await;
+    let cash = support::xid(&db, "point_of_sale", "demo_cash").await;
+    let company = support::xid(&db, "membership", "demo_operator").await;
+    let shift_id = support::shift(&orm, store).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = tx.env().with_company(company).unwrap();
+    let shift = env
+        .records("pos.session")
+        .unwrap()
+        .browse([shift_id])
+        .unwrap();
+    let source = env
+        .records("pos.config")
+        .unwrap()
+        .browse([store])
+        .unwrap()
+        .related(&mut tx, "picking_type_id")
+        .await
+        .unwrap()
+        .related(&mut tx, "default_location_src_id")
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    let shelf = env
+        .records("stock.location")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", Cell::Str("Shelf A".into()))
+                    .set_cell("usage", Cell::Str("internal".into()))
+                    .set_cell("location_id", Cell::Id(source))
+                    .set_cell("company_id", Cell::Id(company)),
+            ],
+        )
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    let cart = |key: &str, qty: &str| json!({"key":key,"lines":[{"key":"drink","product_id":coffee,"qty":qty}]});
+
+    put(&mut tx, company, coffee, &[(source, 0), (shelf, 100)]).await;
+    sell(&shift, &mut tx, cash, cart("shelf", "10")).await;
+    assert_eq!(on_hand(&mut tx, coffee, source).await, Decimal::ZERO);
+    assert_eq!(on_hand(&mut tx, coffee, shelf).await, Decimal::from(90));
+
+    // The register's own location comes first; the shelf supplies the rest.
+    put(&mut tx, company, coffee, &[(source, 4)]).await;
+    let mixed = sell(&shift, &mut tx, cash, cart("mixed", "6")).await;
+    assert_eq!(on_hand(&mut tx, coffee, source).await, Decimal::ZERO);
+    assert_eq!(on_hand(&mut tx, coffee, shelf).await, Decimal::from(88));
+    let delivered = mixed
+        .related(&mut tx, "line_ids")
+        .await
+        .unwrap()
+        .related(&mut tx, "stock_move_id")
+        .await
+        .unwrap();
+    assert_eq!(
+        value(&delivered, &mut tx, "quantity").await,
+        Decimal::from(6)
+    );
+
+    // A location that forbids negative stock sells what its shelves hold, and nothing more.
+    let forbid = "UPDATE stock_location_policy SET forbid_negative=$2 WHERE location_id=$1";
+    assert_eq!(tx.execute(forbid, &[&source, &true]).await.unwrap(), 1);
+    sell(&shift, &mut tx, cash, cart("allowed", "8")).await;
+    assert_eq!(on_hand(&mut tx, coffee, shelf).await, Decimal::from(80));
+    let mut too_many = cart("refused", "95");
+    too_many["payments"] = json!([]);
+    let quoted = call(&shift, &mut tx, "quote_v1", &too_many).await;
+    too_many["payments"] = json!([{"method_id":cash,"amount":quoted["total"]}]);
+    let refusal = tx
+        .savepoint(async |tx| {
+            shift
+                .call::<_, Value>(tx, "submit_v1", (too_many.to_string(),))
+                .await
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        refusal
+            .to_string()
+            .contains("does not allow negative stock"),
+        "{refusal}"
+    );
+    assert_eq!(on_hand(&mut tx, coffee, shelf).await, Decimal::from(80));
+    tx.execute(forbid, &[&source, &false]).await.unwrap();
+
+    // Where negative stock is allowed the shelf is emptied before the location goes below zero.
+    put(&mut tx, company, coffee, &[(shelf, 5)]).await;
+    sell(&shift, &mut tx, cash, cart("short", "8")).await;
+    assert_eq!(on_hand(&mut tx, coffee, shelf).await, Decimal::ZERO);
+    assert_eq!(on_hand(&mut tx, coffee, source).await, Decimal::from(-3));
+
+    // The parts of a bundle are found on the shelf as well, when it is offered and when it is sold.
+    put(&mut tx, company, keyboard, &[(source, 0), (shelf, 1)]).await;
+    put(&mut tx, company, mouse, &[(source, 0), (shelf, 2)]).await;
+    let catalog: Value = shift
+        .call(&mut tx, "catalog_v2", (None::<i64>,))
+        .await
+        .unwrap();
+    let Value::Json(catalog) = catalog else {
+        panic!("Expected JSON result")
+    };
+    let bundle = catalog["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["product_id"] == office)
+        .unwrap();
+    let slots: Vec<_> = bundle["bundle"]["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|slot| json!({"slot_id":slot["id"],"product_id":slot["default_product_id"]}))
+        .collect();
+    let pack = |key: &str| json!({"key":key,"lines":[{"key":"pack","product_id":office,"qty":"1","bundle":{"version":1,"slots":slots}}]});
+    sell(&shift, &mut tx, cash, pack("pack")).await;
+    for part in [keyboard, mouse] {
+        assert_eq!(on_hand(&mut tx, part, source).await, Decimal::ZERO);
+        assert_eq!(on_hand(&mut tx, part, shelf).await, Decimal::ZERO);
+    }
+    let mut empty = pack("empty");
+    empty["payments"] = json!([]);
+    let refusal = tx
+        .savepoint(async |tx| {
+            shift
+                .call::<_, Value>(tx, "quote_v1", (empty.to_string(),))
+                .await
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        refusal
+            .to_string()
+            .contains("stock available for this bundle is 0"),
+        "{refusal}"
     );
     tx.rollback().await.unwrap();
     drop(tx);
