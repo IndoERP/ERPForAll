@@ -109,6 +109,8 @@ struct JournalLine {
     balance: Decimal,
     center: Option<i64>,
     distribution: Cell,
+    base_tax: Option<RecId>,
+    tax_part: Option<i64>,
     label: &'static str,
 }
 impl JournalLine {
@@ -118,6 +120,8 @@ impl JournalLine {
             balance,
             center: None,
             distribution: Cell::Null,
+            base_tax: None,
+            tax_part: None,
             label,
         }
     }
@@ -163,6 +167,12 @@ async fn post_entry(
                 .set_cell("currency_id", currency.clone());
             if !matches!(line.distribution, Cell::Null) {
                 vals.insert("analytic_distribution".into(), line.distribution.clone());
+            }
+            if let Some(tax) = line.base_tax {
+                vals = vals.set_commands("tax_ids", [Command::set([tax])]);
+            }
+            if let Some(part) = line.tax_part {
+                vals.insert("tax_repartition_line_id".into(), Cell::Id(part));
             }
             if let Some(center) = line.center {
                 vals.insert("analytic_account_id".into(), Cell::Id(center));
@@ -329,11 +339,9 @@ pub(crate) async fn expense(tx: &mut Transaction, claim: &Records, post: bool) -
     let mut lines = Vec::new();
     for ((center, _), balance) in shares.into_iter().zip(portions) {
         lines.push(JournalLine {
-            account: exp,
             center,
             distribution: allocation.clone(),
-            balance,
-            label: "Expense",
+            ..JournalLine::new(exp, balance, "Expense")
         });
     }
     if !tax.is_zero() {
@@ -345,7 +353,43 @@ pub(crate) async fn expense(tx: &mut Transaction, claim: &Records, post: bool) -
             false,
         )
         .await?;
-        lines.push(JournalLine::new(input, tax, "Recoverable input tax"));
+        let mut input_line = JournalLine::new(input, tax, "Recoverable input tax");
+        if let Cell::Id(tax_id) = category.cell(tx, "purchase_tax_id").await? {
+            let purchase = category.env().records("account.tax")?.browse([tax_id])?;
+            if purchase.cell(tx, "active").await? != Cell::Bool(true)
+                || purchase.cell(tx, "type_tax_use").await? != Cell::Str("purchase".into())
+            {
+                return Err(Error::validation(
+                    "Choose an active purchase tax on the expense category.",
+                ));
+            }
+            let mut matching = None;
+            for part in purchase
+                .related(tx, "invoice_repartition_line_ids")
+                .await?
+                .iter()
+            {
+                if part.cell(tx, "repartition_type").await? != Cell::Str("tax".into())
+                    || part.cell(tx, "account_id").await? != Cell::Id(input)
+                {
+                    continue;
+                }
+                if matching.replace(part.int()?).is_some() {
+                    return Err(Error::validation(
+                        "Choose a purchase tax with a single tax line for the recoverable input tax account.",
+                    ));
+                }
+            }
+            input_line.tax_part = Some(matching.ok_or_else(|| Error::validation(
+                "The purchase tax must post to the recoverable input tax account of the expense category.",
+            ))?);
+            let tax = RecId::from_real(tax_id)
+                .ok_or_else(|| Error::invariant("Invalid purchase tax."))?;
+            for line in &mut lines {
+                line.base_tax = Some(tax);
+            }
+        }
+        lines.push(input_line);
     }
     let employee_paid = claim.cell(tx, "paid_by").await? == Cell::Str("employee".into());
     let mut remaining = gross;

@@ -570,11 +570,14 @@ async fn billing_and_partial_reimbursement(
             .set_cell("partner_id", Cell::Id(customer)),
     )
     .await;
+    let purchase_tax = external(tx, "account", "tax_demo_purchase_11").await;
     let input = external(tx, "account", "account_demo_tax_receivable").await;
     category
         .write(
             tx,
-            RawVals::new().set_cell("tax_account_id", Cell::Id(input)),
+            RawVals::new()
+                .set_cell("tax_account_id", Cell::Id(input))
+                .set_cell("purchase_tax_id", Cell::Id(purchase_tax)),
         )
         .await
         .unwrap();
@@ -613,6 +616,21 @@ async fn billing_and_partial_reimbursement(
     claim.call::<_, Value>(tx, "action_post", ()).await.unwrap();
     assert_eq!(claim.cell(tx, "booked_cost").await.unwrap(), amount(100));
     assert_eq!(claim.cell(tx, "outstanding").await.unwrap(), amount(110));
+    // A retry keeps one tax amount and both slices of the same expense base.
+    claim.call::<_, Value>(tx, "action_post", ()).await.unwrap();
+    let entry = claim.related(tx, "move_id").await.unwrap().int().unwrap();
+    let report = tx
+        .query(
+            "SELECT sum(l.balance) FILTER (WHERE l.tax_line_id=$2), \
+         sum(l.balance) FILTER (WHERE t.account_tax_id=$2) FROM account_move_line l \
+         LEFT JOIN account_move_line_account_tax_rel t ON t.account_move_line_id=l.id \
+         WHERE l.move_id=$1",
+            &[&entry, &purchase_tax],
+        )
+        .await
+        .unwrap();
+    assert_eq!(report[0].get::<_, Decimal>(0), Decimal::from(10));
+    assert_eq!(report[0].get::<_, Decimal>(1), Decimal::from(100));
     let amounts = tx
         .query(
             "SELECT actual FROM hr_expense_posting WHERE expense_id=$1 ORDER BY actual",
