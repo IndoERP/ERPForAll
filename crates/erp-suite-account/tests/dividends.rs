@@ -231,7 +231,8 @@ async fn workflow() {
             .savepoint(async |tx| {
                 let person = partner(tx, "Owner C", None).await;
                 let parent = RawVals::new().set_cell("parent_id", Cell::Id(firm));
-                let contacts = tx.env().records("res.partner").unwrap();
+                let env = tx.env().with_company(main).unwrap();
+                let contacts = env.records("res.partner").unwrap();
                 let person_record = contacts.browse([person]).unwrap();
                 person_record.write(tx, parent).await.unwrap();
                 let register = register(tx, main, 11, vec![owner(person, None, 100, 0)]).await;

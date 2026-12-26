@@ -988,7 +988,7 @@ async fn an_invoice_to_an_address_of_a_group_company_is_intercompany() {
     let mut tx = h.begin().await.unwrap();
     let holding = member(&mut tx, "Holding", idr).await;
     let mut plant = member(&mut tx, "Plant", idr).await;
-    let contacts = tx.env().records("res.partner").unwrap();
+    let contacts = co_env(&tx, holding.id).records("res.partner").unwrap();
     let address = RawVals::new()
         .set_cell("name", Cell::Str("Plant - Finance".into()))
         .set_cell("type", Cell::Str("invoice".into()))
