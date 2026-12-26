@@ -249,6 +249,9 @@ async fn validate_invoices(
 /// Two postings of one vendor cannot miss each other: both update the vendor's rank, so the second
 /// starts over with the first one in sight.
 async fn repeated_vendor_numbers(tx: &mut Transaction, bills: &[i64]) -> Result<Vec<String>> {
+    if bills.is_empty() {
+        return Ok(Vec::new());
+    }
     tx.flush().await?;
     let rows = tx
         .query(
