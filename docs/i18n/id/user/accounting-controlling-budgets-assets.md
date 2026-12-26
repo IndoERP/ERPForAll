@@ -8,7 +8,7 @@ kind: "task"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "64c936b1eb32255c604d8842bc8c609f9d5419241b34274bc25caabaf318aad8"
+source_hash: "c4dbadd44340e413496275687926ffb0b2d3c8a568dc0d5ad62e10edd0c4fd34"
 models: []
 rpc: []
 spec_ids: []
@@ -41,8 +41,8 @@ ERPForAll menyertakan modul akuntansi manajemen dan siklus hidup aset langsung d
    * Atur **Analytic Assignment Rules** di tiap perusahaan atau cabang. Aturan mitra tanpa produk atau awalan akun berlaku untuk akun pendapatan dan beban. Gunakan awalan akun untuk memasukkan akun neraca. Setelah peningkatan versi, periksa kemungkinan salah penetapan pada baris analitik piutang, utang, bank dan pajak. Nilai posting terdahulu tetap tersimpan.
 2. **Statistical Key Figures (SKF) & Siklus Alokasi Biaya**:
    * Definisikan dasar alokasi (seperti jumlah karyawan, luas ruangan, atau unit server) di **Configuration → Statistical Key Figures**.
-   * Buat aturan distribusi overhead di **Configuration → Cost Allocation Cycles** (cost center pengirim, penerima, pemicu SKF atau persentase tetap).
-   * Jalankan alokasi berkala di **Accounting → More → Accounting → Cost Allocation Runs** lalu posting entri alokasinya.
+   * Buat aturan distribusi overhead di **Configuration → Cost Allocation Cycles** (cost center pengirim, penerima, pemicu SKF atau persentase tetap). Untuk setiap aturan, persentase tetap semua penerima harus berjumlah 100%. Jika ingin memindahkan sebagian saldo, isi **Sender Share %**. Semua aturan dengan pengirim yang sama membagi saldo awal pengirim tersebut pada langkah pertamanya, termasuk nilai kredit. Jumlah porsinya tidak boleh melebihi 100%.
+   * Jalankan alokasi berkala di **Accounting → More → Accounting → Cost Allocation Runs** lalu posting entri alokasinya. **Posting Date** secara bawaan mengikuti **Period End**. Pilih tanggal di dalam periode agar biaya bulan berikutnya tidak berubah.
 3. **Pelaporan Analitik & Kinerja Pusat Biaya**:
    * Buka **Reporting → Primary Assignment Report** atau **Reporting → Cost Center Performance** untuk membandingkan biaya aktual, pendapatan, dan alokasi overhead per pusat biaya.
 
