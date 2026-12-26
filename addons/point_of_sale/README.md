@@ -41,9 +41,9 @@ Registers start with no cash rounding rule. To accept coins in fixed increments,
 
 For example, a receipt of Rp13,702.95 rounded to the nearest Rp100 costs Rp13,700 in cash. The receipt shows a rounding adjustment of −Rp2.95 and change of Rp300 from Rp14,000. The shift closes with Rp13,700 in the drawer and a Rp2.95 expense. Sales, tax, membership rewards and the invoice keep the original amounts. The closing entry settles any invoice receivable in full. Cash variance remains reserved for a difference between the counted and expected cash.
 
-- Only a fully cash payment rounds. Each tender on it must fit the step. A bank, voucher or mixed payment keeps the original total. A nonzero amount that would round to zero is refused.
+- Only a fully cash payment rounds. Each tender on it must fit the step. A bank, voucher or mixed payment keeps the original total. A positive sale that would round to zero is refused.
 - A restaurant rounds once on the final receipt. Guest bills show their share of the original food and tax total.
-- Return a cash-rounded sale in cash. The register uses the original rule even after a change. Partial returns round the cumulative amount returned and pay the difference from earlier returns.
+- Return a cash-rounded sale in cash. The register uses the original rule even after a change. Partial returns round the cumulative amount returned and pay the difference from earlier returns. The final return can have no cash left to refund.
 - Upgrade the browser client before selecting a rule. Earlier catalogs and receipts retain their existing totals. A downloaded catalog fixes its own step, direction and posting accounts for later replay.
 
 ## Choose a shift

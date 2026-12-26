@@ -734,7 +734,7 @@ async fn refund(orig: &Records, tx: &mut Transaction, mut cart: J) -> Result<J> 
         for previous in refunds.iter() {
             prior = add(prior, -amount(previous.cell(tx, "total").await?)?)?;
         }
-        let adjustment = crate::rounding::adjustment(&old["cash_rule"], total, prior)?;
+        let adjustment = crate::rounding::adjustment(&old["cash_rule"], total, Some(prior))?;
         q["cash_rounding"] = json!(adjustment.to_string());
         q["cash_rule"] = old["cash_rule"].clone();
     }
@@ -749,9 +749,9 @@ async fn refund(orig: &Records, tx: &mut Transaction, mut cart: J) -> Result<J> 
         if method.cell(tx, "kind").await? == Cell::Str("voucher".into()) {
             return Err(invalid("Choose cash or bank for an automatic refund."));
         }
-        if !total.is_zero() {
-            cart["payments"] =
-                json!([{"method_id":method_id,"amount":crate::rounding::payable(&q)?.to_string()}]);
+        let due = crate::rounding::payable(&q)?;
+        if !due.is_zero() {
+            cart["payments"] = json!([{"method_id":method_id,"amount":due.to_string()}]);
         }
     }
     let (pay, change) = if issue {

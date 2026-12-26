@@ -459,12 +459,7 @@ pub(crate) async fn close(
         };
         if !adjustment.is_zero() {
             // Reverse the original account on a return. Invoices settle at face value.
-            let field = if direction * adjustment > Decimal::ZERO {
-                "profit_account_id"
-            } else {
-                "loss_account_id"
-            };
-            let account = id(&q["cash_rule"][field])?;
+            let account = id(&q["cash_rule"]["posting_account_id"])?;
             book(totals, account, None, None, -adjustment)?;
         }
         if let Cell::Id(id) = invoice {

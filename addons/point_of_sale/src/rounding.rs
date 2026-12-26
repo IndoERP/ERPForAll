@@ -32,10 +32,11 @@ pub(crate) async fn rule(cfg: &Records, tx: &mut Transaction) -> Result<Option<J
     }
     let currency = company.related(tx, "currency_id").await?;
     let grid = Increment::new(amount(currency.cell(tx, "rounding").await?)?)?;
-    let step = amount(rule.cell(tx, "rounding").await?)?;
-    if step <= Decimal::ZERO || grid.quantize(step, RoundingMode::HalfAwayFromZero)? != step {
+    let step = amount(rule.cell(tx, "rounding").await?)?.normalize();
+    if step <= Decimal::ZERO || step > Decimal::from(1_000_000_000_000i64)
+        || step.scale() > 12 || grid.quantize(step, RoundingMode::HalfAwayFromZero)? != step {
         return Err(invalid(
-            "The cash step must be a positive multiple of the currency increment.",
+            "Use a multiple of the currency increment within the supported POS tender range.",
         ));
     }
     let method = text(rule.cell(tx, "rounding_method").await?)?;
@@ -74,9 +75,13 @@ fn rounded(rule: &J, total: Decimal) -> Result<Decimal> {
 }
 
 /// Round cumulative returns so that the last one reverses the remaining paid amount.
-pub(crate) fn adjustment(rule: &J, total: Decimal, prior: Decimal) -> Result<Decimal> {
-    let due = rounded(rule, add(prior, total)?)? - rounded(rule, prior)?;
-    if total > Decimal::ZERO && due <= Decimal::ZERO {
+pub(crate) fn adjustment(rule: &J, total: Decimal, previously_returned: Option<Decimal>) -> Result<Decimal> {
+    let due = match previously_returned {
+        Some(prior) => rounded(rule, add(prior, total)?)? - rounded(rule, prior)?,
+        None => rounded(rule, total)?,
+    };
+    // Earlier partial refunds may already have returned all cash for the sale.
+    if previously_returned.is_none() && total > Decimal::ZERO && due <= Decimal::ZERO {
         return Err(invalid(
             "The rounded cash amount is zero. Combine items or choose a different tender.",
         ));
@@ -102,16 +107,16 @@ mod tests {
             let rule = json!({"step":"100","method":method});
             let part = Decimal::from(125);
             let total = part + part;
-            let first = adjustment(&rule, part, Decimal::ZERO)?;
-            let last = adjustment(&rule, part, part)?;
+            let first = adjustment(&rule, part, Some(Decimal::ZERO))?;
+            let last = adjustment(&rule, part, Some(part))?;
             assert_eq!(total + first + last, Decimal::from(expected));
-            assert_eq!(first + last, adjustment(&rule, total, Decimal::ZERO)?);
+            assert_eq!(first + last, adjustment(&rule, total, None)?);
         }
         assert!(
             adjustment(
                 &json!({"step":"100","method":"DOWN"}),
                 Decimal::ONE,
-                Decimal::ZERO
+                None
             )
             .is_err()
         );
