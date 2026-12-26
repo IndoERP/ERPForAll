@@ -309,6 +309,12 @@ async fn enqueue_message(
             &[first, &file.filename, &file.mime_type, &file.bytes],
         ).await?;
     }
+    arm(tx, env, &ids).await?;
+    Ok(ids)
+}
+
+/// Give each delivery its own job, run as the caller.
+async fn arm(tx: &mut Transaction, env: &Env, ids: &[i64]) -> Result<()> {
     let requests = ids
         .iter()
         .map(|id| EnqueueRequest::new(KIND).payload(&json!({"id":id})))
@@ -322,19 +328,27 @@ async fn enqueue_message(
         "UPDATE mail_outgoing m SET job_uuid=p.job_uuid FROM unnest($1::bigint[],$2::text[]) p(id,job_uuid) WHERE m.id=p.id",
         &[&ids,&uuids],
     ).await?;
-    Ok(ids)
+    Ok(())
 }
 
-async fn arm(tx: &mut Transaction, env: &Env, id: i64) -> Result<()> {
-    let job = tx
-        .enqueue(env, EnqueueRequest::new(KIND).payload(&json!({"id":id}))?)
-        .await?
-        .job();
-    tx.execute(
-        "UPDATE mail_outgoing SET job_uuid=$2::text WHERE id=$1::bigint",
-        &[&id, &job.uuid().to_string()],
-    )
-    .await?;
+/// Send failed deliveries again for an addon that has checked the caller's access to their source
+/// records. An uncertain outcome is skipped: only an administrator can compare the relay's log.
+pub async fn retry_failed(tx: &mut Transaction, env: &Env, ids: &[i64]) -> Result<()> {
+    // one enqueue takes at most 1,024 jobs
+    for ids in ids.chunks(1000) {
+        let rows = tx
+            .query(
+                "UPDATE mail_outgoing SET state='pending',last_error=NULL,attempts=0
+                 WHERE id=ANY($1::bigint[]) AND state='failed' RETURNING id::bigint",
+                &[&ids],
+            )
+            .await?;
+        let ids = rows
+            .iter()
+            .map(|row| row.try_get(0).map_err(|_| invalid_row()))
+            .collect::<Result<Vec<i64>>>()?;
+        arm(tx, env, &ids).await?;
+    }
     Ok(())
 }
 
@@ -411,7 +425,7 @@ impl MailOutgoing {
                     "This delivery is already active or accepted by its relay.",
                 ));
             }
-            arm(tx, env, id).await?;
+            arm(tx, env, &[id]).await?;
         }
         Ok(true)
     }

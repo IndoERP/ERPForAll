@@ -28,6 +28,7 @@ use serde_json::json;
 #[derive(Clone, Copy)]
 enum Mode {
     Unconfigured,
+    Refuse,
     Accept,
 }
 
@@ -47,17 +48,20 @@ impl Transport for Relay {
             if matches!(mode, Mode::Unconfigured) {
                 return Err(Error::validation("No relay for this company."));
             }
-            Ok(Box::new(Sender(Arc::clone(&self.sent))) as Box<dyn PreparedSender>)
+            Ok(Box::new(Sender(mode, Arc::clone(&self.sent))) as Box<dyn PreparedSender>)
         })
     }
 }
 
-struct Sender(Arc<Mutex<Vec<Envelope>>>);
+struct Sender(Mode, Arc<Mutex<Vec<Envelope>>>);
 
 impl PreparedSender for Sender {
     fn send(self: Box<Self>, email: Envelope) -> BoxFuture<'static, Delivery> {
         Box::pin(async move {
-            self.0.lock().unwrap().push(email);
+            if matches!(self.0, Mode::Refuse) {
+                return Delivery::Permanent("The relay refused the sender address.");
+            }
+            self.1.lock().unwrap().push(email);
             Delivery::Accepted
         })
     }
@@ -254,14 +258,17 @@ impl World {
         tx.commit().await.unwrap();
     }
 
-    /// Status and whether sending stopped, as the operator reads them on the form.
-    async fn shown(&self, campaign: i64) -> (String, bool) {
+    /// Status, sending stopped and failed deliveries, as the operator reads them on the form.
+    async fn shown(&self, campaign: i64) -> (String, bool, i64) {
         let mut tx = self.begin(self.colleague).await;
         let row = open(&tx, "mailing.mailing", campaign);
         let state = text(&mut tx, &row, "state").await;
         let stalled = row.cell(&mut tx, "stalled").await.unwrap() == Cell::Bool(true);
+        let Cell::Int(failed) = row.cell(&mut tx, "failed_count").await.unwrap() else {
+            panic!("failed_count is a number")
+        };
         tx.rollback().await.unwrap();
-        (state, stalled)
+        (state, stalled, i64::from(failed))
     }
 
     async fn count(&self, sql: &str, id: i64) -> i64 {
@@ -329,7 +336,7 @@ fn run(body: impl Future<Output = ()> + Send + 'static) {
 }
 
 #[test]
-fn operators_check_cancel_and_resume_a_campaign_themselves() {
+fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
     run(async {
         let world = World::new().await;
         let (author, colleague) = (world.author, world.colleague);
@@ -406,7 +413,7 @@ fn operators_check_cancel_and_resume_a_campaign_themselves() {
             world.press(author, campaign, "action_schedule").await,
             "cannot send email yet",
         );
-        world.relay(Mode::Accept);
+        world.relay(Mode::Refuse);
         refused(
             world.press(author, campaign, "action_schedule").await,
             "active tracked link",
@@ -421,7 +428,7 @@ fn operators_check_cancel_and_resume_a_campaign_themselves() {
             world.press(author, campaign, "action_schedule").await,
             "active tracked link",
         );
-        assert_eq!(world.shown(campaign).await, ("draft".into(), false));
+        assert_eq!(world.shown(campaign).await, ("draft".into(), false, 0));
         assert_eq!(world.count(JOBS, campaign).await, 0);
         let mut tx = world.begin(author).await;
         open(&tx, "link.tracker", link)
@@ -437,13 +444,13 @@ fn operators_check_cancel_and_resume_a_campaign_themselves() {
                 .await
                 .unwrap();
         }
-        assert_eq!(world.shown(campaign).await, ("scheduled".into(), false));
+        assert_eq!(world.shown(campaign).await, ("scheduled".into(), false, 0));
         assert_eq!(world.count(JOBS, campaign).await, 1);
         world
             .press(colleague, campaign, "action_cancel")
             .await
             .unwrap();
-        assert_eq!(world.shown(campaign).await, ("draft".into(), false));
+        assert_eq!(world.shown(campaign).await, ("draft".into(), false, 0));
         assert_eq!(world.count(JOBS, campaign).await, 0);
         refused(
             world.press(author, campaign, "action_cancel").await,
@@ -456,12 +463,37 @@ fn operators_check_cancel_and_resume_a_campaign_themselves() {
             .unwrap();
         tx.commit().await.unwrap();
 
+        // The relay refuses every email: the operators see how many and why, and send them again.
         world
             .press(author, campaign, "action_schedule")
             .await
             .unwrap();
         world.work().await;
-        assert_eq!(world.shown(campaign).await, ("queued".into(), false));
+        assert_eq!(world.shown(campaign).await, ("queued".into(), false, 45));
+        let mut tx = world.begin(colleague).await;
+        let traces = open(&tx, "mailing.mailing", campaign)
+            .related(&mut tx, "trace_ids")
+            .await
+            .unwrap();
+        assert_eq!(traces.len(), 45);
+        for trace in traces.iter() {
+            assert_eq!(text(&mut tx, &trace, "delivery_state").await, "failed");
+            assert_eq!(
+                text(&mut tx, &trace, "delivery_error").await,
+                "The relay refused the sender address."
+            );
+        }
+        tx.rollback().await.unwrap();
+        for button in ["action_schedule", "action_cancel"] {
+            assert!(world.press(author, campaign, button).await.is_err());
+        }
+        world.relay(Mode::Accept);
+        world
+            .press(colleague, campaign, "action_retry_failed")
+            .await
+            .unwrap();
+        world.work().await;
+        assert_eq!(world.shown(campaign).await, ("queued".into(), false, 0));
         let mut sent = world.sent();
         assert_eq!(sent.len(), 45);
         sent.sort_by(|a, b| a.recipient.cmp(&b.recipient));
@@ -477,9 +509,10 @@ fn operators_check_cancel_and_resume_a_campaign_themselves() {
                 .body
                 .contains("https://erp.example.test/erp/mailing/c/")
         }));
-        for button in ["action_schedule", "action_cancel"] {
-            assert!(world.press(author, campaign, button).await.is_err());
-        }
+        refused(
+            world.press(author, campaign, "action_retry_failed").await,
+            "no failed deliveries",
+        );
         world.work().await;
         assert!(
             world.sent().is_empty(),
@@ -523,8 +556,8 @@ fn operators_check_cancel_and_resume_a_campaign_themselves() {
         world.work().await;
         assert!(world.sent().is_empty());
         assert_eq!(world.count(TRACES, stopped).await, 40);
-        assert_eq!(world.shown(stopped).await, ("cancelled".into(), false));
-        for button in ["action_schedule", "action_cancel"] {
+        assert_eq!(world.shown(stopped).await, ("cancelled".into(), false, 40));
+        for button in ["action_schedule", "action_cancel", "action_retry_failed"] {
             assert!(world.press(author, stopped, button).await.is_err());
         }
 
@@ -544,14 +577,14 @@ fn operators_check_cancel_and_resume_a_campaign_themselves() {
         .await
         .unwrap();
         tx.commit().await.unwrap();
-        assert_eq!(world.shown(resumed).await, ("scheduled".into(), true));
+        assert_eq!(world.shown(resumed).await, ("scheduled".into(), true, 0));
         world
             .press(colleague, resumed, "action_schedule")
             .await
             .unwrap();
-        assert_eq!(world.shown(resumed).await, ("scheduled".into(), false));
+        assert_eq!(world.shown(resumed).await, ("scheduled".into(), false, 0));
         world.work().await;
-        assert_eq!(world.shown(resumed).await, ("queued".into(), false));
+        assert_eq!(world.shown(resumed).await, ("queued".into(), false, 0));
         let mut recipients: Vec<String> = world
             .sent()
             .into_iter()
@@ -563,7 +596,10 @@ fn operators_check_cancel_and_resume_a_campaign_themselves() {
         assert_eq!(recipients.len(), 45, "nobody receives the campaign twice");
 
         let mut tx = world.begin(author).await;
-        for (model, expected) in [("mailing.mailing", "action_cancel")] {
+        for (model, expected) in [
+            ("mailing.mailing", "action_retry_failed"),
+            ("mailing.trace", "delivery_error"),
+        ] {
             let views = erp_addon_web::metadata_test_support::test_get_views(
                 &tx.env(),
                 &mut tx,

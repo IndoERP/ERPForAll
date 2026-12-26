@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 use erp_addon_link_tracker::random_code;
+use std::collections::BTreeMap;
 
 #[model(name="mailing.trace",description="Campaign Delivery",inherit=[Thread],company_access=parent(edge="mailing_id"),
 constraints=[("_one","UNIQUE(mailing_id,contact_id)","A campaign can queue one email per contact."),
@@ -29,6 +30,10 @@ pub struct Trace {
     pub click_code: Option<Arc<str>>,
     #[field(char, readonly, groups = ".")]
     pub unsubscribe_hash: Option<Arc<str>>,
+    #[field(selection,selection=[("pending","Pending"),("sending","Submitting to relay"),("accepted","Accepted by relay"),("failed","Failed"),("uncertain","Outcome uncertain")],compute="_delivery",string="Delivery status")]
+    pub delivery_state: Option<Arc<str>>,
+    #[field(char, compute = "_delivery", string = "Delivery problem")]
+    pub delivery_error: Option<Arc<str>>,
     #[field(datetime, readonly)]
     pub sent_at: Option<DateTime>,
     #[field(datetime, readonly)]
@@ -117,8 +122,54 @@ pub fn token_valid(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// The deliveries of `campaign` that the relay refused or that stopped before they were sent.
+pub(crate) async fn failed(tx: &mut Transaction, campaign: i64) -> Result<Vec<i64>> {
+    tx.query(
+        "SELECT o.id::bigint FROM mail_outgoing o JOIN mailing_trace t ON t.id=o.source_id
+        WHERE o.company_id=(SELECT company_id FROM mailing_mailing WHERE id=$1) AND o.state='failed'
+          AND o.source_model='mailing.trace' AND t.mailing_id=$1 ORDER BY o.id",
+        &[&campaign],
+    )
+    .await?
+    .iter()
+    .map(|row| row.try_get(0).map_err(|_| invalid()))
+    .collect()
+}
+
 #[methods(Trace, addon = "mass_mailing")]
 impl Trace {
+    /// Operators cannot open the technical outbox, so each recipient shows its own delivery.
+    #[compute(depends=["sent_at"])]
+    async fn _delivery(
+        this: &RecordSet<Trace>,
+        tx: &mut Transaction,
+        out: &mut Assign<'_, Trace>,
+    ) -> Result<()> {
+        let ids = this.as_records().ids();
+        let rows=tx.query("SELECT DISTINCT ON (o.source_id) o.source_id::bigint,o.state::text,o.last_error::text FROM mail_outgoing o
+            WHERE o.company_id IN (SELECT m.company_id FROM mailing_trace t JOIN mailing_mailing m ON m.id=t.mailing_id WHERE t.id=ANY($1::bigint[]))
+              AND o.source_model='mailing.trace' AND o.source_id=ANY($1::bigint[]) ORDER BY o.source_id,o.id",&[&ids]).await?;
+        let mut found = BTreeMap::new();
+        for row in rows {
+            let id: i64 = row.try_get(0).map_err(|_| invalid())?;
+            let state: String = row.try_get(1).map_err(|_| invalid())?;
+            let error: Option<String> = row.try_get(2).map_err(|_| invalid())?;
+            found.insert(id, (state, error));
+        }
+        for (index, id) in this.as_records().rec_ids().iter().enumerate() {
+            let (state, error) = id
+                .as_real()
+                .and_then(|id| found.get(&id.get()).cloned())
+                .unzip();
+            out.set(index, Trace::DELIVERY_STATE, state.map(Arc::<str>::from))?;
+            out.set(
+                index,
+                Trace::DELIVERY_ERROR,
+                error.flatten().map(Arc::<str>::from),
+            )?;
+        }
+        Ok(())
+    }
     #[method(override)]
     async fn write(
         _this: &RecordSet<Trace>,

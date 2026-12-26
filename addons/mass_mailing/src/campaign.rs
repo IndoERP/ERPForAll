@@ -6,7 +6,7 @@ use erp_sdk::jobs::{
     StepOutcome, When,
 };
 use erp_sdk::{ErrorKind, SearchOptions, TimestampTz, serde_json::json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[model(name="mailing.mailing",description="Email Campaign",inherit=[Attribution],order="id desc",
 company_access=direct(field="company_id",branch="exact",empty="deny"),check_company_auto=true)]
@@ -61,6 +61,8 @@ pub struct Mailing {
     pub state: Option<Arc<str>>,
     #[field(boolean, compute = "_stalled", string = "Sending stopped")]
     pub stalled: bool,
+    #[field(integer, compute = "_failed_count", string = "Failed deliveries")]
+    pub failed_count: i32,
     #[field(text, readonly, copy = false, groups = ".")]
     pub frozen_subject: Option<Arc<str>>,
     #[field(text, readonly, copy = false, groups = ".")]
@@ -200,6 +202,30 @@ impl Mailing {
         }
         Ok(())
     }
+    #[compute(depends=["state"])]
+    async fn _failed_count(
+        this: &RecordSet<Mailing>,
+        tx: &mut Transaction,
+        out: &mut Assign<'_, Mailing>,
+    ) -> Result<()> {
+        let rows=tx.query("SELECT t.mailing_id::bigint,count(*)::int FROM mail_outgoing o JOIN mailing_trace t ON t.id=o.source_id
+            WHERE o.company_id IN (SELECT company_id FROM mailing_mailing WHERE id=ANY($1::bigint[])) AND o.state='failed'
+              AND o.source_model='mailing.trace' AND t.mailing_id=ANY($1::bigint[]) GROUP BY t.mailing_id",&[&this.as_records().ids()]).await?;
+        let failed = rows
+            .iter()
+            .map(|row| {
+                Ok((
+                    row.try_get(0).map_err(|_| invalid())?,
+                    row.try_get(1).map_err(|_| invalid())?,
+                ))
+            })
+            .collect::<Result<BTreeMap<i64, i32>>>()?;
+        for (index, id) in this.as_records().rec_ids().iter().enumerate() {
+            let count = id.as_real().and_then(|id| failed.get(&id.get()).copied());
+            out.set(index, Mailing::FAILED_COUNT, count.unwrap_or(0))?;
+        }
+        Ok(())
+    }
     /// Queue a draft, or continue a scheduled campaign whose job stopped. Each contact has one
     /// delivery per campaign, so a second run reaches only those who are still missing.
     #[method]
@@ -284,6 +310,22 @@ impl Mailing {
             .with_sqlstate(Some("40001".to_owned())));
         }
         tx.execute("UPDATE mailing_mailing SET state=CASE WHEN EXISTS (SELECT FROM mailing_trace WHERE mailing_id=$1) THEN 'cancelled' ELSE 'draft' END WHERE id=$1",&[&id]).await?;
+        tx.invalidate_records(campaign, None).await
+    }
+    /// Send again what the relay refused, once its cause is repaired.
+    #[method]
+    #[rpc(effect=write)]
+    async fn action_retry_failed(this: &RecordSet<Mailing>, tx: &mut Transaction) -> Result<()> {
+        let campaign = this.as_records().ensure_one()?;
+        if locked(tx, campaign).await? == "cancelled" {
+            return Err(Error::user("A cancelled campaign sends no more email."));
+        }
+        can_send(tx, this.env(), campaign).await?;
+        let failed = tracking::failed(tx, campaign.int()?).await?;
+        if failed.is_empty() {
+            return Err(Error::user("This campaign has no failed deliveries."));
+        }
+        erp_addon_mail::outgoing::retry_failed(tx, this.env(), &failed).await?;
         tx.invalidate_records(campaign, None).await
     }
     #[method]
