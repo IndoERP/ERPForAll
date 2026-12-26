@@ -117,7 +117,7 @@ Group two eligible incoming payments, submit the batch and open reconciliation f
 
 ### Correct a posted invoice
 
-Inspect the invoice status, reconciliations and accounting lock dates. When the company's **Allow Resetting Posted Entries** setting and document state permit it, use **Reset to Draft**. When the issued document must remain on record, use the applicable reversal or credit note and check the reference and outstanding balance.
+Inspect the invoice status, reconciliations and accounting lock dates. When the company's **Allow Resetting Posted Entries** setting and document state permit it, use **Reset to Draft**. The document keeps its number, so its journal and the month or year in the number cannot change, and it cannot be deleted. Cancel it when it was a mistake. When the issued document must remain on record, use the applicable reversal or credit note and check the reference and outstanding balance.
 
 ### Compare invoice reports
 

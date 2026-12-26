@@ -2310,6 +2310,16 @@ fn named_drafts_unbalanced_invoice_lines_and_a_refused_batch() {
     big_stack(named_draft_body);
 }
 
+async fn write_number(tx: &mut Transaction, entry: &Records, number: &str) {
+    tx.execute(
+        "UPDATE account_move SET name = $2 WHERE id = $1",
+        &[&entry.ids()[0], &number],
+    )
+    .await
+    .unwrap();
+    tx.invalidate_records(entry, Some(&["name"])).await.unwrap();
+}
+
 async fn named_draft_body() {
     let (db, orm) = install().await;
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
@@ -2318,13 +2328,32 @@ async fn named_draft_body() {
     periods(&orm, company).await;
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
     let l = ledger(&mut tx, company).await;
-    let named = moves(&tx, company)
-        .create(
-            &mut tx,
-            vec![balanced(&l, d(2024, 1, 10), 5).set_cell("name", text("MISC/2024/01/0001"))],
-        )
-        .await
-        .unwrap();
+    // only the journal gives a number: not the values, not a default, not a later change
+    let number = "MISC/2024/01/0001";
+    let model = moves(&tx, company);
+    let by_default = model.with_context([("default_name", Value::Str(number.into()))]);
+    let plain = balanced(&l, d(2024, 1, 10), 5);
+    for (model, vals) in [
+        (&model, plain.clone().set_cell("name", text(number))),
+        (&by_default, plain.clone()),
+    ] {
+        let error = tx
+            .savepoint(async |tx| model.create(tx, vec![vals]).await)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UserError, "{}", error.message());
+        assert!(error.message().contains("name"), "{}", error.message());
+    }
+    let named = model.create(&mut tx, vec![plain]).await.unwrap();
+    let rename = RawVals::new().set_cell("name", text(number));
+    let error = try_write(&named, &mut tx, rename).await.unwrap_err();
+    assert!(
+        error.message().contains("comes from its journal"),
+        "{}",
+        error.message()
+    );
+    // a number that an earlier version let a caller write
+    write_number(&mut tx, &named, number).await;
     let error = try_call(&named, &mut tx, "action_post").await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::UserError, "{}", error.message());
     assert!(
@@ -2390,6 +2419,139 @@ async fn named_draft_body() {
     assert_eq!(
         batch.cells(&mut tx, "name").await.unwrap(),
         [Cell::Null, Cell::Null]
+    );
+    tx.rollback().await.unwrap();
+    drop(tx);
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+/// Where posted entries may be reset, a reset entry keeps its number and everything the number
+/// says: journal and month. It is cancelled, not deleted, and its number is posted once.
+#[test]
+fn a_reset_entry_keeps_its_number_and_the_period_of_it() {
+    big_stack(reset_number_body);
+}
+
+async fn reset_number_body() {
+    let (db, orm) = install().await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let company = main_company(&mut tx).await;
+    tx.rollback().await.unwrap();
+    periods(&orm, company).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let l = ledger(&mut tx, company).await;
+    let other = journal(&mut tx, company, "ADJ", "general", None).await;
+    tx.execute(
+        "UPDATE res_company SET allow_posted_reset = true WHERE id = $1",
+        &[&company],
+    )
+    .await
+    .unwrap();
+    let model = moves(&tx, company);
+    let entries = model
+        .create(
+            &mut tx,
+            vec![
+                balanced(&l, d(2024, 1, 10), 5),
+                balanced(&l, d(2024, 1, 20), 6),
+            ],
+        )
+        .await
+        .unwrap();
+    try_call(&entries, &mut tx, "action_post").await.unwrap();
+    let first = entries.browse([entries.ids()[0]]).unwrap();
+    try_call(&first, &mut tx, "button_draft").await.unwrap();
+    let number = "MISC/2024/01/0001";
+    let set = |field: &'static str, value: Cell| RawVals::new().set_cell(field, value);
+    for (vals, reason) in [
+        (set("date", Cell::Date(d(2024, 3, 5))), "period"),
+        (set("journal_id", Cell::Id(other)), "journal"),
+        (set("move_type", text("out_invoice")), "type"),
+        (set("name", Cell::Null), "its number cannot change"),
+        (
+            set("name", text("MISC/2024/01/0009")),
+            "comes from its journal",
+        ),
+    ] {
+        let error = try_write(&first, &mut tx, vals).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UserError, "{}", error.message());
+        assert!(error.message().contains(reason), "{}", error.message());
+    }
+    let error = tx
+        .savepoint(async |tx| {
+            first.unlink(tx).await?;
+            tx.flush().await
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        error.message().contains(number) && error.message().contains("Cancel it instead"),
+        "{}",
+        error.message()
+    );
+    // another day of the month, and the journal it has already
+    let vals = set("date", Cell::Date(d(2024, 1, 12)));
+    let journal_id = cell(&first, &mut tx, "journal_id").await;
+    try_write(&first, &mut tx, vals.set_cell("journal_id", journal_id))
+        .await
+        .unwrap();
+    // a draft that got the same number by hand under an earlier version
+    let copied = model
+        .create(&mut tx, vec![balanced(&l, d(2024, 1, 11), 7)])
+        .await
+        .unwrap();
+    write_number(&mut tx, &copied, number).await;
+    try_call(&first, &mut tx, "action_post").await.unwrap();
+    let error = try_call(&copied, &mut tx, "action_post").await.unwrap_err();
+    assert!(
+        error.message().contains(number) && error.message().contains("Another entry"),
+        "{}",
+        error.message()
+    );
+    try_call(&copied, &mut tx, "button_cancel").await.unwrap();
+
+    // the month is locked while the entry is a draft: it does not move to another one
+    try_call(&first, &mut tx, "button_draft").await.unwrap();
+    tx.execute(
+        "UPDATE res_company SET fiscalyear_lock_date = '2024-01-31' WHERE id = $1",
+        &[&company],
+    )
+    .await
+    .unwrap();
+    let error = try_call(&first, &mut tx, "action_post").await.unwrap_err();
+    assert!(
+        error.message().contains(number) && error.message().contains("locked period"),
+        "{}",
+        error.message()
+    );
+    try_call(&first, &mut tx, "button_cancel").await.unwrap();
+    let next = model
+        .create(&mut tx, vec![balanced(&l, d(2024, 2, 1), 8)])
+        .await
+        .unwrap();
+    try_call(&next, &mut tx, "action_post").await.unwrap();
+    let rows = tx
+        .query(
+            "SELECT name::text, state::text, date FROM account_move \
+             WHERE company_id = $1 ORDER BY date, id",
+            &[&company],
+        )
+        .await
+        .unwrap();
+    let found: Vec<(String, String, Date)> = rows
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    let row = |name: &str, state: &str, date: Date| (name.to_owned(), state.to_owned(), date);
+    assert_eq!(
+        found,
+        [
+            row(number, "cancel", d(2024, 1, 11)),
+            row(number, "cancel", d(2024, 1, 12)),
+            row("MISC/2024/01/0002", "posted", d(2024, 1, 20)),
+            row("MISC/2024/02/0001", "posted", d(2024, 2, 1)),
+        ]
     );
     tx.rollback().await.unwrap();
     drop(tx);

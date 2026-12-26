@@ -14,14 +14,15 @@
 //! batched update for the company-specific customer and vendor ranks of their partners
 //! (`crate::partner_rank`).
 //!
-//! The company posting policy is `reversal_only` for every company until the opt-in policy column
-//! exists, so a posted entry never returns to draft or to cancelled: it is reversed.
+//! A posted entry is corrected by a reversal, unless the company allows resetting posted entries
+//! (`allow_posted_reset`, off by default). A reset entry keeps its number, and with it its journal
+//! and numbering period.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use erp_sdk::Operation;
 use erp_sdk::prelude::*;
-use erp_sdk::sequence::{FiscalYear, SequencePattern, SequenceReset};
+use erp_sdk::sequence::{FiscalYear, SequencePattern, SequenceReset, resolve_period_key};
 
 use super::{AccountMove, TEXT_LINE_TYPES};
 use crate::fiscal::PeriodVerdict;
@@ -526,11 +527,12 @@ async fn post_authorized(
             }
         }
         let account_names = account_names(tx, moves.env(), &account_ids).await?;
+        let repeated = repeated_numbers(tx, &headers).await?;
         for header in &headers {
             let facts = facts.get(&header.id).ok_or_else(|| {
                 Error::invariant(format!("entry {} has no line aggregate", header.id))
             })?;
-            for message in validate(header, facts, &account_names) {
+            for message in validate(header, facts, &account_names, repeated.contains(&header.id)) {
                 let message = if headers.len() > 1 {
                     format!("{}: {message}", header.label())
                 } else {
@@ -550,6 +552,19 @@ async fn post_authorized(
             .map(|(id, _)| *id)
             .collect();
         let dates = accounting_dates(tx, moves.env(), &headers, &taxed).await?;
+        for (header, date) in headers.iter().zip(&dates) {
+            if let Some(name) = &header.name
+                && leaves_period(tx, header.root_company, &header.journal_reset, header.date, *date)
+                    .await?
+            {
+                return Err(Error::user(format!(
+                    "{name} is dated {} in a locked period and would move to {date}, but it keeps \
+                     its number. Ask for that period to be reopened, or cancel this entry and enter \
+                     a new one.",
+                    header.date
+                )));
+            }
+        }
         let locked = lock_headers(tx, ids).await?;
         let unchanged = headers.len() == locked.len()
             && headers
@@ -1371,6 +1386,122 @@ pub(crate) async fn refuse_consequences(
     }
 }
 
+/// Whether an entry dated `old` belongs to another numbering period of its journal on `new`.
+async fn leaves_period(
+    tx: &mut Transaction,
+    root_company: i64,
+    reset: &str,
+    old: Date,
+    new: Date,
+) -> Result<bool> {
+    if old == new {
+        return Ok(false);
+    }
+    let reset = SequenceReset::parse(reset)?;
+    let year_end = FiscalCalendar::read(tx, root_company).await?.year_end();
+    let key = |date: Date| resolve_period_key(reset, date, Some(&year_end.fiscal_year_of(date)?));
+    Ok(key(old)? != key(new)?)
+}
+
+/// A draft with a number from its journal: it was posted and reset.
+struct IssuedNumber {
+    name: String,
+    date: Date,
+    journal: i64,
+    reset: String,
+    move_type: String,
+    root_company: i64,
+}
+
+/// The drafts of `move_ids` that carry an issued number. Posted entries return to draft only where
+/// the company allows it; a number on a draft of another company was written by hand under an
+/// earlier version, and posting refuses it ([`validate`]).
+async fn issued_numbers(tx: &mut Transaction, move_ids: &[i64]) -> Result<Vec<IssuedNumber>> {
+    tx.query(
+        "SELECT m.name::text, m.date, m.journal_id::int8, j.sequence_reset::text, \
+                m.move_type::text, split_part(c.parent_path, '/', 1)::int8 \
+         FROM account_move m JOIN account_journal j ON j.id = m.journal_id \
+         JOIN res_company c ON c.id = m.company_id \
+         WHERE m.id = ANY($1::int8[]) AND m.state = 'draft' AND m.name IS NOT NULL \
+           AND COALESCE(c.allow_posted_reset, false) ORDER BY m.id",
+        &[&move_ids],
+    )
+    .await?
+    .iter()
+    .map(|row| {
+        Ok(IssuedNumber {
+            name: row.try_get(0).map_err(db)?,
+            date: row.try_get(1).map_err(db)?,
+            journal: row.try_get(2).map_err(db)?,
+            reset: row.try_get(3).map_err(db)?,
+            move_type: row.try_get(4).map_err(db)?,
+            root_company: row.try_get(5).map_err(db)?,
+        })
+    })
+    .collect()
+}
+
+/// Refuses the change `vals` of a draft that keeps an issued number when the number would no
+/// longer fit: another journal, type or numbering period, or no number at all. `renumbered` says
+/// that only the journal in `vals` clears the number. Returns whether a draft keeps its number.
+///
+/// # Errors
+///
+/// `UserError` naming the first such entry; database errors.
+pub(super) async fn keep_issued_numbers(
+    tx: &mut Transaction,
+    move_ids: &[i64],
+    vals: &RawVals,
+    renumbered: bool,
+) -> Result<bool> {
+    if !["name", "journal_id", "move_type", "date"]
+        .iter()
+        .any(|field| vals.contains(field))
+    {
+        return Ok(false);
+    }
+    let issued = issued_numbers(tx, move_ids).await?;
+    let journal = super::id_cell(vals.get("journal_id"), "journal_id")?;
+    for entry in &issued {
+        let lost = if journal.is_some_and(|new| new != entry.journal) {
+            "journal"
+        } else if matches!(vals.get("move_type"), Some(Cell::Str(new)) if **new != *entry.move_type)
+        {
+            "type"
+        } else if let Some(Cell::Date(new)) = vals.get("date")
+            && leaves_period(tx, entry.root_company, &entry.reset, entry.date, *new).await?
+        {
+            "numbering period (the month or year in its number)"
+        } else if vals.contains("name") && !renumbered {
+            "number"
+        } else {
+            continue;
+        };
+        return Err(Error::user(format!(
+            "{} was posted before and keeps its number, so its {lost} cannot change. Cancel this \
+             entry and enter a new one, or post it again and reverse it.",
+            entry.name
+        )));
+    }
+    Ok(!issued.is_empty())
+}
+
+/// Refuses to delete a draft that keeps an issued number: the journal would miss that number.
+///
+/// # Errors
+///
+/// `UserError` naming the first such entry; database errors.
+pub(super) async fn refuse_issued_numbers(tx: &mut Transaction, move_ids: &[i64]) -> Result<()> {
+    match issued_numbers(tx, move_ids).await?.first() {
+        None => Ok(()),
+        Some(entry) => Err(Error::user(format!(
+            "{} was posted before and its number stays in the journal, so it cannot be deleted. \
+             Cancel it instead.",
+            entry.name
+        ))),
+    }
+}
+
 /// The refusal of [`refuse_closed_entries`], for entries the caller was authorized on: a lock date
 /// first (it names the lock), then the closed entry with what else hangs on it.
 async fn closed_refusal(
@@ -2121,6 +2252,30 @@ async fn line_facts(tx: &mut Transaction, headers: &[Header]) -> Result<BTreeMap
     Ok(facts)
 }
 
+/// The numbered drafts among `headers` whose number another entry of the journal has, posted or in
+/// the same batch: a number that an earlier version let a caller write. Reads nothing for a batch
+/// without a number.
+async fn repeated_numbers(tx: &mut Transaction, headers: &[Header]) -> Result<BTreeSet<i64>> {
+    let named: Vec<i64> = headers
+        .iter()
+        .filter(|h| h.name.is_some())
+        .map(|h| h.id)
+        .collect();
+    if named.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    tx.query(
+        "SELECT m.id::int8 FROM account_move m WHERE m.id = ANY($1::int8[]) AND EXISTS \
+         (SELECT FROM account_move o WHERE o.journal_id = m.journal_id AND o.name = m.name \
+          AND o.id <> m.id AND (o.state <> 'draft' OR o.id = ANY($1::int8[])))",
+        &[&named],
+    )
+    .await?
+    .iter()
+    .map(|row| row.try_get(0).map_err(db))
+    .collect()
+}
+
 /// The names of the accounts a refusal lists, in one read.
 async fn account_names(
     tx: &mut Transaction,
@@ -2155,6 +2310,7 @@ fn validate(
     header: &Header,
     facts: &LineFacts,
     account_names: &BTreeMap<i64, String>,
+    repeated: bool,
 ) -> Vec<String> {
     let mut messages = Vec::new();
     if header.state != "draft" {
@@ -2168,12 +2324,18 @@ fn validate(
         && !header.allow_posted_reset
         && let Some(name) = &header.name
     {
-        // Under reversal-only policy, a posted entry never returns to draft, so a draft with a
-        // name was named by hand. Such a name is not posted: it could repeat a posted number or
-        // take one the journal's chain gives out later.
+        // Where a posted entry never returns to draft, a draft with a number was named by hand
+        // under an earlier version. Such a number is not posted: it could repeat a posted number
+        // or take one the journal's chain gives out later.
         messages.push(format!(
             "The draft carries the number {name:?}, written by hand: clear it, an entry takes \
              its number from its journal when it is posted."
+        ));
+    } else if repeated && let Some(name) = &header.name {
+        messages.push(format!(
+            "Another entry of the journal {} has the number {name}. Cancel this draft and enter it \
+             again; it takes a new number when it is posted.",
+            header.journal_code
         ));
     }
     if facts.accountable == 0 {
@@ -2521,8 +2683,8 @@ async fn set_state(
 
 /// Number the entries, last in the posting (3 step 7): one declaration read per
 /// journal, one calendar read per root company, one allocation for the batch and one statement
-/// writing the names. Every entry is unnamed here: a named draft was refused with the
-/// validations. Credit notes are numbered in the refund chain of a journal that keeps one.
+/// writing the names. An entry that was posted before and reset has a number and keeps it.
+/// Credit notes are numbered in the refund chain of a journal that keeps one.
 /// `dates` is in `headers` order.
 async fn number(
     tx: &mut Transaction,
@@ -2619,7 +2781,7 @@ async fn number(
             requests.len()
         )));
     }
-    // the number in the entry's history; every entry was unnamed before (checked above)
+    // the number in the entry's history; only entries without one are numbered here
     tx.track_external(
         moves,
         "name",

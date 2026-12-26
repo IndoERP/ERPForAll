@@ -557,6 +557,7 @@ impl AccountMove {
             &env,
             &[
                 "state",
+                "name",
                 PAYMENT_LINK,
                 "issued_bank_instructions",
                 "issued_installments",
@@ -570,9 +571,11 @@ impl AccountMove {
         let mut bank_defaults = crate::invoice::bank::DefaultBanks::new();
         for vals in &mut vals_list {
             refuse_state(vals, "state")?;
+            refuse_number(vals)?;
             refuse_sync_owned(vals)?;
             refuse_payment_link(vals)?;
             refuse_service_owned_links(vals)?;
+            vals.insert("name".into(), Cell::Null);
             vals.insert("issued_bank_instructions".into(), Cell::Null);
             vals.insert("full_reversal_of_id".into(), Cell::Null);
             vals.insert("price_only_credit".into(), Cell::Bool(false));
@@ -605,7 +608,10 @@ impl AccountMove {
         .await
     }
 
-    /// A journal change of a never-posted draft clears its number; line commands
+    /// A number is never written: posting gives it. A draft that was posted before keeps its number,
+    /// so it also keeps its journal, type and numbering period ([`post::keep_issued_numbers`]). A
+    /// journal change of another draft clears a number that an earlier version let a caller write.
+    /// Line commands
     /// (`line_ids` and `invoice_line_ids`) are checked for balance once, after all of them ran. A
     /// draft invoice whose accounting date changes has its foreign-currency balances converted
     /// again at the new date. On a posted or cancelled entry only
@@ -653,7 +659,8 @@ impl AccountMove {
             }
         }
         let skip = skip_balance_check(this.env())?;
-        if vals.contains("journal_id") && !vals.contains("name") {
+        let renumbered = vals.contains("journal_id") && !vals.contains("name");
+        if renumbered {
             vals.insert("name".into(), Cell::Null);
         }
         // invoice lines are journal items too: on a plain entry no sync balances them
@@ -696,6 +703,11 @@ impl AccountMove {
         // after the posted-entry guard, so a refused retype names only the fields the caller wrote
         crate::invoice::clear_salesperson_on_type_change(&mut vals);
         refuse_sync_owned(&vals)?;
+        refuse_number(&vals)?;
+        let kept = post::keep_issued_numbers(tx, &this.ids(), &vals, renumbered).await?;
+        if kept && renumbered {
+            vals.remove("name");
+        }
         let records = this.as_records();
         let changes = crate::invoice::bank::write_bank_changes(tx, records, &vals).await?;
         if records.len() == 1 {
@@ -746,7 +758,7 @@ impl AccountMove {
     }
 
     /// Deleting a draft deletes its lines; no balance check runs on the way.
-    /// A posted or cancelled entry is refused.
+    /// A posted or cancelled entry is refused, and a draft that was posted before.
     #[method(override)]
     async fn unlink(this: &RecordSet<AccountMove>, tx: &mut Transaction, sup: Super) -> Result<()> {
         tx.flush().await?;
@@ -761,6 +773,7 @@ impl AccountMove {
         )
         .await?;
         post::refuse_consequences(tx, &this.ids(), "delete").await?;
+        post::refuse_issued_numbers(tx, &this.ids()).await?;
         if this
             .as_records()
             .cells(tx, "issued_tax_items")
@@ -851,6 +864,18 @@ fn refuse_service_owned_links(vals: &RawVals) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Refuses a number given by the caller: it could repeat a posted number or take one the journal
+/// gives out later.
+fn refuse_number(vals: &RawVals) -> Result<()> {
+    match vals.get("name") {
+        None | Some(Cell::Null | Cell::Bool(false)) => Ok(()),
+        Some(_) => Err(Error::user(
+            "The number (name) of a journal entry comes from its journal when the entry is posted; \
+             it cannot be entered. Keep a number of your own in the reference (ref).",
+        )),
+    }
 }
 
 /// The entry's link to its payment, set by the payment service only.
