@@ -26,7 +26,7 @@ Approval rechecks the outstanding balance. Withdraw or return a payment to corre
 setting off leaves outstanding reviews in place. Cash returned against an employee advance follows
 its existing process.
 
-To issue an advance, open **Travel advances**, select the employee, a reconcilable employee advance asset, a bank or cash journal and the disbursement account. **Issue advance** records the transfer. The claimant selects the advance on an employee-paid expense. Posting uses the open advance first, and any excess becomes an employee payable.
+To issue an advance, open **Travel advances**, select the employee, a reconcilable employee advance asset, a bank or cash journal and the disbursement account. **Issue advance** records the transfer. The claimant selects the advance on an employee-paid expense. Posting uses the open advance first, and any excess becomes an employee payable. When earlier claims have used the whole advance, the full claim becomes payable.
 
 For an advance of 1,000,000 and a receipt of 800,000, the advance shows 200,000 outstanding. Create a cash return against the advance for 200,000 and choose **Post and reconcile**. The remaining balance becomes zero. Advance age counts calendar days while a balance remains outstanding.
 
