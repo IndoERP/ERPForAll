@@ -8,7 +8,7 @@ kind: "reference"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "28951ce5fb9d870ed10bdcc3cd78487fa49fa9831eeedbade7112294e3998130"
+source_hash: "fd0b208d529fd26dbd9c79713d6f1eba6e00c2a862dc70065ebb52f8baf0adcc"
 models: []
 rpc: []
 spec_ids: []
@@ -91,7 +91,7 @@ Referensi ini mendokumentasikan **seluruh menu, perangkat buku besar, tabel konf
 
 | Laporan | Sakelar Fitur | Isi Utama |
 | --- | --- | --- |
-| **Analytic Report** | Controlling | Pendapatan dan biaya dikelompokkan berdasarkan Analytic Plan dan Cost/Profit Center |
+| **Primary Assignment Report** | Controlling | Pendapatan dan biaya per dimensi analitik dan pusat biaya atau laba |
 | **Cost Center Performance** | Controlling + Budgets | Membandingkan **Primary/Total Actual**, **Committed**, **Budget Released**, dan **Available** per Cost Center |
 | **Asset & CIP History Sheet** | Fixed Assets & CIP | Daftar mutasi nilai perolehan, penambahan/kapitalisasi CIP, akumulasi penyusutan, dan nilai buku bersih lengkap dengan unfold dan ekspor |
 | **Budget Availability Control** | Budgeting & AVC | Tabel anggaran langsung seluruh perusahaan menampilkan **Original**, **Revisions**, **Released**, **Committed**, **Actual**, **Available**, dan **Util %** |
@@ -121,8 +121,9 @@ Tersedia saat **Group Consolidation** aktif pada Pengaturan Akuntansi:
 | **Account Tags** | Memberi tag akun untuk klasifikasi Arus Kas, grid pajak, atau rumus laporan dinamis |
 | **Journals** | Mengatur jurnal Sales, Purchase, Bank, Cash, dan Miscellaneous beserta akun bawaan dan nomor urut |
 | **Fiscal Periods** | Meninjau periode akuntansi per tahun buku dan apakah sudah ditutup oleh tanggal kunci |
-| **Ledgers** | Mengatur buku besar statutori dan buku besar pelaporan manajemen paralel (misalnya `Management Reporting`) |
+| **Ledgers** | Mengatur buku besar wajib dan buku pelaporan manajemen paralel, misalnya `Management Reporting`. Pilih buku besar jurnal sebelum entri pertama. Jurnal yang memiliki entri terposting tetap di buku besarnya |
 | **Taxes** & **Tax groups** | Mengelola aturan PPN/PPh persentase atau nominal tetap beserta pengelompokannya di faktur |
+| **Exchange Rates** | Memasukkan kurs biasa (spot) perusahaan untuk dokumen, pembayaran dan pengeluaran bermata uang asing. Menu ini hanya terlihat oleh manajer akuntansi |
 | **Tax Exchange Rates** | Memasukkan kurs yang diterbitkan otoritas pajak, untuk pajak yang dihitung dengan kurs pajak |
 | **Fiscal Positions** | Memetakan pajak dan akun domestik ke ekspor, bebas pajak, atau aturan regional |
 | **Payment Terms** | Mengatur ketentuan jatuh tempo dan jadwal cicilan bertahap |
@@ -130,10 +131,10 @@ Tersedia saat **Group Consolidation** aktif pada Pengaturan Akuntansi:
 | **Cash Roundings** | Mengatur presisi pembulatan tunai/faktur, strategi, serta akun selisih pembulatan |
 | **Incoterms** | Syarat penyerahan perdagangan internasional standar (`EXW`, `FCA`, `FOB`, `CIF`, `DDP`, dsb.) |
 | **Asset Classes** | Mendefinisikan kelas Aset Tetap / CIP beserta akun aset, akumulasi penyusutan, beban penyusutan, dan metode default |
-| **Analytic Plans** | Mendefinisikan dimensi analitik multi-sumbu (misalnya `Departments`, `Projects`) |
+| **Analytic Dimensions** | Mendefinisikan dimensi analitik multi-sumbu (misalnya `Departments`, `Projects`) |
 | **Budget Control Profiles** | Mengatur ambang peringatan dan blokir AVC (misalnya `80% Warn / 100% Block`) |
 | **Cost & Profit Centers** | Mengelola pusat biaya departemen dan pusat laba komersial |
-| **Default Cost Center Rules** | Menentukan alokasi cost center otomatis berdasarkan awalan akun, mitra, atau produk |
+| **Analytic Assignment Rules** | Menentukan pembagian analitik atau pusat biaya secara otomatis berdasarkan awalan kode akun, mitra atau produk |
 | **Statistical Key Figures** | Mengelola pemicu alokasi non-keuangan (misalnya `Employee Headcount (FTE)` atau luas area) |
 | **Cost Allocation Cycles** | Mendefinisikan siklus alokasi overhead berulang dari pusat biaya pengirim ke penerima lewat SKF atau persentase tetap |
 

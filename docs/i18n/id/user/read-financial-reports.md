@@ -8,7 +8,7 @@ kind: "task"
 module: "account_reporting"
 version: "next"
 lang: "id"
-source_hash: "5e8ee84e091bbf6f811f28924cae831587c6bbfdfd0efa6ae1d4c59dcfd1cc36"
+source_hash: "2983444584f17a3e857b5f5bff304348c9109988f07b1b2c737bfc0c57fea9e1"
 models: []
 rpc: []
 spec_ids: []
@@ -24,7 +24,7 @@ Laporan keuangan dinamis menyajikan pernyataan multi-tingkat yang interaktif dan
 
 * **Hak Akses**: Membuka laporan keuangan minimal membutuhkan izin `Accounting Read-Only`. Laporan otomatis mengikuti hak akses perusahaan dan akun Anda.
 * **Hanya Entri Terposting**: Laporan standar hanya menjumlahkan jurnal berstatus **Posted** dalam mata uang perusahaan. Entri draf belum memengaruhi saldo sebelum diposting.
-* **Konsistensi Mata Uang Multi-Perusahaan**: Bila menggabungkan beberapa perusahaan dalam satu laporan dinamis, pilih entitas dengan mata uang fungsional yang sama (atau gunakan [Konsolidasi Multi-Perusahaan](accounting-consolidation.md) untuk grup lintas mata uang).
+* Setiap laporan akuntansi mencakup satu perusahaan. Gunakan [konsolidasi beberapa perusahaan](accounting-consolidation.md) untuk laporan grup.
 
 <a id="navigate-and-scope"></a>
 ## Daftar Laporan dan Filter Cakupan
@@ -46,7 +46,7 @@ Buka **Accounting → More → Reporting** untuk mengakses seluruh laporan keuan
 
 Gunakan bilah filter di bagian atas laporan untuk menyaring tampilan:
 
-* **Companies**: Pilih satu atau beberapa perusahaan berwenang (**Cash Flow Statement** dijalankan satu perusahaan pada satu waktu).
+* Pilih perusahaan yang dilaporkan di **Companies**.
 * **Period**: Pilih preset (*This month*, *Last month*, *This quarter*, *This year*, *Today*) atau tentukan rentang tanggal **Custom**.
 * **Compare**: Tambahkan kolom perbandingan periode sebelumnya atau periode sama tahun lalu untuk melihat varians berdampingan.
 * **Options**: Aktifkan **Unfold all lines** untuk membuka seluruh level akun, **Hide lines at zero** untuk menyembunyikan akun bersaldo nol, atau **Use fiscal-year opening** pada General Ledger.
@@ -84,6 +84,7 @@ Gunakan bilah filter di bagian atas laporan untuk menyaring tampilan:
 1. Atur periode, kolom perbandingan, dan baris yang ingin dibuka, lalu klik **Refresh** bila baru saja ada jurnal yang diposting.
 2. Klik **PDF** untuk mengunduh laporan siap cetak, **Print** untuk membuka PDF di tab baru, atau **XLSX** untuk mengunduh lembar kerja spreadsheet bagi kertas kerja audit.
 3. Berkas ekspor mencerminkan tampilan aktif di layar, termasuk bagian yang dibuka dan baris tambahan dari **Show more**.
+4. Saat baris **Show more** terlihat, klik **XLSX, all rows** untuk mengunduh semua baris akun yang diperluas, misalnya seluruh General Ledger setelah **Unfold all**. Jika jumlah baris melebihi batas ekspor (bawaan 50.000), pilih periode lebih singkat atau tutup rincian beberapa akun.
 
 <a id="failure-and-recovery"></a>
 ## Mengatasi Kendala Laporan

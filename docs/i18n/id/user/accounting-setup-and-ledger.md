@@ -8,7 +8,7 @@ kind: "task"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "541c01fd1d3e6a3a69a32eac01bd3239eae49b0d89c53231e09c3df0aa163105"
+source_hash: "54e8afc2ec95ae4bc1cf1e021108ea2c4792b6c4100908b40bab30f4b29573d9"
 models: []
 rpc: []
 spec_ids: []
@@ -30,6 +30,20 @@ Tetapkan peran akuntansi pada **Settings → Users & Companies → Users**:
 * **Billing / Invoicing User**: Menyusun dan memposting faktur pelanggan, tagihan pemasok, serta pembayaran.
 * **Accountant / Administrator**: Mengatur Bagan Akun, jurnal, pajak, posisi fiskal, controlling, anggaran, aset tetap, dan konsolidasi grup.
 
+<a id="activate-the-chart"></a>
+## Membuka pembukuan perusahaan baru
+
+Pengguna yang memiliki peran **Settings Administration** sekaligus administrator akuntansi melakukan langkah ini sekali untuk setiap perusahaan.
+
+1. Buka **Accounting → More → Configuration → Settings → Configure company accounting**. Periksa perusahaan pada formulir lalu isi **Fiscal country**.
+2. Pilih **Chart of Accounts Package** dan klik **Activate Chart of Accounts**. ERPForAll membuat akun, kelompok pajak pertama serta satu jurnal untuk masing-masing jenis penjualan, pembelian, bank, kas dan jurnal umum. Sistem mengisi akun pendapatan dan beban bawaan, jurnal selisih kurs serta akun bawaan lain yang masih kosong.
+3. Buat pajak yang dikenakan perusahaan seperti PPN melalui **Taxes**. Aktivasi tidak membuat pajak. Pilih pajak penjualan dan pembelian bawaan di formulir yang sama.
+4. Jika tahun buku tidak berakhir pada 31 Desember, atur hari dan bulan terakhirnya di **Accounting → More → Configuration → Settings**. Posting faktur pertama. Sistem membuat periode fiskal setiap entri saat diposting.
+
+Anda bisa mengulangi aktivasi untuk melengkapi bagian yang masih kosong. Sebelum entri pertama diposting, Anda juga bisa mengganti paket lalu mengaktifkannya kembali. Kode dan nama akun mengikuti paket baru, demikian pula jurnal, pengaturan dan draf. Akun yang sudah Anda ubah namanya atau yang jenisnya berbeda dari paket tetap memakai kode dan nama semula. Jika Anda memilih akun piutang atau utang berdasarkan kode di pengaturan akuntansi, masukkan kode baru. Perusahaan yang mengimpor akun sendiri tetap memakai akun piutang dan utangnya. Aktivasi membiarkan akun arsip atau akun berbeda jenis tetap seperti semula dan tidak memakainya sebagai bawaan. Cabang memakai bagan akun dan jurnal perusahaan induk.
+
+Jika faktur ditolak karena terdapat beberapa akun piutang atau utang, arsipkan akun yang tidak digunakan di Chart of Accounts.
+
 <a id="chart-of-accounts"></a>
 ## Bagan Akun (Chart of Accounts) dan Tag Akun
 
@@ -46,7 +60,7 @@ Tetapkan peran akuntansi pada **Settings → Users & Companies → Users**:
 Atur kaidah pencatatan harian pada **Accounting → More → Configuration**:
 
 * **Journals**: Kelola jurnal terpisah untuk **Sales** (Faktur Pelanggan), **Purchases** (Tagihan Pemasok), **Bank**, **Cash**, dan **Miscellaneous** (akrual manual, penyusutan, penutupan buku). Setiap jurnal menentukan akun debit/kredit bawaan, prefiks nomor urut, dan opsi nomor nota kredit terpisah.
-* **Taxes & Tax Groups**: Definisikan pajak penjualan dan pembelian (persentase atau nominal tetap, inklusif atau eksklusif harga) beserta akun pajaknya.
+* **Taxes & Tax Groups**: Definisikan pajak penjualan dan pembelian (persentase atau nominal tetap, inklusif atau eksklusif harga) beserta akun pajaknya. Jika tarif berubah, buka pajak lalu klik **Duplicate**. Beri nama baru, isi **Amount** lalu nonaktifkan **Active** pada pajak lama. Pesanan, draf dan faktur yang sudah memakai pajak lama tetap memakainya, termasuk pada nota kredit terkait. Sistem menolak perubahan tarif pajak yang sudah digunakan pada entri terposting.
 * **Fiscal Positions**: Petakan pajak dan akun domestik otomatis menjadi ekspor, bebas pajak, atau pajak khusus sesuai posisi fiskal maupun negara mitra.
 * **Payment Terms**: Atur jadwal jatuh tempo seperti *Immediate Payment*, *15 Days*, *30 Days*, *End of Following Month*, atau termin bertahap (misalnya 30% di muka dan 70% dalam 30 hari).
 
@@ -61,9 +75,9 @@ Pilih pelanggan atau pemasok sebelum menambahkan produk. Saat mengusulkan pajak 
 ## Periode Fiskal dan Tanggal Kunci (Lock Dates)
 
 1. Buka **Accounting → More → Configuration → Fiscal Periods** untuk memeriksa periode akuntansi terbuka pada tahun buku berjalan.
-2. Setelah tutup buku bulanan atau tahunan selesai, buka **Accounting → More → Configuration → Settings → Configure company accounting** dan isi **Global Lock Date** dengan hari terakhir bulan yang selesai. ERPForAll menutup periode sampai tanggal itu, sehingga posting mundur tidak mengubah laporan keuangan final. **Sales**, **Purchase**, dan **Tax Lock Date** hanya mengunci entrinya masing-masing.
+2. Setelah tutup buku bulanan atau tahunan selesai, buka **Accounting → More → Configuration → Settings → Configure company accounting** dan isi **Global Lock Date** dengan hari terakhir bulan yang selesai. ERPForAll menutup periode sampai tanggal itu, sehingga posting mundur tidak mengubah laporan keuangan final. **Sales**, **Purchase**, dan **Tax Lock Date** hanya mengunci entrinya masing-masing. Setelah disimpan, **Drafts in Closed Months** dan **Bank Lines in Closed Months** di bagian atas formulir menghitung pekerjaan yang masih terbuka sampai tanggal itu di perusahaan dan cabangnya. Jika harus diselesaikan pada bulan tersebut, pilih **Global Lock Date** lebih awal, lakukan posting atau rekonsiliasi lalu kunci kembali.
 3. Hanya pengguna dengan peran **Settings Administration** yang dapat mengubah tanggal kunci. Pilih **Global Lock Date** yang lebih awal untuk membuka kembali periode sesudahnya. Form ini menampilkan **Hard Lock Date** tetapi tidak dapat mengubahnya, karena tanggal itu permanen.
-4. Saat Anda memposting entri bertanggal di bulan terkunci, ERPForAll memindahkannya ke bulan terbuka pertama. **Hard Lock Date** menolaknya sampai Anda memilih tanggal yang lebih baru. Entri yang tanggalnya ditentukan ERPForAll (jadwal, penggajian, biaya karyawan, transaksi bank, dan point of sale) tetap pindah ke bulan terbuka pertama.
+4. Saat Anda memposting entri bertanggal di bulan terkunci, ERPForAll memindahkannya ke bulan terbuka pertama. **Hard Lock Date** menolaknya sampai Anda memilih tanggal yang lebih baru. Entri yang tanggalnya ditentukan ERPForAll (jadwal, penggajian, biaya karyawan, transaksi bank, dan point of sale) tetap pindah ke bulan terbuka pertama. Pembayaran tetap mencatat tanggal perpindahan dana dan menampilkan tanggal jurnal pada **Accounting Date**.
 
 <a id="manual-journal-entries"></a>
 ## Memposting dan Membalik Entri Jurnal Manual
@@ -74,9 +88,10 @@ Gunakan entri jurnal manual untuk akrual gaji, biaya dibayar di muka, penyesuaia
 2. Lengkapi header: **Accounting Date**, **Journal** (umumnya *Miscellaneous Operations*), **Company**, dan **Reference** yang jelas (misalnya memo akrual sewa bulanan).
 3. Pada tab **Journal Items**, klik **Add a line** untuk setiap sisi debit dan kredit:
    * Pilih **Account**, **Partner** (opsional), **Label**, serta nominal **Debit** atau **Credit** (serta **Analytic Distribution** bila Controlling aktif).
+   * Untuk nominal PPN seperti PPN impor yang dibayar di bea cukai, pilih pajak di **Tax Line** pada baris terkait agar masuk ke **Tax Report**. Entri jurnal tidak menghitung pajak otomatis.
    * Pastikan total Debit sama dengan total Kredit agar jurnal seimbang.
 4. Klik **Save**, tinjau baris jurnal, lalu klik **Post**. ERPForAll memberikan nomor urut final (misalnya `GEN/2026/11/0003`) dan mengunci entri dari penyuntingan langsung.
-5. **Membalik Entri (Reverse Entry)**: Jika entri terposting perlu dikoreksi atau akrual harus dibalik pada periode berikutnya, klik **Reverse Entry**, masukkan tanggal balik dan alasannya, lalu konfirmasi. Sistem memposting jurnal pembalik terkait (misalnya `GEN/2026/11/0004`) demi menjaga jejak audit utuh.
+5. Untuk mengoreksi jurnal manual yang sudah diposting atau membalik akrual pada periode berikutnya, klik **Reverse Entry**, masukkan tanggal dan alasan lalu klik **Reverse**. Sistem memposting pembalikan tertaut (misalnya `GEN/2026/11/0004`) dengan jejak audit lengkap dan mencocokkan baris piutang atau utang terbuka dari kedua jurnal. Jurnal menampilkan pembalikannya di **Reversed By** dan tidak dapat dibalik lagi. Untuk koreksi sebagian, posting hanya bagian itu dalam jurnal baru. Batalkan penyusutan, pelepasan aset atau penyelesaian CIP melalui [aset atau dokumen penyelesaiannya](accounting-controlling-budgets-assets.md#fixed-assets-and-cip).
 
 ![Entri jurnal manual yang sudah diposting menampilkan baris debit dan kredit seimbang, nomor urut, dan tombol Reverse Entry.](../../../assets/user-manual/accounting/posted-journal-entry.webp)
 
