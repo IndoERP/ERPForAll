@@ -683,20 +683,19 @@ async fn internal_users_find_colleagues_by_name_and_nothing_else() {
     .await;
     let orm = production_orm(&h).await;
     let found = |rows: Value| -> Vec<(i64, String)> {
-        let Value::List(rows) = rows else {
-            panic!("a list of users")
-        };
-        let mut found: Vec<(i64, String)> = rows
-            .iter()
-            .map(|row| {
-                let row = row.dict().unwrap();
-                assert_eq!(row.len(), 2, "an id and a name, nothing else");
-                match (row.get("id").unwrap(), row.get("display_name").unwrap()) {
-                    (Value::Int(id), Value::Str(name)) => (id, name.to_string()),
-                    other => panic!("an id and a name: {other:?}"),
-                }
-            })
-            .collect();
+        let rows = erp_fields::convert::value_to_json(&rows).unwrap();
+        let mut found: Vec<(i64, String)> = Vec::new();
+        for row in rows.as_array().unwrap() {
+            for key in row.as_object().unwrap().keys() {
+                assert!(
+                    ["id", "display_name", "__formatted_display_name"].contains(&key.as_str()),
+                    "an id and a name, nothing else: {row}"
+                );
+            }
+            let name = row["display_name"].as_str().unwrap();
+            assert_eq!(row["__formatted_display_name"], name);
+            found.push((row["id"].as_i64().unwrap(), name.to_owned()));
+        }
         found.sort_unstable();
         found
     };
