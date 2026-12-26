@@ -457,6 +457,22 @@ impl AccountConsolidationGroup {
                 ensure_group_company_access(tx, this.env(), gid).await?;
             }
         }
+        if let Some(Cell::Id(currency)) = vals.get("currency_id") {
+            tx.flush().await?;
+            let locked = tx
+                .query(
+                    "SELECT 1 FROM account_consolidation_group g \
+                     JOIN account_consolidation_run r ON r.group_id = g.id AND r.state = 'locked' \
+                     WHERE g.id = ANY($1::int8[]) AND g.currency_id <> $2 LIMIT 1",
+                    &[&this.as_records().ids(), currency],
+                )
+                .await?;
+            if !locked.is_empty() {
+                return Err(Error::user(
+                    "The locked runs of this group keep its reporting currency. Create a new group to report in another currency.",
+                ));
+            }
+        }
         let translation = [
             "currency_id",
             "closing_rate_type_code",
@@ -1008,6 +1024,36 @@ impl AccountConsolidationAccount {
         let groups = groups_of(tx, this.as_records()).await?;
         for gid in &groups {
             ensure_group_company_access(tx, this.env(), *gid).await?;
+        }
+        let text = |name: &str| match vals.get(name) {
+            Some(Cell::Str(value)) => Some(value.to_string()),
+            _ => None,
+        };
+        let group = match vals.get("group_id") {
+            Some(Cell::Id(group)) => Some(*group),
+            _ => None,
+        };
+        let (section, role) = (text("section"), text("ic_role"));
+        if group.is_some() || section.is_some() || role.is_some() {
+            tx.flush().await?;
+            let locked = tx
+                .query(
+                    "SELECT fs.name::text FROM account_consolidation_account fs \
+                     WHERE fs.id = ANY($1::int8[]) \
+                       AND (fs.group_id <> $2::int8 OR fs.section <> $3::text OR fs.ic_role <> $4::text) \
+                       AND EXISTS (SELECT 1 FROM account_consolidation_line l \
+                                   JOIN account_consolidation_run r ON r.id = l.run_id \
+                                   WHERE l.consolidation_account_id = fs.id AND r.state = 'locked') \
+                     LIMIT 1",
+                    &[&this.as_records().ids(), &group, &section, &role],
+                )
+                .await?;
+            if let Some(row) = locked.first() {
+                return Err(Error::user(format!(
+                    "Locked runs show {} in its section. Create a new item and map the accounts to it instead.",
+                    row.try_get::<_, String>(0).map_err(db)?
+                )));
+            }
         }
         let treatment = ["group_id", "code", "section", "rate_method", "ic_role"]
             .iter()

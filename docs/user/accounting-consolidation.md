@@ -74,6 +74,8 @@ When your organization operates a holding company and one or more subsidiariesâ€
    A posted adjustment cannot be changed. Post the opposite entry to take it back. The adjustments must match the differences: the run cannot be locked while they leave more than the tolerance on **Intercompany Elimination Variance**.
 6. Lock the run once it is audited. Its figures must match its input, so an executed run goes back to **Draft** and has to be executed again when you post an adjustment, change its group or period, or change the set-up of the group: its currency, rate types, entities, account mappings, or the role of a group item. A change of the set-up does this to every run of the group that is not locked, and the consolidated reports show such a run again after its next execution. Journal entries and exchange rates that change later do not set a run back: execute it again yourself.
 
+   A locked run keeps its figures, its currency and its sections. The currency of a group with a locked run and the section and role of its items therefore cannot be changed. For another reporting currency create a new group; for another section create a new item and map the accounts to it.
+
 ![A Consolidation Run summarizes group Assets, Liabilities & Equity, Net Profit, balance verification ($0.00 difference), and consolidation ledger entries.](../assets/user-manual/accounting/consolidation-run.webp)
 
 <a id="review-consolidated-statements"></a>

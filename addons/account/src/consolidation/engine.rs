@@ -2419,13 +2419,19 @@ impl AccountConsolidationAdjustment {
             let ids: Vec<i64> = this.as_records().ids().to_vec();
             if !ids.is_empty() {
                 tx.flush().await?;
+                let target = match vals.get("run_id") {
+                    Some(Cell::Id(run)) => Some(*run),
+                    _ => None,
+                };
                 let rows = tx
                     .query(
-                        "SELECT a.state::text, r.group_id::int8, r.state::text \
+                        "SELECT a.state::text, r.group_id::int8, r.state::text, \
+                                COALESCE(t.state::text, ''), COALESCE(t.group_id <> r.group_id, false) \
                          FROM account_consolidation_adjustment a \
                          JOIN account_consolidation_run r ON r.id = a.run_id \
+                         LEFT JOIN account_consolidation_run t ON t.id = $2 \
                          WHERE a.id = ANY($1::int8[])",
-                        &[&ids],
+                        &[&ids, &target],
                     )
                     .await?;
                 for r in rows {
@@ -2433,6 +2439,16 @@ impl AccountConsolidationAdjustment {
                     let gid: i64 = r.try_get(1).map_err(db)?;
                     let rst: String = r.try_get(2).map_err(db)?;
                     ensure_group_company_access(tx, this.env(), gid).await?;
+                    if r.try_get(4).map_err(db)? {
+                        return Err(Error::user(
+                            "An adjustment can only move to another run of the same consolidation group.",
+                        ));
+                    }
+                    if r.try_get::<_, String>(3).map_err(db)? == "locked" {
+                        return Err(Error::user(
+                            "Cannot add consolidation adjustments to a locked run.",
+                        ));
+                    }
                     if ast != "draft" {
                         return Err(Error::user(
                             "A posted consolidation adjustment cannot be modified.",
@@ -2718,7 +2734,7 @@ impl AccountConsolidationAdjustmentLine {
                 tx.flush().await?;
                 let rows = tx
                     .query(
-                        "SELECT a.state::text, r.group_id::int8, r.state::text \
+                        "SELECT a.state::text, r.group_id::int8, r.state::text, a.id::int8 \
                          FROM account_consolidation_adjustment_line l \
                          JOIN account_consolidation_adjustment a ON a.id = l.adjustment_id \
                          JOIN account_consolidation_run r ON r.id = a.run_id \
@@ -2731,6 +2747,13 @@ impl AccountConsolidationAdjustmentLine {
                     let gid: i64 = r.try_get(1).map_err(db)?;
                     let rst: String = r.try_get(2).map_err(db)?;
                     ensure_group_company_access(tx, this.env(), gid).await?;
+                    if let Some(Cell::Id(target)) = vals.get("adjustment_id")
+                        && *target != r.try_get::<_, i64>(3).map_err(db)?
+                    {
+                        return Err(Error::user(
+                            "A line cannot move to another adjustment. Delete it and add it there.",
+                        ));
+                    }
                     if ast != "draft" || rst == "locked" {
                         return Err(Error::user(
                             "Cannot edit lines of a posted adjustment or locked consolidation run.",
