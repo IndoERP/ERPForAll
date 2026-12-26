@@ -573,7 +573,10 @@ impl Declaration {
             *sum = add(*sum, money(line.get("amount"))?)?;
         }
         let emp_ids: Vec<i64> = revisions.keys().copied().collect();
-        if !emp_ids.iter().all(|e| sums.keys().any(|(paid, _)| paid == e)) {
+        if !emp_ids
+            .iter()
+            .all(|e| sums.keys().any(|(paid, _)| paid == e))
+        {
             return Err(Error::validation(
                 "Missing approved Indonesian salary rules.",
             ));
