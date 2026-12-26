@@ -1361,7 +1361,7 @@ impl SaleOrderLine {
                 &env,
                 vals,
                 "sale.order.line",
-                &crate::amounts::LINE_DERIVED_ON_CREATE,
+                &crate::amounts::LINE_DERIVED_BUT_TECHNICAL,
             )?;
             orders.extend(given_id(&env, vals, "order_id")?);
             products.extend(given_id(&env, vals, "product_id")?);
@@ -1434,7 +1434,14 @@ impl SaleOrderLine {
             this.env(),
             &vals,
             "sale.order.line",
-            &crate::amounts::LINE_DERIVED,
+            if crate::amounts::LINE_PRICED
+                .iter()
+                .any(|field| vals.contains(field))
+            {
+                &crate::amounts::LINE_DERIVED_BUT_TECHNICAL
+            } else {
+                &crate::amounts::LINE_DERIVED
+            },
         )?;
         let records = this.as_records();
         if records.is_empty() || vals.is_empty() {
@@ -1520,20 +1527,15 @@ impl SaleOrderLine {
             .await?;
         }
         refuse_closed(&line_orders(tx, &env, &lines).await?, "changed", false)?;
-        // a new product, unit or quantity prices the line again unless its price is given or was
-        // set by hand; a new product takes its taxes unless they are given
-        let reprice = !vals.contains("price_unit")
-            && ["product_id", "product_uom_id", "product_uom_qty"]
+        // a new product, unit or quantity prices the line again unless its price is typed now or
+        // was set by hand; a new product takes its taxes unless they are given
+        let reprice = !crate::amounts::price_given(&vals)?
+            && crate::amounts::LINE_PRICED
                 .iter()
                 .any(|field| vals.contains(field));
         let retax = vals.contains("product_id")
             && !vals.contains("tax_ids")
             && vals.commands("tax_ids").is_none();
-        let manual = if reprice {
-            crate::amounts::manual_prices(tx, records).await?
-        } else {
-            BTreeSet::new()
-        };
         if let Some(new_type) = vals.get("display_type") {
             let new_type = match new_type {
                 Cell::Str(kind) => Some(kind.to_string()),
@@ -1704,6 +1706,8 @@ impl SaleOrderLine {
             crate::loyalty::release(tx, records).await?;
         }
         if reprice || retax {
+            // the price a form proposed is not one set by hand, also where the old price was
+            let manual = crate::amounts::manual_prices(tx, records).await?;
             crate::amounts::reprice(tx, &env, records, &manual, reprice, retax).await?;
         }
         if edit_bundle {
