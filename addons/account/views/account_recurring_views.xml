@@ -66,6 +66,8 @@
               <field name="debit_account_id" readonly="state != 'draft'"/>
               <field name="credit_account_id" readonly="state != 'draft'"/>
               <field name="partner_id" readonly="state != 'draft'"/>
+              <field name="analytic_account_id" readonly="state != 'draft'" invisible="origin_line_id" feature_group="account.group_cost_center_controlling"/>
+              <field name="analytic_distribution" widget="analytic_distribution" readonly="state != 'draft'" invisible="origin_line_id" feature_group="account.group_cost_center_controlling"/>
             </group>
             <group>
               <field name="start_date" readonly="state != 'draft'"/>

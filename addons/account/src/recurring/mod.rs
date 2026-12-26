@@ -98,7 +98,8 @@ struct Journal<'a> {
 }
 
 /// What the income or expense items of a schedule's journals carry, so the analytic view follows
-/// the schedule too: the values of the items of the invoice or bill line it was made from.
+/// the schedule too: the values of the items of the invoice or bill line it was made from, else
+/// those entered on the schedule.
 struct Allocation {
     accounts: Vec<i64>,
     parts: Vec<origin::Part>,
@@ -132,7 +133,11 @@ impl Allocation {
 async fn allocation(tx: &mut Transaction, schedule: i64) -> Result<Allocation> {
     let rows = tx
         .query(
-            "SELECT l.id::int8, l.account_id::int8, COALESCE(e.total_amount, 0) \
+            "SELECT l.id::int8, l.account_id::int8, COALESCE(e.total_amount, 0), \
+                    e.analytic_account_id::int8, e.analytic_distribution, \
+                    ARRAY(SELECT a.id::int8 FROM account_account a \
+                          WHERE a.id IN (e.debit_account_id, e.credit_account_id) \
+                            AND a.internal_group IN ('income', 'expense') ORDER BY a.id) \
              FROM account_recurring_entry e \
              LEFT JOIN account_move_line l ON l.id = e.origin_line_id WHERE e.id = $1",
             &[&schedule],
@@ -160,8 +165,12 @@ async fn allocation(tx: &mut Transaction, schedule: i64) -> Result<Allocation> {
         });
     }
     Ok(Allocation {
-        accounts: Vec::new(),
-        parts: Vec::new(),
+        accounts: row.try_get(5).map_err(db)?,
+        parts: vec![origin::Part {
+            amount: total,
+            analytic_account: row.try_get(3).map_err(db)?,
+            distribution: row.try_get(4).map_err(db)?,
+        }],
     })
 }
 
@@ -329,6 +338,19 @@ pub struct AccountRecurringEntry {
         string = "Partner"
     )]
     pub partner_id: Option<RecId>,
+    /// Cost center of the income or expense item of each entry. A schedule made from an invoice or
+    /// bill line takes the values of that line instead.
+    #[field(
+        many2one,
+        comodel = "account.analytic.account",
+        check_company = true,
+        ondelete = "restrict",
+        string = "Cost Center"
+    )]
+    pub analytic_account_id: Option<RecId>,
+    /// Shares of several analytic accounts, in place of the one cost center.
+    #[field(json, string = "Analytic Distribution")]
+    pub analytic_distribution: Option<erp_sdk::serde_json::Value>,
     /// First posting date.
     #[field(date, required = true, string = "Start Date")]
     pub start_date: Option<Date>,
@@ -577,7 +599,9 @@ impl AccountRecurringEntry {
         "credit_account_id",
         "allocation_method",
         "start_date",
-        "end_date"
+        "end_date",
+        "analytic_account_id",
+        "analytic_distribution"
     )]
     async fn _check_terms(
         this: &RecordSet<AccountRecurringEntry>,
@@ -588,13 +612,18 @@ impl AccountRecurringEntry {
             .query(
                 "SELECT COALESCE(name, '')::text, COALESCE(total_amount, 0) < 0, \
                         COALESCE(total_periods, 0) < 1 OR COALESCE(period_months, 0) < 1, \
-                        debit_account_id = credit_account_id \
+                        debit_account_id = credit_account_id, \
+                        allocation_method = 'daily' \
+                          AND (end_date IS NULL OR end_date < start_date) \
                  FROM account_recurring_entry \
                  WHERE id = ANY($1::int8[]) \
                    AND (COALESCE(total_amount, 0) < 0 OR COALESCE(total_periods, 0) < 1 \
                         OR COALESCE(period_months, 0) < 1 OR debit_account_id = credit_account_id \
                         OR (allocation_method = 'daily' \
-                            AND (end_date IS NULL OR end_date < start_date))) \
+                            AND (end_date IS NULL OR end_date < start_date)) \
+                        OR (origin_line_id IS NOT NULL \
+                            AND (analytic_account_id IS NOT NULL \
+                                 OR analytic_distribution IS NOT NULL))) \
                  ORDER BY id LIMIT 1",
                 &[&this.ids()],
             )
@@ -609,8 +638,10 @@ impl AccountRecurringEntry {
             "total periods and interval months must be at least 1"
         } else if row.try_get::<_, Option<bool>>(3).map_err(db)? == Some(true) {
             "its debit and credit accounts must differ"
-        } else {
+        } else if row.try_get::<_, Option<bool>>(4).map_err(db)? == Some(true) {
             "the daily method needs an end date on or after the start date"
+        } else {
+            "its cost center is the one of its source document"
         };
         Err(Error::validation(format!(
             "Schedule {name:?} cannot be saved: {reason}."
@@ -760,6 +791,9 @@ impl AccountRecurringEntry {
             .first()
             .ok_or_else(|| Error::invariant("A started schedule plans at least one period."))?
             .date;
+        if opening.is_none() {
+            crate::controlling::validate_schedule(tx, rec.env(), rid, first).await?;
+        }
         let uid = rec.env().uid();
         history::plan_periods(tx, rid, 1, currency_id, &kind, uid, &planned).await?;
         tx.execute(

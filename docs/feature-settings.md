@@ -28,6 +28,8 @@ Recurring and deferred schedules (Accounting, Recurring & Deferred) need no swit
 
 Turning a policy off leaves existing schedules as they are; they can still be posted by hand. Deferral Analysis (Accounting, Deferral Analysis) shows the planned and posted periods of the deferral schedules by month.
 
+A schedule entered by hand takes a **Cost Center** or an **Analytic Distribution** when cost centers are enabled, and posts it on its income or expense account. Starting the schedule is refused when that account requires a cost center and the schedule has none.
+
 With Accounting Reports installed, open **Accounting → Reporting → Deferral Balances** and choose a company and an as-of date. Expand a type to see each schedule, then expand a schedule to see its installments. Recognition follows the accounting date of the posted journal entry. If a lock moves an installment into the next month, that month is the first to include it. The schedule menu opens the source schedule or its journal entries. The report can be printed or exported.
 
 For a manual close, open **Accounting → Deferral Runs**, choose a company and cutoff date, and review **Periods Due**. **Post Due Periods** posts the eligible deferred revenue and expense periods. The completed run names each refused period and its reason. Correct the schedule or accounting setup and start a new run to retry the outstanding periods.
