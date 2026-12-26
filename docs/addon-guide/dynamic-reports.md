@@ -258,8 +258,8 @@ body over the bound; `415` another content type; `422` a bad request or options,
 - **PDF.** A4, with a header built from the company of the options (its first selected company): logo, name and
   address, then the report title, the period of each column group and the print time (UTC), then one table whose
   header repeats on every page. Six or more data columns across all column groups print landscape; five or fewer
-  portrait. Numbers show at their cell's scale, without a thousands separator (the user's number format is not
-  applied yet). The node's report runtime lays the document out (`report_job::layout`), so a server without a render
+  portrait. Numbers show at their cell's scale, with the thousands and decimal separators of the caller's language.
+  The node's report runtime lays the document out (`report_job::layout`), so a server without a render
   worker answers `User` ("Printing is not available").
 - **XLSX.** One sheet: a period row (merged over each column group's columns), a column-name row, then one row per
   line with the name indented by its level, bold for sections and totals, numbers stored as numbers with their

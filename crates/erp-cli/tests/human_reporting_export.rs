@@ -356,6 +356,13 @@ async fn screen_context() {
     assert!(cells.values().any(|v| v == "12500000000.25"), "{cells:?}");
     let pdf = export(ledger, &shown, "pdf", &screen);
     assert_eq!(pdf.status, 200, "{}", pdf.text());
+    let text = pdf_text(&pdf.body);
+    assert!(text.contains("12.500.000.000,25"), "{text}");
+    let english = json!({"allowed_company_ids":[main],"lang":"en_US","tz":zone});
+    let pdf = export(ledger, &options(ledger, &english), "pdf", &english);
+    assert_eq!(pdf.status, 200, "{}", pdf.text());
+    let text = pdf_text(&pdf.body);
+    assert!(text.contains("12,500,000,000.25"), "{text}");
 
     // the balance sheet of the other company: its day and its account codes
     let position = xid("account_reporting", "report_balance_sheet").await;

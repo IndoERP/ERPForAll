@@ -128,6 +128,50 @@ fn a_request_has_report_options_format_and_never_rows() {
 }
 
 #[test]
+fn a_printed_number_is_written_as_the_language_writes_it() {
+    let indonesian = Numbers {
+        decimal_point: ",".into(),
+        thousands_sep: ".".into(),
+        grouping: vec![3, 0],
+    };
+    let english = Numbers {
+        decimal_point: ".".into(),
+        thousands_sep: ",".into(),
+        grouping: vec![3, 0],
+    };
+    let monetary = |units: i64| Cell::number(CellKind::Monetary, Some(Decimal::new(units, 2)), 2);
+    for (cell, id, en) in [
+        (
+            monetary(1_250_000_000_000),
+            "12.500.000.000,00",
+            "12,500,000,000.00",
+        ),
+        (monetary(-123_456_789), "-1.234.567,89", "-1,234,567.89"),
+        (monetary(-99_950), "-999,50", "-999.50"),
+        // past what a binary float holds exactly: the last cent stays
+        (
+            monetary(9_007_199_254_740_993),
+            "90.071.992.547.409,93",
+            "90,071,992,547,409.93",
+        ),
+        (
+            Cell::number(CellKind::Integer, Some(Decimal::from(1234)), 0),
+            "1.234",
+            "1,234",
+        ),
+        (
+            Cell::number(CellKind::Percent, Some(Decimal::new(125, 1)), 1),
+            "12,5 %",
+            "12.5 %",
+        ),
+        (Cell::number(CellKind::Monetary, None, 2), "", ""),
+    ] {
+        assert_eq!(pdf_text(&cell, &indonesian).unwrap(), id);
+        assert_eq!(pdf_text(&cell, &english).unwrap(), en);
+    }
+}
+
+#[test]
 fn rows_over_the_setting_are_refused_by_name() {
     let bounds = Bounds {
         max_filter_source_rows: 1000,

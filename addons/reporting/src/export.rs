@@ -10,6 +10,7 @@
 //! builds the file: [`Prepared::xlsx`] is CPU work, [`Prepared::document`] is the PDF's document
 //! tree, which the node lays out (`report_job::layout`). The route is `POST /erp/reporting/export`
 //! in `erp-server`, composed in `erp-cli`.
+use erp_addon_base::{intersperse, parse_grouping};
 use erp_addon_web::table_xlsx::{
     self, Cell as XCell, CellValue, HeaderCell, Row as XRow, TableDocument, Workbook,
 };
@@ -244,6 +245,49 @@ async fn letterhead(env: &Env, tx: &mut Transaction, company: Option<i64>) -> Re
     })
 }
 
+/// How the caller's language writes numbers.
+#[derive(Debug)]
+struct Numbers {
+    decimal_point: String,
+    thousands_sep: String,
+    grouping: Vec<i32>,
+}
+
+impl Numbers {
+    async fn read(env: &Env, tx: &mut Transaction) -> Result<Self> {
+        let lang = env.lang().unwrap_or("en_US");
+        let rows = tx
+            .query(
+                "SELECT decimal_point, COALESCE(thousands_sep, ''), grouping FROM res_lang WHERE code = $1 AND active",
+                &[&lang],
+            )
+            .await?;
+        let row = rows
+            .first()
+            .ok_or_else(|| bad(format!("The language {lang} is not installed.")))?;
+        let text = |i: usize| {
+            row.try_get::<_, String>(i)
+                .map_err(|_| Error::db("unexpected number format in res_lang"))
+        };
+        Ok(Self {
+            decimal_point: text(0)?,
+            thousands_sep: text(1)?,
+            grouping: parse_grouping(&text(2)?)?,
+        })
+    }
+
+    /// `fixed` (digits with a point before the decimals) as the language writes it.
+    fn write(&self, fixed: &str) -> Result<String> {
+        let (integer, decimals) = fixed.split_once('.').unwrap_or((fixed, ""));
+        let (mut out, _) = intersperse(integer, &self.grouping, &self.thousands_sep)?;
+        if !decimals.is_empty() {
+            out.push_str(&self.decimal_point);
+            out.push_str(decimals);
+        }
+        Ok(out)
+    }
+}
+
 /// Everything a file needs: computed lines, headers and the letterhead. Built by [`prepare`].
 #[derive(Debug)]
 pub struct Prepared {
@@ -257,6 +301,7 @@ pub struct Prepared {
     lines: Vec<Line>,
     notes: Vec<(String, String)>,
     letterhead: Letterhead,
+    numbers: Numbers,
     printed: String,
 }
 
@@ -337,6 +382,7 @@ pub async fn prepare(tx: &mut Transaction, body: &[u8]) -> Result<Prepared> {
         lines,
         notes,
         letterhead,
+        numbers: Numbers::read(&env, tx).await?,
         printed: DateTime::now().to_string(),
     })
 }
@@ -492,7 +538,7 @@ impl Prepared {
             for cell in &line.cells {
                 cells.push(text(
                     &mut b,
-                    &pdf_text(cell),
+                    &pdf_text(cell, &self.numbers)?,
                     style(9.0, bold)?.with_alignment(Alignment::End),
                 )?);
             }
@@ -543,11 +589,17 @@ fn sheet_cell(cell: &Cell, bold: bool) -> Result<XCell> {
     Ok(XCell { value, bold })
 }
 
-fn pdf_text(cell: &Cell) -> String {
-    match cell.kind() {
-        CellKind::Percent if cell.value().is_some() => format!("{} %", cell.display()),
-        _ => cell.display(),
+fn pdf_text(cell: &Cell, numbers: &Numbers) -> Result<String> {
+    let shown = cell.display();
+    if cell.value().is_none() {
+        return Ok(shown);
     }
+    let shown = numbers.write(&shown)?;
+    Ok(if cell.kind() == CellKind::Percent {
+        format!("{shown} %")
+    } else {
+        shown
+    })
 }
 
 #[cfg(test)]
