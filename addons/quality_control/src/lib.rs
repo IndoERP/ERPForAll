@@ -467,6 +467,15 @@ impl QualityPoint {
     }
 }
 
+/// What a control point prescribes on its checks. Whoever records the result cannot change it.
+const SPECIFICATION: [&str; 5] = [
+    "point_id",
+    "test_type",
+    "norm",
+    "tolerance_min",
+    "tolerance_max",
+];
+
 #[derive(Default)]
 struct InspectionWriteGuard(Option<i64>);
 
@@ -659,6 +668,19 @@ impl QualityCheck {
                     "Completed quality checks can only be modified by an inventory manager.",
                 ));
             }
+            if SPECIFICATION.iter().any(|field| vals.contains(field))
+                && !tx
+                    .query(
+                        "SELECT 1 FROM quality_check WHERE id = ANY($1) AND point_id IS NOT NULL LIMIT 1",
+                        &[&ids],
+                    )
+                    .await?
+                    .is_empty()
+            {
+                return Err(Error::user(
+                    "The control point sets the type and tolerance of this inspection. Ask an inventory manager to change them.",
+                ));
+            }
         }
         sup.call(tx, this.as_records(), (vals,)).await
     }
@@ -724,7 +746,7 @@ impl QualityCheck {
         tx.flush().await?;
         let rows = tx
             .query(
-                "SELECT quality_state FROM quality_check WHERE id = $1 FOR UPDATE",
+                "SELECT quality_state, test_type FROM quality_check WHERE id = $1 FOR UPDATE",
                 &[&id],
             )
             .await?;
@@ -735,6 +757,11 @@ impl QualityCheck {
         if cur != "none" {
             return Err(Error::user(
                 "This quality check has already been completed.",
+            ));
+        }
+        if row.try_get::<_, String>(1).map_err(db_err)? == "measure" {
+            return Err(Error::user(
+                "Record the measurement and click Check Measurement to evaluate its tolerance.",
             ));
         }
         complete_inspection_state(&records, tx, id, "pass", uid).await

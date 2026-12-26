@@ -898,6 +898,102 @@ fn a_backorder_and_an_open_transfer_get_inspections_that_can_be_recorded() {
     });
 }
 
+#[test]
+fn a_measure_inspection_is_decided_by_its_measurement() {
+    common::run(|| async {
+        let (db, bootstrap) = installed(&["quality_control"], false).await;
+        let mut setup = erp_testkit::begin_audited_fixture(&bootstrap, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut setup, "base", "main_company").await;
+        let user = warehouse_user(&mut setup, company).await;
+        let pouch = product(&mut setup, "Coffee pouch", "QC-POUCH").await;
+        create(
+            &mut setup,
+            "quality.point",
+            RawVals::new()
+                .set_cell("title", Cell::Str("Pouch weight".into()))
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("product_id", Cell::Id(pouch))
+                .set_cell("test_type", Cell::Str("measure".into()))
+                .set_cell("norm", Cell::Decimal(10.into()))
+                .set_cell("tolerance_min", Cell::Decimal(9.into()))
+                .set_cell("tolerance_max", Cell::Decimal(11.into())),
+        )
+        .await;
+        setup.commit().await.unwrap();
+        let orm = policy_orm(&db, &bootstrap).await;
+        let mut tx = orm.begin(user).await.unwrap();
+        for model in ["quality.check", "quality.point"] {
+            let env = tx.env();
+            erp_addon_web::metadata_test_support::test_get_views(
+                &env,
+                &mut tx,
+                model,
+                vec![Value::list([Value::False, Value::str("form")])],
+                32 * 1024 * 1024,
+            )
+            .await
+            .unwrap();
+        }
+        for (measured, outcome) in [(12, "fail"), (10, "pass")] {
+            let receipt = confirmed_receipt(&mut tx, company, pouch, 5).await;
+            let check = inspections(&mut tx, &receipt).await;
+            assert!(
+                refusal(&mut tx, &check, "do_pass")
+                    .await
+                    .contains("Check Measurement")
+            );
+            for vals in [
+                RawVals::new().set_cell("tolerance_max", Cell::Decimal(100.into())),
+                RawVals::new().set_cell("test_type", Cell::Str("passfail".into())),
+                RawVals::new().set_cell("point_id", Cell::Null),
+            ] {
+                assert!(
+                    check
+                        .write(&mut tx, vals)
+                        .await
+                        .unwrap_err()
+                        .message()
+                        .contains("control point")
+                );
+            }
+            assert!(
+                refusal(&mut tx, &receipt, "button_validate")
+                    .await
+                    .contains("pending Quality Check")
+            );
+            check
+                .write(
+                    &mut tx,
+                    RawVals::new().set_cell("measure", Cell::Decimal(measured.into())),
+                )
+                .await
+                .unwrap();
+            check
+                .call::<(), ()>(&mut tx, "do_measure", ())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(state(&mut tx, &check, "quality_state").await, outcome);
+            if outcome == "fail" {
+                assert!(
+                    refusal(&mut tx, &receipt, "button_validate")
+                        .await
+                        .contains("quality hold")
+                );
+            } else {
+                receipt
+                    .call::<(), ()>(&mut tx, "button_validate", ())
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+            }
+        }
+        assert_eq!(on_hand(&mut tx, pouch).await, Decimal::from(5));
+    });
+}
+
 async fn scan_stock(
     tx: &mut Transaction,
     session: &Records,

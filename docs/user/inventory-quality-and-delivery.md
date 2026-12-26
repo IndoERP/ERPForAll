@@ -39,6 +39,7 @@ Point of sale receipts and refunds, production postings and bundles create and c
 ### Quality Checks
 1. Open **Inventory → Operations → Quality Checks**. The top dashboard strip displays color-coded icon cards for **To Do**, **Passed**, and **Failed** inspections—click any card to filter immediately.
 2. Open a check (for example, `QC-2026-0003`) to review the linked product, transfer/picking reference, lot, and inspection instructions, then click **Pass** or **Fail** to record the inspection outcome.
+3. For a check of type *Measure*, enter the measured value and click **Check Measurement**. The tolerance decides the outcome, so **Pass** is not offered. Only an inventory manager can change the type or tolerance that a control point prescribes.
 
 ![Quality Checks lists every scheduled and completed warehouse inspection together with its product, team, and status.](../assets/user-manual/inventory/quality-checks.webp)
 

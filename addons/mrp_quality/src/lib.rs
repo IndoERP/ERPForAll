@@ -181,17 +181,6 @@ impl ProductionCheck {
         }
         sup.call(tx, this.as_records(), ()).await
     }
-    #[method(override)]
-    async fn do_pass(this: &RecordSet<Check>, tx: &mut Transaction, sup: Super) -> Result<()> {
-        if let Some(state) = inspection_state(this.as_records(), tx).await?
-            && state.measure
-        {
-            return Err(Error::user(
-                "Record the measurement and evaluate its tolerance.",
-            ));
-        }
-        sup.call(tx, this.as_records(), ()).await
-    }
     #[method]
     #[rpc(effect=write)]
     async fn action_mrp_retest(
@@ -245,16 +234,14 @@ impl ProductionCheck {
 struct CheckState {
     template: bool,
     completed: bool,
-    measure: bool,
 }
 async fn inspection_state(r: &Records, tx: &mut Transaction) -> Result<Option<CheckState>> {
-    let rows=tx.query("SELECT bool_or(COALESCE(mrp_lot_template,false)),bool_or(quality_state<>'none'),bool_or(test_type='measure') FROM quality_check WHERE id=ANY($1) AND mrp_production_id IS NOT NULL HAVING count(*)>0",&[&r.ids()]).await?;
+    let rows=tx.query("SELECT bool_or(COALESCE(mrp_lot_template,false)),bool_or(quality_state<>'none') FROM quality_check WHERE id=ANY($1) AND mrp_production_id IS NOT NULL HAVING count(*)>0",&[&r.ids()]).await?;
     rows.first()
         .map(|row| {
             Ok(CheckState {
                 template: row.try_get(0).map_err(db)?,
                 completed: row.try_get(1).map_err(db)?,
-                measure: row.try_get(2).map_err(db)?,
             })
         })
         .transpose()
