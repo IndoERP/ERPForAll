@@ -353,9 +353,12 @@ impl CrmLead {
         }
         let team = match context_id(env, "team_id") {
             Some(id) => Some(id),
-            None => pipeline::default_team(env, tx, company).await?,
+            None => pipeline::default_team(env, tx, company, None).await?,
         };
+        // The form saves its defaults like entered values, and a team on a new lead limits the
+        // assignment rules to that team. So a lead shows no team until one is chosen or assigned.
         if wants("team_id")
+            && env.context().get("default_kind") == Some(Value::str("opportunity"))
             && let Some(id) = team
         {
             vals.entry("team_id".into()).or_insert(Value::Int(id));
@@ -446,28 +449,44 @@ impl CrmLead {
                         "Ask a sales manager to assign a lead to another salesperson.",
                     ));
                 }
+                let requested = vals.get("team_id").cloned();
                 if !direct {
                     routing::route_new(env, tx, vals).await?;
                 }
+                let routed = vals.get("team_id") != requested.as_ref();
                 // A lead without an assignee stays in its queue. The base ORM's second
                 // default_get must not replace the intake decision with a form default.
                 if !vals.contains("user_id") {
                     vals.insert("user_id".into(), Cell::Null);
                 }
+                // An empty team on the lead form is no choice either: the salesperson's team, or
+                // the one of the submitter, takes what no rule matches.
                 if !vals.contains("team_id")
-                    && let Some(team) = pipeline::default_team(env, tx, company).await?
+                    || (!direct && vals.get("team_id") == Some(&Cell::Null))
                 {
-                    vals.insert("team_id".into(), Cell::Id(team));
+                    let seller = selected_id(vals, env, "user_id");
+                    if let Some(team) = pipeline::default_team(env, tx, company, seller).await? {
+                        vals.insert("team_id".into(), Cell::Id(team));
+                        routing::apply_member(env, tx, None, vals).await?;
+                    }
                 }
                 let team = selected_id(vals, env, "team_id");
-                let pipe = match selected_id(vals, env, "pipeline_id") {
-                    Some(id) => id,
-                    None => pipeline::default_pipeline(env, tx, company, team, None).await?,
+                let selected = selected_id(vals, env, "pipeline_id");
+                let pipe = match selected {
+                    Some(id) if !routed => id,
+                    _ => pipeline::default_pipeline(env, tx, company, team, selected).await?,
                 };
                 vals.insert("pipeline_id".into(), Cell::Id(pipe));
+                // The team of the rule may not use the pipeline that the form proposed. Its own
+                // pipeline then brings its stage, as a change of the pipeline on the form does.
+                let moved = selected.is_some_and(|id| id != pipe);
+                if moved {
+                    vals.remove("probability");
+                    vals.remove("forecast_category");
+                }
                 let stage = match selected_id(vals, env, "stage_id") {
-                    Some(id) => id,
-                    None => pipeline::first_stage(env, tx, pipe).await?,
+                    Some(id) if !moved => id,
+                    _ => pipeline::first_stage(env, tx, pipe).await?,
                 };
                 vals.insert("stage_id".into(), Cell::Id(stage));
                 vals.insert("stage_since".into(), Cell::DateTime(now));

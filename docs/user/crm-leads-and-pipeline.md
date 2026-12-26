@@ -63,7 +63,7 @@ When `sale_crm` is installed, salespeople convert active opportunities directly 
 <a id="rules-and-reporting"></a>
 ## Assignment Rules, Quotas, and CRM Reporting
 
-* **Assignment and Scoring Rules** (**CRM → Configuration → Assignment and Scoring Rules**): Define ordered rules matching **Lead Source** and **Region** to assign leads automatically to a **Sales Team** and award **Score Points**.
+* **Assignment and Scoring Rules** (**CRM → Configuration → Assignment and Scoring Rules**): Define ordered rules matching **Lead Source** and **Region** to assign leads automatically to a **Sales Team** and award **Score Points**. A rule applies to a lead without a **Sales Team** and salesperson; a lead that names a team is assigned only by the rules of that team.
 * **Pipelines, Stages & Quotas** (**CRM → Configuration**): Customize **Pipelines**, **Stages**, **Sales Teams**, and periodic **Sales Quotas**.
 * **CRM Reporting** (**CRM → Reporting**): Monitor commercial execution through **Sales Forecast**, **Quota Attainment**, **Pipeline Analysis**, **Sales Conversion**, **Lost Opportunities**, **Time in Stage**, and **Forecast Changes**.
 
@@ -72,5 +72,5 @@ When `sale_crm` is installed, salespeople convert active opportunities directly 
 <a id="troubleshooting"></a>
 ## Troubleshooting CRM Workflows
 
-* **Lead Not Assigned Automatically**: Open **CRM → Configuration → Assignment and Scoring Rules**, confirm the rule is **Active**, and check its **Sequence**, **Match Lead Source**, and **Match Region** values.
+* **Lead Not Assigned Automatically**: Open **CRM → Configuration → Assignment and Scoring Rules**, confirm the rule is **Active**, and check its **Sequence**, **Match Lead Source**, and **Match Region** values. A lead that was created with a **Salesperson** or another **Sales Team** keeps them.
 * **CRM Menu Missing**: Verify the `crm` (and `sale_crm`) addons are installed and that your user account holds at least the **Salesperson** role under **Settings → Users & Companies → Users**.
