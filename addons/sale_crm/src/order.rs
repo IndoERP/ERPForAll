@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{SaleOrder, open_record};
 use erp_sdk::Operation;
@@ -41,7 +41,7 @@ impl SalesOpportunity {
             .browse_ids(links.iter().flatten().copied())
             .filtered_access(tx, Operation::Read)
             .await?;
-        let ids: std::collections::BTreeSet<_> = visible.rec_ids().iter().copied().collect();
+        let ids: BTreeSet<_> = visible.rec_ids().iter().copied().collect();
         for (i, id) in links.into_iter().enumerate() {
             out.set(
                 i,
@@ -108,6 +108,27 @@ impl SalesOpportunity {
     ) -> Result<Records> {
         for row in &values {
             crate::booking::refuse_override(row, this.env().context())?;
+        }
+        // The caller's own right on the deal comes first: the rules of the link would tell
+        // whose deal it is and whether it was lost.
+        let default = match this.env().context().get("default_opportunity_id") {
+            Some(Value::Int(id)) => Some(id),
+            _ => None,
+        };
+        let deals: BTreeSet<i64> = values
+            .iter()
+            .filter_map(|row| match row.get("opportunity_id") {
+                Some(Cell::Id(id)) => Some(*id),
+                Some(_) => None,
+                None => default,
+            })
+            .collect();
+        if !deals.is_empty() {
+            this.env()
+                .records("crm.lead")?
+                .browse(deals)?
+                .check_access(tx, Operation::Write)
+                .await?;
         }
         let orders: Records = sup.call(tx, this.as_records(), (values,)).await?;
         let leads = orders.related(tx, "opportunity_id").await?;

@@ -373,6 +373,17 @@ fn a_salesperson_finishes_quotations_after_their_deals_moved_to_a_colleague() {
             .iter()
             .map(|(lead, order)| (lead.int().unwrap(), order.int().unwrap()))
             .collect();
+        let (lead, _) = quoted_deal(&mut setup, &world, "Lost", owner, team).await;
+        let _: () = lead
+            .call(&mut setup, "action_lose", ("No answer".to_owned(),))
+            .await
+            .unwrap();
+        let lost = lead.int().unwrap();
+        let prospect = partner(
+            &mut setup,
+            RawVals::new().set_cell("name", Cell::Str("Own prospect".into())),
+        )
+        .await;
         setup.commit().await.unwrap();
         drop(setup);
 
@@ -435,6 +446,17 @@ fn a_salesperson_finishes_quotations_after_their_deals_moved_to_a_colleague() {
             .await
             .unwrap_err();
         assert_eq!(created.kind().http_status(), 403);
+        // Nor does a wrong customer or a lost deal tell anything about it.
+        for deal in [deals[1].0, lost] {
+            let vals = RawVals::new()
+                .set_cell("partner_id", Cell::Id(prospect))
+                .set_cell("opportunity_id", Cell::Id(deal));
+            let refused = tx
+                .savepoint(async |tx| orders.create(tx, vec![vals]).await)
+                .await
+                .unwrap_err();
+            assert_eq!(refused.kind().http_status(), 403, "{refused}");
+        }
 
         let cancelled = orders.browse([deals[2].1]).unwrap();
         act(&mut tx, &cancelled, "action_cancel").await.unwrap();
