@@ -126,7 +126,7 @@ async fn create(tx: &mut Transaction, model: &str, values: RawVals) -> Records {
         .unwrap()
         .create(tx, vec![values])
         .await
-        .unwrap()
+        .unwrap_or_else(|error| panic!("Could not create {model}: {error}"))
 }
 #[test]
 fn flat_reconciliation_matrix_never_offers_unfold_on_install_or_upgrade() {

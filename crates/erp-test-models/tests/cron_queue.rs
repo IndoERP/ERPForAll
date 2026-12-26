@@ -1031,7 +1031,12 @@ async fn administrators_are_notified_of_a_cron_that_keeps_failing() {
         )
         .await;
         let expected = format!("user_notification|t|t|t|1|admin,owner|{said}");
-        assert!(message.starts_with(&expected), "{message}");
+        assert!(
+            message.starts_with(&expected),
+            "failure count {count}, job state {}, result {}, message {message}",
+            job(&h, id, "state").await,
+            job(&h, id, "coalesce(last_error_code,'')").await
+        );
     }
     assert_eq!(job(&h, id, "state").await, "held");
 }
