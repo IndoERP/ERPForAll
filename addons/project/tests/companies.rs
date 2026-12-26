@@ -11,6 +11,7 @@
 
 mod support;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use erp_sdk::ValueMap;
@@ -331,6 +332,77 @@ async fn the_form_proposes_the_company_of_the_project() {
                 ]),
             )
             .await
+    // a line added on the Subtasks page of a task, or on the Tasks page of a milestone, starts
+    // with the project of the form; the form saves the line with the values it started with
+    for (file, list) in [
+        ("project_task_views.xml", "child_ids"),
+        ("project_milestone_views.xml", "task_ids"),
+    ] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("views")
+            .join(file);
+        let views = std::fs::read_to_string(path).unwrap();
+        assert!(
+            views.contains(&format!(
+                "<field name=\"{list}\" context=\"{{'default_project_id': project_id}}\"/>"
+            )),
+            "{file}: {list}"
+        );
+    }
+    for (project, expected) in [(project, Cell::Id(north)), (shared, Cell::Null)] {
+        let parent = task(
+            &mut tx,
+            task_vals("Parent").set_cell("project_id", Cell::Id(project)),
+        )
+        .await;
+        let line = tasks(&tx).with_context([
+            ("allowed_company_ids", current.clone()),
+            ("default_project_id", Value::Int(project)),
+        ]);
+        let mut values = line
+            .default_get(&mut tx, &["project_id", "company_id"])
+            .await
+            .unwrap();
+        assert_eq!(values.get("project_id"), Some(&Value::Int(project)));
+        values.insert("name".into(), Value::str("Subtask"));
+        let command = Value::list([Value::Int(0), Value::Int(0), Value::Map(Arc::new(values))]);
+        tasks(&tx)
+            .browse([parent])
+            .unwrap()
+            .web_call(
+                &mut tx,
+                "web_save",
+                &obj([
+                    ("vals", obj([("child_ids", Value::list([command]))])),
+                    ("specification", obj([])),
+                ]),
+            )
+            .await
+            .unwrap();
+        let children = tasks(&tx)
+            .browse([parent])
+            .unwrap()
+            .related(&mut tx, "child_ids")
+            .await
+            .unwrap();
+        assert_eq!(children.ids().len(), 1);
+        let child = children.ids()[0];
+        for (field, expected) in [
+            ("project_id", Cell::Id(project)),
+            ("company_id", expected),
+            (
+                "stage_id",
+                Cell::Id(stage_ids_of(&mut tx, project).await[0]),
+            ),
+        ] {
+            assert_eq!(
+                cell(&mut tx, "project.task", child, field).await,
+                expected,
+                "{field} of the subtask in project {project}"
+            );
+        }
+    }
+
             .unwrap();
         let Ok(Value::Map(value)) = result.dict().unwrap().get("value") else {
             panic!("onchange value is not a map: {result:?}");

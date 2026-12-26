@@ -141,7 +141,7 @@
               <field name="description" widget="html"/>
             </page>
             <page name="subtasks" string="Subtasks">
-              <field name="child_ids"/>
+              <field name="child_ids" context="{'default_project_id': project_id}"/>
             </page>
             <page name="dependencies" string="Blocked By">
               <field name="depend_on_ids"/>

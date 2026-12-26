@@ -47,7 +47,7 @@ deadlock rather than fail at once; the retry is the same.
 
 Project imports can start with an empty board by passing the boolean request context option `project_skip_default_stages`.
 """
-version = "1.4.0"
+version = "1.5.0"
 license = "MIT OR Apache-2.0"
 author = "ERPForAll"
 category = "Services/Project"
