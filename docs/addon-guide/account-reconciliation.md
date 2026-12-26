@@ -75,8 +75,8 @@ in the company currency. The 500,000 that is left on one item is the exchange di
 - The entry is dated on the later date of the two items. If that day is locked, by any lock date, the entry goes to the
   first open month, because nobody can choose its date.
 - The entry is matched with the item that keeps the rest, and the match of the two items points to it
-  (`exchange_move_id`). Removing one of these matches removes both, and posts the reversal of the entry on its own date.
-  The entry cannot be reversed by itself.
+  (`exchange_move_id`). Removing one of these matches removes both, and posts the reversal of the entry on its own date,
+  or in the first open month when the hard lock covers that date. The entry cannot be reversed by itself.
 - A partial settlement takes the same share of the company amount as of the foreign amount; the last one takes the
   exact rest.
 - An item can stay open in its own currency only: Rp 50 of an invoice is less than half a cent in dollar books. A
