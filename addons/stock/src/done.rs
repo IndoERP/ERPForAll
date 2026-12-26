@@ -643,15 +643,26 @@ async fn validate(records: &Records, tx: &mut Transaction) -> Result<Vec<i64>> {
         result?;
     }
 
-    // Propagate transfer consignment owner to lines that have no explicit owner set.
+    // Propagate transfer consignment owner to lines that have no explicit owner set. Goods that
+    // come back from outside go to the owner they left, when the original lines name only one.
     if !done_lines.is_empty() {
         let mut lines_by_owner = BTreeMap::<i64, Vec<i64>>::new();
         for row in tx
             .query(
-                "SELECT l.id::bigint, p.owner_id::bigint FROM stock_move_line l
-             JOIN stock_picking p ON l.picking_id=p.id
-             WHERE l.id=ANY($1) AND l.owner_id IS NULL AND p.owner_id IS NOT NULL",
-                &[&done_lines],
+                "SELECT id, owner FROM (
+             SELECT l.id::bigint, COALESCE(p.owner_id, (
+                    SELECT CASE WHEN count(DISTINCT o.owner_id)=1 AND bool_and(o.owner_id IS NOT NULL)
+                                THEN min(o.owner_id) END
+                      FROM stock_move_line o
+                     WHERE o.move_id=m.origin_returned_move_id AND o.membership='done'
+                       AND s.usage=ANY($2) AND (l.lot_id IS NULL OR o.lot_id=l.lot_id)
+                    ))::bigint AS owner
+               FROM stock_move_line l
+               JOIN stock_move m ON m.id=l.move_id
+               JOIN stock_location s ON s.id=l.location_id
+               JOIN stock_picking p ON l.picking_id=p.id
+              WHERE l.id=ANY($1) AND l.owner_id IS NULL) t WHERE owner IS NOT NULL",
+                &[&done_lines, &crate::quant_engine::BYPASS_USAGES.as_slice()],
             )
             .await?
         {
