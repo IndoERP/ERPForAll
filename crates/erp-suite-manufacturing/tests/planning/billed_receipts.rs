@@ -260,7 +260,8 @@ impl Buyer {
         self.hand_over(tx, self.operator).await;
     }
 
-    async fn settled(&self, tx: &mut Transaction, bill: &Records) {
+    /// The answer to a review that has nothing left to settle.
+    async fn settled(&self, tx: &mut Transaction, bill: &Records) -> String {
         let clearing = self.clearing_of(tx, bill).await;
         let nothing = tx
             .savepoint(async |tx| {
@@ -269,13 +270,13 @@ impl Buyer {
                     .await
             })
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(
-            nothing
-                .to_string()
-                .contains("no unsettled price difference"),
+            nothing.contains("no unsettled price difference"),
             "{nothing}"
         );
+        nothing
     }
 
     async fn balances(&self, tx: &mut Transaction, expected: [(&str, i64, i64); 4]) {
@@ -397,6 +398,8 @@ fn a_vendor_return_undoes_the_approved_price_difference_of_the_units_it_takes_ba
             )
             .await;
             b.settled(&mut tx, &bill).await;
+            // A return and a later receipt are requests of their own.
+            b.hand_over(&mut tx, b.operator).await;
         }
     });
 }
@@ -536,6 +539,17 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
         .int()
         .unwrap();
         let country = xid(&mut tx, "base", "id").await;
+        let group = create(
+            &mut tx,
+            "account.tax.group",
+            RawVals::new()
+                .set_cell("name", text("Purchase tax"))
+                .set_cell("country_id", Cell::Id(country))
+                .set_cell("company_id", Cell::Id(b.f.company)),
+        )
+        .await
+        .int()
+        .unwrap();
         // The distribution lines of a new tax have no account.
         let tax = create(
             &mut tx,
@@ -546,6 +560,7 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
                 .set_cell("amount", Cell::Decimal(11.into()))
                 .set_cell("type_tax_use", text("purchase"))
                 .set_cell("country_id", Cell::Id(country))
+                .set_cell("tax_group_id", Cell::Id(group))
                 .set_cell("company_id", Cell::Id(b.f.company)),
         )
         .await
@@ -595,13 +610,8 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
         )
         .await;
 
-        let hint = b
-            .clearing_of(&mut tx, &bill)
-            .await
-            .call::<_, Value>(&mut tx, "action_review_difference", ())
-            .await
-            .unwrap_err();
-        assert!(hint.to_string().contains("landed cost"), "{hint}");
+        let hint = b.settled(&mut tx, &bill).await;
+        assert!(hint.contains("landed cost"), "{hint}");
 
         // Four units go back, then the rest with the service.
         for (units, services, stock, goods_tax, service_cost) in
@@ -821,6 +831,15 @@ fn goods_moved_before_the_book_started_return_at_their_present_cost() {
 
         // Thirteen units are on hand when the book starts, at another cost than they were bought for.
         b.travel(&mut tx, "Pacific/Kiritimati").await;
+        // The two zones are 25 hours apart: keep the local day of the movements.
+        tx.execute(
+            "UPDATE stock_move_line SET done_at=done_at-interval '25 hours'
+             WHERE company_id=$1 AND done_at IS NOT NULL",
+            &[&b.f.company],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
         let start = create(
             &mut tx,
             "stock.cost.adjustment",
