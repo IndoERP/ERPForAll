@@ -159,10 +159,16 @@ sequences and date ranges. They cannot delete either. Other internal users retai
    and leaves the unused PostgreSQL object with its owner.
 4. For yearly or monthly resets, enable date ranges and include year and, for monthly resets, month
    in the format. A range's dates are inclusive and cannot overlap. Existing ranges keep their dates
-   and counters. New automatic ranges use the parent next number as their seed. Use `%(range_year)s`
-   or `%(range_month)s` for the start of a custom range.
+   and counters. The next number then becomes the **First number of a new period**. Enabling date
+   ranges on a series in use gives the current period a range that goes on from the next number, and
+   later periods start at 1. If the format already named the year, earlier periods get such a range
+   too, because a late document could otherwise take a number that exists. A series that got its
+   ranges in an earlier version keeps its old number as the first one: set it to 1. This counts from
+   the next period without a range. Use `%(range_year)s` or `%(range_month)s` for the start of a
+   custom range.
+5. When you disable date ranges, the series goes on from the highest number of its ranges.
 
-Editing a counter cannot move it backwards. A format change checks the next reference against
+Editing a counter cannot move it backwards; only the first number of a new period can be lowered. A format change checks the next reference against
 existing documents in the sequence scope, including archived documents. A save that would reuse
 an existing reference fails. Earlier documents keep their names. Runtime configuration changes leave
 the actor, time, old and new values in the Settings audit under `base.sequence.<id>` or
