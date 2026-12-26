@@ -961,7 +961,13 @@ fn purchase_reports_count_an_order_on_the_day_of_the_reader() {
         // the orders of 10 March ordered 8
         for (zone, february, march) in [("UTC", "11", "8"), ("Asia/Jakarta", "0", "19")] {
             let env = env.with_context([("tz", Value::Str(zone.into()))]);
-            for report in [f.purchases, f.purchases_by_product] {
+            for (report, line) in [
+                (f.purchases, partner_suffix(f.vendor)),
+                (
+                    f.purchases_by_product,
+                    format!("group:product_id~product.product~{}", f.bolt),
+                ),
+            ] {
                 for (from, to, ordered) in [
                     ("2026-02-01", "2026-02-28", february),
                     ("2026-03-01", "2026-03-31", march),
@@ -970,15 +976,8 @@ fn purchase_reports_count_an_order_on_the_day_of_the_reader() {
                     opts["date"] = json!({"mode":"range","preset":"custom","from":from,"to":to});
                     let answer = runtime::report_lines(&env, &mut tx, &opts).await.unwrap();
                     let column = column(&opts, "ordered");
-                    let counted: Decimal = lines(&answer)
-                        .iter()
-                        .filter(|line| {
-                            let id = line["id"].as_str().unwrap();
-                            id.ends_with(&partner_suffix(f.vendor))
-                                || id.ends_with(&format!("product.product~{}", f.bolt))
-                        })
-                        .map(|line| amount(line, column))
-                        .sum();
+                    let counted = ends_with(&lines(&answer), &line)
+                        .map_or(Decimal::ZERO, |line| amount(&line, column));
                     assert_eq!(counted, dec(ordered), "{report} {zone} {from}");
                 }
             }
