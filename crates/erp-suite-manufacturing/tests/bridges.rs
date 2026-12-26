@@ -268,25 +268,7 @@ async fn coating(db: &erp_testkit::TestDb, bootstrap: &erp_orm::Orm) -> Coating 
         .unwrap();
     let company = xid(&mut setup, "base", "main_company").await;
     let admin = ensure_admin(&mut setup, company).await;
-    let internal = xid(&mut setup, "base", "group_user").await;
-    let locations = xid(&mut setup, "stock", "group_stock_multi_locations").await;
-    setup
-        .env()
-        .records("res.groups")
-        .unwrap()
-        .browse([internal])
-        .unwrap()
-        .write(
-            &mut setup,
-            RawVals::new().set_commands(
-                "implied_ids",
-                [erp_orm::Command::link(
-                    erp_fields::RecId::from_real(locations).unwrap(),
-                )],
-            ),
-        )
-        .await
-        .unwrap();
+    enable(&mut setup, "group_stock_multi_locations").await;
     let wh = setup
         .query(
             "SELECT id,view_location_id,lot_stock_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
