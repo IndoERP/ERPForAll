@@ -404,7 +404,8 @@
               <field name="acquisition_line_ids" readonly="1" invisible="not acquisition_line_ids"/>
               <field name="acquisition_date" readonly="state != 'draft'"/>
               <field name="original_value" readonly="state != 'draft'" invisible="asset_type == 'cip'"/>
-              <field name="opening_depreciation" readonly="1" invisible="not opening_depreciation"/>
+              <field name="opening_depreciation" readonly="state != 'draft'" invisible="asset_type == 'cip' or method == 'none' or (state != 'draft' and not opening_depreciation)"/>
+              <field name="first_depreciation_date" readonly="state != 'draft'" invisible="asset_type == 'cip' or method == 'none' or not opening_depreciation"/>
               <field name="salvage_value" readonly="state != 'draft'" invisible="asset_type == 'cip'"/>
               <field name="cip_accumulated_amount" readonly="1" invisible="asset_type != 'cip'"/>
               <field name="cip_settled_amount" readonly="1" invisible="asset_type != 'cip'"/>

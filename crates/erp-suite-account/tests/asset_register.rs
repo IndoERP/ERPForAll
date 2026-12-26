@@ -1248,3 +1248,56 @@ async fn installments(tx: &mut Transaction, asset: i64) -> Vec<(Date, Decimal)> 
     .map(|row| (row.get(0), row.get(1)))
     .collect()
 }
+
+#[test]
+fn a_draft_opening_balance_skips_the_periods_already_booked() {
+    big_stack(draft_opening);
+}
+
+async fn draft_opening() {
+    let fx = installed().await;
+    let company = fx.company;
+    let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+    let l = ledger_accounts(&mut tx, company).await;
+    entry(
+        &mut tx, company, l.journal, d(2024, 1, 1),
+        &[(l.fixed, "480"), (l.accum, "-120"), (l.bank, "-360")], None, true,
+    ).await;
+    let assets = tx.env().with_company(company).unwrap().records("account.asset").unwrap();
+    let vals = asset_vals(company, &l, "Vehicle", "480", d(2022, 1, 1))
+        .set_cell("method_number", Cell::Int(96))
+        .set_cell("method_period", Cell::Int(1))
+        .set_cell("opening_depreciation", Cell::Decimal(num("120")))
+        .set_cell("first_depreciation_date", Cell::Date(d(2024, 1, 1)));
+    for invalid in [
+        vals.clone().set_cell("opening_depreciation", Cell::Decimal(num("-5"))),
+        vals.clone().set_cell("opening_depreciation", Cell::Decimal(num("481"))),
+        vals.clone().set_cell("first_depreciation_date", Cell::Null),
+    ] {
+        let error = tx.savepoint(async |tx| assets.create(tx, vec![invalid]).await).await.unwrap_err();
+        assert!(error.message().contains("opening depreciation"), "{error}");
+    }
+    let asset = assets.create(&mut tx, vec![vals]).await.unwrap();
+    let id = asset.int().unwrap();
+    for action in ["action_compute_depreciation_board", "action_validate"] {
+        asset.call::<_, ()>(&mut tx, action, ()).await.unwrap();
+        let board = installments(&mut tx, id).await;
+        assert_eq!(board.len(), 72);
+        assert_eq!(board[0].0, d(2024, 1, 1));
+        assert_eq!(board[71].0, d(2029, 12, 1));
+        assert!(board.iter().all(|(_, amount)| *amount == num("5")));
+    }
+    assert_eq!(balance_of(&mut tx, l.accum).await, num("-120"));
+    assert!(tx.savepoint(async |tx| asset.write(tx, RawVals::new()
+        .set_cell("opening_depreciation", Cell::Decimal(num("124")))).await).await.is_err());
+    asset.call::<_, ()>(&mut tx, "action_post_next_depreciation", ()).await.unwrap();
+    assert_eq!(asset.cell(&mut tx, "value_residual").await.unwrap(), Cell::Decimal(num("355")));
+    asset.call::<_, ()>(&mut tx, "action_compute_depreciation_board", ()).await.unwrap();
+    let board = installments(&mut tx, id).await;
+    assert_eq!(board.len(), 72);
+    assert_eq!(board[1], (d(2024, 2, 1), num("5")));
+    assert_eq!(balance_of(&mut tx, l.accum).await, num("-125"));
+    tx.commit().await.unwrap();
+    let (total, _) = register(&fx, "2024-01-31").await;
+    assert_eq!(total, [num("480"), Decimal::ZERO, num("125"), num("355")]);
+}
