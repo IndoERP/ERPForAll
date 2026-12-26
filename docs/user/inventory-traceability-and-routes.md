@@ -38,7 +38,7 @@ Advanced warehouses require batch and serial traceability, shelf-life monitoring
 2. **Receive with Lot & Expiration**:
    * Open an incoming Receipt (**Inventory → Operations → Receipts**) and switch to the **Detailed Operations** tab.
    * Enter or select the **Lot/Serial Number** (for example, `LOT-UM-QA-01`), verify the auto-calculated **Expiration Date** or replace it with the date on the goods, enter the received **Quantity**, and click **Validate**.
-3. **Audit Lot Inventory**: Open **Inventory → Products → Lots/Serial Numbers** to view every active lot/serial, its current location, on-hand quantity, and expiration/alert dates. Outbound deliveries reserve tracked stock automatically using FIFO/removal strategies. When you correct the **Expiration Date** of a lot, its best-before, removal and alert dates follow.
+3. **Audit Lot Inventory**: Open **Inventory → Products → Lots/Serial Numbers** to view every active lot/serial, its current location, on-hand quantity, and expiration/alert dates. Outbound deliveries reserve tracked stock automatically using FIFO/removal strategies. They leave out expired lots, and a delivery with an expired lot is refused. Internal transfers, scrap and returns to a vendor can still move it. When you correct the **Expiration Date** of a lot, its best-before, removal and alert dates follow.
 
 ![Lots and Serial Numbers lists every tracked batch alongside its product, on-hand stock, and expiration dates.](../assets/user-manual/inventory/lots-serials.webp)
 
