@@ -1535,7 +1535,10 @@ impl AccountConsolidationRun {
                 .collect();
             if held.iter().map(|(_, _, amount)| *amount).sum::<Decimal>() > Decimal::ZERO {
                 eliminations.push((unit, capital, held));
-            } else {
+            } else if !investments
+                .iter()
+                .any(|((sub, _), (_, amount))| *sub == unit.company_id && !amount.is_zero())
+            {
                 uninvested.push((unit, capital));
             }
         }
@@ -1545,7 +1548,11 @@ impl AccountConsolidationRun {
                 .filter(|i| !full || uninvested[*i].0.method == "full")
                 .collect();
             match candidates.as_slice() {
-                [] => {}
+                [] => notes.push(format!(
+                    "An investment of {} ({}) has no partner and is not eliminated, which is right only for a company outside the group. Otherwise use the company that was bought as the partner of the investment entry.",
+                    company_name[&untagged.0],
+                    untagged.2.normalize()
+                )),
                 [only] => {
                     let (unit, capital) = uninvested.remove(*only);
                     eliminations.push((unit, capital, vec![untagged]));

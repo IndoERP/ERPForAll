@@ -606,6 +606,17 @@ async fn investments_are_eliminated_at_every_level_of_the_group() {
         notes.contains("The investment of Middle in Plant (300) is not eliminated"),
         "{notes}"
     );
+    // An investment without a partner is not taken for Plant, which Middle holds.
+    let (debit, credit) = (holding.investment, holding.cash);
+    book(&mut tx, &holding, debit, credit, None, "40").await;
+    call(&mut tx, &run, "action_execute_run").await;
+    // 40 without a partner, 300 of Middle and 100 in Venture, which is outside this group.
+    assert_items(&mut tx, &run, &[("1550", "440")]).await;
+    let notes = text_of(&mut tx, &run, "review_notes").await;
+    assert!(
+        notes.contains("An investment of Holding (40) has no partner"),
+        "{notes}"
+    );
 
     // Without a parent nobody holds the investments.
     let units = vec![unit(&holding, "full", "100"), unit(&middle, "full", "100")];
