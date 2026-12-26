@@ -40,6 +40,11 @@ fn every_cashier_serves_on_the_open_shift_of_the_register() {
     run(second_waiter);
 }
 
+#[test]
+fn a_check_refuses_items_that_need_a_lot_or_bundle_choices() {
+    run(unsellable_items);
+}
+
 /// Another cashier of the Jakarta company, who may not read a colleague's shift.
 async fn second_cashier(db: &TestDb, orm: &Orm, company: i64) -> i64 {
     let group = support::xid(db, "point_of_sale", "group_cashier").await;
@@ -294,6 +299,93 @@ async fn second_waiter() {
         .await
         .unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::Access, "{refused}");
+    tx.rollback().await.unwrap();
+}
+
+async fn unsellable_items() {
+    let (db, orm) = support::demo().await;
+    let config = support::xid(&db, "point_of_sale", "demo_register").await;
+    let coffee = support::xid(&db, "point_of_sale", "demo_coffee").await;
+    let company = support::xid(&db, "membership", "demo_operator").await;
+    let kitchen = support::xid(&db, "pos_restaurant", "demo_station_kitchen").await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let like = record(&tx, company, "product.product", coffee)
+        .related(&mut tx, "product_tmpl_id")
+        .await
+        .unwrap();
+    let mut products = Vec::new();
+    for (called, vals) in [
+        (
+            "Matured cheese",
+            RawVals::new().set_cell("tracking", Cell::Str("lot".into())),
+        ),
+        (
+            "Breakfast box",
+            RawVals::new()
+                .set_cell("is_prepacked_bundle", Cell::Bool(true))
+                .set_cell("bundle_returns", Cell::Str("whole".into())),
+        ),
+    ] {
+        let category = like.cell(&mut tx, "categ_id").await.unwrap();
+        let unit = like.cell(&mut tx, "uom_id").await.unwrap();
+        let template = like
+            .env()
+            .records("product.template")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    vals.set_cell("name", Cell::Str(called.into()))
+                        .set_cell("type", Cell::Str("consu".into()))
+                        .set_cell("is_storable", Cell::Bool(true))
+                        .set_cell("categ_id", category)
+                        .set_cell("uom_id", unit),
+                ],
+            )
+            .await
+            .unwrap();
+        let variant = template
+            .related(&mut tx, "product_variant_ids")
+            .await
+            .unwrap();
+        products.push(variant.int().unwrap());
+    }
+    record(&tx, company, "pos.config", config)
+        .write(
+            &mut tx,
+            RawVals::new().set_commands(
+                "product_ids",
+                products
+                    .iter()
+                    .map(|id| Command::link(RecId::from_real(*id).unwrap())),
+            ),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let shift = support::shift(&orm, config).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let session = record(&tx, company, "pos.session", shift);
+    let check = open(&mut tx, &session, "Guest", None).await;
+    for (product, reason) in products.iter().zip(["lot or serial numbers", "bundle"]) {
+        let item = json!({"product_id":product,"station_id":kitchen,"course":1,"qty":"1"});
+        let refused = check
+            .call::<_, Value>(&mut tx, "add_item_v1", (1i64, item.to_string()))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Validation, "{refused}");
+        assert!(refused.to_string().contains(reason), "{refused}");
+        assert!(refused.to_string().contains("Retail Terminal"), "{refused}");
+    }
+    // Ordinary stocked goods stay on the menu, and the refusals left the check as it was.
+    let _ = order(&mut tx, &check, coffee, kitchen, "1").await;
+    let lines = check.related(&mut tx, "line_ids").await.unwrap();
+    assert_eq!(
+        lines.cell(&mut tx, "product_id").await.unwrap(),
+        Cell::Id(coffee)
+    );
     tx.rollback().await.unwrap();
 }
 
