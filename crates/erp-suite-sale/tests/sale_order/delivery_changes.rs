@@ -1252,12 +1252,23 @@ fn a_discount_goes_with_the_goods_that_were_sent_and_kept() {
     use crate::discounts::{amount, bill, nothing_to_bill};
     run(async {
         let sale = Sale::confirmed("ship_only").await;
-        let mut tx = sale.inventory().await;
-        let env = tx.env().clone();
+        let mut tx = erp_testkit::begin_audited_fixture(&sale.installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let env = tx.env().with_company(sale.company).unwrap();
         crate::lines::invoice_chart(&mut tx, &env, sale.company).await;
+        let accounting = xmlid(&mut tx, "account", "group_account_user").await;
+        let user = sale.record(&tx, "res.users", sale.salesperson.get());
+        let role = RawVals::new().set_commands("group_ids", [Command::link(id(accounting))]);
+        write(&mut tx, &user, role).await.unwrap();
+        let unit = xmlid(&mut tx, "uom", "product_uom_unit").await;
         let goods = sale.record(&tx, "product.product", sale.goods);
         let policy = RawVals::new().set_cell("invoice_policy", Cell::Str("delivery".into()));
         write(&mut tx, &goods, policy).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = sale.sales().await;
         let order = sale.record(&tx, "sale.order", sale.order);
         let priced = |quantity: i64, price: i64| {
             RawVals::new()
@@ -1269,7 +1280,11 @@ fn a_discount_goes_with_the_goods_that_were_sent_and_kept() {
             "order_line",
             [
                 Command::update(id(sale.line), priced(4, 100)),
-                Command::create(priced(1, -40).set_cell("name", Cell::Str("Rebate".into()))),
+                Command::create(
+                    priced(1, -40)
+                        .set_cell("name", Cell::Str("Rebate".into()))
+                        .set_cell("product_uom_id", Cell::Id(unit)),
+                ),
             ],
         );
         write(&mut tx, &order, vals).await.unwrap();
@@ -1298,7 +1313,7 @@ fn a_discount_goes_with_the_goods_that_were_sent_and_kept() {
             if returned > 0 {
                 sale.take_back(sent, returned).await;
             }
-            let mut tx = sale.inventory().await;
+            let mut tx = sale.sales().await;
             let order = sale.record(&tx, "sale.order", sale.order);
             assert_eq!(text(&mut tx, &order, "invoice_status").await, "to invoice");
             let document = bill(&mut tx, &order).await;
