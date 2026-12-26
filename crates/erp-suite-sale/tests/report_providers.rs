@@ -940,11 +940,14 @@ fn purchase_reports_agree_on_confirmed_orders() {
 fn purchase_reports_count_an_order_on_the_day_of_the_reader() {
     run(async {
         let f = setup().await;
-        let mut tx = f.orm.begin(SUPERUSER_ID).await.unwrap();
+        // the request for 11, placed on that evening and then confirmed
+        let mut tx = erp_testkit::begin_audited_fixture(&f.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         tx.env()
             .records("purchase.order")
             .unwrap()
-            .browse([f.po_late])
+            .browse([f.po_draft])
             .unwrap()
             .write(
                 &mut tx,
@@ -952,10 +955,11 @@ fn purchase_reports_count_an_order_on_the_day_of_the_reader() {
             )
             .await
             .unwrap();
+        purchase_transition(&mut tx, f.company, f.po_draft, "button_confirm").await;
         tx.commit().await.unwrap();
         let (mut tx, env) = as_user(&f, f.buyer).await;
-        // po_late ordered 5 and po_future, of 10 March everywhere, 3
-        for (zone, february, march) in [("UTC", "5", "3"), ("Asia/Jakarta", "0", "8")] {
+        // the orders of 10 March ordered 8
+        for (zone, february, march) in [("UTC", "11", "8"), ("Asia/Jakarta", "0", "19")] {
             let env = env.with_context([("tz", Value::Str(zone.into()))]);
             for report in [f.purchases, f.purchases_by_product] {
                 for (from, to, ordered) in [
