@@ -74,7 +74,8 @@ impl PurchaseOrder {
     ///
     /// # Errors
     ///
-    /// Refuses multiple orders, an unauthorized order or item, nothing to bill or missing journal.
+    /// Refuses multiple orders, an unauthorized order or item, nothing to bill, only lines billed
+    /// above their bill control or a missing journal.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_create_vendor_bill(
@@ -87,11 +88,13 @@ impl PurchaseOrder {
     }
 
     /// Bill the quantity still to bill of each line: ordered or received, by the product's bill
-    /// control, less the quantities on active direct bills.
+    /// control, less the quantities on active direct bills. A line billed above its control waits
+    /// for its credit note; the other lines are billed meanwhile.
     ///
     /// # Errors
     ///
-    /// Refuses unapproved orders, unreadable source records and bills above the bill control.
+    /// Refuses unapproved orders, unreadable source records and orders with nothing left but
+    /// lines billed above their bill control.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_bill_remaining(
@@ -261,7 +264,7 @@ pub(super) async fn draft_or_open(
     if matches!(created.cell(tx, "amount_total").await?, Cell::Decimal(total) if total < Decimal::ZERO)
     {
         return Err(Error::user(
-            "A negative bill total requires a vendor credit note (a later release).",
+            "The items to bill add up to a negative total. Record it as a vendor credit note in Accounting, or bill it together with other items.",
         ));
     }
     link_items(tx, company, order_id, bill, &sources).await?;
@@ -276,7 +279,8 @@ pub(super) async fn draft_or_open(
 }
 
 /// One bill item per line with a positive quantity to bill, the quantity being the line's
-/// `qty_to_invoice`: the button and the order's billing status read the same number.
+/// `qty_to_invoice`: the button and the order's billing status read the same number. A line billed
+/// above its control is left for its credit note, unless nothing else is to bill.
 async fn billable_items(
     tx: &mut Transaction,
     env: &erp_sdk::Env,
@@ -309,6 +313,7 @@ async fn billable_items(
         &[
             "product_id",
             "qty_to_invoice",
+            "qty_invoiced",
             "uom_id",
             "name",
             "price_unit",
@@ -412,6 +417,15 @@ async fn billable_items(
         }
     }
     let quantities = lines.cells(tx, "qty_to_invoice").await?;
+    let billed = lines.cells(tx, "qty_invoiced").await?;
+    let credit_first = || {
+        Error::user(
+            "The vendor bills of this order exceed what their products' bill control allows (the \
+             ordered or the received quantity), or goods were returned. Correct the draft bill, or \
+             open the posted bill and choose Credit Note for the units above it.",
+        )
+    };
+    let mut over_billed = false;
     let mut items = Vec::new();
     let mut sources = Vec::new();
     for (index, id) in ids.into_iter().enumerate() {
@@ -421,11 +435,12 @@ async fn billable_items(
             ));
         };
         if remaining < Decimal::ZERO {
-            return Err(Error::user(
-                "One or more vendor bills exceed what their products' bill control allows (the \
-                 ordered or the received quantity), or goods were returned; a vendor credit note is \
-                 a later release. Review those items in Accounting before billing more goods.",
-            ));
+            // a line ordered below zero is a deduction, which a bill of the others may not leave out
+            if !matches!(billed.get(index), Some(Cell::Decimal(billed)) if *billed >= -remaining) {
+                return Err(credit_first());
+            }
+            over_billed = true;
+            continue;
         }
         if remaining.is_zero() {
             continue;
@@ -450,6 +465,9 @@ async fn billable_items(
         }
         items.push(Command::Create(item));
         sources.push(id);
+    }
+    if items.is_empty() && over_billed {
+        return Err(credit_first());
     }
     Ok((items, sources))
 }
