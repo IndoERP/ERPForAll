@@ -152,7 +152,7 @@ async fn setup(orm: &Orm, automatic: bool) -> Books {
 
 fn document(b: &Books, kind: &str, amount: i64) -> RawVals {
     let (journal, account) = match kind {
-        "in_invoice" | "in_refund" => (b.purchase, b.expense),
+        "in_invoice" | "in_refund" | "in_receipt" => (b.purchase, b.expense),
         _ => (b.journal, b.income),
     };
     RawVals::new()
@@ -1009,6 +1009,178 @@ async fn locked_month() {
         );
         assert_eq!(row[0].get::<_, bool>(1), approve);
         tx.rollback().await.unwrap();
+    }
+}
+
+async fn applies_when(orm: &Orm, company: i64, rule: &str) {
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
+    tx.execute(
+        "UPDATE ir_approval_policy SET applies_when=$2 WHERE company_id=$1",
+        &[&company, &rule],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// A receipt is a document type of its own. An amount rule without a document type also covers
+/// the entry of a payment, which is posted at once: the refusal says how to correct the rule.
+#[test]
+fn amount_rules_reach_receipts_and_explain_themselves_on_payments() {
+    big_stack(amount_rules);
+}
+
+async fn amount_rules() {
+    let (db, installed) = install("account_approvals").await;
+    let b = setup(&installed, false).await;
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let cash = account(&mut tx, b.company, "1010", "asset_cash").await;
+    let customers = account(&mut tx, b.company, "1220", "asset_receivable").await;
+    let env = tx.env().with_company(b.company).unwrap();
+    let mut ids = Vec::new();
+    for (model, values) in [
+        (
+            "account.journal",
+            RawVals::new()
+                .set_cell("name", text("Operating Bank"))
+                .set_cell("code", text("BNK"))
+                .set_cell("type", text("bank"))
+                .set_cell("company_id", Cell::Id(b.company))
+                .set_cell("default_account_id", Cell::Id(cash)),
+        ),
+        (
+            "account.payment.method",
+            RawVals::new()
+                .set_cell("name", text("Transfer"))
+                .set_cell("code", text("transfer"))
+                .set_cell("payment_type", text("inbound")),
+        ),
+    ] {
+        let record = env
+            .records(model)
+            .unwrap()
+            .create(&mut tx, vec![values])
+            .await
+            .unwrap();
+        ids.push(record.int().unwrap());
+    }
+    let line = env
+        .records("account.payment.method.line")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("journal_id", Cell::Id(ids[0]))
+                    .set_cell("payment_method_id", Cell::Id(ids[1]))
+                    .set_cell("payment_account_id", Cell::Id(cash)),
+            ],
+        )
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let orm = policy_orm(&db, &installed).await;
+
+    applies_when(
+        &installed,
+        b.company,
+        r#"[["move_type","=","in_receipt"],["company_amount",">=",50000000]]"#,
+    )
+    .await;
+    let mut tx = begin(&orm, b.accountant).await;
+    for (kind, amount, state) in [
+        ("in_receipt", 50_000_000, "draft"),
+        ("in_receipt", 49_999_999, "posted"),
+        ("in_invoice", 50_000_000, "posted"),
+    ] {
+        let doc = tx
+            .env()
+            .records("account.move")
+            .unwrap()
+            .create(&mut tx, vec![document(&b, kind, amount)])
+            .await
+            .unwrap();
+        submit(&mut tx, &doc).await.unwrap();
+        assert_eq!(
+            doc.cell(&mut tx, "state").await.unwrap(),
+            text(state),
+            "{kind} {amount}"
+        );
+        if state == "draft" {
+            assert_eq!(request(&mut tx, doc.int().unwrap()).await.1, "pending");
+        }
+    }
+    let payment = tx
+        .env()
+        .records("account.payment")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("company_id", Cell::Id(b.company))
+                    .set_cell("partner_id", Cell::Id(b.partner))
+                    .set_cell("amount", Cell::Decimal(Decimal::from(15_000_000)))
+                    .set_cell("journal_id", Cell::Id(ids[0]))
+                    .set_cell("date", Cell::Date(day()))
+                    .set_cell("payment_type", text("inbound"))
+                    .set_cell("partner_type", text("customer"))
+                    .set_cell("payment_method_line_id", Cell::Id(line))
+                    .set_cell("destination_account_id", Cell::Id(customers)),
+            ],
+        )
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    for (rule, paid) in [
+        (r#"[["company_amount",">=",10000000]]"#, false),
+        (
+            r#"[["move_type","=","in_invoice"],["company_amount",">=",10000000]]"#,
+            true,
+        ),
+    ] {
+        applies_when(&installed, b.company, rule).await;
+        let mut tx = begin(&orm, b.accountant).await;
+        let doc = tx
+            .env()
+            .records("account.payment")
+            .unwrap()
+            .browse([payment])
+            .unwrap();
+        let result = tx
+            .savepoint(async |tx| doc.call::<_, ()>(tx, "action_post", ()).await)
+            .await;
+        if paid {
+            result.unwrap();
+            assert_eq!(doc.cell(&mut tx, "state").await.unwrap(), text("paid"));
+        } else {
+            let error = result.unwrap_err();
+            for hint in ["approval workflow", "Document type"] {
+                assert!(error.message().contains(hint), "{error}");
+            }
+            assert_eq!(doc.cell(&mut tx, "state").await.unwrap(), text("draft"));
+            assert!(
+                tx.query(
+                    "SELECT 1 FROM account_move WHERE origin_payment_id=$1",
+                    &[&payment]
+                )
+                .await
+                .unwrap()
+                .is_empty()
+            );
+        }
+        tx.commit().await.unwrap();
     }
 }
 

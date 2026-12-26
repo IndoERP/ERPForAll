@@ -147,7 +147,7 @@ async fn post_dimensional_entry(
         .set_cell("ref", Cell::Str(label.into()))
         .set_commands("line_ids", lines);
     let entry = svc.records("account.move")?.create(tx, vec![vals]).await?;
-    entry.call::<(), ()>(tx, "action_post", ()).await?;
+    entry.call::<(), ()>(tx, "_post_required", ()).await?;
     let id = entry.int()?;
     tx.flush().await?;
     if tx.query("SELECT id FROM account_move WHERE id=$1 AND company_id=$2 AND journal_id=$3 AND date=$4 AND state='posted'", &[&id,&company,&journal,&date]).await?.is_empty(){

@@ -69,6 +69,10 @@ pub const POSTED_MOVE_WRITABLE: [&str; 1] = ["ref"];
 /// price, discount, product, subtotals, taxes, amounts, accounts) is refused by the ORM.
 pub const POSTED_LINE_WRITABLE: [&str; 2] = ["name", "date_maturity"];
 
+/// An operation that creates and posts an entry in one step leaves no draft that somebody could
+/// submit for approval.
+const REVIEWED_ENTRY: &str = "An approval workflow for journal entries also covers the entry that this operation creates and posts at once, so nobody can review it. Ask an administrator to limit the workflow by Document type or Journal in its conditions.";
+
 #[methods(AccountMove, addon = "account")]
 impl AccountMove {
     /// Posts the draft entries: every check is collected and refused together, an entry dated in
@@ -96,15 +100,17 @@ impl AccountMove {
         }
         tx.savepoint(async |tx| {
             moves.call::<_, ()>(tx, "action_post", ()).await?;
-            if moves.cells(tx, "state").await?.iter().any(|state| {
-                !matches!(state, Cell::Str(value) if value.as_ref() == "posted")
-            }) {
-                return Err(Error::user(
-                    "This operation requires an immediately posted journal entry. Review the accounting workflow for this source.",
-                ));
+            if moves
+                .cells(tx, "state")
+                .await?
+                .iter()
+                .any(|state| !matches!(state, Cell::Str(value) if value.as_ref() == "posted"))
+            {
+                return Err(Error::user(REVIEWED_ENTRY));
             }
             Ok(())
-        }).await
+        })
+        .await
     }
 
     /// [`_post_required`](Self::_post_required) for an entry that takes its date from a source
@@ -597,9 +603,12 @@ async fn post_authorized(
                         entry.journal_code
                     )));
                 }
-                if !allow_pending || pairs.len() != 1 {
+                if !allow_pending {
+                    return Err(Error::user(REVIEWED_ENTRY));
+                }
+                if pairs.len() != 1 {
                     return Err(Error::user(
-                        "This entry requires approval. Submit it separately from its draft before posting.",
+                        "At least one of these entries requires approval. Post the entries one at a time: Post on its form submits an entry for approval.",
                     ));
                 }
                 return Ok(());
