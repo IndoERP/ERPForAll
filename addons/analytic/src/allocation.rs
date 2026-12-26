@@ -378,9 +378,22 @@ impl AccountCostAllocationRun {
             values.insert("date_to".to_owned(), Value::Date(today));
         }
         if names.iter().any(|n| n == "posting_date") && !values.contains_key("posting_date") {
-            values.insert("posting_date".to_owned(), Value::Date(today));
+            let end = values.get("date_to").cloned().unwrap_or(Value::Date(today));
+            values.insert("posting_date".to_owned(), end);
         }
         Ok(values)
+    }
+
+    #[onchange("date_to")]
+    async fn _onchange_period_end(
+        this: &RecordSet<AccountCostAllocationRun>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        let run = this.as_records();
+        if let end @ Cell::Date(_) = run.cell(tx, "date_to").await? {
+            run.write_base(tx, RawVals::new().set_cell("posting_date", end)).await?;
+        }
+        Ok(OnchangeResult::none())
     }
 
     #[method(override)]
@@ -406,6 +419,14 @@ impl AccountCostAllocationRun {
             return Err(Error::user(
                 "A new allocation run is a draft. Use Execute Allocation to post it.",
             ));
+        }
+        let mut vals_list = vals_list;
+        if !env.context().contains("default_posting_date") {
+            for vals in &mut vals_list {
+                if !vals.contains("posting_date") && let Some(Cell::Date(end)) = vals.get("date_to") {
+                    vals.insert("posting_date".into(), Cell::Date(*end));
+                }
+            }
         }
         sup.call(tx, this.as_records(), (vals_list,)).await
     }
@@ -542,6 +563,11 @@ async fn execute_run(
         .try_get::<_, Option<Date>>(4)
         .map_err(db)?
         .ok_or_else(|| Error::validation("Posting Date is required."))?;
+    if posting_date < date_from || posting_date > date_to {
+        return Err(Error::validation(
+            "Choose a Posting Date within the allocation period. The sender and receivers must be posted in the period being allocated.",
+        ));
+    }
     let run_name: Arc<str> = rrow
         .try_get::<_, Option<String>>(5)
         .map_err(db)?
@@ -654,14 +680,13 @@ async fn execute_run(
 
         check_secondary_allowed(tx, sender_id, posting_date).await?;
 
-        // In assessment mode, include secondary lines posted earlier in this same step-down run
-        // even when `posting_date` lies outside `[date_from, date_to]`.
+        // Assessment includes secondary lines posted by earlier steps in this period.
         let sender_rows=tx.query(
                 "SELECT ARRAY(SELECT d.account_id FROM account_analytic_line_dimension d WHERE d.line_id=f.id AND d.account_id<>$1 ORDER BY d.account_id) AS other_values, SUM(-f.amount)
                  FROM account_analytic_line f JOIN account_analytic_line_dimension sender ON sender.line_id=f.id AND sender.account_id=$1
-                 WHERE f.active AND f.company_id=$4 AND ((f.date BETWEEN $2 AND $3) OR ($6 AND f.allocation_run_id=$5))
-                 AND ($6 OR COALESCE(f.cost_kind,'primary')='primary') GROUP BY other_values ORDER BY other_values",
-                &[&sender_id,&date_from,&date_to,&run_company_id,&run_id,&(method!="distribution")]).await?;
+                 WHERE f.active AND f.company_id=$4 AND f.date BETWEEN $2 AND $3
+                 AND ($5 OR COALESCE(f.cost_kind,'primary')='primary') GROUP BY other_values ORDER BY other_values",
+                &[&sender_id,&date_from,&date_to,&run_company_id,&(method!="distribution")]).await?;
         let mut buckets = Vec::new();
         let mut sender_pool = Decimal::ZERO;
         for row in sender_rows {

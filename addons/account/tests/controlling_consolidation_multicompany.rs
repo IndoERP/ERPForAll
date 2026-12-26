@@ -709,7 +709,6 @@ async fn multicompany_cost_center_isolation_locks_and_skf_allocation() {
                 RawVals::new()
                     .set_cell("name", Cell::Str("June 2026 Allocation".into()))
                     .set_cell("cycle_id", Cell::Id(cycle))
-                    .set_cell("posting_date", Cell::Date(d(2026, 6, 30)))
                     .set_cell("date_from", Cell::Date(d(2026, 6, 1)))
                     .set_cell("date_to", Cell::Date(d(2026, 6, 30)))
                     .set_cell("company_id", Cell::Id(co_a)),
@@ -717,6 +716,13 @@ async fn multicompany_cost_center_isolation_locks_and_skf_allocation() {
         )
         .await
         .unwrap();
+    let period_end = Cell::Date(d(2026, 6, 30));
+    assert_eq!(run.cell(&mut tx, "posting_date").await.unwrap(), period_end);
+    run.write(&mut tx, RawVals::new().set_cell("posting_date", Cell::Date(d(2026, 7, 5)))).await.unwrap();
+    let error = run.call::<(), ()>(&mut tx, "action_execute_allocation", ()).await.unwrap_err();
+    assert!(error.message().contains("within the allocation period"), "{error}");
+    assert!(run.related(&mut tx, "line_ids").await.unwrap().is_empty());
+    run.write(&mut tx, RawVals::new().set_cell("posting_date", period_end)).await.unwrap();
     run.call::<(), ()>(&mut tx, "action_execute_allocation", ())
         .await
         .unwrap();
