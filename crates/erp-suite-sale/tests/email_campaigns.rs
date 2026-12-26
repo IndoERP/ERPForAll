@@ -209,6 +209,7 @@ impl World {
         let orm = report_access::policy_orm(&db, &installed)
             .await
             .rebuild(Arc::clone(&registry))
+            .impersonate_capability(&erp_security::principal::PRINCIPAL_IMPERSONATE)
             .generation_attachment(GenerationAttachment::new(Arc::clone(&registry), published))
             .generation_attachment(GenerationAttachment::new(
                 Arc::clone(&registry),
@@ -272,7 +273,22 @@ impl World {
         .unwrap()
     }
 
-    /// Email a contact of the second company from its chatter while the first one is current.
+    async fn customer(&self, company: i64) -> i64 {
+        let mut tx = self.office(&[company]).await;
+        let contact = create(
+            &mut tx,
+            "res.partner",
+            vec![vals(&[
+                ("name", Cell::Str("Customer".into())),
+                ("company_id", Cell::Id(company)),
+            ])],
+        )
+        .await[0];
+        tx.commit().await.unwrap();
+        contact
+    }
+
+    /// Email a contact from its chatter while the first company is current.
     /// Returns the delivery.
     async fn email(&self, contact: i64, subject: &str) -> i64 {
         let mut tx = self.office(&[self.company, self.second]).await;
@@ -967,18 +983,7 @@ fn consent_keeps_the_latest_decision_and_events_count_on_the_company_day() {
 fn the_sender_of_a_document_email_hears_that_it_did_not_arrive() {
     run(async {
         let world = World::new().await;
-        let mut tx = world.office(&[world.second]).await;
-        let contact = create(
-            &mut tx,
-            "res.partner",
-            vec![vals(&[
-                ("name", Cell::Str("Customer".into())),
-                ("company_id", Cell::Id(world.second)),
-            ])],
-        )
-        .await[0];
-        tx.commit().await.unwrap();
-        drop(tx);
+        let contact = world.customer(world.second).await;
 
         // Refused for good: one note for the sender, also after the same email failed again.
         world.relay(Mode::Refuse);
@@ -1090,5 +1095,70 @@ fn the_sender_of_a_document_email_hears_that_it_did_not_arrive() {
             assert_eq!((state.as_str(), notes.len()), ("failed", 3));
             assert_eq!(notes[2].0, world.admin);
         }
+
+        // The administrator sends a colleague's email again. The colleague is told of the document
+        // in the own company, and never of one in a company that is closed to the colleague.
+        world.relay(Mode::Refuse);
+        for (company, told) in [(world.company, 1), (world.second, 0)] {
+            let contact = world.customer(company).await;
+            let email = world.email(contact, "Offer 11").await;
+            let mut tx = world.begin(world.author).await;
+            tx.execute(
+                "UPDATE mail_message m SET create_uid=$2::bigint FROM mail_outgoing o
+                  WHERE o.id=$1::bigint AND m.id=o.message_id",
+                &[&email, &world.author],
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            drop(tx);
+            world.work().await;
+            let (state, notes) = world.told(email, contact).await;
+            assert_eq!((state.as_str(), notes.len()), ("failed", told), "{notes:?}");
+            assert!(notes.iter().all(|note| note.0 == world.author));
+        }
+
+        // The job stops for good when the sender lost the company of the document. The sender is
+        // still an active user, but neither hears of the closed document nor follows it.
+        world.relay(Mode::Accept);
+        let closed = world.customer(world.second).await;
+        let revoked = world.email(closed, "Offer 12").await;
+        let mut tx = erp_testkit::begin_audited_fixture(&world.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        open(&tx, "res.users", world.admin)
+            .write(
+                &mut tx,
+                RawVals::new().set_commands(
+                    "company_ids",
+                    [Command::unlink(RecId::from_real(world.second).unwrap())],
+                ),
+            )
+            .await
+            .unwrap();
+        tx.execute(
+            "DELETE FROM mail_followers WHERE res_model='res.partner' AND res_id=$1::bigint",
+            &[&closed],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        world.work().await;
+        let mut tx = erp_testkit::begin_audited_fixture(&world.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        erp_addon_mail::outgoing::recover_stopped(&mut tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(
+            world.told(revoked, closed).await,
+            ("failed".to_owned(), vec![])
+        );
+        const FOLLOWERS: &str = "SELECT count(*) FROM mail_followers WHERE res_model='res.partner' AND res_id=$1::bigint";
+        assert_eq!(world.count(FOLLOWERS, closed).await, 0);
+        assert!(world.sent().is_empty());
     });
 }

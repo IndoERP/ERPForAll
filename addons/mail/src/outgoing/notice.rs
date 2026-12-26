@@ -4,10 +4,12 @@
 use super::invalid_row;
 use crate::activity::ScheduleRequest;
 use erp_sdk::prelude::*;
+use erp_sdk::{ErrorKind, Operation};
 
 /// A stopped or revoked job never enters its handler again. A submission whose result was not
 /// stored must stay visible for human review, and its sender is told. Call it as the superuser in
-/// a transaction of its own; it locks a bounded window across serving nodes.
+/// a transaction of its own on the ORM that serves the documents; it locks a bounded window across
+/// serving nodes.
 ///
 /// # Errors
 /// The database's, and those of the notes that the caller must retry with its transaction.
@@ -46,10 +48,22 @@ pub async fn recover_stopped(tx: &mut Transaction) -> Result<()> {
 ///
 /// # Errors
 /// Only what the caller must retry with its transaction. The stored state stands without the
-/// note, for example when the sender may no longer open the document.
+/// note: an email that the relay accepted must never go back to a state that sends it again.
 pub(super) async fn tell_sender(tx: &mut Transaction, id: i64) -> Result<()> {
     match tx.savepoint(async |tx| note(tx, id).await).await {
-        Err(e) if e.retries_transaction() || e.kind() == erp_sdk::ErrorKind::Database => Err(e),
+        Err(e) if e.retries_transaction() || e.kind() == ErrorKind::Database => Err(e),
+        Err(e)
+            if !matches!(
+                e.kind(),
+                ErrorKind::Access
+                    | ErrorKind::Missing
+                    | ErrorKind::UserError
+                    | ErrorKind::Validation
+            ) =>
+        {
+            tracing::error!(target: "erp::mail::outgoing", delivery = id, kind = ?e.kind(), error = %e, "the sender was not told what became of an email");
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -113,7 +127,15 @@ async fn note(tx: &mut Transaction, id: i64) -> Result<()> {
         }
     }
     open.unlink(tx).await?;
-    if let Some(summary) = summary {
+    let Some(summary) = summary else {
+        return Ok(());
+    };
+    // The caller is the superuser or whoever sent the email again, so the rights of the sender in
+    // all own companies decide whether the document may still be named.
+    let own = env
+        .with_user(sender)
+        .with_context([("allowed_company_ids", Value::list([]))]);
+    if source.with_env(own).has_access(tx, Operation::Read).await? {
         let mut request = ScheduleRequest::new();
         request.summary = Some(summary.clone());
         request.note = Some(format!("{reason}\n{next}").trim_start().to_owned());
