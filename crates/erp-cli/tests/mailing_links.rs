@@ -122,6 +122,35 @@ fn recipients_unsubscribe_and_follow_links_that_carry_added_parameters() {
         assert_eq!(reply.status, 302, "{}", reply.body);
         assert_eq!(number("SELECT click_count::bigint FROM link_tracker"), 4);
 
+        // The campaign labels only what the link and its address leave open.
+        runtime
+            .block_on(native.client.batch_execute(
+                "WITH source AS (INSERT INTO utm_source(name,active) VALUES ('News',true) RETURNING id),
+                 label AS (INSERT INTO utm_campaign(name,active) VALUES ('Workshop',true),('Lebaran',true) RETURNING id,name),
+                 campaign AS (UPDATE mailing_mailing SET source_id=source.id,campaign_id=label.id
+                   FROM source,label WHERE label.name='Workshop')
+                 UPDATE link_tracker SET destination='https://shop.example.test/promo?utm_campaign=ramadan&size=1'",
+            ))
+            .unwrap();
+        let clicked = || {
+            let reply = get(&format!("/erp/mailing/c/{CLICK}"));
+            assert_eq!(reply.status, 302, "{}", reply.body);
+            header(&reply, "location").to_owned()
+        };
+        assert_eq!(
+            clicked(),
+            "https://shop.example.test/promo?utm_campaign=ramadan&size=1&utm_source=News"
+        );
+        runtime
+            .block_on(native.client.batch_execute(
+                "UPDATE link_tracker SET campaign_id=(SELECT id FROM utm_campaign WHERE name='Lebaran')",
+            ))
+            .unwrap();
+        assert_eq!(
+            clicked(),
+            "https://shop.example.test/promo?size=1&utm_source=News&utm_campaign=Lebaran"
+        );
+
         // Without `same-origin` a browser posts the page's own form with `Origin: null`.
         let path = format!("/erp/mailing/u/{OPT_OUT}?utm_id=7");
         let page = get(&path);
