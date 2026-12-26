@@ -133,6 +133,47 @@ pub(crate) struct Head {
     pub(crate) date_order: DateTime,
 }
 
+impl Head {
+    /// `amount` of the currency `from` in the order currency, at the rate of the order day.
+    pub(crate) async fn in_currency(
+        &self,
+        tx: &mut Transaction,
+        env: &Env,
+        amount: Decimal,
+        from: i64,
+    ) -> Result<Decimal> {
+        if from == self.currency || amount.is_zero() {
+            return Ok(amount);
+        }
+        convert(
+            &env.with_company(self.company)?,
+            tx,
+            amount,
+            rec(from)?,
+            rec(self.currency)?,
+            rec(self.company)?,
+            order_day(env, self.date_order)?,
+        )
+        .await
+    }
+
+    /// `amount` of the company currency in the order currency.
+    pub(crate) async fn company_amount(
+        &self,
+        tx: &mut Transaction,
+        env: &Env,
+        amount: Decimal,
+    ) -> Result<Decimal> {
+        let company = env
+            .with_company(self.company)?
+            .records("res.company")?
+            .browse([self.company])?;
+        let currency = id_of(&company.cell(tx, "currency_id").await?, "currency_id")?
+            .ok_or_else(|| Error::invariant(format!("company {} has no currency", self.company)))?;
+        self.in_currency(tx, env, amount, currency).await
+    }
+}
+
 /// The heads of `ids`, read as the caller (who reads the orders of the lines they change).
 pub(crate) async fn heads(
     tx: &mut Transaction,
@@ -203,15 +244,6 @@ pub(crate) async fn price_of(
 ) -> Result<Decimal> {
     let company_env = env.with_company(head.company)?;
     let record = company_env.records("product.product")?.browse([product])?;
-    let company_currency = id_of(
-        &company_env
-            .records("res.company")?
-            .browse([head.company])?
-            .cell(tx, "currency_id")
-            .await?,
-        "currency_id",
-    )?
-    .ok_or_else(|| Error::invariant(format!("company {} has no currency", head.company)))?;
     // a pricelist rule's minimum is in the product's unit: the line's quantity is converted first
     let product_unit = id_of(&record.cell(tx, "uom_id").await?, "uom_id")?
         .ok_or_else(|| Error::invariant(format!("product {product} has no unit")))?;
@@ -243,37 +275,13 @@ pub(crate) async fn price_of(
             )
             .await?;
             match pl_currency {
-                Some(pc) if pc != head.currency => {
-                    convert(
-                        &company_env,
-                        tx,
-                        raw,
-                        rec(pc)?,
-                        rec(head.currency)?,
-                        rec(head.company)?,
-                        order_day(env, head.date_order)?,
-                    )
-                    .await?
-                }
-                _ => raw,
+                Some(currency) => head.in_currency(tx, env, raw, currency).await?,
+                None => raw,
             }
         }
         None => {
             let list = number(&record.cell(tx, "lst_price").await?, "lst_price")?;
-            if company_currency == head.currency {
-                list
-            } else {
-                convert(
-                    &company_env,
-                    tx,
-                    list,
-                    rec(company_currency)?,
-                    rec(head.currency)?,
-                    rec(head.company)?,
-                    order_day(env, head.date_order)?,
-                )
-                .await?
-            }
+            head.company_amount(tx, env, list).await?
         }
     };
     let digits =

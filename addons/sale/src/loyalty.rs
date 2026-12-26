@@ -2,6 +2,8 @@
 //! Promotions, Loyalty Programs & Coupons (`loyalty.program`, `loyalty.rule`, `loyalty.reward`,
 //! `loyalty.card`, and `sale.loyalty.coupon.wizard`).
 
+use std::collections::BTreeSet;
+
 use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable};
 use erp_sdk::Operation;
 use erp_sdk::prelude::*;
@@ -516,22 +518,11 @@ impl SaleLoyaltyCouponWizard {
                         )));
                     }
                 };
-                let company_id = match order_rec.cell(tx, "company_id").await? {
-                    Cell::Id(id) => id,
-                    other => {
-                        return Err(Error::invariant(format!(
-                            "Sales order {order_id} has no valid company ({other:?})."
-                        )));
-                    }
-                };
-                let currency_id = match order_rec.cell(tx, "currency_id").await? {
-                    Cell::Id(id) => id,
-                    other => {
-                        return Err(Error::invariant(format!(
-                            "Sales order {order_id} has no valid currency ({other:?})."
-                        )));
-                    }
-                };
+                let head = crate::amounts::heads(tx, &env, &BTreeSet::from([order_id]))
+                    .await?
+                    .remove(&order_id)
+                    .ok_or_else(|| Error::invariant("The order was not read."))?;
+                let company_id = head.company;
                 let order_partner_id = match order_rec.cell(tx, "partner_id").await? {
                     Cell::Id(id) => Some(id),
                     Cell::Null => None,
@@ -618,7 +609,10 @@ impl SaleLoyaltyCouponWizard {
                             let mut first_min_amt = Decimal::ZERO;
                             for (idx, rr) in prog_rules.iter().enumerate() {
                                 let mq: Decimal = rr.try_get(0).map_err(db)?;
-                                let ma: Decimal = rr.try_get(1).map_err(db)?;
+                                // programs are set up in the company currency
+                                let ma = head
+                                    .company_amount(tx, &env, rr.try_get(1).map_err(db)?)
+                                    .await?;
                                 if idx == 0 {
                                     first_min_qty = mq;
                                     first_min_amt = ma;
@@ -656,7 +650,9 @@ impl SaleLoyaltyCouponWizard {
                         };
                         let pid: i64 = rrow.try_get(0).map_err(db)?;
                         let min_qty: Decimal = rrow.try_get(1).map_err(db)?;
-                        let min_amt: Decimal = rrow.try_get(2).map_err(db)?;
+                        let min_amt = head
+                            .company_amount(tx, &env, rrow.try_get(2).map_err(db)?)
+                            .await?;
                         let p_from: Option<Date> = rrow.try_get(3).map_err(db)?;
                         let p_to: Option<Date> = rrow.try_get(4).map_err(db)?;
                         if let Some(df) = p_from
@@ -697,10 +693,13 @@ impl SaleLoyaltyCouponWizard {
                 };
                 let desc: String = rw.try_get(0).map_err(db)?;
                 let mode: String = rw.try_get(1).map_err(db)?;
-                let disc_val: Decimal = rw.try_get(2).map_err(db)?;
+                let mut disc_val: Decimal = rw.try_get(2).map_err(db)?;
+                if mode == "per_order" {
+                    disc_val = head.company_amount(tx, &env, disc_val).await?;
+                }
                 let req_pts: Decimal = rw.try_get(3).map_err(db)?;
 
-                let cur_rec = RecId::from_real(currency_id)
+                let cur_rec = RecId::from_real(head.currency)
                     .ok_or_else(|| Error::invariant("Invalid order currency id."))?;
                 let rounding = RoundingTable::load(&env, tx, &[cur_rec]).await?;
                 let inc = rounding.get(cur_rec)?.increment();

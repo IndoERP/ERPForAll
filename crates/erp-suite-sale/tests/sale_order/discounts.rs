@@ -4,7 +4,7 @@
 
 use erp_fields::Decimal;
 
-use super::prices::{company_country, dec, tax};
+use super::prices::{company_country, dec, foreign_pricelist, tax};
 use super::*;
 
 const DISCOUNTS: &str = "sale.group_discount_per_so_line";
@@ -299,6 +299,41 @@ fn a_coupon_takes_the_taxes_of_the_goods() {
             }
             assert_eq!(lines, coupons);
             assert_eq!(totals(&mut tx, &order).await, expected.map(dec));
+        }
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
+fn a_coupon_in_company_currency_is_converted_for_a_foreign_order() {
+    run(async {
+        let (_db, orm) = cloned_sale().await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let world = world(&mut tx).await;
+        billing(&mut tx, &world).await;
+        let (_, _, pricelist) = foreign_pricelist(&mut tx, &world).await;
+        let desk = super::lines::product(&mut tx, "Desk", "consu", "order").await;
+        // 10 off from 100, in the company currency; the order currency is at 0.9
+        promotion(&mut tx, "TENNER", "per_order", "10", "100").await;
+        for code in ["TENNER", "CARD-TENNER"] {
+            for (price, enough) in [("89.99", false), ("90", true)] {
+                let order = order(
+                    &mut tx,
+                    &world,
+                    RawVals::new().set_cell("pricelist_id", Cell::Id(pricelist)),
+                )
+                .await;
+                line(&mut tx, &order, 1, price, &[], of(desk)).await;
+                let result = redeem(&mut tx, &order, code).await;
+                if !enough {
+                    refused(result, ErrorKind::UserError, "90");
+                    continue;
+                }
+                result.unwrap();
+                let coupon = reductions(&mut tx, &order).await.remove(0);
+                assert_eq!(amount(&mut tx, &coupon, "price_unit").await, dec("-9"));
+                assert_eq!(amount(&mut tx, &order, "amount_untaxed").await, dec("81"));
+            }
         }
         tx.rollback().await.unwrap();
     });
