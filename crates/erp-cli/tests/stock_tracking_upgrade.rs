@@ -884,6 +884,13 @@ fn upgrade_gives_packages_the_company_of_their_goods() {
         .await
         .unwrap();
         let transfer = reserve_four(&mut tx, places, product).await.ids()[0];
+        // The delivery reserves only loose units. Package keys sort before
+        // loose stock at the same location, so receive the pallets separately.
+        tx.commit().await.unwrap();
+        drop(tx);
+        drop(env);
+        let mut tx = orm.begin(erp_orm::SUPERUSER_ID).await.unwrap();
+        let env = tx.env();
         // name, position of its pallet in this list, company of its goods
         let mut packages: Vec<i64> = Vec::new();
         let mut contents = Vec::new();
