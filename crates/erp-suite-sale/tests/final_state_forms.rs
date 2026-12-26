@@ -27,6 +27,8 @@ mod order_units;
 mod product_eligibility;
 #[path = "final_state_forms/purchase_budget_billing.rs"]
 mod purchase_budget_billing;
+#[path = "final_state_forms/purchase_budget_control.rs"]
+mod purchase_budget_control;
 #[path = "final_state_forms/purchase_receipt.rs"]
 mod purchase_receipt;
 #[path = "final_state_forms/purchase_receipt_reduction.rs"]

@@ -200,8 +200,22 @@ async fn check_accounts(
     Ok(())
 }
 
-/// Resolve each variant once per company and side. Walk shared category ancestors in batches.
+/// The configured accounts, refused when one of them cannot be posted to.
 pub(crate) async fn product_accounts(
+    tx: &mut Transaction,
+    env: &Env,
+    company: i64,
+    sale: bool,
+    variants: &BTreeSet<i64>,
+) -> Result<BTreeMap<i64, i64>> {
+    let found = configured_accounts(tx, env, company, sale, variants).await?;
+    let env = env.with_company(company)?;
+    check_accounts(tx, &env, company, &found.values().copied().collect()).await?;
+    Ok(found)
+}
+
+/// Resolve each variant once per company and side. Walk shared category ancestors in batches.
+async fn configured_accounts(
     tx: &mut Transaction,
     env: &Env,
     company: i64,
@@ -268,8 +282,58 @@ pub(crate) async fn product_accounts(
             }
         }
     }
-    check_accounts(tx, &env, company, &result.values().copied().collect()).await?;
     Ok(result)
+}
+
+/// The account that a vendor bill of `company` will propose for each product, for budgets that
+/// must know it before the bill exists. A product without a known account is left out.
+///
+/// # Errors
+///
+/// Product, company or account access failure, an invalid company default, or a database error.
+pub async fn expected_bill_accounts(
+    tx: &mut Transaction,
+    env: &Env,
+    company: i64,
+    date: Date,
+    products: &BTreeSet<i64>,
+) -> Result<BTreeMap<i64, i64>> {
+    let mut found = configured_accounts(tx, env, company, false, products).await?;
+    if found.len() < products.len() {
+        // a buyer may not read journals; only the id of the default account is used
+        let env = env.with_company(company)?.sudo(true);
+        let document = Document {
+            company,
+            sale: false,
+            journal: crate::invoice::find_journal(tx, &env, company, "purchase", None).await?,
+            date: Some(date),
+        };
+        if let Some(account) = Fallbacks::default().get(tx, &env, document, true).await? {
+            for &product in products {
+                found.entry(product).or_insert(account);
+            }
+        }
+    }
+    if tx.registry().model("stock.posting.book").is_some() {
+        // The bill of a stock product clears its receipt. The cost becomes an expense on issue.
+        let ids: Vec<i64> = products.iter().copied().collect();
+        for row in tx
+            .query(
+                "SELECT p.id::int8 FROM product_product p JOIN product_template t ON t.id=p.product_tmpl_id
+                 WHERE p.id=ANY($1::int8[]) AND t.is_storable AND EXISTS (
+                     SELECT 1 FROM stock_posting_book b WHERE b.company_id=$2 AND b.purpose='primary' AND b.published
+                     AND $3::date <@ daterange(b.effective_from,b.effective_to,'[]'))",
+                &[&ids, &company, &date],
+            )
+            .await?
+        {
+            let product: i64 = row
+                .try_get(0)
+                .map_err(|e| Error::db(format!("The stock products could not be read: {e}")))?;
+            found.remove(&product);
+        }
+    }
+    Ok(found)
 }
 
 #[derive(Clone, Copy)]

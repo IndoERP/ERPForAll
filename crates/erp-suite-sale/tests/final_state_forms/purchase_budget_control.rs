@@ -1,0 +1,620 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Budgets see purchase orders and requests before their bills: with the account that the bill will
+//! use, and in the budget year of the request.
+use super::purchase_budget_billing::{document, set_finance_features};
+use super::{create, installed, run};
+use erp_sdk::SUPERUSER_ID;
+use erp_sdk::prelude::*;
+
+fn d(year: i32, month: u32, day: u32) -> Date {
+    Date::from_ymd(year, month, day).unwrap()
+}
+
+fn text(value: &str) -> Cell {
+    Cell::Str(value.into())
+}
+
+fn number(value: i64) -> Cell {
+    Cell::Decimal(value.into())
+}
+
+/// One company with two cost centers, a hard-stop budget profile and services that a bill posts to
+/// the account of their category, of the product itself, or outside every budget.
+struct Shop {
+    company: i64,
+    vendor: i64,
+    profile: i64,
+    /// Category account 6100.
+    consulting: i64,
+    /// Own account 6200, in the account group.
+    printing: i64,
+    /// Own account 6900.
+    travel: i64,
+    /// Own account 1700, a fixed asset.
+    machine: i64,
+    group: i64,
+    expense: i64,
+    centers: [i64; 2],
+    buyer: i64,
+}
+
+impl Shop {
+    fn env(&self, tx: &Transaction) -> Env {
+        tx.env().with_company(self.company).unwrap()
+    }
+}
+
+async fn external(tx: &mut Transaction, module: &str, name: &str) -> i64 {
+    tx.query(
+        "SELECT res_id::int8 FROM ir_model_data WHERE module=$1 AND name=$2",
+        &[&module, &name],
+    )
+    .await
+    .unwrap()[0]
+        .get(0)
+}
+
+async fn shop(tx: &mut Transaction) -> Shop {
+    set_finance_features(tx, true).await;
+    let company = external(tx, "base", "main_company").await;
+    let unit = external(tx, "uom", "product_uom_unit").await;
+    let env = tx.env().with_company(company).unwrap();
+    let mut accounts = Vec::new();
+    for (code, kind) in [
+        ("BC2100", "liability_payable"),
+        ("BC6100", "expense"),
+        ("BC6200", "expense"),
+        ("BC6900", "expense"),
+        ("BC1700", "asset_fixed"),
+    ] {
+        let vals = RawVals::new()
+            .set_cell("name", text(code))
+            .set_cell("code", text(code))
+            .set_cell("account_type", text(kind));
+        accounts.push(create(tx, &env, "account.account", vals).await.ids()[0]);
+    }
+    let journal = RawVals::new()
+        .set_cell("name", text("Budgeted bills"))
+        .set_cell("code", text("BCB"))
+        .set_cell("type", text("purchase"))
+        .set_cell("company_id", Cell::Id(company))
+        .set_cell("default_account_id", Cell::Id(accounts[3]));
+    create(tx, &env, "account.journal", journal).await;
+    env.records("res.company")
+        .unwrap()
+        .browse([company])
+        .unwrap()
+        .write(
+            tx,
+            RawVals::new()
+                .set_cell("allow_posted_reset", Cell::Bool(true))
+                .set_cell("tz", text("Asia/Jakarta")),
+        )
+        .await
+        .unwrap();
+    let parent = create(
+        tx,
+        &env,
+        "product.category",
+        RawVals::new()
+            .set_cell("name", text("Bought services"))
+            .set_cell("property_account_expense_categ_id", Cell::Id(accounts[1])),
+    )
+    .await
+    .ids()[0];
+    let category = create(
+        tx,
+        &env,
+        "product.category",
+        RawVals::new()
+            .set_cell("name", text("Advice"))
+            .set_cell("parent_id", Cell::Id(parent)),
+    )
+    .await
+    .ids()[0];
+    let mut products = Vec::new();
+    for (name, account) in [
+        ("Consulting", None),
+        ("Printing", Some(accounts[2])),
+        ("Travel", Some(accounts[3])),
+        ("Machine", Some(accounts[4])),
+    ] {
+        let mut vals = RawVals::new()
+            .set_cell("name", text(name))
+            .set_cell("type", text("service"))
+            .set_cell("categ_id", Cell::Id(category))
+            .set_cell("uom_id", Cell::Id(unit));
+        if let Some(account) = account {
+            vals = vals.set_cell("property_account_expense_id", Cell::Id(account));
+        }
+        products.push(create(tx, &env, "product.product", vals).await.ids()[0]);
+    }
+    let vendor = create(
+        tx,
+        &env,
+        "res.partner",
+        RawVals::new().set_cell("name", text("Budget vendor")),
+    )
+    .await
+    .ids()[0];
+    let plan = create(
+        tx,
+        &env,
+        "account.analytic.plan",
+        RawVals::new().set_cell("name", text("Departments")),
+    )
+    .await
+    .ids()[0];
+    let mut centers = [0; 2];
+    for (slot, code) in centers.iter_mut().zip(["BC-IT", "BC-HR"]) {
+        let vals = RawVals::new()
+            .set_cell("name", text(code))
+            .set_cell("code", text(code))
+            .set_cell("plan_id", Cell::Id(plan))
+            .set_cell("company_id", Cell::Id(company));
+        *slot = create(tx, &env, "account.analytic.account", vals)
+            .await
+            .ids()[0];
+    }
+    let profile = create(
+        tx,
+        &env,
+        "account.budget.profile",
+        RawVals::new()
+            .set_cell("name", text("Strict"))
+            .set_cell("code", text("BCSTOP"))
+            .set_cell("avc_mode", text("hard_stop"))
+            .set_cell("company_id", Cell::Id(company)),
+    )
+    .await
+    .ids()[0];
+    let group = create(
+        tx,
+        &env,
+        "account.budget.account.group",
+        RawVals::new()
+            .set_cell("name", text("Office costs"))
+            .set_cell("company_id", Cell::Id(company))
+            .set_commands(
+                "account_ids",
+                [Command::set([RecId::from_real(accounts[2]).unwrap()])],
+            ),
+    )
+    .await
+    .ids()[0];
+    let role = external(tx, "purchase", "group_purchase_user").await;
+    let buyer = RawVals::new()
+        .set_cell("name", text("budget-buyer"))
+        .set_cell("login", text("budget-buyer"))
+        .set_cell("company_id", Cell::Id(company))
+        .set_commands(
+            "company_ids",
+            [Command::set([RecId::from_real(company).unwrap()])],
+        )
+        .set_commands(
+            "group_ids",
+            [Command::set([RecId::from_real(role).unwrap()])],
+        );
+    let buyer = create(tx, &env, "res.users", buyer).await.ids()[0];
+    Shop {
+        company,
+        vendor,
+        profile,
+        consulting: products[0],
+        printing: products[1],
+        travel: products[2],
+        machine: products[3],
+        group,
+        expense: accounts[1],
+        centers,
+        buyer,
+    }
+}
+
+/// A draft budget and its lines: the fields that narrow each line, and its amount.
+async fn budget(
+    tx: &mut Transaction,
+    shop: &Shop,
+    (from, to): (Date, Date),
+    lines: &[(&[(&'static str, i64)], i64)],
+) -> (Records, Vec<i64>) {
+    let env = shop.env(tx);
+    let head = RawVals::new()
+        .set_cell("name", text(&format!("Budget {from}")))
+        .set_cell("company_id", Cell::Id(shop.company))
+        .set_cell("profile_id", Cell::Id(shop.profile))
+        .set_cell("date_from", Cell::Date(from))
+        .set_cell("date_to", Cell::Date(to));
+    let head = create(tx, &env, "account.budget", head).await;
+    let mut ids = Vec::new();
+    for (scope, amount) in lines {
+        let mut vals = RawVals::new()
+            .set_cell("name", text("Limit"))
+            .set_cell("budget_id", Cell::Id(head.ids()[0]))
+            .set_cell("date_from", Cell::Date(from))
+            .set_cell("date_to", Cell::Date(to))
+            .set_cell("planned_amount", number(*amount));
+        for &(field, id) in *scope {
+            vals = vals.set_cell(field, Cell::Id(id));
+        }
+        ids.push(create(tx, &env, "account.budget.line", vals).await.ids()[0]);
+    }
+    (head, ids)
+}
+
+async fn order(
+    tx: &mut Transaction,
+    shop: &Shop,
+    product: i64,
+    (quantity, price): (i64, i64),
+    center: i64,
+    deadline: Option<DateTime>,
+) -> Records {
+    let env = shop.env(tx);
+    let mut head = RawVals::new().set_cell("partner_id", Cell::Id(shop.vendor));
+    if let Some(at) = deadline {
+        head = head.set_cell("date_order", Cell::DateTime(at));
+    }
+    let order = create(tx, &env, "purchase.order", head).await;
+    let line = RawVals::new()
+        .set_cell("order_id", Cell::Id(order.ids()[0]))
+        .set_cell("product_id", Cell::Id(product))
+        .set_cell("product_qty", number(quantity))
+        .set_cell("price_unit", number(price))
+        .set_cell("analytic_account_id", Cell::Id(center));
+    create(tx, &env, "purchase.order.line", line).await;
+    order
+}
+
+/// A submitted request of one item, for a date and maybe a selected budget line.
+async fn request(
+    tx: &mut Transaction,
+    shop: &Shop,
+    product: i64,
+    (quantity, price): (i64, i64),
+    center: Option<i64>,
+    date: Date,
+    line: Option<i64>,
+) -> Records {
+    let env = shop.env(tx);
+    let head = RawVals::new()
+        .set_cell("vendor_id", Cell::Id(shop.vendor))
+        .set_cell("date", Cell::Date(date));
+    let request = create(tx, &env, "purchase.request", head).await;
+    let item = RawVals::new()
+        .set_cell("request_id", Cell::Id(request.ids()[0]))
+        .set_cell("product_id", Cell::Id(product))
+        .set_cell("product_qty", number(quantity))
+        .set_cell("price_unit", number(price))
+        .set_cell("analytic_account_id", center.map_or(Cell::Null, Cell::Id))
+        .set_cell("budget_line_id", line.map_or(Cell::Null, Cell::Id));
+    create(tx, &env, "purchase.request.line", item).await;
+    call(tx, &request, "action_submit").await.unwrap();
+    request
+}
+
+async fn call(tx: &mut Transaction, records: &Records, method: &'static str) -> Result<()> {
+    tx.savepoint(async |tx| records.call::<(), Value>(tx, method, ()).await)
+        .await
+        .map(drop)
+}
+
+/// The quotation of everything that `request` still needs.
+async fn quote(tx: &mut Transaction, request: &Records) -> Records {
+    let wizard = document(tx, request, "action_create_rfq", "purchase.request.rfq").await;
+    document(tx, &wizard, "action_confirm", "purchase.order").await
+}
+
+/// Reserved, committed and actual amount of a budget line.
+async fn stages(tx: &mut Transaction, line: i64) -> (Decimal, Decimal, Decimal) {
+    let rows = tx
+        .query(
+            "SELECT reserved_amount,committed_amount,practical_amount FROM account_budget_line WHERE id=$1",
+            &[&line],
+        )
+        .await
+        .unwrap();
+    (rows[0].get(0), rows[0].get(1), rows[0].get(2))
+}
+
+fn amounts(reserved: i64, committed: i64, actual: i64) -> (Decimal, Decimal, Decimal) {
+    (reserved.into(), committed.into(), actual.into())
+}
+
+/// Status, open and billed amount of the commitment of a one-item order.
+async fn commitment(tx: &mut Transaction, order: &Records) -> Vec<(String, Decimal, Decimal)> {
+    tx.query(
+        "SELECT c.state::text,c.open_amount,c.liquidated_amount FROM account_budget_commitment c
+         JOIN purchase_order_line l ON l.id=c.source_id WHERE l.order_id=$1 AND c.state<>'cancelled' ORDER BY c.id",
+        &[&order.ids()[0]],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| (row.get(0), row.get(1), row.get(2)))
+    .collect()
+}
+
+/// Bill an order for `quantity` at `price` and post the bill.
+async fn bill(tx: &mut Transaction, order: &Records, quantity: i64, price: i64) -> Records {
+    let bill = document(tx, order, "action_create_vendor_bill", "account.move").await;
+    let item: i64 = tx
+        .query(
+            "SELECT bill_line_id::int8 FROM purchase_direct_bill_line WHERE bill_id=$1",
+            &[&bill.ids()[0]],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    let today = tx.env().context_today().unwrap();
+    order
+        .env()
+        .records("account.move.line")
+        .unwrap()
+        .browse([item])
+        .unwrap()
+        .write(
+            tx,
+            RawVals::new()
+                .set_cell("quantity", number(quantity))
+                .set_cell("price_unit", number(price)),
+        )
+        .await
+        .unwrap();
+    bill.write(
+        tx,
+        RawVals::new().set_cell("invoice_date", Cell::Date(today)),
+    )
+    .await
+    .unwrap();
+    call(tx, &bill, "action_post").await.unwrap();
+    bill
+}
+
+const ALWAYS: (i32, i32) = (2000, 2099);
+
+fn always() -> (Date, Date) {
+    (d(ALWAYS.0, 1, 1), d(ALWAYS.1, 12, 31))
+}
+
+#[test]
+fn orders_and_requests_use_the_budget_of_the_account_that_their_bill_will_use() {
+    run(async {
+        let (_db, orm, _) = installed().await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let shop = shop(&mut tx).await;
+        let [it, hr] = shop.centers;
+        let (head, lines) = budget(
+            &mut tx,
+            &shop,
+            always(),
+            &[
+                (
+                    &[("account_id", shop.expense), ("analytic_account_id", it)],
+                    1000,
+                ),
+                (&[("account_group_id", shop.group)], 20000),
+                (&[("analytic_account_id", hr)], 5000),
+            ],
+        )
+        .await;
+        let [services, office, operating] = lines[..] else {
+            panic!("three lines")
+        };
+        call(&mut tx, &head, "action_budget_validate")
+            .await
+            .unwrap();
+
+        // an order without a request, confirmed by somebody without accounting rights
+        let first = order(&mut tx, &shop, shop.consulting, (1, 600), it, None).await;
+        call(&mut tx, &first.with_user(shop.buyer), "button_confirm")
+            .await
+            .unwrap();
+        assert_eq!(stages(&mut tx, services).await, amounts(0, 600, 0));
+        let second = order(&mut tx, &shop, shop.consulting, (1, 500), it, None).await;
+        let refused = call(&mut tx, &second, "button_confirm").await.unwrap_err();
+        assert!(
+            refused
+                .message()
+                .contains("Budget Availability Control exceeded"),
+            "{refused}"
+        );
+        assert_eq!(stages(&mut tx, services).await, amounts(0, 600, 0));
+        bill(&mut tx, &first, 1, 600).await;
+        assert_eq!(stages(&mut tx, services).await, amounts(0, 0, 600));
+
+        // a request that selects a pooled line of an account group
+        let date = d(2026, 6, 15);
+        let pooled = request(
+            &mut tx,
+            &shop,
+            shop.printing,
+            (10, 10),
+            None,
+            date,
+            Some(office),
+        )
+        .await;
+        call(&mut tx, &pooled, "action_approve").await.unwrap();
+        assert_eq!(stages(&mut tx, office).await, amounts(100, 0, 0));
+        let ordered = quote(&mut tx, &pooled).await;
+        call(&mut tx, &ordered, "button_confirm").await.unwrap();
+        assert_eq!(stages(&mut tx, office).await, amounts(0, 100, 0));
+        let outside = request(
+            &mut tx,
+            &shop,
+            shop.travel,
+            (1, 10),
+            None,
+            date,
+            Some(office),
+        )
+        .await;
+        let refused = call(&mut tx, &outside, "action_approve").await.unwrap_err();
+        for part in ["did not reserve funds", "Travel", "BC6900", "Office costs"] {
+            assert!(refused.message().contains(part), "{part}: {refused}");
+        }
+
+        // an asset is no operating expense, neither in the check nor in the actual amount
+        let machine = order(&mut tx, &shop, shop.machine, (1, 9000), hr, None).await;
+        call(&mut tx, &machine, "button_confirm").await.unwrap();
+        assert!(commitment(&mut tx, &machine).await.is_empty());
+        bill(&mut tx, &machine, 1, 9000).await;
+        assert_eq!(stages(&mut tx, operating).await, amounts(0, 0, 0));
+        let asset = request(
+            &mut tx,
+            &shop,
+            shop.machine,
+            (1, 10),
+            Some(hr),
+            date,
+            Some(operating),
+        )
+        .await;
+        let refused = call(&mut tx, &asset, "action_approve").await.unwrap_err();
+        assert!(refused.message().contains("only expenses"), "{refused}");
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
+fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_company() {
+    run(async {
+        let (_db, orm, _) = installed().await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let shop = shop(&mut tx).await;
+        let [it, hr] = shop.centers;
+        let scope: [(&[(&'static str, i64)], i64); 2] = [
+            (&[("analytic_account_id", it)], 500),
+            (&[("analytic_account_id", hr)], 500),
+        ];
+        let (old, old_lines) =
+            budget(&mut tx, &shop, (d(2026, 1, 1), d(2026, 12, 31)), &scope).await;
+        let (new, new_lines) =
+            budget(&mut tx, &shop, (d(2027, 1, 1), d(2027, 12, 31)), &scope).await;
+        for head in [&old, &new] {
+            call(&mut tx, head, "action_budget_validate").await.unwrap();
+        }
+        let december = d(2026, 12, 10);
+        let mut requests = Vec::new();
+        for (center, line, terms) in [
+            (it, old_lines[0], (5, 40)),
+            (hr, old_lines[1], (2, 50)),
+            (hr, old_lines[1], (1, 20)),
+        ] {
+            let request = request(
+                &mut tx,
+                &shop,
+                shop.consulting,
+                terms,
+                Some(center),
+                december,
+                Some(line),
+            )
+            .await;
+            call(&mut tx, &request, "action_approve").await.unwrap();
+            requests.push(request);
+        }
+        assert_eq!(stages(&mut tx, old_lines[0]).await, amounts(200, 0, 0));
+        assert_eq!(stages(&mut tx, old_lines[1]).await, amounts(120, 0, 0));
+        let env = shop.env(&tx);
+        let carry = create(
+            &mut tx,
+            &env,
+            "account.budget.amendment",
+            RawVals::new()
+                .set_cell("name", text("Year end"))
+                .set_cell("budget_id", Cell::Id(old.ids()[0]))
+                .set_cell("target_budget_id", Cell::Id(new.ids()[0]))
+                .set_cell("amendment_type", text("carryforward"))
+                .set_cell("date", Cell::Date(d(2026, 12, 31)))
+                .set_commands(
+                    "line_ids",
+                    [Command::create(
+                        RawVals::new()
+                            .set_cell("budget_line_id", Cell::Id(old_lines[0]))
+                            .set_cell("amount", number(0)),
+                    )],
+                ),
+        )
+        .await;
+        call(&mut tx, &carry, "action_approve").await.unwrap();
+        let carried: i64 = tx
+            .query(
+                "SELECT max(id)::int8 FROM account_budget_line WHERE budget_id=$1",
+                &[&new.ids()[0]],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(stages(&mut tx, carried).await, amounts(200, 0, 0));
+
+        // ordered in January, in two parts: the reservation becomes a commitment where it is now
+        let january = DateTime::from_parts(d(2027, 1, 5), 3, 0, 0, 0).unwrap();
+        let part = quote(&mut tx, &requests[0]).await;
+        part.write(
+            &mut tx,
+            RawVals::new().set_cell("date_order", Cell::DateTime(january)),
+        )
+        .await
+        .unwrap();
+        part.related(&mut tx, "order_line")
+            .await
+            .unwrap()
+            .write(&mut tx, RawVals::new().set_cell("product_qty", number(3)))
+            .await
+            .unwrap();
+        call(&mut tx, &part, "button_confirm").await.unwrap();
+        assert_eq!(stages(&mut tx, carried).await, amounts(80, 120, 0));
+        let rest = quote(&mut tx, &requests[0]).await;
+        rest.write(
+            &mut tx,
+            RawVals::new().set_cell("date_order", Cell::DateTime(january)),
+        )
+        .await
+        .unwrap();
+        call(&mut tx, &rest, "button_confirm").await.unwrap();
+        assert_eq!(stages(&mut tx, carried).await, amounts(0, 200, 0));
+        call(&mut tx, &rest, "button_cancel").await.unwrap();
+        assert_eq!(stages(&mut tx, carried).await, amounts(80, 120, 0));
+        for line in [old_lines[0], new_lines[0]] {
+            assert_eq!(stages(&mut tx, line).await, amounts(0, 0, 0));
+        }
+
+        // without a carryforward the order stays with the budget that approved the request
+        let late = quote(&mut tx, &requests[1]).await;
+        late.write(
+            &mut tx,
+            RawVals::new().set_cell("date_order", Cell::DateTime(january)),
+        )
+        .await
+        .unwrap();
+        call(&mut tx, &late, "button_confirm").await.unwrap();
+        assert_eq!(stages(&mut tx, old_lines[1]).await, amounts(20, 100, 0));
+        assert_eq!(stages(&mut tx, new_lines[1]).await, amounts(0, 0, 0));
+
+        // 1 January 01:30 in Jakarta is still 31 December in UTC
+        for (hour, minute, price) in [(18, 30, 70), (16, 59, 30)] {
+            let at = DateTime::from_parts(d(2026, 12, 31), hour, minute, 0, 0);
+            let night = order(&mut tx, &shop, shop.consulting, (1, price), hr, at).await;
+            call(&mut tx, &night, "button_confirm").await.unwrap();
+        }
+        assert_eq!(stages(&mut tx, new_lines[1]).await, amounts(0, 70, 0));
+        assert_eq!(stages(&mut tx, old_lines[1]).await, amounts(20, 130, 0));
+
+        // a closed budget takes no order, and the message says how to go on
+        call(&mut tx, &old, "action_budget_done").await.unwrap();
+        // an order that is on it already stays, also when it changes
+        late.related(&mut tx, "order_line")
+            .await
+            .unwrap()
+            .write(&mut tx, RawVals::new().set_cell("product_qty", number(1)))
+            .await
+            .unwrap();
+        assert_eq!(stages(&mut tx, old_lines[1]).await, amounts(20, 80, 0));
+        let blocked = quote(&mut tx, &requests[2]).await;
+        let refused = call(&mut tx, &blocked, "button_confirm").await.unwrap_err();
+        assert!(refused.message().contains("approve a new one"), "{refused}");
+        tx.rollback().await.unwrap();
+    });
+}

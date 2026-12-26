@@ -300,6 +300,23 @@ async fn invoice_journal(
     currency: Option<i64>,
 ) -> Result<i64> {
     let kind = journal_type(move_type);
+    find_journal(tx, env, company, kind, currency)
+        .await?
+        .ok_or_else(|| {
+            Error::user(format!(
+                "No {kind} journal is available for company {company}: create one in Accounting, \
+                 Configuration, Journals."
+            ))
+        })
+}
+
+pub(crate) async fn find_journal(
+    tx: &mut Transaction,
+    env: &Env,
+    company: i64,
+    kind: &str,
+    currency: Option<i64>,
+) -> Result<Option<i64>> {
     let journals = env.records("account.journal")?;
     let eligible = Domain::and([
         Domain::condition("type", Operator::Eq, kind)?,
@@ -323,17 +340,12 @@ async fn invoice_journal(
                 .ids()
                 .first()
             {
-                return Ok(journal);
+                return Ok(Some(journal));
             }
         }
     }
     let found = journals.search_with(tx, &eligible, &first).await?;
-    found.ids().first().copied().ok_or_else(|| {
-        Error::user(format!(
-            "No {kind} journal is available for company {company}: create one in Accounting, \
-             Configuration, Journals."
-        ))
-    })
+    Ok(found.ids().first().copied())
 }
 
 /// What decides the default taxes of a line: the entry's company and whether it is a sale

@@ -358,7 +358,7 @@ async fn transition(
             }
             erp_addon_account::budget::avc::sync_pre_po_reservations(tx, records.env(), &amounts).await?;
             if target == "approved" {
-                request_exposure::check_reservations(tx, &lines).await?;
+                request_exposure::check_reservations(tx, records.env(), &lines).await?;
             }
         }
         Ok(())

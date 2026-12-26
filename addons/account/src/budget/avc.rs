@@ -9,6 +9,7 @@ use super::{db, refresh_budget_lines};
 mod allocation;
 mod preview;
 mod procurement;
+pub use crate::product_accounts::expected_bill_accounts;
 use allocation::Basis;
 use erp_addon_analytic::dimensions::{Share, parse_distribution};
 use erp_sdk::serde_json::{Value as Json, json};
@@ -98,10 +99,14 @@ pub struct CommitmentRequest {
     pub source_id: i64,
     pub source_ref: String,
     pub company_id: i64,
+    /// Without one, the account that a vendor bill proposes for `product_id`.
     pub account_id: Option<i64>,
+    pub product_id: Option<i64>,
     pub analytic_account_id: Option<i64>,
     pub analytic_distribution: Option<erp_sdk::serde_json::Value>,
     pub asset_id: Option<i64>,
+    /// The purchase request line whose reservation this commitment replaces.
+    pub request_line_id: Option<i64>,
     pub date: Date,
     pub amount: Decimal,
 }
@@ -329,7 +334,7 @@ async fn matching_budget_lines(
     account_id: Option<i64>,
     shares: &[Share],
     asset_id: Option<i64>,
-    carried_from: &[i64],
+    held: &[i64],
 ) -> Result<Vec<MatchedBudgetLine>> {
     // An uncoded source still matches GL-only and asset-only budgets.
     let slices = if shares.is_empty() {
@@ -340,14 +345,7 @@ async fn matching_budget_lines(
     let rows = tx
         .query(
             include_str!("avc/matching.sql"),
-            &[
-                &company_id,
-                &date,
-                &account_id,
-                &slices,
-                &asset_id,
-                &carried_from,
-            ],
+            &[&company_id, &date, &account_id, &slices, &asset_id, &held],
         )
         .await?;
     rows.iter()
