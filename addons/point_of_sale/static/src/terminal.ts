@@ -270,6 +270,8 @@ export async function terminal(
   const sessionsByRegister = new Map<number, PosSessionRecord[]>();
   const selectedShift = new Map<number, number>();
   let openingShift = false;
+  /** The count and reason typed on a register card, kept while the screen is drawn again. */
+  const openingInputs = new Map<number, { counted: string; reason: string }>();
   const pendingCountsByRegister = new Map<number, number>();
   let activeRegister: PosRegisterRecord | null = null;
   let activeSession: PosSessionRecord | null = null;
@@ -1814,6 +1816,8 @@ export async function terminal(
 
       const dl = el("dl", undefined, "pos-card-meta");
       const actions = el("div", undefined, "pos-card-actions");
+      const drawer = el("div", undefined, "pos-form-grid");
+      drawer.hidden = true;
       const details = (shift?: PosSessionRecord) => {
         const add = (k: string, v: string) => dl.append(el("dt", k), el("dd", v));
         dl.replaceChildren();
@@ -1822,6 +1826,7 @@ export async function terminal(
           add(t("Schedule"), shiftTime(shift));
           add(t("Cashier"), shift.cashier_id[1]);
           add(t("Opening cash"), `${shift.currency_id[1]} ${shift.opening_cash}`);
+          if (shift.state === "scheduled") add(t("Expected in drawer"), `${shift.currency_id[1]} ${shift.expected_opening}`);
         }
         if (pendingLocal > 0) add(t("Sync Queue"), t("Local queue pending: {count}", { count: pendingLocal }));
         dl.hidden = !dl.childElementCount;
@@ -1834,14 +1839,40 @@ export async function terminal(
       } else if (hasSchedule) {
         // Several shifts may be planned on the same register. Never open one by RPC row order.
         let selected = scheduled.length === 1 ? scheduled[0] : scheduled.find(s => s.id === selectedShift.get(reg.id));
+        const input = (label: string, key: "counted" | "reason") => {
+          const field = el("label", undefined, "pos-field");
+          const box = el("input", undefined, key === "counted" ? "pos-input pos-num" : "pos-input");
+          box.addEventListener("input", () => {
+            if (selected) openingInputs.get(selected.id)![key] = box.value;
+            showReason();
+          });
+          field.append(el("span", label), box);
+          return { field, box };
+        };
+        const counted = input(t("Counted cash"), "counted");
+        counted.box.inputMode = "decimal";
+        const reason = input(t("Reason for the difference"), "reason");
+        reason.box.maxLength = 500;
+        const showReason = () => {
+          reason.field.hidden = parseUserDecimal(counted.box.value, locale)?.eq(Decimal.parse(selected?.expected_opening ?? "0")) ?? true;
+        };
+        drawer.append(counted.field, reason.field);
         const openBtn = button(t("Open Shift"), () => env.run(async () => {
           if (!selected || !online || openingShift) return;
           const id = selected.id;
+          const cash = parseUserDecimal(counted.box.value, locale);
+          if (!cash || cash.isNegative()) throw new Error(t("Enter the cash that you counted in the drawer."));
           openingShift = true;
           openBtn.disabled = true;
           try {
-            const opened = await api.openSession(id, reg.company_id[0]);
+            const opened = await api.openSession(id, reg.company_id[0], cash.normalize().toString(),
+              reason.field.hidden ? "" : reason.box.value.trim());
+            openingInputs.delete(id);
             await enterSession(reg, opened);
+          } catch (err) {
+            // Another shift may have closed with a new count since this card was drawn.
+            await loadRegistersScreen();
+            throw err;
           } finally {
             openingShift = false;
             if (!disposed && tab === "registers") render();
@@ -1850,6 +1881,15 @@ export async function terminal(
         openBtn.prepend(icon("store"));
         const update = () => {
           details(selected);
+          drawer.hidden = !selected;
+          if (selected) {
+            const typed = openingInputs.get(selected.id)
+              ?? { counted: Decimal.parse(selected.opening_cash).normalize().toString(), reason: "" };
+            openingInputs.set(selected.id, typed);
+            counted.box.value = typed.counted;
+            reason.box.value = typed.reason;
+            showReason();
+          }
           openBtn.disabled = !selected || !online || openingShift;
         };
         if (scheduled.length > 1) {
@@ -1874,7 +1914,7 @@ export async function terminal(
         details();
         card.append(el("p", occupied ? t("Another cashier is operating this register.") : t("No shifts assigned to your account for this register."), "pos-subtitle"));
       }
-      card.append(dl);
+      card.append(dl, drawer);
       if (env.openAction) {
         const register = { domain: [["config_id", "=", reg.id]], context: { default_config_id: reg.id } };
         if (canManager) {

@@ -223,6 +223,27 @@ pub struct PosSession {
     pub currency_id: Option<RecId>,
     #[field(monetary, currency_field = "currency_id", default = 0)]
     pub opening_cash: Decimal,
+    #[field(
+        monetary,
+        currency_field = "currency_id",
+        compute = "_expected_opening",
+        compute_sudo = false,
+        readonly = true,
+        string = "Expected in drawer",
+        help = "The last cash count of this register, or the scheduled float when it has none yet."
+    )]
+    pub expected_opening: Decimal,
+    /// Opening cash minus the expected cash. Nothing is posted for it: the money may have gone to
+    /// the bank or the safe.
+    #[field(
+        monetary,
+        currency_field = "currency_id",
+        default = 0,
+        string = "Opening difference"
+    )]
+    pub opening_difference: Decimal,
+    #[field(text, string = "Reason for opening difference")]
+    pub opening_note: Option<Arc<str>>,
     #[field(monetary, currency_field = "currency_id", default = 0)]
     pub counted_cash: Decimal,
     #[field(monetary, currency_field = "currency_id", default = 0)]

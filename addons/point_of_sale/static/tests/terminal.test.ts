@@ -38,6 +38,7 @@ async function openTestShift(options: {
   manager?: boolean;
   select?: boolean;
   journalReadable?: boolean;
+  expectedOpening?: string;
   restoredSession?: number;
   otherCashier?: "open" | "scheduled";
   ownVisible?: boolean;
@@ -66,6 +67,7 @@ async function openTestShift(options: {
     starts_at: "2026-11-29 08:00:00",
     ends_at: "2026-11-29 17:00:00",
     opening_cash: "200000",
+    expected_opening: options.expectedOpening ?? "200000",
     counted_cash: sessionState === "closed" ? "290000" : "0",
     expected_cash: sessionState === "closed" ? "290000" : "0",
     cash_difference: "0",
@@ -101,7 +103,7 @@ async function openTestShift(options: {
       return ok([...other, ...(options.ownVisible === false ? [] : [sessionRow()])]);
     }
     if (path.endsWith("/pos.session/read")) return ok([sessionRow()]);
-    if (path.endsWith("/pos.session/action_open")) { sessionState = "open"; return ok(null); }
+    if (path.endsWith("/pos.session/open_v1")) { sessionState = "open"; return ok(null); }
     if (path.endsWith("/res.currency/read")) return ok([{ id: 12, symbol: "Rp", position: "before" }]);
     if (path.endsWith("/membership.program/read")) return ok([{ id: 2, earn_step: "10000", point_value: "100" }]);
     if (path.endsWith("/pos.session/catalog_v2")) {
@@ -477,7 +479,7 @@ test("multiple schedules require an explicit choice and one tap opens only that 
     open.click();
     open.click();
     await shift.flush();
-    const requests = shift.fetcher.mock.calls.filter(([url]) => String(url).endsWith("/pos.session/action_open"));
+    const requests = shift.fetcher.mock.calls.filter(([url]) => String(url).endsWith("/pos.session/open_v1"));
     expect(requests).toHaveLength(1);
     expect(JSON.parse(String(requests[0]![1]?.body)).ids).toEqual([31]);
   } finally {
@@ -512,12 +514,36 @@ test("Returns can read another shift but cannot open or resume it, including res
   expect(busy.host.textContent).not.toContain("Open Shift");
   busy.handle.dispose();
   const own = await openTestShift({ manager: false, otherCashier: "scheduled" });
-  const opened = own.fetcher.mock.calls.find(([url]) => String(url).endsWith("/pos.session/action_open"))!;
+  const opened = own.fetcher.mock.calls.find(([url]) => String(url).endsWith("/pos.session/open_v1"))!;
   expect(JSON.parse(String(opened[1]?.body)).ids).toEqual([31]);
   own.handle.dispose();
   const manager = await openTestShift({ select: false, otherCashier: "open", ownVisible: false });
   expect(manager.host.textContent).toContain("Resume Shift");
   manager.handle.dispose();
+});
+
+test("a float that differs from the last count opens only with the cashier's reason", async () => {
+  const shift = await openTestShift({ select: false, manager: false, expectedOpening: "750000" });
+  const sent = () => shift.fetcher.mock.calls
+    .filter(([url]) => String(url).endsWith("/pos.session/open_v1"))
+    .map(([, request]) => JSON.parse(String(request?.body)));
+  try {
+    const card = shift.host.querySelector(".pos-card-register")!;
+    expect(card.querySelector(".pos-card-meta")!.textContent).toContain("IDR 750000");
+    const [counted, reason] = [...card.querySelectorAll<HTMLInputElement>(".pos-form-grid input")] as [HTMLInputElement, HTMLInputElement];
+    const type = (box: HTMLInputElement, value: string) => { box.value = value; box.dispatchEvent(new Event("input")); };
+    expect(counted.value).toBe("200000");
+    expect(reason.closest("label")!.hidden).toBe(false);
+    type(counted, "750000");
+    expect(reason.closest("label")!.hidden).toBe(true);
+    type(counted, "200000");
+    type(reason, " Taken to the bank ");
+    shift.findBtn("Open Shift").click();
+    await shift.flush();
+    expect(sent()).toMatchObject([{ ids: [31], counted: "200000", reason: "Taken to the bank" }]);
+  } finally {
+    shift.handle.dispose();
+  }
 });
 
 test("closing a shift without access to its accounting entry does not offer the journal", async () => {

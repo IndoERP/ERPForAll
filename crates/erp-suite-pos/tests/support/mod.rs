@@ -251,6 +251,34 @@ pub async fn xid(db: &TestDb, module: &str, name: &str) -> i64 {
     reason = "each integration test compiles the shared fixture separately"
 )]
 pub async fn shift(orm: &Orm, config: i64) -> i64 {
+    let shift = schedule(orm, config, 0).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let row = tx
+        .env()
+        .records("pos.session")
+        .unwrap()
+        .browse([shift])
+        .unwrap();
+    // The demo shift before it left cash in the drawer.
+    row.call::<_, ()>(
+        &mut tx,
+        "open_v1",
+        (
+            "0".to_owned(),
+            "Test starts with an empty drawer".to_owned(),
+        ),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    shift
+}
+
+#[allow(
+    dead_code,
+    reason = "each integration test compiles the shared fixture separately"
+)]
+pub async fn schedule(orm: &Orm, config: i64, float: i64) -> i64 {
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
     let register = tx
         .env()
@@ -297,6 +325,7 @@ pub async fn shift(orm: &Orm, config: i64) -> i64 {
                     .set_cell("config_id", Cell::Id(config))
                     .set_cell("cashier_id", Cell::Id(cashier))
                     .set_cell("employee_id", Cell::Id(employee))
+                    .set_cell("opening_cash", Cell::Decimal(float.into()))
                     .set_cell(
                         "starts_at",
                         Cell::DateTime(DateTime::from_micros(now - 3_600_000_000)),
@@ -309,7 +338,6 @@ pub async fn shift(orm: &Orm, config: i64) -> i64 {
         )
         .await
         .unwrap();
-    let (): () = shift.call(&mut tx, "action_open", ()).await.unwrap();
     tx.commit().await.unwrap();
     shift.int().unwrap()
 }

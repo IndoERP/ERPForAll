@@ -111,7 +111,7 @@
       <form string="Shifts">
         <header>
           <button name="action_open_terminal" type="object" string="Open Terminal" invisible="state in ('closed', 'cancelled')" class="oe_highlight" />
-          <button name="action_open" type="object" string="Open shift" invisible="state != 'scheduled'" class="oe_highlight" />
+          <button name="action_open_wizard" type="object" string="Open shift" invisible="state != 'scheduled'" class="oe_highlight" />
           <button name="action_cancel" type="object" string="Cancel shift" invisible="state != 'scheduled'" groups="point_of_sale.group_manager" confirm="Cancel this shift? It cannot be opened afterwards." />
           <button name="action_cash_wizard" type="object" string="Cash movement" invisible="state != 'open'" />
           <button name="action_close_wizard" type="object" string="Close shift" invisible="state != 'open'" />
@@ -133,6 +133,9 @@
               <field name="starts_at" />
               <field name="ends_at" />
               <field name="opening_cash" />
+              <field name="expected_opening" invisible="not config_id or (state != 'scheduled' and not opening_difference)" />
+              <field name="opening_difference" readonly="1" invisible="not opening_difference" />
+              <field name="opening_note" readonly="1" invisible="not opening_note" />
             </group>
           </group>
           <notebook>
@@ -620,6 +623,7 @@
         <field name="counted_cash" type="measure" />
         <field name="expected_cash" type="measure" />
         <field name="cash_difference" type="measure" />
+        <field name="opening_difference" type="measure" />
       </pivot>
     </field>
   </record>

@@ -271,6 +271,201 @@ fn tenders_leave_out_the_change_given_back() {
     });
 }
 
+/// Gives a user one retail role and nothing else.
+async fn role(db: &erp_testkit::TestDb, orm: &erp_orm::Orm, user: i64, group: &str) {
+    let group = support::xid(db, "point_of_sale", group).await;
+    let mut tx = support::membership_setup(orm).await.unwrap();
+    tx.env()
+        .records("res.users")
+        .unwrap()
+        .browse([user])
+        .unwrap()
+        .write(
+            &mut tx,
+            erp_orm::RawVals::new().set_commands(
+                "group_ids",
+                [erp_orm::Command::set([
+                    erp_fields::RecId::from_real(group).unwrap()
+                ])],
+            ),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// The fields that a form offers to the current user.
+async fn form_fields(tx: &mut Transaction, model: &str) -> Json {
+    let views = erp_addon_web::metadata_test_support::test_get_views(
+        &tx.env(),
+        tx,
+        model,
+        vec![Value::list([Value::False, Value::str("form")])],
+        32 * 1024 * 1024,
+    )
+    .await
+    .unwrap();
+    json!(views.fields)[model].clone()
+}
+
+#[test]
+fn opening_a_shift_compares_the_drawer_with_the_last_count() {
+    use erp_orm::{RawVals, UserId};
+    run(async {
+        let (db, orm) = support::demo().await;
+        let config = support::xid(&db, "point_of_sale", "demo_register").await;
+        let uid = support::xid(&db, "point_of_sale", "demo_cashier").await;
+        let whole = |n: i64| Decimal::from(n);
+        let open = |counted: &str, reason: &str| (counted.to_owned(), reason.to_owned());
+
+        // A register without an earlier count opens with its scheduled float.
+        db.client()
+            .await
+            .unwrap()
+            .execute("DELETE FROM pos_register_event", &[])
+            .await
+            .unwrap();
+        let first = support::schedule(&orm, config, 500_000).await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let s = tx
+            .env()
+            .records("pos.session")
+            .unwrap()
+            .browse([first])
+            .unwrap();
+        assert_eq!(
+            decimal(&s, &mut tx, "expected_opening").await,
+            whole(500_000)
+        );
+        let refused = s
+            .call::<_, ()>(&mut tx, "open_v1", open("450000", " "))
+            .await
+            .unwrap_err();
+        for figure in ["500000", "450000"] {
+            assert!(refused.message().contains(figure), "{refused}");
+        }
+        s.call::<_, ()>(&mut tx, "action_open", ()).await.unwrap();
+        s.call::<_, ()>(&mut tx, "close_v1", open("750000", "Old takings found"))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // The next cashier cannot read that shift, but sees what it left.
+        let second = support::schedule(&orm, config, 100_000).await;
+        role(&db, &orm, uid, "group_cashier").await;
+        let application = support::application(&db, &orm).await;
+        let user = UserId::new(uid).unwrap();
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let other = support::xid(&db, "point_of_sale", "demo_cashier_partner").await;
+        tx.execute(
+            "UPDATE pos_session SET cashier_id=$1 WHERE id=$2",
+            &[&other, &first],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = application.begin(user).await.unwrap();
+        let s = tx
+            .env()
+            .records("pos.session")
+            .unwrap()
+            .browse([second])
+            .unwrap();
+        assert!(!form_fields(&mut tx, "pos.session").await["expected_opening"].is_null());
+        assert_eq!(
+            decimal(&s, &mut tx, "expected_opening").await,
+            whole(750_000)
+        );
+        let refused = s
+            .call::<_, ()>(&mut tx, "action_open", ())
+            .await
+            .unwrap_err();
+        for figure in ["750000", "100000"] {
+            assert!(refused.message().contains(figure), "{refused}");
+        }
+        s.call::<_, ()>(&mut tx, "open_v1", open("750000", ""))
+            .await
+            .unwrap();
+        assert_eq!(decimal(&s, &mut tx, "opening_cash").await, whole(750_000));
+        assert_eq!(
+            decimal(&s, &mut tx, "opening_difference").await,
+            Decimal::ZERO
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+
+        // The dialog of the shift form: the float differs, so it asks for the reason and keeps it.
+        let mut tx = application.begin(user).await.unwrap();
+        let env = tx.env();
+        let s = env
+            .records("pos.session")
+            .unwrap()
+            .browse([second])
+            .unwrap();
+        let action = body(s.call(&mut tx, "action_open_wizard", ()).await.unwrap());
+        assert_eq!(action["res_model"], "pos.open.wizard");
+        assert_eq!(action["context"]["default_session_id"], json!(second));
+        let float: Decimal = action["context"]["default_counted"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(float, whole(100_000));
+        assert!(!form_fields(&mut tx, "pos.open.wizard").await["reason"].is_null());
+        let dialog = env
+            .records("pos.open.wizard")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("session_id", Cell::Id(second))
+                        .set_cell("counted", Cell::Decimal(float)),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(decimal(&dialog, &mut tx, "expected").await, whole(750_000));
+        let refused = dialog
+            .call::<_, Value>(&mut tx, "action_confirm", ())
+            .await
+            .unwrap_err();
+        assert!(refused.message().contains("reason"), "{refused}");
+        dialog
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("reason", Cell::Str("Taken to the bank".into())),
+            )
+            .await
+            .unwrap();
+        dialog
+            .call::<_, Value>(&mut tx, "action_confirm", ())
+            .await
+            .unwrap();
+        for (field, figure) in [
+            ("opening_cash", 100_000),
+            ("opening_difference", -650_000),
+            ("expected_opening", 750_000),
+        ] {
+            assert_eq!(decimal(&s, &mut tx, field).await, whole(figure), "{field}");
+        }
+        assert_eq!(
+            s.cell(&mut tx, "opening_note").await.unwrap(),
+            Cell::Str("Taken to the bank".into())
+        );
+        // The shift answers for the cash that it opened with.
+        s.call::<_, ()>(&mut tx, "close_v1", open("100000", ""))
+            .await
+            .unwrap();
+        assert_eq!(decimal(&s, &mut tx, "cash_difference").await, Decimal::ZERO);
+        tx.rollback().await.unwrap();
+        drop(tx);
+        db.cleanup().await.unwrap();
+    });
+}
+
 #[test]
 fn retail_manager_can_schedule_a_shift_but_cannot_rewrite_it() {
     use erp_fields::{DateTime, RecId};
@@ -398,9 +593,13 @@ fn retail_manager_can_schedule_a_shift_but_cannot_rewrite_it() {
             Cell::Str("Closed".into())
         );
         let next = sessions.create(&mut tx, vec![schedule()]).await.unwrap();
-        next.call::<_, ()>(&mut tx, "action_open", ())
-            .await
-            .unwrap();
+        next.call::<_, ()>(
+            &mut tx,
+            "open_v1",
+            ("0".to_owned(), "Taken to the bank".to_owned()),
+        )
+        .await
+        .unwrap();
         for (shift, method, message) in [
             (&created, "action_open", "Open a scheduled session."),
             (
