@@ -231,6 +231,24 @@ async fn fs_item(tx: &mut Transaction, group: &Records, code: &str) -> i64 {
         .get(0)
 }
 
+async fn map(tx: &mut Transaction, group: &Records, company: &Member, account: i64, code: &str) {
+    let mapping = RawVals::new()
+        .set_cell("group_id", Cell::Id(group.ids()[0]))
+        .set_cell("company_id", Cell::Id(company.id))
+        .set_cell("account_id", Cell::Id(account))
+        .set_cell(
+            "consolidation_account_id",
+            Cell::Id(fs_item(tx, group, code).await),
+        );
+    group
+        .env()
+        .records("account.consolidation.account.map")
+        .unwrap()
+        .create(tx, vec![mapping])
+        .await
+        .unwrap();
+}
+
 /// A posted adjustment that debits one group item and credits another.
 async fn adjust(
     tx: &mut Transaction,
@@ -642,20 +660,7 @@ async fn earnings_of_a_subsidiary_are_not_eliminated_as_share_capital() {
     );
 
     for (account, code) in [(plant.capital, "3100"), (earnings, "3200")] {
-        let mapping = RawVals::new()
-            .set_cell("group_id", Cell::Id(group.ids()[0]))
-            .set_cell("company_id", Cell::Id(plant.id))
-            .set_cell("account_id", Cell::Id(account))
-            .set_cell(
-                "consolidation_account_id",
-                Cell::Id(fs_item(&mut tx, &group, code).await),
-            );
-        run.env()
-            .records("account.consolidation.account.map")
-            .unwrap()
-            .create(&mut tx, vec![mapping])
-            .await
-            .unwrap();
+        map(&mut tx, &group, &plant, account, code).await;
     }
     call(&mut tx, &run, "action_execute_run").await;
     let expected = [
@@ -1058,6 +1063,47 @@ async fn a_run_includes_the_branches_of_its_entities() {
     ];
     assert_items(&mut tx, &run, &expected).await;
     assert_eq!(text_of(&mut tx, &run, "review_notes").await, "");
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_loan_between_companies_is_reported_until_its_accounts_are_mapped() {
+    let (h, idr) = start().await;
+    let mut tx = h.begin().await.unwrap();
+    let holding = member(&mut tx, "Holding", idr).await;
+    let plant = member(&mut tx, "Plant", idr).await;
+    let (kind, name) = ("asset_non_current", "Piutang Afiliasi");
+    let lent = make_account(&mut tx, holding.id, name, "1520", kind).await;
+    let (kind, name) = ("liability_non_current", "Utang Afiliasi");
+    let owed = make_account(&mut tx, plant.id, name, "2510", kind).await;
+    book(&mut tx, &holding, lent, holding.cash, Some(&plant), "500").await;
+    book(&mut tx, &plant, plant.cash, owed, Some(&holding), "500").await;
+    let units = vec![parent(&holding), unit(&plant, "full", "100")];
+    let (group, run) = group_run(&mut tx, idr, units).await;
+    call(&mut tx, &group, "action_auto_map_units").await;
+    call(&mut tx, &run, "action_execute_run").await;
+    assert_items(&mut tx, &run, &[("1500", "500"), ("2500", "-500")]).await;
+    let notes = text_of(&mut tx, &run, "review_notes").await;
+    assert!(
+        notes.contains("Plant owes Holding 500 on 2510 Utang Afiliasi, which is not eliminated"),
+        "{notes}"
+    );
+
+    tx.execute(
+        "DELETE FROM account_consolidation_account_map WHERE account_id IN ($1, $2)",
+        &[&lent, &owed],
+    )
+    .await
+    .unwrap();
+    map(&mut tx, &group, &holding, lent, "1250").await;
+    map(&mut tx, &group, &plant, owed, "2150").await;
+    execute_again(&mut tx, &run).await;
+    let expected = [("1250", "0"), ("1500", "0"), ("2150", "0"), ("2500", "0")];
+    assert_items(&mut tx, &run, &expected).await;
+    assert_eq!(text_of(&mut tx, &run, "review_notes").await, "");
+    call(&mut tx, &run, "action_lock_run").await;
     tx.rollback().await.unwrap();
     drop(tx);
     h.cleanup().await.unwrap();
