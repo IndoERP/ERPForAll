@@ -292,6 +292,74 @@ async fn fiscal_close(tx: &mut Transaction, company: i64, end: Date) -> erp_sdk:
 }
 
 #[test]
+fn a_correction_and_the_part_that_followed_the_goods_share_one_date() {
+    run(|| async {
+        for method in ["fifo", "average"] {
+            let (_db, b, mut tx) = costed(method).await;
+            let transfers = account(&mut tx, b.f.company, "INV2150", "liability_current").await;
+            tx.execute(
+                "UPDATE stock_posting_book SET cost_scope='site',landed_cost_id=$2 WHERE id=$1",
+                &[&b.f.book, &transfers],
+            )
+            .await
+            .unwrap();
+            let branch = create(
+                &mut tx,
+                "stock.warehouse",
+                RawVals::new()
+                    .set_cell("name", text("Branch"))
+                    .set_cell("code", text("BR"))
+                    .set_cell("company_id", Cell::Id(b.f.company)),
+            )
+            .await;
+            tx.invalidate_all().await.unwrap();
+            let (order, receipt) = b.order(&mut tx, 10).await;
+            receipt
+                .call::<_, ()>(&mut tx, "button_validate", ())
+                .await
+                .unwrap();
+            let stock = receipt.related(&mut tx, "location_dest_id").await.unwrap();
+            let main = stock.related(&mut tx, "warehouse_id").await.unwrap();
+            let internal = main.cell(&mut tx, "int_type_id").await.unwrap();
+            let shop = branch.related(&mut tx, "lot_stock_id").await.unwrap();
+            let shop = shop.int().unwrap();
+            b.f.transfer(&mut tx, internal, stock.int().unwrap(), shop)
+                .await;
+            let bill = b.bill(&mut tx, &order, 110_000).await;
+            let request = b.review(&mut tx, &bill).await;
+
+            // Only the branch moves goods before the approval on the next day.
+            let approval = b.travel(&mut tx, "Pacific/Kiritimati").await;
+            assert!(approval > b.f.today);
+            let out = branch.cell(&mut tx, "out_type_id").await.unwrap();
+            let customer = xid(&mut tx, "stock", "stock_location_customers").await;
+            b.f.transfer(&mut tx, out, shop, customer).await;
+            b.approve(&mut tx, &request).await;
+            let entries = tx
+                .query(
+                    "SELECT m.date FROM stock_cost_adjustment a JOIN account_move m ON m.id=a.account_move_id
+                     WHERE a.product_id=$1 AND a.state='posted'",
+                    &[&b.f.item],
+                )
+                .await
+                .unwrap();
+            let dates: Vec<Date> = entries.iter().map(|row| row.get(0)).collect();
+            assert_eq!(dates, [approval; 2], "{method}");
+            b.balances(
+                &mut tx,
+                [
+                    ("stock", b.stock, 990_000),
+                    ("goods received", b.clearing, 0),
+                    ("cost of sales", b.cost, 110_000),
+                    ("transfers", transfers, 0),
+                ],
+            )
+            .await;
+        }
+    });
+}
+
+#[test]
 fn a_period_is_closed_after_the_goods_moved_in_the_next_one() {
     run(|| async {
         let (_db, mut b, mut tx) = costed("periodic_average").await;
