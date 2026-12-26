@@ -122,9 +122,57 @@ async fn account_names(
         .join(", "))
 }
 
+/// The debits and the credits of the posted adjustments of a run on the variance item. An
+/// adjustment and its exact reversal explain nothing, so both are left out.
+async fn variance_adjustments(tx: &mut Transaction, run_id: i64) -> Result<(Decimal, Decimal)> {
+    let rows = tx
+        .query(
+            "SELECT a.id::int8, f.id::int8, COALESCE(l.amount, 0), f.ic_role = 'ic_variance' \
+             FROM account_consolidation_adjustment_line l \
+             JOIN account_consolidation_adjustment a ON a.id = l.adjustment_id \
+             JOIN account_consolidation_account f ON f.id = l.consolidation_account_id \
+             WHERE a.run_id = $1 AND a.state = 'posted'",
+            &[&run_id],
+        )
+        .await?;
+    let mut posted = BTreeMap::<i64, Vec<(i64, Decimal, bool)>>::new();
+    for row in rows {
+        let adjustment: i64 = row.try_get(0).map_err(db)?;
+        posted.entry(adjustment).or_default().push((
+            row.try_get(1).map_err(db)?,
+            row.try_get(2).map_err(db)?,
+            row.try_get(3).map_err(db)?,
+        ));
+    }
+    let mut standing = Vec::<Vec<(i64, Decimal, bool)>>::new();
+    for mut lines in posted.into_values() {
+        let mut reversal: Vec<_> = lines
+            .iter()
+            .map(|&(f, amount, v)| (f, -amount, v))
+            .collect();
+        lines.sort_unstable();
+        reversal.sort_unstable();
+        // One adjustment with both sides on the variance item is an explanation, not a reversal.
+        let reversed = standing.iter().position(|other| *other == reversal);
+        match reversed.filter(|_| lines != reversal) {
+            Some(index) => {
+                standing.swap_remove(index);
+            }
+            None => standing.push(lines),
+        }
+    }
+    let (mut debit, mut credit) = (Decimal::ZERO, Decimal::ZERO);
+    for (_, amount, _) in standing.into_iter().flatten().filter(|(_, _, v)| *v) {
+        debit += amount.max(Decimal::ZERO);
+        credit += (-amount).max(Decimal::ZERO);
+    }
+    Ok((debit, credit))
+}
+
 /// The intercompany differences of an executed run that exceed the tolerance, unless its posted
 /// adjustments against the variance item explain them. Each pair and kind counts by itself: a
-/// missing bill leaves a receivable and a revenue that cancel out on the variance item.
+/// missing bill leaves a receivable and a revenue that cancel out on the variance item. An
+/// adjustment that is too large, or whose difference is gone, leaves an amount on that item.
 async fn open_ic_differences(
     tx: &mut Transaction,
     run_id: i64,
@@ -150,18 +198,22 @@ async fn open_ic_differences(
              ) p \
              JOIN res_company a ON a.id = p.seller \
              JOIN res_company b ON b.id = p.buyer \
-             WHERE abs(p.variance) > $2 \
              ORDER BY a.name, b.name, p.kind",
-            &[&run_id, &tolerance],
+            &[&run_id],
         )
         .await?;
     let (mut debit, mut credit) = (Decimal::ZERO, Decimal::ZERO);
-    let mut listed = Vec::with_capacity(pairs.len());
+    let mut tolerated = Decimal::ZERO;
+    let mut listed = Vec::new();
     for row in pairs {
         let (seller, buyer): (String, String) =
             (row.try_get(0).map_err(db)?, row.try_get(1).map_err(db)?);
         let kind: String = row.try_get(2).map_err(db)?;
         let variance: Decimal = row.try_get(3).map_err(db)?;
+        if variance.abs() <= tolerance {
+            tolerated += variance;
+            continue;
+        }
         if variance > Decimal::ZERO {
             debit += variance;
         } else {
@@ -172,32 +224,30 @@ async fn open_ic_differences(
             variance.abs().normalize()
         ));
     }
-    let adjusted = tx
-        .query(
-            "SELECT COALESCE(SUM(GREATEST(l.group_amount, 0)), 0), \
-                    COALESCE(SUM(GREATEST(-l.group_amount, 0)), 0) \
-             FROM account_consolidation_line l \
-             JOIN account_consolidation_account f ON f.id = l.consolidation_account_id \
-             WHERE l.run_id = $1 AND l.posting_level = '10_manual_adjustment' \
-               AND f.ic_role = 'ic_variance'",
-            &[&run_id],
-        )
-        .await?;
-    let adjusted = adjusted
-        .first()
-        .ok_or_else(|| Error::invariant("Missing aggregation row for variance adjustments."))?;
+    let (adjusted_debit, adjusted_credit) = variance_adjustments(tx, run_id).await?;
+    // Adjustments may settle the differences within the tolerance or leave them.
+    let left = debit - credit + adjusted_debit - adjusted_credit;
+    let left = left.abs().min((left + tolerated).abs());
     // A credit on the variance item clears a debit difference and the other way round.
-    let debit = debit - adjusted.try_get::<_, Decimal>(1).map_err(db)?;
-    let credit = credit - adjusted.try_get::<_, Decimal>(0).map_err(db)?;
-    if debit <= tolerance && credit <= tolerance {
+    let debit = debit - adjusted_credit;
+    let credit = credit - adjusted_debit;
+    listed.push(if debit > tolerance || credit > tolerance {
+        format!(
+            "not explained by adjustments: {}",
+            (debit.max(Decimal::ZERO) + credit.max(Decimal::ZERO)).normalize()
+        )
+    } else if left > tolerance {
+        format!(
+            "the adjustments leave {} on Intercompany Elimination Variance",
+            left.normalize()
+        )
+    } else {
         return Ok(None);
-    }
+    });
     Ok(Some(format!(
-        "{}. Not explained by adjustments: {}. Post the missing documents, or explain the \
-         difference with an adjustment against Intercompany Elimination Variance. Then execute \
-         the run again.",
-        listed.join("; "),
-        (debit.max(Decimal::ZERO) + credit.max(Decimal::ZERO)).normalize()
+        "{}. Post the missing documents, or settle the amount with an adjustment against \
+         Intercompany Elimination Variance. Then execute the run again.",
+        listed.join("; ")
     )))
 }
 
@@ -1953,7 +2003,7 @@ impl AccountConsolidationRun {
         let tolerance: Decimal = row.try_get(3).map_err(db)?;
         if let Some(open) = open_ic_differences(tx, id, tolerance).await? {
             return Err(Error::user(format!(
-                "Cannot lock consolidation run: intercompany differences exceed the tolerance of {}. {open}",
+                "Cannot lock consolidation run: intercompany differences exceed the tolerance of {}: {open}",
                 tolerance.normalize()
             )));
         }

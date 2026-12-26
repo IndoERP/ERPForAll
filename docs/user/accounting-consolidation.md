@@ -53,7 +53,12 @@ When your organization operates a holding company and one or more subsidiariesâ€
 4. Review the totals, the verification and the **Consolidation Ledger**.
 5. Settle what **Check Before Locking** lists. It names investments and share capital that were not eliminated, which is right only for companies without a holding. When two companies booked the same deal differently, the run finishes and shows the difference, but it cannot be locked while the difference exceeds the **IC Variance Tolerance**:
    * An invoice or a bill is missing: post it and execute the run again.
-   * The buyer put the goods in stock or booked a fixed asset, or a subsidiary paid a dividend to the holding: on the **Top-Side Manual Adjustments** tab, post an adjustment that debits **Intercompany Elimination Variance**. Credit **Cost of Revenue** for goods that were sold on, the asset item for goods in stock and fixed assets, or **Retained Earnings & Reserves** for a dividend. Execute the run again.
+   * The buyer put the goods in stock or booked a fixed asset, or a subsidiary paid a dividend to the holding: on the **Top-Side Manual Adjustments** tab, post an adjustment that debits **Intercompany Elimination Variance** with the internal price or the dividend, and execute the run again. Credit:
+     * For goods that the buyer sold on, **Cost of Revenue** with the internal price.
+     * For goods that the buyer still has, or uses as a fixed asset, **Cost of Revenue** with what they cost the seller, and the asset item only with the seller's profit. Goods that cost 80 and were sold inside the group for 100: debit 100, credit **Cost of Revenue** 80 and **Other Current Assets & Inventory** 20. The group then shows them in stock for 80.
+     * For a dividend, **Retained Earnings & Reserves**.
+
+   A posted adjustment cannot be changed. Post the opposite entry to take it back. The adjustments must match the differences: the run cannot be locked while they leave more than the tolerance on **Intercompany Elimination Variance**.
 6. Lock the run once it is audited. Posting an adjustment, or changing the group or the period, sets an executed run back to **Draft**, because its figures no longer match: execute it again first.
 
 ![A Consolidation Run summarizes group Assets, Liabilities & Equity, Net Profit, balance verification ($0.00 difference), and consolidation ledger entries.](../assets/user-manual/accounting/consolidation-run.webp)

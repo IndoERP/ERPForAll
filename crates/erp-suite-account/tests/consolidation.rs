@@ -7,6 +7,7 @@ mod accounting;
 
 use accounting::*;
 use erp_addon_reporting::runtime;
+use erp_addon_web::metadata_test_support::test_get_views;
 use erp_modules::{InitOptions, ModuleName};
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{Value as Json, json};
@@ -239,6 +240,20 @@ async fn differences_and_readers() {
     let mut tx = f.orm.begin(f.controller).await.unwrap();
     let env = active(&tx.env(), &both);
     let group = group(&env, &mut tx, &both, "G1").await;
+    for model in [
+        "account.consolidation.group",
+        "account.consolidation.unit",
+        "account.consolidation.account",
+        "account.consolidation.account.map",
+    ]
+    .into_iter()
+    .chain(MODELS)
+    {
+        let kinds = ["list", "form"].map(|kind| Value::list([Value::False, Value::str(kind)]));
+        test_get_views(&env, &mut tx, model, kinds.into(), 32 * 1024 * 1024)
+            .await
+            .unwrap_or_else(|error| panic!("{model}: {error}"));
+    }
     let period = (d(2024, 1, 1), d(2024, 6, 30));
     let run = executed(&env, &mut tx, group, "First half", period).await;
     let matrix = report(&env, &mut tx, "report_ic_reconciliation", &both, half_year).await;

@@ -156,6 +156,17 @@ async fn refused(tx: &mut Transaction, records: &Records, method: &'static str) 
         .to_owned()
 }
 
+/// Runs `steps` and rolls them back.
+async fn undone(tx: &mut Transaction, steps: impl AsyncFnOnce(&mut Transaction)) {
+    let undo = tx
+        .savepoint(async |tx| {
+            steps(tx).await;
+            Err::<(), _>(Error::user("undo"))
+        })
+        .await;
+    assert_eq!(undo.unwrap_err().message(), "undo");
+}
+
 async fn text_of(tx: &mut Transaction, records: &Records, field: &str) -> String {
     match records.cell(tx, field).await.unwrap() {
         Cell::Str(text) => text.to_string(),
@@ -257,7 +268,7 @@ async fn a_missing_bill_stays_visible_and_refuses_only_the_lock() {
     )
     .await;
     let units = vec![parent(&holding), unit(&plant, "full", "100")];
-    let (_, run) = group_run(&mut tx, idr, units).await;
+    let (group, run) = group_run(&mut tx, idr, units).await;
 
     // The receivable and the revenue cancel out on the variance item, and still both count.
     call(&mut tx, &run, "action_execute_run").await;
@@ -276,6 +287,23 @@ async fn a_missing_bill_stays_visible_and_refuses_only_the_lock() {
             "{text}"
         );
     }
+
+    // An adjustment that was taken back explains nothing; one with both sides explains the bill.
+    undone(&mut tx, async |tx| {
+        let scope = (&group, &run);
+        adjust(tx, scope, "5900", "5200", "50000").await;
+        adjust(tx, scope, "5200", "5900", "50000").await;
+        call(tx, &run, "action_execute_run").await;
+        let message = refused(tx, &run, "action_lock_run").await;
+        assert!(
+            message.contains("not explained by adjustments: 100000"),
+            "{message}"
+        );
+        adjust(tx, scope, "5900", "5900", "50000").await;
+        call(tx, &run, "action_execute_run").await;
+        call(tx, &run, "action_lock_run").await;
+    })
+    .await;
 
     book(
         &mut tx,
@@ -300,45 +328,98 @@ async fn an_internal_sale_of_goods_is_settled_with_an_adjustment() {
     let mut tx = h.begin().await.unwrap();
     let plant = member(&mut tx, "Plant", idr).await;
     let shop = member(&mut tx, "Shop", idr).await;
-    // The plant sells goods to the shop, which puts them in stock and sells them for 150.
+    // The plant sells two lots to the shop: one for 100 that cost 80, which the shop sells for 150,
+    // and one for 50 that cost 40, which stays in the shop's stock.
     let (from, to) = (Some(&shop), Some(&plant));
-    book(
-        &mut tx,
-        &plant,
-        plant.receivable,
-        plant.revenue,
-        from,
-        "100",
-    )
-    .await;
-    book(&mut tx, &shop, shop.stock, shop.payable, to, "100").await;
+    let (stock, capital) = (plant.stock, plant.capital);
+    book(&mut tx, &plant, stock, capital, None, "120").await;
+    let (receivable, revenue) = (plant.receivable, plant.revenue);
+    book(&mut tx, &plant, receivable, revenue, from, "150").await;
+    book(&mut tx, &plant, plant.cost, plant.stock, None, "120").await;
+    book(&mut tx, &shop, shop.stock, shop.payable, to, "150").await;
     book(&mut tx, &shop, shop.cash, shop.revenue, None, "150").await;
     book(&mut tx, &shop, shop.cost, shop.stock, None, "100").await;
     let units = vec![parent(&plant), unit(&shop, "full", "100")];
     let (group, run) = group_run(&mut tx, idr, units).await;
+    let scope = (&group, &run);
     call(&mut tx, &run, "action_execute_run").await;
-    let before = [("4150", "0"), ("5100", "100"), ("5900", "-100")];
+    let before = [
+        ("1300", "50"),
+        ("4150", "0"),
+        ("5100", "220"),
+        ("5900", "-150"),
+    ];
     assert_items(&mut tx, &run, &before).await;
     let message = refused(&mut tx, &run, "action_lock_run").await;
     assert!(
-        message.contains("Plant and Shop differ by 100 in revenue and cost"),
+        message.contains("Plant and Shop differ by 150 in revenue and cost"),
         "{message}"
     );
 
-    // An adjustment in the wrong direction does not help.
-    tx.savepoint(async |tx| {
-        adjust(tx, (&group, &run), "5100", "5900", "100").await;
+    // Neither the wrong direction helps, nor its reversal, nor an amount that is too large.
+    undone(&mut tx, async |tx| {
+        adjust(tx, scope, "5100", "5900", "150").await;
         call(tx, &run, "action_execute_run").await;
         refused(tx, &run, "action_lock_run").await;
-        Err::<(), _>(Error::user("undo"))
+        adjust(tx, scope, "5900", "5100", "150").await;
+        call(tx, &run, "action_execute_run").await;
+        assert_items(tx, &run, &before).await;
+        let message = refused(tx, &run, "action_lock_run").await;
+        assert!(
+            message.contains("not explained by adjustments: 150"),
+            "{message}"
+        );
+        assert_ne!(text_of(tx, &run, "review_notes").await, "");
     })
-    .await
-    .unwrap_err();
+    .await;
+    undone(&mut tx, async |tx| {
+        adjust(tx, scope, "5900", "5100", "1500").await;
+        call(tx, &run, "action_execute_run").await;
+        let message = refused(tx, &run, "action_lock_run").await;
+        assert!(
+            message.contains("the adjustments leave 1350 on Intercompany"),
+            "{message}"
+        );
+        // The part that is too much can be taken back.
+        adjust(tx, scope, "5100", "5900", "1350").await;
+        call(tx, &run, "action_execute_run").await;
+        call(tx, &run, "action_lock_run").await;
+    })
+    .await;
 
-    adjust(&mut tx, (&group, &run), "5900", "5100", "100").await;
+    // The full price of the sold lot, the plant's cost and profit of the lot in stock.
+    adjust(&mut tx, scope, "5900", "5100", "140").await;
+    adjust(&mut tx, scope, "5900", "1300", "10").await;
     call(&mut tx, &run, "action_execute_run").await;
-    let after = [("4100", "-150"), ("5100", "0"), ("5900", "0")];
+    let after = [
+        ("1300", "40"),
+        ("4100", "-150"),
+        ("5100", "80"),
+        ("5900", "0"),
+    ];
     assert_items(&mut tx, &run, &after).await;
+    assert_eq!(text_of(&mut tx, &run, "review_notes").await, "");
+    // When the difference is gone, the adjustment stands alone on the variance item.
+    undone(&mut tx, async |tx| {
+        book(tx, &shop, shop.expense, shop.cash, to, "150").await;
+        call(tx, &run, "action_execute_run").await;
+        let message = refused(tx, &run, "action_lock_run").await;
+        assert!(
+            message.contains("the adjustments leave 150 on Intercompany"),
+            "{message}"
+        );
+    })
+    .await;
+    // Differences within the tolerance may be adjusted too, also when several add up to more.
+    undone(&mut tx, async |tx| {
+        book(tx, &plant, plant.cash, plant.receivable, from, "150").await;
+        adjust(tx, scope, "5900", "1100", "150").await;
+        let tolerance = RawVals::new().set_cell("ic_tolerance", Cell::Decimal(dec("150")));
+        group.write(tx, tolerance).await.unwrap();
+        call(tx, &run, "action_execute_run").await;
+        call(tx, &run, "action_lock_run").await;
+    })
+    .await;
     call(&mut tx, &run, "action_lock_run").await;
     tx.rollback().await.unwrap();
     drop(tx);
