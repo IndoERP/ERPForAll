@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+use erp_addon_base::company_calendar::business_date as today;
 use erp_sdk::{prelude::*, serde_json::json};
 
 erp_sdk::addon!(
@@ -750,16 +751,6 @@ impl CostOrder {
         settlement(r, tx, false).await?;
         Ok(())
     }
-}
-
-/// Cost postings follow the company's calendar. The user's day may lag behind the last movement.
-async fn today(tx: &mut Transaction, company: i64) -> Result<Date> {
-    tx.query("SELECT (now() AT TIME ZONE COALESCE(NULLIF(tz,''),'UTC'))::date FROM res_company WHERE id=$1",&[&company])
-        .await?
-        .first()
-        .ok_or_else(|| Error::missing("The company of this order no longer exists."))?
-        .try_get(0)
-        .map_err(db)
 }
 
 /// Take one approval step on all of these adjustments, or on none of them. Each adjustment keeps

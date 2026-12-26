@@ -2002,6 +2002,7 @@ dependencies = [
 name = "erp-addon-mrp-valuation"
 version = "1.2.1"
 dependencies = [
+ "erp-addon-base",
  "erp-sdk",
 ]
 
@@ -2631,6 +2632,7 @@ name = "erp-addon-valuation"
 version = "1.2.1"
 dependencies = [
  "erp-addon-account",
+ "erp-addon-base",
  "erp-addon-reporting",
  "erp-addon-stock",
  "erp-sdk",

@@ -1094,7 +1094,14 @@ impl StockLandedCost {
         let mut out: ValueMap = sup.call(tx, this.as_records(), (fields.clone(),)).await?;
         let active_company = this.env().company_id()?;
         if fields.iter().any(|f| f == "date") && !out.contains_key("date") {
-            out.insert("date".into(), Value::Date(this.env().context_today()?));
+            let company = match out.get("company_id") {
+                Some(Value::Int(id)) => Some(*id),
+                _ => active_company,
+            };
+            if let Some(company) = company {
+                let day = erp_addon_base::company_calendar::business_date(tx, company).await?;
+                out.insert("date".into(), Value::Date(day));
+            }
         }
         if fields.iter().any(|f| f == "company_id")
             && !out.contains_key("company_id")
@@ -1201,7 +1208,6 @@ impl StockLandedCost {
             .await?;
         let env = this.env();
         let active_company = env.company_id()?;
-        let today = env.context_today()?;
         for vals in &mut vals_list {
             if vals.contains("state")
                 || vals.contains("account_move_id")
@@ -1213,9 +1219,6 @@ impl StockLandedCost {
                 return Err(Error::validation(
                     "Landed cost status and journal entry are managed by posting actions.",
                 ));
-            }
-            if matches!(vals.get("date"), None | Some(Cell::Null)) {
-                vals.insert("date".into(), Cell::Date(today));
             }
             if matches!(vals.get("company_id"), None | Some(Cell::Null))
                 && let Some(cid) = active_company
@@ -1233,7 +1236,12 @@ impl StockLandedCost {
             };
             let date = match vals.get("date") {
                 Some(Cell::Date(d)) => *d,
-                _ => today,
+                None | Some(Cell::Null) => {
+                    let day = erp_addon_base::company_calendar::business_date(tx, company_id).await?;
+                    vals.insert("date".into(), Cell::Date(day));
+                    day
+                }
+                _ => return Err(Error::validation("Enter a valid landed cost date.")),
             };
             let needs_name = match vals.get("name") {
                 None | Some(Cell::Null) => true,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Manager-approved inventory opening balances, measurement and closing entries.
+pub(crate) use erp_addon_base::company_calendar::business_date as today;
 use erp_sdk::{Operation, prelude::*};
 
 mod allowance;
@@ -264,16 +265,6 @@ async fn require_active_book(tx: &mut Transaction, records: &Records) -> Result<
         }
     }
     Ok(())
-}
-
-/// The present day of the company, in its own time zone.
-pub(crate) async fn today(tx: &mut Transaction, company: i64) -> Result<Date> {
-    tx.query("SELECT (now() AT TIME ZONE COALESCE(NULLIF(tz,''),'UTC'))::date FROM res_company WHERE id=$1",&[&company])
-        .await?
-        .first()
-        .ok_or_else(|| Error::missing("The company of this adjustment no longer exists."))?
-        .try_get(0)
-        .map_err(db)
 }
 
 /// A posting dated ahead would stop every movement of its product until that day.
