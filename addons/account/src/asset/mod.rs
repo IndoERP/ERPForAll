@@ -9,73 +9,42 @@ pub mod settlement;
 use erp_sdk::Operation;
 use erp_sdk::prelude::*;
 
-use crate::fiscal::calendar::add_months;
+use crate::fiscal::calendar::{FiscalYearEnd, add_months};
+use crate::fiscal::settings::FiscalCalendar;
 use crate::moves::post_moves;
 
 /// One row of a computed depreciation schedule.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DepreciationRow {
-    pub sequence: i32,
-    pub date: Date,
-    pub amount: Decimal,
-    pub cumulative: Decimal,
-    pub remaining: Decimal,
+struct DepreciationRow {
+    date: Date,
+    amount: Decimal,
+    cumulative: Decimal,
+    remaining: Decimal,
 }
 
-/// Pure exact-decimal depreciation schedule generator supporting Straight Line (`degressive = false`),
-/// Declining Balance (`degressive = true`), and optional Pro-Rata Temporis first-period proration.
-/// Strictly conserves exact total: `sum(row.amount) == depreciable` and `last.remaining == 0`.
-pub fn build_depreciation_schedule(
-    depreciable: Decimal,
-    start_date: Date,
-    periods: i32,
-    months_per_period: i32,
-    degressive: bool,
-    factor: Decimal,
-) -> Result<Vec<DepreciationRow>> {
-    build_depreciation_schedule_with_prorata(
-        depreciable,
-        start_date,
-        periods,
-        months_per_period,
-        degressive,
-        factor,
-        false,
-    )
+/// The share of its first period in which an asset bought on `start` is in use, with 30 days to a
+/// month. Periods of several months follow the fiscal year.
+fn first_period_share(year_end: FiscalYearEnd, start: Date, months: i32) -> Result<Decimal> {
+    let months = months.max(1);
+    let period = year_end.period_of(start)?;
+    let days = (30 - (start.days() - period.date_from.days())).clamp(1, 30);
+    let whole = months - 1 - (period.number as i32 - 1) % months; // a period number is 1..=12
+    Ok(Decimal::from(days + 30 * whole) / Decimal::from(30 * months))
 }
 
-/// Schedule generator with optional day-based pro-rata temporis for the first period (default 2 decimals).
-pub fn build_depreciation_schedule_with_prorata(
-    depreciable: Decimal,
-    start_date: Date,
-    periods: i32,
-    months_per_period: i32,
-    degressive: bool,
-    factor: Decimal,
-    prorata_temporis: bool,
-) -> Result<Vec<DepreciationRow>> {
-    build_depreciation_schedule_scaled(
-        depreciable,
-        start_date,
-        periods,
-        months_per_period,
-        degressive,
-        factor,
-        prorata_temporis,
-        2,
-    )
-}
-
-/// Currency-scale-aware depreciation schedule generator.
+/// The installments still to post after `posted` ones, straight line or declining balance.
+/// `depreciable` is the amount left and `first` the share of the first period in use: below 1 that
+/// installment is smaller and one more follows at the end. The amounts add up to `depreciable`.
 #[allow(clippy::too_many_arguments)]
-pub fn build_depreciation_schedule_scaled(
+fn build_depreciation_schedule(
     depreciable: Decimal,
     start_date: Date,
     periods: i32,
     months_per_period: i32,
     degressive: bool,
     factor: Decimal,
-    prorata_temporis: bool,
+    first: Decimal,
+    posted: i32,
     scale: u32,
 ) -> Result<Vec<DepreciationRow>> {
     if depreciable <= Decimal::ZERO {
@@ -91,42 +60,41 @@ pub fn build_depreciation_schedule_scaled(
     if months_per_period <= 0 || months_per_period > 120 {
         return Err(Error::user("Months per period must be between 1 and 120."));
     }
-    let mut rows = Vec::with_capacity((periods + 1) as usize);
+    let prorated = first < Decimal::ONE;
+    let last = (periods + i32::from(prorated)).max(posted + 1);
+    // whole periods that the amount left has to cover
+    let left = Decimal::from(periods - posted)
+        + if prorated && posted > 0 {
+            Decimal::ONE - first
+        } else {
+            Decimal::ZERO
+        };
+    let mut rows = Vec::new();
     let mut remaining = depreciable.round_dp(scale);
     let mut cumulative = Decimal::ZERO;
-    let linear_base = (remaining / Decimal::from(periods)).round_dp(scale);
+    let linear = if left > Decimal::ZERO {
+        remaining / left
+    } else {
+        remaining
+    };
 
-    // Optional first-period pro-rata temporis when starting mid-month (day > 1).
-    let (_, _, start_day) = start_date.ymd();
-    let has_prorata = prorata_temporis && start_day > 1 && periods >= 1;
-    let total_rows = if has_prorata { periods + 1 } else { periods };
-
-    for i in 1..=total_rows {
-        let dep_date = add_months(start_date, (i - 1) * months_per_period)?;
-        let amount = if i == total_rows {
+    for i in posted + 1..=last {
+        let amount = if i == last {
             remaining
-        } else if i == 1 && has_prorata {
-            let days_used = (31 - start_day as i32).clamp(1, 30);
-            let ratio = Decimal::from(days_used) / Decimal::from(30);
-            let base = if degressive {
-                (remaining * factor).round_dp(scale)
-            } else {
-                linear_base
-            };
-            (base * ratio).round_dp(scale).min(remaining)
-        } else if degressive {
-            let periods_left = total_rows - i + 1;
-            let linear_floor = (remaining / Decimal::from(periods_left)).round_dp(scale);
-            let deg = (remaining * factor).round_dp(scale);
-            deg.max(linear_floor).min(remaining)
         } else {
-            linear_base.min(remaining)
+            let whole = if degressive {
+                (remaining * factor).max(remaining / Decimal::from(last - i + 1))
+            } else {
+                linear
+            };
+            let share = if i == 1 { first } else { Decimal::ONE };
+            (whole * share).round_dp(scale).min(remaining)
         };
         cumulative += amount;
         remaining -= amount;
         rows.push(DepreciationRow {
-            sequence: i,
-            date: dep_date,
+            // counted from the start, so a board from the 31st does not stay on the 28th
+            date: add_months(start_date, (i - 1) * months_per_period)?,
             amount,
             cumulative,
             remaining,
@@ -452,8 +420,13 @@ pub struct AccountAsset {
     /// Declining balance factor (e.g. 0.30 = 30%).
     #[field(float, digits = (16, 4), default = 0.30, string = "Declining Factor")]
     pub method_progress_factor: Decimal,
-    /// Prorate the first depreciation period based on acquisition day of month.
-    #[field(boolean, default = false, string = "Pro-Rata Temporis")]
+    /// Prorate the first depreciation period from the acquisition date to the end of the period.
+    #[field(
+        boolean,
+        default = false,
+        string = "Pro-Rata Temporis",
+        help = "The first installment covers the acquisition date to the end of its period, with 30 days to a month, and one more installment takes the rest at the end. Periods of several months follow the fiscal year."
+    )]
     pub prorata_temporis: bool,
     /// Journal used to post depreciation, settlement, and disposal entries.
     #[field(
@@ -1019,7 +992,7 @@ impl AccountAsset {
                 "SELECT COALESCE(asset_type, 'normal')::text, COALESCE(state, 'draft')::text, \
                         COALESCE(original_value, 0), COALESCE(salvage_value, 0), acquisition_date, method_number, \
                         method_period, method::text, COALESCE(method_progress_factor, 0.30), \
-                        COALESCE(prorata_temporis, false), currency_id::int8 \
+                        COALESCE(prorata_temporis, false), currency_id::int8, company_id::int8 \
                  FROM account_asset WHERE id = $1 FOR UPDATE",
                 &[&aid],
             )
@@ -1027,6 +1000,12 @@ impl AccountAsset {
         let Some(arow) = a_rows.first() else {
             return Err(Error::missing("Fixed asset no longer exists."));
         };
+        // A lock alone lets a waiting call go on from its older snapshot and add a second board.
+        tx.execute(
+            "UPDATE account_asset SET write_date = write_date WHERE id = $1",
+            &[&aid],
+        )
+        .await?;
         let asset_type: String = arow.try_get(0).map_err(db)?;
         if asset_type == "cip" {
             return Err(Error::user(
@@ -1059,7 +1038,7 @@ impl AccountAsset {
         // Account for already posted depreciation lines when recomputing (e.g. after post-capitalization).
         let posted_rows = tx
             .query(
-                "SELECT count(*)::int4, COALESCE(SUM(amount), 0), MAX(sequence)::int4, MAX(depreciation_date) \
+                "SELECT count(*)::int4, COALESCE(SUM(amount), 0), MAX(sequence)::int4 \
                  FROM account_asset_depreciation_line WHERE asset_id = $1 AND state = 'posted'",
                 &[&aid],
             )
@@ -1070,14 +1049,7 @@ impl AccountAsset {
         let posted_count: i32 = prow.try_get(0).map_err(db)?;
         let posted_sum: Decimal = prow.try_get(1).map_err(db)?;
         let max_seq: Option<i32> = prow.try_get(2).map_err(db)?;
-        let last_posted_date: Option<Date> = prow.try_get(3).map_err(db)?;
 
-        let remaining_depreciable = orig - salvage - posted_sum;
-        let remaining_periods = (periods - posted_count).max(1);
-        let schedule_start = match last_posted_date {
-            Some(d) => add_months(d, months)?,
-            None => start,
-        };
         let degressive = match method.as_str() {
             "linear" => false,
             "degressive" => true,
@@ -1087,14 +1059,23 @@ impl AccountAsset {
                 )));
             }
         };
-        let schedule = build_depreciation_schedule_scaled(
-            remaining_depreciable,
-            schedule_start,
-            remaining_periods,
+        let first = if prorata {
+            let company: i64 = arow.try_get(11).map_err(db)?;
+            let (root, _) = crate::fiscal::ensure::company_tree(tx, company).await?;
+            let year_end = FiscalCalendar::read(tx, root).await?.year_end();
+            first_period_share(year_end, start, months)?
+        } else {
+            Decimal::ONE
+        };
+        let schedule = build_depreciation_schedule(
+            orig - salvage - posted_sum,
+            start,
+            periods,
             months,
             degressive,
             factor,
-            prorata && posted_count == 0,
+            first,
+            posted_count,
             scale,
         )?;
 
@@ -1103,12 +1084,11 @@ impl AccountAsset {
             &[&aid],
         )
         .await?;
-        let seq_offset = max_seq.unwrap_or(0);
         let mut vals_list = Vec::with_capacity(schedule.len());
-        for row in schedule {
+        for (sequence, row) in (max_seq.unwrap_or(0) + 1..).zip(schedule) {
             let mut v = RawVals::new();
             v.insert("asset_id".into(), Cell::Id(aid));
-            v.insert("sequence".into(), Cell::Int(seq_offset + row.sequence));
+            v.insert("sequence".into(), Cell::Int(sequence));
             v.insert("depreciation_date".into(), Cell::Date(row.date));
             v.insert("amount".into(), Cell::Decimal(row.amount));
             v.insert(
@@ -1130,7 +1110,8 @@ impl AccountAsset {
     }
 
     /// Confirms the asset: CIP assets enter `cip` (Under Construction) with zero depreciation;
-    /// normal fixed assets validate depreciation accounts, compute the schedule if empty, and enter `open`.
+    /// normal fixed assets validate depreciation accounts, compute the schedule from their present
+    /// values and enter `open`.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_validate(
@@ -1183,17 +1164,7 @@ impl AccountAsset {
                 "Depreciable fixed assets require both an Accumulated Depreciation Account and a Depreciation Expense Account.",
             ));
         }
-        let count: i64 = tx
-            .query(
-                "SELECT count(*)::int8 FROM account_asset_depreciation_line WHERE asset_id = $1",
-                &[&aid],
-            )
-            .await?[0]
-            .try_get(0)
-            .map_err(db)?;
-        if count == 0 {
-            Self::action_compute_depreciation_board(asset, tx).await?;
-        }
+        Self::action_compute_depreciation_board(asset, tx).await?;
         tx.execute(
             "UPDATE account_asset SET state = 'open', write_uid = $2, \
                     write_date = now() AT TIME ZONE 'UTC' \
@@ -1945,54 +1916,141 @@ impl AccountAssetDepreciationRun {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_depreciation_schedule, build_depreciation_schedule_with_prorata};
+    use super::{DepreciationRow, build_depreciation_schedule, first_period_share};
+    use crate::fiscal::calendar::FiscalYearEnd;
     use erp_sdk::{Date, Decimal};
     use std::str::FromStr;
 
-    #[test]
-    fn linear_and_degressive_schedules_conserve_exact_total() {
-        let start = Date::from_ymd(2026, 1, 1).unwrap();
-        let depreciable = Decimal::from_str("1000.00").unwrap();
-        let linear =
-            build_depreciation_schedule(depreciable, start, 3, 12, false, Decimal::ZERO).unwrap();
-        assert_eq!(linear.len(), 3);
-        let sum_linear: Decimal = linear.iter().map(|r| r.amount).sum();
-        assert_eq!(sum_linear, depreciable);
-        assert_eq!(linear.last().unwrap().remaining, Decimal::ZERO);
+    fn dec(value: &str) -> Decimal {
+        Decimal::from_str(value).unwrap()
+    }
 
-        let deg = build_depreciation_schedule(
-            depreciable,
+    fn day(y: i32, m: u32, d: u32) -> Date {
+        Date::from_ymd(y, m, d).unwrap()
+    }
+
+    /// What is left to post of a straight-line board that starts `first` into its first period.
+    fn linear(
+        left: &str,
+        start: Date,
+        periods: i32,
+        months: i32,
+        first: Decimal,
+        posted: i32,
+    ) -> Vec<DepreciationRow> {
+        let rows = build_depreciation_schedule(
+            dec(left),
             start,
-            4,
-            12,
-            true,
-            Decimal::from_str("0.40").unwrap(),
+            periods,
+            months,
+            false,
+            Decimal::ZERO,
+            first,
+            posted,
+            2,
         )
         .unwrap();
-        let sum_deg: Decimal = deg.iter().map(|r| r.amount).sum();
-        assert_eq!(sum_deg, depreciable);
-        assert_eq!(deg[0].amount, Decimal::from_str("400.00").unwrap());
-        assert_eq!(deg.last().unwrap().remaining, Decimal::ZERO);
+        assert_eq!(rows.iter().map(|r| r.amount).sum::<Decimal>(), dec(left));
+        assert_eq!(rows.last().unwrap().remaining, Decimal::ZERO);
+        rows
     }
 
     #[test]
-    fn prorata_temporis_prorates_first_period_and_conserves_exact_total() {
-        let start = Date::from_ymd(2026, 1, 16).unwrap(); // 15 days left in month => 50%
-        let depreciable = Decimal::from_str("1200.00").unwrap();
-        let rows = build_depreciation_schedule_with_prorata(
-            depreciable,
-            start,
+    fn linear_and_degressive_schedules_conserve_exact_total() {
+        let rows = linear("1000.00", day(2026, 1, 1), 3, 12, Decimal::ONE, 0);
+        assert_eq!(rows.len(), 3);
+        let degressive = build_depreciation_schedule(
+            dec("1000.00"),
+            day(2026, 1, 1),
             4,
-            1,
-            false,
-            Decimal::ZERO,
+            12,
             true,
+            dec("0.40"),
+            Decimal::ONE,
+            0,
+            2,
         )
         .unwrap();
+        assert_eq!(degressive.len(), 4);
+        assert_eq!(degressive[0].amount, dec("400.00"));
+        assert_eq!(
+            degressive.iter().map(|r| r.amount).sum::<Decimal>(),
+            dec("1000.00")
+        );
+    }
+
+    #[test]
+    fn the_first_period_runs_to_the_end_of_the_month_quarter_or_year() {
+        let december = FiscalYearEnd::new(31, 12).unwrap();
+        let share = |start, months| first_period_share(december, start, months).unwrap();
+        assert_eq!(share(day(2026, 1, 16), 1), dec("0.5"));
+        assert_eq!(share(day(2026, 1, 1), 1), Decimal::ONE);
+        assert_eq!(share(day(2026, 1, 31), 1), dec("1") / dec("30"));
+        // 2.5 of 12 months, 1.5 of 3 months and one month of a year
+        assert_eq!(share(day(2026, 10, 16), 12), dec("2.5") / dec("12"));
+        assert_eq!(share(day(2026, 5, 16), 3), dec("0.5"));
+        assert_eq!(share(day(2026, 12, 1), 12), dec("1") / dec("12"));
+        // a fiscal year from April, and one whose months start on the 16th
+        let march = FiscalYearEnd::new(31, 3).unwrap();
+        assert_eq!(
+            first_period_share(march, day(2026, 4, 1), 12).unwrap(),
+            Decimal::ONE
+        );
+        let june = FiscalYearEnd::new(15, 6).unwrap();
+        assert_eq!(
+            first_period_share(june, day(2026, 6, 16), 12).unwrap(),
+            Decimal::ONE
+        );
+    }
+
+    #[test]
+    fn a_prorated_board_takes_the_rest_at_the_end() {
+        let rows = linear("1200.00", day(2026, 1, 16), 4, 1, dec("0.5"), 0);
         assert_eq!(rows.len(), 5);
-        assert_eq!(rows[0].amount, Decimal::from_str("150.00").unwrap());
-        let sum: Decimal = rows.iter().map(|r| r.amount).sum();
-        assert_eq!(sum, depreciable);
-        assert_eq!(rows.last().unwrap().remaining, Decimal::ZERO);
+        assert_eq!(rows[0].amount, dec("150.00"));
+        assert_eq!(rows[4].amount, dec("150.00"));
+
+        let share =
+            first_period_share(FiscalYearEnd::new(31, 12).unwrap(), day(2026, 10, 16), 12).unwrap();
+        let rows = linear("240000000.00", day(2026, 10, 16), 5, 12, share, 0);
+        let amounts: Vec<Decimal> = rows.iter().map(|r| r.amount).collect();
+        let year = dec("48000000.00");
+        assert_eq!(
+            amounts,
+            [
+                dec("10000000.00"),
+                year,
+                year,
+                year,
+                year,
+                dec("38000000.00")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_board_rebuilt_after_postings_keeps_its_dates_and_amounts() {
+        for (total, start, share) in [
+            ("12000.00", day(2026, 1, 16), dec("0.5")),
+            ("12000.00", day(2026, 1, 31), Decimal::ONE),
+        ] {
+            let board = linear(total, start, 12, 1, share, 0);
+            for posted in 1..board.len() {
+                let left = board[posted - 1].remaining.to_string();
+                let rebuilt = linear(&left, start, 12, 1, share, posted as i32);
+                let facts = |rows: &[DepreciationRow]| -> Vec<(Date, Decimal)> {
+                    rows.iter().map(|r| (r.date, r.amount)).collect()
+                };
+                assert_eq!(facts(&rebuilt), facts(&board[posted..]));
+            }
+        }
+        let february_and_march = linear("300.00", day(2026, 1, 31), 3, 1, Decimal::ONE, 1);
+        assert_eq!(february_and_march[0].date, day(2026, 2, 28));
+        assert_eq!(february_and_march[1].date, day(2026, 3, 31));
+        // more postings than planned leave one last installment
+        assert_eq!(
+            linear("10.00", day(2026, 1, 1), 2, 1, Decimal::ONE, 5).len(),
+            1
+        );
     }
 }

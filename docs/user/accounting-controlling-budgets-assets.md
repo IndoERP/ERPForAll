@@ -77,7 +77,8 @@ Budget Availability Control monitors commitments (Purchase Orders) and actuals (
    * Review or override the prefilled **Fixed Asset / CIP Account**, **Accumulated Depreciation Account**, and **Depreciation Expense Account** fields if needed.
 3. **Compute Depreciation & Run Asset**:
    * Click **Compute Depreciation** to generate the period-by-period **Depreciation Board**.
-   * Confirm/start the asset so its state moves to **Running**.
+   * With **Pro-Rata Temporis**, the first installment covers the acquisition date to the end of its period, with 30 days to a month, and one more installment takes the rest at the end. Periods of several months follow the fiscal year: with yearly installments, an asset bought on 16 October in a calendar year starts with 2.5 of 12 months.
+   * Click **Confirm** so its state moves to **Running**. Confirm builds the board again from the values on the form.
    * Post periodic depreciation individually via **Post Next Depreciation** on the asset form or in batch across all running assets under **Accounting → Depreciation Runs**.
 4. **Capitalize Construction in Progress (CIP)**:
    * Accumulate capital project costs on a CIP asset while under construction.

@@ -727,3 +727,151 @@ async fn opening_only() {
     assert_eq!(depreciation, -accum_ledger, "register against the ledger");
     assert_eq!(book_value, num("800"));
 }
+
+/// A straight-line asset of 1,200 over the twelve months of 2024.
+fn press_vals(company: i64, l: &Ledger, name: &str) -> RawVals {
+    asset_vals(company, l, name, "1200", d(2024, 1, 1))
+        .set_cell("salvage_value", Cell::Decimal(Decimal::ZERO))
+        .set_cell("method_number", Cell::Int(12))
+        .set_cell("method_period", Cell::Int(1))
+}
+
+#[test]
+fn a_new_asset_gets_one_board_that_a_rebuild_keeps() {
+    big_stack(one_board);
+}
+
+async fn one_board() {
+    let fx = installed().await;
+    let company = fx.company;
+    let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+    let l = ledger_accounts(&mut tx, company).await;
+    tx.commit().await.unwrap();
+    drop(tx);
+    for second in ["action_compute_depreciation_board", "action_validate"] {
+        let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+        let env = tx.env().with_company(company).unwrap();
+        let press = env
+            .records("account.asset")
+            .unwrap()
+            .create(&mut tx, vec![press_vals(company, &l, second)])
+            .await
+            .unwrap()
+            .int()
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut one = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut two = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+        // both read before either writes
+        two.query("SELECT 1 FROM account_asset", &[]).await.unwrap();
+        let press_in = |tx: &Transaction| {
+            tx.env()
+                .with_company(company)
+                .unwrap()
+                .records("account.asset")
+                .unwrap()
+                .browse([press])
+                .unwrap()
+        };
+        press_in(&one)
+            .call::<(), ()>(&mut one, "action_compute_depreciation_board", ())
+            .await
+            .unwrap();
+        one.commit().await.unwrap();
+        drop(one);
+        let late = press_in(&two)
+            .call::<(), ()>(&mut two, second, ())
+            .await
+            .unwrap_err();
+        assert_eq!(late.sqlstate(), Some("40001"), "{late}");
+        two.rollback().await.unwrap();
+        drop(two);
+
+        // the repeated call builds the one board
+        let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+        press_in(&tx)
+            .call::<(), ()>(&mut tx, second, ())
+            .await
+            .unwrap();
+        let row = &tx
+            .query(
+                "SELECT count(*), sum(amount) FROM account_asset_depreciation_line \
+                 WHERE asset_id = $1",
+                &[&press],
+            )
+            .await
+            .unwrap()[0];
+        assert_eq!(
+            (row.get::<_, i64>(0), row.get::<_, Decimal>(1)),
+            (12, num("1200"))
+        );
+        tx.rollback().await.unwrap();
+    }
+
+    // pro-rata: a year ends with the fiscal year, a month with the month
+    let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = tx.env().with_company(company).unwrap();
+    let assets = env.records("account.asset").unwrap();
+    let mut boards = Vec::new();
+    for (value, start, periods, months) in [
+        ("240000000", d(2024, 10, 16), 5, 12),
+        ("1200", d(2024, 1, 16), 12, 1),
+    ] {
+        let asset = assets
+            .create(
+                &mut tx,
+                vec![
+                    asset_vals(company, &l, "Prorated", value, start)
+                        .set_cell("salvage_value", Cell::Decimal(Decimal::ZERO))
+                        .set_cell("method_number", Cell::Int(periods))
+                        .set_cell("method_period", Cell::Int(months))
+                        .set_cell("prorata_temporis", Cell::Bool(true)),
+                ],
+            )
+            .await
+            .unwrap();
+        asset
+            .call::<(), ()>(&mut tx, "action_validate", ())
+            .await
+            .unwrap();
+        let first = installments(&mut tx, asset.int().unwrap()).await;
+        asset
+            .call::<(), ()>(&mut tx, "action_post_next_depreciation", ())
+            .await
+            .unwrap();
+        asset
+            .call::<(), ()>(&mut tx, "action_compute_depreciation_board", ())
+            .await
+            .unwrap();
+        let rebuilt = installments(&mut tx, asset.int().unwrap()).await;
+        assert_eq!(rebuilt, first, "the rebuilt board keeps dates and amounts");
+        boards.push(first);
+    }
+    let amounts = |board: &[(Date, Decimal)]| board.iter().map(|line| line.1).collect::<Vec<_>>();
+    let year = num("48000000");
+    assert_eq!(
+        amounts(&boards[0]),
+        [num("10000000"), year, year, year, year, num("38000000")]
+    );
+    let mut months = vec![num("100"); 13];
+    (months[0], months[12]) = (num("50"), num("50"));
+    assert_eq!(amounts(&boards[1]), months);
+    assert_eq!(boards[1][12].0, d(2025, 1, 16));
+    tx.rollback().await.unwrap();
+}
+
+/// `(date, amount)` of the board of `asset`, posted installments included.
+async fn installments(tx: &mut Transaction, asset: i64) -> Vec<(Date, Decimal)> {
+    tx.query(
+        "SELECT depreciation_date, amount FROM account_asset_depreciation_line \
+         WHERE asset_id = $1 ORDER BY sequence",
+        &[&asset],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| (row.get(0), row.get(1)))
+    .collect()
+}
