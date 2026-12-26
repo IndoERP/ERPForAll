@@ -87,7 +87,7 @@ Open **Inventory → Moves History**, filter by product and date and open one mo
 
 ### Apply a physical count
 
-In **Physical Inventory**, select the product and location and request a count. Enter **Counted Quantity** only after counting. When the location was checked and found empty, leave the quantity at zero and tick **Counted**. Review the difference and location before **Apply**, then reopen the stock position and check the result.
+In **Physical Inventory**, select the product and location and request a count. Enter **Counted Quantity** only after counting. When the location was checked and found empty, leave the quantity at zero and tick **Counted**. An Inventory Administrator reviews the difference and location, clicks **Apply Count**, then reopens the stock position and checks the result. If goods moved in or out after the count was entered, Apply Count refuses it and shows both quantities. Click **Clear Count** and count the location again.
 
 ## Accounting
 

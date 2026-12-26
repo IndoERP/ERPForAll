@@ -435,6 +435,15 @@ pub struct StockBarcodeScanLine {
     /// Quantity scanned.
     #[field(float, digits = "Product Unit", default = 1, string = "Quantity")]
     pub quantity: Decimal,
+    /// On-hand quantity of the counted balance at the scan. The count applies only while the stock
+    /// is still the same; empty for a transfer.
+    #[field(
+        float,
+        digits = "Product Unit",
+        readonly = true,
+        string = "On Hand at Scan"
+    )]
+    pub on_hand_quantity: Decimal,
     /// UTC timestamp of the scan.
     #[field(datetime, required = true, default_fn = default_now, string = "Scanned On")]
     pub scanned_at: Option<DateTime>,
@@ -741,6 +750,7 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
     };
 
     let mut line_location_id = location_id;
+    let mut on_hand = None;
     let note = match mode.as_str() {
         "transfer" => {
             let Some(pid) = picking_id else {
@@ -777,6 +787,17 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
                 .await?;
             if tracking=="serial" && !tx.query("SELECT 1 FROM stock_barcode_scan_line WHERE session_id=$1 AND product_id=$2 AND lot_name=$3 LIMIT 1",
                 &[&session_id,&product_id,&decoded.lot_name]).await?.is_empty() {return Err(Error::user("This serial has already been counted in the current session."));}
+            on_hand = Some(
+                count_scope
+                    .on_hand(
+                        tx,
+                        company_id,
+                        loc,
+                        product_id,
+                        decoded.lot_name.as_deref().map(str::trim),
+                    )
+                    .await?,
+            );
             format!("Counted +{quantity} of {product_label}.")
         }
         other => {
@@ -799,6 +820,9 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
     count_scope.add_to(&mut scan_vals);
     scan_vals.insert("exact_scope".into(), Cell::Bool(count_scope.exact));
     scan_vals.insert("quantity".into(), Cell::Decimal(quantity));
+    if let Some(on_hand) = on_hand {
+        scan_vals.insert("on_hand_quantity".into(), Cell::Decimal(on_hand));
+    }
     scan_vals.insert("note".into(), Cell::Str(note.as_str().into()));
     record_scan(&env, tx, scan_vals).await?;
 
@@ -883,7 +907,9 @@ async fn validate_session(
             let agg_rows = tx
                 .query(
                     "SELECT product_id::int8, location_id::int8, \
-                            NULLIF(trim(COALESCE(lot_name, '')), ''), sum(quantity),package_id,owner_id,bool_and(COALESCE(exact_scope,false)) \
+                            NULLIF(trim(COALESCE(lot_name, '')), ''), sum(quantity),package_id,owner_id,bool_and(COALESCE(exact_scope,false)), \
+                            CASE WHEN count(on_hand_quantity)=count(*) AND min(on_hand_quantity)=max(on_hand_quantity) \
+                                 THEN min(on_hand_quantity) END \
                      FROM stock_barcode_scan_line \
                      WHERE session_id = $1 AND product_id IS NOT NULL \
                      GROUP BY product_id, location_id,package_id,owner_id, \
@@ -939,6 +965,18 @@ async fn validate_session(
                 count_scope
                     .validate(tx, company_id, loc_id, product_id, lot_name.as_deref())
                     .await?;
+                let scanned: Option<Decimal> = arow.try_get(7).map_err(db_err)?;
+                let on_hand = count_scope
+                    .on_hand(tx, company_id, loc_id, product_id, lot_name.as_deref())
+                    .await?;
+                if scanned != Some(on_hand) {
+                    let Cell::Str(name) = product.cell(tx, "display_name").await? else {
+                        return Err(Error::invariant("A counted product has no name."));
+                    };
+                    return Err(Error::user(format!(
+                        "The stock of {name} changed after it was scanned. Cancel this session and count the location again.",
+                    )));
+                }
                 let lot_id =
                     if let Some(ref lname) = lot_name {
                         let existing = tx

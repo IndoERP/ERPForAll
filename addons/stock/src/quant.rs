@@ -210,7 +210,17 @@ pub struct StockQuant {
     /// location is counted by ticking this with a quantity of zero.
     #[field(boolean, default = false, string = "Counted")]
     pub inventory_quantity_set: bool,
-    /// Signed difference between `inventory_quantity` and `quantity` while a count is set.
+    /// On-hand quantity when the count was entered, recorded by the server; empty without a count.
+    /// A count applies only while the stock is still the same.
+    #[field(
+        float,
+        digits = "Product Unit",
+        readonly = true,
+        copy = false,
+        string = "On Hand at Count"
+    )]
+    pub inventory_quantity_base: Decimal,
+    /// Signed difference between `inventory_quantity` and the on-hand quantity when it was counted.
     #[field(
         float,
         digits = "Product Unit",

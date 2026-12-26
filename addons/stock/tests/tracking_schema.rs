@@ -392,6 +392,7 @@ async fn quant_columns_company_and_indexes() {
                 "reserved_quantity",
                 "in_date",
                 "inventory_quantity",
+                "inventory_quantity_base",
                 "user_id",
             ]
         )
@@ -407,6 +408,7 @@ async fn quant_columns_company_and_indexes() {
             ("reserved_quantity", "numeric", false),
             ("in_date", "timestamp without time zone", false),
             ("inventory_quantity", "numeric", true),
+            ("inventory_quantity_base", "numeric", true),
             ("user_id", "bigint", true),
         ])
     );
