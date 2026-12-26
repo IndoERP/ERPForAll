@@ -153,7 +153,8 @@ async fn initial(tx: &mut Transaction, model: &Records, vals: &mut RawVals) -> R
     if team.cell(tx, "active").await? != Cell::Bool(true) {
         return Err(Error::validation("Choose an active support team."));
     }
-    let company_id = one(&team.related(tx, "company_id").await?)?;
+    let company = team.related(tx, "company_id").await?;
+    let company_id = one(&company)?;
     if as_id(vals.get("company_id")).is_some_and(|id| id != company_id) {
         return Err(Error::validation(
             "The ticket must belong to the team's company.",
@@ -180,12 +181,13 @@ async fn initial(tx: &mut Transaction, model: &Records, vals: &mut RawVals) -> R
             "Open the ticket in a new or in-progress stage before handling or resolving it.",
         ));
     }
+    let zone = string(tx, &company, "tz").await?;
     let reference = erp_sdk::sequence::draw_by_code(
         tx,
         env,
         "helpdesk.ticket",
         CompanyId::new(company_id)?,
-        Some(created.date()),
+        Some(Date::context_today_at(&zone, created)?),
     )
     .await?;
     vals.insert("company_id".into(), Cell::Id(company_id));

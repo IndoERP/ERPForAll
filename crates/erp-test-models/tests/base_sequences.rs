@@ -838,6 +838,44 @@ async fn test_sequence_default_date_follows_clock() {
         .unwrap();
     assert!(res_today.starts_with(&expected_prefix));
 
+    // The day is the one of the caller's time zone. Of these two zones, 25 hours apart, one always
+    // has another day than UTC. The preview shows the number that the draw gives.
+    let sequences = env.records("ir.sequence").unwrap();
+    for zone in ["Pacific/Kiritimati", "Pacific/Pago_Pago"] {
+        let local = env.with_context([("tz", erp_fields::Value::str(zone))]);
+        let id = create_seq(
+            &mut tx,
+            zone,
+            zone,
+            "no_gap",
+            Some("%(year)s-%(month)s-%(day)s-"),
+            Some("/%(current_day)s"),
+            0,
+            1,
+            1,
+            None,
+            false,
+        )
+        .await;
+        let record = sequences.browse([id]).unwrap().with_env(local.clone());
+        let before = Date::context_today(zone).unwrap();
+        let preview = record.value(&mut tx, "preview").await.unwrap();
+        let by_code = sequence::next_by_code(&mut tx, &local, zone, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let by_id = sequence::next_by_id(&mut tx, &local, id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        if before == Date::context_today(zone).unwrap() {
+            let day = before.ymd().2;
+            assert_eq!(preview, erp_fields::Value::str(by_code.as_str()), "{zone}");
+            assert_eq!(by_code, format!("{before}-1/{day:02}"), "{zone}");
+            assert_eq!(by_id, format!("{before}-2/{day:02}"), "{zone}");
+        }
+    }
+
     // 3. Context override via ir_sequence_date
     let ctx_env = env.with_context([("ir_sequence_date", erp_fields::Value::str("2028-12-25"))]);
     let res_ctx = sequence::next_by_code(&mut tx, &ctx_env, "test_clock_seq", None)

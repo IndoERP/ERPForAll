@@ -217,7 +217,9 @@ fn main() {
   environment, as a read of the record would decide; otherwise `Access` "The sequence 42 belongs to a company that
   is not one of the selected companies." Superuser mode draws whatever the company. (Odoo has no company rule on
   `ir.sequence` and draws by id whatever the company.)
-- **Date.** `None` takes the context's `ir_sequence_date`, else today. A sequence with `use_date_range` that has no
+- **Date.** `None` takes the context's `ir_sequence_date`, else today in the time zone of the environment (UTC
+  without one). Pass the day of the document's company when a job, a portal or a mail can make the document
+  (`erp_addon_base::company_calendar::business_days`). A sequence with `use_date_range` that has no
   range for the date gets one for that year or month, between its neighbours.
 - **Refusals.** No sequence for the code, neither the company's nor a shared one: `UserError` "No sequence with the
   code 'sale.order' exists for company 3 or for all companies." A missing record: `UserError` "The sequence 42

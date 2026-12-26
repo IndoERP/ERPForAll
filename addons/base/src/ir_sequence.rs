@@ -165,14 +165,14 @@ impl Config {
         })
     }
 
-    fn render(&self, number: i32, date: Date, start: Date) -> Result<String> {
+    fn render(&self, number: i32, date: Date, start: Date, today: Date) -> Result<String> {
         sequence::format_number(
             self.name.as_deref().unwrap_or("New"),
             self.prefix.as_deref(),
             self.suffix.as_deref(),
             self.padding,
             number,
-            [date, start, DateTime::now().date()],
+            [date, start, today],
         )
     }
 
@@ -209,7 +209,7 @@ impl Config {
     ) -> Result<Vec<String>> {
         let today = seq.env().context_today()?;
         if !self.ranges {
-            return Ok(vec![self.render(self.next, today, today)?]);
+            return Ok(vec![self.render(self.next, today, today, today)?]);
         }
         let period = self.period.as_deref().unwrap_or("year");
         let (mut start, _) = sequence::period_bounds(today, period)?;
@@ -238,11 +238,11 @@ impl Config {
                     next = value;
                     start = from;
                 } else {
-                    names.push(self.render(value, from, from)?);
+                    names.push(self.render(value, from, from, today)?);
                 }
             }
         }
-        names.push(self.render(next, today, start)?);
+        names.push(self.render(next, today, start, today)?);
         Ok(names)
     }
 }
