@@ -83,6 +83,8 @@ If received goods are damaged or rejected after validation:
 
 * **Adjusting Vendor Invoice Date**: Although **Create Bill** pre-populates **Bill Date** automatically, always adjust it to match the vendor's physical invoice date before clicking **Confirm** so aging and tax periods stay accurate.
 * **Warehouse Configuration Error on PO Confirmation**: Ensure the company has an active warehouse with a valid incoming operation type configured under **Inventory → Configuration → Warehouses** and **Operation Types**.
+* **Changing the Quantity of a Confirmed Order**: Change the quantity on the order line and save. The open **Receipt** follows; if it is already done, ERPForAll creates another one for the extra units. Order other products on a new request for quotation.
+* **Receipt Cancelled by Mistake**: Click **Create Receipt** on the confirmed order to receive the goods that are neither received nor on an open receipt. After **Cancel** and **Set to Draft**, confirming the order again creates a new receipt.
 * **Short-Receipt Billing**: When **Received Quantities** control is enabled, ERPForAll bills only the quantities actually validated on warehouse receipts. Validate pending backorders before billing the remainder.
 
 For a complete worked walkthrough from Blanket Agreement and Alternative RFQs through backorders, 3-way billing, payment, and returns, see [Purchasing Full-Cycle Example: Procure-to-Pay End-to-End](purchasing-full-cycle-example.md).

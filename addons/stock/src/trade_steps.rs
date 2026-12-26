@@ -527,7 +527,7 @@ pub async fn settle_demand(
 /// other steps of its warehouse operation with it, the newest first, so that no step brings more
 /// than the order still takes. Keep other moves on the same transfers intact, including their
 /// reservations. Never unpick warehouse work.
-pub async fn reduce_demand(
+async fn reduce_demand(
     tx: &mut Transaction,
     env: &Env,
     remaining: &[(i64, Decimal)],

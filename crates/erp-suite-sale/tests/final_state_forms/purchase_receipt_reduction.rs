@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Reducing an unlocked, unrequested purchase order after partial receipts keeps the open
-//! incoming demand equal to what is still ordered, and refuses what it cannot attribute.
+//! Changing an unlocked, unrequested purchase order after its confirmation keeps the open incoming
+//! demand equal to what is still ordered, and refuses what it cannot attribute.
 use super::{create, installed, run};
 use erp_orm::Records;
 use erp_sdk::prelude::*;
@@ -306,7 +306,7 @@ fn successive_partial_receipts_reduce_only_the_latest_open_backorder() {
 }
 
 #[test]
-fn same_quantity_retry_and_increases_leave_the_open_demand_alone() {
+fn saving_the_same_quantity_again_leaves_the_open_demand_alone() {
     run(async {
         let (db, orm, buyer) = installed().await;
         let fx = fixture(&orm).await;
@@ -408,6 +408,432 @@ fn a_single_open_backorder_is_the_only_reduction_target() {
         set_ordered(&mut tx, &line, 9).await.unwrap();
         let chain = chain_demand(&mut tx, picking_id).await;
         assert_eq!(chain[1].1, Decimal::from(5));
+        tx.rollback().await.unwrap();
+        drop(tx);
+        drop(orm);
+        db.cleanup().await.unwrap();
+    });
+}
+
+/// State and demand of each move that receives a line, oldest first.
+async fn line_moves(tx: &mut Transaction, line: &Records) -> Vec<(String, Decimal)> {
+    tx.query(
+        "SELECT m.state,m.product_uom_qty FROM purchase_stock_receipt_move_link l
+         JOIN stock_move m ON m.id=l.move_id OR m.backorder_root_move_id=l.move_id
+         WHERE l.purchase_line_id=$1 ORDER BY m.id",
+        &[&line.ids()[0]],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| (row.get(0), row.get(1)))
+    .collect()
+}
+
+/// The demand of the moves that are neither done nor cancelled.
+fn open(moves: &[(String, Decimal)]) -> Vec<Decimal> {
+    moves
+        .iter()
+        .filter(|(state, _)| state != "done" && state != "cancel")
+        .map(|(_, quantity)| *quantity)
+        .collect()
+}
+
+/// The receipts created for an order, oldest first; backorders are not among them.
+async fn receipts(tx: &mut Transaction, order: &Records) -> Vec<Records> {
+    let ids: Vec<i64> = tx
+        .query(
+            "SELECT picking_id FROM purchase_stock_receipt_link WHERE order_id=$1 ORDER BY picking_id",
+            &[&order.ids()[0]],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let pickings = order.env().records("stock.picking").unwrap();
+    ids.into_iter()
+        .map(|id| pickings.browse([id]).unwrap())
+        .collect()
+}
+
+async fn received(tx: &mut Transaction, line: &Records) -> Cell {
+    line.cell(tx, "qty_received").await.unwrap()
+}
+
+#[test]
+fn a_raised_order_quantity_is_received_on_the_open_receipt_or_on_a_new_one() {
+    run(async {
+        let (db, orm, buyer) = installed().await;
+        let fx = fixture(&orm).await;
+        let mut tx = orm
+            .begin_with(buyer, Context::new().with_company_id(fx.company))
+            .await
+            .unwrap();
+        let (line, picking) = confirm_order(&mut tx, &fx, 10).await;
+        let po = line.related(&mut tx, "order_id").await.unwrap();
+
+        // Before anything arrives, and again after a part of it did.
+        set_ordered(&mut tx, &line, 15).await.unwrap();
+        assert_eq!(open(&line_moves(&mut tx, &line).await), [Decimal::from(15)]);
+        receive(&mut tx, &picking, 4).await;
+        set_ordered(&mut tx, &line, 16).await.unwrap();
+        assert_eq!(open(&line_moves(&mut tx, &line).await), [Decimal::from(12)]);
+        assert_eq!(receipts(&mut tx, &po).await.len(), 1);
+        let backorder = tx
+            .query(
+                "SELECT id FROM stock_picking WHERE backorder_id=$1",
+                &[&picking.ids()[0]],
+            )
+            .await
+            .unwrap()[0]
+            .get::<_, i64>(0);
+        let backorder = picking
+            .env()
+            .records("stock.picking")
+            .unwrap()
+            .browse([backorder])
+            .unwrap();
+        receive(&mut tx, &backorder, 12).await;
+        assert_eq!(received(&mut tx, &line).await, Cell::Decimal(16.into()));
+
+        // The receipt is done: the vendor agrees to four more units.
+        set_ordered(&mut tx, &line, 20).await.unwrap();
+        assert_eq!(open(&line_moves(&mut tx, &line).await), [Decimal::from(4)]);
+        set_ordered(&mut tx, &line, 19).await.unwrap();
+        assert_eq!(open(&line_moves(&mut tx, &line).await), [Decimal::from(3)]);
+        assert_eq!(received(&mut tx, &line).await, Cell::Decimal(16.into()));
+        let created = receipts(&mut tx, &po).await;
+        assert_eq!(created.len(), 2);
+        assert_eq!(
+            po.related(&mut tx, "direct_receipt_id")
+                .await
+                .unwrap()
+                .ids(),
+            created[1].ids()
+        );
+        assert_eq!(
+            created[1].cell(&mut tx, "origin").await.unwrap(),
+            po.cell(&mut tx, "name").await.unwrap()
+        );
+        receive(&mut tx, &created[1], 3).await;
+        assert_eq!(received(&mut tx, &line).await, Cell::Decimal(19.into()));
+        assert_eq!(
+            line.cell(&mut tx, "awaiting_receipt").await.unwrap(),
+            Cell::Bool(false)
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+        drop(orm);
+        db.cleanup().await.unwrap();
+    });
+}
+
+#[test]
+fn one_save_of_a_received_order_makes_one_more_receipt() {
+    run(async {
+        let (db, orm, buyer) = installed().await;
+        let fx = fixture(&orm).await;
+        let mut tx = orm
+            .begin_with(buyer, Context::new().with_company_id(fx.company))
+            .await
+            .unwrap();
+        let env = tx.env();
+        let add = |quantity: i64| {
+            Command::Create(
+                RawVals::new()
+                    .set_cell("product_id", Cell::Id(fx.bolt))
+                    .set_cell("price_unit", Cell::Decimal(1.into()))
+                    .set_cell("product_qty", Cell::Decimal(quantity.into())),
+            )
+        };
+        let po = create(
+            &mut tx,
+            &env,
+            "purchase.order",
+            RawVals::new()
+                .set_cell("partner_id", Cell::Id(fx.vendor))
+                .set_commands("order_line", [add(2), add(3), add(4)]),
+        )
+        .await;
+        let _: () = po.call(&mut tx, "button_confirm", ()).await.unwrap();
+        let first = po.related(&mut tx, "direct_receipt_id").await.unwrap();
+        let _: () = first.call(&mut tx, "button_validate", ()).await.unwrap();
+        let lines = po.related(&mut tx, "order_line").await.unwrap();
+        let raise = |line: usize, quantity: i64| {
+            Command::Update(
+                lines.rec_ids()[line],
+                RawVals::new().set_cell("product_qty", Cell::Decimal(quantity.into())),
+            )
+        };
+        po.write(
+            &mut tx,
+            RawVals::new().set_commands("order_line", [raise(0, 5), raise(1, 4)]),
+        )
+        .await
+        .unwrap();
+        let created = receipts(&mut tx, &po).await;
+        assert_eq!(created.len(), 2);
+        let mut demand = Vec::new();
+        for id in lines.ids() {
+            let line = lines.browse([id]).unwrap();
+            demand.push(open(&line_moves(&mut tx, &line).await));
+        }
+        assert_eq!(
+            demand,
+            [vec![Decimal::from(3)], vec![Decimal::from(1)], vec![]]
+        );
+        let _: () = created[1]
+            .call(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        for (id, quantity) in lines.ids().into_iter().zip([5, 4, 4]) {
+            let line = lines.browse([id]).unwrap();
+            assert_eq!(
+                received(&mut tx, &line).await,
+                Cell::Decimal(quantity.into())
+            );
+        }
+        tx.rollback().await.unwrap();
+        drop(tx);
+        drop(orm);
+        db.cleanup().await.unwrap();
+    });
+}
+
+#[test]
+fn an_order_receives_its_goods_again_after_its_receipt_was_cancelled() {
+    run(async {
+        let (db, orm, buyer) = installed().await;
+        let fx = fixture(&orm).await;
+        let mut tx = orm
+            .begin_with(buyer, Context::new().with_company_id(fx.company))
+            .await
+            .unwrap();
+        let (line, first) = confirm_order(&mut tx, &fx, 10).await;
+        let po = line.related(&mut tx, "order_id").await.unwrap();
+        let state = Cell::Str("cancel".into());
+
+        // Cancel, correct the draft, confirm again.
+        let _: () = po.call(&mut tx, "button_cancel", ()).await.unwrap();
+        let _: () = po.call(&mut tx, "button_draft", ()).await.unwrap();
+        set_ordered(&mut tx, &line, 8).await.unwrap();
+        let _: () = po.call(&mut tx, "button_confirm", ()).await.unwrap();
+        let created = receipts(&mut tx, &po).await;
+        assert_eq!(created.len(), 2);
+        assert_eq!(first.cell(&mut tx, "state").await.unwrap(), state);
+        assert_eq!(
+            first
+                .related(&mut tx, "purchase_order_id")
+                .await
+                .unwrap()
+                .ids(),
+            po.ids(),
+            "the cancelled receipt still names its order"
+        );
+        assert_eq!(open(&line_moves(&mut tx, &line).await), [Decimal::from(8)]);
+        assert_eq!(
+            po.cell(&mut tx, "receipt_missing").await.unwrap(),
+            Cell::Bool(false)
+        );
+
+        // The warehouse cancels the receipt by mistake; the order stays confirmed.
+        let _: () = created[1].call(&mut tx, "action_cancel", ()).await.unwrap();
+        assert_eq!(
+            po.cell(&mut tx, "receipt_missing").await.unwrap(),
+            Cell::Bool(true)
+        );
+        let _: () = po.call(&mut tx, "action_create_receipt", ()).await.unwrap();
+        assert_eq!(
+            po.cell(&mut tx, "receipt_missing").await.unwrap(),
+            Cell::Bool(false)
+        );
+        let error = tx
+            .savepoint(async |tx| po.call::<(), ()>(tx, "action_create_receipt", ()).await)
+            .await
+            .unwrap_err();
+        assert!(
+            error.message().contains("received or on an open receipt"),
+            "{error}"
+        );
+        let created = receipts(&mut tx, &po).await;
+        assert_eq!(created.len(), 3);
+        assert_eq!(open(&line_moves(&mut tx, &line).await), [Decimal::from(8)]);
+        receive(&mut tx, &created[2], 8).await;
+        assert_eq!(received(&mut tx, &line).await, Cell::Decimal(8.into()));
+        assert_eq!(
+            po.cell(&mut tx, "state").await.unwrap(),
+            Cell::Str("purchase".into())
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+        drop(orm);
+        db.cleanup().await.unwrap();
+    });
+}
+
+/// An order that was set back to draft before the upgrade keeps the link to its cancelled
+/// receipt; the upgrade releases it.
+#[test]
+fn an_order_reset_before_the_upgrade_can_be_confirmed_again() {
+    run(async {
+        let (db, orm, buyer) = installed().await;
+        let fx = fixture(&orm).await;
+        let scope = Context::new().with_company_id(fx.company);
+        let mut tx = orm.begin_with(buyer, scope.clone()).await.unwrap();
+        let (line, _) = confirm_order(&mut tx, &fx, 10).await;
+        let po = line.related(&mut tx, "order_id").await.unwrap();
+        let _: () = po.call(&mut tx, "button_cancel", ()).await.unwrap();
+        let (order, line) = (po.ids()[0], line.ids()[0]);
+        tx.execute(
+            "UPDATE purchase_order SET state='draft' WHERE id=$1",
+            &[&order],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        tx.batch(
+            "ALTER TABLE purchase_stock_receipt_link
+             ADD CONSTRAINT purchase_stock_receipt_link_order UNIQUE (order_id)",
+        )
+        .await
+        .unwrap();
+        for migration in [
+            include_str!(
+                "../../../../addons/purchase_stock/migrations/1.8/pre-follow-up-receipts.sql"
+            ),
+            include_str!(
+                "../../../../addons/purchase_stock/migrations/1.8/post-release-reset-orders.sql"
+            ),
+        ] {
+            tx.batch(migration).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = orm.begin_with(buyer, scope).await.unwrap();
+        let env = tx.env();
+        let po = env
+            .records("purchase.order")
+            .unwrap()
+            .browse([order])
+            .unwrap();
+        let line = env
+            .records("purchase.order.line")
+            .unwrap()
+            .browse([line])
+            .unwrap();
+        assert!(line_moves(&mut tx, &line).await.is_empty());
+        let _: () = po.call(&mut tx, "button_confirm", ()).await.unwrap();
+        assert_eq!(open(&line_moves(&mut tx, &line).await), [Decimal::from(10)]);
+        tx.rollback().await.unwrap();
+        drop(tx);
+        drop(orm);
+        db.cleanup().await.unwrap();
+    });
+}
+
+#[test]
+fn a_changed_quantity_reaches_every_step_of_a_staged_receipt() {
+    run(async {
+        let (db, orm, buyer) = installed().await;
+        let fx = fixture(&orm).await;
+        let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+        let env = setup.env().with_company(fx.company).unwrap();
+        for group in [
+            "stock.group_stock_multi_locations",
+            "stock.group_stock_adv_location",
+        ] {
+            erp_addon_base::ir_config_setting::toggle_group(&env, &mut setup, group, true)
+                .await
+                .unwrap();
+        }
+        let warehouse: i64 = setup
+            .query(
+                "SELECT id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
+                &[&fx.company],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        env.records("stock.warehouse")
+            .unwrap()
+            .browse([warehouse])
+            .unwrap()
+            .write(
+                &mut setup,
+                RawVals::new().set_cell("reception_steps", Cell::Str("two_steps".into())),
+            )
+            .await
+            .unwrap();
+        setup.commit().await.unwrap();
+        drop(setup);
+
+        let scope = Context::new().with_company_id(fx.company);
+        let mut tx = orm.begin_with(buyer, scope.clone()).await.unwrap();
+        let (line, picking) = confirm_order(&mut tx, &fx, 10).await;
+        let po = line.related(&mut tx, "order_id").await.unwrap();
+        let demand = async |tx: &mut Transaction, root: i64| -> Vec<Decimal> {
+            tx.query(
+                "SELECT m.product_uom_qty FROM stock_warehouse_transfer_stage s
+                 JOIN stock_move m ON m.picking_id=s.picking_id WHERE s.root_id=$1 ORDER BY s.step,m.id",
+                &[&root],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect()
+        };
+        for quantity in [12, 7] {
+            set_ordered(&mut tx, &line, quantity).await.unwrap();
+            assert_eq!(
+                demand(&mut tx, picking.ids()[0]).await,
+                [Decimal::from(quantity), Decimal::from(quantity)],
+                "receiving and putting away change together"
+            );
+        }
+        let (order, line, first) = (po.ids()[0], line.ids()[0], picking.ids()[0]);
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // The goods wait at the entrance when the order grows.
+        let mut tx = orm.begin_with(buyer, scope.clone()).await.unwrap();
+        let picking = tx
+            .env()
+            .records("stock.picking")
+            .unwrap()
+            .browse([first])
+            .unwrap();
+        receive(&mut tx, &picking, 7).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = orm.begin_with(buyer, scope).await.unwrap();
+        let env = tx.env();
+        let line = env
+            .records("purchase.order.line")
+            .unwrap()
+            .browse([line])
+            .unwrap();
+        let po = env
+            .records("purchase.order")
+            .unwrap()
+            .browse([order])
+            .unwrap();
+        set_ordered(&mut tx, &line, 9).await.unwrap();
+        let created = receipts(&mut tx, &po).await;
+        assert_eq!(created.len(), 2);
+        assert_eq!(
+            demand(&mut tx, first).await,
+            [Decimal::from(7), Decimal::from(7)]
+        );
+        assert_eq!(
+            demand(&mut tx, created[1].ids()[0]).await,
+            [Decimal::from(2), Decimal::from(2)]
+        );
         tx.rollback().await.unwrap();
         drop(tx);
         drop(orm);

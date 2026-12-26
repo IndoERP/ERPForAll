@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use erp_addon_purchase::line::PurchaseOrderLine;
 use erp_addon_stock::stock_move_line::StockMoveLine;
-use erp_addon_stock::trade_steps;
+use erp_addon_stock::trade_steps::{self, OpenDemand};
 use erp_addon_uom::stock::product_quantity_sql;
 use erp_sdk::migrations::SemverVersion;
 use erp_sdk::prelude::*;
@@ -117,11 +117,127 @@ pub(crate) async fn refresh(tx: &mut Transaction, lines: &Records) -> Result<()>
     Ok(())
 }
 
-/// Ordered quantity of each line before a write. The line write right is checked first. The
+/// Per purchase line `l`: the first move of its receipts (`root`) with its product, and what is
+/// received, less returned, or still on an open receipt. An open receipt keeps the unit of the
+/// line. A line without a receipt has no root and zero.
+pub(crate) const COVER: &str = "LEFT JOIN LATERAL (
+        SELECT MIN(ml.move_id) AS root,
+               (ARRAY_AGG(root.product_id ORDER BY ml.move_id))[1] AS product_id,
+               CASE WHEN MIN(ml.move_id) IS NULL THEN 0 ELSE COALESCE(l.qty_received,0) + COALESCE(SUM((
+                   SELECT SUM(m.product_uom_qty) FROM stock_move m
+                   JOIN stock_location src ON src.id=m.location_id AND src.usage='supplier'
+                   JOIN stock_location dst ON dst.id=m.location_dest_id AND dst.usage='internal'
+                   WHERE (m.id=ml.move_id OR m.backorder_root_move_id=ml.move_id) AND m.company_id=ml.company_id
+                     AND m.state NOT IN ('done','cancel') AND m.is_scrap IS NOT TRUE AND m.origin_returned_move_id IS NULL
+               )),0) END AS quantity
+        FROM purchase_stock_receipt_move_link ml JOIN stock_move root ON root.id=ml.move_id
+        WHERE ml.purchase_line_id=l.id AND ml.company_id=l.company_id
+    ) cover ON TRUE";
+
+/// The lines of `orders`.
+pub(crate) async fn order_lines(tx: &mut Transaction, orders: &[i64]) -> Result<Vec<i64>> {
+    tx.query(
+        "SELECT id FROM purchase_order_line WHERE order_id=ANY($1) ORDER BY id",
+        &[&orders],
+    )
+    .await?
+    .iter()
+    .map(|row| row.try_get(0).map_err(decode))
+    .collect()
+}
+
+/// Those of `lines` on a confirmed order with goods that are ordered, not received and on no open
+/// receipt, each with its order. Goods without a receipt keep a received quantity that was entered
+/// by hand, and so do the orders of a company without one warehouse to choose.
+pub(crate) async fn unreceived(tx: &mut Transaction, lines: &[i64]) -> Result<BTreeMap<i64, i64>> {
+    tx.query(
+        &format!(
+            "SELECT l.id,l.order_id FROM purchase_order_line l
+             JOIN purchase_order o ON o.id=l.order_id AND o.company_id=l.company_id AND o.state='purchase'
+             JOIN product_product p ON p.id=l.product_id
+             JOIN product_template t ON t.id=p.product_tmpl_id AND t.type='consu'
+             {COVER}
+             WHERE l.id=ANY($1) AND l.display_type IS NULL AND l.product_qty > GREATEST(cover.quantity,0)
+               AND (cover.root IS NOT NULL OR (COALESCE(l.qty_received,0)=0 AND (o.warehouse_id IS NOT NULL
+                    OR EXISTS (SELECT 1 FROM purchase_stock_receipt_link link WHERE link.order_id=o.id)
+                    OR 1=(SELECT count(*) FROM stock_warehouse w WHERE w.company_id=o.company_id AND w.active))))"
+        ),
+        &[&lines],
+    )
+    .await?
+    .iter()
+    .map(|row| {
+        Ok((
+            row.try_get(0).map_err(decode)?,
+            row.try_get(1).map_err(decode)?,
+        ))
+    })
+    .collect()
+}
+
+/// Detach `lines` from receipts that were all cancelled, so that the lines can be changed or
+/// deleted and start with a new receipt. The cancelled receipts stay with the order.
+pub(crate) async fn release(tx: &mut Transaction, lines: &Records) -> Result<()> {
+    tx.flush().await?;
+    let released = tx
+        .query(
+            "DELETE FROM purchase_stock_receipt_move_link link WHERE link.purchase_line_id=ANY($1)
+               AND NOT EXISTS (SELECT 1 FROM stock_move m
+                   WHERE (m.id=link.move_id OR m.backorder_root_move_id=link.move_id) AND m.state<>'cancel')
+             RETURNING link.purchase_line_id",
+            &[&lines.ids()],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get(0).map_err(decode))
+        .collect::<Result<BTreeSet<i64>>>()?;
+    if released.is_empty() {
+        return Ok(());
+    }
+    let lines = lines.browse(released)?;
+    tx.execute(
+        "UPDATE purchase_order_line SET qty_received=0,qty_received_method='manual' WHERE id=ANY($1)",
+        &[&lines.ids()],
+    )
+    .await?;
+    lines
+        .modified_external(tx, &["qty_received", "qty_received_method"])
+        .await
+}
+
+/// Product, unit and quantity that a line asks for.
+pub(crate) type Ordered = (Option<i64>, Option<i64>, Decimal);
+
+/// What those of `lines` ask for that belong to a confirmed order open to changes.
+async fn ordered(tx: &mut Transaction, lines: &[i64]) -> Result<BTreeMap<i64, Ordered>> {
+    tx.query(
+        "SELECT l.id,l.product_id,COALESCE(l.uom_id,t.uom_id),l.product_qty FROM purchase_order_line l
+         JOIN purchase_order o ON o.id=l.order_id
+         LEFT JOIN product_product p ON p.id=l.product_id
+         LEFT JOIN product_template t ON t.id=p.product_tmpl_id
+         WHERE l.id=ANY($1) AND l.display_type IS NULL AND o.state='purchase' AND o.locked IS NOT TRUE",
+        &[&lines],
+    )
+    .await?
+    .iter()
+    .map(|row| {
+        Ok((
+            row.try_get(0).map_err(decode)?,
+            (
+                row.try_get(1).map_err(decode)?,
+                row.try_get(2).map_err(decode)?,
+                row.try_get(3).map_err(decode)?,
+            ),
+        ))
+    })
+    .collect()
+}
+
+/// What each line asks for before a write. The line write right is checked first. The
 /// parent orders are then locked in ascending id order, as the core `order_heads` does, so this
 /// read cannot see a value a concurrent order edit is still changing. The core write follows and
 /// refuses closed orders before any quantity changes.
-async fn prior_quantities(tx: &mut Transaction, lines: &Records) -> Result<Vec<(i64, Decimal)>> {
+async fn prior_demand(tx: &mut Transaction, lines: &Records) -> Result<BTreeMap<i64, Ordered>> {
     lines.check_access(tx, erp_sdk::Operation::Write).await?;
     tx.flush().await?;
     let orders: BTreeSet<i64> = tx
@@ -133,111 +249,143 @@ async fn prior_quantities(tx: &mut Transaction, lines: &Records) -> Result<Vec<(
         .iter()
         .map(|row| row.try_get(0).map_err(decode))
         .collect::<Result<_>>()?;
-    let env = lines.env();
-    env.records("purchase.order")?
-        .browse(orders.iter().copied())?
+    lines
+        .env()
+        .records("purchase.order")?
+        .browse(orders)?
         .lock_for_update(tx, true)
         .await?;
-    let rows = tx
-        .query(
-            "SELECT id, product_qty FROM purchase_order_line WHERE id=ANY($1) ORDER BY id",
-            &[&lines.ids()],
-        )
-        .await?;
-    rows.iter()
-        .map(|row| {
-            Ok((
-                row.try_get(0).map_err(decode)?,
-                row.try_get(1).map_err(decode)?,
-            ))
-        })
-        .collect()
+    ordered(tx, &lines.ids()).await
 }
 
 /// Check the final product and effective unit after purchase defaults have run, even when no
-/// goods were received yet. Reduce demand only for lines whose ordered quantity decreased.
-/// Only the single open direct-incoming move of the line qualifies: a completed ancestor, a return,
-/// a scrap or a move of another product or unit is never touched. More than one open candidate
-/// is refused, not guessed. `reduce_demand` keeps picked goods and completed moves intact.
-async fn sync_open_receipts(
-    tx: &mut Transaction,
-    lines: &Records,
-    prior: &[(i64, Decimal)],
-    target: Option<Decimal>,
-    check_identity: bool,
-) -> Result<()> {
-    let decreased: BTreeSet<i64> = prior
-        .iter()
-        .filter(|(_, before)| target.is_some_and(|qty| qty < *before))
-        .map(|(id, _)| *id)
-        .collect();
-    if decreased.is_empty() && !check_identity {
-        return Ok(());
-    }
-    let candidates = if check_identity {
-        lines.ids()
-    } else {
-        decreased.iter().copied().collect()
-    };
+/// goods were received yet: an open receipt expects the item it was made for.
+async fn check_open_receipts(tx: &mut Transaction, lines: &Records) -> Result<()> {
     tx.flush().await?;
-    let rows = tx
+    let changed = tx
         .query(
-            "SELECT l.id, l.company_id, m.id, m.product_uom_qty,
-                    GREATEST(l.product_qty - COALESCE(l.qty_received, 0), 0),
-                    (l.product_id, COALESCE(l.uom_id, (
+            &format!(
+                "{OPEN_RECEIPTS} AND (l.product_id, COALESCE(l.uom_id, (
                         SELECT t.uom_id FROM product_product p
                         JOIN product_template t ON t.id=p.product_tmpl_id WHERE p.id=l.product_id
-                    ))) IS DISTINCT FROM (m.product_id, m.uom_id)
-             FROM purchase_order_line l
-             JOIN purchase_order o ON o.id=l.order_id AND o.company_id=l.company_id
-             JOIN purchase_stock_receipt_link r ON r.order_id=l.order_id AND r.company_id=l.company_id
-             JOIN purchase_stock_receipt_move_link ml ON ml.purchase_line_id=l.id AND ml.company_id=l.company_id
-             JOIN stock_move root ON root.id=ml.move_id AND root.company_id=ml.company_id AND root.picking_id=r.picking_id
-             JOIN stock_move m ON (m.id=root.id OR m.backorder_root_move_id=root.id) AND m.company_id=ml.company_id
-             JOIN stock_location src ON src.id=m.location_id
-             JOIN stock_location dst ON dst.id=m.location_dest_id
-             WHERE l.id=ANY($1) AND o.state='purchase' AND NOT o.locked
-               AND m.state NOT IN ('done','cancel') AND m.is_scrap IS NOT TRUE
-               AND m.origin_returned_move_id IS NULL
-               AND src.usage='supplier' AND dst.usage='internal'
-             ORDER BY l.id, m.id",
-            &[&candidates],
+                    ))) IS DISTINCT FROM (m.product_id, m.uom_id) LIMIT 1"
+            ),
+            &[&lines.ids()],
         )
         .await?;
-    let mut open: BTreeMap<i64, (i64, i64, Decimal, Decimal)> = BTreeMap::new();
-    for row in rows {
-        let line: i64 = row.try_get(0).map_err(decode)?;
-        if row.try_get::<_, bool>(5).map_err(decode)? {
-            return Err(Error::user(
-                "The product and unit must match the open receipt for this purchase order line.",
-            ));
-        }
-        if !decreased.contains(&line) {
-            continue;
-        }
-        let candidate = (
-            row.try_get(1).map_err(decode)?,
-            row.try_get(2).map_err(decode)?,
-            row.try_get(3).map_err(decode)?,
-            row.try_get(4).map_err(decode)?,
-        );
-        if open.insert(line, candidate).is_some() {
-            return Err(Error::user(
-                "A purchase line with more than one open receipt cannot be reduced automatically. Reduce its transfers in Inventory first.",
-            ));
-        }
-    }
-    for (company, movement, demand, remaining) in open.into_values() {
-        if remaining < demand {
-            trade_steps::reduce_demand(
-                tx,
-                &crate::receipt::company_scope(lines.env(), company),
-                &[(movement, remaining)],
-            )
-            .await?;
-        }
+    if !changed.is_empty() {
+        return Err(Error::user(
+            "The product and unit must match the open receipt for this purchase order line.",
+        ));
     }
     Ok(())
+}
+
+/// The open receipt moves of the lines `$1`: never a return, a scrap or a completed ancestor.
+const OPEN_RECEIPTS: &str = "SELECT l.company_id, l.id, m.id, m.product_uom_qty
+     FROM purchase_order_line l
+     JOIN purchase_order o ON o.id=l.order_id AND o.company_id=l.company_id
+     JOIN purchase_stock_receipt_move_link ml ON ml.purchase_line_id=l.id AND ml.company_id=l.company_id
+     JOIN stock_move m ON (m.id=ml.move_id OR m.backorder_root_move_id=ml.move_id) AND m.company_id=ml.company_id
+     JOIN stock_location src ON src.id=m.location_id
+     JOIN stock_location dst ON dst.id=m.location_dest_id
+     WHERE l.id=ANY($1) AND o.state='purchase' AND NOT o.locked
+       AND m.state NOT IN ('done','cancel') AND m.is_scrap IS NOT TRUE
+       AND m.origin_returned_move_id IS NULL
+       AND src.usage='supplier' AND dst.usage='internal'";
+
+/// Set while an order saves its lines: the order then follows all of them together, so that one
+/// save makes at most one new receipt.
+#[derive(Default)]
+pub(crate) struct SavingLines(pub(crate) bool);
+
+/// What the lines of `orders` ask for before the orders are saved, as [`prior_demand`].
+pub(crate) async fn prior_order_demand(
+    tx: &mut Transaction,
+    orders: &Records,
+) -> Result<BTreeMap<i64, Ordered>> {
+    orders.check_access(tx, erp_sdk::Operation::Write).await?;
+    tx.flush().await?;
+    let lines = order_lines(tx, &orders.ids()).await?;
+    let lines = orders.env().records("purchase.order.line")?.browse(lines)?;
+    if lines.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    prior_demand(tx, &lines).await
+}
+
+/// Bring the receipts of confirmed orders in line with `lines` that asked for `before`. A lower
+/// quantity reduces the open receipts, the newest first, and keeps picked goods and completed
+/// moves intact. A higher one raises the open receipt; what none can still take gets a receipt of
+/// its own.
+pub(crate) async fn follow(
+    tx: &mut Transaction,
+    env: &erp_sdk::Env,
+    lines: &[i64],
+    before: &BTreeMap<i64, Ordered>,
+) -> Result<()> {
+    if lines.is_empty() || tx.extension::<SavingLines>().0 {
+        return Ok(());
+    }
+    tx.flush().await?;
+    let mut changed = BTreeMap::new();
+    for (id, now) in ordered(tx, lines).await? {
+        let was = before
+            .get(&id)
+            .filter(|was| (was.0, was.1) == (now.0, now.1))
+            .map_or(Decimal::ZERO, |was| was.2);
+        if now.2 != was {
+            changed.insert(id, now.2 > was);
+        }
+    }
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i64> = changed.keys().copied().collect();
+    let mut excess = BTreeMap::new();
+    for row in tx
+        .query(
+            &format!(
+                "SELECT l.id,cover.quantity-l.product_qty FROM purchase_order_line l {COVER} WHERE l.id=ANY($1)"
+            ),
+            &[&ids],
+        )
+        .await?
+    {
+        let line: i64 = row.try_get(0).map_err(decode)?;
+        let quantity: Decimal = row.try_get(1).map_err(decode)?;
+        if (quantity < Decimal::ZERO) == changed[&line] {
+            excess.insert(line, quantity);
+        }
+    }
+    let open = tx
+        .query(&format!("{OPEN_RECEIPTS} ORDER BY m.id DESC"), &[&ids])
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(OpenDemand {
+                company: row.try_get(0).map_err(decode)?,
+                line: row.try_get(1).map_err(decode)?,
+                movement: row.try_get(2).map_err(decode)?,
+                quantity: row.try_get(3).map_err(decode)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let missing = trade_steps::settle_demand(
+        tx,
+        |company| crate::receipt::company_scope(env, company),
+        excess,
+        &open,
+    )
+    .await?;
+    let missing = unreceived(tx, &missing).await?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let orders: BTreeSet<i64> = missing.values().copied().collect();
+    let lines: Vec<i64> = missing.into_keys().collect();
+    crate::receipt::receive_missing(tx, &env.records("purchase.order")?.browse(orders)?, &lines)
+        .await
 }
 
 #[methods(PurchaseOrderLine, addon = "purchase_stock")]
@@ -276,8 +424,8 @@ impl ReceiptQuantity {
         Ok(())
     }
 
-    /// Approval creates the complete receipt chain once. Adding goods later would leave them
-    /// without demand, even when the order originally had only services and no receipt.
+    /// Goods are agreed with the vendor in a request for quotation: a confirmed order takes more of
+    /// its own goods, and other goods get an order of their own.
     #[method(override)]
     async fn create(
         this: &RecordSet<PurchaseOrderLine>,
@@ -322,30 +470,26 @@ impl ReceiptQuantity {
     ) -> Result<()> {
         let lines = this.as_records();
         let refreshes = values.contains("uom_id") || values.contains("product_id");
-        let target = match values.get("product_qty") {
-            Some(Cell::Decimal(quantity)) => Some(*quantity),
-            Some(_) => {
-                return Err(Error::validation(
-                    "A purchase line needs a numeric ordered quantity.",
-                ));
-            }
-            None => None,
-        };
-        if !refreshes && target.is_none() {
+        if !refreshes && !values.contains("product_qty") {
             return sup.call(tx, lines, (values,)).await;
         }
         tx.savepoint(async |tx| {
-            // Prior ordered quantities are read under the parent order locks taken by
-            // `prior_quantities`, so a decrease is measured against the value before this write.
-            let prior = match target {
-                Some(_) => prior_quantities(tx, lines).await?,
-                None => Vec::new(),
-            };
+            // Read under the parent order locks, so a change is measured against the values
+            // before this write.
+            let before = prior_demand(tx, lines).await?;
+            if let Some(product) = values.get("product_id") {
+                let replaced = before
+                    .iter()
+                    .filter(|(_, line)| line.0.map_or(Cell::Null, Cell::Id) != *product)
+                    .map(|(id, _)| *id);
+                release(tx, &lines.browse(replaced)?).await?;
+            }
             let () = sup.call(tx, lines, (values,)).await?;
             if refreshes {
                 refresh(tx, lines).await?;
+                check_open_receipts(tx, lines).await?;
             }
-            sync_open_receipts(tx, lines, &prior, target, refreshes).await
+            follow(tx, lines.env(), &lines.ids(), &before).await
         })
         .await
     }

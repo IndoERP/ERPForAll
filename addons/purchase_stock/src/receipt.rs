@@ -9,13 +9,14 @@ use erp_addon_stock::trade_steps::{self, Direction, InternalStep, StageLine};
 use erp_sdk::prelude::*;
 use erp_sdk::{Env, ErrorKind, FieldOp, Operation};
 
+use crate::received_quantity::{SavingLines, follow, prior_order_demand};
+
 #[model(
     name = "purchase.stock.receipt.link",
     description = "Direct Purchase Receipt Link",
     rec_name = "order_id",
     company_access = direct(field = "company_id", branch = "exact", empty = "deny"),
     constraints = [
-        ("_order", "UNIQUE (order_id)", "A purchase order has one direct receipt."),
         ("_picking", "UNIQUE (picking_id)", "A direct receipt belongs to one purchase order.")
     ],
 )]
@@ -32,7 +33,8 @@ struct PurchaseReceiptLink {
         many2one,
         comodel = "purchase.order",
         required = true,
-        ondelete = "restrict"
+        ondelete = "restrict",
+        index = true
     )]
     order_id: Option<RecId>,
     #[field(
@@ -94,6 +96,8 @@ struct LineDemand {
     unit: Option<i64>,
     quantity: Decimal,
     scheduled: DateTime,
+    /// The first receipt move of the line, when it has one.
+    root: Option<i64>,
 }
 
 struct ReceiptPlan {
@@ -243,19 +247,38 @@ async fn authorize_demand(tx: &mut Transaction, orders: &Records) -> Result<()> 
     .await
 }
 
-async fn demands(tx: &mut Transaction, orders: &[i64]) -> Result<Vec<OrderDemand>> {
+/// What the goods lines of `orders` ask for: at approval all of it, later for the `chosen` lines
+/// what is neither received nor on an open receipt, at the warehouse that already receives the
+/// order and not in the past.
+async fn demands(
+    tx: &mut Transaction,
+    orders: &[i64],
+    chosen: Option<&[i64]>,
+) -> Result<Vec<OrderDemand>> {
     let mut result = BTreeMap::new();
     let rows = tx
         .query(
-            "SELECT o.id, o.company_id, o.partner_id, o.name, l.id, l.product_id, l.uom_id, \
-                    l.product_qty, COALESCE(l.date_planned, o.date_order), t.type,o.warehouse_id \
-             FROM purchase_order o \
-             JOIN purchase_order_line l ON l.order_id = o.id AND l.company_id = o.company_id \
-             LEFT JOIN product_product p ON p.id = l.product_id \
-             LEFT JOIN product_template t ON t.id = p.product_tmpl_id \
-             WHERE o.id = ANY($1) AND l.display_type IS NULL \
-             ORDER BY o.company_id, o.id, l.sequence, l.id",
-            &[&orders],
+            &format!(
+                "SELECT o.id, o.company_id, o.partner_id, o.name, l.id, l.product_id, l.uom_id, \
+                        l.product_qty - cover.quantity, \
+                        CASE WHEN $2::int8[] IS NULL THEN COALESCE(l.date_planned, o.date_order) \
+                             ELSE GREATEST(COALESCE(l.date_planned, o.date_order), now() AT TIME ZONE 'UTC') END, \
+                        t.type, CASE WHEN $2::int8[] IS NULL OR o.warehouse_id IS NOT NULL THEN o.warehouse_id ELSE ( \
+                            SELECT kind.warehouse_id FROM purchase_stock_receipt_link link \
+                            JOIN stock_picking receipt ON receipt.id = link.picking_id \
+                            JOIN stock_picking_type kind ON kind.id = receipt.picking_type_id \
+                            WHERE link.order_id = o.id ORDER BY link.picking_id DESC LIMIT 1) END, \
+                        cover.root, cover.product_id IS DISTINCT FROM l.product_id \
+                 FROM purchase_order o \
+                 JOIN purchase_order_line l ON l.order_id = o.id AND l.company_id = o.company_id \
+                 LEFT JOIN product_product p ON p.id = l.product_id \
+                 LEFT JOIN product_template t ON t.id = p.product_tmpl_id \
+                 {} \
+                 WHERE o.id = ANY($1) AND l.display_type IS NULL AND ($2::int8[] IS NULL OR l.id = ANY($2)) \
+                 ORDER BY o.company_id, o.id, l.sequence, l.id",
+                crate::received_quantity::COVER
+            ),
+            &[&orders, &chosen],
         )
         .await?;
     for row in rows {
@@ -277,7 +300,8 @@ async fn demands(tx: &mut Transaction, orders: &[i64]) -> Result<Vec<OrderDemand
             }
         }
         let quantity: Decimal = row.try_get(7).map_err(decode)?;
-        if quantity == Decimal::ZERO {
+        let root: Option<i64> = row.try_get(11).map_err(decode)?;
+        if quantity == Decimal::ZERO || (root.is_some() && quantity < Decimal::ZERO) {
             continue;
         }
         if quantity < Decimal::ZERO {
@@ -285,7 +309,13 @@ async fn demands(tx: &mut Transaction, orders: &[i64]) -> Result<Vec<OrderDemand
                 "Negative purchase quantities require the purchase return workflow.",
             ));
         }
+        if root.is_some() && row.try_get(12).map_err(decode)? {
+            return Err(Error::user(
+                "This purchase order line already moved another product. Create a new request for quotation for the other goods.",
+            ));
+        }
         let demand = LineDemand {
+            root,
             line: row.try_get(4).map_err(decode)?,
             product: row.try_get(5).map_err(decode)?,
             unit: row.try_get(6).map_err(decode)?,
@@ -313,23 +343,13 @@ async fn demands(tx: &mut Transaction, orders: &[i64]) -> Result<Vec<OrderDemand
     Ok(demands)
 }
 
-async fn prepare(tx: &mut Transaction, orders: &Records) -> Result<Vec<ReceiptPlan>> {
+async fn prepare(
+    tx: &mut Transaction,
+    orders: &Records,
+    chosen: Option<&[i64]>,
+) -> Result<Vec<ReceiptPlan>> {
     let mut plans = Vec::new();
-    for order in demands(tx, &orders.ids()).await? {
-        if !tx
-            .query(
-                "SELECT 1 FROM purchase_stock_receipt_link WHERE order_id = $1",
-                &[&order.order],
-            )
-            .await?
-            .is_empty()
-        {
-            return Err(Error::user(format!(
-                "Purchase order {} already has a receipt. Replacing that receipt requires a later release.",
-                order.reference
-            )));
-        }
-
+    for order in demands(tx, &orders.ids(), chosen).await? {
         let warehouses = tx
             .query(
                 "SELECT w.reception_steps, w.lot_stock_id, t.id, t.default_location_src_id, \
@@ -478,9 +498,10 @@ impl ReceiptPlan {
                 unit: l.unit,
                 quantity: l.quantity,
                 scheduled: l.scheduled,
-                root: None,
+                root: l.root,
             })
             .collect::<Vec<_>>();
+        let first: Vec<bool> = stage_lines.iter().map(|line| line.root.is_none()).collect();
         let vals = self
             .order
             .lines
@@ -525,8 +546,9 @@ impl ReceiptPlan {
         ).await?;
         tx.execute(
             "INSERT INTO purchase_stock_receipt_move_link (company_id, move_id, purchase_line_id) \
-             SELECT $1, move_id, line_id FROM unnest($2::int8[], $3::int8[]) AS link(move_id, line_id)",
-            &[&company, &move_ids, &lines],
+             SELECT $1, move_id, line_id FROM unnest($2::int8[], $3::int8[], $4::bool[]) AS link(move_id, line_id, first) \
+             WHERE first",
+            &[&company, &move_ids, &lines, &first],
         ).await?;
         tx.invalidate_records(
             &picking,
@@ -536,9 +558,33 @@ impl ReceiptPlan {
         crate::received_quantity::refresh(tx, &env.records("purchase.order.line")?.browse(lines)?)
             .await?;
         let order = env.records("purchase.order")?.browse([self.order.order])?;
-        tx.invalidate_records(&order, Some(&["direct_receipt_id", "receipt_count"]))
-            .await
+        tx.invalidate_records(
+            &order,
+            Some(&["direct_receipt_id", "receipt_count", "receipt_missing"]),
+        )
+        .await
     }
+}
+
+/// Create a receipt for the goods of the `chosen` lines of confirmed `orders` that are neither
+/// received nor on an open receipt.
+pub(crate) async fn receive_missing(
+    tx: &mut Transaction,
+    orders: &Records,
+    chosen: &[i64],
+) -> Result<()> {
+    // Two users who expect the same goods conflict on the order: the second one starts again and
+    // sees the receipt of the first.
+    tx.execute(
+        "UPDATE purchase_order SET write_date=write_date WHERE id=ANY($1)",
+        &[&orders.ids()],
+    )
+    .await?;
+    authorize_demand(tx, orders).await?;
+    for plan in prepare(tx, orders, Some(chosen)).await? {
+        plan.create(tx, orders.env()).await?;
+    }
+    Ok(())
 }
 
 #[extend(PurchaseOrder, addon = "purchase_stock")]
@@ -551,7 +597,8 @@ struct PurchaseOrderReceipt {
         string = "Receiving Warehouse"
     )]
     warehouse_id: Option<RecId>,
-    /// The original direct transfer visible to the order reader.
+    /// The newest receipt of the order that is not cancelled, else the newest, visible to the order
+    /// reader. Later backorders are behind the Receipt button.
     #[field(
         many2one,
         comodel = "stock.picking",
@@ -561,7 +608,7 @@ struct PurchaseOrderReceipt {
         string = "Receipt"
     )]
     pub direct_receipt_id: Option<RecId>,
-    /// The immutable origin of a direct incoming transfer.
+    /// The receipts created for the order; backorders follow from their moves.
     #[field(
         one2many,
         comodel = "purchase.stock.receipt.link",
@@ -587,15 +634,51 @@ impl PurchaseOrderReceipt {
             orders.lock_for_update(tx, false).await?;
             tx.flush().await?;
             let frozen=tx.query("SELECT 1 FROM purchase_order o WHERE id=ANY($1) AND
-                (o.state IS NULL OR o.state NOT IN ('draft','sent','to approve') OR EXISTS(SELECT 1 FROM purchase_stock_receipt_link l WHERE l.order_id=o.id)) LIMIT 1",&[&orders.ids()]).await?;
+                (o.state IS NULL OR o.state NOT IN ('draft','sent','to approve') OR EXISTS(SELECT 1 FROM purchase_stock_receipt_link l JOIN stock_picking p ON p.id=l.picking_id
+                    WHERE l.order_id=o.id AND p.state IS DISTINCT FROM 'cancel')) LIMIT 1",&[&orders.ids()]).await?;
             if !frozen.is_empty() {
                 return Err(Error::user(
                     "Change the receiving warehouse before approving the purchase order.",
                 ));
             }
         }
-        sup.call(tx, orders, (vals,)).await
+        if orders.is_empty() || vals.commands("order_line").is_none() {
+            return sup.call(tx, orders, (vals,)).await;
+        }
+        let before = prior_order_demand(tx, orders).await?;
+        if before.is_empty() {
+            return sup.call(tx, orders, (vals,)).await;
+        }
+        tx.savepoint(async |tx| {
+            let nested = std::mem::replace(&mut tx.extension::<SavingLines>().0, true);
+            let saved: Result<()> = sup.call(tx, orders, (vals,)).await;
+            tx.extension::<SavingLines>().0 = nested;
+            saved?;
+            let lines: Vec<i64> = before.keys().copied().collect();
+            follow(tx, orders.env(), &lines, &before).await
+        })
+        .await
     }
+
+    /// The order starts over: its lines leave the cancelled receipts, which stay with the order,
+    /// and the next confirmation creates a new one.
+    #[method(override)]
+    async fn button_draft(
+        this: &RecordSet<PurchaseOrder>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        let orders = this.as_records();
+        let () = sup.call(tx, orders, ()).await?;
+        tx.flush().await?;
+        let lines = crate::received_quantity::order_lines(tx, &orders.ids()).await?;
+        crate::received_quantity::release(
+            tx,
+            &orders.env().records("purchase.order.line")?.browse(lines)?,
+        )
+        .await
+    }
+
     #[compute(depends = ["state", "company_id"], depends_context = ["uid", "allowed_company_ids"])]
     async fn _compute_direct_receipt_id(
         this: &RecordSet<PurchaseOrder>,
@@ -651,7 +734,7 @@ impl PurchaseOrderReceipt {
         orders.check_access(tx, Operation::Write).await?;
         tx.savepoint(async move |tx| {
             authorize_demand(tx, &orders).await?;
-            let plans = prepare(tx, &orders).await?;
+            let plans = prepare(tx, &orders, None).await?;
             let () = sup.call(tx, &orders, ()).await?;
             for plan in plans {
                 plan.create(tx, orders.env()).await?;
@@ -804,7 +887,8 @@ enum DirectLink {
     FromPicking,
 }
 
-/// Resolve one immutable document link per input while preserving caller access on both ends.
+/// Resolve one document link per input while preserving caller access on both ends: for an order
+/// its newest receipt that is not cancelled, else the newest.
 async fn readable_direct_documents(
     tx: &mut Transaction,
     records: &Records,
@@ -822,18 +906,20 @@ async fn readable_direct_documents(
     if !ids.is_empty() {
         let rows = tx
             .query(
-                "SELECT l.order_id, l.picking_id FROM purchase_stock_receipt_link l \
+                "SELECT l.order_id, l.picking_id, p.state IS NOT DISTINCT FROM 'cancel' AS cancelled \
+             FROM purchase_stock_receipt_link l \
              JOIN purchase_order o ON o.id=l.order_id AND o.company_id=l.company_id \
              JOIN stock_picking p ON p.id=l.picking_id AND p.company_id=l.company_id \
              WHERE l.order_id=ANY($1) OR l.picking_id=ANY($2)
              UNION
-             SELECT l.order_id, m.picking_id FROM stock_move m
+             SELECT l.order_id, m.picking_id, FALSE FROM stock_move m
              JOIN stock_move root ON root.id=m.backorder_root_move_id AND root.company_id=m.company_id
              JOIN purchase_stock_receipt_link l ON l.picking_id=root.picking_id AND l.company_id=m.company_id
              WHERE m.picking_id=ANY($2)
-             UNION SELECT l.order_id,stage.picking_id FROM purchase_stock_receipt_link l
+             UNION SELECT l.order_id,stage.picking_id,FALSE FROM purchase_stock_receipt_link l
              JOIN stock_warehouse_transfer_stage stage ON stage.root_id=l.picking_id
-             WHERE stage.picking_id=ANY($2)",
+             WHERE stage.picking_id=ANY($2)
+             ORDER BY cancelled DESC, picking_id",
                 &[order_ids, picking_ids],
             )
             .await?;

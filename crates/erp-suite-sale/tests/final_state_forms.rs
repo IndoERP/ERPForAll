@@ -422,6 +422,7 @@ fn guarded() -> Vec<Guarded> {
             ("purchase_order_id", no()),
             ("purchase_warning_text", no()),
             ("delivery_missing", no()),
+            ("receipt_missing", no()),
         ]
     };
     for model in ["sale.order", "purchase.order"] {
