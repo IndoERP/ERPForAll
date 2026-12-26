@@ -84,7 +84,7 @@ Budget Availability Control monitors commitments (Purchase Orders) and actuals (
    * Post periodic depreciation individually via **Post Next Depreciation** on the asset form or in batch across all running assets under **Accounting → Depreciation Runs**. A run posts up to 500 entries at a time. If more are due it stays a draft; click **Post Remaining Depreciations** until its state is **Posted**.
 4. **Capitalize Construction in Progress (CIP)**:
    * Accumulate capital project costs on a CIP asset while under construction. Tax on a bill that has no tax account of its own, because nobody gives it back, is cost of the project too.
-   * When commissioned, open **Accounting → CIP Settlements** to settle accumulated CIP costs into one or more final depreciable Fixed Assets.
+   * When commissioned, open **Accounting → CIP Settlements** to settle accumulated CIP costs into one or more final depreciable Fixed Assets. A settlement takes the costs up to its **Settlement Date**; later costs stay under construction for the next settlement.
    * A bill or a credit that is posted after the project was settled opens it again. Change the settlement rules to **Existing Fixed Asset (Post-Capitalization)** with the asset that took the first cost, then settle again. A credit lowers the value of that asset and is settled with **Full Final Settlement**.
    * **Reverse Settlement** takes a settlement back. If a later settlement added cost to the asset that an earlier one created, reverse the later one first.
 5. **Sell, Scrap or Close an Asset**:

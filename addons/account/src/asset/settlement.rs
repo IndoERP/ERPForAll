@@ -249,7 +249,12 @@ pub struct AccountAssetSettlement {
     )]
     pub currency_id: Option<RecId>,
     /// Capitalization / settlement posting date.
-    #[field(date, required = true, string = "Settlement Date")]
+    #[field(
+        date,
+        required = true,
+        string = "Settlement Date",
+        help = "The settlement takes the costs up to this day. Later costs stay under construction."
+    )]
     pub settlement_date: Option<Date>,
     /// Full settlement zeroes remaining CIP balance; Partial settles an explicit amount.
     #[field(
@@ -502,15 +507,15 @@ impl AccountAssetSettlement {
         let unsettled: Decimal = tx
             .query(
                 "SELECT COALESCE(SUM(amount - settled_amount), 0) \
-                 FROM account_asset_cip_line WHERE asset_id = $1",
-                &[&cip_id],
+                 FROM account_asset_cip_line WHERE asset_id = $1 AND date <= $2",
+                &[&cip_id, &settlement_date],
             )
             .await?[0]
             .try_get(0)
             .map_err(db)?;
         if unsettled.is_zero() {
             return Err(Error::user(format!(
-                "CIP asset '{cip_name}' has no unsettled accumulated costs to capitalize."
+                "CIP asset '{cip_name}' has no unsettled accumulated costs to capitalize up to {settlement_date}."
             )));
         }
         let target_total = match mode.as_str() {
@@ -614,7 +619,16 @@ impl AccountAssetSettlement {
             .await?[0]
             .try_get(0)
             .map_err(db)?;
-        let credits = components::consume(tx, cip_id, doc_id, uid, target_total, rounding).await?;
+        let credits = components::consume(
+            tx,
+            cip_id,
+            doc_id,
+            uid,
+            settlement_date,
+            target_total,
+            rounding,
+        )
+        .await?;
         for (accounts, amount) in credits {
             if amount.is_zero() {
                 continue;
