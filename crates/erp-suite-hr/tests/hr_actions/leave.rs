@@ -464,6 +464,7 @@ fn approved_leave_respects_holidays_balances_calendar_privacy_and_cancellation()
             )
             .await
             .unwrap();
+        // Approved leave can be withdrawn by its employee only before it starts.
         create(
             &mut tx,
             "hr.leave.allocation",
@@ -472,8 +473,8 @@ fn approved_leave_respects_holidays_balances_calendar_privacy_and_cancellation()
                 .set_cell("company_id", Cell::Id(company))
                 .set_cell("type_id", Cell::Id(ty))
                 .set_cell("minutes", Cell::Int(1440))
-                .set_cell("start_on", Cell::Date(date(2026, 10, 1)))
-                .set_cell("end_on", Cell::Date(date(2026, 12, 31))),
+                .set_cell("start_on", Cell::Date(date(2037, 10, 1)))
+                .set_cell("end_on", Cell::Date(date(2037, 12, 31))),
         )
         .await;
         create(
@@ -481,7 +482,7 @@ fn approved_leave_respects_holidays_balances_calendar_privacy_and_cancellation()
             "hr.leave.holiday",
             named("Public closure")
                 .set_cell("company_id", Cell::Id(company))
-                .set_cell("day", Cell::Date(date(2026, 12, 15))),
+                .set_cell("day", Cell::Date(date(2037, 12, 15))),
         )
         .await;
         tx.commit().await.unwrap();
@@ -499,8 +500,8 @@ fn approved_leave_respects_holidays_balances_calendar_privacy_and_cancellation()
                 .set_cell("reason", Cell::Str("PRIVATE REASON".into()))
                 .set_cell("employee_id", Cell::Id(person))
                 .set_cell("type_id", Cell::Id(ty))
-                .set_cell("start_on", Cell::Date(date(2026, 12, 14)))
-                .set_cell("end_on", Cell::Date(date(2026, 12, 16))),
+                .set_cell("start_on", Cell::Date(date(2037, 12, 14)))
+                .set_cell("end_on", Cell::Date(date(2037, 12, 16))),
         )
         .await;
         call(&mut tx, "hr.leave.request", req, "action_preview")
@@ -544,7 +545,7 @@ fn approved_leave_respects_holidays_balances_calendar_privacy_and_cancellation()
             .call(
                 &mut tx,
                 "calendar_blocks",
-                ("2026-12-14".to_owned(), "2026-12-16".to_owned()),
+                ("2037-12-14".to_owned(), "2037-12-16".to_owned()),
             )
             .await
             .unwrap();
@@ -560,7 +561,7 @@ fn approved_leave_respects_holidays_balances_calendar_privacy_and_cancellation()
             .begin(erp_sdk::UserId::new(worker).unwrap())
             .await
             .unwrap();
-        let args = (person, "2026-12-14".to_owned(), "2026-12-16".to_owned());
+        let args = (person, "2037-12-14".to_owned(), "2037-12-16".to_owned());
         let model = tx.env().records("hr.leave.request").unwrap();
         let Value::Json(booked) = model
             .call::<_, Value>(&mut tx, "capacity", args.clone())
@@ -596,11 +597,11 @@ fn approved_leave_respects_holidays_balances_calendar_privacy_and_cancellation()
                 .set_cell("employee_id", Cell::Id(person))
                 .set_cell(
                     "start_at",
-                    Cell::DateTime(erp_sdk::DateTime::parse_odoo("2026-12-14 02:00:00").unwrap()),
+                    Cell::DateTime(erp_sdk::DateTime::parse_odoo("2037-12-14 02:00:00").unwrap()),
                 )
                 .set_cell(
                     "end_at",
-                    Cell::DateTime(erp_sdk::DateTime::parse_odoo("2026-12-14 05:00:00").unwrap()),
+                    Cell::DateTime(erp_sdk::DateTime::parse_odoo("2037-12-14 05:00:00").unwrap()),
                 ),
         )
         .await;
@@ -617,7 +618,7 @@ fn approved_leave_respects_holidays_balances_calendar_privacy_and_cancellation()
             .call::<_, Value>(
                 &mut tx,
                 "capacity",
-                (person, "2026-12-14".to_owned(), "2026-12-14".to_owned()),
+                (person, "2037-12-14".to_owned(), "2037-12-14".to_owned()),
             )
             .await
             .unwrap()
@@ -639,8 +640,8 @@ fn approved_leave_respects_holidays_balances_calendar_privacy_and_cancellation()
             named("Filed by HR")
                 .set_cell("type_id", Cell::Id(ty))
                 .set_cell("employee_id", Cell::Id(person))
-                .set_cell("start_on", Cell::Date(date(2026, 12, 21)))
-                .set_cell("end_on", Cell::Date(date(2026, 12, 21))),
+                .set_cell("start_on", Cell::Date(date(2037, 12, 21)))
+                .set_cell("end_on", Cell::Date(date(2037, 12, 21))),
         )
         .await;
         call(

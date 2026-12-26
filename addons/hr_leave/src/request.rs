@@ -2,7 +2,7 @@
 use crate::{
     entitlement::projected,
     models::Request,
-    schedule::{Actor, actor, company, days, db, fence, minutes, portion},
+    schedule::{Actor, actor, company, days, db, fence, minutes, portion, today},
 };
 use erp_addon_hr::employee::{ReviewKind, reviewer_for};
 use erp_sdk::prelude::*;
@@ -225,6 +225,22 @@ async fn can_decide(
         _ => Ok(false),
     }
 }
+/// Leave that has started was taken, so only HR may give its time back, and never their own.
+async fn can_cancel(
+    tx: &mut Transaction,
+    rec: &Records,
+    state: &str,
+    who: &Actor,
+) -> Result<bool> {
+    Ok(match state {
+        "draft" | "submitted" | "hr" => who.owns || who.hr,
+        "approved" if who.owns || who.hr => {
+            (who.hr && !who.owns)
+                || date(tx, rec, "start_on").await? > today(tx, rec.env(), who.company).await?
+        }
+        _ => false,
+    })
+}
 
 async fn decide_from_form(
     tx: &mut Transaction,
@@ -263,6 +279,7 @@ async fn apply(tx: &mut Transaction, rec: &Records, command: &str, reason: &str)
     }
     let may_decide = matches!(command, "approve" | "decline")
         && can_decide(tx, rec, person, &state, &who).await?;
+    let may_cancel = command == "cancel" && can_cancel(tx, rec, &state, &who).await?;
     let next = match command {
         "preview" if state == "draft" && (who.owns || who.hr) => "draft",
         "submit" if state == "draft" && (who.owns || who.hr) => "submitted",
@@ -274,11 +291,11 @@ async fn apply(tx: &mut Transaction, rec: &Records, command: &str, reason: &str)
             }
         }
         "decline" if may_decide => "declined",
-        "cancel"
-            if (who.owns || who.hr)
-                && matches!(state.as_str(), "draft" | "submitted" | "hr" | "approved") =>
-        {
-            "cancelled"
+        "cancel" if may_cancel => "cancelled",
+        "cancel" if who.owns && state == "approved" => {
+            return Err(Error::access(
+                "This leave has started. Ask HR to cancel it.",
+            ));
         }
         _ => {
             return Err(Error::access(
@@ -421,7 +438,7 @@ impl Request {
         Ok(())
     }
 
-    #[compute(depends=["company_id","employee_id","employee_id.user_id","employee_id.parent_id","state","hr_first","first_approver_id"],depends_context=["uid","allowed_company_ids"])]
+    #[compute(depends=["company_id","employee_id","employee_id.user_id","employee_id.parent_id","state","start_on","hr_first","first_approver_id"],depends_context=["uid","allowed_company_ids"])]
     async fn _role_actions(
         this: &RecordSet<Request>,
         tx: &mut Transaction,
@@ -440,8 +457,7 @@ impl Request {
                 let who = actor(tx, this.env(), person).await?;
                 let state = text(tx, &rec, "state").await?;
                 submit = (who.owns || who.hr) && state == "draft";
-                cancel = (who.owns || who.hr)
-                    && matches!(state.as_str(), "draft" | "submitted" | "hr" | "approved");
+                cancel = can_cancel(tx, &rec, &state, &who).await?;
                 review = eligible.contains(&rec.rec_ids()[0].get())
                     && can_decide(tx, &rec, person, &state, &who).await?;
             }
@@ -562,8 +578,7 @@ impl Request {
                 json!({"employee_id":null,"balances":[]}),
             )));
         };
-        let tz = text(tx, &this.env().records("res.company")?.browse([cid])?, "tz").await?;
-        let today = Date::context_today_at(&tz, tx.now().unwrap_or_else(DateTime::now))?;
+        let today = today(tx, this.env(), cid).await?;
         let kinds = this
             .env()
             .records("hr.leave.type")?

@@ -32,6 +32,18 @@ pub(crate) async fn company(tx: &mut Transaction, env: &Env) -> Result<i64> {
         .map(|id| id.get())
         .ok_or_else(|| Error::access("Select a company."))
 }
+/// The company's own date.
+pub(crate) async fn today(tx: &mut Transaction, env: &Env, company: i64) -> Result<Date> {
+    let Cell::Str(tz) = env
+        .records("res.company")?
+        .browse([company])?
+        .cell(tx, "tz")
+        .await?
+    else {
+        return Err(Error::validation("Set the time zone of the company."));
+    };
+    Date::context_today_at(&tz, tx.now().unwrap_or_else(DateTime::now))
+}
 pub(crate) struct Actor {
     pub company: i64,
     pub owns: bool,
