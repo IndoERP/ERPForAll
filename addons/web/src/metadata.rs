@@ -3721,6 +3721,34 @@ fn passable(kind: ErrorKind) -> bool {
     )
 }
 
+/// Visible (menu, window action) pairs in menu order, keeping each action's first occurrence.
+fn record_action_candidates(menus: wire::MenuTree) -> Result<Vec<(i64, i64)>> {
+    let (mut order, mut seen) = (Vec::new(), BTreeSet::new());
+    // load_menus stores nodes by id. Only roots and children carry the menu sequence.
+    let mut pending = menus.roots;
+    pending.reverse();
+    while let Some(id) = pending.pop() {
+        let index = menus
+            .nodes
+            .binary_search_by_key(&id, |node| node.id)
+            .map_err(|_| Error::invariant("menu tree references a missing node"))?;
+        let node = &menus.nodes[index];
+        pending.extend(node.children.iter().rev().copied());
+        let (Some(action), Some(wire::MenuActionKind::Window)) = (node.action_id, node.action_kind)
+        else {
+            continue;
+        };
+        let action = i64::try_from(u64::from(action))
+            .map_err(|_| Error::invariant("menu action identity exceeds i64"))?;
+        if seen.insert(action) {
+            let menu = i64::try_from(u64::from(node.id))
+                .map_err(|_| Error::invariant("menu identity exceeds i64"))?;
+            order.push((menu, action));
+        }
+    }
+    Ok(order)
+}
+
 /// The first window action of the caller's visible menus (in menu order) that targets the current page, has a form
 /// view of `model` and whose domain holds `record_id`. `None` for anything the caller may not see: an unknown or
 /// unreadable model, no visible menu, no matching action, a record outside every domain.
@@ -3753,21 +3781,7 @@ async fn resolve_record_action(
         Err(error) if error.kind() == ErrorKind::Access => return Ok(None),
         Err(error) => return Err(error),
     };
-    // (menu, action) in the order the client lists menus, each action once.
-    let (mut order, mut seen) = (Vec::new(), BTreeSet::new());
-    for node in &menus.nodes {
-        let (Some(action), Some(wire::MenuActionKind::Window)) = (node.action_id, node.action_kind)
-        else {
-            continue;
-        };
-        let action = i64::try_from(u64::from(action))
-            .map_err(|_| Error::invariant("menu action identity exceeds i64"))?;
-        if seen.insert(action) {
-            let menu = i64::try_from(u64::from(node.id))
-                .map_err(|_| Error::invariant("menu identity exceeds i64"))?;
-            order.push((menu, action));
-        }
-    }
+    let order = record_action_candidates(menus)?;
     if order.is_empty() {
         return Ok(None);
     }
@@ -5261,6 +5275,25 @@ mod tests {
                 .to_string()
                 .contains("Button type 'action' is unsupported")
         );
+    }
+
+    #[test]
+    fn related_actions_follow_root_and_child_sequence_before_deduplication() {
+        use wire::{MenuNode, MenuTree};
+
+        let id = |n| wire_id(n).unwrap();
+        let sales = Some(id(4));
+        let menus = MenuTree::new(
+            "1".into(),
+            vec![id(4), id(1)],
+            vec![
+                MenuNode::new(id(1), None, vec![], "Billing".into(), None, Some(id(10))),
+                MenuNode::new(id(2), sales, vec![], "Orders".into(), None, Some(id(20))),
+                MenuNode::new(id(3), sales, vec![], "Recent".into(), None, Some(id(20))),
+                MenuNode::new(id(4), None, vec![id(3), id(2)], "Sales".into(), None, None),
+            ],
+        );
+        assert_eq!(record_action_candidates(menus).unwrap(), [(3, 20), (1, 10)]);
     }
 
     #[test]

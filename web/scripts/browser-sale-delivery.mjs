@@ -108,6 +108,8 @@ try {
   assert.ok((await page.locator("[data-control-breadcrumbs]").innerText()).includes(confirmedOrder.name));
   await screenshot("delivery-source-order.png");
   await sourceOrder.click();
+  // The user can also open the billing form. The Sales form keeps the warehouse and shipment together.
+  await readonly.getByText(warehouseName, { exact: true }).waitFor();
   await deliveryLink.waitFor();
   assert.equal(new URL(await page.evaluate(() => history.state?.route ?? location.href), page.url()).searchParams.get("id"), String(order));
   assert.equal((await deliveryLink.innerText()).trim(), deliveryName);
