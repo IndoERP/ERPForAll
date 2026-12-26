@@ -184,12 +184,18 @@ impl Buyers {
     }
 
     async fn publish(&self, orm: &Orm, mode: &str) -> i64 {
-        let mut tx = self.start(orm, self.admin).await;
-        let manager = xmlid(&mut tx, "purchase", "group_purchase_manager").await;
         let mut stages = vec![json!({"name":"Finance", "user_ids":[self.finance]})];
         if mode == "workflow" {
+            let mut tx = self.start(orm, self.admin).await;
+            let manager = xmlid(&mut tx, "purchase", "group_purchase_manager").await;
+            tx.rollback().await.unwrap();
             stages.insert(0, json!({"name":"Purchasing", "group_ids":[manager]}));
         }
+        self.publish_steps(orm, mode, stages).await
+    }
+
+    async fn publish_steps(&self, orm: &Orm, mode: &str, stages: Vec<serde_json::Value>) -> i64 {
+        let mut tx = self.start(orm, self.admin).await;
         let revision = tx
             .env()
             .records("ir.approval.policy")
@@ -221,6 +227,22 @@ impl Buyers {
             .unwrap();
         tx.commit().await.unwrap();
         revision
+    }
+
+    async fn archive(&self, orm: &Orm, revision: i64) {
+        let mut tx = self.start(orm, self.admin).await;
+        tx.env()
+            .records("ir.approval.policy")
+            .unwrap()
+            .browse([revision])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("active", Cell::Bool(false)),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
     }
 
     async fn new_order(&self, orm: &Orm, amount: i64) -> i64 {
@@ -429,20 +451,8 @@ fn one_submission_and_receipt_for_both_review_surfaces() {
         people.confirm(&orm, people.manager, po, "purchase").await;
         people.verify(&orm, po, 1).await;
 
-        let mut tx = people.start(&orm, people.admin).await;
-        tx.env()
-            .records("ir.approval.policy")
-            .unwrap()
-            .browse([revision])
-            .unwrap()
-            .write(
-                &mut tx,
-                RawVals::new().set_cell("active", Cell::Bool(false)),
-            )
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        drop(tx);
+        people.archive(&orm, revision).await;
+        orders_in_a_two_step_workflow(&people, &orm).await;
         people.publish(&orm, "additional").await;
         let po = people.new_order(&orm, 100_000_000).await;
         people.confirm(&orm, people.buyer, po, "draft").await;
@@ -601,6 +611,41 @@ async fn rejected_and_stale_documents(people: &Buyers, orm: &Orm) {
         );
         tx.rollback().await.unwrap();
     }
+}
+
+/// Nobody signs twice, so a signature must not use up the only reviewer of a later step.
+async fn orders_in_a_two_step_workflow(people: &Buyers, orm: &Orm) {
+    let revision = people
+        .publish_steps(
+            orm,
+            "workflow",
+            vec![
+                json!({"name":"Purchasing", "user_ids":[people.manager, people.finance]}),
+                json!({"name":"Finance", "user_ids":[people.finance]}),
+            ],
+        )
+        .await;
+    let id = people.new_order(orm, 100).await;
+    people.confirm(orm, people.buyer, id, "draft").await;
+    let order = |tx: &Transaction, id: i64| tx.env().records(ORDERS).unwrap().browse([id]).unwrap();
+    let mut tx = people.start(orm, people.finance).await;
+    let source = order(&tx, id);
+    let receipt = inbox_request(&mut tx, &source).await;
+    let error = receipt
+        .call::<_, ()>(&mut tx, "action_approve", ())
+        .await
+        .unwrap_err();
+    assert!(
+        error.message().contains("needed for a later step"),
+        "{error}"
+    );
+    tx.rollback().await.unwrap();
+    drop(tx);
+    people.sign(orm, people.manager, id, true).await;
+    people.sign(orm, people.finance, id, false).await;
+    people.confirm(orm, people.buyer, id, "purchase").await;
+    people.verify(orm, id, 2).await;
+    people.archive(orm, revision).await;
 }
 
 async fn changed_order_requires_a_new_submission(people: &Buyers, orm: &Orm) {
