@@ -88,15 +88,6 @@ impl PurchaseRfqSend {
                     )));
                 }
             };
-            let total = match order.cell(tx, "amount_total").await? {
-                Cell::Decimal(d) => d.to_string(),
-                Cell::Null => "0.00".to_owned(),
-                other => {
-                    return Err(Error::programming(format!(
-                        "purchase.order.amount_total returned {other:?}"
-                    )));
-                }
-            };
             let partner_id = match order.cell(tx, "partner_id").await? {
                 Cell::Id(pid) => Some(pid),
                 Cell::Null => None,
@@ -141,6 +132,8 @@ impl PurchaseRfqSend {
                 );
             }
             if names.iter().any(|n| n == "body") && !values.contains_key("body") {
+                let total =
+                    erp_addon_base::money_text(tx, &order, "amount_total", Some("en_US")).await?;
                 values.insert(
                     "body".into(),
                     Value::Str(Arc::from(format!(

@@ -74,17 +74,11 @@ impl AccountMoveThread {
         let Cell::Str(name) = record.cell(tx, "name").await? else {
             return Err(Error::validation("The customer invoice needs a number."));
         };
-        let Cell::Decimal(total) = record.cell(tx, "amount_total").await? else {
-            return Err(Error::invariant("Invalid invoice total."));
-        };
-        let (subject, body) = external_compose::document_text(
-            tx,
-            "customer_invoice",
-            lang.as_deref(),
-            &name,
-            &total.to_string(),
-        )
-        .await?;
+        let total =
+            external_compose::money_text(tx, record, "amount_total", lang.as_deref()).await?;
+        let (subject, body) =
+            external_compose::document_text(tx, "customer_invoice", lang.as_deref(), &name, &total)
+                .await?;
         Ok(Value::Json(Arc::new(
             json!({"type":"ir.actions.act_window","name":"Email customer invoice","res_model":"account.invoice.email","target":"new","views":[[false,"form"]],"context":{"default_move_id":record.ids()[0],"default_email_to":email,"default_subject":subject,"default_body":body}}),
         )))

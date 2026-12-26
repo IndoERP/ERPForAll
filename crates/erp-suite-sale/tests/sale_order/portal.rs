@@ -450,3 +450,68 @@ fn quotation_workflow(automatic: bool) {
         db.cleanup().await.unwrap();
     });
 }
+
+#[test]
+fn quotation_email_names_the_currency_in_the_customers_number_format() {
+    run(async {
+        let (_db, orm) = cloned_sale().await;
+        let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        admin(&mut setup).await;
+        let buyer = world(&mut setup).await;
+        let order_id = new_order(&mut setup, &buyer).await.int().unwrap();
+        setup.commit().await.unwrap();
+        drop(setup);
+        for (currency, language, amount, expected) in [
+            ("USD", Some("en_US"), "1234567.5", "$ 1,234,567.50"),
+            ("IDR", Some("id_ID"), "11100000", "Rp 11.100.000,00"),
+            ("KRW", Some("en_US"), "50000", "\u{20a9} 50,000"),
+            ("EUR", None, "1234.5", "1,234.50 \u{20ac}"),
+        ] {
+            let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+                .await
+                .unwrap();
+            tx.execute(
+                "UPDATE res_partner SET lang=$2::text WHERE id=$1::bigint",
+                &[&buyer.customer, &language],
+            )
+            .await
+            .unwrap();
+            tx.execute(
+                "UPDATE sale_order SET amount_total=$2::text::numeric,
+                        currency_id=(SELECT id FROM res_currency WHERE name=$3::text)
+                  WHERE id=$1::bigint",
+                &[&order_id, &amount, &currency],
+            )
+            .await
+            .unwrap();
+            let Value::Json(composer) = tx
+                .env()
+                .with_company(buyer.company)
+                .unwrap()
+                .records("sale.order")
+                .unwrap()
+                .browse([order_id])
+                .unwrap()
+                .call::<_, Value>(&mut tx, "action_prepare_quotation_email", ())
+                .await
+                .unwrap()
+            else {
+                panic!("expected quotation composer")
+            };
+            let wizard = tx
+                .env()
+                .records("sale.quotation.send")
+                .unwrap()
+                .browse([composer["res_id"].as_i64().unwrap()])
+                .unwrap();
+            let body = text(&mut tx, &wizard, "body").await;
+            assert!(
+                body.contains(&expected.replace(' ', "\u{a0}")),
+                "{expected}: {body}"
+            );
+            tx.rollback().await.unwrap();
+        }
+    });
+}
