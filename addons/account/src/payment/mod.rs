@@ -15,6 +15,7 @@
 
 mod adoption;
 pub mod batch;
+mod onchange;
 mod register;
 mod service;
 
@@ -524,8 +525,8 @@ pub struct AccountPayment {
 
 #[methods(AccountPayment, addon = "account")]
 impl AccountPayment {
-    /// Pre-fills date, company, currency, bank/cash journal and its default method line on new
-    /// payment forms so users do not have to re-pick them manually every time.
+    /// Pre-fills date, company, bank/cash journal and the journal's currency and default method
+    /// line on new payment forms so users do not have to re-pick them manually every time.
     #[method(override)]
     async fn default_get(
         this: &RecordSet<AccountPayment>,
@@ -550,9 +551,9 @@ impl AccountPayment {
                 _ => None,
             };
             if journal_id.is_none()
-                && names
-                    .iter()
-                    .any(|n| n == "journal_id" || n == "payment_method_line_id")
+                && names.iter().any(|n| {
+                    n == "journal_id" || n == "payment_method_line_id" || n == "currency_id"
+                })
             {
                 let jrows = tx
                     .query(
@@ -564,21 +565,23 @@ impl AccountPayment {
                     .await?;
                 if let Some(jid) = jrows.first().and_then(|r| r.try_get::<_, i64>(0).ok()) {
                     journal_id = Some(jid);
-                    if names.iter().any(|n| n == "journal_id") && !values.contains_key("journal_id")
-                    {
+                    // also in place of the empty journal of a batch whose bank is not chosen yet
+                    if names.iter().any(|n| n == "journal_id") {
                         values.insert("journal_id".to_owned(), Value::Int(jid));
                     }
                 }
             }
             if names.iter().any(|n| n == "currency_id") && !values.contains_key("currency_id") {
-                let crows = tx
-                    .query(
-                        "SELECT currency_id::int8 FROM res_company WHERE id = $1",
-                        &[&cid],
-                    )
-                    .await?;
-                if let Some(cur) = crows.first().and_then(|r| r.try_get::<_, i64>(0).ok()) {
-                    values.insert("currency_id".to_owned(), Value::Int(cur));
+                let currency = match journal_id {
+                    Some(journal) => service::journal_currency(tx, env, journal).await?,
+                    None => {
+                        let company = env.records("res.company")?.browse([cid])?;
+                        let currency = company.cell(tx, "currency_id").await?;
+                        crate::moves::id_cell(Some(&currency), "currency_id")?
+                    }
+                };
+                if let Some(currency) = currency {
+                    values.insert("currency_id".to_owned(), Value::Int(currency));
                 }
             }
             if names.iter().any(|n| n == "payment_method_line_id")
@@ -592,16 +595,8 @@ impl AccountPayment {
                         _ => "inbound".to_owned(),
                     },
                 };
-                let mrows = tx
-                    .query(
-                        "SELECT id::int8 FROM account_payment_method_line \
-                         WHERE journal_id = $1 AND payment_type = $2 \
-                         ORDER BY sequence, id LIMIT 1",
-                        &[&jid, &direction],
-                    )
-                    .await?;
-                if let Some(mid) = mrows.first().and_then(|r| r.try_get::<_, i64>(0).ok()) {
-                    values.insert("payment_method_line_id".to_owned(), Value::Int(mid));
+                if let Some(line) = service::method_line(tx, env, jid, &direction, None).await? {
+                    values.insert("payment_method_line_id".to_owned(), Value::Int(line));
                 }
             }
         }
