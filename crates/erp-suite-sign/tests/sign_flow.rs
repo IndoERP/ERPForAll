@@ -323,11 +323,12 @@ impl Sealer for FixtureSealer {
             if let Some(failure) = *self.outside.seal_failure.lock().unwrap() {
                 return Err(failure());
             }
-            assert_eq!(pdf, ORIGINAL_PDF);
-            // A request may carry a PDF without any field.
-            if let Some(mark) = marks.first() {
-                assert_eq!(mark.placement.kind, FieldKind::Signature);
-                assert!(mark.value.starts_with("data:image/png;base64,"));
+            if pdf == ARCHIVE_PDF {
+                assert!(marks.is_empty());
+            } else {
+                assert_eq!(pdf, ORIGINAL_PDF);
+                assert_eq!(marks[0].placement.kind, FieldKind::Signature);
+                assert!(marks[0].value.starts_with("data:image/png;base64,"));
             }
             fits(texts(&marks))?;
             Ok(SealedPdf {
