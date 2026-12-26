@@ -960,11 +960,13 @@ fn an_order_in_a_currency_with_three_decimals_is_saved() {
             .await
             .unwrap();
         let quotation = new_order(&mut tx, &world).await;
+        let piece = xmlid(&mut tx, "uom", "product_uom_unit").await;
         let discount = add_line(
             &mut tx,
             &quotation,
             RawVals::new()
                 .set_cell("name", Cell::Str("Goodwill".into()))
+                .set_cell("product_uom_id", Cell::Id(piece))
                 .set_cell("price_unit", Cell::Decimal(dec("-1"))),
         )
         .await;
