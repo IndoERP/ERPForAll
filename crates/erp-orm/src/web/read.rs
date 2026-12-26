@@ -341,7 +341,7 @@ async fn expand_x2many(
     drop_originless(level.sink_mut(pos)?, len)?;
     let mut co = all.browse_ids(all.rec_ids().iter().copied().filter(has_identity));
     let mut names = match (present.spec().field(name), &item.fields) {
-        (Some(field), Some(sub)) => crate::relational::names_env(co.env(), field, sub),
+        (Some(field), Some(sub)) => crate::relational::names_env(co.env(), field, co.spec(), sub),
         _ => None,
     };
     if names.is_some()
@@ -574,7 +574,7 @@ async fn prefetch_comodels(
             continue;
         }
         let mut co = present.related(tx, name).await?;
-        if let Some(env) = crate::relational::names_env(co.env(), field, &inner) {
+        if let Some(env) = crate::relational::names_env(co.env(), field, co.spec(), &inner) {
             co = co.with_env(env);
         } else if let Some(ctx) = &item.context {
             co = co.with_context(ctx.iter().cloned());

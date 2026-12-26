@@ -644,6 +644,8 @@ async fn event_page(tx: &mut Transaction, config: i64, after: i64, limit: i64) -
     )
 }
 
+/// A Retail Manager without system rights chooses the middleware's account on the register's form,
+/// sees its name there and takes it off again. Only the chosen account reads the events.
 async fn event_reader_access(
     db: &erp_testkit::TestDb,
     orm: &erp_orm::Orm,
@@ -652,67 +654,89 @@ async fn event_reader_access(
 ) {
     use erp_orm::{Command, RawVals};
     let company = support::xid(db, "membership", "demo_operator").await;
-    let group = support::xid(db, "point_of_sale", "group_event_reader").await;
     let other = support::xid(db, "point_of_sale", "demo_register_partner").await;
     let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
         .await
         .unwrap();
     let env = tx.env().with_company(company).unwrap();
-    let partner = env
-        .records("res.partner")
-        .unwrap()
-        .create(
-            &mut tx,
-            vec![RawVals::new().set_cell("name", Cell::Str("Register reader".into()))],
-        )
-        .await
-        .unwrap();
-    let user = env
-        .records("res.users")
-        .unwrap()
-        .create(
-            &mut tx,
-            vec![
-                RawVals::new()
-                    .set_cell("name", Cell::Str("Register reader".into()))
-                    .set_cell("login", Cell::Str("event-reader@example.invalid".into()))
-                    .set_cell("partner_id", Cell::Id(partner.int().unwrap()))
-                    .set_cell("company_id", Cell::Id(company))
-                    .set_commands(
-                        "company_ids",
-                        [Command::set([
-                            erp_fields::RecId::from_real(company).unwrap()
-                        ])],
-                    )
-                    .set_commands(
-                        "group_ids",
-                        [Command::set([erp_fields::RecId::from_real(group).unwrap()])],
-                    ),
-            ],
-        )
-        .await
-        .unwrap();
-    let uid = erp_orm::UserId::new(user.int().unwrap()).unwrap();
-    let user_record = user.rec_ids()[0];
-    tx.commit().await.unwrap();
-    drop(tx);
-    for bound in [false, true, false] {
-        let mut admin = orm.begin(SUPERUSER_ID).await.unwrap();
-        let allowed = if bound { vec![user_record] } else { vec![] };
-        admin
-            .env()
-            .records("pos.config")
+    let mut users = Vec::new();
+    for (name, group) in [
+        ("Register reader", "group_event_reader"),
+        ("Branch manager", "group_manager"),
+    ] {
+        let group = support::xid(db, "point_of_sale", group).await;
+        let partner = env
+            .records("res.partner")
             .unwrap()
-            .browse([config])
-            .unwrap()
-            .write(
-                &mut admin,
-                RawVals::new().set_commands("event_reader_ids", [Command::set(allowed)]),
+            .create(
+                &mut tx,
+                vec![RawVals::new().set_cell("name", Cell::Str(name.into()))],
             )
             .await
             .unwrap();
-        admin.commit().await.unwrap();
-        drop(admin);
+        let user = env
+            .records("res.users")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("name", Cell::Str(name.into()))
+                        .set_cell(
+                            "login",
+                            Cell::Str(format!("{group}@example.invalid").into()),
+                        )
+                        .set_cell("partner_id", Cell::Id(partner.int().unwrap()))
+                        .set_cell("company_id", Cell::Id(company))
+                        .set_commands(
+                            "company_ids",
+                            [Command::set([
+                                erp_fields::RecId::from_real(company).unwrap()
+                            ])],
+                        )
+                        .set_commands(
+                            "group_ids",
+                            [Command::set([erp_fields::RecId::from_real(group).unwrap()])],
+                        ),
+                ],
+            )
+            .await
+            .unwrap();
+        users.push(erp_orm::UserId::new(user.int().unwrap()).unwrap());
+    }
+    let (uid, manager) = (users[0], users[1]);
+    tx.commit().await.unwrap();
+    drop(tx);
+    let web = async |tx: &mut Transaction, records: Records, method: &str, args: Json| {
+        let answer = records
+            .web_call(tx, method, &erp_orm::ir_default::json_to_value(&args))
+            .await
+            .unwrap();
+        erp_fields::convert::value_to_json(&answer).unwrap()
+    };
+    for bound in [false, true, false] {
+        let mut form = erp_testkit::begin_audited_fixture(application, manager)
+            .await
+            .unwrap();
+        let env = form.env().with_company(company).unwrap();
+        let ask = json!({"name": "Register rea", "specification": {"display_name": {}}});
+        let accounts = env.records("res.users").unwrap();
+        let offered = web(&mut form, accounts, "web_name_search", ask).await;
+        assert_eq!(offered[0]["id"], uid.get());
+        let register = env.records("pos.config").unwrap().browse([config]).unwrap();
+        let save = json!({
+            "vals": {"event_reader_ids": [[if bound { 4 } else { 3 }, uid.get()]]},
+            "specification": {"event_reader_ids": {"fields": {"display_name": {}}}},
+        });
+        let saved = web(&mut form, register, "web_save", save).await;
+        let shown = if bound {
+            json!([{"id": uid.get(), "display_name": "Register reader"}])
+        } else {
+            json!([])
+        };
+        assert_eq!(saved[0]["event_reader_ids"], shown);
+        form.commit().await.unwrap();
+        drop(form);
         let mut reader = application.begin(uid).await.unwrap();
         let env = reader.env().with_company(company).unwrap();
         let register = env.records("pos.config").unwrap().browse([config]).unwrap();

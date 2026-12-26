@@ -1288,6 +1288,24 @@ fn a_manager_assigns_a_colleague_and_the_team_sees_the_name() {
         .await;
         refused(sheet, "exporting a colleague's login");
 
+        // such a list is imported again: the colleague is found, a user of another company is not
+        let mut tx = begin(&orm, seed.manager).await;
+        let columns = ["name", "project_id", "user_ids"];
+        let mut answers = Vec::new();
+        for assignee in ["project-user", "project-foreign-user"] {
+            let tasks = tx.env().records("project.task").unwrap();
+            let rows = load_args(&columns, &[&["Imported", "Own Project", assignee]]);
+            answers.push(rpc_on(&mut tx, tasks, "load", rows).await.unwrap());
+        }
+        let imported = loaded_id(&answers[0]);
+        assert_eq!(
+            ids(&cell(&mut tx, "project.task", imported, "user_ids").await),
+            [seed.project_user]
+        );
+        assert_eq!(answers[1]["ids"], json!(false), "{}", answers[1]);
+        tx.rollback().await.unwrap();
+        drop(tx);
+
         // the assignee, who reads no other account either, sees the own name and may hand it back
         let mut tx = begin(&orm, seed.project_user).await;
         let own = records(&tx, "project.task", task);
@@ -1312,13 +1330,17 @@ fn a_manager_assigns_a_colleague_and_the_team_sees_the_name() {
         // the link opens nothing else of the account: no value of it, and not the order in which
         // the accounts stand by such a value
         let names = json!({"display_name": {}});
-        for (tags, allowed) in [
-            (json!({"fields": names, "order": "name desc"}), true),
-            (json!({"fields": names, "order": "login"}), false),
-            (json!({"fields": names, "order": "name, email desc"}), false),
-            (json!({"fields": {"email": {}}}), false),
-            (json!({"fields": {"login": {}}}), false),
-            (json!({"fields": {"phone": {}}}), false),
+        for (tags, shown_as) in [
+            (
+                json!({"fields": names, "order": "name desc"}),
+                Some("display_name"),
+            ),
+            (json!({"fields": {"name": {}}}), Some("name")),
+            (json!({"fields": names, "order": "login"}), None),
+            (json!({"fields": names, "order": "name, email desc"}), None),
+            (json!({"fields": {"name": {}, "email": {}}}), None),
+            (json!({"fields": {"login": {}}}), None),
+            (json!({"fields": {"phone": {}}}), None),
         ] {
             let outcome = attempt(&orm, seed.project_user, async |tx: &mut Transaction| {
                 let own = records(tx, "project.task", task);
@@ -1331,10 +1353,10 @@ fn a_manager_assigns_a_colleague_and_the_team_sees_the_name() {
                 .await
             })
             .await;
-            if allowed {
+            if let Some(field) = shown_as {
                 assert_eq!(
                     outcome.unwrap()[0]["user_ids"],
-                    json!([{"id": seed.manager, "display_name": "project-manager"}])
+                    json!([{"id": seed.manager, (field): "project-manager"}])
                 );
             } else {
                 refused(outcome, "reading a colleague's account through a task");

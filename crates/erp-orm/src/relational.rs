@@ -1293,10 +1293,15 @@ impl Transaction {
 /// a many2one shows the name of its target. The keys of the client's context stay out: a name that
 /// follows them (`show_email`, `show_address`) tells more than the name. `None`: the lines are
 /// read with the caller's own rights.
-pub(crate) fn names_env(env: &Env, field: &FieldSpec, wanted: &crate::web::Spec) -> Option<Env> {
+pub(crate) fn names_env(
+    env: &Env,
+    field: &FieldSpec,
+    comodel: &ModelSpec,
+    wanted: &crate::web::Spec,
+) -> Option<Env> {
     let names_only = wanted
-        .names()
-        .all(|name| matches!(name, "id" | "display_name"));
+        .iter()
+        .all(|(name, item)| shown_by_link(comodel, name) && item.fields.is_none());
     if !field.bypass_search_access || !names_only {
         return None;
     }
@@ -1311,15 +1316,20 @@ pub(crate) fn names_env(env: &Env, field: &FieldSpec, wanted: &crate::web::Spec)
     )
 }
 
+/// Whether `field` of `comodel` is what a link shows of its target, the id or the name.
+fn shown_by_link(comodel: &ModelSpec, field: &str) -> bool {
+    matches!(field, "id" | "display_name")
+        || comodel
+            .rec_name
+            .is_some_and(|f| comodel.field_by_id(f).name == field)
+}
+
 /// Whether `order` sorts records of `comodel` by nothing but what a link shows, their ids and
 /// names. The place of a line tells the reader about any other value it is sorted by.
 pub(crate) fn orders_by_name(comodel: &ModelSpec, order: &str) -> bool {
-    let named = comodel.rec_name.map(|f| comodel.field_by_id(f).name);
     erp_sql::order::parse_order(order).is_some_and(|terms| {
         terms.iter().all(|term| {
-            term.property.is_none()
-                && term.func.is_none()
-                && (matches!(term.field, "id" | "display_name") || Some(term.field) == named)
+            term.property.is_none() && term.func.is_none() && shown_by_link(comodel, term.field)
         })
     })
 }

@@ -1923,7 +1923,7 @@ async fn apply_commands(
             .filter(|l| !lines.contains(*l))
             .collect();
         tx.reset_new(comodel.id, &fresh);
-        let names = crate::relational::names_env(record.env(), fs, sub);
+        let names = crate::relational::names_env(record.env(), fs, comodel, sub);
         let env = names.as_ref().unwrap_or_else(|| record.env());
         seed_lines(tx, env, comodel.id, &named, sub).await?;
     }
@@ -2278,7 +2278,7 @@ async fn lines_now(
         return Ok(lines);
     };
     let names = match &item.fields {
-        Some(sub) => crate::relational::names_env(lines.env(), field, sub),
+        Some(sub) => crate::relational::names_env(lines.env(), field, lines.spec(), sub),
         None => None,
     };
     if let Some(env) = names {
@@ -2786,7 +2786,7 @@ async fn origin_cell(
         tx.reset_new(comodel.id, &lines);
         // no sub-specification: the lines' values are not read, nothing to seed
         let sub = item.and_then(|i| i.fields.clone()).unwrap_or_default();
-        let names = crate::relational::names_env(env, field, &sub);
+        let names = crate::relational::names_env(env, field, comodel, &sub);
         seed_lines(tx, names.as_ref().unwrap_or(env), comodel.id, &lines, &sub).await?;
     }
     Ok(Cell::Ids(lines.into()))

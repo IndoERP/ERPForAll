@@ -28,7 +28,8 @@ use std::sync::Arc;
 
 use erp_domain::{Domain, Operator, Value as DValue};
 use erp_fields::{Cell, Error, ErrorKind, FieldType, Result, Value};
-use erp_orm::{Env, NameSearch, RawVals, Records, Transaction};
+use erp_orm::web::{Spec, WebNameSearch};
+use erp_orm::{Env, NAME_SEARCH_LIMIT, RawVals, Records, Transaction};
 use erp_registry::{ModelId, ModelSpec, Registry};
 
 use super::convert::{Answers, Collector, Converter, FieldIssue, LiftedLine, Settings};
@@ -601,13 +602,31 @@ impl Loader<'_, '_> {
                 }
             }
         }
-        let options = NameSearch::new().operator(Operator::Eq);
         for (model, name) in names {
             let comodel = env.records(self.registry.model_by_id(model).name)?;
-            let found = comodel.name_search_with(tx, &name, &options).await?;
-            answers
-                .names
-                .insert((model, name), found.into_iter().map(|(id, _)| id).collect());
+            // the search of the form's picker, which also finds a colleague the caller may not read
+            let search = WebNameSearch {
+                name: name.clone(),
+                specification: Spec::new(),
+                domain: Domain::TRUE,
+                operator: Operator::Eq,
+                limit: Some(NAME_SEARCH_LIMIT),
+            };
+            let mut ids = Vec::new();
+            for row in comodel.web_name_search(tx, search).await? {
+                let id = match &row {
+                    Value::Map(row) => row.get("id"),
+                    _ => None,
+                };
+                let Some(Value::Int(id)) = id else {
+                    return Err(Error::programming(format!(
+                        "web_name_search of {} gave a row without an id: {row:?}",
+                        comodel.model_name()
+                    )));
+                };
+                ids.push(*id);
+            }
+            answers.names.insert((model, name), ids);
         }
         for (model, list) in xids.into_values() {
             let comodel = env.records(self.registry.model_by_id(model).name)?;

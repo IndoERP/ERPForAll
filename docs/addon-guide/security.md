@@ -322,9 +322,10 @@ column (the bootstrap inserts the superuser before any company exists, and raw S
 A field that names a user still offers colleagues: `web_name_search` on `res.users` gives an internal
 user the active internal users of the user's current companies, with their name and nothing else. It
 refuses other columns and conditions on anything but `id`, `active`, `share` and `company_ids`, so a
-field's `domain` may use only those four. A many2one shows its target's name to whoever reads the
-record. Give a many2many to users `bypass_search_access`, as the assignees of a task have, so that it
-shows and takes colleagues too (see
+field's `domain` may use only those four. An import looks up names with the same method, so an
+exported list with colleagues in it can be imported again. A many2one shows its target's name to
+whoever reads the record. Give a many2many to users `bypass_search_access`, as the assignees of a task
+have, so that it shows and takes colleagues too (see
 [Links to records the reader may not read](models.md#links-to-records-the-reader-may-not-read)). Code
 that needs another value of the chosen user, such as a company check, reads it with a narrow
 `sudo(true)` and gives nothing of it back.
