@@ -148,6 +148,9 @@
             <page name="cash_movements" string="Cash movements">
               <field name="cash_events" readonly="1" nolabel="1" />
             </page>
+            <page name="earlier_entries" string="Entries of earlier days" invisible="not earlier_entry_ids">
+              <field name="earlier_entry_ids" readonly="1" nolabel="1" />
+            </page>
             <page name="closing" string="Reconciliation">
               <group>
                 <group string="Receipts">

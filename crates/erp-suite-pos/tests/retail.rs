@@ -271,29 +271,6 @@ fn tenders_leave_out_the_change_given_back() {
     });
 }
 
-/// Gives a user one retail role and nothing else.
-async fn role(db: &erp_testkit::TestDb, orm: &erp_orm::Orm, user: i64, group: &str) {
-    let group = support::xid(db, "point_of_sale", group).await;
-    let mut tx = support::membership_setup(orm).await.unwrap();
-    tx.env()
-        .records("res.users")
-        .unwrap()
-        .browse([user])
-        .unwrap()
-        .write(
-            &mut tx,
-            erp_orm::RawVals::new().set_commands(
-                "group_ids",
-                [erp_orm::Command::set([
-                    erp_fields::RecId::from_real(group).unwrap()
-                ])],
-            ),
-        )
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-}
-
 /// The fields that a form offers to the current user.
 async fn form_fields(tx: &mut Transaction, model: &str) -> Json {
     let views = erp_addon_web::metadata_test_support::test_get_views(
@@ -321,7 +298,7 @@ fn a_manager_sees_the_cash_difference_before_approving_it() {
         let application = support::application(&db, &orm).await;
         let user = UserId::new(uid).unwrap();
 
-        role(&db, &orm, uid, "group_cashier").await;
+        support::role(&db, &orm, uid, "group_cashier").await;
         let mut tx = application.begin(user).await.unwrap();
         let s = tx
             .env()
@@ -379,7 +356,7 @@ fn a_manager_sees_the_cash_difference_before_approving_it() {
         tx.commit().await.unwrap();
         drop(tx);
 
-        role(&db, &orm, uid, "group_manager").await;
+        support::role(&db, &orm, uid, "group_manager").await;
         let mut tx = application.begin(user).await.unwrap();
         let env = tx.env();
         let s = env.records("pos.session").unwrap().browse([shift]).unwrap();
@@ -481,7 +458,7 @@ fn opening_a_shift_compares_the_drawer_with_the_last_count() {
 
         // The next cashier cannot read that shift, but sees what it left.
         let second = support::schedule(&orm, config, 100_000).await;
-        role(&db, &orm, uid, "group_cashier").await;
+        support::role(&db, &orm, uid, "group_cashier").await;
         let application = support::application(&db, &orm).await;
         let user = UserId::new(uid).unwrap();
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();

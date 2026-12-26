@@ -341,3 +341,30 @@ pub async fn schedule(orm: &Orm, config: i64, float: i64) -> i64 {
     tx.commit().await.unwrap();
     shift.int().unwrap()
 }
+
+/// Gives a user one retail role and nothing else.
+#[allow(
+    dead_code,
+    reason = "each integration test compiles the shared fixture separately"
+)]
+pub async fn role(db: &TestDb, orm: &Orm, user: i64, group: &str) {
+    let group = xid(db, "point_of_sale", group).await;
+    let mut tx = membership_setup(orm).await.unwrap();
+    tx.env()
+        .records("res.users")
+        .unwrap()
+        .browse([user])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_commands(
+                "group_ids",
+                [erp_orm::Command::set([
+                    erp_fields::RecId::from_real(group).unwrap()
+                ])],
+            ),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}

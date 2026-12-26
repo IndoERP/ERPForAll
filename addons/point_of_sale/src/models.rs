@@ -267,6 +267,15 @@ pub struct PosSession {
         readonly = true
     )]
     pub closing_journal_id: Option<RecId>,
+    /// A shift over midnight posts each business day by itself. `move_id` is the last entry.
+    #[field(
+        many2many,
+        comodel = "account.move",
+        ondelete = "restrict",
+        readonly = true,
+        string = "Entries of earlier days"
+    )]
+    pub earlier_entry_ids: Vec<RecId>,
     #[field(one2many, comodel = "pos.order", inverse_name = "session_id")]
     pub order_ids: Vec<RecId>,
     /// The receipts behind the shift's totals and closing entry: a late one counts here and not on
