@@ -321,6 +321,7 @@ export async function restaurantTerminal(
   /** Null until the first load, so that an empty kitchen still announces its next order. */
   let knownSentTicketIds: ReadonlySet<number> | null = null;
   let handoverShifts: HandoverShift[] | null = null;
+  let handoverTarget: number | null = null;
 
   // Check editor state
   let currentCheck: RestaurantCheck | null = null;
@@ -925,6 +926,7 @@ export async function restaurantTerminal(
     if (!draft && serving && runsShift() && activeChecks.some(c => c.session_id[0] === session!.id)) {
       tools.append(button(t("Hand over checks"), () => runOperation(async () => {
         handoverShifts = await restApi.listHandoverShifts(session!.id, register!.company_id[0]);
+        handoverTarget = handoverShifts[0]?.id ?? null;
         render();
       }), "pos-btn"));
     }
@@ -1066,11 +1068,13 @@ export async function restaurantTerminal(
       option.textContent = `${shift.name} · ${shift.cashier} · ${start}`;
       choice.append(option);
     }
+    choice.value = String(handoverTarget);
+    choice.addEventListener("change", () => { handoverTarget = Number(choice.value); });
     box.append(
       el("span", t("Open and unserved checks move to the shift you choose. Receipts and cash stay in this shift.")),
       choice,
       button(t("Hand over"), () => runOperation(async () => {
-        const count = await restApi.handOverChecks(session!.id, register!.company_id[0], Number(choice.value));
+        const count = await restApi.handOverChecks(session!.id, register!.company_id[0], handoverTarget!);
         handoverShifts = null;
         await refreshBoardData();
         const done = t("Checks handed over: {count}. You can close this shift now.", { count });
