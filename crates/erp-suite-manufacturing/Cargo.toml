@@ -8,6 +8,7 @@ publish = false
 
 [dev-dependencies]
 erp-addon-account.workspace = true
+erp-addon-account-approvals.workspace = true
 erp-addon-analytic.workspace = true
 erp-addon-approvals.workspace = true
 erp-addon-barcodes.workspace = true

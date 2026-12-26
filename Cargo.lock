@@ -3528,6 +3528,7 @@ name = "erp-suite-manufacturing"
 version = "1.2.1"
 dependencies = [
  "erp-addon-account",
+ "erp-addon-account-approvals",
  "erp-addon-analytic",
  "erp-addon-approvals",
  "erp-addon-barcodes",
