@@ -585,9 +585,14 @@ async fn last_rupiah_body() {
             "{way}"
         );
         assert!(exchange_entries(&mut tx, &invoice).await.is_empty());
-        // the credit note took Rp 50 and still owes the customer the rest
-        let open = i64::from(way == "credit note");
+        // the credit note still owes the customer the rest, which keeps its whole group unsettled
+        let open = if way == "credit note" { 3 } else { 0 };
         assert_eq!(unsettled_items(&mut tx, b.receivable).await, open, "{way}");
+        assert_eq!(
+            item.cell(&mut tx, "reconciled").await.unwrap(),
+            Cell::Bool(true),
+            "{way}"
+        );
     }
     let credit = moves(&tx, b.company)
         .search(
