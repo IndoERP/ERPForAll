@@ -3,8 +3,16 @@
 #![allow(clippy::unwrap_used, reason = "disposable database fixture")]
 mod common;
 use erp_fields::{Cell, RecId, Value};
-use erp_orm::{BeginOptions, Command, Context, OperationIdentity, RawVals, SUPERUSER_ID, UserId};
+use erp_orm::{
+    BeginOptions, Command, Context, OperationIdentity, RawVals, SUPERUSER_ID, Transaction, UserId,
+};
 use serde_json::json;
+
+async fn create(tx: &mut Transaction, model: &str, vals: RawVals) -> i64 {
+    let model = tx.env().records(model).unwrap();
+    let made = model.create(tx, vec![vals]).await.unwrap();
+    made.int().unwrap()
+}
 
 #[test]
 fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
@@ -87,6 +95,40 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
             .await
             .unwrap();
         let mailbox_id = mailbox.int().unwrap();
+        // A second team without a mailbox, and a ticket in another company of the manager.
+        let named = |name: &str| RawVals::new().set_cell("name", Cell::Str(name.into()));
+        let field_team = named("Field service").set_cell("company_id", Cell::Id(company));
+        let field_team = create(&mut tx, "helpdesk.team", field_team).await;
+        let currency: i64 = tx
+            .query(
+                "SELECT currency_id::bigint FROM res_company WHERE id=$1",
+                &[&company],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let branch = named("Branch").set_cell("currency_id", Cell::Id(currency));
+        let branch = create(&mut tx, "res.company", branch).await;
+        let branch_team = named("Branch support").set_cell("company_id", Cell::Id(branch));
+        let branch_team = create(&mut tx, "helpdesk.team", branch_team).await;
+        let foreign = named("Branch printer")
+            .set_cell("description", Cell::Str("Out of paper.".into()))
+            .set_cell("team_id", Cell::Id(branch_team));
+        let foreign = create(&mut tx, "helpdesk.ticket", foreign).await;
+        let companies = [Command::link(RecId::from_real(branch).unwrap())];
+        let manager = tx
+            .env()
+            .records("res.users")
+            .unwrap()
+            .browse([admin])
+            .unwrap();
+        manager
+            .write(
+                &mut tx,
+                RawVals::new().set_commands("company_ids", companies),
+            )
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
         drop(tx);
         let orm = common::policy_orm(&db, &orm).await;
@@ -189,6 +231,9 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
         let outgoing=tx.query("SELECT smtp_message_id::text,reply_to::text FROM mail_outgoing WHERE source_model='helpdesk.ticket' AND source_id=$1",&[&ticket_id]).await.unwrap();
         assert_eq!(outgoing[0].get::<_, String>(1), "support@example.org");
         tx.execute("UPDATE mail_outgoing SET state='accepted' WHERE source_model='helpdesk.ticket' AND source_id=$1",&[&ticket_id]).await.unwrap();
+        // Another team takes the ticket over. The customer still answers the message they have.
+        let handover = RawVals::new().set_cell("team_id", Cell::Id(field_team));
+        record.write(&mut tx, handover).await.unwrap();
         mail["references"] = json!([outgoing[0].get::<_, String>(0)]);
         mail["attachments"] = json!([]);
         mail["message_id"] = "reply@example.org".into();
@@ -197,6 +242,10 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
             .call::<_, ()>(&mut tx, "receive_v1", (mail.to_string(),))
             .await
             .unwrap();
+        assert_eq!(
+            record.cell(&mut tx, "customer_replied").await.unwrap(),
+            Cell::Bool(true)
+        );
         mail["sender"] = "different@example.org".into();
         mail["delivery_key"] = "4/8".into();
         mailbox
@@ -245,10 +294,15 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
             .get(0);
         tx.commit().await.unwrap();
         drop(tx);
+        let mut both = Context::new();
+        both.set(
+            "allowed_company_ids",
+            Value::List(vec![Value::Int(company), Value::Int(branch)].into()),
+        );
         let mut tx = orm
             .begin_opts(
                 BeginOptions::new(UserId::new(admin).unwrap())
-                    .context(ctx.clone())
+                    .context(both)
                     .operation_identity(OperationIdentity::generate().unwrap()),
             )
             .await
@@ -268,6 +322,15 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
             )
             .await
             .unwrap();
+        // Mail stays in the company that received it, also for a manager of both.
+        let choose = |ticket: i64| RawVals::new().set_cell("ticket_id", Cell::Id(ticket));
+        review.write(&mut tx, choose(foreign)).await.unwrap();
+        let refused = tx
+            .savepoint(async |tx| review.call::<_, Value>(tx, "action_publish", ()).await)
+            .await
+            .unwrap_err();
+        assert!(refused.message().contains("mailbox's company"), "{refused}");
+        review.write(&mut tx, choose(ticket_id)).await.unwrap();
         review
             .call::<_, Value>(&mut tx, "action_publish", ())
             .await
