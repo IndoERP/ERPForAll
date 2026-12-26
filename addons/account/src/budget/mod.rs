@@ -1469,7 +1469,16 @@ impl AccountBudgetLine {
         vals: RawVals,
         sup: Super,
     ) -> Result<()> {
-        if vals.contains("budget_id") {
+        // Reloading the same external ID may repeat the parent link. Only an actual
+        // change would move a line and its commitments into a different budget.
+        if let Some(parent) = vals.get("budget_id")
+            && this
+                .as_records()
+                .cells(tx, "budget_id")
+                .await?
+                .iter()
+                .any(|current| current != parent)
+        {
             return Err(Error::user(
                 "Budget lines cannot be transferred between budgets.",
             ));
