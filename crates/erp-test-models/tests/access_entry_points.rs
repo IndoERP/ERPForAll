@@ -1565,7 +1565,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "sale_expense/lib.rs::action_release_to_sales",
         1,
-        "After Accounting checks the locked posted billable claim and its project/customer, inserts the charge with only the authorized claim's identity and approved costs; caller defaults are stripped.",
+        "After Accounting is admitted to the locked posted billable claim, reads only the customer of its project, which the accountant may not be able to open, and inserts the charge with the claim's identity and approved costs; caller defaults are stripped.",
     ),
     (
         "sale_expense/lib.rs::existing",
