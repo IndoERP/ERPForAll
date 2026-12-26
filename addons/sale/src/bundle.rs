@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use erp_addon_base::money::CURRENCY_ROUNDING_MODE;
-use erp_addon_product::pricelist::convert_price;
+use erp_addon_product::pricelist::{CONVERTED_PLACES, convert_price};
+use erp_sdk::money::{ExactRatio, Increment};
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json;
 use serde::{Deserialize, Serialize};
@@ -147,9 +148,9 @@ async fn quote(
     let product = parent.int()?;
     let currency = relation(&parent.cell(tx, "currency_id").await?, "currency")?;
     let mut price = if def.pricing == "parent" {
-        amounts::price_of(tx, &env, head, product, count, parent_unit).await?
+        amounts::exact_price_of(tx, &env, head, product, count, parent_unit).await?
     } else {
-        Decimal::ZERO
+        ExactRatio::zero()
     };
     let precision = amounts::price_increment(tx, &env).await?;
     let mut parts = Vec::new();
@@ -163,33 +164,30 @@ async fn quote(
             .find(|o| o.product_id == pid)
             .ok_or_else(|| invalid(format!("choose an available option for {}", slot.name)))?;
         let item = env.records("product.product")?.browse([pid])?;
+        // Only the package price is rounded: a price rounded per piece would multiply its error by
+        // the pieces of the slot.
         let unit_price =
-            amounts::price_of(tx, &env, head, pid, mul(slot.qty, count)?, slot.uom_id).await?;
-        let exchange = async |tx: &mut Transaction, amount: Decimal| -> Result<Decimal> {
-            let amount = convert_price(
-                &env,
-                tx,
-                amount,
-                currency,
-                head.currency,
-                head.company,
-                amounts::order_day(&env, head.date_order)?,
-            )
-            .await?;
-            Ok(precision.quantize(amount, CURRENCY_ROUNDING_MODE)?)
+            amounts::exact_price_of(tx, &env, head, pid, mul(slot.qty, count)?, slot.uom_id)
+                .await?;
+        let day = amounts::order_day(&env, head.date_order)?;
+        let exchange = async |tx: &mut Transaction, amount: Decimal| {
+            convert_price(&env, tx, amount, currency, head.currency, head.company, day).await
         };
         let extra = exchange(tx, opt.extra).await?;
         let weight = if opt.weight > Decimal::ZERO {
             exchange(tx, opt.weight).await?
         } else {
+            let places = Increment::from_places(CONVERTED_PLACES)?;
             unit_price
+                .quantize(&places, CURRENCY_ROUNDING_MODE)?
+                .normalize()
         };
-        let component = if def.pricing == "components" {
-            add(unit_price, extra)?
-        } else {
-            extra
-        };
-        price = add(price, mul(slot.qty, component)?)?;
+        let mut component = ExactRatio::from_decimal(extra)?;
+        if def.pricing == "components" {
+            component = component.checked_add(&unit_price)?;
+        }
+        let component = component.checked_mul(&ExactRatio::from_decimal(slot.qty)?)?;
+        price = price.checked_add(&component)?;
         let name = match item.cell(tx, "display_name").await? {
             Cell::Str(name) => name.to_string(),
             _ => return Err(invalid("missing component name")),
@@ -202,8 +200,8 @@ async fn quote(
         parts.push(Part {
             slot: slot.id,
             slot_name: slot.name,
-            standalone_unit_price: unit_price,
-            extra,
+            standalone_unit_price: unit_price.quantize(&precision, CURRENCY_ROUNDING_MODE)?,
+            extra: precision.quantize(extra, CURRENCY_ROUNDING_MODE)?,
             product: pid,
             unit: slot.uom_id,
             qty: slot.qty,
@@ -230,7 +228,7 @@ async fn quote(
             )?,
             parts,
         },
-        precision.quantize(price, CURRENCY_ROUNDING_MODE)?,
+        price.quantize(&precision, CURRENCY_ROUNDING_MODE)?,
     ))
 }
 

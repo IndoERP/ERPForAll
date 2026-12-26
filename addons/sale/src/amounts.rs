@@ -22,7 +22,7 @@ use erp_addon_product::pricelist::convert_price;
 use erp_addon_uom::conversion::{Unit, price_exact, quantity_rounded};
 use erp_addon_uom::models::load_unit;
 use erp_sdk::Command;
-use erp_sdk::money::{Increment, RoundingMode};
+use erp_sdk::money::{ExactRatio, Increment, RoundingMode};
 use erp_sdk::prelude::*;
 
 /// Fields of a line only this module writes; `currency_id` is the order's currency.
@@ -298,6 +298,20 @@ pub(crate) async fn price_of(
     quantity: Decimal,
     unit: i64,
 ) -> Result<Decimal> {
+    let price = exact_price_of(tx, env, head, product, quantity, unit).await?;
+    let precision = price_increment(tx, &env.with_company(head.company)?).await?;
+    Ok(price.quantize(&precision, CURRENCY_ROUNDING_MODE)?)
+}
+
+/// [`price_of`] before it is rounded, for a price that is multiplied and added up first.
+pub(crate) async fn exact_price_of(
+    tx: &mut Transaction,
+    env: &Env,
+    head: &Head,
+    product: i64,
+    quantity: Decimal,
+    unit: i64,
+) -> Result<ExactRatio> {
     let company_env = env.with_company(head.company)?;
     let record = company_env.records("product.product")?.browse([product])?;
     // a pricelist rule's minimum is in the product's unit: the line's quantity is converted first
@@ -326,8 +340,7 @@ pub(crate) async fn price_of(
         ),
     };
     let price = head.unit_price(tx, env, price, currency).await?;
-    let precision = price_increment(tx, &company_env).await?;
-    Ok(price_exact(&source, &target, price)?.quantize(&precision, CURRENCY_ROUNDING_MODE)?)
+    Ok(price_exact(&source, &target, price)?)
 }
 
 /// The taxes of a line: the product's sales taxes of the order company (or a parent), or for a
