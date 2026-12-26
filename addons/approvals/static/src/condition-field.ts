@@ -29,7 +29,8 @@ const fields: DomainEditorOptions["fields"] = model => {
     name, label, kind, relation: null, relationField: null, readonly: false, required: false,
     selection: kind === "selection" ? [
       ["out_refund", t("Customer Credit Note")], ["out_invoice", t("Customer Invoice")],
-      ["in_invoice", t("Vendor Bill")], ["in_refund", t("Vendor Credit Note")], ["entry", t("Journal Entry")],
+      ["out_receipt", t("Sales Receipt")], ["in_invoice", t("Vendor Bill")], ["in_refund", t("Vendor Credit Note")],
+      ["in_receipt", t("Purchase Receipt")], ["entry", t("Journal Entry")],
     ] as const : null,
   });
   const list = [
