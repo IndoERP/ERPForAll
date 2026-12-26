@@ -3,6 +3,7 @@
 //! No portal user gets access to internal requests or reviewer identities.
 
 mod automation;
+mod changes;
 
 use erp_addon_approvals::{
     documents,
@@ -220,6 +221,14 @@ async fn ensure_closed(tx: &mut Transaction, orders: &Records, op: Operation) ->
     Ok(())
 }
 
+const DISCOUNT: &str = "greatest(0,max(l.discount),100 - sum(l.price_unit*l.product_uom_qty*(100-coalesce(l.discount,0)))
+                    / nullif(sum(greatest(0,l.price_unit*l.product_uom_qty)),0))";
+
+fn facts(total: Decimal, currency: i64, partner: i64, discount: &str) -> erp_sdk::serde_json::Value {
+    json!({"amount_total":total.abs().to_string(),"currency_id":currency,
+        "partner_id":partner,"discount":discount})
+}
+
 async fn ready(
     tx: &mut Transaction,
     order: &RecordSet<SaleOrder>,
@@ -232,7 +241,7 @@ async fn ready(
     // update: sending an approved offer unchanged keeps its approval, and the portal itself
     // requires a sent quotation. Every commercial field, line and linked tax belongs to the review.
     let rows = tx.query(
-        "SELECT o.name, c.name, c.id, o.partner_id,
+        &format!("SELECT o.name, c.name, c.id, o.partner_id,
               encode(sha256(convert_to(jsonb_build_array(
                 to_jsonb(o) - ARRAY['signed_by','signed_on','state','write_date','write_uid'], lines.body
               )::text,'UTF8')),'hex'), lines.discount::text
@@ -242,10 +251,9 @@ async fn ready(
                   (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM account_tax_sale_order_line_rel a
                    JOIN account_tax t ON t.id=a.account_tax_id WHERE a.sale_order_line_id=l.id))
                   ORDER BY l.id) AS body,
-                  greatest(0,max(l.discount),100 - sum(l.price_unit*l.product_uom_qty*(100-coalesce(l.discount,0)))
-                    / nullif(sum(greatest(0,l.price_unit*l.product_uom_qty)),0)) AS discount
+                  {DISCOUNT} AS discount
              FROM sale_order_line l WHERE l.order_id=o.id
-         ) lines WHERE o.id=$1 AND o.company_id=$2",
+         ) lines WHERE o.id=$1 AND o.company_id=$2"),
         &[&source.int()?, &company],
     ).await?;
     let row = rows
@@ -259,8 +267,7 @@ async fn ready(
     let discount: &str = row.try_get(5).map_err(db)?;
     let total = order.get(tx, SaleOrder::AMOUNT_TOTAL).await?;
     let title = format!("Quotation {name} · {total} {code}");
-    let facts = json!({"amount_total":total.abs().to_string(),"currency_id":currency,
-        "partner_id":partner,"discount":discount});
+    let facts = facts(total, currency, partner, discount);
     let review = Review {
         method: CONFIRM,
         company,

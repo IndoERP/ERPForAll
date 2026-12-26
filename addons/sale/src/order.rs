@@ -701,7 +701,7 @@ pub(crate) fn given(env: &Env, vals: &RawVals, field: &str) -> bool {
 ///
 /// # Errors
 /// `Validation` for a value that is not a record id.
-pub(crate) fn given_id(env: &Env, vals: &RawVals, field: &str) -> Result<Option<RecId>> {
+pub fn given_id(env: &Env, vals: &RawVals, field: &str) -> Result<Option<RecId>> {
     let id = match vals.get(field) {
         Some(Cell::Id(id)) => Some(*id),
         Some(Cell::Int(id)) => Some(i64::from(*id)),

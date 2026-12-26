@@ -8,7 +8,7 @@ kind: "task"
 module: "approvals"
 version: "next"
 lang: "id"
-source_hash: "729e570c58a7541e8e59cb6786787014b45c183986908e275f2a0ebe968f0b93"
+source_hash: "a8befec1b1897711625c3df541dcd458f84e93c78696b780f67ed3122ed8772b"
 models: []
 rpc: []
 spec_ids: []
@@ -61,7 +61,7 @@ Setelah keputusan tersimpan, *worker* menjalankan tugas `base.approval_action`. 
 
 Misalnya, perusahaan mewajibkan persetujuan Manajer Pembelian mulai Rp50 juta. Untuk permintaan penawaran (RFQ) senilai Rp100 juta, pilih `purchase.order`, `button_confirm`, dan **Document workflow**. Tetapkan Manajer Pembelian pada tahap pertama, lalu Keuangan pada tahap kedua. Batasi tahap pertama hanya untuk Manajer Pembelian yang berwenang. Staf pembelian mengonfirmasi RFQ, Manajer Pembelian dan Keuangan masing-masing menyetujui satu kali, lalu staf pembelian mengonfirmasi kembali pesanan tersebut. Dua persetujuan itu sudah cukup. Hak akses staf pembelian tetap sama. Jika perlu tinjauan manajer secara terpisah, pilih mode dengan tinjauan tambahan dan siapkan manajer lain yang berwenang.
 
-Untuk penawaran penjualan, gunakan `sale.order` dan `action_confirm`. Sistem membandingkan diskon tertinggi pada baris pesanan dengan diskon efektif seluruh pesanan, lalu memakai nilai yang lebih besar. Penawaran yang memenuhi syarat harus mendapat persetujuan internal sebelum pelanggan dapat menandatanganinya.
+Untuk penawaran penjualan, gunakan `sale.order` dan `action_confirm`. Sistem membandingkan diskon tertinggi pada baris pesanan dengan diskon efektif seluruh pesanan, lalu memakai nilai yang lebih besar. Penawaran yang memenuhi syarat harus mendapat persetujuan internal sebelum pelanggan dapat menandatanganinya. Mengetik harga satuan yang lebih rendah tidak dihitung sebagai diskon baris. Setelah konfirmasi, jika kenaikan total atau diskon memerlukan tinjauan, ajukan perubahan melalui penawaran baru.
 
 <a id="customer-credit-notes"></a>
 ### Contoh nota kredit pelanggan

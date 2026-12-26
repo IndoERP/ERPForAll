@@ -478,6 +478,36 @@ fn quotation_workflow(automatic: bool) {
             .browse([guarded])
             .unwrap();
         assert_eq!(quote.cell(&mut tx, "signed_on").await.unwrap(), Cell::Null);
+        // The order accepted below the threshold cannot be raised past it afterwards.
+        let confirmed = quote.browse([ordinary]).unwrap();
+        let line = confirmed.related(&mut tx, "order_line").await.unwrap();
+        let number = |n: i64| Cell::Decimal(n.into());
+        let discount = |n| RawVals::new().set_cell("discount", number(n));
+        let approved = confirmed.cell(&mut tx, "amount_total").await.unwrap();
+        for _ in 0..2 {
+            refused(
+                write(&mut tx, &line, discount(50)).await,
+                ErrorKind::UserError,
+                "needs another review",
+            );
+            assert_eq!(confirmed.cell(&mut tx, "amount_total").await.unwrap(), approved);
+            assert_eq!(line.cell(&mut tx, "discount").await.unwrap(), number(9));
+        }
+        let extra = discount(10)
+            .set_cell("product_id", Cell::Id(service))
+            .set_cell("price_unit", number(100));
+        refused(
+            write(
+                &mut tx,
+                &confirmed,
+                RawVals::new().set_commands("order_line", [Command::create(extra)]),
+            ).await,
+            ErrorKind::UserError,
+            "needs another review",
+        );
+        assert_eq!(confirmed.related(&mut tx, "order_line").await.unwrap().ids(), line.ids());
+        write(&mut tx, &line, discount(5)).await.unwrap();
+        assert_eq!(line.cell(&mut tx, "discount").await.unwrap(), number(5));
         assert!(
             tx.query(
                 "SELECT 1 FROM ir_approval_request WHERE target_model='sale.order'",
