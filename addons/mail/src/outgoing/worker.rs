@@ -106,7 +106,7 @@ async fn reserve(tx: &mut Transaction, id: i64, job: &str) -> Result<Reservation
             UPDATE mail_outgoing SET state='sending', attempts=attempts+1, last_error=NULL
             WHERE id=$1::bigint RETURNING id,job_uuid,attempts
          ) INSERT INTO mail_outgoing_attempt(outgoing_id,job_uuid,attempt,started,outcome)
-           SELECT id,job_uuid,attempts,clock_timestamp(),'sending' FROM submitting",
+           SELECT id,job_uuid,attempts,clock_timestamp() AT TIME ZONE 'UTC','sending' FROM submitting",
         &[&id],
     )
     .await?;
