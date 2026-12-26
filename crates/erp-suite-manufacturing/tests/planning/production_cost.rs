@@ -279,6 +279,7 @@ impl Plant {
             .get(0)
     }
 
+    /// The accountant records a charge. The result can act as any user.
     async fn charge(
         &self,
         tx: &mut Transaction,
@@ -299,7 +300,8 @@ impl Plant {
             .set_cell("source_line_id", Cell::Id(line))
             .set_cell("date", Cell::Date(day))
             .set_cell("amount", Cell::Decimal(amount.into()));
-        charges.create(tx, vec![vals]).await
+        let id = charges.create(tx, vec![vals]).await?.int()?;
+        tx.env().records("mrp.cost.charge")?.browse([id])
     }
 
     async fn wip_balance(&self, tx: &mut Transaction) -> Decimal {
@@ -593,10 +595,7 @@ fn orders_open_at_the_start_of_the_book_receive_output_and_close() {
             .charge(&mut tx, &issued, opening, 1_000_000, day)
             .await
             .unwrap();
-        charge
-            .call::<_, Value>(&mut tx, "action_allocate", ())
-            .await
-            .unwrap();
+        step(&mut tx, &charge.with_user(p.preparer), "action_allocate").await;
         let drafts = issued.documents(&mut tx, "conversion_cost", "draft").await;
         p.approve(&mut tx, &drafts).await;
         assert_eq!(issued.stock_value(&mut tx).await, 1_000_000.into());
@@ -673,7 +672,8 @@ fn settlement_amounts_come_from_posted_costs_and_pass_in_any_order() {
                         .unwrap();
                 }
                 step(&mut tx, &second, "action_submit").await;
-                let wrong = refusal(&mut tx, &second.with_user(p.manager), "action_approve").await;
+                let approver = documents[1].with_user(p.manager);
+                let wrong = refusal(&mut tx, &approver, "action_approve").await;
                 assert!(wrong.contains("Production costs changed"), "{wrong}");
                 step(&mut tx, &second, "action_withdraw").await;
                 step(&mut tx, &accountant, "action_mrp_settle").await;
@@ -744,6 +744,7 @@ fn a_partly_posted_charge_is_finished_later_and_a_closed_order_takes_a_late_one(
             .await
             .unwrap();
         let approver = charge.with_user(p.manager);
+        let charge = charge.with_user(p.preparer);
         step(&mut tx, &charge, "action_allocate").await;
         step(&mut tx, &charge, "action_submit_allocations").await;
         // The preparer cannot approve, and nothing is posted by trying.
@@ -834,14 +835,13 @@ fn a_partly_posted_charge_is_finished_later_and_a_closed_order_takes_a_late_one(
 
         let bill = p.debit_wip(&mut tx, 300_000, day).await;
         let charge = p.charge(&mut tx, &order, bill, 300_000, day).await.unwrap();
-        step(&mut tx, &charge, "action_allocate").await;
-        step(&mut tx, &charge, "action_submit_allocations").await;
-        step(
-            &mut tx,
-            &charge.with_user(p.manager),
-            "action_approve_allocations",
-        )
-        .await;
+        for (user, action) in [
+            (p.preparer, "action_allocate"),
+            (p.preparer, "action_submit_allocations"),
+            (p.manager, "action_approve_allocations"),
+        ] {
+            step(&mut tx, &charge.with_user(user), action).await;
+        }
         assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
         assert_eq!(order.stock_value(&mut tx).await, 2_070_000.into());
         assert_eq!(
@@ -871,20 +871,22 @@ fn two_orders_share_a_debit_and_every_allocation_keeps_its_own_approval() {
             .charge(&mut tx, &second, wages, 700_000, p.f.today)
             .await
             .unwrap();
-        step(&mut tx, &charge, "action_allocate").await;
-        let short = refusal(&mut tx, &other, "action_allocate").await;
+        step(&mut tx, &charge.with_user(p.preparer), "action_allocate").await;
+        let accountant = other.with_user(p.preparer);
+        let short = refusal(&mut tx, &accountant, "action_allocate").await;
         assert!(short.contains("has 300000.00 left"), "{short}");
-        other
+        accountant
             .write(
                 &mut tx,
                 RawVals::new().set_cell("amount", Cell::Decimal(300_000.into())),
             )
             .await
             .unwrap();
-        step(&mut tx, &other, "action_allocate").await;
+        step(&mut tx, &accountant, "action_allocate").await;
         for (charge, documents) in [(&charge, 2), (&other, 1)] {
-            step(&mut tx, charge, "action_submit_allocations").await;
-            refusal(&mut tx, charge, "action_approve_allocations").await;
+            let accountant = charge.with_user(p.preparer);
+            step(&mut tx, &accountant, "action_submit_allocations").await;
+            refusal(&mut tx, &accountant, "action_approve_allocations").await;
             step(
                 &mut tx,
                 &charge.with_user(p.manager),
