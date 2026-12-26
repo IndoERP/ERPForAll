@@ -8,6 +8,8 @@ required_migrations = [
     "migrations/1.22/post-name_advance_sources.sql",
     "migrations/1.23/post-drop_replaced_taxes.sql",
     "migrations/1.23/post-correct_purchases_by_product.sql",
+    "migrations/1.23/post-keep_agreed_prices.sql",
+    "migrations/1.23/end-count_missed_purchases.sql",
 ]
 depends = ["base", "web", "reporting", "account"]
 application = true
