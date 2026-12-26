@@ -129,9 +129,7 @@ fn the_queue_shows_a_ticket_until_the_reporter_is_answered() {
         tx.execute("UPDATE helpdesk_ticket SET customer_replied=false", &[])
             .await
             .unwrap();
-        for step in MIGRATION.split_inclusive(";\n") {
-            tx.execute(step, &[]).await.unwrap();
-        }
+        upgrade(&mut tx).await;
         tx.commit().await.unwrap();
         drop(tx);
         assert_eq!(replied(&w).await, [ticket]);
@@ -147,8 +145,13 @@ fn the_queue_shows_a_ticket_until_the_reporter_is_answered() {
     });
 }
 
-const MIGRATION: &str =
-    include_str!("../../../../addons/helpdesk/migrations/1.10/post-tickets.sql");
+/// What the upgrade does to the tickets that are already there.
+async fn upgrade(tx: &mut Transaction) {
+    let script = include_str!("../../../../addons/helpdesk/migrations/1.10/post-tickets.sql");
+    for step in script.split_inclusive(";\n") {
+        tx.execute(step, &[]).await.unwrap();
+    }
+}
 
 /// The tickets that the "Customer replied" filter and count of the queue show an agent.
 async fn replied(w: &World) -> Vec<i64> {
@@ -159,4 +162,90 @@ async fn replied(w: &World) -> Vec<i64> {
         .await
         .unwrap()
         .ids()
+}
+
+/// Pretend that support owed the update on this ticket since yesterday.
+async fn overdue(w: &World, ticket: i64) {
+    let mut tx = erp_testkit::begin_audited_fixture(&w.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
+    tx.execute(
+        "UPDATE helpdesk_ticket SET next_update_at=timezone('UTC',now())-interval '1 day' WHERE id=$1",
+        &[&ticket],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[test]
+fn support_owes_no_update_while_the_customer_has_to_answer() {
+    common::run(|| async {
+        let w = world().await;
+        let ticket = w.ticket().await;
+        let due = |cell: Cell| match cell {
+            Cell::DateTime(at) => Some(at > erp_fields::DateTime::now()),
+            _ => None,
+        };
+        say(&w, "agent_reply", ticket).await;
+        assert_eq!(due(cell(&w, ticket, "next_update_at").await), Some(true));
+
+        stage(&w, ticket, "stage_waiting").await;
+        assert_eq!(cell(&w, ticket, "next_update_at").await, Cell::Null);
+        say(&w, "agent_reply", ticket).await;
+        assert_eq!(cell(&w, ticket, "next_update_at").await, Cell::Null);
+
+        // The upgrade clears the reminder of a ticket that waits already. The answer starts a new
+        // one, also on a restored ticket that still has an old date.
+        overdue(&w, ticket).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&w.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        upgrade(&mut tx).await;
+        let row = browse(&tx, "helpdesk.ticket", ticket);
+        assert_eq!(
+            row.cell(&mut tx, "next_update_at").await.unwrap(),
+            Cell::Null
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+        say(&w, "portal_reply", ticket).await;
+        assert_eq!(cell(&w, ticket, "state").await, Cell::Str("open".into()));
+        assert_eq!(due(cell(&w, ticket, "next_update_at").await), Some(true));
+
+        // A date promised while waiting outlives the answer.
+        stage(&w, ticket, "stage_waiting").await;
+        let promised = erp_fields::DateTime::from_micros(
+            erp_fields::DateTime::now().micros() + 30 * 86_400_000_000,
+        )
+        .to_string();
+        let mut tx = start(&w.orm, w.agent.0).await;
+        call(
+            &mut tx,
+            "agent_promise",
+            &[
+                ("ticket_id", ticket.into()),
+                ("at", Value::str(&promised)),
+                ("next_action", "Send a technician".into()),
+                ("reason", "The part arrives then".into()),
+            ],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        say(&w, "portal_reply", ticket).await;
+        let kept = cell(&w, ticket, "next_update_at").await;
+        assert!(
+            matches!(kept, Cell::DateTime(at) if at.to_string() == promised),
+            "{kept:?}"
+        );
+
+        // A team whose clock runs on keeps the reminder to chase the customer.
+        w.set("helpdesk.team", w.desk, "pause_waiting", Cell::Bool(false))
+            .await;
+        overdue(&w, ticket).await;
+        stage(&w, ticket, "stage_waiting").await;
+        assert_eq!(due(cell(&w, ticket, "next_update_at").await), Some(false));
+    });
 }

@@ -294,6 +294,8 @@ async fn transition(
         "waiting" => {
             if policy.pause {
                 timestamp(vals, "paused_at", current);
+                // The customer acts next, so support owes no update.
+                vals.insert("next_update_at".into(), Cell::Null);
             }
             vals.insert(
                 "next_action".into(),
@@ -301,6 +303,16 @@ async fn transition(
             );
         }
         "new" | "open" => {
+            // A date that an agent promised while waiting stays.
+            if old.as_ref() == "waiting"
+                && !matches!(ticket.cell(tx, "next_update_at").await?, Cell::DateTime(at) if at > current)
+            {
+                timestamp(
+                    vals,
+                    "next_update_at",
+                    policy.calendar.deadline(current, policy.update)?,
+                );
+            }
             vals.insert(
                 "next_action".into(),
                 Cell::Str("The support team is working on your request.".into()),
@@ -408,7 +420,8 @@ pub(crate) async fn public_reply(
     let policy = Policy::load(tx, &team).await?;
     let at = now(tx);
     let mut vals = RawVals::new().set_cell("customer_replied", Cell::Bool(false));
-    if state.as_ref() != "resolved" {
+    let paused = state.as_ref() == "waiting" && policy.pause;
+    if state.as_ref() != "resolved" && !paused {
         timestamp(
             &mut vals,
             "next_update_at",
@@ -427,8 +440,7 @@ pub(crate) async fn public_reply(
             Cell::Int(minutes(policy.calendar.work_between(start, at)?)?),
         );
         vals.insert("response_met".into(), Cell::Bool(at <= due));
-        let risk = if state.as_ref() == "resolved" || (state.as_ref() == "waiting" && policy.pause)
-        {
+        let risk = if state.as_ref() == "resolved" || paused {
             Cell::Null
         } else {
             let resolution = date(tx, ticket, "resolution_due_at").await?;

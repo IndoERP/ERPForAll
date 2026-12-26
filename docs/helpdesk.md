@@ -14,6 +14,7 @@ working days, opening hours, and targets for first response, resolution, and cus
 Use **Service holidays** for closures. For a Jakarta team that works weekdays, enter
 `Asia/Jakarta` and `1,2,3,4,5`. A ticket opened after closing starts consuming working time
 when the team next opens. The team can pause its resolution clock while waiting for a customer.
+A paused ticket has no due date for a customer update until the customer answers.
 
 On a saved team, use **Manage agents** to add or remove members by name. On a routing
 tag, use **Manage specialists** to record who covers that specialty. Routing considers agents

@@ -6,3 +6,11 @@ UPDATE helpdesk_ticket t SET customer_replied = true
    AND (SELECT u.kind FROM helpdesk_update u
          WHERE u.ticket_id = t.id AND u.kind IN ('customer', 'agent', 'promise')
          ORDER BY u.occurred_at DESC, u.id DESC LIMIT 1) = 'customer';
+
+-- A ticket that waits for its customer with a paused clock owes no update, unless an agent
+-- promised one during the pause.
+UPDATE helpdesk_ticket t SET next_update_at = NULL
+ WHERE t.state = 'waiting' AND t.paused_at IS NOT NULL
+   AND NOT (t.next_update_at > timezone('UTC', now())
+            AND EXISTS (SELECT FROM helpdesk_update u
+                         WHERE u.ticket_id = t.id AND u.kind = 'promise' AND u.occurred_at >= t.paused_at));
