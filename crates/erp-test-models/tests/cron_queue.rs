@@ -980,7 +980,7 @@ async fn administrators_are_notified_of_a_cron_that_keeps_failing() {
     .build()
     .await
     .expect("harness");
-    let mut tx = h.begin().await.unwrap();
+    let mut tx = h.begin_audited().await.unwrap();
     let groups = users_support::user_types_and_admin(&mut tx).await;
     let both = [groups.internal, groups.system];
     let owner = users_support::user(&mut tx, "owner", &both).await;
