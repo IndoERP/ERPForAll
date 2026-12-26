@@ -634,6 +634,14 @@ async fn land() {
     assert_eq!(balance_of(&mut tx, l.fixed).await, Decimal::ZERO);
     assert_eq!(balance_of(&mut tx, l.accum).await, Decimal::ZERO);
     assert_eq!(balance_of(&mut tx, l.expense).await, num("1500"));
+    tx.commit().await.unwrap();
+    let (january, _) = register(&fx, "2024-01-31").await;
+    assert_eq!(january, [num("2000"), num("1000"), Decimal::ZERO, num("1000")]);
+    let (february, _) = register(&fx, "2024-02-29").await;
+    assert_eq!(february, total);
+    assert_eq!(register(&fx, "2024-03-01").await.0[3], Decimal::ZERO);
+    let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+    let parcel = model(&tx, company, "account.asset").browse([id]).unwrap();
     parcel.call::<_, ()>(&mut tx, "action_reopen", ()).await.unwrap();
     assert_eq!(parcel.cell(&mut tx, "state").await.unwrap(), text("open"));
     assert!(parcel.related(&mut tx, "depreciation_line_ids").await.unwrap().is_empty());

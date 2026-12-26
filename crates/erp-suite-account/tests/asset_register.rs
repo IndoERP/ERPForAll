@@ -376,6 +376,8 @@ async fn tie_out() {
         (num("20000"), num("11200"), num("-300"))
     );
 
+    let (march, _) = register(&fx, "2024-03-31").await;
+    assert_eq!(march, [num("31200"), Decimal::ZERO, num("300"), num("30900")]);
     let (total, classes) = register(&fx, "2024-04-30").await;
     let [_gross, settled, depreciation, book_value] = total;
     assert_eq!(total, classes, "the total row is the sum of the class rows");
@@ -1070,11 +1072,17 @@ async fn accounting_user() {
     .await;
     let accum = balance_of(&mut tx, l.accum).await;
     assert_eq!(accum, num("-200"));
+    let reversal = settlement.related(&mut tx, "reversal_move_id").await.unwrap();
+    let Cell::Date(reversed_on) = reversal.cell(&mut tx, "date").await.unwrap() else {
+        panic!("Expected the dated reversal of the settlement");
+    };
     tx.commit().await.unwrap();
     drop(tx);
 
-    // the register follows the ledger: two installments and no project cost settled
-    let (total, _) = register(&fx, "2024-12-31").await;
+    // Depreciation is undone on its original date. The project reversal is posted later.
+    let (historical, _) = register(&fx, "2024-12-31").await;
+    assert_eq!(historical, [num("1800"), num("300"), num("200"), num("1300")]);
+    let (total, _) = register(&fx, &reversed_on.to_string()).await;
     assert_eq!(total, [num("1500"), Decimal::ZERO, num("200"), num("1300")]);
 }
 
