@@ -23,6 +23,54 @@ fn sorted(records: &Records) -> Vec<i64> {
     ids
 }
 
+/// The currency of a payment on `journal`: the journal's, else its company's.
+pub(super) async fn journal_currency(
+    tx: &mut Transaction,
+    env: &Env,
+    journal: i64,
+) -> Result<Option<i64>> {
+    let journal = env.records("account.journal")?.browse([journal])?;
+    let own = journal.cell(tx, "currency_id").await?;
+    if let Some(currency) = crate::moves::id_cell(Some(&own), "currency_id")? {
+        return Ok(Some(currency));
+    }
+    let company = journal.cell(tx, "company_id").await?;
+    let Some(company) = crate::moves::id_cell(Some(&company), "company_id")? else {
+        return Ok(None);
+    };
+    let currency = env
+        .records("res.company")?
+        .browse([company])?
+        .cell(tx, "currency_id")
+        .await?;
+    crate::moves::id_cell(Some(&currency), "currency_id")
+}
+
+/// The method line of a payment on `journal`: `held` while it is one of the journal's lines of
+/// the direction, else the first of them.
+pub(super) async fn method_line(
+    tx: &mut Transaction,
+    env: &Env,
+    journal: i64,
+    direction: &str,
+    held: Option<i64>,
+) -> Result<Option<i64>> {
+    let lines = env
+        .records("account.payment.method.line")?
+        .search(
+            tx,
+            &Domain::and([
+                Domain::condition("journal_id", Operator::Eq, journal)?,
+                Domain::condition("payment_type", Operator::Eq, direction)?,
+            ]),
+        )
+        .await?
+        .ids();
+    Ok(held
+        .filter(|line| lines.contains(line))
+        .or_else(|| lines.first().copied()))
+}
+
 /// Fills a new draft's date (today), company (the journal's), currency (the journal's, else the
 /// company's) and method line (the journal's first line of the direction).
 pub(super) async fn fill_defaults(
@@ -35,15 +83,15 @@ pub(super) async fn fill_defaults(
         Some(Cell::Int(id)) => i64::from(*id),
         _ => return Ok(()), // the required check names the missing journal
     };
-    let journal_records = env.records("account.journal")?.browse([journal])?;
-    let company = crate::moves::id_cell(
-        Some(&journal_records.cell(tx, "company_id").await?),
-        "company_id",
-    )?;
-    if !vals.contains("company_id")
-        && let Some(company) = company
-    {
-        vals.insert("company_id".into(), Cell::Id(company));
+    if !vals.contains("company_id") {
+        let company = env
+            .records("account.journal")?
+            .browse([journal])?
+            .cell(tx, "company_id")
+            .await?;
+        if let Some(company) = crate::moves::id_cell(Some(&company), "company_id")? {
+            vals.insert("company_id".into(), Cell::Id(company));
+        }
     }
     if !vals.contains("date") {
         let company =
@@ -56,46 +104,18 @@ pub(super) async fn fill_defaults(
             .ok_or_else(|| Error::missing(format!("Company {company} is unavailable.")))?;
         vals.insert("date".into(), Cell::Date(day.date));
     }
-    if !vals.contains("currency_id") {
-        let currency = match crate::moves::id_cell(
-            Some(&journal_records.cell(tx, "currency_id").await?),
-            "currency_id",
-        )? {
-            Some(currency) => Some(currency),
-            None => match company {
-                Some(company) => crate::moves::id_cell(
-                    Some(
-                        &env.records("res.company")?
-                            .browse([company])?
-                            .cell(tx, "currency_id")
-                            .await?,
-                    ),
-                    "currency_id",
-                )?,
-                None => None,
-            },
-        };
-        if let Some(currency) = currency {
-            vals.insert("currency_id".into(), Cell::Id(currency));
-        }
+    if !vals.contains("currency_id")
+        && let Some(currency) = journal_currency(tx, env, journal).await?
+    {
+        vals.insert("currency_id".into(), Cell::Id(currency));
     }
     if !vals.contains("payment_method_line_id") {
         let direction = match vals.get("payment_type") {
             Some(Cell::Str(kind)) => kind.to_string(),
             _ => "inbound".to_owned(),
         };
-        let lines = env
-            .records("account.payment.method.line")?
-            .search(
-                tx,
-                &Domain::and([
-                    Domain::condition("journal_id", Operator::Eq, journal)?,
-                    Domain::condition("payment_type", Operator::Eq, direction.as_str())?,
-                ]),
-            )
-            .await?;
-        if let Some(first) = lines.ids().first() {
-            vals.insert("payment_method_line_id".into(), Cell::Id(*first));
+        if let Some(line) = method_line(tx, env, journal, &direction, None).await? {
+            vals.insert("payment_method_line_id".into(), Cell::Id(line));
         }
     }
     Ok(())

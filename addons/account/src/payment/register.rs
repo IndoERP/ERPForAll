@@ -26,6 +26,7 @@ use erp_sdk::{Command, Operation, ValueMap};
 use crate::moves::AccountMove;
 use crate::reconcile::reconcile_lines;
 
+use super::service::method_line;
 use crate::invoice::INVOICE_TYPES;
 
 /// The temporary input of one registration; rows expire after an hour. A row is its creator's
@@ -724,26 +725,18 @@ impl AccountPaymentRegister {
         let held = this
             .mapped(tx, AccountPaymentRegister::PAYMENT_METHOD_LINE_ID)
             .await?;
-        let lines = this.env().records("account.payment.method.line")?;
         for (i, (journal, kind)) in journals.into_iter().zip(kinds).enumerate() {
             let mut found = None;
             if let Some(journal) = journal {
                 let direction = kind.as_deref().unwrap_or("inbound");
-                let hits = lines
-                    .search(
-                        tx,
-                        &Domain::and([
-                            Domain::condition("journal_id", Operator::Eq, journal.get())?,
-                            Domain::condition("payment_type", Operator::Eq, direction)?,
-                        ]),
-                    )
-                    .await?;
-                let ids = hits.ids();
-                found = held[i]
-                    .filter(|line| ids.contains(&line.get()))
-                    .or_else(|| ids.first().and_then(|id| RecId::from_real(*id)));
+                let held = held[i].map(RecId::get);
+                found = method_line(tx, this.env(), journal.get(), direction, held).await?;
             }
-            out.set(i, AccountPaymentRegister::PAYMENT_METHOD_LINE_ID, found)?;
+            out.set(
+                i,
+                AccountPaymentRegister::PAYMENT_METHOD_LINE_ID,
+                found.and_then(RecId::from_real),
+            )?;
         }
         Ok(())
     }

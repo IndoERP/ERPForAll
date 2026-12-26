@@ -100,7 +100,7 @@
           <notebook>
             <page string="Payments" name="payments">
               <field name="payment_ids" readonly="state != 'draft'"
-                     context="{'list_view_ref': 'account.view_account_payment_batch_list', 'form_view_ref': 'account.view_account_payment_batch_form'}"/>
+                     context="{'list_view_ref': 'account.view_account_payment_batch_list', 'form_view_ref': 'account.view_account_payment_batch_form', 'default_journal_id': journal_id, 'default_payment_type': batch_type, 'default_partner_type': 'supplier' if batch_type == 'outbound' else 'customer'}"/>
             </page>
           </notebook>
         </sheet>
