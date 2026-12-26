@@ -24,7 +24,7 @@ This chapter covers the end-to-end **Procure-to-Pay** workflow in ERPForAll—fr
 * **Purchase User**: Creates RFQs, manages product lines, and confirms orders within the company approval threshold.
 * **Purchase Administrator**: Approves orders exceeding the double-approval threshold (**Approve Order**), locks/unlocks confirmed orders, and configures Purchase Settings.
 * **Inventory User**: Validates incoming receipts and backorders under **Inventory → Operations → Receipts**.
-* **Accounting User**: Creates draft vendor bills from confirmed purchase orders, sets the **Bill Date**, posts bills to the Purchase journal, and registers vendor payments.
+* **Accounting User**: Sets the **Bill Date**, posts bills to the Purchase journal, and registers vendor payments. Creating a bill from a purchase order also needs the **Purchase User** role.
 
 <a id="request-quotation"></a>
 ## Creating a Request for Quotation (RFQ)
@@ -83,7 +83,7 @@ If received goods are damaged or rejected after validation:
 1. Open the completed **Receipt** (`Done`) from the Purchase Order's **Receipt** smart button and click **Return**.
 2. ERPForAll creates a reverse outgoing transfer (`Return of Main/IN/...` from `Main/Stock` to `Vendors`).
 3. Click **Return All** to fill all received quantities at once, or enter a partial return **Demand** quantity on the move line (for example, `1` unit), then click **Confirm** and **Validate** to ship the returned items out of stock.
-4. Record a matching **Vendor Refund / Credit Note** in Accounting if the vendor bill was already posted.
+4. If the vendor bill was already posted, open it, click **Credit Note** and choose **Partial Refund**. Keep only the returned units and click **Confirm**. A refund typed under **Vendors → Refunds** is not linked to the order, so the order stays at **Waiting Bills**.
 
 <a id="handle-failure"></a>
 ## Troubleshooting Purchasing & Receipts
@@ -92,6 +92,8 @@ If received goods are damaged or rejected after validation:
 * **Warehouse Configuration Error on PO Confirmation**: Ensure the company has an active warehouse with a valid incoming operation type configured under **Inventory → Configuration → Warehouses** and **Operation Types**.
 * **Changing the Quantity of a Confirmed Order**: Change the quantity on the order line and save. The open **Receipt** follows; if it is already done, ERPForAll creates another one for the extra units. Order other products on a new request for quotation.
 * **Receipt Cancelled by Mistake**: Click **Create Receipt** on the confirmed order to receive the goods that are neither received nor on an open receipt. After **Cancel** and **Set to Draft**, confirming the order again creates a new receipt.
+* **One Line Billed Too High**: The other lines can still be billed with **Bill Remaining**. Correct the draft bill, or use **Credit Note** on the posted one, for the units above the receipt.
+* **One Vendor Invoice for Several Orders**: Create a bill from each order, enter the same vendor invoice number on each, and add the other bills to the **Register Payment** dialog of one of them.
 * **Short-Receipt Billing**: When **Received Quantities** control is enabled, ERPForAll bills only the quantities actually validated on warehouse receipts. Validate pending backorders before billing the remainder.
 
 For a complete worked walkthrough from Blanket Agreement and Alternative RFQs through backorders, 3-way billing, payment, and returns, see [Purchasing Full-Cycle Example: Procure-to-Pay End-to-End](purchasing-full-cycle-example.md).

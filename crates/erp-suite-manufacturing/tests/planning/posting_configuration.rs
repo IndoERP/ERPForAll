@@ -1005,6 +1005,43 @@ fn receipt_rules_supply_bill_clearing_both_before_and_after_the_goods_arrive() {
                 assert_eq!(rows[0].get::<_, i64>(column), clearing);
             }
         }
+        // a credit typed by hand does not say which receipt it corrects
+        let supplier = create(
+            &mut tx,
+            "res.partner",
+            RawVals::new().set_cell("name", text("Returns vendor")),
+        )
+        .await;
+        for (kind, way) in [
+            ("in_invoice", "from its purchase order"),
+            ("in_refund", "open the posted bill and choose Credit Note"),
+        ] {
+            let document = create(
+                &mut tx,
+                "account.move",
+                RawVals::new()
+                    .set_cell("move_type", text(kind))
+                    .set_cell("company_id", Cell::Id(f.company))
+                    .set_cell("partner_id", Cell::Id(supplier.int().unwrap()))
+                    .set_cell("invoice_date", Cell::Date(f.today))
+                    .set_cell("date", Cell::Date(f.today))
+                    .set_commands(
+                        "invoice_line_ids",
+                        [Command::Create(
+                            RawVals::new()
+                                .set_cell("product_id", Cell::Id(f.item))
+                                .set_cell("quantity", Cell::Decimal(1.into()))
+                                .set_cell("price_unit", Cell::Decimal(15.into())),
+                        )],
+                    ),
+            )
+            .await;
+            let refused = tx
+                .savepoint(async |tx| document.call::<_, ()>(tx, "action_post", ()).await)
+                .await
+                .unwrap_err();
+            assert!(refused.message().contains(way), "{refused}");
+        }
         let replacement = account(&mut tx, f.company, "INV2202", "liability_current").await;
         let tomorrow = Date::from_days(f.today.days() + 1);
         rule.write(

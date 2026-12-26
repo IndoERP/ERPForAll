@@ -104,7 +104,7 @@ If `1` monitor from the second shipment (`Main/IN/00027`) fails inspection:
 1. Open validated receipt **`Main/IN/00027`** (`Done`) and click **Return**.
 2. ERPForAll creates Draft outgoing transfer **`Main/OUT/00024`** (`Return of Main/IN/00027`, `Main/Stock → Vendors`).
 3. Set the stock move **Demand** to **`1`**, click **Confirm**, and click **Validate** to ship the defective unit back to the vendor (`-1` unit from `Main/Stock`).
-4. Issue a corresponding **Vendor Refund** (`Accounting → Vendors → Refunds`) if the supplier credits your account.
+4. When the supplier credits your account, open the posted bill **`BILL/2026/11/0022`**, click **Credit Note** and choose **Partial Refund**. Keep **`1`** unit and click **Confirm**. `PO00023` then shows **Billed Qty = `9`** and **Fully Billed**. A refund typed under `Accounting → Vendors → Refunds` does not reach the order.
 
 <a id="full-cycle-audit-table"></a>
 ## End-to-End Document Chain and Financial/Stock Impact
