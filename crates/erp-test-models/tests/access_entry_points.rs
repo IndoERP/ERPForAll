@@ -3010,7 +3010,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "stock/trade_steps.rs::confirm",
         1,
-        "Creates, chains and confirms the internal stage transfers behind the receipt or delivery a trade order just created. Operation types and locations come only from `resolve`, which takes them from the warehouse's own generated internal types of that company; company, partner, origin, products and quantities are those of the order its two callers (the delivery of `sale_stock`, the receipt of `purchase_stock`) admitted after the caller's write check, at confirmation or for goods the confirmed order still misses. Nothing is read back or returned.",
+        "Creates, chains and confirms the internal stage transfers behind the receipt or delivery a trade order or a replenishment rule just created. Operation types and locations come only from `resolve`, which takes them from the warehouse's own generated internal types of that company; company, partner, origin, products and quantities are those its callers admitted after the caller's write check: the order behind the delivery of `sale_stock` and the receipt of `purchase_stock`, at confirmation or for goods it still misses, and the rule of Order Once. Nothing is read back or returned.",
     ),
     (
         "stock/trade_steps.rs::increase_demand",

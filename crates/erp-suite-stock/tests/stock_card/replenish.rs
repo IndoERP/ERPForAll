@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! What a replenishment rule proposes.
+//! What a replenishment rule proposes, and what Order Once makes of it without purchasing.
 use super::*;
 use erp_orm::Records;
+use erp_sdk::Value;
 
 /// Stock location, input location and vendor location of the company's first warehouse.
 async fn places(tx: &mut Transaction, company: i64) -> (i64, i64, i64, i64) {
@@ -60,8 +61,20 @@ async fn quantity(tx: &mut Transaction, point: &Records, field: &str) -> Decimal
     value.normalize()
 }
 
+/// Press Order Once and return the first transfer.
+async fn order_once(tx: &mut Transaction, point: &Records) -> i64 {
+    let action: Value = point.call(tx, "action_replenish", ()).await.unwrap();
+    let Value::Map(action) = action else {
+        panic!("expected the transfer to open")
+    };
+    let Some(Value::Int(picking)) = action.get("res_id") else {
+        panic!("expected a transfer: {action:?}")
+    };
+    *picking
+}
+
 #[test]
-fn a_rule_rounds_up_to_whole_units_of_its_multiple() {
+fn a_rule_rounds_to_its_multiple_and_receives_in_the_warehouse_steps() {
     run(async {
         let (_db, orm) = installed().await;
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
@@ -121,6 +134,71 @@ fn a_rule_rounds_up_to_whole_units_of_its_multiple() {
         assert_eq!(mixed.kind(), erp_sdk::ErrorKind::Validation, "{mixed}");
         assert!(mixed.message().contains("multiple"), "{mixed}");
 
+        // One step: a single receipt into stock.
+        let (warehouse, stock, input, vendor) = places(&mut tx, main).await;
+        let picking = order_once(&mut tx, &pieces).await;
+        let row = &tx
+            .query(
+                "SELECT p.location_id, p.location_dest_id, m.product_uom_qty,
+                        (SELECT count(*) FROM stock_warehouse_transfer_stage WHERE root_id=p.id)
+                 FROM stock_picking p JOIN stock_move m ON m.picking_id=p.id WHERE p.id=$1",
+                &[&picking],
+            )
+            .await
+            .unwrap()[0];
+        assert_eq!((row.get(0), row.get(1)), (vendor, stock));
+        assert_eq!(row.get::<_, Decimal>(2), dec("100"));
+        assert_eq!(row.get::<_, i64>(3), 0);
+
+        // Three steps: the goods arrive at the input and pass quality control on their way.
+        tx.env()
+            .with_company(main)
+            .unwrap()
+            .records("stock.warehouse")
+            .unwrap()
+            .browse([warehouse])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("reception_steps", text("three_steps")),
+            )
+            .await
+            .unwrap();
+        let checked = rule(&mut tx, main, piece, "20", "100").await;
+        let picking = order_once(&mut tx, &checked).await;
+        let steps: Vec<(i64, i64, Decimal, String)> = tx
+            .query(
+                "SELECT p.location_id, p.location_dest_id, m.product_uom_qty, m.state
+                 FROM stock_warehouse_transfer_stage s JOIN stock_picking p ON p.id=s.picking_id
+                 JOIN stock_move m ON m.picking_id=p.id WHERE s.root_id=$1 ORDER BY s.step",
+                &[&picking],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+            .collect();
+        assert_eq!(steps.len(), 3, "{steps:?}");
+        assert_eq!((steps[0].0, steps[0].1), (vendor, input));
+        assert_eq!(steps[1].0, input);
+        assert_eq!((steps[2].0, steps[2].1), (steps[1].1, stock));
+        for (step, state) in steps.iter().zip(["assigned", "waiting", "waiting"]) {
+            assert_eq!((step.2, step.3.as_str()), (dec("100"), state));
+        }
+
+        // Either way the ordered goods are on their way, so a second click orders nothing.
+        for point in [&pieces, &checked] {
+            tx.invalidate_records(point, None).await.unwrap();
+            assert_eq!(
+                quantity(&mut tx, point, "qty_forecast").await,
+                dec("100").normalize()
+            );
+            let again = point
+                .call::<(), Value>(&mut tx, "action_replenish", ())
+                .await
+                .unwrap_err();
+            assert!(again.message().contains("Nothing to replenish"), "{again}");
+        }
         tx.rollback().await.unwrap();
     });
 }
