@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Warehouse Buy replenishment (/016/080).
 use erp_addon_product::{SellerInfo, SellerQuery};
+use erp_addon_stock::orderpoint_ops::company_horizon_days;
 use erp_addon_stock::{StockRule, StockWarehouseOrderpoint};
 use erp_sdk::jobs::{StepArgs, StepOutcome};
 use erp_sdk::prelude::*;
@@ -9,6 +10,18 @@ use erp_sdk::{Context, ErrorKind, Operation};
 
 /// Rules the hourly run handles in one transaction.
 const BATCH: i64 = 20;
+
+/// The rules that the hourly run orders: goods whose stock is counted and that may be purchased.
+const DUE: &str = "SELECT p.company_id, p.id FROM stock_warehouse_orderpoint p
+     JOIN res_company c ON c.id=p.company_id
+     JOIN product_product pp ON pp.id=p.product_id
+     JOIN product_template pt ON pt.id=pp.product_tmpl_id
+     WHERE c.active AND p.active AND p.trigger='auto'
+       AND pp.active AND pt.active AND pt.is_storable AND pt.purchase_ok
+       AND (p.snoozed_until IS NULL
+            OR p.snoozed_until < (transaction_timestamp() AT TIME ZONE c.tz)::date)
+       AND (p.route_id IS NULL OR EXISTS (SELECT 1 FROM stock_rule r
+            WHERE r.route_id=p.route_id AND r.action='buy' AND r.active))";
 
 #[extend(StockRule, addon = "purchase_stock")]
 struct PurchaseRule {
@@ -113,7 +126,8 @@ impl BuyOrderpoint {
 
     /// Draft the quotations of the rules with an automatic trigger, each on its own, so that one
     /// that cannot be ordered keeps its reason and does not hold the others back. A pending
-    /// quotation of a rule is left as it is.
+    /// quotation of a rule is left as it is, and so is a quantity entered by hand while the stock
+    /// meets the minimum: that one waits for its button.
     #[method(override)]
     async fn _replenish_due(
         this: &RecordSet<StockWarehouseOrderpoint>,
@@ -131,17 +145,26 @@ impl BuyOrderpoint {
         };
         let mut last = (seen("company"), seen("rule"));
         tx.flush().await?;
+        if last == (0, 0) {
+            // A rule that left the run has no refusal any more.
+            tx.execute(
+                &format!(
+                    "UPDATE stock_warehouse_orderpoint o SET replenish_error=NULL
+                     WHERE o.replenish_error IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM ({DUE}) due WHERE due.id=o.id)"
+                ),
+                &[],
+            )
+            .await?;
+            tx.invalidate_model("stock.warehouse.orderpoint", Some(&["replenish_error"]))
+                .await?;
+        }
         let rows = tx
             .query(
-                "SELECT p.company_id, p.id FROM stock_warehouse_orderpoint p
-                 JOIN res_company c ON c.id=p.company_id
-                 WHERE (p.company_id,p.id)>($1::bigint,$2::bigint)
-                   AND c.active AND p.active AND p.trigger='auto'
-                   AND (p.snoozed_until IS NULL
-                        OR p.snoozed_until < (transaction_timestamp() AT TIME ZONE c.tz)::date)
-                   AND (p.route_id IS NULL OR EXISTS (SELECT 1 FROM stock_rule r
-                        WHERE r.route_id=p.route_id AND r.action='buy' AND r.active))
-                 ORDER BY p.company_id,p.id LIMIT $3",
+                &format!(
+                    "{DUE} AND (p.company_id,p.id)>($1::bigint,$2::bigint)
+                     ORDER BY p.company_id,p.id LIMIT $3"
+                ),
                 &[&last.0, &last.1, &BATCH],
             )
             .await?;
@@ -157,7 +180,9 @@ impl BuyOrderpoint {
                 .browse([last.1])?;
             let ordered = tx
                 .savepoint(async |tx| {
-                    if amount(tx, &point, "qty_to_order").await? > Decimal::ZERO {
+                    if amount(tx, &point, "qty_forecast").await?
+                        < amount(tx, &point, "product_min_qty").await?
+                    {
                         replenish(tx, &point, true).await?;
                     }
                     Ok(())
@@ -205,7 +230,36 @@ async fn set_error(tx: &mut Transaction, point: &Records, reason: Option<&str>) 
         .await
 }
 
-/// Draft the quotation of `point`, or open its pending one. A `scheduled` quotation has no buyer
+/// Whether goods of the confirmed `order` for the rule `point` are still on their way and due after
+/// the days its forecast looks ahead. A quantity entered by hand is wanted on top of them.
+async fn arrives_later(tx: &mut Transaction, point: i64, order: i64, company: i64) -> Result<bool> {
+    let horizon = company_horizon_days(tx, company).await?;
+    // The receipts, their backorders and the warehouse steps behind them.
+    Ok(!tx
+        .query(
+            "WITH RECURSIVE incoming(id) AS (
+                 SELECT m.id FROM purchase_order_line l
+                 JOIN purchase_stock_receipt_move_link ml ON ml.purchase_line_id=l.id
+                 JOIN stock_move m ON m.id=ml.move_id OR m.backorder_root_move_id=ml.move_id
+                 WHERE l.order_id=$2
+                 UNION
+                 SELECT r.move_dest_id FROM incoming i
+                 JOIN stock_move_move_rel r ON r.move_orig_id=i.id
+             )
+             SELECT 1 FROM incoming JOIN stock_move m ON m.id=incoming.id
+             JOIN stock_warehouse_orderpoint p ON p.product_id=m.product_id
+             WHERE p.id=$1 AND COALESCE(p.qty_to_order_manual,0)<=0
+               AND m.state NOT IN ('draft','done','cancel')
+               AND m.date > (now() AT TIME ZONE 'UTC') + ($3::int8 * INTERVAL '1 day')
+             LIMIT 1",
+            &[&point, &order, &horizon],
+        )
+        .await?
+        .is_empty())
+}
+
+/// Draft the quotation of `point`, or open its pending one. An order that arrives after the
+/// horizon is pending too: the forecast does not count it yet. A `scheduled` quotation has no buyer
 /// yet: the account of the hourly run is nobody's colleague.
 async fn replenish(tx: &mut Transaction, point: &Records, scheduled: bool) -> Result<Value> {
     tx.flush().await?;
@@ -244,8 +298,10 @@ async fn replenish(tx: &mut Transaction, point: &Records, scheduled: bool) -> Re
     }
     let links=tx.query("SELECT order_id FROM purchase_stock_replenishment_link WHERE orderpoint_id=$1 AND company_id=$2",&[&point_id,&company]).await?;
     if let Some(link) = links.first() {
-        let old = orders.browse([link.try_get::<_, i64>(0).map_err(db)?])?;
+        let order: i64 = link.try_get(0).map_err(db)?;
+        let old = orders.browse([order])?;
         if matches!(old.cell(tx,"state").await?,Cell::Str(ref state) if matches!(state.as_ref(),"draft"|"sent"|"to approve"))
+            || arrives_later(tx, point_id, order, company).await?
         {
             return open_rfq(tx, &old).await;
         }
