@@ -835,6 +835,36 @@ test("a new inline row names the relation that its defaults give as an id", asyn
   dispose(); messages.dispose();
 });
 
+test("a new inline row without an amount offers a relation whose domain reads the amount", async () => {
+  const str = (value: string) => ({ kind: "literal" as const, value: { kind: "str" as const, value } });
+  const zero = { kind: "literal" as const, value: { kind: "int" as const, value: "0" } };
+  const amount = field("amount", "float", { label: "Amount" });
+  // [('batch_type', '=', 'inbound' if (amount or 0) > 0 else 'outbound')], as on a bank statement line
+  const batch = field("matched_batch_id", "many2one", { label: "Batch", relation: "account.batch.payment", options: { domain: { schema: 1, nodes: [
+    str("batch_type"), str("="), { kind: "name", name: "amount" }, zero, { kind: "bool_op", op: "or", values: [2, 3] },
+    zero, { kind: "compare", left: 4, ops: ["gt"], comparators: [5] }, str("inbound"), str("outbound"),
+    { kind: "if_exp", test: 6, body: 7, orelse: 8 }, { kind: "tuple", items: [0, 1, 9] }, { kind: "list", items: [10] }
+  ] } } });
+  const form: View = { ...formView, fields: [title, amount, batch], nodes: [{ kind: "root", children: [{ kind: "sheet", children: [
+    { kind: "field", field: title, label: "Title", widget: "char" },
+    { kind: "field", field: amount, label: "Amount", widget: "float" },
+    { kind: "field", field: batch, label: "Batch", widget: "many2one" }
+  ] }] }] };
+  const owner = books();
+  owner.relationField = null;
+  owner.subview = { ...subview, list: [title, batch], form, fields: new Map([[title.name, title], [amount.name, amount], [batch.name, batch]]) };
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  const rpc = rpcWith(path => path.endsWith("/default_get") ? { title: "" } : path.endsWith("/web_name_search") ? [] : { value: {} }, calls);
+  const messages = new MessageServices(document.body, error => { throw error; });
+  const { node, dispose } = fieldWidgets.get("one2many").render({ field: owner, value: [], rpc, change: vi.fn(), run, context: {}, messages, report: error => { throw error; } });
+  document.body.append(node);
+  node.querySelector<HTMLButtonElement>(".x2many-add")!.click();
+  await Promise.all(jobs);
+  node.querySelector<HTMLInputElement>('tbody tr.x2many-row-editing td[data-column="matched_batch_id"] input')!.click();
+  await vi.waitFor(() => expect(calls.find(call => call.path.endsWith("/web_name_search"))?.body["domain"]).toEqual([["batch_type", "=", "outbound"]]));
+  dispose(); messages.dispose();
+});
+
 test("an inline row keeps field help as the control's description and the cell tooltip, not as text in the row", async () => {
   const help = "Blocks are placed left to right, top to bottom in this order.";
   const helped = { ...title, options: { help } };

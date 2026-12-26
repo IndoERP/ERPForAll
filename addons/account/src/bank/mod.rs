@@ -1110,6 +1110,8 @@ pub struct AccountBankStatementLine {
     )]
     pub matched_payment_id: Option<RecId>,
     /// Further open documents that the same transaction settles, beside the matched one.
+    // The form offers open documents only. A condition on their state here would also hide a
+    // document that was paid elsewhere, and what a read hides cannot be removed.
     #[field(
         many2many,
         comodel = "account.move",
@@ -1118,11 +1120,7 @@ pub struct AccountBankStatementLine {
         column2 = "move_id",
         check_company = true,
         copy = false,
-        domain = [
-            ("state", "=", "posted"),
-            ("payment_state", "in", ["not_paid", "partial"]),
-            ("move_type", "in", ["out_invoice", "out_refund", "in_invoice", "in_refund", "out_receipt", "in_receipt"]),
-        ],
+        domain = [("move_type", "in", ["out_invoice", "out_refund", "in_invoice", "in_refund", "out_receipt", "in_receipt"])],
         string = "More Invoices/Bills"
     )]
     pub more_move_ids: Vec<RecId>,

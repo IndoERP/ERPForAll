@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 #![allow(clippy::unwrap_used, clippy::panic, reason = "integration fixture")]
+use erp_sdk::expr::{EvalContext, ExprValue, eval_ast, parse, wire::ValidatedAst};
 use erp_sdk::prelude::*;
 #[path = "../../erp-cli/tests/support/accounting.rs"]
 mod accounting;
@@ -251,6 +252,62 @@ async fn keep_statements_apart() {
         statement.call::<_, ()>(&mut tx, lock, ()).await.unwrap();
         let moved = RawVals::new().set_cell("journal_id", Cell::Id(first));
         assert!(write(&statement, &mut tx, moved).await.is_err(), "{lock}");
+    }
+
+    // The payment and batch pickers also open on a row whose amount is not typed yet.
+    for name in ["inline", "reconcile"] {
+        let form = xml_id(
+            &mut tx,
+            "account",
+            &format!("view_bank_statement_line_{name}_form"),
+        )
+        .await;
+        let views = erp_addon_web::metadata_test_support::test_get_views(
+            &env,
+            &mut tx,
+            "account.bank.statement.line",
+            vec![Value::list([Value::Int(form), Value::str("form")])],
+            32 * 1024 * 1024,
+        )
+        .await
+        .unwrap();
+        let views = erp_sdk::serde_json::to_value(views).unwrap();
+        let nodes = views["views"][0]["nodes"].as_array().unwrap();
+        for (amount, direction, size) in [
+            (ExprValue::None, "outbound", 0),
+            (ExprValue::Int(5), "inbound", 5),
+            (ExprValue::Int(-5), "outbound", 5),
+        ] {
+            let values = EvalContext::standard()
+                .with_var("amount", amount)
+                .with_var("journal_id", ExprValue::Int(second));
+            for (field, expected) in [
+                (
+                    "matched_payment_id",
+                    format!(
+                        "[('state','in',['paid','reconciled']),('is_matched','=',False),\
+                         ('batch_payment_id','=',False),('payment_type','=','{direction}'),\
+                         ('journal_id','=',{second}),('amount','=',{size})]"
+                    ),
+                ),
+                (
+                    "matched_batch_id",
+                    format!(
+                        "[('state','=','sent'),('batch_type','=','{direction}'),\
+                         ('journal_id','=',{second})]"
+                    ),
+                ),
+            ] {
+                let node = nodes.iter().find(|n| n["field"]["name"] == field).unwrap();
+                let domain = erp_sdk::serde_json::to_vec(&node["options"]["domain"]).unwrap();
+                let domain = ValidatedAst::from_json(&domain).unwrap();
+                assert_eq!(
+                    eval_ast(domain.as_expr(), &values).unwrap(),
+                    eval_ast(&parse(&expected).unwrap(), &values).unwrap(),
+                    "{name} {field}"
+                );
+            }
+        }
     }
 
     // The next statement starts where this one closed. With another start it waits for a person.
@@ -557,6 +614,24 @@ async fn settle_several_documents() {
         left_over.message()
     );
 
+    // Later the paid document is still on the transaction, where the user can remove it.
+    tx.commit().await.unwrap();
+    let mut tx = orm.begin(erp_orm::SUPERUSER_ID).await.unwrap();
+    assert_eq!(
+        paid.related(&mut tx, "more_move_ids").await.unwrap().ids(),
+        one.ids()
+    );
+    let removed = RawVals::new()
+        .set_cell("matched_move_id", Cell::Id(two.ids()[0]))
+        .set_cell("counterpart_account_id", Cell::Null)
+        .set_commands("more_move_ids", vec![Command::set([])]);
+    write(&paid, &mut tx, removed).await.unwrap();
+    try_call(&paid, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(states(&mut tx, &[&one, &two]).await, ["paid"; 2]);
+    assert_eq!(unsettled_items(&mut tx, b.receivable).await, 0);
+
     // A bill is paid less the tax that the company withholds.
     let bill = posted_invoice(&mut tx, b, "in_invoice", b.vendor, "1000000", january).await;
     let receipt = transaction(&mut tx, rupiah, "980000", &[&bill], Some(withheld)).await;
@@ -583,7 +658,8 @@ async fn settle_several_documents() {
             .push(posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, amount, january).await);
     }
     let both: Vec<&Records> = foreign.iter().collect();
-    let mixed = transaction(&mut tx, rupiah, "1", &[&two, &foreign[0]], Some(charges)).await;
+    let local = posted_invoice(&mut tx, b, "out_invoice", b.customer, "1", january).await;
+    let mixed = transaction(&mut tx, rupiah, "1", &[&local, &foreign[0]], Some(charges)).await;
     let currencies = try_call(&mixed, &mut tx, "action_reconcile_line")
         .await
         .unwrap_err();
