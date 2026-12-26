@@ -41,6 +41,9 @@
 //!   allowed companies; `company_ids` stays admin-only) and `ondelete = "restrict"`. The base
 //!   1.10 migration ([`crate::migrations::assign_user_companies`]) fills the existing rows or
 //!   refuses the upgrade.
+//! - **Time zone.** A new user without one starts in the zone of the default company
+//!   (`start_in_company_zone`). Users from before keep what they have: an empty zone reads as UTC,
+//!   and the times they typed were stored that way.
 //! - **Commands.** `res.users` does not allow sudo commands (`_allow_sudo_commands = false`):
 //!   x2many commands that target it run as the transaction's original user.
 //!
@@ -51,7 +54,7 @@
 //! broader partner slice.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use erp_sdk::access::{ElevationKind, PrincipalKind};
 use erp_sdk::domain::{Operator, Value as DomainValue};
@@ -88,7 +91,7 @@ pub struct ResUsersAccess {
     /// A zone the time zone database does not
     /// know is refused on write; the dialog offers the zones through the
     /// `web.preference_choice` widget (a dynamic selection has no human view renderer yet).
-    #[field(char, user_writeable)]
+    #[field(char, user_writeable, string = "Time Zone")]
     pub tz: Option<Arc<str>>,
     /// Language code: refused on write unless it is an installed language; the
     /// dialog offers the installed languages through the `web.preference_choice` widget.
@@ -421,6 +424,62 @@ async fn default_company(tx: &mut Transaction, env: &Env) -> Result<Option<i64>>
             .map_err(|e| Error::db(format!("res.users default company: {e}"))),
         _ => Ok(None),
     }
+}
+
+/// A new user without a time zone gets the one of their default company: the times they type and
+/// the days they see are then the company's. A default for the zone itself wins. The caller's
+/// right to create users is checked before.
+async fn start_in_company_zone(
+    users: &Records,
+    tx: &mut Transaction,
+    vals_list: &mut [RawVals],
+) -> Result<()> {
+    let blank = |vals: &RawVals| match vals.get("tz") {
+        None | Some(Cell::Null | Cell::Bool(false)) => true,
+        Some(Cell::Str(zone)) => zone.is_empty(),
+        Some(_) => false,
+    };
+    if !vals_list.iter().any(blank) {
+        return Ok(());
+    }
+    let wanted = vec!["company_id".to_owned(), "tz".to_owned()];
+    let defaults: ValueMap = users.call(tx, "default_get", (wanted,)).await?;
+    let defaults = users.vals_from_values(&defaults)?;
+    if !blank(&defaults) {
+        return Ok(());
+    }
+    let company_of = |vals: &RawVals| match vals
+        .get("company_id")
+        .or_else(|| defaults.get("company_id"))
+    {
+        Some(Cell::Id(company)) => Some(*company),
+        _ => None,
+    };
+    let companies: Vec<i64> = vals_list.iter().filter_map(company_of).collect();
+    crate::company_lifecycle::flush(tx, "res.company", &["tz"]).await?;
+    let mut zones: HashMap<i64, Arc<str>> = HashMap::new();
+    for row in tx
+        .query(
+            "SELECT id::int8, tz FROM res_company WHERE id = ANY($1::int8[])",
+            &[&companies],
+        )
+        .await?
+    {
+        let zone: String = row
+            .try_get(1)
+            .map_err(|e| Error::db(format!("res.company.tz: {e}")))?;
+        zones.insert(
+            row.try_get(0)
+                .map_err(|e| Error::db(format!("res.company.id: {e}")))?,
+            zone.into(),
+        );
+    }
+    for vals in vals_list.iter_mut().filter(|vals| blank(vals)) {
+        if let Some(zone) = company_of(vals).and_then(|company| zones.get(&company)) {
+            vals.insert("tz".into(), Cell::Str(zone.clone()));
+        }
+    }
+    Ok(())
 }
 
 /// Pending writes of users and companies reach the tables before the company rules read them.
@@ -776,6 +835,7 @@ impl ResUsersAccess {
                 );
             }
         }
+        start_in_company_zone(this.as_records(), tx, &mut vals_list).await?;
         let membership =
             crate::governance::Edit::begin(tx, this.env(), crate::governance::Side::Users, &[])
                 .await?;

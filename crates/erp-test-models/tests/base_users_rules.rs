@@ -964,6 +964,88 @@ async fn spec_sec_032_new_users_get_the_default_groups() {
     h.cleanup().await.unwrap();
 }
 
+/// A new user works in the time zone of their company; a zone the caller gives stays, and a user
+/// from before keeps having none.
+#[tokio::test]
+async fn new_users_start_in_the_time_zone_of_their_company() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = base(&mut tx).await;
+    let zone = async |tx: &mut Transaction, id: i64| {
+        let users = records(tx, "res.users", &[id]);
+        users.value(tx, "tz").await.unwrap()
+    };
+    // made before there was a company
+    assert_eq!(zone(&mut tx, b.admin).await, Value::Bool(false));
+    let currency = erp_testkit::fixtures::seed_currency_in(&mut tx)
+        .await
+        .unwrap();
+    let mut companies = Vec::new();
+    for (name, tz) in [("Jakarta", "Asia/Jakarta"), ("Jayapura", "Asia/Jayapura")] {
+        let pairs = [
+            ("name", s(name)),
+            ("currency_id", int(currency)),
+            ("tz", s(tz)),
+        ];
+        companies.push(create(&mut tx, "res.company", &pairs).await);
+    }
+    let users = tx
+        .env()
+        .with_company(companies[0])
+        .unwrap()
+        .records("res.users")
+        .unwrap();
+    let person = |login: &str, more: &[(&str, Value)]| {
+        let mut pairs = vec![
+            ("name", s(login)),
+            ("login", s(login)),
+            ("group_ids", set_cmd(&[b.internal])),
+        ];
+        pairs.extend_from_slice(more);
+        map(&pairs)
+    };
+    let made = users
+        .create_values(
+            &mut tx,
+            &[
+                person("budi", &[]),
+                // the form sends an empty field as false
+                person("sari", &[("tz", Value::Bool(false))]),
+                person("andi", &[("tz", s("Asia/Makassar"))]),
+                person("yosep", &[("company_id", int(companies[1]))]),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        made.values(&mut tx, "tz").await.unwrap(),
+        [
+            "Asia/Jakarta",
+            "Asia/Jakarta",
+            "Asia/Makassar",
+            "Asia/Jayapura"
+        ]
+        .map(s)
+    );
+    let from_screen = users
+        .with_context([("default_tz", s("Asia/Tokyo"))])
+        .create_values(&mut tx, &[person("ken", &[])])
+        .await
+        .unwrap();
+    assert_eq!(
+        from_screen.value(&mut tx, "tz").await.unwrap(),
+        s("Asia/Tokyo")
+    );
+    // a write leaves the zone alone, also an empty one
+    records(&tx, "res.users", &[b.admin])
+        .write_values(&mut tx, &map(&[("phone", s("021"))]))
+        .await
+        .unwrap();
+    assert_eq!(zone(&mut tx, b.admin).await, Value::Bool(false));
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
 /// What a user's contact holds; `None` for a user without one.
 #[derive(Debug, PartialEq)]
 struct Contact {
