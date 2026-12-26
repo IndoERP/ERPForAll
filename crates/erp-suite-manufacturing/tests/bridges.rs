@@ -1152,3 +1152,157 @@ fn weight_labels_use_product_units_for_receipts_and_physical_counts() {
         );
     });
 }
+
+/// Company-wide lot tracking, as the Inventory settings switch it on.
+async fn track_lots(setup: &mut Transaction) {
+    let feature = xid(setup, "stock", "group_production_lot").await;
+    let internal = xid(setup, "base", "group_user").await;
+    setup
+        .env()
+        .records("res.groups")
+        .unwrap()
+        .browse([internal])
+        .unwrap()
+        .write(
+            setup,
+            RawVals::new().set_commands(
+                "implied_ids",
+                [erp_orm::Command::link(
+                    erp_fields::RecId::from_real(feature).unwrap(),
+                )],
+            ),
+        )
+        .await
+        .unwrap();
+}
+
+async fn scan_session(tx: &mut Transaction, company: i64, transfer: &Records) -> Records {
+    create(
+        tx,
+        "stock.barcode.session",
+        RawVals::new()
+            .set_cell("mode", Cell::Str("transfer".into()))
+            .set_cell("company_id", Cell::Id(company))
+            .set_cell("picking_id", Cell::Id(transfer.int().unwrap())),
+    )
+    .await
+}
+
+/// Quantity in the product unit, lot name and picked mark of each open line of a transfer.
+async fn open_lines(
+    tx: &mut Transaction,
+    transfer: &Records,
+) -> Vec<(Decimal, Option<String>, bool)> {
+    tx.flush().await.unwrap();
+    tx.query(
+        "SELECT l.quantity_product_uom, COALESCE(l.lot_name, lot.name), COALESCE(l.picked, false) \
+         FROM stock_move_line l LEFT JOIN stock_lot lot ON lot.id=l.lot_id \
+         WHERE l.picking_id=$1 AND l.active AND l.membership='open' ORDER BY l.id",
+        &[&transfer.int().unwrap()],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| (row.get(0), row.get(1), row.get(2)))
+    .collect()
+}
+
+#[test]
+fn a_carton_label_finds_its_product_in_every_form_of_the_number() {
+    common::run(|| async {
+        let (db, bootstrap) = installed(&["stock_barcode"], false).await;
+        let mut setup = erp_testkit::begin_audited_fixture(&bootstrap, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut setup, "base", "main_company").await;
+        let user = warehouse_user(&mut setup, company).await;
+        track_lots(&mut setup).await;
+        let dozen = xid(&mut setup, "uom", "product_uom_dozen").await;
+        let item = |name: &str, field: &'static str, code: &str| {
+            RawVals::new()
+                .set_cell("name", Cell::Str(name.into()))
+                .set_cell(field, Cell::Str(code.into()))
+                .set_cell("type", Cell::Str("consu".into()))
+                .set_cell("is_storable", Cell::Bool(true))
+        };
+        let mut made = Vec::new();
+        for vals in [
+            item("Coffee pouch", "barcode", "8991234567891")
+                .set_cell("tracking", Cell::Str("lot".into())),
+            item("Steel powder", "barcode", "09506000134352"),
+            item("Mug", "default_code", "MUG"),
+            item("Spoon", "barcode", "96385074"),
+            item("Fork", "default_code", "00000096385074"),
+        ] {
+            made.push(
+                create(&mut setup, "product.product", vals)
+                    .await
+                    .int()
+                    .unwrap(),
+            );
+        }
+        create(
+            &mut setup,
+            "product.uom",
+            RawVals::new()
+                .set_cell("product_id", Cell::Id(made[2]))
+                .set_cell("uom_id", Cell::Id(dozen))
+                .set_cell("barcode", Cell::Str("18991234567898".into())),
+        )
+        .await;
+        setup.commit().await.unwrap();
+        let orm = policy_orm(&db, &bootstrap).await;
+        let mut tx = orm.begin(user).await.unwrap();
+
+        // A carton label names the product by 14 digits and also gives the production date.
+        let pouches = confirmed_receipt(&mut tx, company, made[0], 48).await;
+        let session = scan_session(&mut tx, company, &pouches).await;
+        scan_stock(
+            &mut tx,
+            &session,
+            "(01)08991234567891(11)270110(10)LOT7(30)24",
+        )
+        .await
+        .unwrap();
+        assert!(open_lines(&mut tx, &pouches).await.contains(&(
+            Decimal::from(24),
+            Some("LOT7".into()),
+            true
+        )));
+
+        // The pack shows 13 digits where the product card holds 14.
+        let powder = confirmed_receipt(&mut tx, company, made[1], 3).await;
+        let session = scan_session(&mut tx, company, &powder).await;
+        for _ in 0..3 {
+            scan_stock(&mut tx, &session, "9506000134352")
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            open_lines(&mut tx, &powder).await,
+            [(Decimal::from(3), None, true)]
+        );
+
+        // The barcode of a carton counts what is in it.
+        let mugs = confirmed_receipt(&mut tx, company, made[2], 24).await;
+        let session = scan_session(&mut tx, company, &mugs).await;
+        for expected in [12, 24] {
+            scan_stock(&mut tx, &session, "18991234567898")
+                .await
+                .unwrap();
+            assert_eq!(
+                open_lines(&mut tx, &mugs).await,
+                [(Decimal::from(expected), None, true)]
+            );
+        }
+
+        // Two products carry the same number in different forms.
+        let cutlery = confirmed_receipt(&mut tx, company, made[3], 5).await;
+        let session = scan_session(&mut tx, company, &cutlery).await;
+        let error = tx
+            .savepoint(async |tx| scan_stock(tx, &session, "96385074").await)
+            .await
+            .unwrap_err();
+        assert!(error.message().contains("several active products"));
+    });
+}
