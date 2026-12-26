@@ -8,7 +8,7 @@ kind: "task"
 module: "account_reporting"
 version: "next"
 lang: "id"
-source_hash: "c049de317ec437f23acfbc108cdab9964c894da03b70dbd5cad5cee39ea8f302"
+source_hash: "66abf5de6135ef160e86dbc40594e50cd945399193b04b9200558225b02bdeaf"
 models: []
 rpc: []
 spec_ids: []
@@ -33,7 +33,7 @@ Buka **Accounting → More → Reporting** untuk mengakses seluruh laporan keuan
 
 | Laporan | Kegunaan |
 | --- | --- |
-| **Balance Sheet (Neraca)** | Posisi kumulatif Aset, Liabilitas, dan Ekuitas per tanggal tertentu |
+| **Balance Sheet (Neraca)** | Posisi aset, liabilitas, dan ekuitas pada tanggal acuan. **Current Year Earnings** dihitung sejak hari pertama tahun buku perusahaan. **Previous Years Unallocated Earnings** menampilkan hasil tahun sebelumnya yang masih tercatat pada akun pendapatan dan beban. |
 | **Profit and Loss (Laba Rugi)** | Pendapatan, HPP, Beban Operasional, dan Laba Bersih selama periode tertentu |
 | **General Ledger (Buku Besar)** | Riwayat debit, kredit, dan saldo berjalan untuk setiap akun |
 | **Trial Balance (Neraca Saldo)** | Saldo awal, mutasi debit/kredit periode, dan saldo akhir seluruh akun |
@@ -60,7 +60,7 @@ Gunakan bilah filter di bagian atas laporan untuk menyaring tampilan:
 
 1. **Buka / Lipat Bagian**: Klik ikon panah di samping nama bagian atau akun (atau tekan tombol panah **Kanan** / **Kiri**) untuk membuka sub-baris.
 2. **Muat Baris Tambahan**: Pada akun dengan banyak mutasi, klik **Show more** untuk memuat halaman berikutnya; baris yang dimuat tetap terbawa saat ekspor atau kembali lewat breadcrumb.
-3. **Drill-Down ke Transaksi**: Klik angka mana pun—atau buka menu aksi baris lalu pilih **Records behind**—untuk melompat langsung ke baris jurnal sumber yang membentuk angka tersebut.
+3. Klik nominal yang memiliki tautan atau pilih **Records behind** untuk meninjau baris jurnal sumber. Tanda positif atau negatif pada pendapatan dan ekuitas dapat berlawanan dengan tanda saldo yang diposting. Untuk total atau rasio dari beberapa baris, buka masing-masing nominal pembentuknya.
 4. **Kembali Tanpa Kehilangan Filter**: Klik breadcrumb di pojok kiri atas untuk kembali ke laporan dengan filter, kolom perbandingan, dan baris terbuka tetap utuh.
 
 ![Membuka akun di General Ledger menampilkan setiap baris jurnal terposting dengan akses drill-down satu klik.](../../../assets/user-manual/accounting/general-ledger.webp)

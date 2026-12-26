@@ -8,7 +8,7 @@ kind: "task"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "54e8afc2ec95ae4bc1cf1e021108ea2c4792b6c4100908b40bab30f4b29573d9"
+source_hash: "d89efba323a25263e5007b7efbd426bc41a803139502111c4db3cdbc3e096637"
 models: []
 rpc: []
 spec_ids: []
@@ -52,6 +52,8 @@ Jika faktur ditolak karena terdapat beberapa akun piutang atau utang, arsipkan a
 3. Aktifkan **Allow Reconciliation** pada akun piutang, utang, serta akun kliring pembayaran/penerimaan agar pembayaran dan nota kredit dapat direkonsiliasi terhadap item terbuka.
 4. Klik **New** untuk menambah akun baru, tentukan kode, tipe akun, mata uang (opsional), serta **Account Tags** untuk klasifikasi pajak atau arus kas.
 
+Bagan akun baru mencakup **Retained Earnings** (302000) atau **Laba Ditahan** (321000). Perusahaan yang sudah berjalan dapat mempertahankan akun sendiri atau membuat akun ekuitas terpisah untuk laba ditahan. Untuk konsolidasi, petakan modal saham dan laba ditahan secara terpisah.
+
 ![Bagan Akun mendefinisikan setiap akun buku besar, klasifikasi tipe akun, serta pengaturan rekonsiliasi.](../../../assets/user-manual/accounting/chart-of-accounts.webp)
 
 <a id="journals-and-taxes"></a>
@@ -76,8 +78,12 @@ Pilih pelanggan atau pemasok sebelum menambahkan produk. Saat mengusulkan pajak 
 
 1. Buka **Accounting → More → Configuration → Fiscal Periods** untuk memeriksa periode akuntansi terbuka pada tahun buku berjalan.
 2. Setelah tutup buku bulanan atau tahunan selesai, buka **Accounting → More → Configuration → Settings → Configure company accounting** dan isi **Global Lock Date** dengan hari terakhir bulan yang selesai. ERPForAll menutup periode sampai tanggal itu, sehingga posting mundur tidak mengubah laporan keuangan final. **Sales**, **Purchase**, dan **Tax Lock Date** hanya mengunci entrinya masing-masing. Setelah disimpan, **Drafts in Closed Months** dan **Bank Lines in Closed Months** di bagian atas formulir menghitung pekerjaan yang masih terbuka sampai tanggal itu di perusahaan dan cabangnya. Jika harus diselesaikan pada bulan tersebut, pilih **Global Lock Date** lebih awal, lakukan posting atau rekonsiliasi lalu kunci kembali.
-3. Hanya pengguna dengan peran **Settings Administration** yang dapat mengubah tanggal kunci. Pilih **Global Lock Date** yang lebih awal untuk membuka kembali periode sesudahnya. Form ini menampilkan **Hard Lock Date** tetapi tidak dapat mengubahnya, karena tanggal itu permanen.
+3. Hanya pengguna dengan peran **Settings Administration** yang dapat mengubah tanggal kunci. Pilih **Global Lock Date** yang lebih awal untuk membuka kembali periode sesudahnya. Form ini menampilkan **Hard Lock Date** tetapi tidak dapat mengubahnya, karena tanggal itu permanen. Tipe akun yang memiliki baris jurnal terposting dalam periode tertutup tidak dapat diubah. Untuk mereklasifikasi saldo, buat akun baru dan posting jurnal pada periode terbuka.
 4. Saat Anda memposting entri bertanggal di bulan terkunci, ERPForAll memindahkannya ke bulan terbuka pertama. **Hard Lock Date** menolaknya sampai Anda memilih tanggal yang lebih baru. Entri yang tanggalnya ditentukan ERPForAll (jadwal, penggajian, biaya karyawan, transaksi bank, dan point of sale) tetap pindah ke bulan terbuka pertama. Pembayaran tetap mencatat tanggal perpindahan dana dan menampilkan tanggal jurnal pada **Accounting Date**.
+
+Sebelum mengunci tahun buku, manajer akuntansi dapat memindahkan laba dengan menandai entri jurnal **Miscellaneous** tanpa pajak sebagai **Closing Entry**. Gunakan tanggal akhir tahun buku dan jurnal resmi. Imbangi seluruh saldo tahun berjalan pada setiap akun pendapatan atau beban yang dipilih dengan laba ditahan. Posting jurnal penutup satu per satu. **Profit and Loss** dan **Executive Summary** tetap menampilkan hasil operasi. **Balance Sheet** menampilkan pemindahan ke ekuitas. Pembalikan jurnal penutup mempertahankan klasifikasi yang sama dan harus mengimbangi setiap baris asal secara tepat.
+
+Entri lama mempertahankan klasifikasinya setelah pembaruan sistem. Sebelum membandingkan beberapa tahun, tinjau pemindahan terdahulu dan filter laporan yang disesuaikan. Neraca tetap memisahkan laba yang belum dialokasikan menurut tahun buku meski belum ada pemindahan.
 
 <a id="manual-journal-entries"></a>
 ## Memposting dan Membalik Entri Jurnal Manual

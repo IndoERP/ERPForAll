@@ -8,7 +8,7 @@ kind: "reference"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "fd0b208d529fd26dbd9c79713d6f1eba6e00c2a862dc70065ebb52f8baf0adcc"
+source_hash: "55a0600244a6c6749e8ae12c7679b08e6d0787b6a1fb025c4c5fd166f61eb795"
 models: []
 rpc: []
 spec_ids: []
@@ -73,10 +73,12 @@ Referensi ini mendokumentasikan **seluruh menu, perangkat buku besar, tabel konf
 | **General Ledger (Buku Besar)** | Rincian transaksi per akun lengkap dengan saldo berjalan dan drill-down `Records behind` | Saldo awal tahun fiskal, Unfold, Show more, PDF/XLSX |
 | **Cash Flow Statement (Arus Kas)** | Arus kas Operasi, Investasi, dan Pendanaan yang cocok dari kas awal hingga kas akhir | Satu perusahaan, Periode, PDF/XLSX |
 | **Partner Ledger** | Mutasi piutang/utang dan saldo bersih dikelompokkan per Pelanggan dan Pemasok | Periode, Buka mitra, Drill-down, PDF/XLSX |
-| **Aged Receivable** | Piutang pelanggan terbuka berdasarkan umur keterlambatan (`Current`, `1–30`, `31–60`, `61–90`, `>90` hari) | Tanggal acuan, Drill-down, PDF/XLSX |
+| **Aged Receivable** | Piutang pelanggan terbuka berdasarkan umur keterlambatan (kelompok bawaan `At Date`, `1–30`, `31–60`, `61–90`, `91–120`, `Older`) | Tanggal acuan, Drill-down, PDF/XLSX |
 | **Aged Payable** | Utang pemasok terbuka berdasarkan umur jatuh tempo untuk penjadwalan pembayaran AP | Tanggal acuan, Drill-down, PDF/XLSX |
 | **Tax Report** | Pajak keluaran penjualan, pajak masukan pembelian, dan pajak neto terutang per kode pajak | Periode, Rincian grid pajak, PDF/XLSX |
 | **Invoice Analysis** | Tampilan interaktif **List**, **Pivot**, dan **Graph** serta ringkasan Faktur Pelanggan, Nota Kredit, Tagihan Pemasok, dan Retur (`Untaxed`, `Tax`, `Total`) | Pengalih Pivot/Graph, Periode, Cakupan perusahaan, PDF/XLSX |
+
+Pada **Aged Receivable** dan **Aged Payable**, pilih tanggal acuan di masa lalu lalu buka rincian mitra untuk melihat saldo terbuka setelah pembayaran yang sudah dicocokkan hingga tanggal tersebut. Saat dibuka, baris jurnal sumber menampilkan saldo terkini. Laporan historis memerlukan catatan pencocokan bertanggal yang andal dalam mata uang perusahaan. Sistem menolak tanggal sebelum awal cakupan data, baris mata uang asing yang belum didukung, dan pencocokan ambigu.
 
 ![Trial Balance memastikan keseimbangan total Debit dan Kredit pada seluruh akun statutori.](../../../assets/user-manual/accounting/trial-balance.webp)
 
@@ -92,7 +94,7 @@ Referensi ini mendokumentasikan **seluruh menu, perangkat buku besar, tabel konf
 | Laporan | Sakelar Fitur | Isi Utama |
 | --- | --- | --- |
 | **Primary Assignment Report** | Controlling | Pendapatan dan biaya per dimensi analitik dan pusat biaya atau laba |
-| **Cost Center Performance** | Controlling + Budgets | Membandingkan **Primary/Total Actual**, **Committed**, **Budget Released**, dan **Available** per Cost Center |
+| **Cost Center Performance** | Controlling + Budgets | Membandingkan biaya aktual dan komitmen dengan seluruh anggaran yang dirilis untuk setiap periode anggaran yang beririsan. Penjualan tidak menambah **Available**. Pilih seluruh periode anggaran untuk memeriksa sisa saldo. |
 | **Asset & CIP History Sheet** | Fixed Assets & CIP | Daftar mutasi nilai perolehan, penambahan/kapitalisasi CIP, akumulasi penyusutan, dan nilai buku bersih lengkap dengan unfold dan ekspor |
 | **Budget Availability Control** | Budgeting & AVC | Tabel anggaran langsung seluruh perusahaan menampilkan **Original**, **Revisions**, **Released**, **Committed**, **Actual**, **Available**, dan **Util %** |
 

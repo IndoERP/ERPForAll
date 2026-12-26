@@ -8,7 +8,7 @@ kind: "task"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "7f59bb09c3e8d74ab01b6ba7240f03bb6c691d2653a40fbcd77177ced8608ca8"
+source_hash: "3d34730120d79b7e3b9d269dc68803e4a5eeeb17a0b2faccdae61aa296b9b45b"
 models: []
 rpc: []
 spec_ids: []
@@ -58,7 +58,7 @@ Untuk mengimpor mutasi, tempelkan baris di **CSV Import** lalu klik **Import CSV
    * Di **Difference Account**, pilih akun penampung selisih antara total dokumen dan transaksi, misalnya biaya bank atau pajak yang dipotong pelanggan. Semua dokumen lalu dilunasi penuh. Untuk beberapa mitra, pelunasan harus penuh sehingga akun ini wajib jika ada selisih. Mata uang semua dokumen harus sama dengan jurnal bank.
    * Di **Match Payment**, pilih pembayaran terkonfirmasi yang dilaksanakan melalui transaksi ini. Pilihan mencakup pembayaran yang belum cocok pada jurnal dengan nilai dan arah yang sama.
    * Di **Match Payment Batch**, pilih kelompok pembayaran berstatus terkirim. Untuk setoran, pilih pembayaran pelanggan. Untuk penarikan, pilih pembayaran pemasok. Nominal transaksi harus tepat sama dengan total pembayaran.
-   * **Gunakan Counterpart Account**: Untuk biaya bank, bunga, transfer antarbank, atau beban tanpa tagihan pemasok, pilih **Counterpart Account** yang sesuai (seperti *Biaya Bank* atau akun kliring/likuiditas).
+   * **Gunakan Counterpart Account**: Untuk biaya bank, bunga, transfer antarbank, atau beban tanpa tagihan pemasok, pilih **Counterpart Account** yang sesuai (seperti *Biaya Bank* atau akun kliring/likuiditas). Jika Controlling aktif, pilih **Dimensions** untuk akun lawan ini atau kosongkan agar sistem menerapkan **Analytic Assignment Rule**. Kosongkan dimensi sebelum mencocokkan pembayaran atau dokumen.
 4. Klik **Reconcile** (atau **Reconcile All** pada header rekening koran setelah semua baris memiliki pasangan yang sah).
 5. ERPForAll memposting jurnal bank seimbang (misalnya `BNK1/2026/00012`), menandai baris berstatus **RECONCILED**, dan memperbarui status rekening koran secara otomatis.
 

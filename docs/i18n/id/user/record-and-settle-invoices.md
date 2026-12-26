@@ -8,7 +8,7 @@ kind: "task"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "a637813f535f3f8b9d4bf315536792078e013f82d4b81328d14a868aef4f79a1"
+source_hash: "715cac0b6b8127c86cc671130e96fca2a4dae5bd09076b9390112a483ecab8d9"
 models: []
 rpc: []
 spec_ids: []
@@ -47,7 +47,7 @@ Anda dapat melunasi faktur atau tagihan pemasok sekaligus maupun dalam beberapa 
 1. Buka faktur atau tagihan yang sudah diposting lalu klik **Register Payment**.
 2. Pilih **Journal** (seperti *Main Bank* atau *Petty Cash Box*), **Payment Method**, **Payment Date**, dan **Amount**:
    * **Pembayaran Parsial**: Masukkan nominal lebih kecil dari sisa tagihan (misalnya `$100.00` dari `$333.00`). ERPForAll menghitung **Payment Difference** (`$233.00`) dan otomatis memilih **Keep open** agar sisa piutang tetap terbuka.
-   * **Penghapusan Selisih (Write-Off)**: Jika selisih merupakan biaya administrasi bank, pembulatan, atau potongan pelunasan cepat, pilih **Mark as fully paid** lalu tentukan akun dan keterangan write-off.
+   * **Penghapusan Selisih (Write-Off)**: Jika selisih merupakan biaya administrasi bank, pembulatan, atau potongan pelunasan cepat, pilih **Mark as fully paid** lalu tentukan akun dan keterangan write-off. Jika Controlling aktif, pilih **Dimensions** untuk membebankan selisih ke pusat biaya terkait atau membaginya ke beberapa pusat biaya.
 3. Klik **Pay**.
 4. Pada pembayaran parsial, **Amount Due** pada faktur langsung berkurang dan pembayaran tertaut di smart button **Payments**. Ulangi **Register Payment** untuk melunasi sisanya hingga status faktur menjadi **PAID** dengan Amount Due `$0.00`.
 
