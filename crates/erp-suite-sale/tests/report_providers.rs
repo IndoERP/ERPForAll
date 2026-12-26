@@ -934,6 +934,57 @@ fn purchase_reports_agree_on_confirmed_orders() {
     });
 }
 
+/// An order placed on the last evening of February in UTC is one of March for a buyer in Jakarta:
+/// both purchase reports count it in the month of the reader.
+#[test]
+fn purchase_reports_count_an_order_on_the_day_of_the_reader() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.orm.begin(SUPERUSER_ID).await.unwrap();
+        tx.env()
+            .records("purchase.order")
+            .unwrap()
+            .browse([f.po_late])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("date_order", at("2026-02-28 23:30:00")),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let (mut tx, env) = as_user(&f, f.buyer).await;
+        // po_late ordered 5 and po_future, of 10 March everywhere, 3
+        for (zone, february, march) in [("UTC", "5", "3"), ("Asia/Jakarta", "0", "8")] {
+            let env = env.with_context([("tz", Value::Str(zone.into()))]);
+            for report in [f.purchases, f.purchases_by_product] {
+                for (from, to, ordered) in [
+                    ("2026-02-01", "2026-02-28", february),
+                    ("2026-03-01", "2026-03-31", march),
+                ] {
+                    let mut opts = options(&f, &env, &mut tx, report).await;
+                    opts["date"] = json!({"mode":"range","preset":"custom","from":from,"to":to});
+                    let answer = runtime::report_lines(&env, &mut tx, &opts).await.unwrap();
+                    let column = column(&opts, "ordered");
+                    let counted: Decimal = lines(&answer)
+                        .iter()
+                        .filter(|line| {
+                            let id = line["id"].as_str().unwrap();
+                            id.ends_with(&partner_suffix(f.vendor))
+                                || id.ends_with(&format!("product.product~{}", f.bolt))
+                        })
+                        .map(|line| amount(line, column))
+                        .sum();
+                    assert_eq!(counted, dec(ordered), "{report} {zone} {from}");
+                }
+            }
+        }
+        tx.rollback().await.unwrap();
+        drop(tx);
+        f.db.cleanup().await.unwrap();
+    });
+}
+
 /// An expected arrival before today with goods still to receive carries the danger tone; one in
 /// the future does not.
 #[test]

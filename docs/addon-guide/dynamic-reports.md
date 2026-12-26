@@ -83,7 +83,8 @@ for a caller who may not read its records). A line has child lines or a group-by
 - `aggregate`: the sum of `field` (the record count when empty) over `model` and `domain` (a JSON domain), read with
   `read_group` as the caller. With `date_field`, the period applies: `strict_range` keeps the records of the period,
   `from_beginning` everything up to its end (a position), and `before_period` everything strictly before its
-  start (an opening balance). `before_period` requires a date field and a range with a start; single-date
+  start (an opening balance). On a datetime field a day begins and ends in the caller's time zone.
+  `before_period` requires a date field and a range with a start; single-date
   execution is refused. When the model has a `company_id`, the selected companies
   apply too, with records of no company. Unfolding groups by the next `groupby` field with the parent keys in the
   domain. The aggregate expressions of a grouped line share their model, domain and date field, but may

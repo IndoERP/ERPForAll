@@ -1194,27 +1194,21 @@ fn scope(env: &Env, agg: &Agg, options: &Options, group: usize) -> Result<Domain
         .ok_or_else(|| Error::internal("reporting: a column group out of range"))?;
     let mut items = Vec::new();
     if let Some((field, datetime)) = &agg.date {
+        // a plain day against a datetime field is that day in the caller's time zone
         let day = |d: Date| crate::options::text(d);
-        let start = |d: Date| {
-            if *datetime {
-                format!("{} 00:00:00", day(d))
-            } else {
-                day(d)
-            }
-        };
         if agg.date_scope == DateScope::BeforePeriod {
             let from = period.from.ok_or_else(|| {
                 bad("The before_period date scope requires a date range with a start date.")
             })?;
-            items.push(json!([field, "<", start(from)]));
+            items.push(json!([field, "<", day(from)]));
         } else {
             items.push(if *datetime {
-                json!([field, "<", start(next_day(period.to)?)])
+                json!([field, "<", day(next_day(period.to)?)])
             } else {
                 json!([field, "<=", day(period.to)])
             });
             if let (Some(from), DateScope::StrictRange) = (period.from, agg.date_scope) {
-                items.push(json!([field, ">=", start(from)]));
+                items.push(json!([field, ">=", day(from)]));
             }
         }
     }
