@@ -1933,6 +1933,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "reads only the name of the parent partner for the complete-name fallback (PARTNER section 4.3, as the reference ERP reads the parent name as the superuser); the answer is names only, and formatted display reads keep the ordinary compute environment",
     ),
     (
+        "base/res_company.rs::contacts_to_rename",
+        1,
+        "after `write` checked the caller's right to change the companies, reads their names and gives back the contacts of those that get another name; `write` puts only that name on them, as the company's own address fields already write to the same contacts",
+    ),
+    (
         "base/res_company.rs::link_to_creators",
         1,
         "links only newly created company IDs to the environment user and reserved superuser after the caller's company Create check, inside the company lifecycle guard/fence; no caller-supplied user ID enters the elevated write",
