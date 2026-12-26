@@ -8,7 +8,7 @@ kind: "task"
 module: "approvals"
 version: "next"
 lang: "id"
-source_hash: "cf285376832b9b82d1314356edd396dbbb66746bb45b28153b22910416b460a3"
+source_hash: "92e88f7d789a301cbf33e7e76341367e1ba09fbe33ef7ed205a84df4c1fcdda6"
 models: []
 rpc: []
 spec_ids: []
@@ -61,7 +61,11 @@ Setelah keputusan tersimpan, *worker* menjalankan tugas `base.approval_action`. 
 
 Misalnya, perusahaan mewajibkan persetujuan Manajer Pembelian mulai Rp50 juta. Untuk permintaan penawaran (RFQ) senilai Rp100 juta, pilih `purchase.order`, `button_confirm`, dan **Document workflow**. Tetapkan Manajer Pembelian pada tahap pertama, lalu Keuangan pada tahap kedua. Batasi tahap pertama hanya untuk Manajer Pembelian yang berwenang. Staf pembelian mengonfirmasi RFQ, Manajer Pembelian dan Keuangan masing-masing menyetujui satu kali, lalu staf pembelian mengonfirmasi kembali pesanan tersebut. Dua persetujuan itu sudah cukup. Hak akses staf pembelian tetap sama. Jika perlu tinjauan manajer secara terpisah, pilih mode dengan tinjauan tambahan dan siapkan manajer lain yang berwenang.
 
-Untuk penawaran penjualan, gunakan `sale.order` dan `action_confirm`. Sistem membandingkan diskon tertinggi pada baris pesanan dengan diskon efektif seluruh pesanan, lalu memakai nilai yang lebih besar. Penawaran yang memenuhi syarat harus mendapat persetujuan internal sebelum pelanggan dapat menandatanganinya. Mengetik harga satuan yang lebih rendah tidak dihitung sebagai diskon baris. Setelah konfirmasi, jika kenaikan total atau diskon memerlukan tinjauan, ajukan perubahan melalui penawaran baru.
+Untuk penawaran penjualan, gunakan `sale.order` dan `action_confirm`. Sistem membandingkan diskon tertinggi pada baris pesanan dengan diskon efektif seluruh pesanan, lalu memakai nilai yang lebih besar. Penawaran yang memenuhi syarat harus mendapat persetujuan internal sebelum pelanggan dapat menandatanganinya. Mengetik harga satuan yang lebih rendah tidak dihitung sebagai diskon baris.
+
+Untuk meninjau potongan harga yang dimasukkan secara manual, pilih **Highest reduction from the pricelist (%)** (`price_reduction`). Untuk tiap produk, sistem membandingkan harga satuan setelah diskon baris dengan harga acuan sesuai jumlah, satuan, daftar harga, tanggal, dan mata uang pesanan. Sistem memakai persentase penurunan terbesar. Misalnya, harga 98 dengan diskon baris 9% menghasilkan harga akhir 89,18 atau 10,82% di bawah harga acuan 100. Perhitungan ini mengabaikan produk tanpa harga acuan positif, uang muka, judul bagian, dan catatan. Sistem menghitung ulang persentase saat konfirmasi, termasuk saat pelanggan menerima penawaran di portal. Perubahan persentase membatalkan persetujuan tersebut. Aturan diskon yang sudah diterbitkan tetap berlaku seperti sebelumnya.
+
+Setelah konfirmasi, jika kenaikan total, diskon, atau persentase penurunan harga memerlukan tinjauan, ajukan perubahan melalui penawaran baru.
 
 <a id="customer-credit-notes"></a>
 ### Contoh nota kredit pelanggan
