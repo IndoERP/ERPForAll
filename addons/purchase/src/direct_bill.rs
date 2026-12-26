@@ -156,8 +156,14 @@ pub(super) enum BillRequest {
 /// commercial terms. Read access to the source and accounting rights suffice.
 pub(super) async fn authorize_billing(tx: &mut Transaction, order: &Records) -> Result<()> {
     order.check_access(tx, Operation::Read).await?;
-    if !order.env().su() && !tx.has_group(order.env(), "account.group_account_user").await? {
-        return Err(Error::access("An Accounting User is required to bill a purchase order."));
+    if !order.env().su()
+        && !tx
+            .has_group(order.env(), "account.group_account_user")
+            .await?
+    {
+        return Err(Error::access(
+            "An Accounting User is required to bill a purchase order.",
+        ));
     }
     Ok(())
 }
@@ -470,7 +476,8 @@ async fn billable_items(
             continue;
         }
         let taxes = taxes_by_line.remove(&id).unwrap_or_default();
-        let position = i32::try_from(sources.len()).ok()
+        let position = i32::try_from(sources.len())
+            .ok()
             .and_then(|n| first.checked_add(n))
             .ok_or_else(|| Error::validation("Too many purchase lines to number the bill."))?;
         let mut item = RawVals::new()

@@ -45,35 +45,44 @@ fn db(err: impl std::fmt::Display) -> Error {
 async fn review(mut ctx: RunnerCtx<'_>, method: &'static str) -> Result<Option<ActionResult>> {
     let selected = ctx.records();
     if selected.model_name() != "stock.cost.adjustment" || selected.ids().is_empty() {
-        return Err(Error::validation("Choose inventory openings or closes first."));
+        return Err(Error::validation(
+            "Choose inventory openings or closes first.",
+        ));
     }
     let tx = ctx.tx();
     selected.check_access(tx, Operation::Write).await?;
-    let rows = tx.query(
-        "SELECT a.id,a.kind,concat(t.name->>'en_US',' (#',a.product_id,', ',a.name,')')
+    let rows = tx
+        .query(
+            "SELECT a.id,a.kind,concat(t.name->>'en_US',' (#',a.product_id,', ',a.name,')')
          FROM stock_cost_adjustment a JOIN product_product p ON p.id=a.product_id
          JOIN product_template t ON t.id=p.product_tmpl_id
          WHERE a.id=ANY($1) ORDER BY a.company_id,a.product_id,a.date,a.id",
-        &[&selected.ids()],
-    ).await?;
-    if rows.len()!=selected.ids().len() {
-        return Err(Error::validation("Refresh the list of inventory adjustments."));
+            &[&selected.ids()],
+        )
+        .await?;
+    if rows.len() != selected.ids().len() {
+        return Err(Error::validation(
+            "Refresh the list of inventory adjustments.",
+        ));
     }
     let mut failures = Vec::new();
     let mut processed = 0;
     for row in rows {
-        let id:i64 = row.try_get(0).map_err(db)?;
-        let kind:&str = row.try_get(1).map_err(db)?;
-        let name:&str = row.try_get(2).map_err(db)?;
-        if !matches!(kind,"opening"|"opening_import"|"period_close") {
+        let id: i64 = row.try_get(0).map_err(db)?;
+        let kind: &str = row.try_get(1).map_err(db)?;
+        let name: &str = row.try_get(2).map_err(db)?;
+        if !matches!(kind, "opening" | "opening_import" | "period_close") {
             failures.push(format!("{name}: choose an opening or a period close."));
             continue;
         }
         let record = selected.browse([id])?;
-        match tx.savepoint(async |tx| record.call::<_, ()>(tx, method, ()).await).await {
+        match tx
+            .savepoint(async |tx| record.call::<_, ()>(tx, method, ()).await)
+            .await
+        {
             Ok(()) => processed += 1,
             Err(e) if matches!(e.kind(), ErrorKind::Validation | ErrorKind::UserError) => {
-                failures.push(format!("{name}: {}",e.message()));
+                failures.push(format!("{name}: {}", e.message()));
             }
             Err(e) => return Err(e),
         }

@@ -17,7 +17,10 @@ impl PurchaseBill {
     ) -> Result<Value> {
         let bill = this.as_records().ensure_one()?;
         check_bill(tx, bill).await?;
-        this.env().records("purchase.bill.order")?.check_access(tx, Operation::Create).await?;
+        this.env()
+            .records("purchase.bill.order")?
+            .check_access(tx, Operation::Create)
+            .await?;
         Ok(Value::Json(Arc::new(json!({
             "type": "ir.actions.act_window", "name": "Add Purchase Order Lines",
             "res_model": "purchase.bill.order", "target": "new",
@@ -34,15 +37,33 @@ impl PurchaseBill {
     company_access = direct(field = "company_id", branch = "exact", empty = "deny")
 )]
 struct PurchaseBillOrder {
-    #[field(many2one, comodel = "account.move", required = true, ondelete = "cascade", string = "Vendor Bill")]
+    #[field(
+        many2one,
+        comodel = "account.move",
+        required = true,
+        ondelete = "cascade",
+        string = "Vendor Bill"
+    )]
     bill_id: Option<RecId>,
-    #[field(many2one, comodel = "res.company", related = "bill_id.company_id", store = true)]
+    #[field(
+        many2one,
+        comodel = "res.company",
+        related = "bill_id.company_id",
+        store = true
+    )]
     company_id: Option<RecId>,
     #[field(many2one, comodel = "res.partner", related = "bill_id.partner_id")]
     partner_id: Option<RecId>,
     #[field(many2one, comodel = "res.currency", related = "bill_id.currency_id")]
     currency_id: Option<RecId>,
-    #[field(many2one, comodel = "purchase.order", required = true, ondelete = "cascade", check_company = true, string = "Purchase Order")]
+    #[field(
+        many2one,
+        comodel = "purchase.order",
+        required = true,
+        ondelete = "cascade",
+        check_company = true,
+        string = "Purchase Order"
+    )]
     order_id: Option<RecId>,
 }
 
@@ -61,19 +82,35 @@ impl PurchaseBillOrder {
             let bill = wizard.related(tx, "bill_id").await?;
             let order = wizard.related(tx, "order_id").await?;
             append(tx, bill.ensure_one()?, order.ensure_one()?).await
-        }).await
+        })
+        .await
     }
 }
 
 async fn check_bill(tx: &mut Transaction, bill: &Records) -> Result<()> {
     bill.check_access(tx, Operation::Write).await?;
-    authorize_fields(tx, bill, &["state", "move_type", "company_id", "partner_id", "currency_id",
-        "invoice_payment_term_id", "invoice_origin", "invoice_line_ids"]).await?;
+    authorize_fields(
+        tx,
+        bill,
+        &[
+            "state",
+            "move_type",
+            "company_id",
+            "partner_id",
+            "currency_id",
+            "invoice_payment_term_id",
+            "invoice_origin",
+            "invoice_line_ids",
+        ],
+    )
+    .await?;
     if bill.cell(tx, "move_type").await? != Cell::Str("in_invoice".into())
         || bill.cell(tx, "state").await? != Cell::Str("draft".into())
         || !matches!(bill.cell(tx, "partner_id").await?, Cell::Id(_))
     {
-        return Err(Error::user("Save a draft vendor bill with its vendor before adding purchase orders."));
+        return Err(Error::user(
+            "Save a draft vendor bill with its vendor before adding purchase orders.",
+        ));
     }
     Ok(())
 }
@@ -88,7 +125,9 @@ async fn append(tx: &mut Transaction, bill: &Records, order: &Records) -> Result
     // order lines' mapped tax IDs rather than proposing fresh product taxes.
     for field in ["company_id", "partner_id", "currency_id"] {
         if bill.cell(tx, field).await? != order.cell(tx, field).await? {
-            return Err(Error::validation("Choose a confirmed purchase order of the same vendor, company and currency as the bill."));
+            return Err(Error::validation(
+                "Choose a confirmed purchase order of the same vendor, company and currency as the bill.",
+            ));
         }
     }
     let order_id = order.int()?;
@@ -103,39 +142,77 @@ async fn append(tx: &mut Transaction, bill: &Records, order: &Records) -> Result
     }
     let mut term = order.cell(tx, "payment_term_id").await?;
     if term.is_null() {
-        term = bill.related(tx, "partner_id").await?.cell(tx, "property_supplier_payment_term_id").await?;
+        term = bill
+            .related(tx, "partner_id")
+            .await?
+            .cell(tx, "property_supplier_payment_term_id")
+            .await?;
     }
     if bill.cell(tx, "invoice_payment_term_id").await? != term
-        || !tx.query("SELECT 1 FROM purchase_direct_bill_line l JOIN purchase_order o ON o.id=l.order_id
+        || !tx
+            .query(
+                "SELECT 1 FROM purchase_direct_bill_line l JOIN purchase_order o ON o.id=l.order_id
             JOIN account_move b ON b.id=l.bill_id WHERE b.id=$1 AND o.payment_term_id IS NOT NULL
-            AND o.payment_term_id IS DISTINCT FROM b.invoice_payment_term_id LIMIT 1", &[&bill_id]).await?.is_empty()
+            AND o.payment_term_id IS DISTINCT FROM b.invoice_payment_term_id LIMIT 1",
+                &[&bill_id],
+            )
+            .await?
+            .is_empty()
     {
-        return Err(Error::validation("Use a separate bill for orders with different payment terms."));
+        return Err(Error::validation(
+            "Use a separate bill for orders with different payment terms.",
+        ));
     }
-    if !tx.query("SELECT 1 FROM account_move m WHERE m.id=$1 AND (
+    if !tx
+        .query(
+            "SELECT 1 FROM account_move m WHERE m.id=$1 AND (
             m.reversal_control_account_id IS NOT NULL OR m.issued_tax_items IS NOT NULL
             OR m.issued_installments IS NOT NULL OR EXISTS (
-                SELECT 1 FROM purchase_deposit_item d WHERE d.bill_id=m.id))", &[&bill_id]).await?.is_empty()
-        || !crate::deposit::POLICY.balance(tx, &env, order_id, false).await?.open().is_zero()
+                SELECT 1 FROM purchase_deposit_item d WHERE d.bill_id=m.id))",
+            &[&bill_id],
+        )
+        .await?
+        .is_empty()
+        || !crate::deposit::POLICY
+            .balance(tx, &env, order_id, false)
+            .await?
+            .open()
+            .is_zero()
     {
-        return Err(Error::user("Use a separate, ordinary vendor bill. Bill an order with an open advance from its purchase order so the advance can be deducted."));
+        return Err(Error::user(
+            "Use a separate, ordinary vendor bill. Bill an order with an open advance from its purchase order so the advance can be deducted.",
+        ));
     }
-    env.records("account.move.line")?.check_access(tx, Operation::Create).await?;
-    let rows = tx.query(
-        "SELECT COALESCE(MAX(sequence)::bigint + 1, 0), COUNT(*) FROM account_move_line
-         WHERE move_id=$1 AND display_type='product'", &[&bill_id],
-    ).await?;
-    let row = rows.first().ok_or_else(|| Error::invariant("Missing bill item count."))?;
-    let first = i32::try_from(row.try_get::<_,i64>(0).map_err(decode)?)
+    env.records("account.move.line")?
+        .check_access(tx, Operation::Create)
+        .await?;
+    let rows = tx
+        .query(
+            "SELECT COALESCE(MAX(sequence)::bigint + 1, 0), COUNT(*) FROM account_move_line
+         WHERE move_id=$1 AND display_type='product'",
+            &[&bill_id],
+        )
+        .await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| Error::invariant("Missing bill item count."))?;
+    let first = i32::try_from(row.try_get::<_, i64>(0).map_err(decode)?)
         .map_err(|_| Error::validation("The bill has no free line positions."))?;
     let existing: i64 = row.try_get(1).map_err(decode)?;
     let (items, sources) = billable_items(tx, &env, company, order_id, limit, first).await?;
     if items.is_empty() {
-        return Err(Error::user("There are no remaining quantities to bill on that purchase order."));
+        return Err(Error::user(
+            "There are no remaining quantities to bill on that purchase order.",
+        ));
     }
     let used = existing.max(i64::try_from(history.link_count).map_err(decode)?);
-    if used.checked_add(i64::try_from(items.len()).map_err(decode)?).is_none_or(|n| n > limit) {
-        return Err(Error::validation(format!("Adding this order would exceed {SOURCE_LIMIT} ({limit}) purchase items.")));
+    if used
+        .checked_add(i64::try_from(items.len()).map_err(decode)?)
+        .is_none_or(|n| n > limit)
+    {
+        return Err(Error::validation(format!(
+            "Adding this order would exceed {SOURCE_LIMIT} ({limit}) purchase items."
+        )));
     }
     let Cell::Str(name) = order.cell(tx, "name").await? else {
         return Err(Error::invariant("The purchase order has no number."));
@@ -145,11 +222,18 @@ async fn append(tx: &mut Transaction, bill: &Records, order: &Records) -> Result
         _ => name,
     };
     publish_order(tx, order_id, company).await?;
-    bill.write(tx, RawVals::new()
-        .set_cell("invoice_origin", Cell::Str(origin))
-        .set_commands("invoice_line_ids", items)).await?;
-    if matches!(bill.cell(tx, "amount_total").await?, Cell::Decimal(total) if total < Decimal::ZERO) {
-        return Err(Error::user("Record a negative total as a vendor credit note in Accounting."));
+    bill.write(
+        tx,
+        RawVals::new()
+            .set_cell("invoice_origin", Cell::Str(origin))
+            .set_commands("invoice_line_ids", items),
+    )
+    .await?;
+    if matches!(bill.cell(tx, "amount_total").await?, Cell::Decimal(total) if total < Decimal::ZERO)
+    {
+        return Err(Error::user(
+            "Record a negative total as a vendor credit note in Accounting.",
+        ));
     }
     link_items(tx, company, order_id, bill_id, &sources, first).await?;
     document_action(tx, bill_id).await

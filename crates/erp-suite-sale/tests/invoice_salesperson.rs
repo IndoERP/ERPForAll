@@ -18,8 +18,6 @@ use erp_testkit::{TemplateDb, TestDb};
 
 #[path = "invoice_salesperson/accountant_form.rs"]
 mod accountant_form;
-#[path = "invoice_salesperson/purchase_billing.rs"]
-mod purchase_billing;
 #[path = "invoice_salesperson/advance_credits.rs"]
 mod advance_credits;
 #[path = "invoice_salesperson/advance_rates.rs"]
@@ -30,6 +28,8 @@ mod advances;
 mod credit_limits;
 #[path = "invoice_salesperson/credit_races.rs"]
 mod credit_races;
+#[path = "invoice_salesperson/purchase_billing.rs"]
+mod purchase_billing;
 #[path = "invoice_salesperson/tax_changes.rs"]
 mod tax_changes;
 

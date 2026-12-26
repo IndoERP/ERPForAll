@@ -879,7 +879,11 @@ struct PurchasePickingOrigin {
 #[methods(StockPicking, addon = "purchase_stock")]
 impl PurchasePickingOrigin {
     #[method(override)]
-    async fn _guard_return(this: &RecordSet<StockPicking>, tx: &mut Transaction, sup: Super) -> Result<()> {
+    async fn _guard_return(
+        this: &RecordSet<StockPicking>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
         let records = this.as_records();
         let () = sup.call(tx, records, ()).await?;
         if !tx.query(
