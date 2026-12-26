@@ -98,6 +98,8 @@ Open the posted customer invoice or vendor bill and choose **Credit Note**. Ente
 
 Posting checks the remaining quantities and amounts again after approval, including other credits in the same batch. If another credit posted first, review the draft against the remaining balance. A draft or posted credit prevents resetting the original to draft. Cancel unused drafts before resetting the original.
 
+On a posted customer credit note, choose **Send by Email**. Check the recipient and the credit note text, choose **Preview PDF**, then **Queue email**. This uses a separate message template from the invoice.
+
 ![A posted Credit Note reverses the targeted invoice lines and maintains a direct reference to the original invoice.](../assets/user-manual/accounting/credit-note-posted.webp)
 
 <a id="vendor-bills"></a>

@@ -791,6 +791,59 @@ fn credit_note_keeps_salesperson_and_source_document() {
 }
 
 #[test]
+fn posted_credit_notes_use_their_own_email_template() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let env = env_of(&tx, f.company);
+        let (_, invoice) = posted_invoice(&f, &mut tx).await;
+        let reverse = invoice.call(&mut tx, "action_reverse", ()).await.unwrap();
+        let credit = opened(&env, reverse, "account.move");
+        let open = "action_open_invoice_email";
+        let error = credit
+            .call::<(), Value>(&mut tx, open, ())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Post the customer credit note"));
+        credit
+            .call::<(), ()>(&mut tx, "action_post", ())
+            .await
+            .unwrap();
+        for (document, label) in [
+            (&invoice, "Invoice"),
+            (&credit, "Credit note"),
+            (&credit, "Credit note"),
+        ] {
+            let Value::Json(action) = document.call(&mut tx, open, ()).await.unwrap() else {
+                panic!("expected a mail composer")
+            };
+            let defaults = &action["context"];
+            let Cell::Str(number) = document.cell(&mut tx, "name").await.unwrap() else {
+                panic!("posted document must have a number")
+            };
+            assert_eq!(defaults["default_move_id"], document.ids()[0]);
+            assert_eq!(defaults["default_subject"], format!("{label} {number}"));
+            assert!(
+                defaults["default_body"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("your {} {number}", label.to_lowercase()))
+            );
+        }
+        let (_, bill) = vendor_bill(&f, &mut tx, RawVals::new()).await;
+        let error = bill.call::<(), Value>(&mut tx, open, ()).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Only customer invoices and credit notes")
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+        f.db.cleanup().await.unwrap();
+    });
+}
+
+#[test]
 fn posted_invoice_refuses_a_new_salesperson() {
     run(async {
         let f = setup().await;

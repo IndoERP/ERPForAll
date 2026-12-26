@@ -8,7 +8,7 @@ kind: "task"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "715cac0b6b8127c86cc671130e96fca2a4dae5bd09076b9390112a483ecab8d9"
+source_hash: "4b3aa8ceafb8ec98be9f2e0b2eb59536e53b9854cf6dfec8f3bb3d4a9e5915f0"
 models: []
 rpc: []
 spec_ids: []
@@ -98,6 +98,8 @@ Buka faktur pelanggan atau tagihan pemasok yang sudah diposting, lalu pilih **Cr
 - **Full Refund** mengajukan pembalikan dan rekonsiliasi seluruh nilai dokumen asal. Jika nota kredit sebagian sudah diposting, gunakan **Partial Refund** untuk sisa nilainya.
 
 Setelah persetujuan, sistem memeriksa kembali sisa kuantitas dan nominal saat posting, termasuk nota kredit lain yang diposting bersamaan. Jika nota lain sudah diposting lebih dulu, sesuaikan draf dengan sisa yang tersedia. Selama ada nota kredit yang masih berupa draf atau sudah diposting, dokumen asal tidak dapat dikembalikan ke draf. Batalkan draf nota kredit yang tidak terpakai sebelum mengembalikan dokumen asal ke draf.
+
+Pada nota kredit pelanggan yang sudah diposting, pilih **Send by Email**. Periksa penerima dan isi pesan, pilih **Preview PDF**, lalu **Queue email**. Nota kredit memakai templat pesan tersendiri.
 
 ![Nota Kredit terposting membalik baris faktur terkait dan mempertahankan referensi langsung ke faktur asalnya.](../../../assets/user-manual/accounting/credit-note-posted.webp)
 
