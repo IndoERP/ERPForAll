@@ -194,7 +194,9 @@ impl Settlement {
                 Cell::Str(kind) => match kind.as_ref() {
                     "refund_voucher" | "voucher_restore" | "voucher_spend" => "voucher_clearing_id",
                     "expiry" | "voucher_expiry" => "breakage_id",
-                    "earn" | "refund" | "refund_expiry" | "reward" => "benefit_id",
+                    "earn" | "refund" | "refund_expiry" | "reward" | "reward_cancel" => {
+                        "benefit_id"
+                    }
                     _ => return Err(Error::validation("Unknown settlement event.")),
                 },
                 _ => return Err(Error::invariant("Settlement has no event kind.")),
