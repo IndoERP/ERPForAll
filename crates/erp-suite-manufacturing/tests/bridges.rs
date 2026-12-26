@@ -1782,7 +1782,8 @@ fn one_scan_session_counts_a_pallet_and_confirmed_loose_units() {
             .unwrap();
         let company = xid(&mut tx, "base", "main_company").await;
         enable(&mut tx, "group_tracking_lot").await;
-        let user = warehouse_user(&mut tx, company).await;
+        // Applying the count requires the Inventory Administrator role.
+        let user = UserId::new(ensure_admin(&mut tx, company).await).unwrap();
         let bin: i64 = tx
             .query(
                 "SELECT lot_stock_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
