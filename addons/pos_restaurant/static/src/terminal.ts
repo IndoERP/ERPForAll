@@ -38,6 +38,7 @@ import { compactNavigation } from "../../../point_of_sale/static/src/navigation.
 import { createPosStandaloneController } from "../../../point_of_sale/static/src/pwa.js";
 import {
   buildReceiptDocument,
+  maskMemberCard,
   printedAt,
   renderReceiptElement,
   type KitchenTicketDocument,
@@ -82,6 +83,7 @@ function ensureRestaurantTranslations(): void {
   if (restI18nRegistered) return;
   restI18nRegistered = true;
   registerTranslations("id", {
+    "No matching customer or member.": "Pelanggan atau member tidak ditemukan.",
     "Ask a Retail Manager to add a Preparation Station for this register.": "Minta Manajer Ritel menambahkan Stasiun Persiapan untuk kasir ini.",
     "No receipt printer is configured.": "Printer struk belum diatur.",
     "Check the printer before reprinting.": "Periksa printer sebelum mencetak ulang.",
@@ -354,6 +356,10 @@ export async function restaurantTerminal(
   let checkoutMethodId: number | null = null;
   let checkoutAmountInput = "";
   let checkoutPromoCode = "";
+  type Customer = { label: string; partnerId: number; memberId: number | null };
+  let customer: Customer | null = null;
+  let customerResults: Customer[] | null = null;
+  let invoice = false;
   let checkoutSubmitting = false;
   let settledReceiptDoc: ReceiptDocument | null = null;
   let settledOrderId: number | null = null;
@@ -1416,7 +1422,6 @@ export async function restaurantTerminal(
       const payBtn = button(t("Split & Pay"), () => runOperation(async () => {
         resetCheckout();
         await quoteBills(null);
-        checkoutAmountInput = billQuote!.quote.total;
         view = "checkout";
         render();
       }), totalUnsentQty.isPositive() ? "pos-btn pos-btn-lg" : "pos-btn pos-btn-primary pos-btn-lg");
@@ -1609,17 +1614,22 @@ export async function restaurantTerminal(
     return {
       payments: checkoutTenders.map(item => ({ method_id: item.method_id, amount: item.amount })),
       code: checkoutPromoCode.trim() || null,
+      partner_id: customer?.partnerId ?? null,
+      member_id: customer?.memberId ?? null,
+      invoice,
     };
   }
 
   function planKey(plan: RestaurantSplitPlan | null): string {
-    return JSON.stringify([checkoutPromoCode.trim(), plan]);
+    return JSON.stringify([checkoutPromoCode.trim(), customer?.partnerId, customer?.memberId, invoice, plan]);
   }
 
   async function quoteBills(plan: RestaurantSplitPlan | null): Promise<void> {
     const check = currentCheck!;
+    const key = planKey(plan);
     billQuote = await restApi.quoteBills(check.id, register!.company_id[0], check.revision, checkoutOptions(), plan);
-    quotedPlan = planKey(plan);
+    quotedPlan = key;
+    if (!checkoutTenders.length) checkoutAmountInput = billQuote.quote.total;
   }
 
   /** The split on screen, only if it is the one that the shown amounts belong to. */
@@ -1630,6 +1640,9 @@ export async function restaurantTerminal(
   }
 
   function resetCheckout(): void {
+    customer = null;
+    customerResults = null;
+    invoice = false;
     checkoutTenders = [];
     checkoutAmountInput = "";
     checkoutPromoCode = "";
@@ -1675,7 +1688,7 @@ export async function restaurantTerminal(
             currency_id: register!.currency_id[0],
             business_date: quoted.quote.business_date,
             rounding: quoted.quote.rounding,
-            partner_id: null,
+            partner_id: quoted.quote.partner_id,
             lines,
             total: bill.total,
             signed_total: bill.total,
@@ -1724,6 +1737,73 @@ export async function restaurantTerminal(
     });
   }
 
+  async function previewBills(): Promise<void> {
+    try {
+      // A promo code or member change can alter the lines that must be split.
+      if (splitMode === "items") await quoteBills(null);
+      await quoteBills(buildCurrentSplitPlan());
+      alertMsg = null;
+      render();
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  function changeCustomer(next: Customer | null, issueInvoice: boolean): void {
+    runOperation(async () => {
+      customer = next;
+      invoice = issueInvoice;
+      customerResults = null;
+      billQuote = null;
+      await previewBills();
+    });
+  }
+
+  function customerControls(config: PosRegisterRecord): HTMLElement {
+    const box = el("div", undefined, "pos-field");
+    box.append(el("strong", t("Customer & Member")));
+    const row = el("div", undefined, "pos-search-inline");
+    if (customer) {
+      row.append(el("span", customer.label), button(t("Remove"), () => changeCustomer(null, false), "pos-btn pos-btn-sm"));
+      const label = el("label", undefined, "pos-checkbox-row");
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.checked = invoice;
+      check.addEventListener("change", () => changeCustomer(customer, check.checked));
+      label.append(check, el("span", t("Issue customer invoice")));
+      box.append(row, label);
+      return box;
+    }
+    const input = document.createElement("input");
+    input.className = "pos-input";
+    input.placeholder = t("Find member card or customer…");
+    const company = config.company_id[0];
+    const program = config.membership_program_id?.[0];
+    const lookup = (member: boolean) => runOperation(async () => {
+      try {
+        customerResults = member && program
+          ? (await posApi.searchMemberCards(input.value, program, company)).map(card => ({
+            label: [card.partner_id[1], t("Member"), maskMemberCard(card.name)].filter(Boolean).join(" · "),
+            partnerId: card.partner_id[0], memberId: card.id,
+          }))
+          : (await posApi.searchPartners(input.value, company)).map(p => ({
+            label: p.phone ? `${p.name} (${p.phone})` : p.name, partnerId: p.id, memberId: null,
+          }));
+        render();
+      } catch (err) {
+        setError(err);
+      }
+    });
+    row.append(input, button(t("Customer"), () => lookup(false), "pos-btn pos-btn-sm"));
+    if (program) row.append(button(t("Member"), () => lookup(true), "pos-btn pos-btn-sm"));
+    box.append(row);
+    if (customerResults?.length === 0) box.append(el("span", t("No matching customer or member.")));
+    for (const entry of customerResults ?? []) {
+      box.append(button(entry.label, () => changeCustomer(entry, false), "pos-btn pos-btn-sm"));
+    }
+    return box;
+  }
+
   function renderCheckoutView(): HTMLElement {
     const body = el("div", undefined, "pos-body");
     if (!currentCheck || !register || !session) return body;
@@ -1734,12 +1814,13 @@ export async function restaurantTerminal(
     const head = el("div", undefined, "pos-card-header");
     const headLeft = el("div", undefined, "pos-row");
     const backCheck = button(t("Cancel payment"), () => {
+      if (operationPending || checkoutSubmitting) return;
       resetCheckout(); view = "check"; alertMsg = null; render();
     }, "pos-btn pos-btn-ghost");
     backCheck.prepend(icon("chevron-left"));
     headLeft.append(backCheck, el("h2", t("Split & Pay"), "pos-title"));
     head.append(headLeft);
-    left.append(head);
+    left.append(head, customerControls(register));
 
     const modeSeg = el("div", undefined, "pos-segmented");
     modeSeg.append(
@@ -1815,17 +1896,7 @@ export async function restaurantTerminal(
     promoField.append(promoIn);
     left.append(promoField);
 
-    left.append(button(t("Preview Bills"), () => runOperation(async () => {
-      try {
-        // A promo code can add gifts, and every item needs a bill.
-        if (splitMode === "items") await quoteBills(null);
-        await quoteBills(buildCurrentSplitPlan());
-        alertMsg = null;
-        render();
-      } catch (err) {
-        setError(err);
-      }
-    }), "pos-btn"));
+    left.append(button(t("Preview Bills"), () => runOperation(previewBills), "pos-btn"));
 
     if (billQuote) {
       for (let i = 0; i < billQuote.bills.length; i++) {

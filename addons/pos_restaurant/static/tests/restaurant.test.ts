@@ -401,7 +401,7 @@ async function diningRoom(answers: Answers = {}, userId = 5) {
   const known: Answers = {
     "pos.config/search_read": () => [{
       id: 7, name: "Gerai Jakarta", code: "JKT-01", company_id: [10, "PT Nusantara Kopi"], currency_id: [12, "IDR"],
-      membership_program_id: null, cash_tolerance: "1000", shift_status: "Open", shift_cashier_id: [5, "Rina Wijaya"],
+      membership_program_id: [21, "Contoh"], cash_tolerance: "1000", shift_status: "Open", shift_cashier_id: [5, "Rina Wijaya"],
       shift_sales: "0", shift_refunds: "0", last_variance: "0",
     }],
     "res.currency/read": () => [{ symbol: "Rp", position: "before" }],
@@ -671,6 +671,46 @@ test("The cashier says who had what, and every guest gets a bill before paying",
     { state: "bill", receiptNumber: "Meja 01 · 2/2", subtotal: "35000", total: "35000", lines: [{ name: "Mie Goreng", qty: "1" }] },
   ]);
   expect(room.calls.some(call => call.path.endsWith("checkout_v1"))).toBe(false);
+  room.handle!.dispose();
+});
+
+test("A restaurant checkout re-quotes for the selected customer, card and invoice", async () => {
+  const quotes: Row[] = [];
+  const room = await diningRoom({
+    "res.partner/search_read": () => [{ id: 15, name: "Contoh Customer" }],
+    "membership.card/search_read": body => {
+      expect(body["domain"]).toContainEqual(["program_id", "=", 21]);
+      return [{ id: 52, partner_id: [16, "Contoh Member"], program_id: [21, "Contoh"], balance: "0", active: true }];
+    },
+    "pos.restaurant.check/quote_bills_v1": body => {
+      const options = JSON.parse(String(body["options"])) as Row;
+      quotes.push(options);
+      return { ...RESTAURANT_QUOTE_BILLS_FIXTURE, revision: 1 };
+    },
+    "pos.restaurant.check/checkout_v1": () => RESTAURANT_CHECKOUT_FIXTURE,
+    "pos.order/receipt_v1": () => JAKARTA_RECEIPT_FIXTURE,
+  });
+  room.check(40, "Meja 01", [10, "Meja 01"]);
+  room.line(411, [40, "Meja 01"], rice, kitchen, "1");
+  await room.start();
+  await room.press("Meja 01");
+  await room.press("Split & Pay");
+  await room.press("Customer");
+  await room.press("Contoh Customer");
+  expect(quotes.at(-1)).toMatchObject({ partner_id: 15, invoice: false });
+  await room.press("Remove");
+  expect(quotes.at(-1)).not.toHaveProperty("partner_id");
+  await room.press("Member");
+  await room.press("Contoh Member");
+  expect(quotes.at(-1)).toMatchObject({ partner_id: 16, member_id: 52, invoice: false });
+  room.host.querySelector<HTMLInputElement>('.pos-checkbox-row input')!.click();
+  await room.flush();
+  const expected = { partner_id: 16, member_id: 52, invoice: true };
+  expect(quotes.at(-1)).toMatchObject(expected);
+  await room.press("Add Tender");
+  await room.press("Confirm Checkout");
+  const checkout = room.calls.find(call => call.path.endsWith("checkout_v1"))!;
+  expect(JSON.parse(String(checkout.body["options"]))).toMatchObject(expected);
   room.handle!.dispose();
 });
 
