@@ -184,6 +184,24 @@ fn conversion_respects_approved_demand_and_restores_only_an_open_request() {
             assert_eq!(copied.cell(&mut tx, field).await.unwrap(), source.cell(&mut tx, field).await.unwrap());
         }
         assert!(copied.related(&mut tx, "purchase_line_ids").await.unwrap().is_empty());
+        let other_product = create(
+            &mut tx,
+            &env,
+            "product.product",
+            RawVals::new().set_cell("name", Cell::Str("Another item".into())),
+        ).await;
+        let replacement = RawVals::new().set_cell("product_id", Cell::Id(other_product.ids()[0]));
+        let error = tx.savepoint(async |tx| line.write(tx, replacement).await).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Validation);
+        assert!(error.message().contains("purchase request"), "{error}");
+        // A draft saved before this check existed still opens without counting the wrong item.
+        let change = "UPDATE purchase_order_line SET product_id=$1 WHERE id=$2";
+        tx.execute(change, &[&other_product.ids()[0], &line.ids()[0]]).await.unwrap();
+        tx.invalidate_all().await.unwrap();
+        assert_eq!(source.cell(&mut tx, "rfq_qty").await.unwrap(), Cell::Decimal(Decimal::ZERO));
+        tx.execute(change, &[&product.ids()[0], &line.ids()[0]]).await.unwrap();
+        tx.invalidate_all().await.unwrap();
+
         let alternative = create(
             &mut tx,
             &env,

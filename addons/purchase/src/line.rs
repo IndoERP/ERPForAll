@@ -951,6 +951,15 @@ async fn write_lines(
         _ => None,
     };
     let products = lines.cells(tx, "product_id").await?;
+    if let Some(product) = vals.get("product_id")
+        && products.iter().zip(lines.cells(tx, "request_line_id").await?).any(|(old, source)| {
+            old != product && matches!(source, Cell::Id(_))
+        })
+    {
+        return Err(Error::validation(
+            "Keep the product of the purchase request. Add a separate line for another product.",
+        ));
+    }
     let units = lines.cells(tx, "uom_id").await?;
     // the agreed prices that a form opened earlier, or on another unit, proposes to replace
     let mut agreed = BTreeMap::new();

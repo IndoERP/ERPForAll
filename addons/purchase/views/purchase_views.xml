@@ -48,7 +48,7 @@
               <!-- received or billed goods keep their product and unit -->
               <field name="sequence"/>
               <field name="display_type"/>
-              <field name="product_id" invisible="display_type" domain="[('purchase_ok', '=', True)]" readonly="qty_received or qty_invoiced"/>
+              <field name="product_id" invisible="display_type" domain="[('purchase_ok', '=', True)]" readonly="request_line_id or qty_received or qty_invoiced"/>
               <field name="name"/>
               <field name="product_qty" invisible="display_type"/>
               <field name="allowed_uom_ids" invisible="1" readonly="1"/>
