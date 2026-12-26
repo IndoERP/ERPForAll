@@ -8,7 +8,7 @@ kind: "task"
 module: "purchase"
 version: "next"
 lang: "id"
-source_hash: "701638247c42d6a9a62322c33488174f2eb09937a454a5dad0fc1cc10b542e3f"
+source_hash: "1d67a6b163c84273933810b8bf634ffa2017cfbc3ab34bd139e35fe2e86fdca9"
 models: []
 rpc: []
 spec_ids: []
@@ -26,7 +26,7 @@ Buka **Purchase → Configuration → Settings** (membutuhkan peran Purchase Adm
 
 * **Order Approval**: Mewajibkan persetujuan kedua manajer (**Approve Order**) setiap kali nilai PO melampaui ambang batas tertentu (misalnya `$5,000`).
 * **Lock Confirmed Orders**: Mengunci PO terkonfirmasi otomatis agar tidak dapat diubah lagi, atau membiarkannya tetap dapat disunting sesuai kebutuhan operasional.
-* **Three-Way Bill Matching** membandingkan kuantitas **Dipesan (Ordered)**, **Diterima (Received)**, dan **Ditagih (Billed)** pada tagihan pemasok. Untuk jasa tanpa penerimaan fisik, sistem memakai kuantitas pesanan. Jika ada selisih, klik **Block Payment** pada tagihan sampai pemeriksaan selesai. Status pencocokan saja tidak menahan pembayaran. Lihat [Menahan pembayaran](record-and-settle-invoices.md#block-payment).
+* **Three-Way Bill Matching** membandingkan kuantitas **Dipesan (Ordered)**, **Diterima (Received)**, dan **Ditagih (Billed)** pada tagihan pemasok. Untuk jasa tanpa catatan penerimaan, sistem memakai kuantitas pesanan. Gunakan [alur tinjauan selisih](approvals-workflows-and-inbox.md#vendor-bill-match) jika perlu persetujuan sebelum posting. Jika ada selisih, klik **Block Payment** pada tagihan sampai pemeriksaan selesai. Status pencocokan saja tidak menahan pembayaran. Lihat [Menahan pembayaran](record-and-settle-invoices.md#block-payment).
 * **Days to Purchase**: Cadangan waktu tunggu yang dipakai aturan pengisian ulang otomatis agar RFQ diterbitkan sebelum stok habis.
 
 ![Pengaturan Pembelian menyatukan batas persetujuan, penguncian pesanan, pencocokan tagihan 3 arah, dan waktu tunggu pengadaan.](../../../assets/user-manual/purchasing/purchase-settings.webp)
@@ -77,9 +77,11 @@ Untuk meminta penawaran kompetitif dari beberapa pemasok atas kebutuhan yang sam
 
 Buka **Purchase → Reporting** untuk memantau kinerja pengadaan melalui tiga tampilan:
 
-* **Purchase Report**: Laporan hierarkis dinamis yang merangkum total belanja per pemasok dan nomor PO lengkap dengan filter periode, perbandingan, drill-down, serta ekspor PDF/XLSX. Pesanan pembelian bermata uang asing dikonversi menggunakan kurs tersimpan per pesanan dan dibulatkan per pesanan dalam mata uang perusahaan agar baris rincian, subtotal pemasok, dan total keseluruhan selalu cocok.
-* **Purchases by Product**: Melacak total **Ordered**, **Received**, **Billed**, dan **Untaxed** per produk untuk mendeteksi antrean penerimaan maupun penagihan yang tertunda.
-* **Purchase Pivot & Graph**: Analisis **List**, **Pivot**, dan **Graph** interaktif untuk membedah belanja berdasarkan pemasok, pembeli, kategori produk, tanggal pesanan, atau status.
+* **Purchase Report** merangkum total belanja per pemasok dan pesanan, dengan filter periode, rincian dan ekspor PDF/XLSX. Sistem mengonversi nilai pesanan valuta asing dengan kurs tersimpan dan membulatkan nilai setiap pesanan dalam mata uang perusahaan agar rincian, subtotal pemasok, dan total keseluruhan sesuai.
+* **Purchases by Product** membandingkan total **Ordered**, **Received**, **Billed**, dan **Untaxed** per produk antarperiode untuk memantau sisa penerimaan dan penagihan. Pembulatan nilai pesanan valuta asing dilakukan per baris di sini dan per pesanan di **Purchase Report**, sehingga total keduanya dapat berselisih beberapa sen.
+* **Purchase Pivot & Graph** menyajikan analisis interaktif melalui **List**, **Pivot**, dan **Graph** per pemasok, produk, pesanan, atau perusahaan. Pilih satu perusahaan bila perusahaan Anda menggunakan mata uang berbeda.
+
+Ketiga laporan hanya menghitung pesanan pembelian yang sudah dikonfirmasi. Sistem mengecualikan RFQ, pesanan yang masih menunggu persetujuan manajer dan pesanan yang sudah dibatalkan. Nilai memakai mata uang perusahaan, sedangkan kuantitas memakai satuan produk. Misalnya, satu karton berisi 24 buah dihitung sebagai 24 buah. Hanya tampilan **List** yang menyajikan keduanya seperti yang tercantum pada pesanan.
 
 ![Purchase Report merangkum total belanja pengadaan berdasarkan pemasok dan pesanan lengkap dengan filter serta ekspor.](../../../assets/user-manual/purchasing/purchase-report.webp)
 

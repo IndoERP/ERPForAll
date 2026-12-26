@@ -246,6 +246,8 @@ On a saved draft vendor bill, `account.move.action_add_purchase_order` opens the
 
 Install the optional native addon `purchase_three_way_match` to add the non-stored, caller-scoped `purchase_match_status` on `account.move` and `account.move.line`. On linked vendor bills, the service compares complete source quantities across active linked items, original units, currency, product, agreed price and discount. A service is compared with its ordered quantity, unless a delivery or an import recorded a received one. Purchase users and accounting users read the status. It uses `purchase.max_direct_bill_source_rows` for the bill and history probes. Expanding this configured bound applies to the matching read and the direct creation workflow. Purchase dispatches its private `_invalidate_purchase_bill_review` hook when source links or purchase terms change.
 
+When a posting workflow or one of its steps uses `purchase_match_status`, Accounting Approvals asks `_purchase_match_for_approval` for a fresh comparison under the caller's rights. The condition accepts `matched`, `review`, `unavailable` and `not_applicable` with `=` or `!=`. A missing matching addon gives `unavailable` on vendor bills. Other document types give `not_applicable`. Existing workflows without this condition keep their original fingerprint and skip the comparison.
+
 <a id="direct-buy-replenishment"></a>
 ### Direct Buy replenishment
 
