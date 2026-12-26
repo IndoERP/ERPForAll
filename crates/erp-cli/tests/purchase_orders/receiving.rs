@@ -283,6 +283,14 @@ fn a_new_expected_arrival_moves_the_open_receipt_and_counts_by_the_local_day() {
         assert_eq!(due(&mut tx, &purchase).await[0].1, "12-27 02");
 
         // In a warehouse with receiving steps the goods reach stock later as well.
+        for group in [
+            "stock.group_stock_multi_locations",
+            "stock.group_stock_adv_location",
+        ] {
+            erp_addon_base::ir_config_setting::toggle_group(&env, &mut tx, group, true)
+                .await
+                .unwrap();
+        }
         env.records("stock.warehouse")
             .unwrap()
             .search(
