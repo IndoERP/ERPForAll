@@ -59,7 +59,7 @@ source state (the error names the orders and their states), and writes through t
 | `action_quotation_sent` | `draft` | `sent` |
 | `action_confirm` | `draft`, `sent` | `sale`, then locked when the setting is on |
 | `action_cancel` | `draft`, `sent`, `sale`, not locked | `cancel` |
-| `action_draft` | `sent`, `cancel` | `draft` |
+| `action_draft` | `sent`, `cancel` | `draft`, clearing the signature. The earlier acceptance stays in the message history. |
 | `action_lock` | `sale` | locked; Sales administrators only |
 | `action_unlock` | locked | unlocked; Sales administrators only |
 | delete | `draft`, `cancel` | removed |

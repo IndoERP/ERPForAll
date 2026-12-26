@@ -268,9 +268,11 @@ fn portal_customer_reviews_and_signs_only_their_sent_quotation_once() {
             .unwrap();
         again.commit().await.unwrap();
         drop(again);
-        let mut staff = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut staff = orm.begin(UserId::new(seller).unwrap()).await.unwrap();
         let record = staff
             .env()
+            .with_company(buyer.company)
+            .unwrap()
             .records("sale.order")
             .unwrap()
             .browse([qid])
@@ -286,6 +288,33 @@ fn portal_customer_reviews_and_signs_only_their_sent_quotation_once() {
             .unwrap()[0]
             .get(0);
         assert_eq!(signed_on.as_deref(), signed["signed_on"].as_str());
+
+        act(&mut staff, &record, "action_cancel").await.unwrap();
+        act(&mut staff, &record, "action_draft").await.unwrap();
+        for field in ["signed_on", "signed_by"] {
+            assert_eq!(record.cell(&mut staff, field).await.unwrap(), Cell::Null);
+        }
+        let items = record.related(&mut staff, "order_line").await.unwrap();
+        items.write(&mut staff, price(250)).await.unwrap();
+        act(&mut staff, &record, "action_confirm").await.unwrap();
+        staff.commit().await.unwrap();
+        drop(staff);
+
+        let mut customer = orm.begin(UserId::new(uid).unwrap()).await.unwrap();
+        let Value::Json(index) = customer
+            .env()
+            .with_company(buyer.company)
+            .unwrap()
+            .records("sale.order")
+            .unwrap()
+            .call::<_, Value>(&mut customer, "portal_quotations", (0i64,))
+            .await
+            .unwrap()
+        else {
+            panic!("expected list")
+        };
+        assert!(index["items"].as_array().unwrap().iter().all(|item| item["id"] != qid));
+
     });
 }
 

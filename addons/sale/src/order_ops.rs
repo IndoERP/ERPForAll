@@ -381,7 +381,11 @@ impl SaleOrder {
             )));
         }
         let cancelled = browse(records, &orders, |order| order.state == "cancel");
-        records.write_base(tx, state("draft")).await?;
+        // The acceptance stays in the message history. It does not cover new terms.
+        let reset = state("draft")
+            .set_cell("signed_by", Cell::Null)
+            .set_cell("signed_on", Cell::Null);
+        records.write_base(tx, reset).await?;
         crate::loyalty::drop_cards(tx, &cancelled).await
     }
 
