@@ -490,6 +490,7 @@ fn a_claimant_and_finance_complete_a_claim_with_their_own_rights() {
         let team = Team { orm, office };
         customer_project(&team).await;
         company_currency(&team).await;
+        same_receipt(&team).await;
     });
 }
 
@@ -596,4 +597,56 @@ async fn company_currency(team: &Team) {
         Cell::Id(office.currency)
     );
     tx.rollback().await.unwrap();
+}
+
+/// Two people claim one receipt. Finance is warned, and the claimant learns nothing about it.
+async fn same_receipt(team: &Team) {
+    let (office, people) = (&team.office, &team.office.people);
+    let mut tx = system(&team.orm, office.company).await;
+    let domain = Domain::field("user_id").unwrap().eq(people.manager);
+    let staff = tx.env().records("hr.employee").unwrap();
+    let colleague = staff.search(&mut tx, &domain).await.unwrap();
+    colleague
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("expense_reviewer_id", Cell::Id(people.reviewer)),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let mut claims = Vec::new();
+    for (user, employee, name, shop) in [
+        (people.claimant, people.employee, "Taxi", "Toko Maju"),
+        (
+            people.manager,
+            colleague.int().unwrap(),
+            "Same taxi",
+            " toko maju",
+        ),
+    ] {
+        let vals = office
+            .claim(employee, name, 100)
+            .set_cell("merchant", text(shop));
+        let id = team.draft(user, CLAIM, vals).await;
+        team.act(user, CLAIM, id, "action_submit").await;
+        claims.push(id);
+    }
+    let warning = async |user: i64| {
+        let mut tx = team.actor(user).await;
+        let claim = record(&tx, CLAIM, claims[0]);
+        let cell = claim.cell(&mut tx, "duplicate_warning").await.unwrap();
+        tx.rollback().await.unwrap();
+        match cell {
+            Cell::Str(warning) => warning.to_string(),
+            _ => String::new(),
+        }
+    };
+    let shown = warning(people.accountant).await;
+    let twin = format!("Same taxi (Expense #{})", claims[1]);
+    assert!(shown.contains(&twin), "{shown}");
+    assert_eq!(warning(people.claimant).await, "");
+    team.act(people.manager, CLAIM, claims[1], "action_withdraw")
+        .await;
+    assert_eq!(warning(people.accountant).await, "");
 }
