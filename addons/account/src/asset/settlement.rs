@@ -45,7 +45,12 @@ pub fn allocate_settlement_amounts_scaled(
     let total_fixed: Decimal = rules.iter().map(|(_, _, fixed)| *fixed).sum();
     let total_pct: Decimal = rules.iter().map(|(_, pct, _)| *pct).sum();
 
-    if total_fixed > Decimal::ZERO && total_pct.is_zero() {
+    if total_fixed > Decimal::ZERO && total_pct > Decimal::ZERO {
+        return Err(Error::user(
+            "The settlement rules mix shares and fixed amounts. Set Share % to 0 on every rule to use the fixed amounts, or set every Fixed Amount to 0 to use the shares.",
+        ));
+    }
+    if total_fixed > Decimal::ZERO {
         if total_fixed.round_dp(scale) != settlement_total.round_dp(scale) {
             return Err(Error::user(format!(
                 "Fixed settlement rule amounts ({total_fixed}) must equal the total settlement amount ({settlement_total})."
@@ -130,14 +135,21 @@ pub struct AccountAssetSettlementRule {
     )]
     pub receiver_type: Option<Arc<str>>,
     /// Percentage share of settlement (all percentage rules must total 100%).
-    #[field(float, digits = (16, 4), default = 100, string = "Share %")]
+    #[field(
+        float,
+        digits = (16, 4),
+        default = 100,
+        string = "Share %",
+        help = "The shares of all rules add up to 100. Set the share of every rule to 0 to use fixed amounts."
+    )]
     pub percentage: Decimal,
     /// Optional exact fixed amount (used when percentages are 0).
     #[field(
         monetary,
         currency_field = "currency_id",
         default = 0,
-        string = "Fixed Amount"
+        string = "Fixed Amount",
+        help = "Used when the share of every rule is 0. The fixed amounts then add up to the settled amount."
     )]
     pub fixed_amount: Decimal,
     /// Asset class used when creating a new Fixed Asset (`receiver_type = 'new_asset'`).
@@ -1273,5 +1285,24 @@ mod tests {
             (2, Decimal::from_str("30.00").unwrap(), Decimal::ZERO),
         ];
         assert!(allocate_settlement_amounts(cip_total, &rules).is_err());
+    }
+
+    #[test]
+    fn fixed_amounts_are_used_alone_or_refused() {
+        let d = Decimal::from;
+        let zero = Decimal::ZERO;
+        // a share of 100 is what a new rule starts with
+        for rules in [
+            [(1, zero, d(30)), (2, d(100), zero)],
+            [(1, d(100), d(30)), (2, zero, zero)],
+        ] {
+            let error = allocate_settlement_amounts(d(100), &rules).unwrap_err();
+            assert!(error.message().contains("Set Share % to 0"), "{error}");
+        }
+        let fixed = [(1, zero, d(30)), (2, zero, d(70))];
+        assert_eq!(
+            allocate_settlement_amounts(d(100), &fixed).unwrap(),
+            [(1, d(30)), (2, d(70))]
+        );
     }
 }
