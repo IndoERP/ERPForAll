@@ -130,6 +130,7 @@ async fn a_push_rule_follows_the_assignments_of_its_route() {
     let days = (rows[0].2.micros() - DateTime::now().micros()) as f64 / 86_400_000_000.0;
     assert!((days - 2.0).abs() < 0.1, "due in {days} days");
     tx.commit().await.unwrap();
+    drop(tx);
 
     // assigned to one product
     let mut tx = s.f.h.begin().await.unwrap();
@@ -139,6 +140,7 @@ async fn a_push_rule_follows_the_assignments_of_its_route() {
     assert_eq!(products(&rows), vec![s.f.p]);
     assert_eq!(rows[0].1, s.cold);
     tx.commit().await.unwrap();
+    drop(tx);
 
     // assigned to the parent of a product's category
     let mut tx = s.f.h.begin().await.unwrap();
@@ -203,7 +205,9 @@ async fn a_warehouse_route_pushes_only_what_arrives_there() {
     let route = create(
         &mut tx,
         "stock.route",
-        RawVals::new().set_cell("name", text("North cooling")),
+        RawVals::new()
+            .set_cell("name", text("North cooling"))
+            .set_cell("company_id", Cell::Id(s.f.company)),
     )
     .await;
     s.assign(&mut tx, route, "warehouse_ids", vec![warehouse])
@@ -213,6 +217,7 @@ async fn a_warehouse_route_pushes_only_what_arrives_there() {
     }
     assert_eq!(s.receive(&mut tx, north).await.len(), 2);
     tx.commit().await.unwrap();
+    drop(tx);
     let mut tx = s.f.h.begin().await.unwrap();
     assert_eq!(s.receive(&mut tx, s.f.l).await, vec![]);
 
