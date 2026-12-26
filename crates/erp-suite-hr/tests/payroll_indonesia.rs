@@ -227,24 +227,34 @@ async fn check() {
     .int()
     .unwrap();
     // Ten approved frozen monthly statements plus one live November statement enter December.
-    // June is imported late, after December was computed.
+    // The bonus of June, 1,000,000 with 20,000 withheld, is imported after December was computed.
     let mut example_archive = None;
-    let source_slip = |month: u32| {
+    let source_slip = |month: u32, key: &str, gross: i64, withheld: i64| {
         named("Source slip", company)
             .set_cell("source_employee_id", Cell::Id(reference))
             .set_cell("source_system", Cell::Str("synthetic".into()))
-            .set_cell("source_key", Cell::Str(month.to_string().into()))
+            .set_cell("source_key", Cell::Str(key.into()))
             .set_cell("state", Cell::Str("done".into()))
             .set_cell("employee_id", Cell::Id(employee))
             .set_cell("evidence", Cell::Str("{}".into()))
             .set_cell("date_from", day(month, 1))
             .set_cell("date_to", day(month, 28))
             .set_cell("tax_totals_verified", Cell::Bool(month != 1))
-            .set_cell("taxable_gross", Cell::Decimal(Decimal::from(10_000_000)))
-            .set_cell("tax_withheld", Cell::Decimal(Decimal::from(200_000)))
+            .set_cell("taxable_gross", Cell::Decimal(Decimal::from(gross)))
+            .set_cell("tax_withheld", Cell::Decimal(Decimal::from(withheld)))
     };
-    for month in (1..=10).filter(|month| *month != 6) {
-        let frozen = create(&mut tx, "hr.payroll.history.slip", source_slip(month)).await;
+    for month in 1..=10 {
+        let (gross, withheld) = if month == 6 {
+            (9_000_000, 180_000)
+        } else {
+            (10_000_000, 200_000)
+        };
+        let frozen = create(
+            &mut tx,
+            "hr.payroll.history.slip",
+            source_slip(month, &month.to_string(), gross, withheld),
+        )
+        .await;
         if month == 1 {
             example_archive = Some(frozen.int().unwrap());
         }
@@ -296,13 +306,17 @@ async fn check() {
                 .call::<_, ()>(&mut tx, "action_compute", ())
                 .await
                 .unwrap();
-            // The missing June withholding is still taken from the employee.
             let slip = batch.related(&mut tx, "slip_ids").await.unwrap();
             assert_eq!(
                 slip.cell(&mut tx, "net_amount").await.unwrap(),
-                Cell::Decimal(Decimal::from(9_300_000))
+                Cell::Decimal(Decimal::from(9_052_500))
             );
-            create(&mut tx, "hr.payroll.history.slip", source_slip(6)).await;
+            create(
+                &mut tx,
+                "hr.payroll.history.slip",
+                source_slip(6, "6-bonus", 1_000_000, 20_000),
+            )
+            .await;
             let e = tx
                 .savepoint(async |tx| batch.call::<_, ()>(tx, "action_approve", ()).await)
                 .await
