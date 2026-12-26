@@ -62,6 +62,7 @@ When a buyer converts approved request quantities into a confirmed **Purchase Or
 * **Partial Conversion & Price Variance**: Confirming a PO releases only the original estimate for the converted quantity and records the accepted PO commitment. Only a net price increase consumes additional available budget.
 * **Budget Account**: Requests and orders use the account that the vendor bill will use: from the product, its category, the company's default expense account, then the purchase journal. Set the expense account on the product or category so that budget lines with an account or account group count the purchase.
 * **Orders After Year End**: An order from a request that selected a budget line keeps the request's **Budget Date**. Its commitment goes to the line the reservation was carried forward to, or stays on the original line.
+* **Billed Below the Order Price**: When posted bills cover the whole ordered quantity, the commitment closes and the unused difference is available again.
 * **Cancellations & Closing**: Cancelling an unbilled PO reopens the converted quantity on an eligible open request. Closing a Purchase Request releases any remaining unused reservation immediately while preserving existing PO commitments and posted bills.
 * **Bill Posting & Reversals**: Posting or reversing a linked Vendor Bill shifts amounts cleanly between **Committed (PO)** and **Actual** without creating duplicate reservations.
 

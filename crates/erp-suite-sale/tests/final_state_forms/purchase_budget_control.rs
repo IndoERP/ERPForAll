@@ -42,6 +42,10 @@ impl Shop {
     fn env(&self, tx: &Transaction) -> Env {
         tx.env().with_company(self.company).unwrap()
     }
+
+    fn record(&self, tx: &Transaction, model: &str, id: i64) -> Records {
+        self.env(tx).records(model).unwrap().browse([id]).unwrap()
+    }
 }
 
 async fn external(tx: &mut Transaction, module: &str, name: &str) -> i64 {
@@ -473,6 +477,49 @@ fn orders_and_requests_use_the_budget_of_the_account_that_their_bill_will_use() 
         .await;
         let refused = call(&mut tx, &asset, "action_approve").await.unwrap_err();
         assert!(refused.message().contains("only expenses"), "{refused}");
+
+        // the whole quantity billed at a lower price leaves nothing to bill
+        let cheap = order(&mut tx, &shop, shop.printing, (10, 1000), it, None).await;
+        call(&mut tx, &cheap, "button_confirm").await.unwrap();
+        assert_eq!(stages(&mut tx, office).await, amounts(0, 10100, 0));
+        let billed = bill(&mut tx, &cheap, 10, 950).await;
+        assert_eq!(stages(&mut tx, office).await, amounts(0, 100, 9500));
+        let row = |state: &str, open: i64, billed: i64| {
+            vec![(state.to_owned(), Decimal::from(open), Decimal::from(billed))]
+        };
+        assert_eq!(commitment(&mut tx, &cheap).await, row("closed", 0, 9500));
+        let Value::Map(action) = billed
+            .call::<(), Value>(&mut tx, "action_reverse", ())
+            .await
+            .unwrap()
+        else {
+            panic!("expected the credit note")
+        };
+        let Some(Value::Int(credit)) = action.get("res_id") else {
+            panic!("expected the credit note")
+        };
+        let credit = shop.record(&tx, "account.move", *credit);
+        let item: i64 = tx
+            .query(
+                "SELECT id::int8 FROM account_move_line WHERE move_id=$1 AND display_type='product'",
+                &[&credit.ids()[0]],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        shop.record(&tx, "account.move.line", item)
+            .write(&mut tx, RawVals::new().set_cell("quantity", number(4)))
+            .await
+            .unwrap();
+        call(&mut tx, &credit, "action_post").await.unwrap();
+        assert_eq!(
+            commitment(&mut tx, &cheap).await,
+            row("partially_billed", 4300, 5700)
+        );
+        assert_eq!(stages(&mut tx, office).await, amounts(0, 4400, 5700));
+        call(&mut tx, &credit, "button_draft").await.unwrap();
+        assert_eq!(commitment(&mut tx, &cheap).await, row("closed", 0, 9500));
+        assert_eq!(stages(&mut tx, office).await, amounts(0, 100, 9500));
         tx.rollback().await.unwrap();
     });
 }

@@ -19,6 +19,8 @@ A department has a released budget of Rp120,000. Its approved request is for ten
 
 Conversion releases the estimate for the converted quantity and records the accepted order value. At confirmation only the Rp8,000 price increase consumes additional availability. Cancelling an unbilled PO reopens the converted quantity on an eligible open request. Closing the request releases its unused estimate. Existing PO commitments and posted journal entries retain their source documents. Posting or reversing a linked bill changes the PO and actual stages according to the linked bill lines. A refund on its own does not create another purchase request.
 
+A PO line releases its commitment by the amount billed. Once posted bills cover its whole ordered quantity, the commitment closes with nothing open, even when the supplier billed less than the order. A credit note, a reset bill or a higher ordered quantity opens it again.
+
 ## Which budget line a purchase uses
 
 A request or PO line has no account of its own. The budget check uses the account that its vendor bill will use: the expense account of the product, of its category or a parent category, the default expense account of the company, then the default account of the purchase journal. The asset account of a CIP asset and the account of a selected budget line come first. Goods that a published stock posting book records in inventory have no expense account at purchase, so only budget lines without an account or account group can hold them.
