@@ -655,6 +655,8 @@ fn inventory_manager_can_record_a_quality_release_only_through_its_action() {
 
 /// A user of the main company with the ordinary rights of the warehouse.
 async fn warehouse_user(setup: &mut Transaction, company: i64) -> UserId {
+    // The first user of a database has to be an administrator.
+    ensure_admin(setup, company).await;
     let group = xid(setup, "stock", "group_stock_user").await;
     let user = create(
         setup,
