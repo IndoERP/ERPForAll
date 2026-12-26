@@ -552,6 +552,25 @@ fn a_new_currency_or_deadline_prices_saved_lines_again() {
         .await
         .unwrap();
         assert_eq!(cell(tx, nut, "date_planned").await, promised);
+        // a promised date outlives another deadline, in the form as in the save
+        let shown = preview(tx, &po, "date_order", Value::DateTime(later(40))).await;
+        write(
+            tx,
+            &po,
+            RawVals::new().set_cell("date_order", Cell::DateTime(later(40))),
+        )
+        .await
+        .unwrap();
+        for line in [nut, &all[2]] {
+            assert_eq!(cell(tx, line, "date_planned").await, promised);
+            let shown = shown.get(&line.ids()[0]);
+            assert!(shown.is_none_or(|line| !line.contains_key("date_planned")));
+        }
+        assert_eq!(arrival(tx, hand).await, arrivals[1] + 40 * DAY);
+        assert_eq!(
+            shown[&hand.ids()[0]]["date_planned"],
+            Value::DateTime(DateTime::from_micros(arrivals[1] + 40 * DAY))
+        );
     });
 }
 
@@ -660,7 +679,15 @@ fn a_new_vendor_brings_its_taxes_discount_and_arrival() {
         assert!(!shown[&found[1].ids()[0]].contains_key("tax_ids"));
         // 1 % and 5 % of 60
         assert_eq!(num(tx, &po, "amount_tax").await, dec("3.6"));
+        let needed = Cell::DateTime(DateTime::from_micros(start + 3 * DAY));
+        let typed = RawVals::new().set_cell("date_planned", needed.clone());
+        write(tx, &found[1], typed).await.unwrap();
         write(tx, &po, vendor(w.k.vendor)).await.unwrap();
+        assert_eq!(
+            cell(tx, &found[1], "date_planned").await,
+            needed,
+            "an arrival date set by hand stays"
+        );
         assert_eq!(cell(tx, &found[0], "tax_ids").await, taxes(w.k.tax));
         assert_eq!(priced(tx, &found[0]).await, p("2.5", "0", "10"));
         assert_eq!(arrival(tx, &found[0]).await, start);

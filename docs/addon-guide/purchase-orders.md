@@ -133,7 +133,8 @@ stored company and vendor of a line, are never written through the line.
 
 A new vendor, currency or deadline on the order prices its lines again too, before the line changes of the same
 write. The onchange of the form uses the same function, so a save stores what the form showed. A price set by hand
-stays, its discount until the vendor changes. A new vendor or deadline moves the planned date of every line. A new
+stays, its discount until the vendor changes. A new vendor or deadline moves the planned date of a line when it is
+the one the former vendor and deadline propose; any other date was set by hand and stays. A new
 vendor also replaces the taxes of a line when they are a proposal: the product's vendor taxes, as they are or as a
 fiscal position of the company maps them. Any other set was chosen by hand and stays.
 

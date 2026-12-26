@@ -997,6 +997,8 @@ async fn refill_for_product(
 pub(crate) struct HeadChange {
     pub(crate) vendor: bool,
     pub(crate) deadline: bool,
+    /// The vendor and deadline a saved order had before.
+    pub(crate) former: Option<(i64, DateTime)>,
 }
 
 /// The lines of `orders` priced again under their changed vendor, currency or deadline; then the
@@ -1292,6 +1294,49 @@ async fn hand_discounted(tx: &mut Transaction, line: &Records) -> Result<bool> {
     Ok(amount(&line.cell(tx, "discount").await?, "discount")? != listed)
 }
 
+/// Whether a person set the arrival date of a saved `line`: it is not the one that the `former`
+/// vendor and deadline of its order propose.
+async fn hand_dated(
+    tx: &mut Transaction,
+    line: &Records,
+    head: &OnchangeHead,
+    former: Option<(i64, DateTime)>,
+    lead_days: i64,
+) -> Result<bool> {
+    let saved = line.origin();
+    let Some((partner, date_order)) = former.filter(|_| !saved.is_empty()) else {
+        return Ok(false);
+    };
+    let (Cell::DateTime(planned), Some(product), Some(unit)) = (
+        saved.cell(tx, "date_planned").await?,
+        id_of(Some(&saved.cell(tx, "product_id").await?), "product_id")?,
+        id_of(Some(&saved.cell(tx, "uom_id").await?), "uom_id")?,
+    ) else {
+        return Ok(false);
+    };
+    let quantity = amount(&saved.cell(tx, "product_qty").await?, "product_qty")?;
+    let head = OnchangeHead {
+        date_order,
+        ..*head
+    };
+    let delay = match seller_for(tx, line.env(), &head, partner, product, quantity, unit).await? {
+        Some(info) => lead_time(&info)?,
+        None => 0,
+    };
+    Ok(planned != planned_at(date_order, delay.saturating_add(lead_days))?)
+}
+
+/// The days a vendor price row takes to deliver: a required column, never guessed.
+fn lead_time(info: &SellerInfo) -> Result<i64> {
+    match info.values().get("delay") {
+        Some(Value::Int(days)) => Ok(*days),
+        _ => Err(Error::invariant(format!(
+            "vendor price {} has no lead time",
+            value_id(info.values().get("supplierinfo"), "supplierinfo")?
+        ))),
+    }
+}
+
 /// The vendor price of `product` for the order's vendor, quantity and unit at the deadline's
 /// date, through the product seller service under the order's company.
 async fn seller_for(
@@ -1347,18 +1392,7 @@ async fn price_of(
                 value_id(v.get("currency_id"), "currency_id")?,
                 value_amount(v.get("discount"), "discount")?,
                 Some(value_id(v.get("supplierinfo"), "supplierinfo")?),
-                // the reference's lead time is required with a default of 1 day
-                // : never guessed
-                match v.get("delay") {
-                    Some(Value::Int(days)) => *days,
-                    _ => {
-                        // the column is required, so no row reaches here without one
-                        return Err(Error::invariant(format!(
-                            "vendor price {} has no lead time",
-                            value_id(v.get("supplierinfo"), "supplierinfo")?
-                        )));
-                    }
-                },
+                lead_time(&info)?,
             )
         }
         None => {
@@ -1510,8 +1544,8 @@ async fn description(tx: &mut Transaction, product: &Records) -> Result<Option<A
 }
 
 /// Prices `line`, saved or still in a form, again from its product, quantity and unit after
-/// `change` of its order. A price or discount set by hand stays, a discount until the vendor
-/// changes; `discounted` when the caller gives the discount with the change.
+/// `change` of its order. A price, discount or arrival date set by hand stays, a discount until the
+/// vendor changes; `discounted` when the caller gives the discount with the change.
 async fn reprice_line(
     tx: &mut Transaction,
     line: &Records,
@@ -1551,12 +1585,14 @@ async fn reprice_line(
         );
     }
     if change.vendor || change.deadline {
-        let lead_days = crate::settings::days_to_purchase(tx, head.company).await?;
-        let days = delay.saturating_add(i64::from(lead_days));
-        vals.insert(
-            "date_planned".into(),
-            Cell::DateTime(planned_at(head.date_order, days)?),
-        );
+        let lead_days = i64::from(crate::settings::days_to_purchase(tx, head.company).await?);
+        if !hand_dated(tx, line, head, change.former, lead_days).await? {
+            let days = delay.saturating_add(lead_days);
+            vals.insert(
+                "date_planned".into(),
+                Cell::DateTime(planned_at(head.date_order, days)?),
+            );
+        }
     }
     if change.vendor {
         let record = env
@@ -2270,11 +2306,18 @@ pub(crate) async fn onchange_order_totals(
 pub(crate) async fn onchange_order_pricing(
     tx: &mut Transaction,
     order: &Records,
-    change: HeadChange,
+    mut change: HeadChange,
 ) -> Result<OnchangeResult> {
     let Some(head) = head_for_onchange(tx, order.env(), order).await? else {
         return Ok(OnchangeResult::none());
     };
+    let saved = order.origin();
+    if !saved.is_empty()
+        && let Some(former) = head_for_onchange(tx, order.env(), &saved).await?
+        && let Some(partner) = former.partner
+    {
+        change.former = Some((partner, former.date_order));
+    }
     let closed = matches!(
         order.cell(tx, "state").await?,
         Cell::Str(state) if matches!(state.as_ref(), "purchase" | "cancel")

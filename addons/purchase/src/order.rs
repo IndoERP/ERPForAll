@@ -614,9 +614,14 @@ impl PurchaseOrder {
             let mut changed = BTreeMap::new();
             for (id, [partner, currency, deadline]) in &after {
                 let [was_partner, was_currency, was_deadline] = &before[id];
+                let former = match (id_cell(Some(was_partner), "partner_id")?, was_deadline) {
+                    (Some(partner), Cell::DateTime(at)) => Some((partner, *at)),
+                    _ => None,
+                };
                 let change = HeadChange {
                     vendor: partner != was_partner,
                     deadline: deadline != was_deadline,
+                    former,
                 };
                 if change.vendor || change.deadline || currency != was_currency {
                     changed.insert(*id, change);
