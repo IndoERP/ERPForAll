@@ -259,7 +259,7 @@ impl Slip {
         rows: Vec<RawVals>,
         sup: Super,
     ) -> Result<Records> {
-        let created = sup.call(tx, this.as_records(), (rows,)).await?;
+        let created: Records = sup.call(tx, this.as_records(), (rows,)).await?;
         let mut groups = BTreeMap::<(i64, i32), BTreeSet<i64>>::new();
         for slip in created
             .read_with(
