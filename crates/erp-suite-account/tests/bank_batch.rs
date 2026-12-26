@@ -530,6 +530,7 @@ async fn settle_several_documents() {
     let one = posted_invoice(&mut tx, b, "out_invoice", b.customer, "300000", early).await;
     let two = posted_invoice(&mut tx, b, "out_invoice", b.customer, "200000", january).await;
     let part = transaction(&mut tx, rupiah, "400000", &[&one, &two], None).await;
+    let paid = transaction(&mut tx, rupiah, "100000", &[&two, &one], None).await;
     try_call(&part, &mut tx, "action_reconcile_line")
         .await
         .unwrap();
@@ -538,7 +539,6 @@ async fn settle_several_documents() {
         decimal(&two, &mut tx, "amount_residual").await,
         num("100000")
     );
-    let paid = transaction(&mut tx, rupiah, "100000", &[&two, &one], None).await;
     let settled = try_call(&paid, &mut tx, "action_reconcile_line")
         .await
         .unwrap_err();
@@ -583,6 +583,17 @@ async fn settle_several_documents() {
             .push(posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, amount, january).await);
     }
     let both: Vec<&Records> = foreign.iter().collect();
+    let mixed = transaction(&mut tx, rupiah, "1", &[&two, &foreign[0]], Some(charges)).await;
+    let currencies = try_call(&mixed, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap_err();
+    assert!(
+        currencies
+            .message()
+            .contains("currency of the bank journal"),
+        "{}",
+        currencies.message()
+    );
     let abroad = transaction(&mut tx, dollar, "148", &both, Some(charges)).await;
     try_call(&abroad, &mut tx, "action_reconcile_line")
         .await
@@ -591,12 +602,6 @@ async fn settle_several_documents() {
     assert_eq!(account_balance(&mut tx, dollars).await, num("2338400"));
     assert_eq!(account_balance(&mut tx, charges).await, num("41600"));
     assert_eq!(account_balance(&mut tx, r.loss).await, num("30000"));
-    let mixed = transaction(&mut tx, rupiah, "1", &[&two, &foreign[0]], Some(charges)).await;
-    assert!(
-        try_call(&mixed, &mut tx, "action_reconcile_line")
-            .await
-            .is_err()
-    );
     tx.rollback().await.unwrap();
     drop(orm);
     db.cleanup().await.unwrap();
