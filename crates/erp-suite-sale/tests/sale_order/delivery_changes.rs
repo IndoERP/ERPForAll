@@ -1377,6 +1377,18 @@ fn a_discount_goes_with_the_goods_that_were_sent_and_kept() {
             assert_eq!(text(&mut tx, &order, "invoice_status").await, "invoiced");
             nothing_to_bill(&mut tx, &order).await;
             tx.commit().await.unwrap();
+            drop(tx);
+
+            if returned == 0 {
+                // A replacement leaves both the invoiced goods and their discount unchanged.
+                let back = sale.take_back(sent, 1).await;
+                let replacement = sale.reverse(back, "action_exchange").await;
+                sale.ship(replacement).await;
+                let mut tx = sale.sales().await;
+                let order = sale.record(&tx, "sale.order", sale.order);
+                assert_eq!(text(&mut tx, &order, "invoice_status").await, "invoiced");
+                nothing_to_bill(&mut tx, &order).await;
+            }
         }
         sale.finish().await;
     });
