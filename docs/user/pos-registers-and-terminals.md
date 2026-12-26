@@ -45,6 +45,7 @@ Clicking **Point of Sale** opens **Point of Sale Dashboard** (`Point of Sale →
    * **Add Items**: Scan a product barcode or search by name/code in the catalog search bar, or click product tiles directly. Switch between **Product**, **Card**, and **Voucher** lookup modes beside the search input.
    * **Attach Customer, Member, or Promo Code**: In the right-hand cart panel, link a **Customer** or **Member** card and enter any **Promo code** to calculate applicable campaign discounts before payment.
    * **Hold or Clear Drafts**: Click **Hold Draft** to park a cart temporarily while serving the next shopper, or **Clear Cart** to reset an unpaid basket.
+   * **Quantities**: Enter at most as many decimals as **Product Unit** has under **Settings → Technical → Decimal Accuracy** (two unless you changed it).
 3. Click **Pay** to choose one or more payment methods, verify tendered amounts and change due, and finalize the receipt. Once committed, ERPForAll records the receipt, updates stock and accounting queues, and prints or displays the receipt summary.
 
 ![The Point of Sale web terminal pairs barcode/product lookup and catalog tiles with cart controls, member lookup, promo codes, and one-click payment.](../assets/user-manual/pos/pos-terminal.webp)

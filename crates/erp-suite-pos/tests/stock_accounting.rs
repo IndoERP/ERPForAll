@@ -504,6 +504,21 @@ async fn no_invoice(receipt: &Records, tx: &mut Transaction, partner: i64, reaso
     assert!(refusal.to_string().contains(reason), "{refusal}");
 }
 
+async fn too_fine(record: &Records, tx: &mut Transaction, method: &'static str, payload: &Json) {
+    let refusal = tx
+        .savepoint(async |tx| {
+            record
+                .call::<_, Value>(tx, method, (payload.to_string(),))
+                .await
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        refusal.to_string().contains("at most 2 decimals"),
+        "{refusal}"
+    );
+}
+
 async fn late_invoice() {
     let (db, orm) = support::demo().await;
     let application = support::application(&db, &orm).await;
@@ -540,18 +555,7 @@ async fn late_invoice() {
     assert_eq!(catalog["products"][0]["qty_decimals"], 2);
     let mut fine = cart("fine", "0.255");
     fine["payments"] = json!([]);
-    let refusal = tx
-        .savepoint(async |tx| {
-            shift
-                .call::<_, Value>(tx, "quote_v1", (fine.to_string(),))
-                .await
-        })
-        .await
-        .unwrap_err();
-    assert!(
-        refusal.to_string().contains("at most 2 decimals"),
-        "{refusal}"
-    );
+    too_fine(&shift, &mut tx, "quote_v1", &fine).await;
 
     // The customer asks for an invoice after paying.
     let receipt = sell(&shift, &mut tx, cash, cart("later", "2")).await;
@@ -601,6 +605,10 @@ async fn late_invoice() {
     no_invoice(&receipt, &mut tx, party, "already has").await;
 
     // A return of it is a credit note for the same customer.
+    let line = receipt.related(&mut tx, "line_ids").await.unwrap();
+    let fraction = json!({"key":"fraction","session_id":shift_id,"reason":"Changed plans",
+        "lines":[{"line_id":line.int().unwrap(),"qty":"0.255"}],"refund_method_id":cash,"payments":[]});
+    too_fine(&receipt, &mut tx, "refund_v1", &fraction).await;
     let (refund, paid_back) = return_one(&receipt, &mut tx, shift_id, cash, "later-1").await;
     drawer -= paid_back;
     let credit = refund

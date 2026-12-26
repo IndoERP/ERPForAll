@@ -24,6 +24,21 @@ describe("Stage 3 · Offline pricing parity with Rust engine", () => {
     expect(result.quote.promotion.applications).toHaveLength(1);
   });
 
+  test("a quantity with more decimals than its unit keeps is refused before the payment", () => {
+    const [first, ...others] = JAKARTA_CATALOG_FIXTURE.products;
+    const blockers = (qty: string, digits?: number) => quoteOffline(
+      applyCatalogDelta(null, {
+        ...JAKARTA_CATALOG_FIXTURE,
+        products: [{ ...first!, ...(digits === undefined ? {} : { qty_decimals: digits }) }, ...others],
+      }, 1000),
+      { key: "weight", lines: [{ key: "l1", product_id: 47, qty }], payments: [] },
+    ).blockers;
+    expect(blockers("0.255")).toEqual(["Enter the quantity of Kelas Seduh Kopi with at most 2 decimals."]);
+    expect(blockers("0.250")).toEqual([]);
+    expect(blockers("0.255", 3)).toEqual([]);
+    expect(blockers("1.5", 0)).toEqual(["Enter the quantity of Kelas Seduh Kopi with at most 0 decimals."]);
+  });
+
   test("applies quantity price tiers and catalog delta updates atomically", () => {
     const base = applyCatalogDelta(null, JAKARTA_CATALOG_FIXTURE, 1000);
     const tierQuote = quoteOffline(base, {

@@ -667,6 +667,10 @@ export function quoteOffline(catalog: StoredCatalog, cart: CartPayloadInput): Of
       throw new Error(`Product ${l.product_id} is missing from the offline catalog.`);
     }
     const qty = Decimal.parse(l.qty);
+    // A catalog from before this field existed comes from a unit with the shipped two decimals.
+    const digits = product.qty_decimals ?? 2;
+    if (qty.normalize().scale > digits)
+      blockers.push(`Enter the quantity of ${product.name} with at most ${digits} decimals.`);
     if (product.tracking === "lot" || product.tracking === "serial")
       blockers.push(`Verify the availability of ${product.name} online before accepting payment.`);
     const bundle = resolveBundle(product, qty, l.key, l.bundle);

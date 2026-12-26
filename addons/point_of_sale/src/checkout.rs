@@ -590,6 +590,7 @@ async fn refund(orig: &Records, tx: &mut Transaction, mut cart: J) -> Result<J> 
     let old: J = erp_sdk::serde_json::from_str(&text(orig.sudo(true).cell(tx, "pricing").await?)?)
         .map_err(|_| invalid("Invalid stored receipt."))?;
     let inc = Increment::new(decimal(&old["rounding"])?)?;
+    let digits = crate::operations::decimals(&env, tx, "Product Unit").await?;
     let mut rows = Vec::new();
     let mut seen = BTreeSet::new();
     let mut total = Decimal::ZERO;
@@ -610,6 +611,11 @@ async fn refund(orig: &Records, tx: &mut Transaction, mut cart: J) -> Result<J> 
         let prev = amount(line.cell(tx, "returned_qty").await?)?;
         let qty = positive(&req["qty"])?;
         let ordered = amount(line.cell(tx, "qty").await?)?;
+        if qty.normalize().scale() > digits && add(prev, qty)? != ordered {
+            return Err(invalid(format!(
+                "Enter a return quantity with at most {digits} decimals."
+            )));
+        }
         let k = text(line.cell(tx, "key").await?)?;
         let mut l = array(&old["lines"], 512)?
             .iter()

@@ -271,6 +271,8 @@ export interface CatalogProduct {
   readonly bundle_free_qty?: string;
   readonly bundle?: CatalogBundle;
   readonly tracking_required?: boolean;
+  /** Decimals that a quantity of this product may have. */
+  readonly qty_decimals?: number;
   readonly product_id: number;
   readonly name: string;
   readonly uom_id: number;
@@ -389,6 +391,9 @@ function decodeCatalogProduct(raw: unknown, label: string, requirePrices: boolea
     uom_id: asPositiveId(o["uom_id"], `${label}.uom_id`),
     storable: asBoolean(o["storable"], `${label}.storable`),
     ...(tracking === undefined ? {} : { tracking }),
+    ...(o["qty_decimals"] === undefined
+      ? {}
+      : { qty_decimals: asNonNegativeInt(o["qty_decimals"], `${label}.qty_decimals`) }),
     tax_ids: taxIds,
     taxes,
     barcode: asOptionalString(o["barcode"], `${label}.barcode`, 128),
