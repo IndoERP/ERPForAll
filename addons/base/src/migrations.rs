@@ -752,3 +752,15 @@ async fn tax_rates_expire(tx: &mut Transaction, _from: &SemverVersion) -> Result
     tx.invalidate_model("res.currency.rate.type", Some(&["validity_days"]))
         .await
 }
+
+/// Users made before 1.39 have no contact, and without one they cannot write a message. At the end,
+/// because creating a contact needs the columns that the other addons add to it.
+#[erp_sdk::migration(addon = "base", version = "1.39", stage = end)]
+async fn give_users_contacts(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
+    let users = tx
+        .env()
+        .records("res.users")?
+        .search(tx, &Domain::TRUE)
+        .await?;
+    crate::res_users_partner::give_contacts(&users, tx).await
+}

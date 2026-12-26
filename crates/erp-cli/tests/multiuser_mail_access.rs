@@ -208,6 +208,87 @@ fn message_sharing_does_not_grant_access_to_the_entire_thread() {
     });
 }
 
+/// Settings names no contact for a new user, and a message needs its author's contact.
+#[test]
+fn a_user_made_in_settings_can_post_schedule_and_open_discuss() {
+    run(|f| {
+        let company = f.user(Subject::A).company;
+        let writer = f.provision(multiuser_fixture::UserSpec {
+            login: "new-writer",
+            company,
+            companies: vec![company],
+            groups: vec![f.group("group_user")],
+        });
+        let customer = success(&f.rpc(
+            Subject::Admin,
+            "res.partner",
+            "create",
+            json!({"vals_list":[{"name":"Customer"}]}),
+        ))[0]
+            .clone();
+        let now = erp_fields::DateTime::now().micros();
+        let tomorrow = erp_fields::DateTime::from_micros(now + 86_400_000_000).to_string();
+        let calls = [
+            (
+                "res.partner",
+                "thread_post",
+                json!({"ids":[customer],"post":{"body":"Called back"}}),
+            ),
+            (
+                "mail.scheduled.message",
+                "schedule_message",
+                json!({"model":"res.users","record_id":writer.id,"body":"Later","at":tomorrow}),
+            ),
+            (
+                "mail.store",
+                "store_fetch",
+                json!({"wire":1,"topics":[{"name":"messaging.self"}]}),
+            ),
+        ];
+        let port = f.native.port;
+        let read = |model: &str, id: &serde_json::Value, field: &str| {
+            let rows = success(&f.rpc(
+                Subject::Admin,
+                model,
+                "read",
+                json!({"ids":[id],"fields":[field]}),
+            ));
+            rows[0][field].clone()
+        };
+        let answers = calls
+            .clone()
+            .map(|(model, method, body)| success(&writer.rpc_on(port, model, method, body)));
+        let contact = json!(multiuser_mail::relation(&read(
+            "res.users",
+            &json!(writer.id),
+            "partner_id"
+        )));
+        assert_eq!(read("res.partner", &contact, "name"), "new-writer");
+        for (model, id) in [
+            ("mail.message", &answers[0]["message_id"]),
+            ("mail.scheduled.message", &answers[1]),
+        ] {
+            let author = read(model, id, "author_id");
+            assert_eq!(json!(multiuser_mail::relation(&author)), contact, "{model}");
+        }
+        // an administrator can still take the contact away, and then the answer says what to do
+        success(&f.rpc(
+            Subject::Admin,
+            "res.users",
+            "write",
+            json!({"ids":[writer.id],"vals":{"partner_id":null}}),
+        ));
+        for (model, method, body) in calls {
+            error(
+                &writer.rpc_on(port, model, method, body),
+                422,
+                "erp.exceptions.UserError",
+                "Your user has no contact, and a message needs the contact of its author. Ask an administrator to give your user one.",
+            );
+        }
+    });
+}
+
 #[test]
 fn follower_rows_and_thread_panels_follow_their_stated_access_contracts() {
     run(|f| {

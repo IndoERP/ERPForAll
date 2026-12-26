@@ -47,7 +47,7 @@ You can open configuration settings from the **Settings** app or directly via **
 
 From the **Settings** top menu, open **Users & Companies**:
 
-1. **Users** (**Settings → Users & Companies → Users**): Create internal users, assign allowed companies, set default company, and configure per-application access roles (for example, Accounting Read-Only vs Accountant, Purchase User vs Administrator, HR User vs Officer).
+1. **Users** (**Settings → Users & Companies → Users**): Create internal users, assign allowed companies, set default company, and configure per-application access roles (for example, Accounting Read-Only vs Accountant, Purchase User vs Administrator, HR User vs Officer). Each new user also gets a contact with their name and email address, which is shown as the author of their messages.
 2. **Companies** (**Settings → Users & Companies → Companies**): Maintain legal name, currency, address, tax ID, logo, and parent/subsidiary hierarchy for multi-company setups.
 3. **Groups** (**Settings → Users & Companies → Groups**): Review or audit feature-level permission groups (such as Lot and Serial Tracking, Budgeting & AVC, or Group Consolidation).
 4. **Personal Preferences, Identity Confirmation & Password Changes**:

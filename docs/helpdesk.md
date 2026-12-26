@@ -31,18 +31,16 @@ of its company can submit tickets to it. They need no Helpdesk role: **Helpdesk 
 appears in their menu while the company has such a team. **Accept portal tickets** stays a separate
 choice, so customers and employees each see only the teams meant for them.
 
-The employee is the ticket's **Reporter**. A user without a contact gets one with the first ticket,
-with the user's name and email address. Employees see the tickets they report, with the public
+The employee is the ticket's **Reporter**. Employees see the tickets they report, with the public
 conversation and its files. Internal notes, the agents' lists and other people's tickets stay closed
 to them. An employee's reply carries their name, an agent's reads **Support**.
 
 To let a colleague take part, an agent adds them under **Shared with** on the ticket. The colleague
 finds it in **My Support Tickets** and can answer it. Reopening and rating stay with the reporter, who
-alone gets the answers by email. The list offers internal users who have a contact, so someone without
-one submits a ticket of their own first. Someone who left must be removed before the list accepts
-another change. The ticket's history keeps every change of the list. Following a ticket in the chatter
-gives no access to this screen. On a ticket with named portal contacts, only those contacts have
-access, so list the reporter too.
+alone gets the answers by email. The list offers the active internal users. Someone who left must be
+removed before the list accepts another change. The ticket's history keeps every change of the list.
+Following a ticket in the chatter gives no access to this screen. On a ticket with named portal
+contacts, only those contacts have access, so list the reporter too.
 
 Turning the option off stops new tickets and closes the team's shared tickets to the colleagues. The
 reporters keep theirs. The menu entry goes away with the company's last such team: from then on,

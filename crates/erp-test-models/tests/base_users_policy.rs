@@ -17,7 +17,7 @@ use std::sync::Arc;
 use company_rows_support::UserKind::Internal;
 use company_rows_support::fixture_user;
 use erp_orm::{Orm, PolicyProvider, UserId};
-use erp_sdk::{Error, ErrorKind, Transaction, Value};
+use erp_sdk::{Error, ErrorKind, Operation, Transaction, Value};
 use erp_security::resolver::Resolver;
 use erp_security::source::PolicySource;
 use erp_testkit::Harness;
@@ -471,5 +471,49 @@ async fn audit_group_selection_refreshes_database_membership() {
     tx.rollback().await.unwrap();
     drop(client);
     drop(orm);
+    h.cleanup().await.unwrap();
+}
+
+/// Whoever may make a user need not hold rights on contacts. The user still gets a contact, and
+/// contacts stay closed to whoever made the user.
+#[tokio::test]
+async fn a_user_made_without_rights_on_contacts_gets_a_contact() {
+    let h = harness().await;
+    let client = connect(&h).await;
+    let internal = group(&client, "Internal User", "base.group_user").await;
+    let system = group(&client, "Administrator", "base.group_system").await;
+    let users_model = model(&client, "res.users", "User").await;
+    let groups_model = model(&client, "res.groups", "Access Groups").await;
+    let companies = model(&client, "res.company", "Companies").await;
+    company_rows_support::insert_generated(&client, h.registry(), &["res.users"]).await;
+    access(&client, "make users", users_model, system, "crud", None).await;
+    access(&client, "read groups", groups_model, system, "r", None).await;
+    access(&client, "read companies", companies, system, "r", None).await;
+    let company = company_rows_support::fixture_company(&client).await;
+    let maker = fixture_user(&client, "maker", &[internal, system], Internal, company).await;
+    let orm = production_orm(&h).await;
+
+    let mut tx = begin(&orm, maker).await;
+    let made = create(
+        &mut tx,
+        "res.users",
+        &[
+            ("name", s("New")),
+            ("login", s("new")),
+            ("group_ids", set_cmd(&[internal])),
+        ],
+    )
+    .await;
+    let contacts = tx.env().records("res.partner").unwrap();
+    for op in [Operation::Read, Operation::Create] {
+        let refused = contacts.check_access(&mut tx, op).await.unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Access, "{refused}");
+    }
+    tx.commit().await.unwrap();
+    drop(tx);
+    let sql = "SELECT count(*) FROM res_users u JOIN res_partner p ON p.id = u.partner_id \
+               WHERE u.id = $1 AND p.name = 'New'";
+    assert_eq!(one(&client, sql, &[&made]).await, 1);
+    drop(client);
     h.cleanup().await.unwrap();
 }
