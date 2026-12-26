@@ -1917,18 +1917,20 @@ async fn a_partner_rule_assigns_the_income_or_expense_in_its_company_only() {
     env.records("account.analytic.distribution.model").unwrap()
         .create(&mut tx, vec![rule]).await.unwrap();
 
-    for (kind, tax, expected) in [
-        ("out_invoice", b.sale_tax, "1000"),
-        ("in_invoice", b.purchase_tax, "-1000"),
+    for (kind, tax, qty, expected, units) in [
+        ("out_invoice", b.sale_tax, "2", "1000", "2"),
+        ("in_invoice", b.purchase_tax, "2", "-1000", "2"),
+        ("out_refund", b.sale_tax, "1", "-500", "-1"),
+        ("in_refund", b.purchase_tax, "1", "500", "-1"),
     ] {
-        let line = product_line("2", "500", "0", &[tax]);
+        let line = product_line(qty, "500", "0", &[tax]);
         let entry = moves(&tx, b.company).create(
             &mut tx, vec![invoice(kind, b.customer, vec![line])],
         ).await.unwrap();
         entry.call::<(), ()>(&mut tx, "action_post", ()).await.unwrap();
         tx.flush().await.unwrap();
         let facts = tx.query(
-            "SELECT l.display_type::text, l.analytic_account_id, f.amount
+            "SELECT l.display_type::text, l.analytic_account_id, f.amount, f.unit_amount
              FROM account_move_line l LEFT JOIN account_analytic_line f ON f.move_line_id=l.id
              WHERE l.move_id=$1 AND (l.analytic_account_id IS NOT NULL OR f.id IS NOT NULL)",
             &[&entry.int().unwrap()],
@@ -1937,6 +1939,7 @@ async fn a_partner_rule_assigns_the_income_or_expense_in_its_company_only() {
         assert_eq!(facts[0].get::<_,String>(0), "product");
         assert_eq!(facts[0].get::<_,i64>(1), center);
         assert_eq!(facts[0].get::<_,Decimal>(2), d(expected));
+        assert_eq!(facts[0].get::<_,Decimal>(3), d(units));
     }
 
     let child = branch(&mut tx, "Service branch", b.company).await;

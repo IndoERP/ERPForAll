@@ -826,7 +826,8 @@ async fn create_analytic_lines_for_moves(
         parse_distribution, snapshot, split_amount, split_currency,
     };
     let clean = strip_default_context(env);
-    let rows=tx.query(&format!("SELECT l.id,l.account_id,COALESCE(l.name,m.name,'Journal Item'),l.date,l.partner_id,-l.balance,COALESCE(l.quantity,0),m.name,
+    let rows=tx.query(&format!("SELECT l.id,l.account_id,COALESCE(l.name,m.name,'Journal Item'),l.date,l.partner_id,-l.balance,
+       CASE WHEN m.move_type IN ('in_refund','out_refund') THEN -COALESCE(l.quantity,0) ELSE COALESCE(l.quantity,0) END,m.name,
        l.analytic_distribution,l.analytic_account_id,cur.rounding,original.id
        FROM account_move_line l JOIN account_move m ON m.id=l.move_id JOIN res_company c ON c.id=l.company_id JOIN res_currency cur ON cur.id=c.currency_id {exact}
        WHERE l.move_id=ANY($1::int8[])
