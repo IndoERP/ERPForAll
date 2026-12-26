@@ -351,6 +351,7 @@ pub struct PosOrder {
     pub settlement_session_id: Option<RecId>,
     #[field(
         selection,
+        selection = [("scheduled", "Scheduled"), ("open", "Open"), ("closed", "Closed")],
         related = "settlement_session_id.state",
         string = "Settlement shift status"
     )]
