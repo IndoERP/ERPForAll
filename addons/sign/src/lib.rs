@@ -67,10 +67,20 @@ pub struct SealedPdf {
 }
 
 /// Operator-selected profile is versioned and frozen into each request on send.
+///
+/// A `Validation` error is a refusal of the PDF or of a value: trying again gives the same
+/// answer. Every other error means that the signing service could not answer.
 pub trait Sealer: Send + Sync {
     fn profile(&self, company: i64) -> Result<String>;
 
-    fn validate<'a>(&'a self, pdf: Vec<u8>, fields: Vec<Placement>) -> BoxFuture<'a, Result<()>>;
+    /// Stamp the PDF without sealing it, with `marks` and with a sample value in every one of
+    /// `fields`, so that nothing is accepted that `seal` refuses later.
+    fn validate<'a>(
+        &'a self,
+        pdf: Vec<u8>,
+        fields: Vec<Placement>,
+        marks: Vec<Mark>,
+    ) -> BoxFuture<'a, Result<()>>;
 
     fn seal<'a>(
         &'a self,
