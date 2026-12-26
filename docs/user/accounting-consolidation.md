@@ -66,7 +66,7 @@ When your organization operates a holding company and one or more subsidiaries�
 <a id="review-consolidated-statements"></a>
 ## Reviewing Consolidated Reports and the IC Matrix
 
-Open **Accounting → More → Consolidation** to review group-level outputs. The first line of each report names the run that it shows, with its group, period and status. Of several runs that fit the chosen period, the report takes the one that ends last, then the longest, and a locked run before one in review.
+Open **Accounting → More → Consolidation** to review group-level outputs. The first line of each report names the run that it shows, with its group, period and status. Of several runs that fit the chosen period, the report takes the one that ends last, then the longest, and a locked run before one in review. When two groups have exactly the same companies, their runs count together and only one of them is shown, on a tie the newest.
 
 * **Consolidated Balance Sheet**: Presents group financial position after FX translation, IC eliminations, and NCI allocation.
 * **Consolidated Profit & Loss**: Presents group revenues, expenses, and net profit attributable to parent and non-controlling interests.
