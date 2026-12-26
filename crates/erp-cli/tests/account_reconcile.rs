@@ -1150,6 +1150,10 @@ async fn exchange_unmatch_body() {
         let receipt = posted_foreign_receipt(&mut tx, b, r.usd, "1000", d(2024, 2, 10)).await;
         pairs.push((invoice.ids(), receipt.ids()));
     }
+    tx.commit().await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let system = xml_id(&mut tx, "base", "group_system").await;
     user(&mut tx, "exchange-admin", b.company, &[system]).await;
     let accounting = xml_id(&mut tx, "account", "group_account_user").await;
