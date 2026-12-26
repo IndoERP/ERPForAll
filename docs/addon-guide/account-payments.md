@@ -85,8 +85,8 @@ computation, the chosen journal, and the chosen method line while it is a line o
 
 `action_create_payments()` asks the write right on the dialog row and locks it, reads the documents after the
 caller's read check, refuses by name what cannot be paid
-together (not an invoice, bill or credit note; not confirmed; blocked; nothing left to pay; another currency than the
-company's; an amount due on several receivable or payable accounts; several companies; customer and vendor documents
+together (not an invoice, bill or credit note; not confirmed; blocked; nothing left to pay; documents in different
+currencies; an amount due on several receivable or payable accounts; several companies; customer and vendor documents
 mixed; documents that cancel each other out; an amount of zero or less; an amount due that changed since the dialog
 opened; a changed amount when several payments would be made; a journal of neither the documents' company nor one of
 its parents; a payment method of the other direction), then creates the payments in the documents' company, each with
@@ -94,8 +94,13 @@ the chosen method line, through
 `account.payment.create` with the caller's rights, posts them with `post_payments` and matches each payment's
 counterpart item with the documents' open items through `reconcile_lines`. With `group_payment` (the default) there is
 one payment per commercial partner and account; without it, one payment per document for its own amount due. When there
-is one payment it carries the entered amount. The dialog row is deleted with the registration, so a second call finds
+is one payment it carries the entered amount. When that is less than the amount due, **Mark as fully paid** posts the
+rest to the chosen account and matches that entry too. The dialog row is deleted with the registration, so a second call finds
 it gone (`Missing`) and registers nothing. The dialog closes with a notification naming the payments.
+
+Documents in a foreign currency are paid in that currency. The payment is converted at the rate that is valid
+on the payment date. The matching posts the
+[exchange difference](account-reconciliation.md#exchange-differences) with the document.
 
 <a id="rights"></a>
 ## Rights
@@ -106,8 +111,6 @@ reconciliation services ask `account.group_account_user`); records are isolated 
 <a id="not-built-yet"></a>
 ## Not built yet
 
-Payments in another currency are posted (the items are converted at the payment date) but cannot be matched yet;
-duplicate detection, the receipt report, check printing, online providers, withholding lines, internal transfers,
-reversal of a confirmed payment come with their slices. The Register Payment dialog does not yet pay documents in
-other currencies, write off a difference, split installments, apply early-payment discounts or propose the partner's
-preferred method line.
+Duplicate detection, the receipt report, check printing, online providers, withholding lines, internal transfers and
+the reversal of a confirmed payment come with their slices. The Register Payment dialog does not yet split
+installments, apply early-payment discounts or propose the partner's preferred method line.

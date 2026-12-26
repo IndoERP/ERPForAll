@@ -244,6 +244,142 @@ async fn grouped_body() {
 }
 
 #[test]
+fn a_dollar_document_is_paid_in_full_whatever_the_rate_of_the_payment() {
+    big_stack(exchange_body);
+}
+
+async fn exchange_body() {
+    let (db, orm) = install().await;
+    let (january, february, march) = (d(2024, 1, 10), d(2024, 2, 10), d(2024, 3, 10));
+    let (mut tx, r) = rupiah_books(
+        &orm,
+        &[
+            (d(2024, 1, 1), "16000"),
+            (d(2024, 1, 31), "15500"),
+            (d(2024, 2, 29), "16500"),
+        ],
+    )
+    .await;
+    let b = &r.books;
+    bank_journal(&mut tx, b.company, "BNK9").await;
+    let on = |day: Date| RawVals::new().set_cell("payment_date", Cell::Date(day));
+    let (mut loss, mut gain) = (Decimal::ZERO, Decimal::ZERO);
+    for (move_type, control, day, change) in [
+        ("out_invoice", b.receivable, february, "500000"),
+        ("out_invoice", b.receivable, march, "-500000"),
+        ("in_invoice", b.payable, february, "-500000"),
+        ("in_invoice", b.payable, march, "500000"),
+    ] {
+        let document = posted_foreign_invoice(&mut tx, b, move_type, r.usd, "1000", january).await;
+        let paying = dialog(&mut tx, b.company, &[&document], on(day)).await;
+        assert_eq!(decimal(&paying, &mut tx, "amount_due").await, num("1000"));
+        pay(&paying, &mut tx).await.unwrap();
+        assert_eq!(string(&document, &mut tx, "payment_state").await, "paid");
+        assert_eq!(
+            decimal(&document, &mut tx, "amount_residual").await,
+            num("0")
+        );
+        let change = num(change);
+        if change > Decimal::ZERO {
+            loss += change;
+        } else {
+            gain += change;
+        }
+        assert_eq!(account_balance(&mut tx, r.loss).await, loss, "{move_type}");
+        assert_eq!(account_balance(&mut tx, r.gain).await, gain, "{move_type}");
+        assert_eq!(account_balance(&mut tx, control).await, num("0"));
+        assert_eq!(unsettled_items(&mut tx, control).await, 0, "{move_type}");
+        let entry = exchange_entries(&mut tx, &document).await;
+        assert_eq!(entry.len(), 1);
+        assert_eq!(string(&entry, &mut tx, "state").await, "posted");
+        assert_eq!(entry.cell(&mut tx, "date").await.unwrap(), Cell::Date(day));
+        assert_eq!(
+            entry.cell(&mut tx, "journal_id").await.unwrap(),
+            Cell::Id(r.journal)
+        );
+    }
+
+    // a part payment leaves the unpaid dollars due, at the rate of the invoice
+    let invoice = posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, "1000", january).await;
+    let part = dialog(
+        &mut tx,
+        b.company,
+        &[&invoice],
+        on(february).set_cell("amount", Cell::Decimal(num("500"))),
+    )
+    .await;
+    pay(&part, &mut tx).await.unwrap();
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "partial");
+    assert_eq!(
+        decimal(&invoice, &mut tx, "amount_residual").await,
+        num("500")
+    );
+    let item = items_on(&mut tx, &[&invoice], b.receivable).await;
+    assert_eq!(
+        decimal(&item, &mut tx, "amount_residual").await,
+        num("8000000")
+    );
+    loss += num("250000");
+    assert_eq!(account_balance(&mut tx, r.loss).await, loss);
+    let rest = dialog(&mut tx, b.company, &[&invoice], on(march)).await;
+    assert_eq!(decimal(&rest, &mut tx, "amount_due").await, num("500"));
+    pay(&rest, &mut tx).await.unwrap();
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+    gain -= num("250000");
+    assert_eq!(account_balance(&mut tx, r.gain).await, gain);
+    assert_eq!(unsettled_items(&mut tx, b.receivable).await, 0);
+
+    // one payment of two invoices
+    let first = posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, "300", january).await;
+    let second = posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, "700", january).await;
+    let both = dialog(&mut tx, b.company, &[&first, &second], on(february)).await;
+    pay(&both, &mut tx).await.unwrap();
+    for invoice in [&first, &second] {
+        assert_eq!(string(invoice, &mut tx, "payment_state").await, "paid");
+    }
+    loss += num("500000");
+    assert_eq!(account_balance(&mut tx, r.loss).await, loss);
+    assert_eq!(unsettled_items(&mut tx, b.receivable).await, 0);
+
+    // without the settings nothing is paid, and the message names them
+    let invoice = posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, "1000", january).await;
+    let made = all_payments(&mut tx, b.company).await.len();
+    tx.env()
+        .records("res.company")
+        .unwrap()
+        .browse([b.company])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("currency_exchange_journal_id", Cell::Null)
+                .set_cell("expense_currency_exchange_account_id", Cell::Null),
+        )
+        .await
+        .unwrap();
+    let refused = dialog(&mut tx, b.company, &[&invoice], on(february)).await;
+    let error = pay(&refused, &mut tx).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::UserError, "{}", error.message());
+    for word in [
+        "Exchange difference journal",
+        "Exchange loss account",
+        "Rupiah company",
+    ] {
+        assert!(error.message().contains(word), "{}", error.message());
+    }
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "not_paid");
+    assert_eq!(all_payments(&mut tx, b.company).await.len(), made);
+    // at the rate of the invoice there is no difference, so nothing is missing
+    let same = dialog(&mut tx, b.company, &[&invoice], on(january)).await;
+    pay(&same, &mut tx).await.unwrap();
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+    assert!(exchange_entries(&mut tx, &invoice).await.is_empty());
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+#[test]
 fn without_grouping_every_bill_gets_its_own_payment() {
     big_stack(separate_body);
 }

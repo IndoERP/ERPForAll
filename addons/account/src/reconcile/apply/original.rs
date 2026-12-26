@@ -355,7 +355,8 @@ async fn restore(tx: &mut Transaction, records: &Records, rows: &[Issued<'_>]) -
         let debit_amounts: Vec<_> = pending.iter().map(|r| r.debit_amount).collect();
         let credit_amounts: Vec<_> = pending.iter().map(|r| r.credit_amount).collect();
         let ends =
-            insert_exact_matches(tx, &ds, &cs, &amounts, &debit_amounts, &credit_amounts).await?;
+            insert_exact_matches(tx, &ds, &cs, &amounts, &debit_amounts, &credit_amounts, &[])
+                .await?;
         let updated = closure(tx, &ends).await?;
         settle(tx, &updated, false).await?;
         let moves = sorted(ends.iter().map(|i| items[i].move_id).collect());

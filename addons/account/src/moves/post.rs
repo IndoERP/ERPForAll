@@ -159,6 +159,7 @@ impl AccountMove {
                 .call(tx, "_prepare_order_advances", (true,))
                 .await?;
         }
+        crate::reconcile::refuse_exchange_entries(tx, &this.ids()).await?;
         crate::asset::history::protect_original_moves(tx, &this.ids()).await
     }
 

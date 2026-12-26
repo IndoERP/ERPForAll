@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-#![allow(clippy::unwrap_used, reason = "integration fixture")]
+#![allow(clippy::unwrap_used, clippy::panic, reason = "integration fixture")]
 use erp_sdk::prelude::*;
+#[path = "../../erp-cli/tests/support/accounting.rs"]
+mod accounting;
 #[allow(dead_code, reason = "Only the common ledger fixture is used here.")]
 mod history_fixture;
 #[allow(dead_code, reason = "Only the large-stack runner is used here.")]
@@ -20,6 +22,127 @@ fn a_foreign_deposit_checks_both_currency_amounts_and_matches_distinct_clearing_
 #[test]
 fn a_lock_date_of_the_parent_company_keeps_a_branch_statement_posted() {
     installed::big_stack(reopen_a_branch_statement);
+}
+
+#[test]
+fn a_bank_line_settles_a_dollar_invoice_and_books_the_exchange_difference() {
+    accounting::big_stack(match_dollar_invoices);
+}
+
+async fn match_dollar_invoices() {
+    use accounting::*;
+    let (db, orm) = install().await;
+    let (mut tx, r) = rupiah_books(
+        &orm,
+        &[
+            (d(2024, 1, 1), "16000"),
+            (d(2024, 1, 31), "15800"),
+            (d(2024, 2, 29), "16200"),
+        ],
+    )
+    .await;
+    let b = &r.books;
+    let mut banks = Vec::new();
+    for (code, currency) in [("USDB", Some(r.usd)), ("IDRB", None)] {
+        let cash = account(&mut tx, b.company, &format!("10{code}"), "asset_cash").await;
+        let mut vals = RawVals::new()
+            .set_cell("name", text(code))
+            .set_cell("code", text(code))
+            .set_cell("type", text("bank"))
+            .set_cell("company_id", Cell::Id(b.company))
+            .set_cell("default_account_id", Cell::Id(cash));
+        if let Some(currency) = currency {
+            vals.insert("currency_id".into(), Cell::Id(currency));
+        }
+        let env = tx.env().with_company(b.company).unwrap();
+        banks.push(create(&mut tx, &env, "account.journal", vals).await);
+    }
+    let statement_line = async |tx: &mut Transaction, bank: i64, day, amount: &str, invoice| {
+        let env = tx.env().with_company(b.company).unwrap();
+        let id = create(
+            tx,
+            &env,
+            "account.bank.statement.line",
+            RawVals::new()
+                .set_cell("journal_id", Cell::Id(bank))
+                .set_cell("date", Cell::Date(day))
+                .set_cell("payment_ref", text("Transfer"))
+                .set_cell("amount", Cell::Decimal(num(amount)))
+                .set_cell("matched_move_id", Cell::Id(invoice)),
+        )
+        .await;
+        env.records("account.bank.statement.line")
+            .unwrap()
+            .browse([id])
+            .unwrap()
+    };
+    let (mut loss, mut gain) = (Decimal::ZERO, Decimal::ZERO);
+    for (bank, invoiced, day, amount, change) in [
+        (0, d(2024, 1, 10), d(2024, 2, 10), "1000", "200000"),
+        (0, d(2024, 1, 10), d(2024, 3, 10), "1000", "-200000"),
+        (1, d(2024, 1, 10), d(2024, 2, 10), "15800000", "200000"),
+    ] {
+        let invoice =
+            posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, "1000", invoiced).await;
+        let line = statement_line(&mut tx, banks[bank], day, amount, invoice.ids()[0]).await;
+        line.call::<_, ()>(&mut tx, "action_reconcile_line", ())
+            .await
+            .unwrap();
+        assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+        assert_eq!(
+            decimal(&invoice, &mut tx, "amount_residual").await,
+            Decimal::ZERO
+        );
+        assert_eq!(
+            line.cell(&mut tx, "is_reconciled").await.unwrap(),
+            Cell::Bool(true)
+        );
+        let change = num(change);
+        if change > Decimal::ZERO {
+            loss += change;
+        } else {
+            gain += change;
+        }
+        assert_eq!(account_balance(&mut tx, r.loss).await, loss, "{day}");
+        assert_eq!(account_balance(&mut tx, r.gain).await, gain, "{day}");
+        assert_eq!(
+            unsettled_items(&mut tx, b.receivable).await,
+            0,
+            "neither the invoice nor the bank entry keeps an open item"
+        );
+        assert_eq!(
+            exchange_entries(&mut tx, &invoice).await.len(),
+            usize::from(!change.is_zero())
+        );
+    }
+
+    let env = tx.env().with_company(b.company).unwrap();
+    env.records("res.company")
+        .unwrap()
+        .browse([b.company])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("income_currency_exchange_account_id", Cell::Null),
+        )
+        .await
+        .unwrap();
+    let january = d(2024, 1, 10);
+    let invoice = posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, "1000", january).await;
+    let line = statement_line(&mut tx, banks[0], d(2024, 3, 10), "1000", invoice.ids()[0]).await;
+    let error = try_call(&line, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap_err();
+    assert!(
+        error.message().contains("Exchange gain account"),
+        "{}",
+        error.message()
+    );
+    assert_eq!(line.cell(&mut tx, "move_id").await.unwrap(), Cell::Null);
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "not_paid");
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
 }
 
 async fn reopen_a_branch_statement() {

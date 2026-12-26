@@ -4,16 +4,19 @@
 //! matches and settlements by id), set-based statements, and the invoice status written in the same
 //! unit by one function ([`refresh_moves`], "Payment and invoice state").
 
+pub(super) mod exchange;
 pub(super) mod issued_full;
 pub(super) mod original;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use erp_sdk::Operation;
 use erp_sdk::prelude::*;
 
 use super::RECONCILER_GROUP;
-use super::plan::{self, Open, Pair, Settlement};
+use super::plan::{self, Open, Pair, Rates, Settlement};
+use crate::moves::{Conversion, convert_amounts};
 
 /// The most journal items one interactive reconciliation may reach through its matches (
 /// D5 interactive ceiling; a safety limit, not a setting).
@@ -94,6 +97,10 @@ impl Item {
 
     fn component(&self) -> Option<i64> {
         self.open.map(|(_, _, component)| component)
+    }
+
+    fn is_foreign(&self) -> bool {
+        self.currency != self.company_currency
     }
 
     fn entry(&self) -> String {
@@ -305,14 +312,17 @@ async fn hold(tx: &mut Transaction, graph: &Graph) -> Result<()> {
 /// Matches the debit and credit items of `lines` with each other as far as they offset
 /// (`reconcile`): matches are created, residuals
 /// lowered by their amounts, components relabelled, settled components get their settlement, and the
-/// invoices among the entries get their amount due and payment status.
+/// invoices among the entries get their amount due and payment status. Items in one foreign currency
+/// offset each other in that currency, and each match posts its exchange difference
+/// ([`exchange::book`]).
 ///
 /// # Errors
 ///
 /// `Access` without [`RECONCILER_GROUP`] or write access to the items; `UserError` naming what
 /// cannot be matched (a settled item and the entry that settles it, a draft or cancelled entry,
-/// different accounts or root companies, an account without reconciliation, another currency than
-/// the company's); `Conflict` or a serialization failure when a concurrent unit changed the items.
+/// different accounts or root companies, an account without reconciliation, two foreign
+/// currencies) or the exchange settings the company lacks; the posting refusals of the exchange
+/// entry; `Conflict` or a serialization failure when a concurrent unit changed the items.
 pub async fn reconcile_lines(tx: &mut Transaction, lines: &Records) -> Result<()> {
     if lines.is_empty() {
         return Ok(());
@@ -327,23 +337,27 @@ pub async fn reconcile_lines(tx: &mut Transaction, lines: &Records) -> Result<()
         let all: Vec<i64> = graph.lines.iter().copied().collect();
         let items = read_items(tx, &all).await?;
         let chosen = admit(tx, &env, &ids, &items, &graph).await?;
+        let rates = rates(tx, &env, &chosen).await?;
         let pairs = plan::pair(
             chosen
                 .iter()
                 .map(|item| Open {
                     id: item.id,
                     residual: item.residual(),
+                    foreign: item.is_foreign().then(|| item.residual_currency()),
+                    date: item.date,
                     due: item.due.unwrap_or(item.date),
                     amount_currency: item.amount_currency,
                     balance: item.balance,
                     partner: item.partner,
                 })
                 .collect(),
-        );
+            &rates,
+        )?;
         if pairs.is_empty() {
             return Ok(());
         }
-        let endpoints = insert_matches(tx, &pairs, &items).await?;
+        let endpoints = insert_matches(tx, &env, &pairs, &items).await?;
         let graph = closure(tx, &endpoints).await?;
         settle(tx, &graph, true).await?;
         let moves: Vec<i64> = sorted(
@@ -472,7 +486,7 @@ async fn admit<'a>(
     }
     let foreign_currencies: BTreeSet<i64> = chosen
         .iter()
-        .filter(|i| i.currency != i.company_currency)
+        .filter(|i| i.is_foreign())
         .map(|i| i.currency)
         .collect();
     if foreign_currencies.len() > 1 {
@@ -483,37 +497,45 @@ async fn admit<'a>(
     Ok(chosen)
 }
 
-/// Pure exact-decimal computation of the currency amount settled on one side of a partial match.
-/// When the line is in company currency, returns `matched_company`. When in foreign currency,
-/// settles the full remaining currency residual if `matched_company >= remaining_company.abs()`,
-/// otherwise allocates proportionally rounded to `scale` decimal places.
-pub fn settled_currency_amount(
-    matched_company: Decimal,
-    remaining_company: Decimal,
-    remaining_currency: Decimal,
-    same_as_company_currency: bool,
-    scale: u32,
-) -> Decimal {
-    if same_as_company_currency {
-        return matched_company;
+/// The roundings of the one foreign currency among `chosen` and of the company currency, and what
+/// each foreign item is worth on the date of every later item in the company currency. Reads
+/// nothing when all items are in the company currency.
+async fn rates(tx: &mut Transaction, env: &Env, chosen: &[&Item]) -> Result<Rates> {
+    let foreign: Vec<&Item> = chosen.iter().copied().filter(|i| i.is_foreign()).collect();
+    let Some(first) = foreign.first() else {
+        return Ok(Rates::default());
+    };
+    let currency = |id: i64| {
+        RecId::from_real(id).ok_or_else(|| Error::invariant(format!("Invalid currency id {id}.")))
+    };
+    let (home, own) = (currency(first.company_currency)?, currency(first.currency)?);
+    let table = erp_addon_base::money::RoundingTable::load(env, tx, &[home, own]).await?;
+    let days: BTreeSet<Date> = chosen
+        .iter()
+        .filter(|i| !i.is_foreign())
+        .map(|i| i.date)
+        .collect();
+    let mut keys = Vec::new();
+    let mut conversions = Vec::new();
+    for item in foreign {
+        for day in days.range((Bound::Excluded(item.date), Bound::Unbounded)) {
+            keys.push((item.id, *day));
+            conversions.push(Conversion {
+                company: item.company,
+                date: *day,
+                company_currency: item.company_currency,
+                from: item.currency,
+                to: item.company_currency,
+                amount: item.residual_currency().abs(),
+            });
+        }
     }
-    let rem_co_abs = remaining_company.abs();
-    let rem_cur_abs = remaining_currency.abs();
-    if rem_co_abs.is_zero() || rem_cur_abs.is_zero() {
-        return Decimal::ZERO;
-    }
-    if matched_company >= rem_co_abs {
-        rem_cur_abs
-    } else {
-        ((rem_cur_abs * matched_company) / rem_co_abs).round_dp(scale)
-    }
-}
-
-/// Pure exact-decimal foreign-exchange gain/loss between a debit and credit settling the same
-/// foreign currency amount (`debit_company - credit_company`; positive = FX loss on receivable,
-/// negative = FX gain).
-pub fn compute_fx_difference(debit_company: Decimal, credit_company: Decimal) -> Decimal {
-    debit_company - credit_company
+    let values = convert_amounts(env, tx, &conversions).await?;
+    Ok(Rates {
+        company: table.get(home)?.increment().clone(),
+        foreign: table.get(own)?.increment().clone(),
+        values: keys.into_iter().zip(values).collect(),
+    })
 }
 
 /// The display names of `ids` in `model`, read with the caller's rights.
@@ -538,75 +560,40 @@ async fn display_names(
 
 /// Inserts the matches of `pairs` and lowers the residuals of their items by the matched amounts
 /// in one grouped update; an item's first match creates its open-item row from
-/// its amounts. Returns the matched items, sorted.
+/// its amounts. The exchange difference of a pair is posted first, then its entry is matched with the
+/// item that keeps the difference. Returns the matched items, sorted.
 async fn insert_matches(
     tx: &mut Transaction,
+    env: &Env,
     pairs: &[Pair],
     items: &BTreeMap<i64, Item>,
 ) -> Result<Vec<i64>> {
-    let debits: Vec<i64> = pairs.iter().map(|p| p.debit).collect();
-    let credits: Vec<i64> = pairs.iter().map(|p| p.credit).collect();
-    let amounts: Vec<Decimal> = pairs.iter().map(|p| p.amount).collect();
-    let mut rem_co: BTreeMap<i64, Decimal> = items
-        .iter()
-        .map(|(&id, item)| (id, item.residual().abs()))
-        .collect();
-    let mut rem_cur: BTreeMap<i64, Decimal> = items
-        .iter()
-        .map(|(&id, item)| (id, item.residual_currency().abs()))
-        .collect();
-    let mut cur_ids: Vec<RecId> = items
-        .values()
-        .flat_map(|i| [i.currency, i.company_currency])
-        .filter_map(RecId::from_real)
-        .collect();
-    cur_ids.sort_unstable();
-    cur_ids.dedup();
-    let rounding = if cur_ids.is_empty() {
-        None
-    } else {
-        Some(erp_addon_base::money::RoundingTable::load(&tx.env(), tx, &cur_ids).await?)
-    };
-    let scale_of = |cur_id: i64| -> Result<u32> {
-        let Some(ref table) = rounding else {
-            return Ok(2);
-        };
-        let rec = RecId::from_real(cur_id)
-            .ok_or_else(|| Error::invariant(format!("Invalid currency id {cur_id}.")))?;
-        Ok(table.get(rec)?.decimal_places())
-    };
-    let mut debit_curs = Vec::with_capacity(pairs.len());
-    let mut credit_curs = Vec::with_capacity(pairs.len());
-    for p in pairs {
-        let d_item = items.get(&p.debit);
-        let c_item = items.get(&p.credit);
-        let d_same = d_item.is_none_or(|i| i.currency == i.company_currency);
-        let c_same = c_item.is_none_or(|i| i.currency == i.company_currency);
-        let d_scale = match d_item {
-            Some(i) => scale_of(i.currency)?,
-            None => 2,
-        };
-        let c_scale = match c_item {
-            Some(i) => scale_of(i.currency)?,
-            None => 2,
-        };
-        let d_rco = rem_co.get(&p.debit).copied().unwrap_or(p.amount);
-        let d_rcur = rem_cur.get(&p.debit).copied().unwrap_or(p.amount);
-        let d_amt_cur = settled_currency_amount(p.amount, d_rco, d_rcur, d_same, d_scale);
-        rem_co.insert(p.debit, (d_rco - p.amount).max(Decimal::ZERO));
-        rem_cur.insert(p.debit, (d_rcur - d_amt_cur).max(Decimal::ZERO));
-        debit_curs.push(d_amt_cur);
-
-        let c_rco = rem_co.get(&p.credit).copied().unwrap_or(p.amount);
-        let c_rcur = rem_cur.get(&p.credit).copied().unwrap_or(p.amount);
-        let c_amt_cur = settled_currency_amount(p.amount, c_rco, c_rcur, c_same, c_scale);
-        rem_co.insert(p.credit, (c_rco - p.amount).max(Decimal::ZERO));
-        rem_cur.insert(p.credit, (c_rcur - c_amt_cur).max(Decimal::ZERO));
-        credit_curs.push(c_amt_cur);
+    let mut all = pairs.to_vec();
+    let mut entries = vec![None; pairs.len()];
+    for booked in exchange::book(tx, env, pairs, items).await? {
+        if let Some(entry) = entries.get_mut(booked.pair) {
+            *entry = Some(booked.entry);
+        }
+        all.push(booked.closing);
     }
-    insert_exact_matches(tx, &debits, &credits, &amounts, &debit_curs, &credit_curs).await
+    let debits: Vec<i64> = all.iter().map(|p| p.debit).collect();
+    let credits: Vec<i64> = all.iter().map(|p| p.credit).collect();
+    let amounts: Vec<Decimal> = all.iter().map(|p| p.amount).collect();
+    let debit_curs: Vec<Decimal> = all.iter().map(|p| p.debit_currency).collect();
+    let credit_curs: Vec<Decimal> = all.iter().map(|p| p.credit_currency).collect();
+    insert_exact_matches(
+        tx,
+        &debits,
+        &credits,
+        &amounts,
+        &debit_curs,
+        &credit_curs,
+        &entries,
+    )
+    .await
 }
 
+/// `exchange_entries` may be shorter than the matches: the others have no exchange entry.
 async fn insert_exact_matches(
     tx: &mut Transaction,
     debits: &[i64],
@@ -614,20 +601,30 @@ async fn insert_exact_matches(
     amounts: &[Decimal],
     debit_curs: &[Decimal],
     credit_curs: &[Decimal],
+    exchange_entries: &[Option<i64>],
 ) -> Result<Vec<i64>> {
     let endpoints = sorted(debits.iter().chain(credits).copied().collect());
     let uid = tx.env().uid();
     tx.execute(
         "INSERT INTO account_partial_reconcile (debit_move_id, credit_move_id, company_id, \
          debit_currency_id, credit_currency_id, amount, debit_amount_currency, \
-         credit_amount_currency, max_date, create_uid, create_date, write_uid, write_date) \
-         SELECT v.d, v.c, dl.company_id, dl.currency_id, cl.currency_id, v.a, v.da, v.ca, \
+         credit_amount_currency, exchange_move_id, max_date, create_uid, create_date, write_uid, \
+         write_date) \
+         SELECT v.d, v.c, dl.company_id, dl.currency_id, cl.currency_id, v.a, v.da, v.ca, v.e, \
                 GREATEST(dl.date, cl.date), $6, now() AT TIME ZONE 'UTC', $6, now() AT TIME ZONE 'UTC' \
-         FROM unnest($1::int8[], $2::int8[], $3::numeric[], $4::numeric[], $5::numeric[]) \
-              WITH ORDINALITY AS v(d, c, a, da, ca, n) \
+         FROM unnest($1::int8[], $2::int8[], $3::numeric[], $4::numeric[], $5::numeric[], $7::int8[]) \
+              WITH ORDINALITY AS v(d, c, a, da, ca, e, n) \
          JOIN account_move_line dl ON dl.id = v.d JOIN account_move_line cl ON cl.id = v.c \
          ORDER BY v.n",
-        &[&debits, &credits, &amounts, &debit_curs, &credit_curs, &uid],
+        &[
+            &debits,
+            &credits,
+            &amounts,
+            &debit_curs,
+            &credit_curs,
+            &uid,
+            &exchange_entries,
+        ],
     )
     .await?;
     // a concurrent first match of the same item is a unique conflict or a serialization failure
@@ -773,6 +770,7 @@ async fn settle(tx: &mut Transaction, graph: &Graph, close: bool) -> Result<()> 
 /// Removes the matches `partials` (`unlink`, `remove_move_reconcile`): the
 /// settlements of their components go, residuals are rebuilt from the matches that remain, the
 /// remaining components are relabelled and the invoices among the entries get their status back.
+/// A match and the match of its exchange entry go together, and that entry is reversed.
 ///
 /// # Errors
 ///
@@ -791,24 +789,24 @@ pub async fn unreconcile_partials(tx: &mut Transaction, partials: &Records) -> R
     tx.savepoint(async |tx| {
         tx.flush().await?;
         let rows = tx
-            .query(
-                "SELECT p.debit_move_id::int8, p.credit_move_id::int8, dl.company_id::int8, cl.company_id::int8 \
-                 FROM account_partial_reconcile p JOIN account_move_line dl ON dl.id = p.debit_move_id \
-                 JOIN account_move_line cl ON cl.id = p.credit_move_id WHERE p.id = ANY($1::int8[])",
-                &[&ids],
-            )
+            .query(include_str!("unmatch.sql"), &[&ids])
             .await?;
-        if rows.len() != ids.len() {
-            return Err(Error::missing("Some of the matches no longer exist."));
-        }
+        let mut removed = BTreeSet::new();
         let mut endpoints = Vec::new();
         let mut companies = BTreeSet::new();
+        let mut entries = BTreeSet::new();
         for row in &rows {
-            endpoints.push(row.try_get::<_, i64>(0).map_err(db)?);
+            removed.insert(row.try_get::<_, i64>(0).map_err(db)?);
             endpoints.push(row.try_get::<_, i64>(1).map_err(db)?);
-            companies.insert(row.try_get::<_, i64>(2).map_err(db)?);
+            endpoints.push(row.try_get::<_, i64>(2).map_err(db)?);
             companies.insert(row.try_get::<_, i64>(3).map_err(db)?);
+            companies.insert(row.try_get::<_, i64>(4).map_err(db)?);
+            entries.extend(row.try_get::<_, Option<i64>>(5).map_err(db)?);
         }
+        if ids.iter().any(|id| !removed.contains(id)) {
+            return Err(Error::missing("Some of the matches no longer exist."));
+        }
+        let ids: Vec<i64> = removed.into_iter().collect();
         let endpoints = sorted(endpoints);
         env.records("account.move.line")?
             .browse(endpoints.iter().copied())?
@@ -856,7 +854,8 @@ pub async fn unreconcile_partials(tx: &mut Transaction, partials: &Records) -> R
         settle(tx, &graph, false).await?;
         crate::bank::adoption::reopen_suspense(tx, &lines).await?;
         refresh_moves_of(tx, &lines).await?;
-        invalidate(tx).await
+        invalidate(tx).await?;
+        exchange::reverse(tx, &env, entries).await
     })
     .await
 }
@@ -1082,33 +1081,3 @@ async fn invalidate(tx: &mut Transaction) -> Result<()> {
 #[cfg(test)]
 #[path = "tests/apply.rs"]
 mod tests;
-
-#[cfg(test)]
-mod fx_tests {
-    use super::*;
-    use std::str::FromStr;
-
-    fn dec(s: &str) -> Decimal {
-        Decimal::from_str(s).expect("decimal literal")
-    }
-
-    #[test]
-    fn foreign_currency_settlement_and_fx_difference_are_exact() {
-        assert_eq!(
-            settled_currency_amount(dec("50.00"), dec("100.00"), dec("100.00"), true, 2),
-            dec("50.00")
-        );
-        assert_eq!(
-            settled_currency_amount(dec("55.00"), dec("110.00"), dec("100.00"), false, 2),
-            dec("50.00")
-        );
-        assert_eq!(
-            settled_currency_amount(dec("110.00"), dec("110.00"), dec("100.00"), false, 2),
-            dec("100.00")
-        );
-        assert_eq!(
-            compute_fx_difference(dec("110.00"), dec("120.00")),
-            dec("-10.00")
-        );
-    }
-}

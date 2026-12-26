@@ -1130,3 +1130,219 @@ async fn unmatch_settled_body() {
     drop(orm);
     db.cleanup().await.unwrap();
 }
+
+/// Unmatching from the payment, from the invoice or from the exchange entry gives the same books,
+/// for an accountant who is not an administrator.
+#[test]
+fn unmatching_a_dollar_payment_reverses_its_exchange_difference() {
+    big_stack(exchange_unmatch_body);
+}
+
+async fn exchange_unmatch_body() {
+    let (db, orm) = install().await;
+    let (mut tx, r) =
+        rupiah_books(&orm, &[(d(2024, 1, 1), "16000"), (d(2024, 1, 31), "15500")]).await;
+    let b = &r.books;
+    let mut pairs = Vec::new();
+    for _ in 0..3 {
+        let invoice =
+            posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, "1000", d(2024, 1, 10)).await;
+        let receipt = posted_foreign_receipt(&mut tx, b, r.usd, "1000", d(2024, 2, 10)).await;
+        pairs.push((invoice.ids(), receipt.ids()));
+    }
+    let system = xml_id(&mut tx, "base", "group_system").await;
+    user(&mut tx, "exchange-admin", b.company, &[system]).await;
+    let accounting = xml_id(&mut tx, "account", "group_account_user").await;
+    let accountant = user(&mut tx, "exchange-accountant", b.company, &[accounting]).await;
+    tx.commit().await.unwrap();
+    let policy = policy_orm(&db, &orm).await;
+    let mut tx = policy
+        .begin(erp_orm::UserId::new(accountant).unwrap())
+        .await
+        .unwrap();
+    let entries = moves(&tx, b.company);
+    let open = unsettled_items(&mut tx, b.receivable).await;
+    let (invoice, receipt) = &pairs[0];
+    let invoice = entries.browse(invoice.clone()).unwrap();
+    let receipt = entries.browse(receipt.clone()).unwrap();
+    let invoiced = receivable(&mut tx, b, &invoice).await;
+    let received = receivable(&mut tx, b, &receipt).await;
+    let both = invoiced.union(&received).unwrap();
+    for from in ["receipt", "invoice", "exchange entry"] {
+        reconcile(&mut tx, &both).await.unwrap();
+        assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+        assert_eq!(account_balance(&mut tx, r.loss).await, num("500000"));
+        assert_eq!(unsettled_items(&mut tx, b.receivable).await, open - 2);
+        let entry = exchange_entries(&mut tx, &receipt).await;
+        assert_eq!(entry.len(), 1);
+        // the entry stands or falls with the match
+        let error = tx
+            .savepoint({
+                let entry = entry.clone();
+                async move |tx| entry.call::<(), Value>(tx, "action_reverse", ()).await
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            error.message().contains("Unmatch those items instead"),
+            "{}",
+            error.message()
+        );
+
+        let item = match from {
+            "receipt" => received.clone(),
+            "invoice" => invoiced.clone(),
+            _ => receivable(&mut tx, b, &entry).await,
+        };
+        try_call(&item, &mut tx, "remove_move_reconcile")
+            .await
+            .unwrap();
+        for (item, rupiah, dollars) in [
+            (&invoiced, "16000000", "1000"),
+            (&received, "-15500000", "-1000"),
+        ] {
+            assert_eq!(
+                decimal(item, &mut tx, "amount_residual").await,
+                num(rupiah),
+                "unmatched from the {from}"
+            );
+            assert_eq!(
+                decimal(item, &mut tx, "amount_residual_currency").await,
+                num(dollars)
+            );
+        }
+        assert_eq!(string(&invoice, &mut tx, "payment_state").await, "not_paid");
+        assert_eq!(account_balance(&mut tx, r.loss).await, num("0"));
+        assert_eq!(
+            unsettled_items(&mut tx, b.receivable).await,
+            open,
+            "the exchange entry and its reversal close each other"
+        );
+        let reversed: Vec<Date> = tx
+            .query(
+                "SELECT date FROM account_move WHERE full_reversal_of_id = $1 AND state = 'posted'",
+                &[&entry.ids()[0]],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(reversed, [d(2024, 2, 10)], "on the day of the entry");
+    }
+
+    // a closed month: the difference goes to the first open one, and the match stays
+    for (lock, (invoice, receipt)) in ["fiscalyear_lock_date", "hard_lock_date"]
+        .into_iter()
+        .zip(&pairs[1..])
+    {
+        tx.execute(
+            &format!("UPDATE res_company SET {lock} = $2 WHERE id = $1"),
+            &[&b.company, &d(2024, 2, 29)],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+        let invoice = entries.browse(invoice.clone()).unwrap();
+        let receipt = entries.browse(receipt.clone()).unwrap();
+        let both = items_on(&mut tx, &[&invoice, &receipt], b.receivable).await;
+        reconcile(&mut tx, &both).await.unwrap();
+        assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+        let entry = exchange_entries(&mut tx, &invoice).await;
+        let Cell::Date(date) = entry.cell(&mut tx, "date").await.unwrap() else {
+            panic!("an exchange entry has a date");
+        };
+        assert!(
+            date > d(2024, 2, 29) && date <= d(2024, 3, 31),
+            "{lock}: {date}"
+        );
+        let error = try_call(&both, &mut tx, "remove_move_reconcile")
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Validation, "{}", error.message());
+    }
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+#[test]
+fn a_rupiah_receipt_pays_the_dollars_it_is_worth_on_its_day() {
+    big_stack(exchange_mixed_body);
+}
+
+async fn exchange_mixed_body() {
+    let (db, orm) = install().await;
+    let (mut tx, r) = rupiah_books(
+        &orm,
+        &[
+            (d(2024, 1, 1), "16000"),
+            (d(2024, 1, 31), "15500"),
+            (d(2024, 2, 29), "16500"),
+        ],
+    )
+    .await;
+    let b = &r.books;
+    let january = d(2024, 1, 10);
+    let invoice = posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, "1000", january).await;
+    let owed = receivable(&mut tx, b, &invoice).await;
+    for (amount, day, due, loss, gain) in [
+        ("-7750000", d(2024, 2, 10), "500", "250000", "0"),
+        ("-8250000", d(2024, 3, 10), "0", "250000", "-250000"),
+    ] {
+        let receipt = posted_entry(
+            &mut tx,
+            b,
+            b.receivable,
+            b.bank,
+            Some(b.customer),
+            amount,
+            day,
+        )
+        .await;
+        let received = receivable(&mut tx, b, &receipt).await;
+        reconcile(&mut tx, &owed.union(&received).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            decimal(&invoice, &mut tx, "amount_residual").await,
+            num(due)
+        );
+        assert_eq!(
+            received.cell(&mut tx, "reconciled").await.unwrap(),
+            Cell::Bool(true)
+        );
+        assert_eq!(account_balance(&mut tx, r.loss).await, num(loss));
+        assert_eq!(account_balance(&mut tx, r.gain).await, num(gain));
+    }
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+    assert_eq!(unsettled_items(&mut tx, b.receivable).await, 0);
+
+    // a credit note at another rate closes its invoice too, and an exact receipt books nothing
+    let invoice = posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, "1000", january).await;
+    let credit =
+        posted_foreign_invoice(&mut tx, b, "out_refund", r.usd, "1000", d(2024, 2, 10)).await;
+    let both = items_on(&mut tx, &[&invoice, &credit], b.receivable).await;
+    reconcile(&mut tx, &both).await.unwrap();
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "reversed");
+    assert_eq!(account_balance(&mut tx, r.loss).await, num("750000"));
+    let invoice = posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, "1000", january).await;
+    let receipt = posted_entry(
+        &mut tx,
+        b,
+        b.receivable,
+        b.bank,
+        Some(b.customer),
+        "-16000000",
+        d(2024, 2, 10),
+    )
+    .await;
+    let both = items_on(&mut tx, &[&invoice, &receipt], b.receivable).await;
+    reconcile(&mut tx, &both).await.unwrap();
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+    assert!(exchange_entries(&mut tx, &invoice).await.is_empty());
+    assert_eq!(unsettled_items(&mut tx, b.receivable).await, 0);
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}

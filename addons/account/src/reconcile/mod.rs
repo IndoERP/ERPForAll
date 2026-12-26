@@ -10,10 +10,11 @@
 //! [`AccountOpenItem`] row, changed by the amount of each match (never recomputed from the other
 //! matches) and bounded by database CHECKs, so an over-applied match fails whatever path wrote it.
 //!
-//! Built in this cut: posted items in the company's currency on accounts that allow reconciliation,
+//! Built in this cut: posted items on accounts that allow reconciliation, in the company's currency
+//! or in one foreign currency (with the exchange difference of each match, [`apply::exchange`]),
 //! partial and full matching, the residual and matching number of an item, the amount due and
-//! payment status of an invoice, and unmatching. Refused by name until later slices: items in
-//! another currency, items of drafts, write-offs, cash-basis taxes and early-payment discounts.
+//! payment status of an invoice, and unmatching. Refused by name: items in two foreign currencies
+//! and items of drafts. Not built yet: write-offs, cash-basis taxes and early-payment discounts.
 //! Open-item rows are created when an item is first matched (an unmatched item reads its own
 //! amounts), not yet by the line triggers. Developer page.
 
@@ -25,9 +26,8 @@ mod lines;
 pub(crate) mod plan;
 mod removal;
 
-pub use apply::{
-    compute_fx_difference, reconcile_lines, settled_currency_amount, unreconcile_partials,
-};
+pub(crate) use apply::exchange::refuse_exchange_entries;
+pub use apply::{reconcile_lines, unreconcile_partials};
 
 use erp_sdk::prelude::*;
 
@@ -148,6 +148,16 @@ pub struct AccountPartialReconcile {
         string = "Credit Amount in Currency"
     )]
     pub credit_amount_currency: Decimal,
+    /// The posted entry of the exchange difference of this match; unmatching reverses it.
+    #[field(
+        many2one,
+        comodel = "account.move",
+        ondelete = "restrict",
+        readonly = true,
+        index = "btree_not_null",
+        string = "Exchange Difference Entry"
+    )]
+    pub exchange_move_id: Option<RecId>,
     /// The later date of the two items.
     #[field(date, readonly = true, string = "Later Item Date")]
     pub max_date: Option<Date>,

@@ -50,6 +50,8 @@ You can settle an invoice or vendor bill in one payment or across multiple insta
 3. Click **Create Payment**.
 4. For a partial payment, the invoice displays its reduced **Amount Due** and links the payment in the **Payments** smart button. Repeat **Register Payment** for the remaining balance to reconcile the invoice to **PAID** with `$0.00` Amount Due.
 
+**Documents in another currency** are settled in that currency. An invoice of USD 1,000 is **PAID** by a payment of USD 1,000, whatever the exchange rate of that day is. When the rate changed since the invoice, ERPForAll posts the difference in company currency to the **Exchange gain account** or the **Exchange loss account**, in the **Exchange difference journal**. An accounting manager sets all three once under **Settings → Accounting → Company accounting**. If you unmatch the payment, this entry is reversed.
+
 ![The Register Payment dialog calculates partial payment differences automatically and lets you keep the balance open or write it off.](../assets/user-manual/accounting/register-payment-partial.webp)
 
 ![Once settled in full, the invoice displays the PAID badge, zero Amount Due, and a Payments smart button linking every payment entry.](../assets/user-manual/accounting/customer-invoice-paid.webp)

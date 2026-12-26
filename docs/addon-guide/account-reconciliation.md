@@ -2,7 +2,7 @@
 schema: 1
 id: developer/addon-guide/account-reconciliation
 title: "Reconciliation of journal items"
-description: "How the account addon matches receivable and payable journal items: matches, settlements, open items, residuals, matching numbers, the invoice amount due and payment status, unmatching, locks and what is refused."
+description: "How the account addon matches receivable and payable journal items: matches, settlements, open items, residuals, matching numbers, the invoice amount due and payment status, exchange differences, unmatching, locks and what is refused."
 audience: developer
 kind: reference
 module: account
@@ -16,15 +16,16 @@ spec_ids: ["SPEC-ACCREC-001", "SPEC-ACCREC-015", "SPEC-ACCREC-016", "SPEC-ACCREC
 # Reconciliation of journal items
 
 `erp_addon_account::reconcile` matches the debit and credit items of one account with each other (ADR 0048 D4 with
-amendment A7, ADR 0050 D4/D5). This release covers posted items in the company currency on accounts that allow
-reconciliation (`account.account.reconcile`, always on for receivable and payable accounts).
+amendment A7, ADR 0050 D4/D5). This release covers posted items on accounts that allow reconciliation
+(`account.account.reconcile`, always on for receivable and payable accounts), in the company currency and in one
+foreign currency.
 
 <a id="models"></a>
 ## Models
 
 | Model | What it holds | Written by |
 |---|---|---|
-| `account.partial.reconcile` | One match: debit item, credit item, amount (company currency and each item's currency), later date of the two, settlement | the service only; `unlink` unmatches |
+| `account.partial.reconcile` | One match: debit item, credit item, amount (company currency and each item's currency), later date of the two, settlement, exchange difference entry | the service only; `unlink` unmatches |
 | `account.full.reconcile` | The settlement of a component whose items are all settled; its id is their matching number | the service only; `unlink` alone is refused |
 | `account.open.item` | What is still due on a matched item and its component label | the service only; users read it |
 
@@ -61,6 +62,34 @@ their payment status (not paid, partial, paid, reversed) in the same unit, from 
 is reported to the record history (`Transaction::track_external`), so the invoice thread shows it when the accounting
 mail bridge is installed.
 
+<a id="exchange-differences"></a>
+## Exchange differences
+
+Two items in the same foreign currency are matched on what is open in that currency. An invoice of USD 1,000 at 16,000
+and a payment of USD 1,000 at 15,500 settle each other in full, although they are booked at 16,000,000 and 15,500,000
+in the company currency. The 500,000 that is left on one item is the exchange difference of the match:
+
+- `reconcile_lines` posts one entry per match with a difference. It moves the rest from the account of the items to the
+  **Exchange loss account** or the **Exchange gain account** of the company, in its **Exchange difference journal**
+  (**Settings > Accounting > Company accounting**). A match that lacks one of them is refused with a message that names it.
+- The entry is dated on the later date of the two items. If that day is locked, by any lock date, the entry goes to the
+  first open month, because nobody can choose its date.
+- The entry is matched with the item that keeps the rest, and the match of the two items points to it
+  (`exchange_move_id`). Removing one of these matches removes both, and posts the reversal of the entry on its own date.
+  The entry cannot be reversed by itself.
+- A partial settlement takes the same share of the company amount as of the foreign amount; the last one takes the
+  exact rest.
+
+A foreign item can also meet an item in the company currency, such as a receipt in rupiah for an invoice in dollars. An
+item in the company currency that is dated later pays the foreign amount it is worth on its own date. Amounts that are
+equal in the company currency close each other without a difference.
+
+Items in the company currency are matched as before and post nothing. Original matches that are imported with their
+issued amounts keep those amounts and post nothing either.
+
+Matches of foreign items made by versions before Accounting 1.51 stay as they are. If one left an invoice partly paid at
+another rate, unmatch it and match the items again.
+
 <a id="rights-and-locks"></a>
 ## Rights and locks
 
@@ -73,8 +102,8 @@ serialization error and applies nothing. One interactive call may reach at most 
 <a id="refused-until-later-releases"></a>
 ## Refused until later releases
 
-Items of draft or cancelled entries; items in another currency than the company's; write-offs, cash-basis taxes,
-exchange differences and early-payment discounts. Open-item rows are created at an item's first match (the line
+Items of draft or cancelled entries; items in two different foreign currencies; cash-basis taxes and early-payment
+discounts. Open-item rows are created at an item's first match (the line
 triggers of ADR 0048 D4 are not built), so open-item lookups by account and partner do not cover unmatched items yet.
 
 <a id="dated-inputs-for-removed-matches"></a>
