@@ -63,6 +63,13 @@ To import rows, paste them under **CSV Import** and click **Import CSV Lines**. 
 
 ![A reconciled bank statement line displays the RECONCILED badge and links directly to the generated bank journal entry.](../assets/user-manual/accounting/bank-reconciled-line.webp)
 
+<a id="undo-reconciliation"></a>
+### Undoing a Reconciliation
+
+If a transaction was matched with the wrong invoice, payment or account, open it in **Bank Reconciliation** (remove the **To Reconcile** filter to find it) and click **Undo Reconciliation**. ERPForAll reverses the bank journal entry on its own date. The invoice or bill is due again, a payment is open again and a batch returns to **Sent**. The transaction is back in the **To Reconcile** queue. Choose the right match and click **Reconcile** again.
+
+If the statement is posted, an accounting manager clicks **Reopen** on the statement first. A transaction in a closed period cannot be undone until the lock date is moved.
+
 <a id="verify-cash-position"></a>
 ## Verifying Cash Balances After Reconciliation
 
@@ -75,6 +82,7 @@ After completing reconciliation:
 ## Troubleshooting Bank Reconciliation
 
 * **"... has no open receivable or payable amount left"**: The invoice or bill was already paid, usually with **Register Payment**. Clear **Match Invoice/Bill** and select that payment in **Match Payment**, or its batch in **Match Payment Batch**.
+* **A payment came back, for example a returned transfer or check**: Keep the first transaction as it is. Reconcile the transaction of the return with the receivable or payable account as its **Counterpart Account** and the customer or vendor as **Partner**. Then open **Journal Items**, choose the item of the invoice and click **Actions → Unreconcile**, choose the item of the payment and the item of the return and click **Actions → Reconcile**. The invoice is due again.
 * **Ending Balance Mismatch**: Check whether any bank line has an inverted sign (withdrawals must be negative, deposits positive) or whether **Starting Balance** differs from the previous statement's closing balance.
 * **A cash count shows a difference**: Add a line with the difference to the cash statement, negative for missing cash, and choose the account for cash differences as its **Counterpart Account**.
 * **Entries on the wrong bank account**: Before version 1.51 of Accounting, a line typed on the statement of a second bank could be booked on the first bank. The update moves such lines to the bank of their statement if they are not reconciled. Booked entries are not changed. To find them, open **Bank Reconciliation**, remove the **To Reconcile** filter, group by **Statement** and then by **Journal**. Correct an entry with a journal entry between the two bank accounts.

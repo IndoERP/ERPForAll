@@ -14,7 +14,7 @@ use erp_sdk::prelude::*;
 use crate::fiscal::ensure::ANCESTOR_OF_C;
 use crate::moves::post::post_generated_moves;
 use crate::moves::post::strip_default_context;
-use crate::moves::{Conversion, convert_amounts};
+use crate::moves::{Conversion, convert_amounts, take_back};
 use crate::reconcile::reconcile_lines;
 use batch::Source;
 use documents::{Offset, Transfer};
@@ -1377,7 +1377,7 @@ impl AccountBankStatementLine {
                 tx.flush().await?;
                 if booked(tx, &ids).await? {
                     return Err(Error::user(
-                        "Cannot modify an adopted or reconciled bank transaction, or a line on a posted statement.",
+                        "Cannot modify an adopted or reconciled bank transaction, or a line on a posted statement. Reopen the statement if it is posted, and use Undo Reconciliation on the transaction.",
                     ));
                 }
             }
@@ -1397,7 +1397,7 @@ impl AccountBankStatementLine {
                 tx.flush().await?;
                 if booked(tx, &ids).await? {
                     return Err(Error::user(
-                        "Cannot delete an adopted or reconciled bank transaction, or a line on a posted statement.",
+                        "Cannot delete an adopted or reconciled bank transaction, or a line on a posted statement. Reopen the statement if it is posted, and use Undo Reconciliation on the transaction.",
                     ));
                 }
             }
@@ -1652,6 +1652,91 @@ impl AccountBankStatementLine {
             )
             .await?;
             refresh_after_reconciliation(tx, &env, statement_id).await
+        })
+        .await
+    }
+
+    /// Takes back what [`action_reconcile_line`](Self::action_reconcile_line) did: the matches of
+    /// the bank entry go, the entry is reversed on its own date, a payment batch is sent again,
+    /// and the transaction is open for another choice.
+    #[method]
+    #[rpc(effect = write)]
+    pub async fn action_unreconcile_line(
+        this: &RecordSet<AccountBankStatementLine>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        let line = this.ensure_one()?;
+        line.as_records().check_access(tx, Operation::Write).await?;
+        tx.flush().await?;
+        let lid = line.as_records().ids()[0];
+        tx.savepoint(async |tx| {
+            // the locks of action_reconcile_line, in its order
+            tx.execute(
+                "SELECT m.id FROM account_move m JOIN account_bank_statement_line l \
+                 ON l.move_id = m.id WHERE l.id = $1 FOR UPDATE OF m",
+                &[&lid],
+            )
+            .await?;
+            let rows = tx
+                .query(
+                    "SELECT l.move_id::int8, m.date, l.statement_id::int8, \
+                            COALESCE(s.state = 'posted', false), l.history_adoption IS NOT NULL, \
+                            COALESCE(l.matched_move_id, l.matched_payment_id, l.matched_batch_id) \
+                                IS NOT NULL \
+                     FROM account_bank_statement_line l \
+                     LEFT JOIN account_move m ON m.id = l.move_id \
+                     LEFT JOIN account_bank_statement s ON s.id = l.statement_id \
+                     WHERE l.id = $1 FOR UPDATE OF l",
+                    &[&lid],
+                )
+                .await?;
+            let Some(row) = rows.first() else {
+                return Err(Error::missing("Bank statement line not found."));
+            };
+            let (Some(entry), Some(date)) = (
+                row.try_get::<_, Option<i64>>(0).map_err(db)?,
+                row.try_get::<_, Option<Date>>(1).map_err(db)?,
+            ) else {
+                return Err(Error::user("This bank transaction is not reconciled."));
+            };
+            let statement: Option<i64> = row.try_get(2).map_err(db)?;
+            if row.try_get(3).map_err(db)? {
+                return Err(Error::user(
+                    "The statement of this transaction is posted. An accounting manager can Reopen the statement; then undo the reconciliation.",
+                ));
+            }
+            if row.try_get(4).map_err(db)? {
+                return Err(Error::user(
+                    "This transaction was imported together with its journal entry. Use Reverse Entry on that journal entry to correct it.",
+                ));
+            }
+            // what reconciling filled in from the document is not kept for the next choice
+            let matched: bool = row.try_get(5).map_err(db)?;
+            take_back(tx, line.env(), entry, date, "bank reconciliation undone").await?;
+            tx.execute(
+                "DELETE FROM account_bank_batch_item WHERE statement_line_id = $1",
+                &[&lid],
+            )
+            .await?;
+            tx.invalidate_model("account.bank.batch.item", None).await?;
+            tx.execute(
+                "DELETE FROM account_bank_statement_line_move_rel WHERE line_id = $1",
+                &[&lid],
+            )
+            .await?;
+            tx.execute(
+                "UPDATE account_bank_statement_line SET move_id = NULL, is_reconciled = false, \
+                     matched_move_id = NULL, matched_payment_id = NULL, matched_batch_id = NULL, \
+                     difference_account_id = NULL, \
+                     counterpart_account_id = CASE WHEN $2 THEN NULL ELSE counterpart_account_id END, \
+                     partner_id = CASE WHEN $2 THEN NULL ELSE partner_id END, \
+                     write_uid = $3, write_date = now() AT TIME ZONE 'UTC' \
+                 WHERE id = $1",
+                &[&lid, &matched, &line.env().uid()],
+            )
+            .await?;
+            tx.invalidate_records(line.as_records(), None).await?;
+            refresh_after_reconciliation(tx, line.env(), statement).await
         })
         .await
     }

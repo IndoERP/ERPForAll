@@ -65,6 +65,9 @@
       <form string="Bank Reconciliation">
         <header>
           <button name="action_reconcile_line" type="object" string="Reconcile" class="btn-primary" invisible="is_reconciled"/>
+          <button name="action_unreconcile_line" type="object" string="Undo Reconciliation"
+                  confirm="Undo this reconciliation? The journal entry of the transaction is reversed and what it paid becomes open again."
+                  invisible="not move_id"/>
         </header>
         <sheet>
           <widget name="web_ribbon" title="Reconciled" bg_color="bg-success" invisible="not is_reconciled"/>
