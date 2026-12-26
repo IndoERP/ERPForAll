@@ -456,6 +456,12 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
   });
   const size = (n: unknown) =>
     typeof n === "number" ? (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.ceil(n / 1024) + " KB") : "—";
+  async function revokeLinks(model: string, id: number) {
+    const revoked = await call(model, "erp_revoke_public", { ids: [id] });
+    env.notice(revoked
+      ? tr("Links revoked.", "Tautan dicabut.")
+      : tr("No link was revoked.", "Tidak ada tautan yang dicabut."));
+  }
   async function inspect(row: WorkspaceRecord) {
     const seq = ++detailTicket;
     thumbnail?.abort();
@@ -601,7 +607,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
             copy.select();
           }),
           control(tr("Revoke links", "Cabut tautan"), async () => {
-            await call("documents.version", "erp_revoke_public", { ids: [version.id] });
+            await revokeLinks("documents.version", version.id);
             await inspect(row);
           }),
         );
@@ -719,7 +725,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
             output.select();
           }),
           control(tr("Revoke links", "Cabut tautan"), async () => {
-            await call("documents.request", "erp_revoke_public", { ids: [row.id] });
+            await revokeLinks("documents.request", row.id);
             await refresh();
           }),
           assign,
