@@ -1041,6 +1041,7 @@ fn an_agreed_or_approved_price_stays_on_its_rfq() {
         let w = world().await;
         let mut tx = w.orm.begin(SUPERUSER_ID).await.unwrap();
         let tx = &mut tx;
+        let eur = foreign(tx, w.main, "EUR", "2").await;
         // twenty nuts at a net 9; the vendor's list says 3 less 10 % from ten, 4 below
         let agreement = made(
             tx,
@@ -1152,6 +1153,30 @@ fn an_agreed_or_approved_price_stays_on_its_rfq() {
                 .await
                 .unwrap();
             assert_eq!(priced(tx, line).await, p("9", "0", "108"));
+        }
+        // the agreed and the approved price are amounts in the company currency: another currency
+        // converts them, there and back, and a price typed over one stays as typed
+        let home = cell(tx, &called, "currency_id").await;
+        for (line, po) in found.iter().zip([&called, &requested]) {
+            let in_currency = |id: Cell| RawVals::new().set_cell("currency_id", id);
+            let id = line.ids()[0];
+            let shown = preview(tx, po, "currency_id", Value::Int(eur)).await;
+            assert_eq!(shown[&id]["price_unit"], number("18"));
+            assert_eq!(shown[&id]["price_subtotal"], number("216"));
+            write(tx, po, in_currency(Cell::Id(eur))).await.unwrap();
+            assert_eq!(priced(tx, line).await, p("18", "0", "216"));
+            assert_eq!(num(tx, line, "technical_price_unit").await, dec("0"));
+            let shown = preview(tx, po, "currency_id", Value::from_cell(&home)).await;
+            assert_eq!(shown[&id]["price_unit"], number("9"));
+            write(tx, po, in_currency(home.clone())).await.unwrap();
+            assert_eq!(priced(tx, line).await, p("9", "0", "108"));
+
+            let price = |value: &str| RawVals::new().set_cell("price_unit", decimal(value));
+            write(tx, line, price("7")).await.unwrap();
+            write(tx, po, in_currency(Cell::Id(eur))).await.unwrap();
+            assert_eq!(priced(tx, line).await, p("7", "0", "84"));
+            write(tx, po, in_currency(home.clone())).await.unwrap();
+            write(tx, line, price("9")).await.unwrap();
         }
         let start = arrival(tx, &found[0]).await;
         let Cell::DateTime(deadline) = cell(tx, &called, "date_order").await else {

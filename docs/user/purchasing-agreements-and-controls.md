@@ -50,7 +50,7 @@ Use **Purchase Agreements** to lock in framework pricing and target quantities w
 1. Open **Purchase → Orders → Purchase Agreements** and click **New**.
 2. Choose the **Agreement Type** (*Blanket Order* or *Purchase Template*), select the **Vendor**, set contract dates, and add product lines with contracted quantities and unit prices.
 3. Click **Save** and **Confirm** (assigning a sequence such as `PA00001`).
-4. When you need a delivery call-off, create an RFQ linked to the agreement so contracted prices copy cleanly and ordered quantities accumulate against the agreement target. The RFQ opens with the whole remaining quantity; lower it to what this delivery needs. The contracted price stays, without the discount of the vendor's pricelist. A product without a contracted price takes the vendor's price.
+4. When you need a delivery call-off, create an RFQ linked to the agreement so contracted prices copy cleanly and ordered quantities accumulate against the agreement target. The RFQ opens with the whole remaining quantity; lower it to what this delivery needs. The contracted price stays, without the discount of the vendor's pricelist; if you change the currency of the RFQ, it is converted. A product without a contracted price takes the vendor's price.
 
 ![A confirmed Blanket Purchase Agreement tracks contracted vendor products, target quantities, and agreed unit prices.](../assets/user-manual/purchasing/purchase-agreement.webp)
 
