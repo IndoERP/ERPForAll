@@ -134,6 +134,32 @@ impl ProjectTime {
         }
         Ok(())
     }
+
+    /// Time is approved, costed and released to sales in the company of its entry, which needs a
+    /// project of that company or one that all companies share.
+    #[constrains("company_id")]
+    async fn _check_timesheet_company(
+        this: &RecordSet<Project>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        for project in this.as_records().iter() {
+            let Cell::Id(company) = project.cell(tx, "company_id").await? else {
+                continue;
+            };
+            let elsewhere = Domain::field("project_id")?.eq(project.int()?)
+                & Domain::field("company_id")?.ne(company);
+            let entries = project.env().records("hr.timesheet.entry")?;
+            if entries.search_count(tx, &elsewhere, Some(1)).await? > 0 {
+                return Err(Error::validation(
+                    "This project has time entries of another company. Leave the company empty to \
+                     share the project, or start a new project in that company.",
+                )
+                .with_fields(["company_id"]));
+            }
+        }
+        Ok(())
+    }
+
     #[constrains("analytic_distribution", "company_id")]
     async fn _check_timesheet_analytics(
         this: &RecordSet<Project>,
