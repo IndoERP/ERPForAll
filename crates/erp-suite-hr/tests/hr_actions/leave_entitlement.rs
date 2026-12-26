@@ -174,3 +174,102 @@ fn collective_leave_may_run_ahead_of_the_accrual_without_blocking_the_leave_type
         tx.rollback().await.unwrap();
     });
 }
+
+/// A recent working day that every time zone has left behind.
+fn past_workday() -> Date {
+    let mut day = erp_sdk::DateTime::now().date();
+    let mut back = 2;
+    while back > 0 || !workday(day) {
+        day = Date::from_days(day.days() - 1);
+        back -= 1;
+    }
+    day
+}
+fn workday(day: Date) -> bool {
+    // 1970-01-01 was a Thursday.
+    (day.days() + 3).rem_euclid(7) < 5
+}
+
+#[test]
+fn leave_that_has_started_is_given_back_by_hr_only() {
+    run(|| async {
+        let leave = Leave::new().await;
+        let day = past_workday();
+        let office = xid(&leave.db, "hr_leave", "office_schedule").await;
+        let mut tx = leave.begin(leave.admin).await;
+        leave
+            .grant(&mut tx, leave.annual, once(date(2026, 1, 1), 5760))
+            .await;
+        let colleague = create(
+            &mut tx,
+            "hr.employee",
+            employee("Officer", leave.company, None).set_cell("user_id", Cell::Id(leave.officer)),
+        )
+        .await;
+        schedule(&mut tx, colleague, office).await;
+        let vals = named("Family leave")
+            .set_cell("company_id", Cell::Id(leave.company))
+            .set_cell("needs_balance", Cell::Bool(false));
+        let family = create(&mut tx, "hr.leave.type", vals).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // The officer reviews the worker, and the administrator reviews the officer.
+        let mut taken = Vec::new();
+        for (user, person, kind, reviewer) in [
+            (leave.worker, leave.person, leave.annual, leave.officer),
+            (leave.officer, colleague, family, leave.admin),
+        ] {
+            let mut tx = leave.begin(user).await;
+            let id = request(&mut tx, person, kind, day, day).await;
+            call(&mut tx, "hr.leave.request", id, "action_submit")
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            drop(tx);
+            let mut tx = leave.begin(reviewer).await;
+            call(&mut tx, "hr.leave.request", id, "action_approve")
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            drop(tx);
+            let mut tx = leave.begin(user).await;
+            assert_eq!(
+                cell(&mut tx, "hr.leave.request", id, "may_cancel").await,
+                Cell::Bool(false)
+            );
+            let refused = call(&mut tx, "hr.leave.request", id, "action_cancel")
+                .await
+                .unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::Access);
+            assert_eq!(
+                refused.message(),
+                "This leave has started. Ask HR to cancel it."
+            );
+            assert_eq!(
+                cell(&mut tx, "hr.leave.request", id, "state").await,
+                Cell::Str("approved".into())
+            );
+            tx.rollback().await.unwrap();
+            taken.push(id);
+        }
+        assert_eq!(leave.my_balance(leave.annual).await, 5280);
+
+        let mut tx = leave.begin(leave.officer).await;
+        assert_eq!(
+            cell(&mut tx, "hr.leave.request", taken[0], "may_cancel").await,
+            Cell::Bool(true)
+        );
+        call(&mut tx, "hr.leave.request", taken[0], "action_cancel")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(leave.my_balance(leave.annual).await, 5760);
+        let mut tx = leave.begin(leave.admin).await;
+        call(&mut tx, "hr.leave.request", taken[1], "action_cancel")
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+    });
+}
