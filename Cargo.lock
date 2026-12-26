@@ -2208,6 +2208,7 @@ dependencies = [
 name = "erp-addon-sale-expense"
 version = "1.2.1"
 dependencies = [
+ "erp-addon-sale",
  "erp-sdk",
 ]
 
@@ -2225,6 +2226,8 @@ dependencies = [
 name = "erp-addon-sale-timesheet"
 version = "1.2.1"
 dependencies = [
+ "erp-addon-base",
+ "erp-addon-sale",
  "erp-sdk",
 ]
 

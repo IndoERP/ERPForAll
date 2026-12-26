@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 
+use erp_addon_mail::{Body, PostRequest, Posted};
 use erp_sdk::Operation;
 use erp_sdk::prelude::*;
 
@@ -77,6 +78,54 @@ fn state(value: &str) -> RawVals {
 
 fn lock_value(locked: bool) -> RawVals {
     RawVals::new().set_cell("locked", Cell::Bool(locked))
+}
+
+/// Set the lock of one order and return the previous value. Billing work that was agreed before
+/// (released hours, a rebilled expense) adds its line between two calls: the order stays locked
+/// for its users. The caller holds the row lock and a savepoint, as a refused step in between must
+/// also restore the lock.
+///
+/// # Errors
+///
+/// The caller may not write the order.
+pub async fn swap_lock(tx: &mut Transaction, order: &Records, locked: bool) -> Result<bool> {
+    let previous = order.ensure_one()?.cell(tx, "locked").await? == Cell::Bool(true);
+    if previous != locked {
+        order.write_base(tx, lock_value(locked)).await?;
+    }
+    Ok(previous)
+}
+
+/// Take released work (hours, a rebilled expense) off its line: nothing of it is ordered or
+/// delivered any more, and the order's history says who did it. The ordinary write refuses locked
+/// and cancelled orders, but the quantity has to leave those too, as a cancelled order that is
+/// confirmed again would bill it a second time. The caller locks the order and the line and refuses
+/// a line that is still invoiced.
+///
+/// # Errors
+///
+/// The caller may not write the order.
+pub async fn take_back(tx: &mut Transaction, line: &Records) -> Result<()> {
+    let order = line.ensure_one()?.related(tx, "order_id").await?;
+    order.check_access(tx, Operation::Write).await?;
+    line.write_base(
+        tx,
+        RawVals::new()
+            .set_cell("qty_delivered", Cell::Decimal(Decimal::ZERO))
+            .set_cell("product_uom_qty", Cell::Decimal(Decimal::ZERO)),
+    )
+    .await?;
+    crate::amounts::sync_lines(tx, line.env(), line).await?;
+    let Cell::Str(name) = line.cell(tx, "name").await? else {
+        return Err(Error::invariant(
+            "A released order line has no description.",
+        ));
+    };
+    let text = format!("Taken back and no longer billed on this order: {name}");
+    let _: Posted = order
+        .call(tx, "message_post", (PostRequest::new(Body::Text(text)),))
+        .await?;
+    Ok(())
 }
 
 /// Superuser mode passes, as the other group-gated operations do (`account` posting).

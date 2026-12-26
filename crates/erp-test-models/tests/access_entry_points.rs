@@ -1558,9 +1558,14 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "After locking the admitted charge and order and checking invoice history, detaches only that source and removes its held charge. Sales quantity changes retain the caller's rights in the same savepoint.",
     ),
     (
-        "sale_timesheet/lib.rs::action_release_hours",
+        "sale_timesheet/release.rs::release",
+        2,
+        "Requires Sales access to the approved entry, a readable contract and a writable order; reads and locks the entry's project only to compare its customer and company with the order, creates the order line as the caller, then writes its immutable link to the locked time entry.",
+    ),
+    (
+        "sale_timesheet/release.rs::withdraw",
         1,
-        "Requires Sales access to the approved entry, readable contract and writable order with matching company, customer and currency; creates the order line as the caller, then writes only its immutable link to the locked time entry.",
+        "Requires Sales access to the approved entry and a writable order whose line has no invoiced quantity and no released correction; removes only the release of that locked entry before its line quantity is cleared.",
     ),
     (
         "hr/attendance.rs::punch",

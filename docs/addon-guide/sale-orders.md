@@ -140,7 +140,9 @@ The derived line fields (`state`, `company_id`, `order_partner_id`, `salesman_id
 `is_downpayment`, `qty_delivered_method`, `qty_invoiced`, `qty_to_invoice`, `invoice_status`) are
 refused on create and write for every caller, also with sudo, through the order's `order_line`
 commands and as `default_<field>` context keys. A line is not added to a cancelled or locked order,
-not changed on a cancelled one, and not deleted from either. A line never moves to another order: a
+not changed on a cancelled one, and not deleted from either. An addon that bills work agreed before
+the lock (released hours, a rebilled expense) creates its line between two calls of
+`order_ops::swap_lock` and removes the quantity with `order_ops::take_back`. A line never moves to another order: a
 write of `order_id` naming another order, directly or through another order's `order_line` link or
 set commands, is refused with a user error for every caller. A product line created without
 description or unit takes the product's display name and unit before the INSERT, and a product

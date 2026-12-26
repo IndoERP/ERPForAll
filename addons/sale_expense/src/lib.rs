@@ -4,6 +4,7 @@ erp_sdk::addon!(
     name = "sale_expense",
     depends = ["base", "hr_expense", "sale"]
 );
+use erp_addon_sale::order_ops::{swap_lock, take_back};
 use erp_sdk::{Operation, ValueMap, prelude::*};
 erp_sdk::model_ref!(Expense = "hr.expense");
 erp_sdk::model_ref!(OrderLine = "sale.order.line");
@@ -325,17 +326,7 @@ async fn withdraw(tx: &mut Transaction, record: &Records) -> Result<Value> {
         tx.extension::<Publishing>().0 = false;
         detached?;
         tx.flush().await?;
-        // Sales checks the previous delivered quantity before allowing the ordered quantity to decrease.
-        line.write(
-            tx,
-            RawVals::new().set_cell("qty_delivered", Cell::Decimal(Decimal::ZERO)),
-        )
-        .await?;
-        line.write(
-            tx,
-            RawVals::new().set_cell("product_uom_qty", Cell::Decimal(Decimal::ZERO)),
-        )
-        .await?;
+        take_back(tx, &line).await?;
     }
     r.with_env(r.env().sudo(true)).unlink(tx).await?;
     Ok(Value::Map(
@@ -433,10 +424,12 @@ async fn sale_line(tx: &mut Transaction, charge: &Records) -> Result<Records> {
         .set_cell("qty_delivered", Cell::Decimal(Decimal::ONE))
         .set_cell("price_unit", Cell::Decimal(price))
         .set_cell("discount", Cell::Decimal(Decimal::ZERO));
+    let locked = swap_lock(tx, &order, false).await?;
     let line = env
         .records("sale.order.line")?
         .create(tx, vec![vals])
         .await?;
+    swap_lock(tx, &order, locked).await?;
     tx.extension::<Publishing>().0 = true;
     let saved = charge
         .with_env(env.sudo(true))

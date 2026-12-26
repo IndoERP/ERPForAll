@@ -675,6 +675,7 @@ async fn billing_and_partial_reimbursement(
     )
     .await;
     order.call::<_, ()>(tx, "action_confirm", ()).await.unwrap();
+    order.call::<_, ()>(tx, "action_lock", ()).await.unwrap();
     for withdraw in [true, false] {
         for _ in 0..2 {
             claim
@@ -698,6 +699,7 @@ async fn billing_and_partial_reimbursement(
             .unwrap();
         let line = charge.related(tx, "sale_line_id").await.unwrap();
         assert_eq!(line.cell(tx, "price_unit").await.unwrap(), amount(100));
+        assert_eq!(order.cell(tx, "amount_untaxed").await.unwrap(), amount(190));
         if withdraw {
             charge
                 .call::<_, Value>(tx, "action_withdraw", ())
@@ -705,6 +707,7 @@ async fn billing_and_partial_reimbursement(
                 .unwrap();
             assert_eq!(line.cell(tx, "product_uom_qty").await.unwrap(), amount(0));
             assert_eq!(line.cell(tx, "qty_delivered").await.unwrap(), amount(0));
+            assert_eq!(order.cell(tx, "amount_untaxed").await.unwrap(), amount(90));
         } else {
             for _ in 0..2 {
                 charge
@@ -728,6 +731,7 @@ async fn billing_and_partial_reimbursement(
                     .is_err()
             );
         }
+        assert_eq!(order.cell(tx, "locked").await.unwrap(), Cell::Bool(true));
     }
 }
 
