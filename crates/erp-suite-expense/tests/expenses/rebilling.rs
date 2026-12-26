@@ -60,6 +60,12 @@ impl Office {
     async fn open(tx: &mut Transaction, company: i64) -> Self {
         let person = ensure_admin(tx, company).await;
         let people = ExpenseActors::create(tx, company).await;
+        // Advances are kept on an account that is reconciled.
+        let asset = external(tx, "account", "account_demo_prepaid_rent").await;
+        record(tx, "account.account", asset)
+            .write(tx, RawVals::new().set_cell("reconcile", Cell::Bool(true)))
+            .await
+            .unwrap();
         let currency = record(tx, "res.company", company)
             .related(tx, "currency_id")
             .await
@@ -267,12 +273,16 @@ async fn credit(tx: &mut Transaction, invoice: &Records, method: &str) -> Record
 #[test]
 fn charges_and_used_up_advances_can_be_taken_back() {
     run(|| async {
-        let (_db, orm) = installed(&["hr_expense", "sale_expense"], true).await;
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let (db, installed) = installed(&["hr_expense", "sale_expense"], true).await;
+        let mut tx = installed.begin(SUPERUSER_ID).await.unwrap();
         let company = external(&mut tx, "base", "main_company").await;
         drop(tx);
-        let mut tx = system(&orm, company).await;
+        let mut tx = system(&installed, company).await;
         let office = Office::open(&mut tx, company).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        let orm = ui_orm(&db, &installed).await;
+        let mut tx = system(&orm, company).await;
         let product = service(&mut tx, "Rebilled costs", &[]).await;
         invoiced_charge(&mut tx, &office, product).await;
         cancelled_order(&mut tx, &office, product).await;
@@ -396,10 +406,6 @@ async fn tax_in_the_price(tx: &mut Transaction, office: &Office) {
 /// Claims beyond the advance are payable to the employee, also when nothing of it is left.
 async fn used_up_advance(tx: &mut Transaction, office: &Office) {
     let asset = external(tx, "account", "account_demo_prepaid_rent").await;
-    record(tx, "account.account", asset)
-        .write(tx, RawVals::new().set_cell("reconcile", Cell::Bool(true)))
-        .await
-        .unwrap();
     let advance = RawVals::new()
         .set_cell("employee_id", Cell::Id(office.people.employee))
         .set_cell("name", text("Trip float"))
