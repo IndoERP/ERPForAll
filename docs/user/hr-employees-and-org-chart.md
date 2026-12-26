@@ -58,7 +58,7 @@ The **Employees** application centralizes your company's workforce directory, or
    * Everyone else sees a note that the linked user stays active. Ask an administrator to archive it under **Settings → Users & Companies → Users**. Nobody can archive their own account.
 4. Click **Confirm Departure**. The message says whether the employee and the linked user are archived and which contracts changed. To correct the date, click **Restore Collaboration** and register the departure again. With Timesheets installed, the message also names the weeks of this employee that are not approved yet; the reviewer approves them ([Timesheets](https://github.com/IndoERP/ERPForAll/blob/main/docs/timesheets.md)).
 
-**Restore Collaboration** makes an archived employee active again, clears the departure and reopens the contracts that it closed, but not the linked user. It is also there for an employee who still works until the departure date, for example when a resignation is withdrawn; clearing the **Departure Date** does the same. An administrator reactivates the user separately.
+**Restore Collaboration** makes an archived employee active again, clears the departure and reopens the contracts that it closed, but not the linked user. For an employee without a contract in Contract History it empties the **Contract End Date** that the departure wrote; enter the date again if one was agreed. It is also there for an employee who still works until the departure date, for example when a resignation is withdrawn; clearing the **Departure Date** does the same. An administrator reactivates the user separately.
 
 <a id="departments-and-configuration"></a>
 ## Configuring Departments, Job Positions, and Work Locations
