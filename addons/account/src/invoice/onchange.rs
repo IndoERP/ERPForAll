@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable};
 use erp_addon_product::pricelist::convert_price;
 use erp_sdk::Command;
-use erp_sdk::money::Increment;
+use erp_sdk::money::{ExactRatio, Increment};
 use erp_sdk::prelude::*;
 
 use super::sync::{compute_line, distribute, load_taxes};
@@ -254,6 +254,63 @@ async fn preview_line_amounts(
     Ok((result.total_excluded, effective_price_total))
 }
 
+/// The sales price or cost of `product` in the currency of the document, per `unit` or else per the
+/// product's own unit.
+async fn product_price(
+    tx: &mut Transaction,
+    product: &Records,
+    sale: bool,
+    head: &MoveHead,
+    unit: Option<i64>,
+) -> Result<Decimal> {
+    let env = product.env();
+    let field = if sale { "lst_price" } else { "standard_price" };
+    let mut price = amount(&product.cell(tx, field).await?, field)?;
+    let own = product.related(tx, "uom_id").await?;
+    let unit = unit.filter(|unit| !own.is_empty() && !own.ids().contains(unit));
+    let foreign = head.currency != head.company_currency;
+    if unit.is_none() && !foreign {
+        return Ok(price);
+    }
+    if foreign {
+        let at = match head.invoice_date.or(head.date) {
+            Some(d) => d,
+            None => erp_addon_base::company_calendar::business_date(tx, head.company).await?,
+        };
+        price = convert_price(
+            env,
+            tx,
+            price,
+            head.company_currency,
+            head.currency,
+            head.company,
+            at,
+        )
+        .await?;
+    }
+    let exact: ExactRatio = if let Some(unit) = unit {
+        let same_kind: bool = own.call(tx, "_has_common_reference", (unit,)).await?;
+        if !same_kind {
+            let product = product.cell(tx, "display_name").await?;
+            let own = own.cell(tx, "display_name").await?;
+            let (Cell::Str(product), Cell::Str(own)) = (product, own) else {
+                return Err(Error::user(
+                    "Choose a unit of the same kind as the product's.",
+                ));
+            };
+            return Err(Error::user(format!(
+                "{product} is counted in {own}. Choose a unit of the same kind."
+            )));
+        }
+        own.call(tx, "_compute_price", (price, unit)).await?
+    } else {
+        ExactRatio::from_decimal(price)?
+    };
+    // a unit price keeps the digits of "Product Price"; the amounts round to the currency
+    let digits = erp_addon_base::decimal_precision::precision_get(env, tx, "Product Price").await?;
+    Ok(exact.quantize(&Increment::from_places(digits)?, CURRENCY_ROUNDING_MODE)?)
+}
+
 #[methods(AccountMoveLine, addon = "account")]
 impl AccountMoveLine {
     /// Proposes the product's name, unit, sale or purchase price (converted to the invoice
@@ -287,29 +344,7 @@ impl AccountMoveLine {
         if let Some(uom) = id_of(&record.cell(tx, "uom_id").await?, "uom_id")? {
             assign.insert("product_uom_id".into(), Cell::Id(uom));
         }
-        let price_field = if sale { "lst_price" } else { "standard_price" };
-        let mut price = amount(&record.cell(tx, price_field).await?, price_field)?;
-        if head.currency != head.company_currency {
-            let at = match head.invoice_date.or(head.date) {
-                Some(d) => d,
-                None => erp_addon_base::company_calendar::business_date(tx, head.company).await?,
-            };
-            // a unit price keeps the digits of "Product Price"; the amounts round to the currency
-            let digits =
-                erp_addon_base::decimal_precision::precision_get(&company_env, tx, "Product Price")
-                    .await?;
-            let converted = convert_price(
-                &company_env,
-                tx,
-                price,
-                head.company_currency,
-                head.currency,
-                head.company,
-                at,
-            )
-            .await?;
-            price = Increment::from_places(digits)?.quantize(converted, CURRENCY_ROUNDING_MODE)?;
-        }
+        let price = product_price(tx, &record, sale, &head, None).await?;
         assign.insert("price_unit".into(), Cell::Decimal(price));
         let partner = if entry.is_empty() {
             None
@@ -337,6 +372,45 @@ impl AccountMoveLine {
         }
         line.write_base(tx, assign).await?;
         preview_line_amounts(tx, line, &head, refund).await?;
+        Ok(OnchangeResult::none())
+    }
+
+    /// Another unit on an invoice line brings the product's price for that unit. A line that comes
+    /// from an order keeps the agreed price, and so does a product without a price.
+    #[onchange("product_uom_id")]
+    async fn _onchange_unit_price(
+        this: &RecordSet<AccountMoveLine>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        let line = this.as_records();
+        let entry = line.related(tx, "move_id").await?;
+        let Some(head) = move_head_for_onchange(tx, this.env(), &entry).await? else {
+            return Ok(OnchangeResult::none());
+        };
+        let Some(move_type) = head.move_type.as_deref().filter(|k| is_invoice(k)) else {
+            return Ok(OnchangeResult::none());
+        };
+        let from_order = !entry.is_empty()
+            && matches!(entry.cell(tx, "invoice_origin").await?, Cell::Str(origin) if !origin.is_empty());
+        if !from_order
+            && let Some(product) = id_of(&line.cell(tx, "product_id").await?, "product_id")?
+            && let Some(unit) = id_of(&line.cell(tx, "product_uom_id").await?, "product_uom_id")?
+        {
+            let product = this
+                .env()
+                .with_company(head.company)?
+                .records("product.product")?
+                .browse([product])?;
+            let price = product_price(tx, &product, is_sale(move_type), &head, Some(unit)).await?;
+            if !price.is_zero() {
+                line.write_base(
+                    tx,
+                    RawVals::new().set_cell("price_unit", Cell::Decimal(price)),
+                )
+                .await?;
+            }
+        }
+        preview_line_amounts(tx, line, &head, is_refund(move_type)).await?;
         Ok(OnchangeResult::none())
     }
 
