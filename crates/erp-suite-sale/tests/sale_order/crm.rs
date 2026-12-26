@@ -670,6 +670,17 @@ fn a_sales_manager_builds_a_team_and_hands_over_a_quotation_by_name() {
         let second = user(&mut setup, "team-second", "group_sale_salesman").await;
         let sale_team = team(&mut setup, "Field team", seller).await;
         let quotation = new_order(&mut setup, &world).await.ids()[0];
+        let export = xmlid(&mut setup, "base", "group_allow_export").await;
+        let account = setup.env().records("res.users").unwrap();
+        account
+            .browse([manager])
+            .unwrap()
+            .write(
+                &mut setup,
+                RawVals::new().set_commands("group_ids", [Command::link(id(export))]),
+            )
+            .await
+            .unwrap();
         setup.commit().await.unwrap();
         let policy = policy_orm(&db, &orm).await;
         let web = async |tx: &mut Transaction, records: Records, method: &str, args| {
@@ -771,6 +782,20 @@ fn a_sales_manager_builds_a_team_and_hands_over_a_quotation_by_name() {
         .unwrap();
         assert_eq!(many2one(&mut tx, &order, "user_id").await, Some(second));
         assert_eq!(many2one(&mut tx, &order, "team_id").await, Some(sale_team));
+        tx.flush().await.unwrap();
+        // an exported list of quotations names the salesperson
+        let sheet = erp_data::impex::export_data(
+            &order,
+            &mut tx,
+            &["user_id"],
+            &erp_data::impex::GroupExportRights,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            erp_fields::convert::value_to_json(&sheet.to_value()).unwrap()["datas"],
+            json!([["team-second"]])
+        );
         tx.commit().await.unwrap();
         drop(tx);
 
