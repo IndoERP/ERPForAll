@@ -593,8 +593,13 @@ async fn post_authorized(
             let ready: bool = moves.call(tx, "_review_posting", ()).await?;
             if !ready {
                 let generated = tx.scoped_ids::<GeneratedEntry>();
-                if let Some(entry) = headers.iter().find(|h| generated.binary_search(&h.id).is_ok()) {
-                    // its draft goes with the refused step, so nobody could submit it
+                // the original journals of an adopted schedule or asset have a draft to submit; the
+                // draft of any other generated entry goes with the refused step
+                if let Some(entry) = headers.iter().find(|h| {
+                    !h.issued_recognition
+                        && !h.historical_depreciation
+                        && generated.binary_search(&h.id).is_ok()
+                }) {
                     let named = entry.reference.as_deref().unwrap_or("this step");
                     return Err(Error::user(format!(
                         "The approval workflow for journal entries covers the entry that is generated for \
