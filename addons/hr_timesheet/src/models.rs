@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use erp_sdk::prelude::*;
 
-#[model(name="hr.timesheet.week", description="Weekly Timesheet",order="week_start desc, employee_id", company_access=direct(field="company_id", branch="exact", empty="deny"),constraints=[("_employee_week","UNIQUE(employee_id,week_start)","An employee already has a timesheet for this week.")])]
+#[model(name="hr.timesheet.week", description="Weekly Timesheet",order="week_start desc, employee_id", company_access=direct(field="company_id", branch="exact", empty="deny"),constraints=[("_employee_week","UNIQUE(employee_id,company_id,week_start)","An employee already has a timesheet for this week.")])]
 pub struct Week {
     #[field(
         boolean,

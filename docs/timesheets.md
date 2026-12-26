@@ -6,6 +6,10 @@ Open **Timesheets → My Timesheet**, or **Log time** on a project, task or supp
 
 Submit a completed week. The direct manager opens **Awaiting My Approval**, reviews the entries, then approves or returns the week with a reason. Approval records labour cost at the employee rate in company currency. **Labour Cost Analysis** reports these management costs by project and period. An employee can use **Correct time** on an approved entry to submit a signed adjustment and explanation in an open week. The adjustment retains the original hourly cost.
 
+The reviewer can choose **Reopen week** on an approved week and give a reason, for example when time was forgotten or booked on the wrong project. The week becomes open, its labour cost is removed, and the employee submits it again. A week stays approved while Sales holds hours of it on an order or while a later correction builds on it. Withdraw the hours first, or correct the time instead.
+
+When an employee left, or moved to another company, nobody can submit their open weeks. Registering the departure names these weeks. The reviewer finds them in **Awaiting My Approval** and approves them with a reason; the history shows **Approved on behalf**. The reviewer can also discard a timer that still runs and correct approved time. An HR administrator does the same when the employee has no reviewer in that company any more. Decide a submitted week before you change the employee's company.
+
 ## Billing approved project hours
 
 In Sales configure an hourly service invoiced on delivered quantities. Add the service to the customer's order with the agreed hourly price, discount and taxes, and confirm the order. A sales manager links the project to that order line in **Timesheets → Hourly Billing Contracts**. The project and order must share a customer and company.

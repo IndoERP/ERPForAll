@@ -15,6 +15,8 @@ use erp_sdk::{
     serde_json::json,
 };
 
+erp_sdk::model_ref!(Week = "hr.timesheet.week");
+
 fn decode(error: impl std::error::Error + Send + Sync + 'static) -> Error {
     Error::db("Reading released hours failed.").with_source(error)
 }
@@ -263,6 +265,38 @@ pub(crate) async fn withdraw(tx: &mut Transaction, entry: &Records) -> Result<()
     }
     release.with_env(entry.env().sudo(true)).unlink(tx).await?;
     take_back(tx, &line).await
+}
+
+#[extend(Week, addon = "sale_timesheet")]
+struct ReleasedWeek {}
+
+#[methods(Week, addon = "sale_timesheet")]
+impl ReleasedWeek {
+    /// Released hours are on an order at their approved duration.
+    #[method(override)]
+    async fn _check_reopen(this: &RecordSet<Week>, tx: &mut Transaction, sup: Super) -> Result<()> {
+        let _: () = sup.call(tx, this.as_records(), ()).await?;
+        tx.flush().await?;
+        let rows = tx
+            .query(
+                "SELECT e.name FROM sale_timesheet_release r
+                 JOIN hr_timesheet_entry e ON e.id=r.entry_id
+                 WHERE e.week_id=ANY($1) ORDER BY e.id LIMIT 5",
+                &[&this.ids()],
+            )
+            .await?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let names = rows
+            .iter()
+            .map(|row| row.try_get(0).map_err(decode))
+            .collect::<Result<Vec<String>>>()?;
+        Err(Error::user(format!(
+            "Sales released hours of this week to a sales order: {}. Ask Sales to withdraw them first.",
+            names.join(", ")
+        )))
+    }
 }
 
 #[extend(IrActionsServer, addon = "sale_timesheet")]

@@ -63,7 +63,7 @@ fn invalid(error: impl std::fmt::Display) -> Error {
 
 /// Apportion the cumulative valuation. Full or partial corrections reverse prior rounded
 /// amounts even when individual changes are smaller than one currency increment.
-pub(crate) async fn publish(
+async fn publish(
     tx: &mut Transaction,
     entry: &Records,
     original: Option<i64>,
@@ -196,6 +196,94 @@ pub(crate) async fn publish(
         .create(tx, values)
         .await?;
     Ok(value - prior_cost)
+}
+
+/// The employee's present hourly cost in the currency of `company`, and the rounding of that
+/// currency. They may work for a company with another currency by now.
+pub(crate) async fn present_rate(
+    tx: &mut Transaction,
+    elevated: &Env,
+    employee: i64,
+    company: i64,
+    day: Date,
+) -> Result<(Decimal, Decimal)> {
+    let person = elevated.records("hr.employee")?.browse([employee])?;
+    let mut rate = match person.cell(tx, "hourly_cost").await? {
+        Cell::Decimal(rate) if rate >= Decimal::ZERO => rate,
+        Cell::Null => Decimal::ZERO,
+        _ => return Err(Error::invariant("Invalid hourly cost of an employee.")),
+    };
+    let company = elevated.records("res.company")?.browse([company])?;
+    let currency = company.related(tx, "currency_id").await?;
+    let paid = person.related(tx, "currency_id").await?;
+    if rate != Decimal::ZERO && paid.ids() != currency.ids() {
+        let to = (
+            currency.ensure_one()?.rec_ids()[0],
+            company.rec_ids()[0],
+            day,
+            rate,
+        );
+        let (converted, _): (Decimal, String) = paid.call(tx, "_convert_with_factor", to).await?;
+        rate = converted;
+    }
+    let Cell::Decimal(rounding) = currency.cell(tx, "rounding").await? else {
+        return Err(Error::invariant("The company currency has no rounding."));
+    };
+    Ok((rate, rounding))
+}
+
+/// Record the labour cost of approved `lines`: at `rate`, a correction at the rate of its original.
+/// An original among the lines comes before its corrections.
+pub(crate) async fn value(
+    tx: &mut Transaction,
+    lines: &Records,
+    rate: Decimal,
+    rounding: Decimal,
+) -> Result<()> {
+    for entry in lines.iter() {
+        let Cell::Int(minutes) = entry.cell(tx, "minutes").await? else {
+            return Err(Error::invariant("Missing approved duration."));
+        };
+        let original = entry.related(tx, "correction_id").await?;
+        let hourly = if original.is_empty() {
+            rate
+        } else {
+            match original.cell(tx, "hourly_cost").await? {
+                Cell::Decimal(rate) => rate,
+                _ => return Err(Error::invariant("The corrected time has no hourly cost.")),
+            }
+        };
+        let origin = original.ids().first().copied();
+        let cost = publish(tx, &entry, origin, minutes, hourly, rounding).await?;
+        entry
+            .write(
+                tx,
+                RawVals::new()
+                    .set_cell("hourly_cost", Cell::Decimal(hourly))
+                    .set_cell("labour_cost", Cell::Decimal(cost)),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+/// Remove the labour cost of `lines`.
+pub(crate) async fn clear(tx: &mut Transaction, lines: &Records) -> Result<()> {
+    lines
+        .env()
+        .records("hr.timesheet.cost.share")?
+        .search(tx, &Domain::field("entry_id")?.in_(lines.ids()))
+        .await?
+        .unlink(tx)
+        .await?;
+    lines
+        .write(
+            tx,
+            RawVals::new()
+                .set_cell("hourly_cost", Cell::Null)
+                .set_cell("labour_cost", Cell::Null),
+        )
+        .await
 }
 
 #[erp_sdk::migration(addon="hr_timesheet",version="1.1",stage=post)]

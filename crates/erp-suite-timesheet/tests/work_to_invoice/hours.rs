@@ -690,3 +690,381 @@ fn sales_releases_rounded_hours_and_takes_them_back() {
         tx.rollback().await.unwrap();
     });
 }
+
+/// The reviewer opens an approved week again while nobody uses its hours, and the reviewer or HR
+/// closes the weeks of people who left.
+#[test]
+fn approved_weeks_are_reopened_valued_and_closed_for_people_who_left() {
+    support::run(|| async {
+        let office = Office::open(
+            &["sale_timesheet", "helpdesk_timesheet", "hr_leave_timesheet"],
+            &[
+                (
+                    "site-worker",
+                    &[
+                        ("project", "group_project_user"),
+                        ("helpdesk", "group_helpdesk_agent"),
+                    ],
+                ),
+                ("newcomer", &[]),
+                ("time-reviewer", &[]),
+                (
+                    "sales-colleague",
+                    &[
+                        ("sales_team", "group_sale_manager"),
+                        ("project", "group_project_user"),
+                    ],
+                ),
+                ("cost-analyst", &[("hr_timesheet", "group_cost")]),
+                ("project-manager", &[("project", "group_project_manager")]),
+                ("hr-manager", &[("hr", "group_hr_manager")]),
+            ],
+            1,
+        )
+        .await;
+        let [
+            worker,
+            newcomer,
+            reviewer,
+            seller,
+            analyst,
+            planner,
+            hr,
+            lead,
+        ] = office.users[..]
+        else {
+            panic!("eight users");
+        };
+        let person = office.hire(worker, "Site worker", Some(150_000)).await;
+        let joiner = office.hire(newcomer, "Newcomer", Some(150_000)).await;
+        let task = ("project.task", office.task);
+        let internal = ("internal", 0);
+
+        let mut tx = office.begin(worker).await;
+        let wednesday = log(&mut tx, "2020-02-05", task, 60, true).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(lead).await;
+        let week = week_of(&mut tx, wednesday).await;
+        let refused = refusal(&mut tx, async |tx| {
+            decide(tx, week, "approve", "Late").await
+        })
+        .await;
+        assert!(refused.contains("The week has changed"), "{refused}");
+        tx.rollback().await.unwrap();
+        drop(tx);
+        assert_eq!(office.submit(worker, wednesday).await, week);
+        office.review(lead, week, "approve", "").await;
+
+        // Friday was forgotten. The reviewer that HR assigned meanwhile opens the week again.
+        let mut tx = office.system().await;
+        assert_eq!(cost(&mut tx, wednesday).await, valued(150_000, 60));
+        record(&tx, "hr.employee", person)
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("timesheet_reviewer_id", Cell::Id(reviewer)),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(worker).await;
+        assert!(log(&mut tx, "2020-02-07", task, 90, true).await.is_err());
+        let refused = refusal(&mut tx, async |tx| decide(tx, week, "reopen", "Mine").await).await;
+        assert!(refused.contains("Only the owner can submit"), "{refused}");
+        tx.rollback().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(reviewer).await;
+        let grid: Value = tx
+            .env()
+            .records(WEEK)
+            .unwrap()
+            .call(&mut tx, "weekly", (String::new(), week))
+            .await
+            .unwrap();
+        let grid = erp_fields::convert::value_to_json(&grid).unwrap();
+        assert_eq!(grid["state"], "approved");
+        assert_eq!(grid["manager"], true);
+        assert_eq!(grid["gone"], false);
+        let refused = refusal(&mut tx, async |tx| decide(tx, week, "reopen", " ").await).await;
+        assert!(refused.contains("Explain why"), "{refused}");
+        decide(&mut tx, week, "reopen", "Friday was forgotten")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(worker).await;
+        let none = (
+            Decimal::NEGATIVE_ONE,
+            Decimal::NEGATIVE_ONE,
+            0,
+            0,
+            Decimal::ZERO,
+        );
+        assert_eq!(cost(&mut tx, wednesday).await, none);
+        let friday = log(&mut tx, "2020-02-07", task, 90, true).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        office.submit(worker, friday).await;
+        office.review(reviewer, week, "approve", "").await;
+        let mut tx = office.system().await;
+        assert_eq!(cost(&mut tx, wednesday).await, valued(150_000, 60));
+        assert_eq!(cost(&mut tx, friday).await, valued(150_000, 90));
+        assert_eq!(
+            history(&mut tx, week).await,
+            [
+                ("Submitted".to_owned(), worker),
+                ("Approved".to_owned(), lead),
+                ("Reopened".to_owned(), reviewer),
+                ("Submitted".to_owned(), worker),
+                ("Approved".to_owned(), reviewer),
+            ]
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+
+        // The project manager sees how much was worked, not who did it.
+        let mut tx = office.begin(planner).await;
+        for (model, id) in [
+            ("project.project", office.project),
+            ("project.task", office.task),
+        ] {
+            form(&mut tx, model, Value::False, "form", "logged_hours").await;
+            assert_eq!(
+                record(&tx, model, id)
+                    .cell(&mut tx, "logged_hours")
+                    .await
+                    .unwrap(),
+                Cell::Decimal(Decimal::new(25, 1))
+            );
+        }
+        assert!(
+            record(&tx, ENTRY, friday)
+                .cell(&mut tx, "name")
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+
+        // Hours on an order, and hours that a later correction builds on, stay approved.
+        let mut tx = office.begin(seller).await;
+        contract(&mut tx, &office, office.project, office.orders[0].1).await;
+        release(&mut tx, wednesday).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(reviewer).await;
+        let refused = refusal(&mut tx, async |tx| {
+            decide(tx, week, "reopen", "Again").await
+        })
+        .await;
+        assert!(refused.contains("Ask Sales to withdraw"), "{refused}");
+        assert!(refused.contains("Work of 60 minutes"), "{refused}");
+        tx.rollback().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(seller).await;
+        withdraw(&mut tx, wednesday).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // An agent logs ticket time also when the ticket's follow-up work is not theirs to read.
+        let mut tx = office.system().await;
+        let private = create(
+            &mut tx,
+            "project.project",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Board matters".into()))
+                .set_cell("privacy_visibility", Cell::Str("followers".into()))
+                .set_cell("company_id", Cell::Id(office.company)),
+        )
+        .await;
+        let hidden = create(
+            &mut tx,
+            "project.task",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Hidden follow-up".into()))
+                .set_cell("project_id", Cell::Id(private.int().unwrap())),
+        )
+        .await;
+        let team = xid(&mut tx, "helpdesk", "team_support").await;
+        let ticket = create(
+            &mut tx,
+            "helpdesk.ticket",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Printer".into()))
+                .set_cell("team_id", Cell::Id(team))
+                .set_cell("followup_task_id", Cell::Id(hidden.int().unwrap())),
+        )
+        .await
+        .int()
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(worker).await;
+        let correction = correct(&mut tx, wednesday, "2020-02-12", -30)
+            .await
+            .unwrap();
+        let support = log(
+            &mut tx,
+            "2020-02-12",
+            ("helpdesk.ticket", ticket),
+            30,
+            false,
+        )
+        .await
+        .unwrap();
+        let entry = record(&tx, ENTRY, support);
+        for (field, expected) in [
+            ("ticket_id", Cell::Id(ticket)),
+            ("task_id", Cell::Null),
+            ("project_id", Cell::Null),
+        ] {
+            assert_eq!(entry.cell(&mut tx, field).await.unwrap(), expected);
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(reviewer).await;
+        let refused = refusal(&mut tx, async |tx| {
+            decide(tx, week, "reopen", "Again").await
+        })
+        .await;
+        assert!(refused.contains("was corrected on 2020-02-12"), "{refused}");
+        tx.rollback().await.unwrap();
+        drop(tx);
+
+        // The newcomer leaves with an open week and a running timer.
+        let mut tx = office.begin(newcomer).await;
+        let last = log(&mut tx, "2020-03-03", internal, 60, false)
+            .await
+            .unwrap();
+        let grid: Value = tx
+            .env()
+            .records(WEEK)
+            .unwrap()
+            .call(&mut tx, "weekly", (String::new(), 0_i64))
+            .await
+            .unwrap();
+        let grid = erp_fields::convert::value_to_json(&grid).unwrap();
+        let today = grid["date"].as_str().unwrap().to_owned();
+        let timer = log(&mut tx, &today, internal, 0, false).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = office.system().await;
+        let reason = xid(&mut tx, "hr", "hr_departure_reason_resigned").await;
+        let departure = create(
+            &mut tx,
+            "hr.departure.wizard",
+            RawVals::new()
+                .set_cell("employee_id", Cell::Id(joiner))
+                .set_cell("departure_reason_id", Cell::Id(reason))
+                .set_cell("departure_date", Cell::Date(Date::today()))
+                .set_cell("archive_employee", Cell::Bool(true))
+                .set_cell("archive_user", Cell::Bool(true)),
+        )
+        .await;
+        let notice: Value = departure
+            .call(&mut tx, "action_register_departure", ())
+            .await
+            .unwrap();
+        let notice = erp_fields::convert::value_to_json(&notice).unwrap();
+        let message = notice["params"]["message"].as_str().unwrap();
+        assert!(message.contains("The employee is archived"), "{message}");
+        assert!(message.contains("2020-03-02"), "{message}");
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(lead).await;
+        let open = week_of(&mut tx, last).await;
+        let waiting = erp_sdk::Domain::from_json(&erp_sdk::serde_json::json!([
+            ["state", "=", "draft"],
+            ["employee_id.active", "=", false],
+            ["entry_ids", "!=", false]
+        ]))
+        .unwrap();
+        let weeks = tx.env().records(WEEK).unwrap();
+        let waiting = weeks.search(&mut tx, &waiting).await.unwrap().ids();
+        assert!(waiting.contains(&open));
+        let refused = refusal(&mut tx, async |tx| decide(tx, open, "approve", "").await).await;
+        assert!(refused.contains("Explain why"), "{refused}");
+        decide(&mut tx, open, "approve", "Left on the last working day")
+            .await
+            .unwrap();
+        assert_eq!(cost(&mut tx, last).await, valued(150_000, 60));
+        assert_eq!(
+            history(&mut tx, open).await,
+            [("Approved on behalf".to_owned(), lead)]
+        );
+        let timed = week_of(&mut tx, timer).await;
+        let refused = refusal(&mut tx, async |tx| {
+            decide(tx, timed, "approve", "Left").await
+        })
+        .await;
+        assert!(refused.contains("discard the active timer"), "{refused}");
+        record(&tx, ENTRY, timer)
+            .call::<_, ()>(&mut tx, "discard_entry", ())
+            .await
+            .unwrap();
+        let shorter = correct(&mut tx, last, "2020-03-10", -30).await.unwrap();
+        let corrected = week_of(&mut tx, shorter).await;
+        decide(&mut tx, corrected, "approve", "Left early that day")
+            .await
+            .unwrap();
+        assert_eq!(cost(&mut tx, shorter).await, valued(150_000, -30));
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // The worker moves to a sister company. A submitted week is decided before the move, an
+        // open one goes to HR of the first company.
+        let moving = office.submit(worker, correction).await;
+        let mut tx = office.system().await;
+        let currency = record(&tx, "res.company", office.company)
+            .cell(&mut tx, "currency_id")
+            .await
+            .unwrap();
+        let sister = create(
+            &mut tx,
+            "res.company",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Sister company".into()))
+                .set_cell("currency_id", currency),
+        )
+        .await
+        .int()
+        .unwrap();
+        let transfer = async |tx: &mut Transaction| {
+            record(tx, "hr.employee", person)
+                .write(
+                    tx,
+                    RawVals::new()
+                        .set_cell("company_id", Cell::Id(sister))
+                        .set_cell("timesheet_reviewer_id", Cell::Null)
+                        .set_cell("parent_id", Cell::Null),
+                )
+                .await
+        };
+        let refused = refusal(&mut tx, transfer).await;
+        assert!(
+            refused.contains("2020-02-10 waits for approval"),
+            "{refused}"
+        );
+        tx.commit().await.unwrap();
+        drop(tx);
+        office
+            .review(reviewer, moving, "return", "The employee moves first")
+            .await;
+        let mut tx = office.system().await;
+        transfer(&mut tx).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(hr).await;
+        decide(&mut tx, moving, "approve", "Moved to the sister company")
+            .await
+            .unwrap();
+        assert_eq!(cost(&mut tx, correction).await, valued(150_000, -30));
+        assert_eq!(cost(&mut tx, support).await, valued(150_000, 30));
+        assert_eq!(
+            history(&mut tx, moving).await.last().unwrap(),
+            &("Approved on behalf".to_owned(), hr)
+        );
+        tx.rollback().await.unwrap();
+    });
+}
