@@ -1732,11 +1732,19 @@ fn saved_pages_replay_nested_children_and_export_as_the_caller() {
         let over = prepared(&f, f.clerk, f.stock, many, "xlsx")
             .await
             .unwrap_err();
-        assert_eq!(over.kind(), ErrorKind::Validation);
-        assert!(
-            over.message().contains("reporting.export_max_rows"),
-            "{over:?}"
-        );
+        // so is a file of all rows, whatever the screen has loaded
+        let mut tx = f.orm.begin(f.clerk).await.unwrap();
+        let body = json!({"report": f.stock, "options": saved, "format": "xlsx", "all_rows": true});
+        let all_over = export::prepare(&mut tx, body.to_string().as_bytes())
+            .await
+            .unwrap_err();
+        for over in [over, all_over] {
+            assert_eq!(over.kind(), ErrorKind::Validation);
+            assert!(
+                over.message().contains("reporting.export_max_rows"),
+                "{over:?}"
+            );
+        }
     });
 }
 

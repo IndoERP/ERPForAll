@@ -273,6 +273,8 @@ export class ReportScreen implements ClientActionHandle {
     const focused = this.scroller.contains(document.activeElement) ? (document.activeElement as HTMLElement).closest<HTMLElement>("[data-id]")?.dataset["id"] : undefined;
     this.scroller.replaceChildren();
     const s = this.shown;
+    // Without a "Show more" row the plain export already holds every row.
+    this.buttons.get("xlsx-all")!.hidden = !s?.lines.some(line => line.kind === "more");
     if (!s) {
       if (this.failure) {
         const card = make("div", "view-empty-card report-empty-card");

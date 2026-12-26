@@ -253,6 +253,7 @@ test("loaded pages travel to export and breadcrumbs, and folding drops them", as
   r.postFile.mockRejectedValue(new Error("stop after inspecting the export request"));
   click(r.env.host.querySelector("[data-action=xlsx]")); await settle();
   expect(r.postFile.mock.calls[0]?.[1]).toMatchObject({ format: "xlsx", options: { loaded_pages: { [root]: 1 } } });
+  expect(r.env.host.querySelector<HTMLButtonElement>("[data-action=xlsx-all]")?.hidden).toBe(true);
   click(rows(r)[0]?.querySelector(".report-toggle"));
   expect((screen!.captureState() as { options: Record<string, unknown> }).options["loaded_pages"]).toEqual({});
 });
@@ -579,6 +580,17 @@ test("a deferral schedule offers its own record and its journal entries", async 
   click(actions[1]);
   await settle();
   expect(r.calls.at(-1)?.args["target"]).toEqual({ item: "entries" });
+});
+
+test("a report with rows left to load offers an XLSX of all rows", async () => {
+  const more = wireLine(`${root}|more~~`, "More", { kind: "more", remaining: 30, next_offset: 2 });
+  const r = mount(standard({ erp_report_lines: () => linesAnswer([top({ unfolded: true }), country(belgium, "Belgium", "4"), more]) }));
+  r.postFile.mockRejectedValue(new Error("stop after inspecting the export request"));
+  await settle();
+  const all = r.env.host.querySelector<HTMLButtonElement>("[data-action=xlsx-all]")!;
+  expect(all.hidden).toBe(false);
+  click(all); await settle();
+  expect(r.postFile.mock.calls[0]?.[1]).toEqual({ report: REPORT, options: wireOptions(), format: "xlsx", all_rows: true });
 });
 
 /// (partial: a click on a cell drills with the column's index)

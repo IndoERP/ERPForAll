@@ -226,6 +226,7 @@ Request body (any other key, such as `rows` or `lines`, is refused with `422`; t
 - `context` (optional): the context of the report calls that returned the options, checked in the same way. It sets
   the companies, language and time zone of the file. Without it, the user's own defaults apply, and options with a
   `provider.epoch` from another context are refused.
+- `all_rows` (optional, `true` or `false`): every row below an unfolded line, not only the loaded pages.
 
 The server recomputes the lines as the caller. Each unfolded parent starts with one page of
 `load_more_limit` children. The optional `loaded_pages` object maps an unfolded parent's canonical
@@ -235,7 +236,9 @@ A provider ends a nonfinal page with the parent's More marker and an advancing `
 A final page has no marker. If fewer pages remain after the data changes, replay stops there.
 
 The sum of all additional page counts times the page size must fit `reporting.max_screen_lines`. When a report returns `loaded_pages`, opening a group or requesting another page submits all open groups to `erp_report_lines`. The screen updates its rows and saved options together after the server accepts them.
-Any remaining More marker becomes a row reading "N more". Hide zero and the search text are applied as the screen applies them: a line stays when it or a line below it
+Any remaining More marker becomes a row reading "N more". With `all_rows` the server follows every continuation to
+the end and there is no such row. The screen offers this as **XLSX, all rows** while it shows a More marker. Lines that are
+folded stay folded. Hide zero and the search text are applied as the screen applies them: a line stays when it or a line below it
 is non-zero (text counts as zero); a search keeps the lines whose name contains the text (any case), their ancestors
 and their descendants; a load-more line follows its parent. The export counts the rows it would write: over
 `reporting.export_max_rows` it is a `Validation` error naming that setting, never a truncated file (larger reports will get

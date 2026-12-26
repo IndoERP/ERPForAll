@@ -16,6 +16,8 @@ pub(crate) struct Prepared {
     pub(crate) options: Options,
     pub(crate) bounds: Bounds,
     provider: &'static dyn ReportProvider,
+    /// Follow every page below an unfolded line (an export of all rows).
+    all_rows: bool,
 }
 
 impl Prepared {
@@ -90,6 +92,7 @@ async fn read<T>(
         options,
         bounds,
         provider,
+        all_rows: false,
     };
     if projected(env, tx, &p).await? {
         crate::storage::read(env, tx, async move |tx| operation(tx, p).await).await
@@ -128,7 +131,8 @@ pub async fn report_options(
 
 /// Share the screen among the parents of this level. Leave room for opening
 /// balances, continuation markers, subtotals and another page on demand.
-/// Exports replay the same pages as the screen, even with a larger export limit.
+/// Exports replay the same pages as the screen, even with a larger export limit,
+/// unless they ask for all rows.
 fn initial_page_size(configured: u64, available: usize, parents: usize, totals: bool) -> u64 {
     let reserve = (configured as usize).min(available / 4);
     let share = (available - reserve) / parents;
@@ -214,12 +218,15 @@ async fn unfold(
                 }
             };
             let mut children = expansion.lines;
-            let extra = p
-                .options
-                .loaded_pages
-                .get(&line.id.to_string())
-                .copied()
-                .unwrap_or(0);
+            let extra = if p.all_rows {
+                u64::MAX
+            } else {
+                p.options
+                    .loaded_pages
+                    .get(&line.id.to_string())
+                    .copied()
+                    .unwrap_or(0)
+            };
             let mut offset = 0;
             for _ in 0..extra {
                 if children.len() > room {
@@ -299,20 +306,35 @@ fn screen(p: &Prepared) -> (usize, &'static str) {
     (p.bounds.max_screen_lines, settings::MAX_SCREEN_LINES)
 }
 
-/// The lines of an export: those of [`report_lines`], bounded by the export's own row setting.
+/// The lines of an export, bounded by the export's own row setting: those of [`report_lines`],
+/// or with `all_rows` every row below an unfolded line.
 pub(crate) async fn export_lines(
     env: &Env,
     tx: &mut Transaction,
     input: &Json,
+    all_rows: bool,
 ) -> Result<(Prepared, Vec<Line>, Vec<String>)> {
-    read(env, tx, report_of(input)?, input, true, async |tx, p| {
-        let mut cx = ReportCx::new(env.clone(), tx, p.bounds);
-        let top = p.provider.lines(&mut cx, &p.def, &p.options).await?;
-        let bound = (p.bounds.export_max_rows, settings::EXPORT_MAX_ROWS);
-        let hidden = top.hidden;
-        let lines = unfold(&mut cx, &p, top.lines, bound).await?;
-        Ok((p, lines, hidden))
-    })
+    read(
+        env,
+        tx,
+        report_of(input)?,
+        input,
+        true,
+        async |tx, mut p| {
+            p.all_rows = all_rows;
+            if all_rows {
+                // Providers refuse a page past the screen's bound; the export's row bound ends this file.
+                let rows = p.bounds.export_max_rows + p.def.load_more_limit as usize;
+                p.bounds.max_screen_lines = p.bounds.max_screen_lines.max(rows);
+            }
+            let mut cx = ReportCx::new(env.clone(), tx, p.bounds);
+            let top = p.provider.lines(&mut cx, &p.def, &p.options).await?;
+            let bound = (p.bounds.export_max_rows, settings::EXPORT_MAX_ROWS);
+            let hidden = top.hidden;
+            let lines = unfold(&mut cx, &p, top.lines, bound).await?;
+            Ok((p, lines, hidden))
+        },
+    )
     .await
 }
 

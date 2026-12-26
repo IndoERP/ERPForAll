@@ -83,6 +83,7 @@ The **Cash Flow Statement** computes opening cash, operating/investing/financing
 1. Configure your period, comparison columns, and unfolded sections, then click **Refresh** if new entries were just posted.
 2. Click **PDF** to download a print-ready statement, **Print** to open the PDF in a new browser tab, or **XLSX** to download a spreadsheet for audit workpapers.
 3. Exported files mirror your active screen view, including expanded groups and rows loaded with **Show more**.
+4. While a **Show more** row is on the screen, click **XLSX, all rows** to download every row of the expanded accounts, for example the whole General Ledger after **Unfold all**. A file over the export limit (50,000 rows by default) is refused; choose a shorter period or fold accounts.
 
 <a id="failure-and-recovery"></a>
 ## Troubleshooting Reports

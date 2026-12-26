@@ -93,10 +93,14 @@ fn search_keeps_matches_with_ancestors_and_descendants() {
 #[test]
 fn a_request_has_report_options_format_and_never_rows() {
     let ok = parse(br#"{"report": 3, "options": {"hide_zero": true}, "format": "xlsx"}"#).unwrap();
-    assert_eq!((ok.report, ok.format), (3, Format::Xlsx));
+    assert_eq!(
+        (ok.report, ok.format, ok.all_rows),
+        (3, Format::Xlsx, false)
+    );
     assert_eq!(ok.options["report"], 3);
-    let with_context = br#"{"report":3,"options":{},"format":"xlsx","context":{"tz":"UTC"}}"#;
-    assert_eq!(parse(with_context).unwrap().report, 3);
+    let all =
+        br#"{"report":3,"options":{},"format":"xlsx","all_rows":true,"context":{"tz":"UTC"}}"#;
+    assert!(parse(all).unwrap().all_rows);
     for (body, text) in [
         (
             r#"{"report":3,"options":{},"format":"pdf","lines":[]}"#,
@@ -111,6 +115,10 @@ fn a_request_has_report_options_format_and_never_rows() {
             "options must be an object",
         ),
         (r#"{"options":{},"format":"pdf"}"#, "report must be the id"),
+        (
+            r#"{"report":3,"options":{},"format":"pdf","all_rows":"yes"}"#,
+            "all_rows must be true or false",
+        ),
         (
             r#"{"report":3,"options":{"report":4},"format":"pdf"}"#,
             "not the report to export",

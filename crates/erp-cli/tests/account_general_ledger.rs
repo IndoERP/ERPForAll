@@ -8,6 +8,8 @@
 )]
 #[path = "support/accounting.rs"]
 mod accounting;
+#[path = "support/workbook.rs"]
+mod workbook;
 use accounting::*;
 use erp_addon_reporting::line::{LineId, Segment};
 use erp_addon_reporting::runtime;
@@ -16,6 +18,7 @@ use erp_sdk::prelude::*;
 use erp_sdk::{Context, SUPERUSER_ID};
 use erp_testkit::TestDb;
 use serde_json::{Value as Json, json};
+use workbook::{first_column, sheet_cells};
 
 struct Fixture {
     db: TestDb,
@@ -942,6 +945,44 @@ async fn pages() {
         amount(page["lines"].as_array().unwrap().last().unwrap(), c.balance),
         num("1051.14")
     );
+    // A file of the shown pages says what it leaves out. A file of all rows holds every item of the
+    // unfolded account, which add up to the account's debit, though the screen shows few lines.
+    let env = tx.env();
+    let mut one_account = refreshed.clone();
+    one_account["unfolded"] = json!([cash_id(&f)]);
+    let top = runtime::report_lines(&env, &mut tx, &one_account)
+        .await
+        .unwrap();
+    let cash = top["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| line_id(row) == cash_id(&f))
+        .unwrap();
+    let debit = blank_or(cash, c.debit);
+    let letter = |column: usize| char::from(b'B' + u8::try_from(column).unwrap());
+    for (all_rows, items) in [(false, 10), (true, 17)] {
+        let body = json!({"report": f.report, "options": one_account, "format": "xlsx",
+            "all_rows": all_rows});
+        let book = erp_addon_reporting::export::prepare(&mut tx, body.to_string().as_bytes())
+            .await
+            .unwrap()
+            .xlsx()
+            .unwrap();
+        let cells = sheet_cells(&book.bytes, "xl/worksheets/sheet1.xml");
+        let names = first_column(&cells, 3);
+        assert_eq!(names.iter().any(|n| n == "7 more"), !all_rows, "{names:?}");
+        let dated: Vec<usize> = (3..names.len() + 3)
+            .filter(|row| cells.contains_key(&format!("{}{row}", letter(c.date))))
+            .collect();
+        assert_eq!(dated.len(), items);
+        let booked: Decimal = dated
+            .iter()
+            .filter_map(|row| cells.get(&format!("{}{row}", letter(c.debit))))
+            .map(|value| num(value))
+            .sum();
+        assert_eq!(booked == debit, all_rows, "{booked} of {debit}");
+    }
     tx.commit().await.unwrap();
     let mut rolled_back = f.orm.begin(SUPERUSER_ID).await.unwrap();
     post(&mut rolled_back, &f, "0.05", d(2024, 2, 17)).await;

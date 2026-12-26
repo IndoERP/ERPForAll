@@ -4,8 +4,8 @@
 //!
 //! The browser posts `{"report": id, "options": {...}, "format": "pdf" | "xlsx"}` and never rows,
 //! with the `context` of its report calls, in which the route opens the transaction.
-//! [`prepare`] recomputes the lines as the caller (every line the options unfold, within the
-//! report's page bound), applies hide zero and the search text as the screen does, refuses an
+//! [`prepare`] recomputes the lines as the caller (the pages the screen shows, or with `all_rows`
+//! every row below an unfolded line), applies hide zero and the search text as the screen does, refuses an
 //! answer over `reporting.export_max_rows`, and reads the company's letterhead. [`Prepared`] then
 //! builds the file: [`Prepared::xlsx`] is CPU work, [`Prepared::document`] is the PDF's document
 //! tree, which the node lays out (`report_job::layout`). The route is `POST /erp/reporting/export`
@@ -71,6 +71,8 @@ pub struct Request {
     pub options: Json,
     /// The file format.
     pub format: Format,
+    /// Every row below an unfolded line instead of the pages the screen shows.
+    pub all_rows: bool,
 }
 
 fn bad(message: impl Into<String>) -> Error {
@@ -81,8 +83,8 @@ fn bad(message: impl Into<String>) -> Error {
 ///
 /// # Errors
 /// `Validation` for anything but an object with `report`, `options`, `format` and optionally
-/// `context` (which the route has already applied): a key of rows or lines is refused as
-/// unknown, the server computes them.
+/// `all_rows` and `context` (which the route has already applied): a key of rows or lines is
+/// refused as unknown, the server computes them.
 pub fn parse(body: &[u8]) -> Result<Request> {
     let value: Json = erp_sdk::serde_json::from_slice(body)
         .map_err(|error| bad(format!("The export request is not JSON: {error}.")))?;
@@ -91,7 +93,7 @@ pub fn parse(body: &[u8]) -> Result<Request> {
         .ok_or_else(|| bad("The export request must be an object."))?;
     if let Some(unknown) = object
         .keys()
-        .find(|key| !["report", "options", "format", "context"].contains(&key.as_str()))
+        .find(|key| !["report", "options", "format", "all_rows", "context"].contains(&key.as_str()))
     {
         return Err(bad(format!(
             "'{unknown}' is not part of an export request: send report, options and format; the server computes the rows."
@@ -117,10 +119,16 @@ pub fn parse(body: &[u8]) -> Result<Request> {
         Some("xlsx") => Format::Xlsx,
         _ => return Err(bad("format must be \"pdf\" or \"xlsx\".")),
     };
+    let all_rows = match object.get("all_rows") {
+        None => false,
+        Some(Json::Bool(all)) => *all,
+        Some(_) => return Err(bad("all_rows must be true or false.")),
+    };
     Ok(Request {
         report,
         options: Json::Object(options),
         format,
+        all_rows,
     })
 }
 
@@ -348,7 +356,8 @@ pub async fn prepare(tx: &mut Transaction, body: &[u8]) -> Result<Prepared> {
         .browse([request.report])?
         .check_access(tx, Operation::Read)
         .await?;
-    let (p, lines, hidden) = runtime::export_lines(&env, tx, &request.options).await?;
+    let (p, lines, hidden) =
+        runtime::export_lines(&env, tx, &request.options, request.all_rows).await?;
     let search = if p.searches_on_server() {
         ""
     } else {
