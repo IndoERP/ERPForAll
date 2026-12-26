@@ -220,8 +220,13 @@ pub struct ProductPricelistItem {
     #[field(float, digits = "Discount", string = "Price Discount")]
     pub price_discount: Decimal,
 
-    /// Markup percentage.
-    #[field(float, digits = "Discount", compute = "_compute_price_markup")]
+    /// Markup percentage: the negative discount, written as `price_discount`.
+    #[field(
+        float,
+        digits = "Discount",
+        compute = "_compute_price_markup",
+        readonly = false
+    )]
     pub price_markup: Decimal,
 
     /// Fixed surcharge added after discount and rounding.
@@ -233,11 +238,11 @@ pub struct ProductPricelistItem {
     pub price_round: Decimal,
 
     /// Minimum margin floor above base price.
-    #[field(float, digits = "Product Price")]
+    #[field(float, digits = "Product Price", string = "Minimum Margin")]
     pub price_min_margin: Decimal,
 
     /// Maximum margin ceiling above base price.
-    #[field(float, digits = "Product Price")]
+    #[field(float, digits = "Product Price", string = "Maximum Margin")]
     pub price_max_margin: Decimal,
 }
 
@@ -253,9 +258,34 @@ impl ProductPricelistItem {
             .mapped(tx, ProductPricelistItem::PRICE_DISCOUNT)
             .await?;
         for (idx, discount) in discounts.into_iter().enumerate() {
-            out.set(idx, ProductPricelistItem::PRICE_MARKUP, -discount)?;
+            // normalized: no discount is no markup, not a negative zero
+            out.set(
+                idx,
+                ProductPricelistItem::PRICE_MARKUP,
+                (-discount).normalize(),
+            )?;
         }
         Ok(())
+    }
+
+    /// Keeps the discount of the form equal to its markup, so a later change of the price type
+    /// shows the percentage that is saved.
+    #[onchange("price_markup")]
+    async fn _onchange_price_markup(
+        this: &RecordSet<ProductPricelistItem>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        let rule = this.as_records();
+        let markup = cell_decimal(rule.cell(tx, "price_markup").await?, "price_markup")?;
+        let discount = (-markup).normalize();
+        if cell_decimal(rule.cell(tx, "price_discount").await?, "price_discount")? != discount {
+            rule.write_base(
+                tx,
+                RawVals::new().set_cell("price_discount", Cell::Decimal(discount)),
+            )
+            .await?;
+        }
+        Ok(OnchangeResult::none())
     }
 
     #[method(override)]

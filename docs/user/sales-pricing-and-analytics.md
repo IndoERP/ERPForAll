@@ -24,7 +24,7 @@ Commercial teams use **Pricelists**, **Discounts & Loyalty**, **Quotation Templa
 1. Open **Sales → Products → Pricelists** to inspect existing customer pricing tiers (for example, *Harga Grosir*, *Harga Pelanggan VIP*, *Reseller*, and *Harga Rupiah*).
 2. Click **New** (or open a pricelist) to define:
    * **Currency**: Sell in local or foreign currency (using exchange rates from **Settings → Reference Data → Currencies**).
-   * **Price Rules**: Add rules by product, variant, or category with **Minimum Quantity** thresholds, **Validity Dates**, and pricing computation (**Fixed Price**, **Percentage Discount**, or **Formula** based on public price or cost + markup).
+   * **Price Rules**: Add rules by product, variant, or category with **Minimum Quantity** thresholds, **Validity Dates**, and pricing computation (**Fixed Price**, **Percentage Discount**, or **Formula / Surcharge**). The last two start from the sales price, the cost, or another pricelist, and can be rounded and kept between a **Minimum Margin** and a **Maximum Margin**. For cost plus 25%, choose **Formula / Surcharge**, based on **Cost**, with 25 as **Price Markup**.
      A rule with validity dates wins during its period over a permanent rule for the same products and quantity.
 3. Assign a default pricelist on each customer contact or pick one per quotation.
 4. For a size or colour that costs more, open the product and enter the amount under **Attributes & Variants → Extra Prices**. It is added to the sales price of the variants with that value.

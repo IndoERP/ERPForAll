@@ -909,3 +909,88 @@ async fn the_upgrade_makes_a_missing_minimum_quantity_zero() {
         assert_eq!(stored, [Some("0".to_owned()), Some("10".to_owned())]);
     }
 }
+
+/// The rule form has one percentage for a discount and one for a markup. Both are the same stored
+/// value with the opposite sign, so a change of the price type never shows a price the rule does
+/// not have.
+#[tokio::test]
+async fn a_markup_rule_is_entered_as_a_markup() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let env = support::company_env(&mut tx).await;
+    let model = env.records("product.pricelist.item").unwrap();
+    let metadata = model
+        .fields_get(&mut tx, Some(&["price_markup"]), Some(&["readonly"]))
+        .await
+        .unwrap();
+    assert_eq!(metadata["price_markup"]["readonly"], Value::Bool(false));
+
+    let map = |entries: Vec<(&str, Value)>| {
+        let mut map = erp_sdk::ValueMap::new();
+        for (key, value) in entries {
+            map.insert(key.to_owned(), value);
+        }
+        Value::Map(std::sync::Arc::new(map))
+    };
+    for (kind, changed, value, other, expected) in [
+        ("discount", "price_discount", "10", "price_markup", "-10"),
+        ("markup", "price_markup", "25", "price_discount", "-25"),
+    ] {
+        let answer = model
+            .web_call(
+                &mut tx,
+                "onchange",
+                &map(vec![
+                    (
+                        "values",
+                        map(vec![
+                            ("compute_price", Value::str(kind)),
+                            (changed, Value::Decimal(dec(value))),
+                        ]),
+                    ),
+                    ("field_names", Value::list([Value::str(changed)])),
+                    (
+                        "fields_spec",
+                        map(vec![
+                            ("price_discount", map(vec![])),
+                            ("price_markup", map(vec![])),
+                        ]),
+                    ),
+                ]),
+            )
+            .await
+            .unwrap();
+        let values = answer.dict().unwrap().get("value").unwrap();
+        assert_eq!(
+            values.dict().unwrap().get(other).unwrap(),
+            Value::Decimal(dec(expected)),
+            "{changed} {value}"
+        );
+    }
+
+    let variant = variant(&mut tx, "150000", "80000").await;
+    let markup = |percent: &str| {
+        RawVals::new()
+            .set_cell("base", Cell::Str("standard_price".into()))
+            .set_cell("compute_price", Cell::Str("markup".into()))
+            .set_cell("price_markup", Cell::Decimal(dec(percent)))
+    };
+    let (list, rule) = pricelist(&mut tx, vec![markup("25")]).await;
+    assert_eq!(
+        price(&mut tx, &list, variant, "1", None).await,
+        dec("100000")
+    );
+    rule.write(
+        &mut tx,
+        RawVals::new()
+            .set_cell("price_markup", Cell::Decimal(dec("30")))
+            .set_cell("price_max_margin", Cell::Decimal(dec("22000"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        price(&mut tx, &list, variant, "1", None).await,
+        dec("102000"),
+        "30% is 24,000, the maximum margin is 22,000"
+    );
+}
