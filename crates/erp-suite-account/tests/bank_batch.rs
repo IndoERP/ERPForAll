@@ -106,11 +106,17 @@ async fn keep_statements_apart() {
     let company = r.books.company;
     let (first, _) = bank(&mut tx, company, "BCA", None, None).await;
     let (second, cash) = bank(&mut tx, company, "MDR", None, None).await;
+    tx.commit().await.unwrap();
+    drop(tx);
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, erp_orm::SUPERUSER_ID)
+        .await
+        .unwrap();
     let system = xml_id(&mut tx, "base", "group_system").await;
     user(&mut tx, "statement-admin", company, &[system]).await;
     let accounting = xml_id(&mut tx, "account", "group_account_user").await;
     let accountant = user(&mut tx, "statement-accountant", company, &[accounting]).await;
     tx.commit().await.unwrap();
+    drop(tx);
     let policy = policy_orm(&db, &orm).await;
     let mut tx = policy
         .begin(erp_orm::UserId::new(accountant).unwrap())
