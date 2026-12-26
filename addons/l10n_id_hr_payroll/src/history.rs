@@ -87,9 +87,14 @@ impl Prior {
         revision: i64,
     ) -> Result<()> {
         let earlier = index == 0;
-        let months = if earlier { 1..=month - 1 } else { month..=month };
+        let months = if earlier {
+            1..=month - 1
+        } else {
+            month..=month
+        };
         self.stated.push((months, revision));
-        self.paid_mut(recipient).add(amounts, this_month && !earlier)
+        self.paid_mut(recipient)
+            .add(amounts, this_month && !earlier)
     }
     /// Pay of `month` without the Indonesian rules, and nobody gave its amounts since.
     pub(crate) fn unsettled(&self, month: u32) -> bool {
@@ -438,14 +443,16 @@ pub(crate) async fn load(
     }
     for (slip, (employee, m, regular, revision)) in ownership {
         let p = priors.entry(employee).or_default();
-        let Some((gross, deduction, tax, (recipient, kept))) = summarized.get(&slip).and_then(|s| {
-            Some((
-                *s.get("ID_TAX_GROSS")?,
-                *s.get("ID_TAX_DEDUCTION")?,
-                *s.get("ID_PPH21")?,
-                calculations.get(&slip)?,
-            ))
-        }) else {
+        let Some((gross, deduction, tax, (recipient, kept))) =
+            summarized.get(&slip).and_then(|s| {
+                Some((
+                    *s.get("ID_TAX_GROSS")?,
+                    *s.get("ID_TAX_DEDUCTION")?,
+                    *s.get("ID_PPH21")?,
+                    calculations.get(&slip)?,
+                ))
+            })
+        else {
             p.foreign.push((m, revision));
             continue;
         };
