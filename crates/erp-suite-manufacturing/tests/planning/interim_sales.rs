@@ -377,6 +377,23 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
                     .to_string()
                     .contains("Validate the return")
             );
+            if offset == 0 {
+                // The replacement follows the original order's dispatch, just like a
+                // backorder. It clears the interim credit without a second sale or bill.
+                let delivered = delivery.related(&mut tx, "move_line_ids").await.unwrap();
+                let returned = return_one(&mut tx, &delivery, &delivered).await;
+                assert_eq!(posted_balance(&mut tx, interim).await, Decimal::from(-15));
+                let Value::Map(action) = action(&returned, &mut tx, "action_exchange").await else {
+                    unreachable!("Exchange transfer expected")
+                };
+                let Some(Value::Int(id)) = action.get("res_id") else {
+                    unreachable!("Exchange transfer expected")
+                };
+                let replacement = delivery.browse([*id]).unwrap();
+                action_done(&replacement, &mut tx, "button_validate").await;
+                assert_eq!(posted_balance(&mut tx, interim).await, Decimal::ZERO);
+                assert_eq!(posted_balance(&mut tx, cogs).await, Decimal::from(30));
+            }
         }
 
         // A returned unit gives back its part of the advance that paid for it. The part that the
