@@ -582,6 +582,38 @@ async fn run() {
             .collect::<Vec<_>>(),
         [5, 5, 1]
     );
+    // A revision starts as a copy: the questions and the answer key, without links or responses.
+    let copy = tx
+        .env()
+        .records("survey.survey")
+        .unwrap()
+        .browse([exam])
+        .unwrap()
+        .copy(&mut tx, None)
+        .await
+        .unwrap();
+    let copy = copy.int().unwrap();
+    let copied = tx
+        .query(
+            "SELECT q.kind, o.title, o.correct FROM survey_question q
+             JOIN survey_option o ON o.question_id = q.id
+             WHERE q.survey_id = $1 ORDER BY q.id, o.id",
+            &[&copy],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect::<Vec<(String, String, bool)>>();
+    let expected = [
+        ("single", "Yes", true),
+        ("single", "No", false),
+        ("multiple", "A", true),
+        ("multiple", "B", true),
+    ]
+    .map(|(kind, title, correct)| (kind.to_owned(), title.to_owned(), correct));
+    assert_eq!(copied, expected);
+    issue(&mut tx, copy).await;
     tx.env()
         .records("survey.survey")
         .unwrap()

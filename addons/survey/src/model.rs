@@ -45,6 +45,7 @@ pub struct Survey {
         one2many,
         comodel = "survey.question",
         inverse_name = "survey_id",
+        copy = true,
         string = "Questions"
     )]
     pub question_ids: Vec<RecId>,
@@ -97,6 +98,7 @@ pub struct Question {
         one2many,
         comodel = "survey.option",
         inverse_name = "question_id",
+        copy = true,
         string = "Answer options"
     )]
     pub option_ids: Vec<RecId>,
