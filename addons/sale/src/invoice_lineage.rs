@@ -1001,8 +1001,9 @@ async fn reconcile_invoiced_quantities(
 
 /// Discount lines are billed with the goods since 1.24: confirmed orders kept them back as
 /// undelivered, or asked to bill them before any goods. A line that stays the same tells its order
-/// nothing, so the status of the order is named too.
-#[erp_sdk::migration(addon = "sale", version = "1.24", stage = post)]
+/// nothing, so the status of the order is named too. An `end` step: the new columns of the line
+/// exist only once every addon that adds to its table was updated.
+#[erp_sdk::migration(addon = "sale", version = "1.24", stage = end)]
 async fn bill_discounts_with_goods(
     tx: &mut Transaction,
     _from: &erp_sdk::migrations::SemverVersion,
