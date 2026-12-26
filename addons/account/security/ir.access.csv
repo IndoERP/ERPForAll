@@ -63,6 +63,7 @@ access_account_followup_level_readonly,account.followup.level.readonly,model_acc
 access_account_followup_level_manager,account.followup.level.manager,model_account_followup_level,account.group_account_manager,crud,
 access_account_followup_report_readonly,account.followup.report.readonly,model_account_followup_report,account.group_account_readonly,r,
 access_account_followup_report_user,account.followup.report.user,model_account_followup_report,account.group_account_user,crud,
+access_account_followup_refresh_user,account.followup.refresh.user,model_account_followup_refresh,account.group_account_user,crud,"[('create_uid', '=', user.id)]"
 access_account_budget_readonly,account.budget.readonly,model_account_budget,account.group_account_readonly,r,
 access_account_budget_user,account.budget.user,model_account_budget,account.group_account_user,crud,
 access_account_budget_line_readonly,account.budget.line.readonly,model_account_budget_line,account.group_account_readonly,r,

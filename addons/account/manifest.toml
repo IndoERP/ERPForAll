@@ -17,6 +17,8 @@ required_migrations = [
     "migrations/1.51/post-clear_copied_run_totals.sql",
     "migrations/1.51/post-restate_entry_totals.sql",
     "migrations/1.51/post-book_items_on_firms.sql",
+    "migrations/1.51/pre-merge_followup_reports.sql",
+    "migrations/1.51/post-keep_followup_reminders.sql",
 ]
 depends = ["base", "web", "product", "analytic"]
 application = true
