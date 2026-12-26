@@ -983,6 +983,104 @@ fn cancelled_purchases_take_their_draft_bills_along_and_keep_the_billed_floor() 
     })
 }
 
+/// Dropping the undelivered rest of a billed line keeps the price the vendor billed.
+#[test]
+fn a_billed_line_keeps_its_agreed_price_when_its_quantity_changes() {
+    run(async {
+        let (_db, orm) = installed(&["purchase"]).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xmlid(&mut tx, "base", "main_company").await;
+        let system = xmlid(&mut tx, "base", "group_system").await;
+        user(&mut tx, "rest-admin", &[system], &[company]).await;
+        let purchase = xmlid(&mut tx, "purchase", "group_purchase_user").await;
+        let accounting = xmlid(&mut tx, "account", "group_account_user").await;
+        let clerk = user(&mut tx, "rest-clerk", &[purchase, accounting], &[company]).await;
+        bill_books::books(&mut tx, company).await;
+        let k = catalog(&mut tx, company).await;
+        let env = tx.env().with_company(company).unwrap();
+        let widget = env
+            .records("product.product")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("name", text("Widget"))
+                        .set_cell("purchase_method", text("purchase"))
+                        .set_cell("uom_id", Cell::Id(k.unit)),
+                ],
+            )
+            .await
+            .unwrap()
+            .ids()[0];
+        let row = |min_qty: &str, price: &str| {
+            RawVals::new()
+                .set_cell("partner_id", Cell::Id(k.vendor))
+                .set_cell("product_id", Cell::Id(widget))
+                .set_cell("min_qty", Cell::Decimal(dec(min_qty)))
+                .set_cell("price", Cell::Decimal(dec(price)))
+        };
+        let rows = env
+            .records("product.supplierinfo")
+            .unwrap()
+            .create(&mut tx, vec![row("100", "10000"), row("0", "12000")])
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = orm.begin(clerk).await.unwrap();
+        let quantity =
+            |value: &str| RawVals::new().set_cell("product_qty", Cell::Decimal(dec(value)));
+        let po = order(
+            &mut tx,
+            &[company],
+            RawVals::new()
+                .set_cell("partner_id", Cell::Id(k.vendor))
+                .set_commands(
+                    "order_line",
+                    [Command::Create(
+                        quantity("100").set_cell("product_id", Cell::Id(widget)),
+                    )],
+                ),
+        )
+        .await;
+        act(&mut tx, &po, "button_confirm").await.unwrap();
+        let line = lines_of(&mut tx, &[company], &po).await.remove(0);
+        let first = bill(&mut tx, &po, "action_create_vendor_bill").await;
+        let item = item_of(&mut tx, company, first, &line).await;
+        set_quantity(&mut tx, &item, "60").await;
+        write(&mut tx, &line, quantity("60")).await.unwrap();
+        assert_eq!(num(&mut tx, &line, "price_unit").await, dec("10000"));
+        assert_eq!(num(&mut tx, &po, "amount_untaxed").await, dec("600000"));
+        assert_eq!(status(&mut tx, &po).await, "invoiced");
+
+        // twenty more under a price list raised since: still the agreed price, on the bill too
+        tx.env()
+            .sudo(true)
+            .with_company(company)
+            .unwrap()
+            .records("product.supplierinfo")
+            .unwrap()
+            .browse(rows.ids())
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("price", Cell::Decimal(dec("15000"))),
+            )
+            .await
+            .unwrap();
+        write(&mut tx, &line, quantity("80")).await.unwrap();
+        assert_eq!(num(&mut tx, &po, "amount_untaxed").await, dec("800000"));
+        let rest = bill(&mut tx, &po, "action_bill_remaining").await;
+        let rest = bill_books::moves(&tx, company).browse([rest]).unwrap();
+        assert_eq!(num(&mut tx, &rest, "amount_untaxed").await, dec("200000"));
+        tx.rollback().await.unwrap();
+    })
+}
+
 #[test]
 fn service_po_bills_ordered_qty_second_receipt_creates_second_bill_and_reversal_links_po() {
     run(async {

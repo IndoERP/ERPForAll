@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! What a new vendor, currency or deadline changes on the saved lines of a purchase order.
+//! What changes the price, discount, taxes and arrival date of a saved purchase line: an edit in
+//! its form, a quantity on a draft or an agreed order, and a new vendor, currency or deadline.
 
 use std::collections::BTreeMap;
 
@@ -9,10 +10,25 @@ use erp_sdk::ValueMap;
 
 const DAY: i64 = 86_400_000_000;
 
+/// The fields a line form holds that its onchanges read or set.
+const FORM: [&str; 10] = [
+    "product_id",
+    "name",
+    "product_qty",
+    "uom_id",
+    "date_planned",
+    "price_unit",
+    "technical_price_unit",
+    "selected_seller_id",
+    "discount",
+    "tax_ids",
+];
+
 struct World {
     _db: TestDb,
     orm: Orm,
     main: i64,
+    admin: UserId,
     buyer: UserId,
     k: Catalog,
 }
@@ -25,7 +41,7 @@ async fn world() -> World {
     let main = xmlid(&mut tx, "base", "main_company").await;
     let system = xmlid(&mut tx, "base", "group_system").await;
     let buyer_group = xmlid(&mut tx, "purchase", "group_purchase_user").await;
-    user(&mut tx, "purchase-admin", &[system], &[main]).await;
+    let admin = user(&mut tx, "purchase-admin", &[system], &[main]).await;
     let buyer = user(&mut tx, "buyer", &[buyer_group], &[main]).await;
     let k = catalog(&mut tx, main).await;
     tx.install_audit_schema().await.unwrap();
@@ -34,6 +50,7 @@ async fn world() -> World {
         _db: db,
         orm,
         main,
+        admin,
         buyer,
         k,
     }
@@ -81,6 +98,263 @@ async fn priced(tx: &mut Transaction, line: &Records) -> [Decimal; 3] {
 
 fn p(price: &str, discount: &str, subtotal: &str) -> [Decimal; 3] {
     [price, discount, subtotal].map(|value| dec(value).normalize())
+}
+
+/// Changes the saved `line` in its form and saves its order as the web client does: an onchange
+/// after every change, then only the keys that changed, whether the user or an onchange did it.
+async fn edit(
+    tx: &mut Transaction,
+    po: &Records,
+    line: &Records,
+    changes: Vec<(&'static str, Value)>,
+) -> erp_sdk::Result<()> {
+    let mut parent = ValueMap::from([("id".into(), Value::False)]);
+    for field in [
+        "partner_id",
+        "company_id",
+        "currency_id",
+        "date_order",
+        "state",
+    ] {
+        parent.insert(field.into(), Value::from_cell(&cell(tx, po, field).await));
+    }
+    let mut values = ValueMap::from([("order_id".into(), Value::Map(Arc::new(parent)))]);
+    let mut spec = Spec::new();
+    for field in FORM {
+        let mut value = Value::from_cell(&cell(tx, line, field).await);
+        if field == "tax_ids" {
+            value = Value::list([Value::list([Value::Int(6), Value::Int(0), value])]);
+        }
+        values.insert(field.into(), value);
+        spec = spec.field(field);
+    }
+    let mut sent = BTreeMap::new();
+    for (field, value) in changes {
+        values.insert(field.into(), value.clone());
+        sent.insert(field.to_owned(), value);
+        let answer = line
+            .onchange(tx, values.clone(), vec![field.into()], spec.clone())
+            .await?;
+        let Value::Map(answer) = answer else {
+            panic!("invalid onchange answer")
+        };
+        let Value::Map(set) = &answer["value"] else {
+            panic!("the onchange answers no values")
+        };
+        for (name, value) in set.iter() {
+            values.insert(name.clone(), value.clone());
+            // the vendor price row is read-only in the form
+            if name != "selected_seller_id" {
+                sent.insert(name.clone(), value.clone());
+            }
+        }
+    }
+    let vals = line.vals_from_values(&sent)?;
+    let id = RecId::from_real(line.ids()[0]).unwrap();
+    write(
+        tx,
+        po,
+        RawVals::new().set_commands("order_line", [Command::Update(id, vals)]),
+    )
+    .await
+}
+
+#[test]
+fn an_edited_line_is_saved_as_its_form_shows_it() {
+    run(async {
+        let w = world().await;
+        let mut tx = w.orm.begin(w.buyer).await.unwrap();
+        let tx = &mut tx;
+        let (po, found) = draft(
+            tx,
+            &w,
+            vec![
+                line_vals(w.k.nut).set_cell("product_qty", decimal("5")),
+                line_vals(w.k.bolt),
+            ],
+        )
+        .await;
+        let (nut, bolt) = (&found[0], &found[1]);
+        assert_eq!(priced(tx, nut).await, p("4", "0", "20"));
+        // the price break of 10 units, then back below it
+        edit(tx, &po, nut, vec![("product_qty", number("12"))])
+            .await
+            .unwrap();
+        assert_eq!(priced(tx, nut).await, p("3", "10", "32.4"));
+        edit(tx, &po, nut, vec![("product_qty", number("5"))])
+            .await
+            .unwrap();
+        assert_eq!(priced(tx, nut).await, p("4", "0", "20"));
+        // another unit
+        edit(tx, &po, bolt, vec![("uom_id", Value::Int(w.k.dozen))])
+            .await
+            .unwrap();
+        assert_eq!(priced(tx, bolt).await, p("30", "0", "30"));
+        assert_eq!(cell(tx, bolt, "uom_id").await, Cell::Id(w.k.dozen));
+        // a price typed after the new quantity is the user's, also at the next quantity
+        edit(
+            tx,
+            &po,
+            nut,
+            vec![
+                ("product_qty", number("12")),
+                ("price_unit", number("3.50")),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(priced(tx, nut).await, p("3.5", "10", "37.8"));
+        edit(tx, &po, nut, vec![("product_qty", number("20"))])
+            .await
+            .unwrap();
+        assert_eq!(priced(tx, nut).await, p("3.5", "10", "63"));
+        // the form proposes the price of a new product over the typed one
+        edit(tx, &po, nut, vec![("product_id", Value::Int(w.k.bolt))])
+            .await
+            .unwrap();
+        assert_eq!(priced(tx, nut).await, p("2.5", "0", "50"));
+        assert_eq!(
+            cell(tx, nut, "tax_ids").await,
+            Cell::Ids(vec![w.k.tax].into())
+        );
+        assert_eq!(num(tx, &po, "amount_untaxed").await, dec("80"));
+    });
+}
+
+#[test]
+fn a_typed_discount_survives_a_new_quantity() {
+    run(async {
+        let w = world().await;
+        let mut tx = w.orm.begin(w.buyer).await.unwrap();
+        let tx = &mut tx;
+        let nuts = |qty: &str| line_vals(w.k.nut).set_cell("product_qty", decimal(qty));
+        let (po, found) = draft(tx, &w, vec![nuts("2"), nuts("12")]).await;
+        // given together with the quantity, and kept by the next one, below and above a price break
+        write(
+            tx,
+            &found[0],
+            quantity("5").set_cell("discount", decimal("5")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(priced(tx, &found[0]).await, p("4", "5", "19"));
+        write(tx, &found[0], quantity("6")).await.unwrap();
+        assert_eq!(priced(tx, &found[0]).await, p("4", "5", "22.8"));
+        edit(tx, &po, &found[0], vec![("product_qty", number("12"))])
+            .await
+            .unwrap();
+        assert_eq!(priced(tx, &found[0]).await, p("3", "5", "34.2"));
+        // the vendor's own discount follows its price; removing it by hand stays
+        write(tx, &found[1], quantity("5")).await.unwrap();
+        assert_eq!(priced(tx, &found[1]).await, p("4", "0", "20"));
+        edit(
+            tx,
+            &po,
+            &found[1],
+            vec![("product_qty", number("12")), ("discount", number("0"))],
+        )
+        .await
+        .unwrap();
+        assert_eq!(priced(tx, &found[1]).await, p("3", "0", "36"));
+        write(tx, &found[1], quantity("20")).await.unwrap();
+        assert_eq!(priced(tx, &found[1]).await, p("3", "0", "60"));
+        // the same on a new line: the form already showed the vendor's price and discount
+        let (_, added) = draft(
+            tx,
+            &w,
+            vec![
+                nuts("12")
+                    .set_cell("price_unit", decimal("3"))
+                    .set_cell("technical_price_unit", decimal("3"))
+                    .set_cell("discount", decimal("0")),
+            ],
+        )
+        .await;
+        assert_eq!(priced(tx, &added[0]).await, p("3", "0", "36"));
+    });
+}
+
+#[test]
+fn an_agreed_price_does_not_follow_the_quantity() {
+    run(async {
+        let w = world().await;
+        let mut tx = w.orm.begin(w.admin).await.unwrap();
+        set(
+            &mut tx,
+            w.main,
+            vec![
+                (APPROVAL_SETTING, Value::str("two_step")),
+                (AMOUNT_SETTING, Value::Float(50.0)),
+            ],
+        )
+        .await;
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = w.orm.begin(w.buyer).await.unwrap();
+        let (po, _) = draft(
+            &mut tx,
+            &w,
+            vec![line_vals(w.k.nut).set_cell("product_qty", decimal("100"))],
+        )
+        .await;
+        act(&mut tx, &po, "button_confirm").await.unwrap();
+        assert_eq!(state(&mut tx, &po).await, "to approve");
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = w.orm.begin(w.admin).await.unwrap();
+        let tx = &mut tx;
+        let po = orders(tx, &[w.main]).browse(po.ids()).unwrap();
+        let line = lines_of(tx, &[w.main], &po).await.remove(0);
+        assert_eq!(priced(tx, &line).await, p("3", "10", "270"));
+        // waiting for approval: 5 units would cost 4 each on a new order
+        write(tx, &line, quantity("5")).await.unwrap();
+        assert_eq!(priced(tx, &line).await, p("3", "10", "13.5"));
+        act(tx, &po, "button_approve").await.unwrap();
+        assert_eq!(state(tx, &po).await, "purchase");
+        write(tx, &line, quantity("6")).await.unwrap();
+        assert_eq!(priced(tx, &line).await, p("3", "10", "16.2"));
+        edit(tx, &po, &line, vec![("product_qty", number("7"))])
+            .await
+            .unwrap();
+        assert_eq!(priced(tx, &line).await, p("3", "10", "18.9"));
+        // a caller that repeats the product and unit changes only the quantity
+        write(
+            tx,
+            &line,
+            quantity("8")
+                .set_cell("product_id", Cell::Id(w.k.nut))
+                .set_cell("uom_id", Cell::Id(w.k.unit)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(priced(tx, &line).await, p("3", "10", "21.6"));
+        // nor does it follow a price list changed since
+        tx.execute(
+            "UPDATE product_supplierinfo SET price=8, discount=0 WHERE product_id=$1",
+            &[&w.k.nut],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+        write(tx, &line, quantity("40")).await.unwrap();
+        assert_eq!(priced(tx, &line).await, p("3", "10", "108"));
+        assert_eq!(num(tx, &po, "amount_untaxed").await, dec("108"));
+        // the price itself can still be agreed again, and a new product has its own price
+        write(
+            tx,
+            &line,
+            quantity("50").set_cell("price_unit", decimal("2")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(priced(tx, &line).await, p("2", "10", "90"));
+        edit(tx, &po, &line, vec![("product_id", Value::Int(w.k.bolt))])
+            .await
+            .unwrap();
+        assert_eq!(priced(tx, &line).await, p("2.5", "0", "125"));
+    });
 }
 
 /// The values the order form shows on its saved lines after `field` changes to `value`.

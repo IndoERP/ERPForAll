@@ -103,14 +103,21 @@ What a create leaves out is filled from the product and the order:
 
 A given unit price counts as set by hand unless the values also carry `technical_price_unit` with the same
 value: the line form sends both untouched (default 0), so a line saved from the form without a typed price is
-priced, and its default discount 0 then takes the vendor's discount. A price given without the technical price
+priced, and its default discount 0 then takes the vendor's discount; next to the price the form already shows, a
+discount of 0 is the user's. A price given without the technical price
 (an import, a copy) is kept. A vendor price always has a lead time (the field is required, one day by default; the
 product upgrade fills older rows); a tax without a sequence and a product without a cost currency are refused by name
 instead of being read as 0 or another currency.
 
 A later change of quantity, unit or product prices the line again, unless someone set its price by hand; a new
-product also takes the unit, vendor taxes and description of the new product. The stored company and vendor of a
-line and its technical price are never written through the line.
+product also takes the unit, vendor taxes and description of the new product. A discount given with the change, or
+typed earlier (another one than that of the line's vendor price row), stays. Once an order waits for approval or
+is confirmed, its prices are agreed: a new quantity keeps price, discount and price row, and only a new product or
+unit prices the line again.
+
+The line form sends a price it proposes together with the same technical price; the server then prices the line
+itself. A price that differs from the technical price sent with it was typed. The technical price alone, and the
+stored company and vendor of a line, are never written through the line.
 
 A new vendor, currency or deadline on the order prices its lines again too, before the line changes of the same
 write. The onchange of the form uses the same function, so a save stores what the form showed. A price set by hand

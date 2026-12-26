@@ -42,10 +42,6 @@ const ORDER_OPERATION: [&str; 2] = ["state", "date_approve"];
 /// first, so neither is ever written through a line; the order's fields are the only source.
 const ORDER_COPIES: [&str; 2] = ["company_id", "partner_id"];
 
-/// A change of these fields prices a line again unless its price was set by hand
-/// (the `technical_price_unit` guard at `:547`).
-const REPRICE: [&str; 3] = ["product_qty", "uom_id", "product_id"];
-
 const MICROS_PER_DAY: i64 = 86_400_000_000;
 
 /// `purchase.order.line`: product, description, quantity, unit, planned date, price, discount,
@@ -482,7 +478,8 @@ impl PurchaseOrderLine {
         onchange_line_product(tx, this.as_records()).await
     }
 
-    /// Reprices when unit or quantity changes (unless set by hand) and refreshes line amounts.
+    /// Reprices when unit or quantity changes (unless set by hand or agreed) and refreshes line
+    /// amounts.
     #[onchange("uom_id", "product_qty")]
     async fn _onchange_qty_uom(
         this: &RecordSet<PurchaseOrderLine>,
@@ -858,25 +855,37 @@ async fn write_lines(
         .chain(vals.iter_commands().map(|(name, _)| name))
         .map(str::to_owned)
         .collect();
-    let reprice = !written.contains("price_unit") && REPRICE.iter().any(|f| written.contains(*f));
+    let priced = price_given(&vals)?;
+    let products = lines.cells(tx, "product_id").await?;
+    let units = lines.cells(tx, "uom_id").await?;
+    let mut refilled = Vec::new();
+    let mut repriced = Vec::new();
+    for (i, id) in lines.ids().into_iter().enumerate() {
+        let product = names_another(&vals, "product_id", products.get(i))?;
+        if product {
+            refilled.push(id);
+        }
+        // an agreed price does not follow the quantity
+        let quantity = written.contains("product_qty") && negotiable(&heads[&orders[&id]].state);
+        if !priced && (product || quantity || names_another(&vals, "uom_id", units.get(i))?) {
+            repriced.push(id);
+        }
+    }
     let before = approved_totals(tx, &env, &heads).await?;
     sup.call(tx, lines, (vals,)).await?;
-    if written.contains("product_id") {
-        for id in lines.ids() {
-            refill_for_product(tx, &env, &heads[&orders[&id]], id, &written).await?;
-        }
+    for id in refilled {
+        refill_for_product(tx, &env, &heads[&orders[&id]], id, &written).await?;
     }
     if written.contains("product_id") || written.contains("uom_id") {
         erp_addon_product::packaging::OrderUnits::Purchase
             .check(tx, lines)
             .await?;
     }
-    if reprice {
-        for id in lines.ids() {
-            let line = env.records("purchase.order.line")?.browse([id])?;
-            let head = heads[&orders[&id]].pricing();
-            reprice_line(tx, &line, &head, HeadChange::default()).await?;
-        }
+    for id in repriced {
+        let line = env.records("purchase.order.line")?.browse([id])?;
+        let head = heads[&orders[&id]].pricing();
+        let discounted = written.contains("discount");
+        reprice_line(tx, &line, &head, HeadChange::default(), discounted).await?;
     }
     sync_lines(tx, &env, lines).await?;
     refuse_unapproved_raise(tx, &env, &heads, &before).await?;
@@ -903,16 +912,15 @@ async fn write_lines(
             crate::order::sync_order_commitments(tx, &env, &confirmed_orders).await?;
         }
     }
-    if reprice
-        || [
-            "product_id",
-            "uom_id",
-            "product_qty",
-            "price_unit",
-            "discount",
-        ]
-        .iter()
-        .any(|field| written.contains(*field))
+    if [
+        "product_id",
+        "uom_id",
+        "product_qty",
+        "price_unit",
+        "discount",
+    ]
+    .iter()
+    .any(|field| written.contains(*field))
     {
         invalidate_bill_comparisons(tx).await?;
     }
@@ -1004,7 +1012,7 @@ pub(crate) async fn reprice_orders(
     for id in lines.ids() {
         let order = owners[&id];
         let line = env.records("purchase.order.line")?.browse([id])?;
-        reprice_line(tx, &line, &heads[&order].pricing(), orders[&order]).await?;
+        reprice_line(tx, &line, &heads[&order].pricing(), orders[&order], false).await?;
     }
     sync_lines(tx, env, &lines).await
 }
@@ -1018,6 +1026,11 @@ struct OrderHead {
     currency: i64,
     partner: i64,
     date_order: DateTime,
+}
+
+/// Whether the prices of an order in `state` are open: neither waiting for approval nor agreed.
+fn negotiable(state: &str) -> bool {
+    matches!(state, "draft" | "sent")
 }
 
 impl OrderHead {
@@ -1042,6 +1055,12 @@ fn id_of(cell: Option<&Cell>, field: &str) -> Result<Option<i64>> {
             "{field} takes a record id, not {other:?}."
         ))),
     }
+}
+
+/// Whether `vals` give the many2one `field` another record than `current`.
+fn names_another(vals: &RawVals, field: &str, current: Option<&Cell>) -> Result<bool> {
+    let given = vals.get(field);
+    Ok(given.is_some() && id_of(given, field)? != id_of(current, field)?)
 }
 
 fn ids_of(cell: &Cell) -> Vec<i64> {
@@ -1102,8 +1121,8 @@ fn refuse_line_fields(vals: &RawVals, on_write: bool) -> Result<()> {
              cannot be written on the line; change it on the order."
         )));
     }
-    // the line form sends the last price with a new line; a later write never sets it
-    if on_write && vals.contains("technical_price_unit") {
+    // the line form sends the last price together with the price it proposes, never alone
+    if on_write && vals.contains("technical_price_unit") && !vals.contains("price_unit") {
         return Err(Error::validation(
             "The field technical_price_unit of a purchase order line follows its price and cannot \
              be written; change the unit price instead.",
@@ -1234,11 +1253,40 @@ async fn line_orders(tx: &mut Transaction, lines: &Records) -> Result<BTreeMap<i
     Ok(orders)
 }
 
+/// Whether `vals` give a price of the caller. The line form sends the price it proposes, or its
+/// untouched default, with the same technical price; a price without one is an import's or a copy's.
+fn price_given(vals: &RawVals) -> Result<bool> {
+    Ok(
+        match (vals.get("price_unit"), vals.get("technical_price_unit")) {
+            (None, _) => false,
+            (Some(price), Some(last)) => {
+                amount(price, "price_unit")? != amount(last, "technical_price_unit")?
+            }
+            (Some(_), None) => true,
+        },
+    )
+}
+
 /// Whether the unit price of `line` differs from the price it was last given: set by a person.
 async fn hand_priced(tx: &mut Transaction, line: &Records) -> Result<bool> {
     let price = amount(&line.cell(tx, "price_unit").await?, "price_unit")?;
     let last = line.cell(tx, "technical_price_unit").await?;
     Ok(price != amount(&last, "technical_price_unit")?)
+}
+
+/// Whether a person set the discount of `line`: it is not the one of its vendor price row.
+async fn hand_discounted(tx: &mut Transaction, line: &Records) -> Result<bool> {
+    let listed = match id_of(
+        Some(&line.cell(tx, "selected_seller_id").await?),
+        "selected_seller_id",
+    )? {
+        Some(row) => {
+            let rows = line.env().records("product.supplierinfo")?;
+            amount(&rows.browse([row])?.cell(tx, "discount").await?, "discount")?
+        }
+        None => Decimal::ZERO,
+    };
+    Ok(amount(&line.cell(tx, "discount").await?, "discount")? != listed)
 }
 
 /// The vendor price of `product` for the order's vendor, quantity and unit at the deadline's
@@ -1394,22 +1442,10 @@ async fn fill_line(
             erp_addon_account::fpos::product_taxes(tx, &record, false, Some(head.partner)).await?;
         vals.insert_commands("tax_ids".into(), vec![Command::Set(taxes)]);
     }
-    // a price is set by hand unless it equals the price the line was last given: the line form
-    // sends its untouched default price with that technical price (the reference's rule,
-    // ); a given price without it is the caller's (a copy, an import)
-    let priced = match (vals.get("price_unit"), vals.get("technical_price_unit")) {
-        (None, _) => false,
-        (Some(price), Some(last)) => {
-            amount(price, "price_unit")? != amount(last, "technical_price_unit")?
-        }
-        (Some(_), None) => true,
-    };
-    // the form also sends the default discount 0; with an untouched price the vendor's applies
-    let discounted = match vals.get("discount") {
-        None => false,
-        Some(discount) => priced || amount(discount, "discount")? != Decimal::ZERO,
-    };
-    if !priced || !discounted || !vals.contains("date_planned") {
+    let priced = price_given(vals)?;
+    // the vendor's discount applies to a line given none, whoever gave the price
+    let undiscounted = priced && !vals.contains("discount");
+    if !priced || undiscounted || !vals.contains("date_planned") {
         let quantity = match vals.get("product_qty") {
             Some(cell) => amount(cell, "product_qty")?,
             None => Decimal::ONE,
@@ -1417,10 +1453,23 @@ async fn fill_line(
         let (price, discount, row, delay) =
             price_of(tx, env, &head.pricing(), product, quantity, unit).await?;
         if !priced {
+            // the form sends discount 0 with a price it did not fill yet; next to this price it is
+            // the discount the user saw
+            let shown = match vals.get("price_unit") {
+                Some(given) => amount(given, "price_unit")? == price,
+                None => false,
+            };
+            let discounted = match vals.get("discount") {
+                Some(given) => shown || amount(given, "discount")? != Decimal::ZERO,
+                None => false,
+            };
+            if !discounted {
+                vals.insert("discount".into(), Cell::Decimal(discount));
+            }
             vals.insert("price_unit".into(), Cell::Decimal(price));
             vals.insert("technical_price_unit".into(), Cell::Decimal(price));
         }
-        if !discounted {
+        if undiscounted {
             vals.insert("discount".into(), Cell::Decimal(discount));
         }
         if !vals.contains("date_planned") {
@@ -1455,12 +1504,14 @@ async fn description(tx: &mut Transaction, product: &Records) -> Result<Option<A
 }
 
 /// Prices `line`, saved or still in a form, again from its product, quantity and unit after
-/// `change` of its order. A price set by hand stays with its discount, which a new vendor resets.
+/// `change` of its order. A price or discount set by hand stays, a discount until the vendor
+/// changes; `discounted` when the caller gives the discount with the change.
 async fn reprice_line(
     tx: &mut Transaction,
     line: &Records,
     head: &OnchangeHead,
     change: HeadChange,
+    discounted: bool,
 ) -> Result<()> {
     let by_hand = hand_priced(tx, line).await?;
     if by_hand && !change.vendor && !change.deadline {
@@ -1483,7 +1534,9 @@ async fn reprice_line(
             vals.insert("discount".into(), Cell::Decimal(Decimal::ZERO));
         }
     } else {
-        vals.insert("discount".into(), Cell::Decimal(discount));
+        if change.vendor || !discounted && !hand_discounted(tx, line).await? {
+            vals.insert("discount".into(), Cell::Decimal(discount));
+        }
         vals.insert("price_unit".into(), Cell::Decimal(price));
         vals.insert("technical_price_unit".into(), Cell::Decimal(price));
         vals.insert(
@@ -2131,7 +2184,18 @@ async fn onchange_line_qty_uom(tx: &mut Transaction, line: &Records) -> Result<O
     let Some(head) = head_for_onchange(tx, line.env(), &order).await? else {
         return Ok(OnchangeResult::none());
     };
-    reprice_line(tx, line, &head, HeadChange::default()).await?;
+    // as the save does: the agreed price of a saved line follows a new product or unit only
+    let saved = line.origin();
+    let mut agreed = !saved.is_empty()
+        && !matches!(saved.cell(tx, "state").await?, Cell::Str(state) if negotiable(&state));
+    for field in ["product_id", "uom_id"] {
+        agreed = agreed
+            && id_of(Some(&line.cell(tx, field).await?), field)?
+                == id_of(Some(&saved.cell(tx, field).await?), field)?;
+    }
+    if !agreed {
+        reprice_line(tx, line, &head, HeadChange::default(), false).await?;
+    }
     preview_line_amounts(tx, line, &head).await?;
     Ok(OnchangeResult::none())
 }
@@ -2211,7 +2275,7 @@ pub(crate) async fn onchange_order_pricing(
     );
     if !closed {
         for line in order.related(tx, "order_line").await?.iter() {
-            reprice_line(tx, &line, &head, change).await?;
+            reprice_line(tx, &line, &head, change, false).await?;
         }
     }
     onchange_order_totals(tx, order).await
