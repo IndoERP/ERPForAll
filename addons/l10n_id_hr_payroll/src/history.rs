@@ -64,6 +64,8 @@ pub(crate) struct Prior {
     foreign: Vec<(u32, i64)>,
     /// The months that an [`OUTSIDE`] input answers for, and the payroll revision it was given at.
     stated: Vec<(RangeInclusive<u32>, i64)>,
+    /// The payslip that already paid the holiday allowance of this year, and its last day.
+    pub allowance: Option<(String, Date)>,
 }
 impl Prior {
     pub(crate) fn paid(&self, recipient: &str) -> Paid {
@@ -122,6 +124,68 @@ impl Prior {
             .max()
             .map_or(first, |last| first.max(last + 1))
     }
+}
+/// Who already got a holiday allowance in the calendar year of `period`, from another batch.
+pub(crate) async fn allowances(
+    tx: &mut Transaction,
+    env: &Env,
+    company: i64,
+    run: i64,
+    period: Date,
+    employees: &[i64],
+) -> Result<BTreeMap<i64, Prior>> {
+    let year = period.ymd().0;
+    let mut slips = BTreeMap::new();
+    for row in env
+        .records("hr.payslip")?
+        .search(
+            tx,
+            &Domain::and([
+                Domain::condition("company_id", Operator::Eq, company)?,
+                Domain::condition("employee_id", Operator::In, employees.to_vec())?,
+                Domain::condition("state", Operator::Eq, "approved")?,
+                Domain::condition("pay_kind", Operator::Eq, "thr")?,
+                Domain::condition("run_id", Operator::Ne, run)?,
+                Domain::condition("date_to", Operator::Ge, format!("{year}-01-01"))?,
+                Domain::condition("date_to", Operator::Le, format!("{year}-12-31"))?,
+            ]),
+        )
+        .await?
+        .read_with(tx, &["id", "employee_id", "name", "date_to"], Load::Raw)
+        .await?
+    {
+        slips.insert(id(row.get("id"))?, row);
+    }
+    let mut paid = BTreeMap::<i64, Prior>::new();
+    for line in env
+        .records("hr.payslip.line")?
+        .search(
+            tx,
+            &Domain::and([
+                Domain::condition(
+                    "slip_id",
+                    Operator::In,
+                    slips.keys().copied().collect::<Vec<_>>(),
+                )?,
+                Domain::condition("code", Operator::Eq, "ID_THR")?,
+            ]),
+        )
+        .await?
+        .read_with(tx, &["slip_id", "amount"], Load::Raw)
+        .await?
+    {
+        // An encrypted amount cannot be a search condition.
+        if money(line.get("amount"))? != 0 {
+            let slip = &slips[&id(line.get("slip_id"))?];
+            paid.entry(id(slip.get("employee_id"))?)
+                .or_default()
+                .allowance = Some((
+                text_of(slip.get("name"))?.to_owned(),
+                record_date(slip.get("date_to"))?,
+            ));
+        }
+    }
+    Ok(paid)
 }
 /// What a localized rule kept in the calculation of an approved payslip line.
 pub(crate) fn localized(line: &Row) -> Result<serde_json::Map<String, Json>> {
