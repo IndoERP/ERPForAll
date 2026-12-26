@@ -14,6 +14,11 @@ pub const PORTAL_ATTACHMENT_READ: &str = "_can_read_portal_attachment";
 #[linkme::distributed_slice]
 pub static PRIVATE_FIELDS: [(&'static str, &'static str)];
 
+/// Parent models that are read by more people than may see their files. Reading a file there
+/// needs write access on the record.
+#[linkme::distributed_slice]
+pub static PRIVATE_FILES: [&'static str];
+
 /// Content identity and detected media type after a successful write.
 #[derive(Debug, Clone)]
 pub struct StoredFile {

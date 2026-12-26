@@ -309,7 +309,9 @@ attachment is allowed when the caller may read (write, for create, write and del
 field-bound one needs access to that field too, except for the system group; a standalone one belongs
 to its creator and the system group; a parent that no longer exists, whose model is not installed, or
 that is security data is denied, and a missing attachment looks the same as a refused one. Checks are
-explicit and batched, one per parent model per call.
+explicit and batched, one per parent model per call. A model whose records have more readers than its
+files may have registers its name in `attachments::PRIVATE_FILES`: then reading a file, listing the
+files of a record and the file panel of the chatter need write access on that record.
 
 Until the compiled parent-access rule lands, the generic ORM `search` and `read` of `ir.attachment`
 are limited: the system group sees everything, internal users see only the attachments they created,
