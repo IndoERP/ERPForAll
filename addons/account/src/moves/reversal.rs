@@ -166,7 +166,7 @@ impl AccountMoveReversal {
                     return Err(Error::user("A full reversal already exists for this entry."));
                 }
             }
-            let id = post::reverse_with_method(tx, &source, date, journal_id, reason.as_deref(), &method).await?;
+            let id = post::reverse_with_method(tx, &source, date, journal_id, reason.as_deref(), post::Reversal::Manual(&method)).await?;
             if full {
                 let reversal = env.records("account.move")?.browse([id])?;
                 reversal.write_base(
@@ -333,10 +333,6 @@ pub(super) async fn reversals(
 
 /// Refuses to reverse the posted entry `source` a second time and names its reversal.
 pub(super) async fn refuse_second(tx: &mut Transaction, source: i64) -> Result<()> {
-    // take_back looked itself, and an entry whose reversal was reversed counts again
-    if tx.scoped_ids::<TakenBack>().contains(&source) {
-        return Ok(());
-    }
     // of two reversals at once, the second has to start again and then sees the first
     credit::hold(tx, &[source]).await?;
     let Some(found) = reversals(tx, &[source]).await?.remove(&source) else {
@@ -356,9 +352,6 @@ pub(super) async fn refuse_second(tx: &mut Transaction, source: i64) -> Result<(
     }))
 }
 
-/// The entry that its payment or bank transaction is taking back at the moment.
-struct TakenBack;
-
 fn db(error: impl std::fmt::Display) -> Error {
     Error::db(format!("A journal entry could not be read: {error}"))
 }
@@ -366,18 +359,13 @@ fn db(error: impl std::fmt::Display) -> Error {
 /// Refuses to reverse one of `moves` by itself while it belongs to a payment or to a bank
 /// transaction: the ledger would change, and the invoice would stay paid.
 pub(super) async fn refuse_owned_entries(tx: &mut Transaction, moves: &[i64]) -> Result<()> {
-    let taken = tx.scoped_ids::<TakenBack>();
-    let moves: Vec<i64> = moves
-        .iter()
-        .copied()
-        .filter(|id| taken.binary_search(id).is_err())
-        .collect();
     let rows = tx
         .query(
             "SELECT found.kind, found.name FROM account_move m CROSS JOIN LATERAL ( \
                  SELECT CASE WHEN p.state = 'canceled' THEN 2 ELSE 1 END AS kind, \
                         COALESCE(p.name, p.id::text) AS name FROM account_payment p \
-                 WHERE p.move_id = m.id OR p.move_id = m.full_reversal_of_id \
+                 WHERE p.move_id IN (m.id, m.full_reversal_of_id) \
+                    OR p.writeoff_move_id IN (m.id, m.full_reversal_of_id) \
                  UNION ALL SELECT 3, l.payment_ref::text FROM account_bank_statement_line l \
                  WHERE l.move_id = m.id AND l.history_adoption IS NULL) found \
              WHERE m.id = ANY($1::int8[]) ORDER BY m.id LIMIT 1",
@@ -461,9 +449,15 @@ pub(crate) async fn take_back(
             .await?;
         return reconcile_full(tx, &env, entry, reversal).await;
     }
-    tx.mark_scoped_id::<TakenBack>(entry);
-    let reversal =
-        post::reverse_move_with_options(tx, &source, Some(date), None, Some(reason)).await?;
+    let reversal = post::reverse_with_method(
+        tx,
+        &source,
+        Some(date),
+        None,
+        Some(reason),
+        post::Reversal::TakeBack,
+    )
+    .await?;
     let reversal = source.browse([reversal])?;
     reversal
         .write_base(

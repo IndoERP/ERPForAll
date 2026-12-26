@@ -1190,7 +1190,11 @@ async fn undo_body() {
     assert_eq!(string(&small, &mut tx, "payment_state").await, "paid");
     assert_eq!(account_balance(&mut tx, b.expense).await, num("10"));
     let writeoff = short.related(&mut tx, "writeoff_move_id").await.unwrap();
+    let error = reverse_refusal(&writeoff, &mut tx).await;
+    assert!(error.contains("Undo Payment"), "{error}");
     try_call(&short, &mut tx, "action_undo").await.unwrap();
+    let error = reverse_refusal(&writeoff, &mut tx).await;
+    assert!(error.contains("was undone"), "{error}");
     assert_eq!(string(&small, &mut tx, "payment_state").await, "not_paid");
     assert_eq!(
         decimal(&small, &mut tx, "amount_residual").await,

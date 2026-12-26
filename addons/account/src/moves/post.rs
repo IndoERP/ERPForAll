@@ -170,7 +170,6 @@ impl AccountMove {
         crate::asset::history::protect_original_moves(tx, &this.ids()).await?;
         if reverse {
             crate::asset::undo::refuse_asset_entries(tx, &this.ids()).await?;
-            super::reversal::refuse_owned_entries(tx, &this.ids()).await?;
         }
         Ok(())
     }
@@ -1865,7 +1864,22 @@ pub async fn reverse_move_with_options(
     override_journal: Option<i64>,
     reason: Option<&str>,
 ) -> Result<i64> {
-    reverse_with_method(tx, moves, override_date, override_journal, reason, "refund").await
+    reverse_with_method(
+        tx,
+        moves,
+        override_date,
+        override_journal,
+        reason,
+        Reversal::Manual("refund"),
+    )
+    .await
+}
+
+/// Taking back a payment or bank transaction authorizes exactly one reversal.
+/// A transaction-wide marker would also authorize a later manual reversal.
+pub(super) enum Reversal<'a> {
+    Manual(&'a str),
+    TakeBack,
 }
 
 pub(super) async fn reverse_with_method(
@@ -1874,9 +1888,16 @@ pub(super) async fn reverse_with_method(
     override_date: Option<Date>,
     override_journal: Option<i64>,
     reason: Option<&str>,
-    method: &str,
+    reversal: Reversal<'_>,
 ) -> Result<i64> {
     authorize(tx, moves, "reverse").await?;
+    let method = match reversal {
+        Reversal::Manual(method) => {
+            super::reversal::refuse_owned_entries(tx, &moves.ids()).await?;
+            method
+        }
+        Reversal::TakeBack => "refund",
+    };
     let (): () = moves.call(tx, "_check_subledger_change", (true,)).await?;
     let source_id = moves.ensure_one()?.int()?;
     let env = moves.env().clone();
@@ -1924,7 +1945,7 @@ pub(super) async fn reverse_with_method(
             "in_refund" => "in_invoice",
             _ => "entry",
         };
-        if rev_type == "entry" {
+        if rev_type == "entry" && matches!(reversal, Reversal::Manual(_)) {
             super::reversal::refuse_second(tx, source_id).await?;
         }
         let correction = method == "price";
