@@ -601,10 +601,88 @@ async fn changed_bank_account() {
 }
 
 /// The deferral entry of a bill is posted with it, so a workflow that covers journal entries of its
-/// journal stops the bill: the refusal says which journal to leave out.
+/// journal stops the bill: the refusal says which journal to leave out. The original journal of an
+/// adopted schedule has a draft of its own, so it is submitted from there.
 #[test]
 fn an_approved_bill_with_a_service_period_names_the_entry_that_a_workflow_stops() {
     big_stack(deferred_bill);
+}
+
+/// A schedule of one period of 48,000,000 that was adopted with its original draft journal.
+async fn adopted_schedule(tx: &mut Transaction, b: &Books, prepaid: i64) -> (i64, i64) {
+    let env = tx.env().with_company(b.company).unwrap();
+    let total = Decimal::from(48_000_000);
+    let leg = |account: i64, side: &'static str| {
+        Command::create(
+            RawVals::new()
+                .set_cell("name", text("Original period"))
+                .set_cell("account_id", Cell::Id(account))
+                .set_cell(side, Cell::Decimal(total)),
+        )
+    };
+    let journal = RawVals::new()
+        .set_cell("move_type", text("entry"))
+        .set_cell("journal_id", Cell::Id(b.general))
+        .set_cell("date", Cell::Date(day()))
+        .set_commands(
+            "line_ids",
+            [leg(b.expense, "debit"), leg(prepaid, "credit")],
+        );
+    let original = env
+        .records("account.move")
+        .unwrap()
+        .create(tx, vec![journal])
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    let vals = RawVals::new()
+        .set_cell("name", text("Original rent"))
+        .set_cell("entry_kind", text("deferred_expense"))
+        .set_cell("company_id", Cell::Id(b.company))
+        .set_cell("journal_id", Cell::Id(b.general))
+        .set_cell("debit_account_id", Cell::Id(b.expense))
+        .set_cell("credit_account_id", Cell::Id(prepaid))
+        .set_cell("start_date", Cell::Date(day()))
+        .set_cell("total_periods", Cell::Int(1))
+        .set_cell("total_amount", Cell::Decimal(total));
+    let schedule = env
+        .records("account.recurring.entry")
+        .unwrap()
+        .create(tx, vec![vals])
+        .await
+        .unwrap();
+    let id = schedule.int().unwrap();
+    tx.execute(
+        "INSERT INTO ir_model_data(module, name, model, res_id, noupdate) \
+         VALUES ('posting_test', 'schedule', 'account.recurring.entry', $1, true), \
+                ('posting_test', 'journal', 'account.move', $2, true)",
+        &[&id, &original],
+    )
+    .await
+    .unwrap();
+    schedule
+        .call::<_, ()>(
+            tx,
+            "action_adopt_issued_schedule",
+            (
+                "posting_test.schedule".to_owned(),
+                vec!["posting_test.journal".to_owned()],
+                vec![day().to_string()],
+                vec![total.to_string()],
+                0i64,
+                "open".to_owned(),
+                total.to_string(),
+                total.to_string(),
+                1i64,
+                b.expense,
+                prepaid,
+                Vec::<String>::new(),
+            ),
+        )
+        .await
+        .unwrap();
+    (id, original)
 }
 
 async fn deferred_bill() {
@@ -640,6 +718,7 @@ async fn deferred_bill() {
         .unwrap();
     };
     conditions(&mut tx, format!("[{amount}]")).await;
+    let (adopted, original) = adopted_schedule(&mut tx, &b, prepaid).await;
     tx.commit().await.unwrap();
     drop(tx);
 
@@ -672,12 +751,59 @@ async fn deferred_bill() {
     submit(&mut tx, &bill).await.unwrap();
     let id = bill.int().unwrap();
     assert_eq!(request(&mut tx, id).await.2, 2);
+    let schedule = |tx: &Transaction| {
+        tx.env()
+            .records("account.recurring.entry")
+            .unwrap()
+            .browse([adopted])
+            .unwrap()
+    };
+    let refused = tx
+        .savepoint(async |tx| {
+            let schedule = schedule(tx);
+            schedule
+                .call::<_, ()>(tx, "action_post_next_entry", ())
+                .await
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("Submit it separately from its draft"),
+        "{refused}"
+    );
+    let journal = tx
+        .env()
+        .records("account.move")
+        .unwrap()
+        .browse([original])
+        .unwrap();
+    submit(&mut tx, &journal).await.unwrap();
+    assert_eq!(request(&mut tx, original).await.1, "pending");
     tx.commit().await.unwrap();
     drop(tx);
-    decide(&orm, b.manager, id, true).await;
-    decide(&orm, b.finance, id, true).await;
+    for document in [id, original] {
+        decide(&orm, b.manager, document, true).await;
+        decide(&orm, b.finance, document, true).await;
+    }
 
     let mut tx = begin(&orm, b.accountant).await;
+    schedule(&tx)
+        .call::<_, ()>(&mut tx, "action_post_next_entry", ())
+        .await
+        .unwrap();
+    let posted = tx
+        .query(
+            "SELECT e.state::text, m.state::text FROM account_recurring_entry e \
+             JOIN account_move m ON m.id = e.last_move_id WHERE e.id = $1 AND m.id = $2",
+            &[&adopted, &original],
+        )
+        .await
+        .unwrap();
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0].get::<_, String>(0), "done");
+    assert_eq!(posted[0].get::<_, String>(1), "posted");
     let bill = tx
         .env()
         .records("account.move")
