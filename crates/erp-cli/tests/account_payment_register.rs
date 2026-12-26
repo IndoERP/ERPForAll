@@ -437,6 +437,173 @@ async fn writeoff_rate_body() {
 }
 
 #[test]
+fn the_last_rupiah_of_an_invoice_in_dollar_books_can_be_settled() {
+    big_stack(last_rupiah_body);
+}
+
+async fn last_rupiah_body() {
+    let (db, orm) = install().await;
+    // the books are kept in dollars instead: Rp 50 is worth less than half a cent
+    let (mut tx, r) = rupiah_books(&orm, &[]).await;
+    let b = &r.books;
+    let idr = xml_id(&mut tx, "base", "IDR").await;
+    let env = tx.env().with_company(b.company).unwrap();
+    env.records("res.company")
+        .unwrap()
+        .browse([b.company])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("currency_id", Cell::Id(r.usd)),
+        )
+        .await
+        .unwrap();
+    env.records("res.currency.rate")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", Cell::Date(d(2024, 1, 1)))
+                    .set_cell("company_id", Cell::Id(b.company))
+                    .set_cell("currency_id", Cell::Id(idr))
+                    .set_cell("rate", Cell::Decimal(num("16000"))),
+            ],
+        )
+        .await
+        .unwrap();
+    let dollars = bank_journal(&mut tx, b.company, "BNK9").await;
+    let rupiah = bank_journal(&mut tx, b.company, "IDR9").await;
+    env.records("account.journal")
+        .unwrap()
+        .browse([rupiah])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("currency_id", Cell::Id(idr)),
+        )
+        .await
+        .unwrap();
+
+    for way in ["payment", "write-off", "bank line", "credit note"] {
+        let invoice =
+            posted_foreign_invoice(&mut tx, b, "out_invoice", idr, "1000000", d(2024, 1, 10)).await;
+        let paying = |amount: &str| {
+            RawVals::new()
+                .set_cell("journal_id", Cell::Id(dollars))
+                .set_cell("amount", Cell::Decimal(num(amount)))
+        };
+        let part = dialog(&mut tx, b.company, &[&invoice], paying("999950")).await;
+        pay(&part, &mut tx).await.unwrap();
+        assert_eq!(string(&invoice, &mut tx, "payment_state").await, "partial");
+        assert_eq!(
+            decimal(&invoice, &mut tx, "amount_residual").await,
+            num("50")
+        );
+        let item = items_on(&mut tx, &[&invoice], b.receivable).await;
+        for (field, amount) in [
+            ("balance", "62.5"),
+            ("amount_residual", "0"),
+            ("amount_residual_currency", "50"),
+        ] {
+            assert_eq!(decimal(&item, &mut tx, field).await, num(amount), "{field}");
+        }
+
+        match way {
+            "payment" => {
+                let rest = dialog(&mut tx, b.company, &[&invoice], paying("50")).await;
+                assert_eq!(decimal(&rest, &mut tx, "amount_due").await, num("50"));
+                pay(&rest, &mut tx).await.unwrap();
+            }
+            "write-off" => {
+                let vals = paying("30")
+                    .set_cell("payment_difference_handling", text("reconcile"))
+                    .set_cell("writeoff_account_id", Cell::Id(b.expense));
+                let rest = dialog(&mut tx, b.company, &[&invoice], vals).await;
+                pay(&rest, &mut tx).await.unwrap();
+            }
+            "bank line" => {
+                let mut lines = Vec::new();
+                for (journal, amount) in [(dollars, "1"), (rupiah, "50")] {
+                    let vals = RawVals::new()
+                        .set_cell("journal_id", Cell::Id(journal))
+                        .set_cell("date", Cell::Date(d(2024, 3, 1)))
+                        .set_cell("payment_ref", text("Transfer"))
+                        .set_cell("amount", Cell::Decimal(num(amount)))
+                        .set_cell("matched_move_id", Cell::Id(invoice.ids()[0]));
+                    let line = env
+                        .records("account.bank.statement.line")
+                        .unwrap()
+                        .create(&mut tx, vec![vals])
+                        .await
+                        .unwrap();
+                    lines.push(line);
+                }
+                // the books have nothing left that a dollar could pay
+                let error = try_call(&lines[0], &mut tx, "action_reconcile_line")
+                    .await
+                    .unwrap_err();
+                assert!(
+                    error.message().contains("no open receivable or payable amount left"),
+                    "{}",
+                    error.message()
+                );
+                assert_eq!(lines[0].cell(&mut tx, "move_id").await.unwrap(), Cell::Null);
+                try_call(&lines[1], &mut tx, "action_reconcile_line")
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                env.records("account.move.reversal")
+                    .unwrap()
+                    .create(
+                        &mut tx,
+                        vec![
+                            RawVals::new()
+                                .set_cell("move_id", Cell::Id(invoice.ids()[0]))
+                                .set_cell("date", Cell::Date(d(2024, 3, 1)))
+                                .set_cell("refund_method", text("cancel")),
+                        ],
+                    )
+                    .await
+                    .unwrap()
+                    .call::<(), Value>(&mut tx, "reverse_moves", ())
+                    .await
+                    .unwrap();
+            }
+        }
+        assert_eq!(
+            string(&invoice, &mut tx, "payment_state").await,
+            "paid",
+            "{way}"
+        );
+        assert_eq!(
+            decimal(&invoice, &mut tx, "amount_residual").await,
+            num("0"),
+            "{way}"
+        );
+        assert!(exchange_entries(&mut tx, &invoice).await.is_empty());
+        // the credit note took Rp 50 and still owes the customer the rest
+        let open = i64::from(way == "credit note");
+        assert_eq!(unsettled_items(&mut tx, b.receivable).await, open, "{way}");
+    }
+    let credit = moves(&tx, b.company)
+        .search(
+            &mut tx,
+            &Domain::condition("move_type", Operator::Eq, "out_refund").unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        decimal(&credit, &mut tx, "amount_residual").await,
+        num("999950")
+    );
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+#[test]
 fn without_grouping_every_bill_gets_its_own_payment() {
     big_stack(separate_body);
 }

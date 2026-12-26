@@ -165,6 +165,21 @@ fn a_company_currency_item_pays_what_it_is_worth_on_its_day() {
         pair_abroad(vec![invoice(), open(2, "-8000000", 1, None)], worth),
         vec![exchanged(1, 2, "8000000", "500", "8000000", "0")]
     );
+    // so does the booked amount of an invoice in two instalments
+    assert_eq!(
+        pair_abroad(
+            vec![
+                abroad(1, "500", "8000000", 1),
+                abroad(3, "500", "8000000", 2),
+                open(2, "-16000000", 9, None),
+            ],
+            Some("7750000")
+        ),
+        vec![
+            exchanged(1, 2, "8000000", "500", "8000000", "0"),
+            exchanged(3, 2, "8000000", "500", "8000000", "0"),
+        ]
+    );
 }
 
 #[test]
@@ -181,6 +196,14 @@ fn an_item_without_a_foreign_amount_settles_what_the_books_still_hold() {
             None
         )
         .is_empty()
+    );
+    // an item in that currency settles it, though the books have nothing left of it
+    assert_eq!(
+        pair_abroad(
+            vec![abroad(1, "0.01", "0", 1), abroad(2, "-0.01", "0", 2)],
+            None
+        ),
+        vec![exchanged(1, 2, "0", "0.01", "0.01", "0")]
     );
 }
 

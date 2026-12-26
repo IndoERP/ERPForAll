@@ -79,6 +79,8 @@ in the company currency. The 500,000 that is left on one item is the exchange di
   The entry cannot be reversed by itself.
 - A partial settlement takes the same share of the company amount as of the foreign amount; the last one takes the
   exact rest.
+- An item can stay open in its own currency only: Rp 50 of an invoice is less than half a cent in dollar books. A
+  selection of open items must therefore look at both residuals. Only items in that currency can settle such a rest.
 
 A foreign item can also meet an item in the company currency, such as a receipt in rupiah for an invoice in dollars. An
 item in the company currency that is dated later pays the foreign amount it is worth on its own date. Amounts that are

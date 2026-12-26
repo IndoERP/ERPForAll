@@ -439,7 +439,8 @@ pub async fn posted_foreign_invoice(
     posted_document(tx, b, move_type, partner, amount, date, vals).await
 }
 
-async fn posted_document(
+/// [`posted_invoice`] with more header values in `vals`.
+pub async fn posted_document(
     tx: &mut Transaction,
     b: &Books,
     move_type: &str,

@@ -41,20 +41,24 @@ pub(super) async fn offsets(
         &[&documents],
     )
     .await?;
+    // an item can be open in its own currency only; just a transfer in that currency settles it
     let rows = tx
         .query(
             "SELECT l.id::int8, l.account_id::int8, l.partner_id::int8, m.partner_id::int8, \
                     m.state::text, m.company_id::int8, l.currency_id::int8, \
-                    COALESCE(o.amount_residual, l.balance), \
+                    COALESCE(NULLIF(COALESCE(o.amount_residual, l.balance), 0), \
+                             o.amount_residual_currency, l.amount_currency), \
                     COALESCE(o.amount_residual_currency, l.amount_currency), m.id::int8 \
              FROM account_move_line l \
              JOIN account_move m ON m.id = l.move_id \
              LEFT JOIN account_open_item o ON o.line_id = l.id \
              WHERE l.move_id = ANY($1::int8[]) AND l.display_type = 'payment_term' \
                AND l.full_reconcile_id IS NULL \
-               AND COALESCE(o.amount_residual, l.balance) <> 0 \
+               AND (COALESCE(o.amount_residual, l.balance) <> 0 \
+                    OR (l.currency_id = $2 \
+                        AND COALESCE(o.amount_residual_currency, l.amount_currency) <> 0)) \
              ORDER BY l.id",
-            &[&documents],
+            &[&documents, &transfer.currency],
         )
         .await?;
     let mut open = BTreeSet::new();

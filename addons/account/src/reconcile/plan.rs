@@ -109,8 +109,27 @@ pub(crate) fn share(part: Decimal, whole: Decimal, of: Decimal, to: &Increment) 
     Ok(to.quantize(exact, CURRENCY_ROUNDING_MODE)?.min(of))
 }
 
+/// Whether foreign items on one side and company-currency items on the other are worth the same in
+/// the books, so that they close each other as booked.
+fn offset_in_books(debits: &[Side], credits: &[Side]) -> bool {
+    let all = |sides: &[Side], foreign: bool| {
+        sides
+            .iter()
+            .all(|side| side.whole.foreign.is_some() == foreign)
+    };
+    let worth = |sides: &[Side]| -> Decimal { sides.iter().map(|side| side.whole.company).sum() };
+    ((all(debits, true) && all(credits, false)) || (all(debits, false) && all(credits, true)))
+        && worth(debits) == worth(credits)
+}
+
 /// What a match takes from `debit` and from `credit`; `None` when nothing of them offsets.
-fn meet(debit: &Side, credit: &Side, rates: &Rates) -> Result<Option<(Amounts, Amounts)>> {
+/// `booked`: the items close each other as booked ([`offset_in_books`]).
+fn meet(
+    debit: &Side,
+    credit: &Side,
+    rates: &Rates,
+    booked: bool,
+) -> Result<Option<(Amounts, Amounts)>> {
     let open = |side: &Side| side.left.foreign.filter(|left| !left.is_zero());
     if let (Some(d), Some(c)) = (open(debit), open(credit)) {
         let settled = d.min(c);
@@ -122,11 +141,13 @@ fn meet(debit: &Side, credit: &Side, rates: &Rates) -> Result<Option<(Amounts, A
         };
         return Ok(Some((taken(debit, d)?, taken(credit, c)?)));
     }
-    if let Some(taken) = at_settlement(debit, credit, rates)? {
-        return Ok(Some(taken));
-    }
-    if let Some((c, d)) = at_settlement(credit, debit, rates)? {
-        return Ok(Some((d, c)));
+    if !booked {
+        if let Some(taken) = at_settlement(debit, credit, rates)? {
+            return Ok(Some(taken));
+        }
+        if let Some((c, d)) = at_settlement(credit, debit, rates)? {
+            return Ok(Some((d, c)));
+        }
     }
     let amount = debit.left.company.min(credit.left.company);
     if amount.is_zero() {
@@ -218,10 +239,11 @@ pub(crate) fn pair(mut items: Vec<Open>, rates: &Rates) -> Result<Vec<Pair>> {
             credits.push(side);
         }
     }
+    let booked = offset_in_books(&debits, &credits);
     let mut pairs = Vec::new();
     let (mut d, mut c) = (0, 0);
     while let (Some(debit), Some(credit)) = (debits.get_mut(d), credits.get_mut(c)) {
-        let Some((from_debit, from_credit)) = meet(debit, credit, rates)? else {
+        let Some((from_debit, from_credit)) = meet(debit, credit, rates, booked)? else {
             if debit.left.company.is_zero() {
                 d += 1;
             } else {
