@@ -461,6 +461,10 @@ fn quotation_email_names_the_currency_in_the_customers_number_format() {
         admin(&mut setup).await;
         let buyer = world(&mut setup).await;
         let order_id = new_order(&mut setup, &buyer).await.int().unwrap();
+        setup
+            .execute("UPDATE res_lang SET active=true WHERE code='id_ID'", &[])
+            .await
+            .unwrap();
         setup.commit().await.unwrap();
         drop(setup);
         for (currency, language, amount, expected) in [
