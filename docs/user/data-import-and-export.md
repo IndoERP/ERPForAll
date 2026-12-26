@@ -84,6 +84,8 @@ A sales order that is partly delivered or partly invoiced on the day you change 
 
 An order without any delivery, receipt or invoice needs none of this: import it with its full quantity and confirm it.
 
+A migration tool can also restore a partly received purchase order together with its original receipt, if the goods are not tracked in stock. An open order then keeps its received quantity and gets an open receipt for the goods that are still to come.
+
 <a id="best-practices"></a>
 ## Import & Export Best Practices and Troubleshooting
 
