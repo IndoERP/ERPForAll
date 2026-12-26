@@ -273,8 +273,10 @@ pub(super) async fn create_ticket(
     team: i64,
     subject: &str,
     body: &str,
+    sender: &str,
 ) -> Result<Records> {
-    env.records("helpdesk.ticket")?
+    let ticket = env
+        .records("helpdesk.ticket")?
         .create(
             tx,
             vec![
@@ -284,5 +286,12 @@ pub(super) async fn create_ticket(
                     .set_cell("description", Cell::Str(body.into())),
             ],
         )
-        .await
+        .await?;
+    crate::workflow::managed_write(
+        tx,
+        &ticket,
+        RawVals::new().set_cell("email_from", Cell::Str(sender.into())),
+    )
+    .await?;
+    Ok(ticket)
 }

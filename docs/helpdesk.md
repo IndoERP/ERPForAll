@@ -203,7 +203,8 @@ python3 integrations/helpdesk/mailbox_worker.py connect /private/support.toml
 ~~~
 
 **Incoming Mail** shows received messages, the ticket they created or updated, and the reason a
-message needs review. For a new email, verify the reporter before linking a portal contact.
+message needs review. A ticket from a new email shows its agent the unverified sender address under
+**Reporter** until a contact is linked. Verify the reporter before linking a portal contact.
 Automatic routing of replies checks the reference to an outgoing notification and its recipient
 against the current reporter and team, and requires an aligned DMARC pass in the first
 Authentication-Results header from the configured trusted receiving MTA. Leave trusted_authserv_id

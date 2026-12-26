@@ -5,7 +5,7 @@
     <field name="name">helpdesk.ticket.search</field><field name="model">helpdesk.ticket</field>
     <field name="arch" type="xml">
       <search string="Tickets">
-        <field name="name"/><field name="reference"/><field name="partner_id"/><field name="team_id"/><field name="tag_ids"/>
+        <field name="name"/><field name="reference"/><field name="partner_id"/><field name="email_from"/><field name="team_id"/><field name="tag_ids"/>
         <filter name="open" string="Open" domain="[('state','!=','resolved')]"/>
         <separator/>
         <filter name="mine" string="My tickets" domain="[('user_id','=',uid),('state','!=','resolved')]"/>
@@ -90,6 +90,7 @@
           <div class="oe_title"><field name="reference" readonly="1"/><h1><field name="name" placeholder="Ticket subject"/></h1></div>
           <group>
             <group><field name="partner_id"/>
+              <field name="email_from" readonly="1" invisible="partner_id or not email_from"/>
               <field name="shared_partner_ids" widget="many2many_tags" options="{'no_create': True}"
                      domain="[('partner_share','=',False)]" invisible="not team_employee_enabled"/>
               <field name="team_id" readonly="id"/><field name="user_id" readonly="1"/><field name="assignment_reason" readonly="1"/></group>

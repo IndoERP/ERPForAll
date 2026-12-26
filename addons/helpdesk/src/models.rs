@@ -218,6 +218,10 @@ pub struct Ticket {
         ondelete = "restrict"
     )]
     pub partner_id: Option<RecId>,
+    /// The From address of the email that opened the ticket. It proves nothing; an agent verifies
+    /// it and links the reporter.
+    #[field(char, string = "Sent from (unverified)", readonly = true, copy = false)]
+    pub email_from: Option<Arc<str>>,
     /// Employees who may read and answer the ticket besides its reporter. The chatter's followers
     /// cannot say this: agents follow the tickets they work on.
     #[field(
