@@ -99,6 +99,7 @@ pub(super) async fn consume(
     cip: i64,
     settlement: i64,
     uid: i64,
+    date: Date,
     total: Decimal,
     rounding: Decimal,
 ) -> Result<BTreeMap<Vec<i64>, Decimal>> {
@@ -122,9 +123,9 @@ pub(super) async fn consume(
         .query(
             "SELECT c.id,c.amount,c.settled_amount,l.analytic_account_id,l.analytic_distribution
         FROM account_asset_cip_line c LEFT JOIN account_move_line l ON l.id=c.move_line_id
-        WHERE c.asset_id=$1 AND c.amount<>c.settled_amount
+        WHERE c.asset_id=$1 AND c.amount<>c.settled_amount AND c.date<=$2
         ORDER BY (c.amount-c.settled_amount<0) DESC,c.date,c.id FOR UPDATE OF c",
-            &[&cip],
+            &[&cip, &date],
         )
         .await?;
     let mut credits = BTreeMap::new();

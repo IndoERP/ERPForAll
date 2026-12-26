@@ -261,6 +261,64 @@ async fn later_costs() {
 }
 
 #[test]
+fn a_settlement_takes_the_costs_up_to_its_date() {
+    big_stack(dated_settlement);
+}
+
+async fn dated_settlement() {
+    let fx = installed().await;
+    let company = fx.company;
+    let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+    let l = ledger_accounts(&mut tx, company).await;
+    let building = category(&mut tx, company, &l, "CLS-BLDG", "normal").await;
+    let (hall, _) = project(&mut tx, company, &l, "New hall", building).await;
+    for (date, value, back) in [
+        (d(2024, 3, 10), "100", "-100"),
+        (d(2024, 3, 12), "-10", "10"),
+        (d(2024, 4, 10), "20", "-20"),
+    ] {
+        let items = [(l.cip, value), (l.bank, back)];
+        let hall = Some(hall.int().unwrap());
+        entry(&mut tx, company, l.journal, date, &items, hall, true).await;
+    }
+    let on_account = async |tx: &mut Transaction, to: Date| -> Decimal {
+        tx.query(
+            "SELECT COALESCE(sum(balance), 0) FROM account_move_line \
+             WHERE parent_state = 'posted' AND account_id = $1 AND date <= $2",
+            &[&l.cip, &to],
+        )
+        .await
+        .unwrap()[0]
+            .get(0)
+    };
+
+    let early = settlement(&mut tx, company, &hall, d(2024, 3, 9)).await;
+    let error = tx
+        .savepoint(async |tx| early.call::<(), ()>(tx, "action_post_settlement", ()).await)
+        .await
+        .unwrap_err();
+    assert!(error.message().contains("up to 2024-03-09"), "{error}");
+
+    // the books of March are closed without the cost of April
+    let march = settled(&mut tx, company, &hall, d(2024, 3, 31)).await;
+    assert_eq!(decimal(&march, &mut tx, "total_settled").await, num("90"));
+    assert_eq!(
+        on_account(&mut tx, d(2024, 3, 31)).await,
+        Decimal::ZERO,
+        "the account of the project at the end of March"
+    );
+    let open = ("cip".to_owned(), num("110"), num("20"));
+    assert_eq!(cost(&mut tx, &hall).await, open);
+
+    let april = settled(&mut tx, company, &hall, d(2024, 4, 30)).await;
+    assert_eq!(decimal(&april, &mut tx, "total_settled").await, num("20"));
+    let done = ("settled".to_owned(), num("110"), Decimal::ZERO);
+    assert_eq!(cost(&mut tx, &hall).await, done);
+    assert_eq!(on_account(&mut tx, d(2024, 4, 30)).await, Decimal::ZERO);
+    tx.rollback().await.unwrap();
+}
+
+#[test]
 fn tax_that_nobody_gives_back_is_cost_of_the_project() {
     big_stack(taxed_bill);
 }
