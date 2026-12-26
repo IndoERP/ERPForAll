@@ -270,12 +270,15 @@ async fn check_request_todo(installed: &Orm, runtime: &Orm, company: i64) {
     tx.commit().await.expect("publish the deadline");
     drop(tx);
 
-    let mut tx = runtime.begin(users[2]).await.expect("assignee");
+    let mut scope = runtime.begin(users[2]).await.expect("upload scope");
     let mut body: &[u8] = b"tax card";
     let upload = Uploader::new(runtime)
-        .stage(&tx.env(), &mut body, StageRequest::named("card.txt"))
+        .stage(&scope.env(), &mut body, StageRequest::named("card.txt"))
         .await
         .expect("stage");
+    scope.rollback().await.expect("finish upload");
+    drop(scope);
+    let mut tx = runtime.begin(users[2]).await.expect("assignee");
     let file = ("card.txt".to_owned(), upload.id.as_str().to_owned());
     request_row(&tx, requests[0])
         .call::<_, erp_sdk::Value>(&mut tx, "erp_submit", file)
