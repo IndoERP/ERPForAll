@@ -825,6 +825,12 @@ async fn settlement(r: &Records, tx: &mut Transaction, prepare: bool) -> Result<
     let adjustments = r.env().records("stock.cost.adjustment")?;
     if prepare {
         adjustments.check_access(tx, Operation::Create).await?;
+        // Writing the row makes a second click that started earlier read again what this one created.
+        tx.execute(
+            "UPDATE mrp_production SET write_date=now() AT TIME ZONE 'UTC' WHERE id=$1",
+            &[&oid],
+        )
+        .await?;
     }
     // A book that has ended takes no more postings, so it cannot hold the order back.
     let books=tx.query("SELECT DISTINCT b.id FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id

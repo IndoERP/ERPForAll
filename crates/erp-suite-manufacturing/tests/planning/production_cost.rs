@@ -88,6 +88,10 @@ impl Plant {
     /// Save the work so far and go on as this user. The approval inbox accepts no stand-in.
     async fn sign_in(&self, mut tx: Transaction, user: i64) -> Transaction {
         tx.commit().await.unwrap();
+        self.begin(user).await
+    }
+
+    async fn begin(&self, user: i64) -> Transaction {
         self.orm
             .begin_with(
                 UserId::new(user).unwrap(),
@@ -583,7 +587,22 @@ fn output_received_again_after_rework_or_unbuild_keeps_its_cost() {
         // The two repaired pumps take their part of the first correction back into the order.
         order.consume(&mut tx, 6).await;
         let accountant = order.record.with_user(p.preparer);
+        // A second click that started before the first one was saved does not prepare it twice.
+        let mut tx = p.save(tx).await;
+        let mut late = p.begin(tx.env().uid()).await;
+        late.query("SELECT 1", &[]).await.unwrap();
         step(&mut tx, &accountant, "action_mrp_settle").await;
+        let mut tx = p.save(tx).await;
+        let again = attempt(&mut late, &accountant, "action_mrp_settle")
+            .await
+            .unwrap_err();
+        assert_eq!(again.kind(), erp_sdk::ErrorKind::Concurrency, "{again}");
+        late.rollback().await.unwrap();
+        step(&mut tx, &accountant, "action_mrp_settle").await;
+        let drafts = order
+            .documents(&mut tx, "production_settlement", "draft")
+            .await;
+        assert_eq!(drafts.len(), 2);
         step(&mut tx, &accountant, "action_submit_settlement").await;
         order.consume(&mut tx, 6).await;
         let changed = refusal(
