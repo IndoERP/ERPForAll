@@ -389,10 +389,13 @@ pub struct AccountMoveLine {
         string = "Taxes"
     )]
     pub tax_ids: Vec<RecId>,
-    /// The repartition line a tax line was made from.
+    /// The repartition line a tax line was made from. On a plain entry the user chooses it: the
+    /// item then counts as an amount of that tax.
     #[field(
         many2one,
         comodel = "account.tax.repartition.line",
+        check_company = true,
+        domain = [("repartition_type", "=", "tax"), ("document_type", "=", "invoice")],
         ondelete = "restrict",
         index = "btree_not_null",
         string = "Originator Tax Distribution Line"

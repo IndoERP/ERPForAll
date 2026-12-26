@@ -159,8 +159,10 @@ superuser mode) and write access to every entry, and is atomic: a refusal leaves
   original shows it in `reversal_id`, a second one is refused by name, and the original stays posted. A cancelled
   reversal makes room for another one. The reversal keeps the taxes, tax items and due dates of the original's items.
 
-An entry with a line that carries taxes, or with a tax line, reaches the tax report: the tax lock date binds it at
-posting and re-dates it like the other lock dates.
+The tax lock date binds an entry with a line that carries taxes, or with a tax line, at posting and re-dates it like
+the other lock dates. The tax report counts tax lines only (`tax_line_id`). On an invoice the line sync makes them; on
+a plain entry no tax is computed from `tax_ids`, so its form shows **Tax Line** (`tax_repartition_line_id`) instead: the
+item counts as an amount of the tax of that line.
 
 A posted or cancelled entry keeps everything but its reference (`moves::post::POSTED_MOVE_WRITABLE`), and its items
 everything but their label and due date (`POSTED_LINE_WRITABLE`, both lists from ADR 0048 D3 R1b). Any other field
