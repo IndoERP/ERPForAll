@@ -458,10 +458,12 @@ async fn check() {
         )
         .await;
         if kind == "adjustment" {
-            // an adjustment pays the employees that have an input in it
-            for row in client
+            // an adjustment pays the contracts that have an input in it
+            tx.flush().await.unwrap();
+            for row in tx
                 .query(
-                    "SELECT id FROM hr_employee WHERE company_id=$1",
+                    "SELECT id,employee_id FROM hr_employee_version
+                     WHERE company_id=$1 AND payroll_structure_id IS NOT NULL",
                     &[&company],
                 )
                 .await
@@ -473,7 +475,8 @@ async fn check() {
                     RawVals::new()
                         .set_cell("company_id", Cell::Id(company))
                         .set_cell("run_id", Cell::Id(r.ids()[0]))
-                        .set_cell("employee_id", Cell::Id(row.get(0)))
+                        .set_cell("employee_id", Cell::Id(row.get(1)))
+                        .set_cell("contract_id", Cell::Id(row.get(0)))
                         .set_cell("code", Cell::Str("SUPPLEMENT".into()))
                         .set_cell("amount", Cell::Decimal(Decimal::ONE)),
                 )
