@@ -655,6 +655,10 @@ fn a_sale_is_returned_after_the_card_the_program_or_the_store_left() {
         let voucher = record(&env, "membership.voucher", voucher);
         assert_eq!(number(&mut tx, &card, "balance").await, n(-5));
         assert_eq!(number(&mut tx, &voucher, "balance").await, n(500));
+        let receipt = back["receipt"].as_str().unwrap();
+        let claims = named(&mut tx, &env, "membership.settlement", receipt).await;
+        assert_eq!(claims.len(), 2);
+        act(&mut tx, &claims, "action_post").await;
         tx.rollback().await.unwrap();
     });
 }
