@@ -109,6 +109,15 @@ async fn issued_recognition_adopts_irregular_journals_and_reuses_reserved_period
         .call::<_, ()>(&mut tx, method, args("open", periods))
         .await
         .unwrap();
+    // its journals were issued elsewhere, so it is not stopped here
+    let stopped = tx
+        .savepoint(async |tx| schedule.call::<_, ()>(tx, "action_stop", ()).await)
+        .await
+        .unwrap_err();
+    assert!(
+        stopped.message().contains("Retain the issued schedule"),
+        "{stopped}"
+    );
     let third = moves.browse([ids[2]]).unwrap();
     assert!(
         third

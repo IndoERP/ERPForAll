@@ -575,13 +575,14 @@ impl AccountRecurringEntry {
                 let locked = tx
                     .query(
                         "SELECT id::int8 FROM account_recurring_entry \
-                         WHERE id = ANY($1::int8[]) AND state IN ('running', 'done') LIMIT 1",
+                         WHERE id = ANY($1::int8[]) AND state <> 'draft' LIMIT 1",
                         &[&ids],
                     )
                     .await?;
                 if !locked.is_empty() {
                     return Err(Error::user(
-                        "A running or completed schedule cannot be edited directly.",
+                        "Only a draft schedule can be edited. Stop this one and start a new \
+                         schedule with the right terms.",
                     ));
                 }
             }
@@ -982,9 +983,10 @@ impl AccountRecurringEntry {
         };
         let state: String = row.try_get(0).map_err(db)?;
         let posted: i32 = row.try_get(1).map_err(db)?;
-        if state == "done" || posted > 0 {
+        if matches!(state.as_str(), "done" | "disabled") || posted > 0 {
             return Err(Error::user(
-                "A schedule that has already posted journal entries cannot be reset to draft.",
+                "A schedule that has already posted journal entries cannot be reset to draft. \
+                 Stop it if it is still running.",
             ));
         }
         if state != "running" {
@@ -1008,6 +1010,97 @@ impl AccountRecurringEntry {
         tx.invalidate_records(
             rec.as_records(),
             Some(&["state", "next_date", "issued_period_ids"]),
+        )
+        .await
+    }
+
+    /// Ends a running schedule early. A recurring entry posts nothing more. A deferral recognizes
+    /// the rest in one last period dated today, so that nothing stays on its deferral account.
+    #[method]
+    #[rpc(effect = write)]
+    pub async fn action_stop(
+        this: &RecordSet<AccountRecurringEntry>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        let rec = this.ensure_one()?;
+        rec.as_records().check_access(tx, Operation::Write).await?;
+        tx.flush().await?;
+        let rid = rec.as_records().ids()[0];
+        history::protect_schedules(tx, &[rid]).await?;
+        let rows = tx
+            .query(
+                "SELECT e.state::text, e.entry_kind::text, COALESCE(e.posted_periods, 0), \
+                        e.deferral_move_id IS NOT NULL, e.company_id::int8, \
+                        e.currency_id::int8, \
+                        GREATEST((SELECT o.date FROM account_move o WHERE o.id = e.origin_move_id), \
+                                 (SELECT MAX(p.date) FROM account_recurring_period p \
+                                  WHERE p.entry_id = e.id AND p.state = 'posted')) \
+                 FROM account_recurring_entry e WHERE e.id = $1 FOR UPDATE OF e",
+                &[&rid],
+            )
+            .await?;
+        let Some(row) = rows.first() else {
+            return Err(Error::missing("Recurring schedule not found."));
+        };
+        if row.try_get::<_, String>(0).map_err(db)? != "running" {
+            return Err(Error::user("Only a running schedule can be stopped."));
+        }
+        let kind: String = row.try_get(1).map_err(db)?;
+        let posted: i32 = row.try_get(2).map_err(db)?;
+        if posted == 0 && !row.try_get::<_, bool>(3).map_err(db)? {
+            return Err(Error::user(
+                "This schedule has posted nothing yet. Reset it to draft instead.",
+            ));
+        }
+        let left = tx
+            .query(
+                "SELECT COUNT(*), COALESCE(SUM(amount), 0), MAX(date) \
+                 FROM account_recurring_period WHERE entry_id = $1 AND state = 'planned'",
+                &[&rid],
+            )
+            .await?;
+        let left = left
+            .first()
+            .ok_or_else(|| Error::invariant("A count returns one row."))?;
+        let amount: Decimal = left.try_get(1).map_err(db)?;
+        let uid = rec.env().uid();
+        let (state, next) = if kind == "recurring" {
+            history::drop_plan(tx, &[rid]).await?;
+            ("disabled", None)
+        } else {
+            let company: i64 = row.try_get(4).map_err(db)?;
+            let today = erp_addon_base::company_calendar::business_date(tx, company).await?;
+            let date = row
+                .try_get::<_, Option<Date>>(6)
+                .map_err(db)?
+                .map_or(today, |earliest| earliest.max(today));
+            if left.try_get::<_, i64>(0).map_err(db)? == 1
+                && left.try_get::<_, Option<Date>>(2).map_err(db)? <= Some(date)
+            {
+                return Err(Error::user(
+                    "The last period of this schedule is already due. Post it to complete the \
+                     schedule.",
+                ));
+            }
+            history::drop_plan(tx, &[rid]).await?;
+            let rest = [plan::Planned { date, amount }];
+            let currency: i64 = row.try_get(5).map_err(db)?;
+            history::plan_periods(tx, rid, posted + 1, currency, &kind, uid, &rest).await?;
+            ("running", Some(date))
+        };
+        tx.execute(
+            "UPDATE account_recurring_entry SET state = $2, next_date = $3, \
+                    total_periods = CASE WHEN $3::date IS NULL THEN total_periods ELSE $4 END, \
+                    write_uid = $5, write_date = now() AT TIME ZONE 'UTC' \
+             WHERE id = $1 AND state = 'running'",
+            &[&rid, &state, &next, &(posted + 1), &uid],
+        )
+        .await?;
+        tx.invalidate_model("account.recurring.period", None)
+            .await?;
+        tx.invalidate_records(
+            rec.as_records(),
+            Some(&["state", "next_date", "total_periods", "issued_period_ids"]),
         )
         .await
     }

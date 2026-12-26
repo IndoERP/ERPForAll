@@ -1028,3 +1028,36 @@ async fn a_credit_note_offsets_a_running_deferral_after_the_policy_changed() {
     post(&mut tx, &plain).await;
     assert!(schedules(&mut tx, &plain).await.is_empty());
 }
+
+/// Stopping the schedule of an invoice recognizes the rest at once, so a later credit note has
+/// nothing to defer.
+#[tokio::test]
+async fn a_stopped_deferral_recognizes_the_rest_and_its_credit_note_at_once() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx, "Stopped deferral").await;
+    policy(&mut tx, &b, "automatic", "equal").await;
+    let service = (Some(d(2024, 1, 1)), Some(d(2033, 12, 31)));
+    let invoice = document(&mut tx, &b, "out_invoice", d(2024, 1, 1), "1200", service).await;
+    post(&mut tx, &invoice).await;
+    let id = schedules(&mut tx, &invoice).await[0].id;
+    let schedule = record(&tx, &b, "account.recurring.entry", id);
+    schedule
+        .call::<_, ()>(&mut tx, "action_stop", ())
+        .await
+        .unwrap();
+    let rest = plan(&mut tx, id).await;
+    assert_eq!(rest.len(), 1, "{rest:?}");
+    let (today, amount) = rest[0];
+    assert!(today > d(2024, 1, 1));
+    assert_eq!(amount, dec("1200"));
+    post_next(&mut tx, &b, id).await;
+    assert_eq!(schedules(&mut tx, &invoice).await[0].state, "done");
+    let left: Decimal = by_month(&mut tx, b.unearned).await.into_iter().sum();
+    assert_eq!(left, Decimal::ZERO);
+
+    let note = credit(&mut tx, &b, &invoice, today).await;
+    assert!(schedules(&mut tx, &note).await.is_empty());
+    let earned: Decimal = by_month(&mut tx, b.income).await.into_iter().sum();
+    assert_eq!(earned, Decimal::ZERO);
+}
