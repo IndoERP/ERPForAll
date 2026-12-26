@@ -1923,8 +1923,9 @@ async fn apply_commands(
             .filter(|l| !lines.contains(*l))
             .collect();
         tx.reset_new(comodel.id, &fresh);
-        let env = crate::relational::lines_env(record.env(), fs, sub);
-        seed_lines(tx, &env, comodel.id, &named, sub).await?;
+        let names = crate::relational::names_env(record.env(), fs, sub);
+        let env = names.as_ref().unwrap_or_else(|| record.env());
+        seed_lines(tx, env, comodel.id, &named, sub).await?;
     }
     // a line's own scalar values as raw values; its x2many and delegated values apart
     let line_vals = |vals: &ValueMap| -> Result<(RawVals, ValueMap, ValueMap)> {
@@ -2276,10 +2277,13 @@ async fn lines_now(
     let Some(item) = spec.get(field.name) else {
         return Ok(lines);
     };
-    if let Some(sub) = &item.fields {
-        lines = lines.with_env(crate::relational::lines_env(lines.env(), field, sub));
-    }
-    if let Some(ctx) = &item.context {
+    let names = match &item.fields {
+        Some(sub) => crate::relational::names_env(lines.env(), field, sub),
+        None => None,
+    };
+    if let Some(env) = names {
+        lines = lines.with_env(env);
+    } else if let Some(ctx) = &item.context {
         lines = lines.with_context(ctx.iter().cloned());
     }
     Ok(lines)
@@ -2782,8 +2786,8 @@ async fn origin_cell(
         tx.reset_new(comodel.id, &lines);
         // no sub-specification: the lines' values are not read, nothing to seed
         let sub = item.and_then(|i| i.fields.clone()).unwrap_or_default();
-        let env = crate::relational::lines_env(env, field, &sub);
-        seed_lines(tx, &env, comodel.id, &lines, &sub).await?;
+        let names = crate::relational::names_env(env, field, &sub);
+        seed_lines(tx, names.as_ref().unwrap_or(env), comodel.id, &lines, &sub).await?;
     }
     Ok(Cell::Ids(lines.into()))
 }

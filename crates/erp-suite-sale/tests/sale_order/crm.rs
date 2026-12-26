@@ -756,7 +756,10 @@ fn a_sales_manager_builds_a_team_and_hands_over_a_quotation_by_name() {
         .await
         .unwrap();
         assert_eq!(saved[0]["user_id"], person(manager, "team-manager"));
-        assert_eq!(saved[0]["invoiced_target"].as_f64(), Some(5000.0));
+        assert_eq!(
+            field_team.cell(&mut tx, "invoiced_target").await.unwrap(),
+            Cell::Decimal(5000.into())
+        );
         let mut members: Vec<i64> = saved[0]["member_ids"]
             .as_array()
             .unwrap()

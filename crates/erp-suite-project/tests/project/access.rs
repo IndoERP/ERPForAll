@@ -1201,12 +1201,15 @@ fn a_manager_assigns_a_colleague_and_the_team_sees_the_name() {
             ("project-foreign", json!([])),
         ] {
             let ask = json!({"name": typed, "specification": {"display_name": {}}});
-            assert_eq!(
-                web(&mut tx, users.clone(), "web_name_search", ask)
-                    .await
-                    .unwrap(),
-                expected
-            );
+            let mut offered = web(&mut tx, users.clone(), "web_name_search", ask)
+                .await
+                .unwrap();
+            for row in offered.as_array_mut().unwrap() {
+                row.as_object_mut()
+                    .unwrap()
+                    .remove("__formatted_display_name");
+            }
+            assert_eq!(offered, expected);
         }
 
         // the chosen tag is saved, and the answer shows the name
@@ -1303,16 +1306,62 @@ fn a_manager_assigns_a_colleague_and_the_team_sees_the_name() {
         tx.commit().await.unwrap();
         drop(tx);
 
-        // the link opens nothing else of the account
-        for field in ["email", "login", "phone"] {
+        // the link opens nothing else of the account: no value of it, and not the order in which
+        // the accounts stand by such a value
+        let names = json!({"display_name": {}});
+        for (tags, allowed) in [
+            (json!({"fields": names, "order": "name desc"}), true),
+            (json!({"fields": names, "order": "login"}), false),
+            (json!({"fields": names, "order": "name, email desc"}), false),
+            (json!({"fields": {"email": {}}}), false),
+            (json!({"fields": {"login": {}}}), false),
+            (json!({"fields": {"phone": {}}}), false),
+        ] {
             let outcome = attempt(&orm, seed.project_user, async |tx: &mut Transaction| {
                 let own = records(tx, "project.task", task);
-                let fields = json!({"specification": {"user_ids": {"fields": {field: {}}}}});
-                web(tx, own, "web_read", fields).await
+                web(
+                    tx,
+                    own,
+                    "web_read",
+                    json!({"specification": {"user_ids": tags}}),
+                )
+                .await
             })
             .await;
-            refused(outcome, "reading a colleague's account through a task");
+            if allowed {
+                assert_eq!(
+                    outcome.unwrap()[0]["user_ids"],
+                    json!([{"id": seed.manager, "display_name": "project-manager"}])
+                );
+            } else {
+                refused(outcome, "reading a colleague's account through a task");
+            }
         }
+        // and changes nothing of it: such a command runs with the caller's right on accounts
+        for command in [
+            json!([1, seed.manager, {"name": "Renamed"}]),
+            json!([2, seed.manager]),
+            json!([0, 0, {"name": "Made up", "login": "made-up"}]),
+        ] {
+            let outcome = attempt(&orm, seed.project_user, async |tx: &mut Transaction| {
+                let own = records(tx, "project.task", task);
+                let save = json!({"vals": {"user_ids": [command]}, "specification": shown});
+                web(tx, own, "web_save", save).await
+            })
+            .await;
+            refused(outcome, "changing accounts through a task");
+        }
+        let account = client
+            .query_one(
+                "SELECT name, active FROM res_users WHERE id = $1::int8",
+                &[&seed.manager],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (account.get::<_, &str>(0), account.get::<_, bool>(1)),
+            ("project-manager", true)
+        );
 
         drop(orm);
         drop(installed);

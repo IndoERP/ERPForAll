@@ -1851,8 +1851,10 @@ the name is part of the record: the assignees of a task are users, and only admi
 
 Declare such a field with `bypass_search_access`. Whoever reads the record then sees every link and
 the name behind it, may search by that name, and may link a record without the right to read it. A
-copy keeps the links. Any other value of a target, in a read, a line of a form, an export or a
-condition such as `user_ids.login`, still follows the rights of the caller.
+copy keeps the links. Any other value of a target, in a read, a line of a form, an export, an order
+or a condition such as `user_ids.login`, still follows the rights of the caller, and so do commands
+that create, change or delete a target. The name does not follow the client's context here: keys such
+as `show_email` are left out.
 
 <a id="relational-command-protocol"></a>
 ### Relational command protocol
