@@ -1565,7 +1565,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "sale_expense/lib.rs::withdraw",
         2,
-        "After locking the admitted charge and order and checking invoice history, detaches only that source and removes its held charge. Sales quantity changes retain the caller's rights in the same savepoint.",
+        "After locking the admitted charge and order and checking that no invoice still bills the line, detaches only that source and removes its held charge. Sales quantity changes retain the caller's rights in the same savepoint.",
     ),
     (
         "sale_timesheet/release.rs::release",

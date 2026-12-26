@@ -240,7 +240,7 @@ impl Charge {
                 r.lock_for_update(tx, true).await?;
                 if !r.related(tx, "sale_line_id").await?.is_empty() {
                     return Err(Error::user(
-                        "This expense has already been released to its order.",
+                        "This expense is already on its order. Withdraw the charge, then Finance can release it again for another order or service.",
                     ));
                 }
                 if let Some(Cell::Id(id)) = vals.get("order_id") {
@@ -299,7 +299,6 @@ async fn withdraw(tx: &mut Transaction, record: &Records) -> Result<Value> {
     let r = record.ensure_one()?;
     r.check_access(tx, Operation::Write).await?;
     r.lock_for_update(tx, true).await?;
-    // A billing document must be corrected using Sales/Accounting before its commercial source can disappear.
     let line = r.related(tx, "sale_line_id").await?;
     if !line.is_empty() {
         line.check_access(tx, Operation::Write).await?;
@@ -307,15 +306,23 @@ async fn withdraw(tx: &mut Transaction, record: &Records) -> Result<Value> {
         order.check_access(tx, Operation::Write).await?;
         order.lock_for_update(tx, true).await?;
         line.lock_for_update(tx, true).await?;
+        tx.flush().await?;
+        // A draft can still be posted. A price correction takes back an amount without its unit.
         let billed = tx
             .query(
-                "SELECT 1 FROM sale_invoice_item WHERE sale_line_id=$1 LIMIT 1",
+                "SELECT 1 FROM (
+                   SELECT m.state, i.quantity, i.price_subtotal,
+                          CASE m.move_type WHEN 'out_refund' THEN -1 ELSE 1 END AS sign
+                     FROM sale_invoice_item k JOIN account_move_line i ON i.id=k.invoice_item_id
+                     JOIN account_move m ON m.id=i.move_id
+                    WHERE k.sale_line_id=$1 AND m.state<>'cancel') item
+                 HAVING bool_or(state='draft') OR sum(sign*quantity)<>0 OR sum(sign*price_subtotal)<>0",
                 &[&line.int()?],
             )
             .await?;
         if !billed.is_empty() {
             return Err(Error::user(
-                "This charge has invoice history. Keep the source and use a customer credit note for a commercial correction.",
+                "This charge is still on a customer invoice. Cancel or delete the draft, or post a credit note for the full charge, then withdraw it.",
             ));
         }
         tx.extension::<Publishing>().0 = true;
