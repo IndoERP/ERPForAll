@@ -1088,6 +1088,7 @@ fn an_order_plans_quantities_that_can_be_posted_in_full() {
         post(&mut tx, &order, "consume", flavour, "0.13", None, None)
             .await
             .unwrap();
+        tx.commit().await.unwrap();
         for consumed in ["4.17", "8.33"] {
             post(&mut tx, &order, "produce", plant.output, "50", None, None)
                 .await
