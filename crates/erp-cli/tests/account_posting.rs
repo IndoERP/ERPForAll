@@ -821,6 +821,7 @@ async fn reversed_once_body() {
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
     let l = ledger(&mut tx, company).await;
     let payable = account(&mut tx, company, "2100", "liability_payable").await;
+    sales(&mut tx, company).await; // the country and the group of a tax
     let tax = plain_tax(&mut tx, company, "VAT in", 11, "purchase").await;
     let share: i64 = tx
         .query(
@@ -2474,7 +2475,19 @@ async fn reset_number_body() {
             "comes from its journal",
         ),
     ] {
-        let error = try_write(&first, &mut tx, vals).await.unwrap_err();
+        let Err(error) = try_write(&first, &mut tx, vals).await else {
+            let row = tx
+                .query(
+                    "SELECT concat_ws(' ', m.name, m.state, m.date, m.journal_id, m.move_type, \
+                            j.sequence_reset, c.parent_path, c.allow_posted_reset) \
+                     FROM account_move m JOIN account_journal j ON j.id = m.journal_id \
+                     JOIN res_company c ON c.id = m.company_id WHERE m.id = $1",
+                    &[&first.ids()[0]],
+                )
+                .await
+                .unwrap();
+            panic!("{reason}: accepted, now {}", row[0].get::<_, String>(0));
+        };
         assert_eq!(error.kind(), ErrorKind::UserError, "{}", error.message());
         assert!(error.message().contains(reason), "{}", error.message());
     }

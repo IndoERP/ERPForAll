@@ -282,7 +282,32 @@ async fn split_by_three_dimensions_conserves_one_total_and_reverses_immutable_fa
     )
     .await
     .unwrap();
+    // The draft reversal has to be cancelled first, so that the entry is not reversed twice.
+    let draft_reversal = co_env(&tx, company)
+        .records("account.move")
+        .unwrap()
+        .browse([pending])
+        .unwrap();
+    let error = tx
+        .savepoint(async |tx| mv.call::<_, ()>(tx, "button_draft", ()).await)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("draft or posted credit or reversal"),
+        "{}",
+        error.message()
+    );
+    draft_reversal
+        .call::<_, ()>(&mut tx, "button_cancel", ())
+        .await
+        .unwrap();
     mv.call::<_, ()>(&mut tx, "button_draft", ()).await.unwrap();
+    draft_reversal
+        .call::<_, ()>(&mut tx, "button_draft", ())
+        .await
+        .unwrap();
     let archived_ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
     let archived=tx.query("SELECT f.active,f.amount,f.move_line_id,f.source_journal_item_number FROM account_analytic_line f WHERE f.id=ANY($1::int8[]) ORDER BY amount",&[&archived_ids]).await.unwrap();
     let current = current_item_ids(&mut tx, &project_account).await;
@@ -305,7 +330,7 @@ async fn split_by_three_dimensions_conserves_one_total_and_reverses_immutable_fa
         project_account.cell(&mut tx, "balance").await.unwrap(),
         Cell::Decimal(Decimal::ZERO)
     );
-    // A draft reversal may outlive the posting it referenced. If approved now, classify
+    // A restored reversal may outlive the posting it referenced. If approved now, classify
     // its own current journal lines without replaying or skipping retired versions.
     let diagnostic=tx.savepoint(async |tx|{
         let pending=co_env(tx,company).records("account.move")?.browse([pending])?;
