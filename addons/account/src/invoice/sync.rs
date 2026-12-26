@@ -390,7 +390,7 @@ async fn reversed_tax_accounts(
                           JOIN account_move_line_account_tax_rel x ON x.account_move_line_id = p.id
                                                                   AND x.account_tax_id = o.tax
                           WHERE p.move_id = m.id AND p.id <> o.source AND p.display_type = 'product'),
-                    o.product, m.company_id, m.move_type::text, m.journal_id, m.date
+                    o.product, m.company_id, m.move_type::text, m.journal_id, m.date, m.partner_id
              FROM (SELECT l.id AS line, r.tax_id AS tax, src.id AS source, src.move_id AS original,
                           src.product_id AS product, array_agg(DISTINCT t.account_id) AS used
                    FROM account_move_line l
@@ -423,26 +423,24 @@ async fn reversed_tax_accounts(
         if let Some(account) = certain {
             found.insert(key, account);
         } else if let Some(product) = row.try_get::<_, Option<i64>>(4).map_err(db)? {
-            let original: (i64, bool, Option<i64>, Option<Date>) = (
-                row.try_get(5).map_err(db)?,
-                is_sale(row.try_get(6).map_err(db)?),
-                row.try_get(7).map_err(db)?,
-                row.try_get(8).map_err(db)?,
-            );
+            let original = crate::product_accounts::Document {
+                company: row.try_get(5).map_err(db)?,
+                sale: is_sale(row.try_get(6).map_err(db)?),
+                partner: row.try_get(9).map_err(db)?,
+                journal: row.try_get(7).map_err(db)?,
+                date: row.try_get(8).map_err(db)?,
+            };
             unclear
                 .entry(original)
                 .or_default()
                 .push((key, product, used));
         }
     }
-    for ((company, sale, journal, date), lines) in unclear {
+    for (original, lines) in unclear {
         let accounts = crate::product_accounts::propose(
             tx,
-            &env.with_company(company)?,
-            company,
-            sale,
-            journal,
-            date,
+            env,
+            original,
             &lines.iter().map(|(_, product, _)| *product).collect(),
         )
         .await?;

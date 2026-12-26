@@ -321,10 +321,13 @@ impl AccountMoveLine {
         if let Some(account) = crate::product_accounts::propose(
             tx,
             &company_env,
-            head.company,
-            sale,
-            head.journal,
-            head.date.or(head.invoice_date),
+            crate::product_accounts::Document {
+                company: head.company,
+                sale,
+                partner,
+                journal: head.journal,
+                date: head.date.or(head.invoice_date),
+            },
             &BTreeSet::from([product]),
         )
         .await?
