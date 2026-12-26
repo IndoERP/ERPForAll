@@ -426,7 +426,7 @@ async fn taxed_bill() {
         .unwrap()
         .filtered_domain(
             &mut tx,
-            &Domain::condition("price_unit", Operator::Eq, num("200")).unwrap(),
+            &Domain::condition("price_unit", Operator::Eq, 200).unwrap(),
         )
         .await
         .unwrap();
