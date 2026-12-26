@@ -707,8 +707,9 @@ pub(crate) async fn unlink_lines(
     records.check_access(tx, Operation::Unlink).await?;
     tx.flush().await?;
     let ids = records.ids();
+    let staging = tx.extension::<crate::package_transfer::StagingPackage>().0;
     let deferred = tx.extension::<DeferSettle>().active;
-    guard_lines(tx, &ids, deferred).await?;
+    guard_lines(tx, &ids, staging || deferred).await?;
     // the deferring unit (validation, cancellation) holds the locks and gives the reservations
     // back in its own single engine call
     if tx.extension::<DeferSettle>().active {

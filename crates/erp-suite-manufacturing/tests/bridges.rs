@@ -1883,3 +1883,140 @@ fn an_expired_lot_stays_in_the_warehouse() {
         assert_eq!(on_hand(&mut tx, milk).await, Decimal::from(150));
     });
 }
+
+async fn cancel_scans(tx: &mut Transaction, session: &Records) {
+    session
+        .call::<(), ()>(tx, "action_cancel_session", ())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(state(tx, session, "state").await, "cancel");
+}
+
+#[test]
+fn a_cancelled_scan_session_gives_the_transfer_back() {
+    common::run(|| async {
+        let (db, bootstrap) = installed(&["stock_barcode"], false).await;
+        let mut setup = erp_testkit::begin_audited_fixture(&bootstrap, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut setup, "base", "main_company").await;
+        let user = warehouse_user(&mut setup, company).await;
+        enable(&mut setup, "group_tracking_lot").await;
+        let bolt = product(&mut setup, "Bolt", "8991234567891").await;
+        let nut = product(&mut setup, "Nut", "8991234567907").await;
+        let washer = product(&mut setup, "Washer", "8991234567914").await;
+        let customers = xid(&mut setup, "stock", "stock_location_customers").await;
+        let dock = dock(&mut setup, company).await;
+        let bin: i64 = setup
+            .query(
+                "SELECT lot_stock_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
+                &[&company],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let pallet = create(
+            &mut setup,
+            "stock.package",
+            RawVals::new().set_cell("name", Cell::Str("PAL-1".into())),
+        )
+        .await
+        .int()
+        .unwrap();
+        apply_quant_changes(
+            &mut setup,
+            &[
+                QuantChange::new(QuantKey::new(company, bolt, bin), 20.into(), Decimal::ZERO),
+                QuantChange::new(QuantKey::new(company, washer, bin), 5.into(), Decimal::ZERO),
+                QuantChange::new(
+                    QuantKey::new(company, nut, bin).package_id(Some(pallet)),
+                    8.into(),
+                    Decimal::ZERO,
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+        setup.commit().await.unwrap();
+        let orm = policy_orm(&db, &bootstrap).await;
+        let mut tx = orm.begin(user).await.unwrap();
+        let bolts = |quantity: i64| format!("(01)08991234567891(30){quantity}");
+        let line = |quantity: i64, picked: bool| (Decimal::from(quantity), None, picked);
+
+        // Four of ten scanned from the wrong pallet: the ten reserved pieces come back.
+        let delivery =
+            reserved_transfer(&mut tx, company, bolt, 10, "outgoing", customers, None).await;
+        assert_eq!(open_lines(&mut tx, &delivery).await, [line(10, false)]);
+        let wrong = scan_session(&mut tx, company, &delivery).await;
+        for quantity in [3, 1] {
+            scan_stock(&mut tx, &wrong, &bolts(quantity)).await.unwrap();
+        }
+        assert_eq!(open_lines(&mut tx, &delivery).await, [line(4, true)]);
+        // A product that is not on the transfer is added by the scan.
+        scan_stock(&mut tx, &wrong, "8991234567914").await.unwrap();
+        assert_eq!(open_lines(&mut tx, &delivery).await.len(), 2);
+        cancel_scans(&mut tx, &wrong).await;
+        assert_eq!(open_lines(&mut tx, &delivery).await, [line(10, false)]);
+        assert_eq!(
+            delivery.related(&mut tx, "move_ids").await.unwrap().len(),
+            1
+        );
+        assert_eq!(state(&mut tx, &delivery, "state").await, "assigned");
+        assert_eq!(
+            state(&mut tx, &wrong, "last_message").await,
+            "Session cancelled. Its quantities were taken off the transfer."
+        );
+        assert!(
+            refusal(&mut tx, &wrong, "action_cancel_session")
+                .await
+                .contains("Only open")
+        );
+
+        // Another session keeps its own scans.
+        let first = scan_session(&mut tx, company, &delivery).await;
+        let second = scan_session(&mut tx, company, &delivery).await;
+        scan_stock(&mut tx, &first, &bolts(4)).await.unwrap();
+        scan_stock(&mut tx, &second, &bolts(3)).await.unwrap();
+        cancel_scans(&mut tx, &first).await;
+        assert_eq!(open_lines(&mut tx, &delivery).await, [line(3, true)]);
+        scan_stock(&mut tx, &second, &bolts(7)).await.unwrap();
+        tx.commit().await.unwrap();
+        second
+            .call::<(), Value>(&mut tx, "action_validate_session", ())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(state(&mut tx, &delivery, "state").await, "done");
+        assert_eq!(on_hand(&mut tx, bolt).await, Decimal::from(10));
+
+        // What another delivery has reserved meanwhile stays with it.
+        let slow = reserved_transfer(&mut tx, company, bolt, 10, "outgoing", customers, None).await;
+        let session = scan_session(&mut tx, company, &slow).await;
+        scan_stock(&mut tx, &session, &bolts(4)).await.unwrap();
+        tx.commit().await.unwrap();
+        let quick = reserved_transfer(&mut tx, company, bolt, 6, "outgoing", customers, None).await;
+        cancel_scans(&mut tx, &session).await;
+        assert_eq!(open_lines(&mut tx, &slow).await, [line(4, false)]);
+        assert_eq!(open_lines(&mut tx, &quick).await, [line(6, false)]);
+
+        // A receipt expects its full quantity again.
+        let receipt = confirmed_receipt(&mut tx, company, bolt, 12).await;
+        let session = scan_session(&mut tx, company, &receipt).await;
+        scan_stock(&mut tx, &session, &bolts(5)).await.unwrap();
+        assert_eq!(open_lines(&mut tx, &receipt).await, [line(5, true)]);
+        cancel_scans(&mut tx, &session).await;
+        assert_eq!(open_lines(&mut tx, &receipt).await, [line(12, false)]);
+
+        // A whole pallet leaves the transfer again with the product that it had added.
+        let shift = reserved_transfer(&mut tx, company, bolt, 1, "internal", dock, None).await;
+        let session = scan_session(&mut tx, company, &shift).await;
+        scan_stock(&mut tx, &session, "PALLET:PAL-1").await.unwrap();
+        assert!(open_lines(&mut tx, &shift).await.contains(&line(8, true)));
+        cancel_scans(&mut tx, &session).await;
+        assert!(!open_lines(&mut tx, &shift).await.contains(&line(8, true)));
+        assert_eq!(shift.related(&mut tx, "move_ids").await.unwrap().len(), 1);
+        assert_eq!(on_hand(&mut tx, nut).await, Decimal::from(8));
+        tx.commit().await.unwrap();
+    });
+}
