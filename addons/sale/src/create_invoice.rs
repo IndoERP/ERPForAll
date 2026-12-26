@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use erp_addon_account::moves::DiscountBase as Goods;
 use erp_sdk::BigInt;
 use erp_sdk::money::{Increment, RoundingMode};
 use erp_sdk::prelude::*;
@@ -447,10 +448,7 @@ async fn invoice_items(
             continue;
         };
         if let Some((count, before, price)) = reductions.get(id) {
-            let part = goods.get(&rates_of(*id)).and_then(Goods::part);
-            let part = part.or_else(|| every.part()).unwrap_or(Decimal::ONE);
-            let due = crate::bundle::mul(*count, part)?;
-            *qty = precision.quantize(due, RoundingMode::TowardZero)? - before;
+            *qty = every.discount_units(goods.get(&rates_of(*id)), *count, &precision)? - before;
             *value = crate::bundle::mul(*qty, *price)?;
         }
     }
@@ -489,26 +487,6 @@ async fn invoice_items(
         )));
     }
     Ok((move_type, commands))
-}
-
-/// What goods with the same taxes cost: on the order, and on its invoices less credit notes.
-#[derive(Default, Clone, Copy)]
-struct Goods {
-    ordered: Decimal,
-    billed: Decimal,
-}
-
-impl Goods {
-    /// The billed part, from 0 to 1; none for goods without a price.
-    fn part(&self) -> Option<Decimal> {
-        (self.ordered > Decimal::ZERO).then(|| {
-            // The price of a package is divided over its components: three thirds are a whole.
-            let part = self.billed.checked_div(self.ordered);
-            part.map_or(Decimal::ONE, |part| {
-                part.round_dp(9).clamp(Decimal::ZERO, Decimal::ONE)
-            })
-        })
-    }
 }
 
 /// `quantity` at `price`, less the line discount in percent.

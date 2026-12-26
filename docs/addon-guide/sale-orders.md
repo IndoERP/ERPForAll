@@ -189,7 +189,9 @@ fields in the same transaction. Existing linked transfers are refreshed when upg
 A discount line goes with the goods: each invoice and credit note brings its billed quantity to the
 billed part of the goods with the same taxes, or of all goods when none has them, rounded down to the
 precision of quantities. A tenth of the goods bills a tenth of the discount, and a return credits the
-goods less their part of it. An order whose goods all wait for delivery has nothing to invoice. What
+goods less their part of it. **Create Credit Note** on a return uses the same rule against the
+original invoice. It leaves unrelated delivery charges out of the credit.
+An order whose goods all wait for delivery has nothing to invoice. What
 is left of a discount does not keep an order open when the rest of the goods was cancelled or returned.
 
 A coupon line (`loyalty_code` is set) gives its points back to its card once: when the last line of that

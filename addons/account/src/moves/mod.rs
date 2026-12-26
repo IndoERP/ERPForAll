@@ -16,6 +16,7 @@
 
 pub(crate) mod bill_ledger;
 pub(crate) mod credit;
+pub use credit::DiscountBase;
 mod display;
 pub(crate) use display::draft_label;
 mod line;

@@ -1894,6 +1894,7 @@ pub(super) async fn reverse_with_method(
         // Inventory may cap quantities to those returned from a billed delivery or still
         // awaiting dispatch. Price adjustments never return units. Check again at posting.
         let mut delivery_return = None;
+        let mut discounts = BTreeMap::new();
         if rev_type == "out_refund" && !price_only
             && tx.exposure().get(moves.model_id(), "_creditable_sales_items").is_some()
         {
@@ -1902,7 +1903,7 @@ pub(super) async fn reverse_with_method(
                 delivery_return = Some(*id);
             }
             let mut partial = false;
-            remaining.retain(|id, (qty, _)| {
+            remaining.retain(|id, (qty, price)| {
                 if advances.contains_key(id) {
                     true
                 } else if let Some(Value::Decimal(ceiling)) = limits.get(id.to_string().as_str()) {
@@ -1910,6 +1911,10 @@ pub(super) async fn reverse_with_method(
                     *qty = (*qty).min(*ceiling);
                     *qty > Decimal::ZERO
                 } else {
+                    if delivery_return.is_some() && *price < Decimal::ZERO && *qty > Decimal::ZERO {
+                        discounts.insert(*id, (*qty, *price));
+                        return false;
+                    }
                     partial |= delivery_return.is_some();
                     delivery_return.is_none()
                 }
@@ -1928,6 +1933,8 @@ pub(super) async fn reverse_with_method(
             if settled {
                 return Err(Error::user("No returned goods remain to credit on this document."));
             }
+            super::credit::share_discounts(tx, &env, source_id, &advances, &discounts, &mut remaining)
+                .await?;
             super::credit::share_deductions(tx, source_id, &advances, &mut remaining, digits)
                 .await?;
         }
@@ -2046,6 +2053,7 @@ pub(super) async fn reverse_with_method(
             if let Some(transfer) = delivery_return
                 && display_type == "product"
                 && !advances.contains_key(&src_line_id)
+                && !discounts.contains_key(&src_line_id)
             {
                 lvals.insert("delivery_return_id".into(), Cell::BigInt(erp_sdk::BigInt::from_i64(transfer)));
             }

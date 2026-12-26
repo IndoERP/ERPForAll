@@ -3,6 +3,7 @@
 //! the limit was introduced. Matching, payment and ledger allocation do not return units.
 use std::collections::{BTreeMap, BTreeSet};
 
+use erp_sdk::money::{Increment, RoundingMode};
 use erp_sdk::prelude::*;
 
 use crate::invoice::advance::AdvanceItems;
@@ -193,6 +194,102 @@ pub(super) async fn remaining(
         ));
     }
     Ok(lines)
+}
+
+/// Goods that carry the same percentage taxes. A discount follows their billed share.
+#[derive(Default, Clone, Copy)]
+pub struct DiscountBase {
+    /// Original value of the goods.
+    pub ordered: Decimal,
+    /// Their value after the proposed invoice or credit.
+    pub billed: Decimal,
+}
+
+impl DiscountBase {
+    fn part(&self) -> Option<Decimal> {
+        (self.ordered > Decimal::ZERO).then(|| {
+            // The price of a package is divided over its components: three thirds are a whole.
+            let part = self.billed.checked_div(self.ordered);
+            part.map_or(Decimal::ONE, |part| {
+                part.round_dp(9).clamp(Decimal::ZERO, Decimal::ONE)
+            })
+        })
+    }
+
+    /// Billed discount units after this document. Use all goods if none have the same taxes.
+    pub fn discount_units(
+        &self,
+        matching: Option<&Self>,
+        units: Decimal,
+        precision: &Increment,
+    ) -> Result<Decimal> {
+        let part = matching.and_then(Self::part).or_else(|| self.part()).unwrap_or(Decimal::ONE);
+        let due = units.checked_mul(part)
+            .ok_or_else(|| Error::validation("Discount exceeds the supported quantity."))?;
+        Ok(precision.quantize(due, RoundingMode::TowardZero)?)
+    }
+}
+
+/// A credit from a transfer only lists the goods physically returned. Bring back the part of the
+/// original discount that belongs to those goods, up to the uncredited quantity of that item.
+pub(super) async fn share_discounts(
+    tx: &mut Transaction,
+    env: &Env,
+    source: i64,
+    advances: &AdvanceItems,
+    discounts: &BTreeMap<i64, (Decimal, Decimal)>,
+    lines: &mut BTreeMap<i64, (Decimal, Decimal)>,
+) -> Result<()> {
+    if discounts.is_empty() {
+        return Ok(());
+    }
+    let digits = erp_addon_base::decimal_precision::precision_get(env, tx, "Product Unit").await?;
+    let precision = Increment::from_places(digits)?;
+    let mut goods = BTreeMap::<Vec<i64>, DiscountBase>::new();
+    let mut every = DiscountBase::default();
+    let mut reductions = Vec::new();
+    for row in tx.query(
+        "SELECT o.id, ARRAY(SELECT r.account_tax_id::bigint FROM account_move_line_account_tax_rel r
+                           JOIN account_tax t ON t.id=r.account_tax_id AND t.amount_type<>'fixed'
+                           WHERE r.account_move_line_id=o.id ORDER BY 1),
+                o.quantity, COALESCE(o.price_unit,0)*(1-COALESCE(o.discount,0)/100),
+                COALESCE(sum(abs(c.quantity)),0)
+         FROM account_move_line o
+         LEFT JOIN account_move_line c ON c.analytic_reversal_line_id=o.id
+            AND c.display_type='product' AND c.parent_state='posted'
+         WHERE o.move_id=$1 AND o.display_type='product' AND o.quantity>0
+         GROUP BY o.id, o.quantity, o.price_unit, o.discount",
+        &[&source],
+    ).await? {
+        let id: i64 = row.try_get(0).map_err(decode)?;
+        if advances.contains_key(&id) {
+            continue;
+        }
+        let taxes: Vec<i64> = row.try_get(1).map_err(decode)?;
+        let qty: Decimal = row.try_get(2).map_err(decode)?;
+        let price: Decimal = row.try_get(3).map_err(decode)?;
+        if let Some(&(open, unit)) = discounts.get(&id) {
+            reductions.push((id, taxes, qty, open, unit));
+        } else if price > Decimal::ZERO {
+            let prior: Decimal = row.try_get(4).map_err(decode)?;
+            let returned = lines.get(&id).map_or(Decimal::ZERO, |(q, _)| *q);
+            let remaining = (qty - prior - returned).max(Decimal::ZERO);
+            let overflow = || Error::validation("Invoice amount exceeds the supported range.");
+            let ordered = price.checked_mul(qty).ok_or_else(overflow)?;
+            let billed = price.checked_mul(remaining).ok_or_else(overflow)?;
+            for base in [&mut every, goods.entry(taxes).or_default()] {
+                base.ordered = base.ordered.checked_add(ordered).ok_or_else(overflow)?;
+                base.billed = base.billed.checked_add(billed).ok_or_else(overflow)?;
+            }
+        }
+    }
+    for (id, taxes, qty, open, unit) in reductions {
+        let kept = every.discount_units(goods.get(&taxes), qty, &precision)?;
+        if kept < open {
+            lines.insert(id, (open - kept, unit));
+        }
+    }
+    Ok(())
 }
 
 /// When a credit takes only some of the uncredited goods, it gives back the part of each deduction
