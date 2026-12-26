@@ -260,6 +260,14 @@ async fn confirm_moves_inner(
         .modified_external(tx, &["state", "reservation_date"])
         .await?;
     notify_pickings(records, tx, &roots).await?;
+    if !roots.is_empty() {
+        records
+            .env()
+            .records("stock.picking")?
+            .browse(roots)?
+            .call::<(), ()>(tx, "_after_stock_confirmation", ())
+            .await?;
+    }
     if !assign {
         return Ok(());
     }
@@ -374,6 +382,16 @@ impl StockPicking {
         }
         assign_moves(records, tx, &moves).await?;
         crate::state_history::report(tx, records, before).await
+    }
+
+    /// Runs whenever moves of these transfers were confirmed, also for a backorder and for a
+    /// transfer that a rule created. It can run again for the same transfer.
+    #[method]
+    async fn _after_stock_confirmation(
+        _this: &RecordSet<StockPicking>,
+        _tx: &mut Transaction,
+    ) -> Result<()> {
+        Ok(())
     }
 }
 
