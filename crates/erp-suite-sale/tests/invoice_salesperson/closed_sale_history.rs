@@ -58,7 +58,7 @@ async fn one_id(tx: &mut Transaction, sql: &str, first: i64, second: i64) -> i64
     tx.query(sql, &[&first, &second]).await.unwrap()[0].get(0)
 }
 
-async fn storable(tx: &mut Transaction, company: i64, name: &str,policy:&str) -> i64 {
+async fn storable(tx: &mut Transaction, company: i64, name: &str, policy: &str) -> i64 {
     create(
         tx,
         company,
@@ -141,10 +141,10 @@ struct World {
 /// A completed short outgoing transfer, two posted invoices and a draft historical order whose
 /// lines are the original documents' import identities.
 async fn world(f: &Fixture, tx: &mut Transaction) -> World {
-    staged(f,tx,false).await
+    staged(f, tx, false).await
 }
 
-async fn staged(f: &Fixture, tx: &mut Transaction, open:bool) -> World {
+async fn staged(f: &Fixture, tx: &mut Transaction, open: bool) -> World {
     let env = env_of(tx, f.company);
     let Cell::Id(currency) = env
         .records("res.company")
@@ -168,8 +168,14 @@ async fn staged(f: &Fixture, tx: &mut Transaction, open:bool) -> World {
         .unwrap();
     let (warehouse, stock, out_type): (i64, i64, i64) =
         (rows[0].get(0), rows[0].get(1), rows[0].get(2));
-    let shelf_a = storable(tx, f.company, "Shelf A","order").await;
-    let shelf_b = storable(tx, f.company, "Shelf B",if open {"delivery"} else {"order"}).await;
+    let shelf_a = storable(tx, f.company, "Shelf A", "order").await;
+    let shelf_b = storable(
+        tx,
+        f.company,
+        "Shelf B",
+        if open { "delivery" } else { "order" },
+    )
+    .await;
     // Two of four A and one of two B are on hand, so the transfer completes short.
     tx.execute(
         "INSERT INTO stock_quant (company_id,product_id,location_id,quantity,reserved_quantity,in_date) VALUES ($1,$2,$3,2,0,now())",
@@ -251,15 +257,12 @@ async fn staged(f: &Fixture, tx: &mut Transaction, open:bool) -> World {
         .await
         .unwrap();
 
-    let first_lines=if open {[(shelf_a,2),(shelf_b,1)]}else{[(shelf_a, 1), (shelf_b, 2)]};
-    let first = posted_original(
-        tx,
-        f,
-        "Original Invoice March",
-        FIRST_INVOICE,
-        &first_lines,
-    )
-    .await;
+    let first_lines = if open {
+        [(shelf_a, 2), (shelf_b, 1)]
+    } else {
+        [(shelf_a, 1), (shelf_b, 2)]
+    };
+    let first = posted_original(tx, f, "Original Invoice March", FIRST_INVOICE, &first_lines).await;
     let order = create(
         tx,
         f.company,
@@ -315,30 +318,30 @@ async fn staged(f: &Fixture, tx: &mut Transaction, open:bool) -> World {
         shelf_b,
     )
     .await;
-    let mut invoices=vec![first];
-    let mut items=vec![item_a1,item_b1];
+    let mut invoices = vec![first];
+    let mut items = vec![item_a1, item_b1];
     if !open {
-    let second = posted_original(
-        tx,
-        f,
-        "Original Invoice April",
-        SECOND_INVOICE,
-        &[(shelf_a, 3)],
-    )
-    .await;
+        let second = posted_original(
+            tx,
+            f,
+            "Original Invoice April",
+            SECOND_INVOICE,
+            &[(shelf_a, 3)],
+        )
+        .await;
 
-    let item_a2 = one_id(
-        tx,
-        "SELECT id::bigint FROM account_move_line WHERE move_id=$1 AND product_id=$2",
-        second,
-        shelf_a,
-    )
-    .await;
+        let item_a2 = one_id(
+            tx,
+            "SELECT id::bigint FROM account_move_line WHERE move_id=$1 AND product_id=$2",
+            second,
+            shelf_a,
+        )
+        .await;
 
         invoices.push(second);
         items.push(item_a2);
-        alias(tx,"inv2","account.move",second).await;
-        alias(tx,"i3","account.move.line",item_a2).await;
+        alias(tx, "inv2", "account.move", second).await;
+        alias(tx, "i3", "account.move.line", item_a2).await;
     }
     alias(tx, "order", "sale.order", order).await;
     alias(tx, "s1", "sale.order.line", line_a).await;
@@ -926,102 +929,170 @@ fn closed_sale_history_refuses_a_foreign_company_without_mutation() {
     });
 }
 
-fn open_evidence(w:&World,policy:&str)->ValueMap{
-    let lines=[("4","2",policy),("2","1","delivery")].into_iter().enumerate().map(|(index,(ordered,done,policy))|{
-        let n=index+1;
-        object([
-            ("external_id",Value::str(format!("__import__.s{n}"))),
-            ("sale_line_id",Value::Int(w.lines[index])),
-            ("ordered",Value::str(ordered)),
-            ("delivered",Value::str(done)),
-            ("invoiced",Value::str(done)),
-            ("invoice_policy",Value::str(policy)),
-            ("moves",Value::list([object([
-                ("external_id",Value::str(format!("__import__.m{n}"))),
-                ("move_id",Value::Int(w.moves[index])),
-                ("quantity",Value::str(done))
-            ])])),
-            ("invoice_items",Value::list([object([
-                ("external_id",Value::str(format!("__import__.i{n}"))),
-                ("invoice_external_id",Value::str("__import__.inv1")),
-                ("item_id",Value::Int(w.items[index])),
-                ("quantity",Value::str(done))
-            ])])),
-        ])
-    });
+fn open_evidence(w: &World, policy: &str) -> ValueMap {
+    let lines = [("4", "2", policy), ("2", "1", "delivery")]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (ordered, done, policy))| {
+            let n = index + 1;
+            object([
+                ("external_id", Value::str(format!("__import__.s{n}"))),
+                ("sale_line_id", Value::Int(w.lines[index])),
+                ("ordered", Value::str(ordered)),
+                ("delivered", Value::str(done)),
+                ("invoiced", Value::str(done)),
+                ("invoice_policy", Value::str(policy)),
+                (
+                    "moves",
+                    Value::list([object([
+                        ("external_id", Value::str(format!("__import__.m{n}"))),
+                        ("move_id", Value::Int(w.moves[index])),
+                        ("quantity", Value::str(done)),
+                    ])]),
+                ),
+                (
+                    "invoice_items",
+                    Value::list([object([
+                        ("external_id", Value::str(format!("__import__.i{n}"))),
+                        ("invoice_external_id", Value::str("__import__.inv1")),
+                        ("item_id", Value::Int(w.items[index])),
+                        ("quantity", Value::str(done)),
+                    ])]),
+                ),
+            ])
+        });
     ValueMap::from([
-        ("model".into(),Value::str("sale.order")),
-        ("state".into(),Value::str("sale")),
-        ("source_has_stock_moves".into(),Value::Bool(true)),
-        ("order_id".into(),Value::Int(w.order)),
-        ("company_id".into(),Value::Int(w.company)),
-        ("partner_id".into(),Value::Int(w.customer)),
-        ("currency_id".into(),Value::Int(w.currency)),
-        ("external_id".into(),Value::str("__import__.order")),
-        ("number".into(),Value::str(NUMBER)),
-        ("order_date".into(),Value::str(ORDER_DATE)),
-        ("amount_total".into(),Value::str("60")),
-        ("line_count".into(),Value::Int(2)),
-        ("lines".into(),Value::list(lines)),
-        ("transfers".into(),Value::list([object([
-            ("external_id",Value::str("__import__.picking")),
-            ("picking_id",Value::Int(w.picking))
-        ])])),
-        ("invoices".into(),Value::list([object([
-            ("external_id",Value::str("__import__.inv1")),
-            ("move_id",Value::Int(w.invoices[0])),
-            ("invoice_date",Value::str(FIRST_INVOICE))
-        ])])),
-        ("digest".into(),Value::str(digest())),
+        ("model".into(), Value::str("sale.order")),
+        ("state".into(), Value::str("sale")),
+        ("source_has_stock_moves".into(), Value::Bool(true)),
+        ("order_id".into(), Value::Int(w.order)),
+        ("company_id".into(), Value::Int(w.company)),
+        ("partner_id".into(), Value::Int(w.customer)),
+        ("currency_id".into(), Value::Int(w.currency)),
+        ("external_id".into(), Value::str("__import__.order")),
+        ("number".into(), Value::str(NUMBER)),
+        ("order_date".into(), Value::str(ORDER_DATE)),
+        ("amount_total".into(), Value::str("60")),
+        ("line_count".into(), Value::Int(2)),
+        ("lines".into(), Value::list(lines)),
+        (
+            "transfers".into(),
+            Value::list([object([
+                ("external_id", Value::str("__import__.picking")),
+                ("picking_id", Value::Int(w.picking)),
+            ])]),
+        ),
+        (
+            "invoices".into(),
+            Value::list([object([
+                ("external_id", Value::str("__import__.inv1")),
+                ("move_id", Value::Int(w.invoices[0])),
+                ("invoice_date", Value::str(FIRST_INVOICE)),
+            ])]),
+        ),
+        ("digest".into(), Value::str(digest())),
     ])
 }
 
 #[test]
 fn open_sale_history_keeps_policy_and_resumes_only_the_remaining_delivery() {
     run(async {
-        let f=setup().await;
-        let orm=install(&f).await;
-        let mut seed=orm.begin(SUPERUSER_ID).await.unwrap();
-        let w=staged(&f,&mut seed,true).await;
+        let f = setup().await;
+        let orm = install(&f).await;
+        let mut seed = orm.begin(SUPERUSER_ID).await.unwrap();
+        let w = staged(&f, &mut seed, true).await;
         seed.commit().await.unwrap();
         drop(seed);
-        let mut tx=orm.begin(SUPERUSER_ID).await.unwrap();
-        let env=env_of(&tx,f.company);
-        let import=env.records("trade.history.receipt").unwrap();
-        let order=env.records("sale.order").unwrap().browse([w.order]).unwrap();
-        let lines=env.records("sale.order.line").unwrap().browse(w.lines).unwrap();
-        let before=footprint(&mut tx).await;
-        let mut missing=open_evidence(&w,"order");
-        missing.insert("invoices".into(),Value::list([]));
-        for invalid in [missing,open_evidence(&w,""),open_evidence(&w,"delivery")] {
-            assert!(import.call::<_,i64>(&mut tx,"restore_invoiced_sale",call(invalid)).await.is_err());
-            assert_eq!(footprint(&mut tx).await,before);
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let env = env_of(&tx, f.company);
+        let import = env.records("trade.history.receipt").unwrap();
+        let order = env
+            .records("sale.order")
+            .unwrap()
+            .browse([w.order])
+            .unwrap();
+        let lines = env
+            .records("sale.order.line")
+            .unwrap()
+            .browse(w.lines)
+            .unwrap();
+        let before = footprint(&mut tx).await;
+        let mut missing = open_evidence(&w, "order");
+        missing.insert("invoices".into(), Value::list([]));
+        for invalid in [
+            missing,
+            open_evidence(&w, ""),
+            open_evidence(&w, "delivery"),
+        ] {
+            assert!(
+                import
+                    .call::<_, i64>(&mut tx, "restore_invoiced_sale", call(invalid))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(footprint(&mut tx).await, before);
         }
-        let resume=async |tx:&mut Transaction| import.call::<_,i64>(tx,"restore_invoiced_sale",call(open_evidence(&w,"order"))).await.unwrap();
-        let receipt=resume(&mut tx).await;
-        let after=footprint(&mut tx).await;
-        assert_eq!(after.stock,before.stock);
-        assert_eq!(after.sequences,before.sequences);
-        assert_eq!(after.counts[4],before.counts[4]);
-        assert_eq!(resume(&mut tx).await,receipt);
-        assert_eq!(footprint(&mut tx).await,after);
-        assert_eq!(order.cell(&mut tx,"locked").await.unwrap(),Cell::Bool(false));
-        let units=|n:i64| Cell::Decimal(Decimal::from(n));
-        for field in ["qty_delivered","qty_invoiced"] {
-            assert_eq!(lines.cells(&mut tx,field).await.unwrap(),[units(2),units(1)]);
+        let resume = async |tx: &mut Transaction| {
+            import
+                .call::<_, i64>(
+                    tx,
+                    "restore_invoiced_sale",
+                    call(open_evidence(&w, "order")),
+                )
+                .await
+                .unwrap()
+        };
+        let receipt = resume(&mut tx).await;
+        let after = footprint(&mut tx).await;
+        assert_eq!(after.stock, before.stock);
+        assert_eq!(after.sequences, before.sequences);
+        assert_eq!(after.counts[4], before.counts[4]);
+        assert_eq!(resume(&mut tx).await, receipt);
+        assert_eq!(footprint(&mut tx).await, after);
+        assert_eq!(
+            order.cell(&mut tx, "locked").await.unwrap(),
+            Cell::Bool(false)
+        );
+        let units = |n: i64| Cell::Decimal(Decimal::from(n));
+        for field in ["qty_delivered", "qty_invoiced"] {
+            assert_eq!(
+                lines.cells(&mut tx, field).await.unwrap(),
+                [units(2), units(1)]
+            );
         }
-        assert_eq!(lines.cells(&mut tx,"qty_to_invoice").await.unwrap(),[units(2),units(0)]);
-        assert_eq!(order.cell(&mut tx,"delivery_missing").await.unwrap(),Cell::Bool(true));
-        order.call::<_,()>(&mut tx,"action_create_delivery",()).await.unwrap();
-        assert!(order.call::<_,()>(&mut tx,"action_create_delivery",()).await.is_err());
+        assert_eq!(
+            lines.cells(&mut tx, "qty_to_invoice").await.unwrap(),
+            [units(2), units(0)]
+        );
+        assert_eq!(
+            order.cell(&mut tx, "delivery_missing").await.unwrap(),
+            Cell::Bool(true)
+        );
+        order
+            .call::<_, ()>(&mut tx, "action_create_delivery", ())
+            .await
+            .unwrap();
+        assert!(
+            order
+                .call::<_, ()>(&mut tx, "action_create_delivery", ())
+                .await
+                .is_err()
+        );
         let moves=tx.query(
             "SELECT backorder_root_move_id,product_uom_qty FROM stock_move
               WHERE backorder_root_move_id=ANY($1) AND state NOT IN ('done','cancel') ORDER BY backorder_root_move_id",
             &[&w.moves.as_slice()],
         ).await.unwrap();
-        assert_eq!(moves.len(),2);
-        let actual:std::collections::BTreeMap<i64,Decimal>=moves.iter().map(|row|(row.get(0),row.get(1))).collect();
-        assert_eq!(actual,std::collections::BTreeMap::from([(w.moves[0],Decimal::TWO),(w.moves[1],Decimal::ONE)]));
+        assert_eq!(moves.len(), 2);
+        let actual: std::collections::BTreeMap<i64, Decimal> =
+            moves.iter().map(|row| (row.get(0), row.get(1))).collect();
+        assert_eq!(
+            actual,
+            std::collections::BTreeMap::from([
+                (w.moves[0], Decimal::TWO),
+                (w.moves[1], Decimal::ONE)
+            ])
+        );
         tx.rollback().await.unwrap();
         drop(tx);
         drop(orm);

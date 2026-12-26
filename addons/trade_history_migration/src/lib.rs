@@ -374,7 +374,8 @@ async fn restore(
         }
     };
     let sale_with_goods = matches!(route, Route::InvoicedSale | Route::FulfilledSale);
-    let open_sale=route==Route::InvoicedSale && data.contains_key("invoices") && source_state=="sale";
+    let open_sale =
+        route == Route::InvoicedSale && data.contains_key("invoices") && source_state == "sale";
     if sale_with_goods && (model, source_state) == ("sale.order", "sale") && !open_sale {
         return Err(goods_refusal());
     }

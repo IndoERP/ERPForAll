@@ -92,7 +92,7 @@ struct Plan {
 }
 
 /// Parse the complete evidence and resolve every identity together through one lookup.
-async fn plan(tx: &mut Transaction, data: &ValueMap,open:bool) -> Result<Plan> {
+async fn plan(tx: &mut Transaction, data: &ValueMap, open: bool) -> Result<Plan> {
     let transfers = entries(data, "transfers")?;
     let [transfer] = transfers.as_slice() else {
         return Err(Error::validation(
@@ -101,7 +101,9 @@ async fn plan(tx: &mut Transaction, data: &ValueMap,open:bool) -> Result<Plan> {
     };
     let invoices = entries(data, "invoices")?;
     if open && invoices.is_empty() {
-        return Err(Error::validation("An open sale requires at least one original posted invoice."));
+        return Err(Error::validation(
+            "An open sale requires at least one original posted invoice.",
+        ));
     }
     if !open && invoices.len() < 2 {
         return Err(Error::validation(
@@ -162,12 +164,16 @@ async fn plan(tx: &mut Transaction, data: &ValueMap,open:bool) -> Result<Plan> {
                 quantity: positive(text(item, "quantity")?, "invoice item quantity")?,
             });
         }
-        let policy=if open {
+        let policy = if open {
             match raw.get("invoice_policy") {
-                Some(Value::Str(policy)) if matches!(policy.as_ref(),"order"|"delivery")=>Some(policy.to_string()),
-                _=>return Err(super::goods_refusal()),
+                Some(Value::Str(policy)) if matches!(policy.as_ref(), "order" | "delivery") => {
+                    Some(policy.to_string())
+                }
+                _ => return Err(super::goods_refusal()),
             }
-        }else{None};
+        } else {
+            None
+        };
         lines.push(Line {
             policy,
             sale: resolve(&ids, raw, "sale.order.line", "sale_line_id")?,
@@ -186,7 +192,7 @@ async fn plan(tx: &mut Transaction, data: &ValueMap,open:bool) -> Result<Plan> {
 }
 
 /// Reject partial, duplicated or inconsistent attribution before any record is touched.
-fn check_shape(plan: &Plan, open:bool) -> Result<()> {
+fn check_shape(plan: &Plan, open: bool) -> Result<()> {
     let periods: BTreeSet<String> = plan
         .invoices
         .iter()
@@ -215,8 +221,10 @@ fn check_shape(plan: &Plan, open:bool) -> Result<()> {
         if !sales.insert(line.sale) {
             return Err(Error::validation("A sale line is listed twice."));
         }
-        if open && (line.delivered.is_zero() || line.delivered!=line.invoiced) {
-            return Err(Error::validation("Each line of an open sale must have the same positive delivered and invoiced quantity."));
+        if open && (line.delivered.is_zero() || line.delivered != line.invoiced) {
+            return Err(Error::validation(
+                "Each line of an open sale must have the same positive delivered and invoiced quantity.",
+            ));
         }
         if line.delivered > line.ordered || line.invoiced > line.ordered {
             return Err(Error::validation(
@@ -314,10 +322,10 @@ pub(super) async fn adopt(
     lines: &Records,
     data: &ValueMap,
 ) -> Result<i64> {
-    let source_state=text(data,"state")?;
-    let open=source_state=="sale";
-    let plan = plan(tx, data,open).await?;
-    check_shape(&plan,open)?;
+    let source_state = text(data, "state")?;
+    let open = source_state == "sale";
+    let plan = plan(tx, data, open).await?;
+    check_shape(&plan, open)?;
     let env = order.env();
     if order.spec().field("delivery_count").is_none() {
         return Err(Error::validation(
@@ -336,7 +344,11 @@ pub(super) async fn adopt(
     lines.check_access(tx, Operation::Write).await?;
     lines.lock_for_update(tx, false).await?;
     if open {
-        let policies:BTreeMap<_,_>=lines.ids().into_iter().zip(lines.cells(tx,"invoice_policy").await?).collect();
+        let policies: BTreeMap<_, _> = lines
+            .ids()
+            .into_iter()
+            .zip(lines.cells(tx, "invoice_policy").await?)
+            .collect();
         if plan.lines.iter().any(|l| !matches!(&policies[&l.sale],Cell::Str(current) if Some(current.as_ref())==l.policy.as_deref())) {
             return Err(Error::validation("The staged invoicing policy differs from the original open sale."));
         }
@@ -434,7 +446,14 @@ pub(super) async fn adopt(
     let verified_items = tx
         .query(
             INVOICE_SQL,
-            &[&order_id, &item_ids, &item_sales, &item_qty, &parents,&open],
+            &[
+                &order_id,
+                &item_ids,
+                &item_sales,
+                &item_qty,
+                &parents,
+                &open,
+            ],
         )
         .await?;
     let witnessed_items: BTreeSet<i64> = verified_items.iter().map(|row| row.get(0)).collect();
@@ -636,7 +655,12 @@ pub(super) async fn adopt(
         .await?;
     tx.invalidate_records(
         order,
-        Some(&["direct_delivery_id", "delivery_count", "invoice_count","delivery_missing"]),
+        Some(&[
+            "direct_delivery_id",
+            "delivery_count",
+            "invoice_count",
+            "delivery_missing",
+        ]),
     )
     .await?;
     check_quantities(tx, lines, &plan).await?;
