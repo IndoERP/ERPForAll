@@ -816,6 +816,35 @@ async fn scrap_from(orm: &Orm, company: i64, picking: i64, goods: i64) {
     tx.commit().await.unwrap();
     drop(tx);
 
+    // and scrapped goods cannot be turned into such a demand afterwards
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = tx.env().with_company(company).unwrap();
+    let broken = env
+        .records("stock.move")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("picking_id", Cell::Id(picking))
+                    .set_cell("product_id", Cell::Id(goods))
+                    .set_cell("product_uom_qty", Cell::Decimal(Decimal::ONE))
+                    .set_cell("is_scrap", Cell::Bool(true)),
+            ],
+        )
+        .await
+        .unwrap();
+    let error = broken
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("is_scrap", Cell::Bool(false)),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.message().contains("retains its original"), "{error}");
+    tx.rollback().await.unwrap();
+    drop(tx);
+
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
     let env = tx.env().with_company(company).unwrap();
     env.records("stock.picking")

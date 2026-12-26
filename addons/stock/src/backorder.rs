@@ -248,6 +248,8 @@ pub(super) async fn guard_identity(
         "location_id",
         "location_dest_id",
         "uom_id",
+        // Scrapped goods ask nothing of the later stages; turned into demand they would.
+        "is_scrap",
     ];
     if !fields.iter().any(|field| vals.contains(field)) {
         return Ok(());
