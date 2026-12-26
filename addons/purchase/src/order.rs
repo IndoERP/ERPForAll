@@ -1461,17 +1461,76 @@ async fn reconcile_procurement(
     if order_ids.is_empty() {
         return Ok(());
     }
+    let (requests, request_lines) = order_exposure(tx, env, order_ids, cancelling).await?;
+    let reservations =
+        request_reservations(tx, env, &request_lines, confirming, cancelling).await?;
+    erp_addon_account::budget::avc::sync_procurement_exposure(tx, env, &reservations, &requests)
+        .await?;
+    if !reservations.is_empty() {
+        tx.flush().await?;
+        let missing = tx.query("SELECT o.name::text FROM purchase_order_line l
+            JOIN purchase_order o ON o.id=l.order_id
+            JOIN purchase_request_line s ON s.id=l.request_line_id
+            WHERE l.order_id=ANY($1) AND NOT (l.order_id=ANY($2)) AND l.price_subtotal>0
+            AND s.budget_line_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM account_budget_commitment c
+                WHERE c.source_model='purchase.order.line' AND c.source_id=l.id AND c.company_id=s.company_id
+                AND COALESCE(c.matched_budget_line_id,c.budget_line_id)=s.budget_line_id
+                AND c.state IN ('open','partially_billed','closed'))
+            ORDER BY l.id LIMIT 1", &[&order_ids, &cancelling]).await?;
+        if let Some(row) = missing.first() {
+            let order: String = row.try_get(0).map_err(db)?;
+            return Err(Error::validation(format!(
+                "Order {order} cannot use the budget line of its purchase request. Check that the item still has the cost center of the request and that the budget is active and controls purchases. Otherwise close the request and approve a new one on an active budget line.",
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn request_reservations(
+    tx: &mut Transaction,
+    env: &Env,
+    lines: &BTreeSet<i64>,
+    confirming: &[i64],
+    cancelling: &[i64],
+) -> Result<Vec<erp_addon_account::budget::avc::ReservationRequest>> {
+    let lines: Vec<i64> = lines.iter().copied().collect();
+    let demand =
+        crate::request_exposure::load_demand(tx, env, &lines, confirming, cancelling).await?;
+    Ok(demand.into_iter().map(|s| s.reservation).collect())
+}
+
+/// The amount of every order item in company currency, and the request lines that the items
+/// convert.
+async fn order_exposure(
+    tx: &mut Transaction,
+    env: &Env,
+    order_ids: &[i64],
+    cancelling: &[i64],
+) -> Result<(
+    Vec<erp_addon_account::budget::avc::CommitmentRequest>,
+    BTreeSet<i64>,
+)> {
     tx.flush().await?;
+    let budgeting =
+        erp_addon_base::feature_gate::group_enabled(tx, erp_addon_account::BUDGET_AVC_GROUP)
+            .await?;
+    // A budget line selected on the request belongs to the period of the request's budget date,
+    // also when the order follows after the year end.
     let line_rows = tx
         .query(
             "SELECT l.id::int8, o.name::text, o.company_id::int8, o.currency_id::int8, \
                     o.date_order, l.analytic_account_id::int8, l.asset_id::int8, \
                     COALESCE(l.price_subtotal, 0), COALESCE(a.account_asset_id, b.account_id)::int8, \
-                    a.company_id::int8, l.request_line_id::int8, o.id::int8, l.analytic_distribution \
+                    a.company_id::int8, l.request_line_id::int8, o.id::int8, l.analytic_distribution, \
+                    l.product_id::int8, c.tz::text, CASE WHEN b.id IS NOT NULL THEN q.date END \
              FROM purchase_order_line l \
              JOIN purchase_order o ON o.id = l.order_id \
+             JOIN res_company c ON c.id = o.company_id \
              LEFT JOIN account_asset a ON a.id = l.asset_id \
              LEFT JOIN purchase_request_line s ON s.id=l.request_line_id \
+             LEFT JOIN purchase_request q ON q.id=s.request_id \
              LEFT JOIN account_budget_line b ON b.id=s.budget_line_id AND b.company_id=o.company_id \
              WHERE l.order_id = ANY($1::int8[]) AND l.display_type IS NULL \
              ORDER BY l.id",
@@ -1510,6 +1569,8 @@ async fn reconcile_procurement(
             r.try_get(12).map_err(db)?;
         let asset_acc: Option<i64> = r.try_get(8).map_err(db)?;
         let asset_company: Option<i64> = r.try_get(9).map_err(db)?;
+        let zone: String = r.try_get(14).map_err(db)?;
+        let budget_date: Option<Date> = r.try_get(15).map_err(db)?;
 
         if asset_id.is_some() && asset_company != Some(cid) {
             return Err(Error::validation(
@@ -1517,7 +1578,7 @@ async fn reconcile_procurement(
             ));
         }
         let odate = match date_order {
-            Some(dt) => dt.date(),
+            Some(dt) => erp_addon_base::company_calendar::business_day_at(dt, &zone)?.date,
             None => erp_addon_base::company_calendar::business_date(tx, cid).await?,
         };
         let releasing = cancelling.contains(&r.try_get::<_, i64>(11).map_err(db)?);
@@ -1538,13 +1599,7 @@ async fn reconcile_procurement(
                     .await?;
             }
         }
-        let cc_amount = if releasing
-            || (cc_id.is_none()
-                && analytic_distribution.is_none()
-                && asset_id.is_none()
-                && asset_acc.is_none())
-            || subtotal <= Decimal::ZERO
-        {
+        let cc_amount = if releasing || !budgeting || subtotal <= Decimal::ZERO {
             Decimal::ZERO
         } else {
             let cur_rec = RecId::from_real(cur_id)
@@ -1567,44 +1622,16 @@ async fn reconcile_procurement(
             source_ref: oname,
             company_id: cid,
             account_id: asset_acc,
+            product_id: r.try_get(13).map_err(db)?,
             analytic_account_id: cc_id,
             analytic_distribution,
             asset_id,
-            date: odate,
+            request_line_id: r.try_get(10).map_err(db)?,
+            date: budget_date.unwrap_or(odate),
             amount: cc_amount,
         });
     }
-    let reservations = crate::request_exposure::load_demand(
-        tx,
-        env,
-        &request_lines.into_iter().collect::<Vec<_>>(),
-        confirming,
-        cancelling,
-    )
-    .await?
-    .into_iter()
-    .map(|s| s.reservation)
-    .collect::<Vec<_>>();
-    erp_addon_account::budget::avc::sync_procurement_exposure(tx, env, &reservations, &requests)
-        .await?;
-    if !reservations.is_empty() {
-        tx.flush().await?;
-        let missing = tx.query("SELECT 1 FROM purchase_order_line l
-            JOIN purchase_request_line s ON s.id=l.request_line_id
-            WHERE l.order_id=ANY($1) AND NOT (l.order_id=ANY($2)) AND l.price_subtotal>0
-            AND s.budget_line_id IS NOT NULL AND NOT EXISTS (
-                SELECT 1 FROM account_budget_commitment c
-                WHERE c.source_model='purchase.order.line' AND c.source_id=l.id AND c.company_id=s.company_id
-                AND COALESCE(c.matched_budget_line_id,c.budget_line_id)=s.budget_line_id
-                AND c.state IN ('open','partially_billed','closed'))
-            LIMIT 1", &[&order_ids, &cancelling]).await?;
-        if !missing.is_empty() {
-            return Err(Error::validation(
-                "This order would release the request reservation without committing to its selected budget line. Check the order date and budget controls.",
-            ));
-        }
-    }
-    Ok(())
+    Ok((requests, request_lines))
 }
 
 fn db(error: impl std::fmt::Display) -> Error {

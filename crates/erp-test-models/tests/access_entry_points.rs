@@ -2583,6 +2583,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "records computed request reservations and order commitments on the private ledgers after authorization of the procurement transition, matching its company and checking the net increase against each locked budget line",
     ),
     (
+        "account/product_accounts.rs::expected_bill_accounts",
+        1,
+        "for a budget check of a purchase, reads the default expense account of the company and the default account of its first purchase journal, which a buyer may not read, after the caller's own read of the products in that company; only the account id is used, to match budget lines",
+    ),
+    (
         "account/invoice/advance.rs::reserve",
         1,
         "Record only the internal authorization for a caller-created and validated order advance, deriving its company, currency and source from the locked order.",

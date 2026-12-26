@@ -21,7 +21,11 @@ Conversion releases the estimate for the converted quantity and records the acce
 
 ## Which budget line a purchase uses
 
+A request or PO line has no account of its own. The budget check uses the account that its vendor bill will use: the expense account of the product, of its category or a parent category, the default expense account of the company, then the default account of the purchase journal. The asset account of a CIP asset and the account of a selected budget line come first. Goods that a published stock posting book records in inventory have no expense account at purchase, so only budget lines without an account or account group can hold them.
+
 A budget line with only a cost center or other dimensions counts expenses in an operating budget, and expenses and assets in a capital budget. Its availability check, preview and actual amount use the same rule. A fixed asset bought for that cost center does not consume the operating budget.
+
+The date of the check is the order date in the time zone of the company, or the budget date of the request. A PO from a request that selected a budget line keeps the request's budget date. When the year ends in between, its commitment follows the reservation to the line it was carried forward to, or stays on the original line if nothing was carried forward. A commitment stays on its line when the budget is closed, but no further order can use that line.
 
 ## Preview budget impact
 

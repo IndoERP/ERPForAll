@@ -13,7 +13,9 @@ pub struct ReservationRequest {
     pub source_id: i64,
     pub source_ref: String,
     pub company_id: i64,
+    /// Without one, the account that a vendor bill proposes for `product_id`.
     pub account_id: Option<i64>,
+    pub product_id: Option<i64>,
     pub analytic_account_id: Option<i64>,
     pub analytic_distribution: Option<erp_sdk::serde_json::Value>,
     pub asset_id: Option<i64>,
@@ -286,6 +288,58 @@ async fn active_rows(
     Ok(existing)
 }
 
+/// The budget lines of a request line's reservations that a year-end carryforward moved, by the
+/// line they matched first. A converted reservation keeps its row.
+async fn moved_reservations(
+    tx: &mut Transaction,
+    company: i64,
+    request_line: i64,
+) -> Result<BTreeMap<i64, i64>> {
+    tx.query(
+        "SELECT matched_budget_line_id::int8,budget_line_id::int8 FROM account_budget_reservation
+         WHERE company_id=$1 AND source_id=$2 AND matched_budget_line_id<>budget_line_id",
+        &[&company, &request_line],
+    )
+    .await?
+    .iter()
+    .map(|r| Ok((r.try_get(0).map_err(db)?, r.try_get(1).map_err(db)?)))
+    .collect()
+}
+
+/// Give each source without an account the one of its future vendor bill.
+async fn fill_accounts(
+    tx: &mut Transaction,
+    env: &Env,
+    sources: &mut [(Stage, CommitmentRequest)],
+) -> Result<()> {
+    let open = |src: &CommitmentRequest| {
+        src.amount > Decimal::ZERO && src.account_id.is_none() && src.asset_id.is_none()
+    };
+    let mut wanted = BTreeMap::<(i64, Date), BTreeSet<i64>>::new();
+    for (_, src) in sources.iter().filter(|(_, src)| open(src)) {
+        if let Some(product) = src.product_id {
+            wanted
+                .entry((src.company_id, src.date))
+                .or_default()
+                .insert(product);
+        }
+    }
+    let mut found = BTreeMap::new();
+    for ((company, date), products) in wanted {
+        let accounts = expected_bill_accounts(tx, env, company, date, &products).await?;
+        found.insert((company, date), accounts);
+    }
+    for (_, src) in sources.iter_mut().filter(|(_, src)| open(src)) {
+        src.account_id = src.product_id.and_then(|product| {
+            found
+                .get(&(src.company_id, src.date))?
+                .get(&product)
+                .copied()
+        });
+    }
+    Ok(())
+}
+
 /// Synchronize approved request estimates without changing any purchase orders.
 pub async fn sync_pre_po_reservations(
     tx: &mut Transaction,
@@ -317,9 +371,11 @@ pub async fn sync_procurement_exposure(
                 source_ref: src.source_ref.clone(),
                 company_id: src.company_id,
                 account_id: src.account_id,
+                product_id: src.product_id,
                 analytic_account_id: src.analytic_account_id,
                 analytic_distribution: src.analytic_distribution.clone(),
                 asset_id: src.asset_id,
+                request_line_id: None,
                 date: src.date,
                 amount: src.amount,
             },
@@ -363,15 +419,29 @@ pub async fn sync_procurement_exposure(
         return Ok(());
     }
     let enabled = erp_addon_base::feature_gate::group_enabled(tx, crate::BUDGET_AVC_GROUP).await?;
+    if enabled {
+        fill_accounts(tx, env, &mut sources).await?;
+    }
     let mut changes = Vec::new();
     let mut deltas = BTreeMap::<i64, Decimal>::new();
     for (stage, src) in sources {
         let mut old = active_rows(tx, stage, &src).await?;
         if enabled && src.amount > Decimal::ZERO {
-            let carried: Vec<_> = old
+            let moved = match src.request_line_id {
+                Some(line) => moved_reservations(tx, src.company_id, line).await?,
+                None => BTreeMap::new(),
+            };
+            // A document keeps the lines it holds, also after their budget was closed.
+            let mut held: Vec<_> = old
                 .iter()
-                .filter_map(|(&orig, prev)| (prev.budget_id != orig).then_some(orig))
+                .filter(|(orig, prev)| {
+                    matches!(stage, Stage::Order)
+                        || !prev.open.is_zero()
+                        || prev.budget_id != **orig
+                })
+                .map(|(&orig, _)| orig)
                 .collect();
+            held.extend(moved.keys());
             let shares =
                 parse_distribution(src.analytic_distribution.as_ref(), src.analytic_account_id)?;
             let matches = matching_budget_lines(
@@ -381,7 +451,7 @@ pub async fn sync_procurement_exposure(
                 src.account_id,
                 &shares,
                 src.asset_id,
-                &carried,
+                &held,
             )
             .await?;
             let billed = if matches!(stage, Stage::Order)
@@ -398,7 +468,10 @@ pub async fn sync_procurement_exposure(
                 let billed = m.basis.amount(billed, m.rounding)?;
                 let (_, open, _) = commitment_balance(ordered, billed);
                 let prior = old.remove(&m.id);
-                let budget_id = prior.as_ref().map_or(m.id, |p| p.budget_id);
+                let budget_id = prior.as_ref().map_or_else(
+                    || moved.get(&m.id).copied().unwrap_or(m.id),
+                    |p| p.budget_id,
+                );
                 *deltas.entry(budget_id).or_default() +=
                     open - prior.as_ref().map_or(Decimal::ZERO, |p| p.open);
                 changes.push(Change {
@@ -441,10 +514,10 @@ pub async fn sync_procurement_exposure(
     }
     let can_override = enabled && has_override_right(tx, env).await?;
     let mut suffixes = BTreeMap::new();
-    for (&line, &delta) in deltas.iter().filter(|(_, delta)| **delta > Decimal::ZERO) {
-        if !enabled {
-            continue;
-        }
+    for (&line, &delta) in deltas
+        .iter()
+        .filter(|(_, delta)| enabled && **delta > Decimal::ZERO)
+    {
         let verdict = verdict_on_change(tx, line, Decimal::ZERO, delta).await?;
         let (suffix, warning) = match verdict {
             AvcVerdict::Blocked(reason) if !can_override => return Err(Error::user(reason)),
