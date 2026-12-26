@@ -33,6 +33,7 @@ Commercial teams use **Pricelists**, **Discounts & Loyalty**, **Quotation Templa
 ## Discounts & Loyalty, Quotation Templates, and Sales Teams
 
 * **Discounts & Loyalty** (**Sales → Products → Discounts & Loyalty**): Define promotional discounts, coupon codes, and loyalty rules that salespeople apply on quotations.
+  * A **Percent (%)** reward, like **Global Discount (%)** on a quotation, comes off the prices the customer sees and carries the taxes of the goods. With tax-included prices the amount taken off contains the tax too.
 * **Quotation Templates** (**Sales → Configuration → Quotation Templates**): Pre-configure standard product bundles, recurring service packages, validity periods, and optional cross-sell products (for example, *Office Starter Pack* or *Managed IT Support*) so reps assemble consistent quotes in seconds.
 * **Sales Teams** (**Sales → Configuration → Sales Teams**): Group salespeople by region, channel, or segment and assign team leaders and monthly invoicing targets.
 * **Sales Settings** (**Sales → Configuration → Settings**): Toggle discounts, pricelists, margins, quotation templates, lock confirmed sales, and default invoicing policy (ordered vs. delivered quantities).

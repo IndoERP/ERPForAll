@@ -10,14 +10,14 @@ use erp_sdk::serde_json::json;
 use crate::order::{SaleOrder, strip_default_context};
 
 /// Pure exact-decimal loyalty reward discount calculation.
-/// For `discount_mode == "percent"`, computes `untaxed * discount / 100` (rounded to 2dp).
-/// For `discount_mode == "per_order"`, caps the fixed reward at `untaxed`.
+/// For `discount_mode == "percent"`, computes `price * discount / 100` (rounded to 2dp).
+/// For `discount_mode == "per_order"`, caps the fixed reward at `price`.
 pub fn compute_loyalty_reward_discount(
-    untaxed: Decimal,
+    price: Decimal,
     discount: Decimal,
     discount_mode: &str,
 ) -> Result<Decimal> {
-    if untaxed <= Decimal::ZERO {
+    if price <= Decimal::ZERO {
         return Err(Error::user(
             "Add at least one positive order line before redeeming a coupon.",
         ));
@@ -30,13 +30,13 @@ pub fn compute_loyalty_reward_discount(
             if discount > Decimal::from(100) {
                 return Err(Error::user("Reward percentage cannot exceed 100%."));
             }
-            let raw = untaxed
+            let raw = price
                 .checked_mul(discount)
                 .and_then(|v| v.checked_div(Decimal::from(100)))
                 .ok_or_else(|| Error::validation("Reward discount calculation overflowed."))?;
             Ok(raw.round_dp(2))
         }
-        "per_order" => Ok(discount.min(untaxed).round_dp(2)),
+        "per_order" => Ok(discount.min(price).round_dp(2)),
         other => Err(Error::validation(format!(
             "Unknown loyalty discount mode '{other}'."
         ))),
@@ -704,22 +704,25 @@ impl SaleLoyaltyCouponWizard {
                     .ok_or_else(|| Error::invariant("Invalid order currency id."))?;
                 let rounding = RoundingTable::load(&env, tx, &[cur_rec]).await?;
                 let inc = rounding.get(cur_rec)?.increment();
-                let raw_disc = compute_loyalty_reward_discount(untaxed, disc_val, &mode)?;
+                let prices = crate::discount::price_by_taxes(tx, order_id, inc).await?;
+                let raw_disc =
+                    compute_loyalty_reward_discount(prices.values().sum(), disc_val, &mode)?;
                 let disc_amount = inc.quantize(raw_disc, CURRENCY_ROUNDING_MODE)?;
+                if disc_amount.is_zero() {
+                    return Err(Error::user(
+                        "This order is too small for the reward: nothing would come off its price.",
+                    ));
+                }
 
                 let uom_id = crate::discount::default_unit_uom_id(tx).await?;
-                let mut lvals = RawVals::new();
-                lvals.insert("order_id".into(), Cell::Id(order_id));
-                lvals.insert(
-                    "name".into(),
-                    Cell::Str(format!("{desc} [{code_owned}]").into()),
-                );
-                lvals.insert("product_uom_id".into(), Cell::Id(uom_id));
-                lvals.insert("product_uom_qty".into(), Cell::Decimal(Decimal::ONE));
-                lvals.insert("price_unit".into(), Cell::Decimal(-disc_amount));
-                env.records("sale.order.line")?
-                    .create(tx, vec![lvals])
-                    .await?;
+                let name = format!("{desc} [{code_owned}]");
+                let lines = crate::discount::share(&prices, disc_amount, inc)?
+                    .iter()
+                    .map(|(taxes, part)| {
+                        crate::discount::discount_line(order_id, &name, uom_id, *part, taxes)
+                    })
+                    .collect::<Vec<_>>();
+                env.records("sale.order.line")?.create(tx, lines).await?;
 
                 if let Some((cid, pts)) = card_opt {
                     if pts < req_pts {

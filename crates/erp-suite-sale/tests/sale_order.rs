@@ -29,6 +29,9 @@ mod crm_lifecycle;
 #[path = "sale_order/crm.rs"]
 mod crm;
 
+#[path = "sale_order/discounts.rs"]
+mod discounts;
+
 #[path = "sale_order/erx.rs"]
 mod erx;
 
