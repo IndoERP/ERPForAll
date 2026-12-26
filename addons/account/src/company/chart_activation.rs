@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use erp_addon_base::ResCompany;
-use erp_sdk::{Operation, prelude::*};
+use erp_sdk::{Operation, prelude::*, serde_json};
 
 use crate::mapping::{CompanyDefault, DefaultRole};
 
@@ -462,22 +462,48 @@ fn chart_setup(template: &str) -> (&'static str, &'static [ChartJournal], &'stat
     }
 }
 
-/// The account with `code` that `company` can use: the root company keeps the codes, a branch
-/// uses the accounts of its parents.
-async fn account_with_code(tx: &mut Transaction, company: i64, code: &str) -> Result<Option<i64>> {
-    tx.query(
-        "SELECT m.account_id::int8 FROM res_company c \
-         JOIN account_account_code m \
-           ON m.company_id = split_part(c.parent_path, '/', 1)::int8 AND m.code = $2 \
-         JOIN account_account_res_company_rel r ON r.account_account_id = m.account_id \
-         JOIN res_company owner ON owner.id = r.res_company_id \
-         WHERE c.id = $1 AND c.parent_path LIKE owner.parent_path || '%' LIMIT 1",
-        &[&company, &code],
-    )
-    .await?
-    .first()
-    .map(|row| row.try_get(0).map_err(db_err))
-    .transpose()
+/// The account that has the code of a template entry. A company can have its own account there.
+struct ChartAccount {
+    id: i64,
+    active: bool,
+    /// It has the type of the entry.
+    same_type: bool,
+    /// The languages in which it still has the name of the entry.
+    languages: Vec<String>,
+}
+
+/// The account with the code of `spec` that `company` can use: the root company keeps the codes,
+/// a branch uses the accounts of its parents.
+async fn chart_account(
+    tx: &mut Transaction,
+    company: i64,
+    spec: &ChartAccountSpec,
+) -> Result<Option<ChartAccount>> {
+    let rows = tx
+        .query(
+            "SELECT a.id::int8, a.active, a.account_type = $3, ARRAY( \
+                 SELECT n.key FROM jsonb_each_text(a.name) n WHERE n.value = $4 \
+                   AND (n.key = 'en_US' OR EXISTS ( \
+                     SELECT 1 FROM res_lang g WHERE g.code = n.key AND g.active))) \
+             FROM res_company c \
+             JOIN account_account_code m \
+               ON m.company_id = split_part(c.parent_path, '/', 1)::int8 AND m.code = $2 \
+             JOIN account_account a ON a.id = m.account_id \
+             JOIN account_account_res_company_rel r ON r.account_account_id = a.id \
+             JOIN res_company owner ON owner.id = r.res_company_id \
+             WHERE c.id = $1 AND c.parent_path LIKE owner.parent_path || '%' LIMIT 1",
+            &[&company, &spec.code, &spec.account_type, &spec.name],
+        )
+        .await?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    Ok(Some(ChartAccount {
+        id: row.try_get(0).map_err(db_err)?,
+        active: row.try_get(1).map_err(db_err)?,
+        same_type: row.try_get(2).map_err(db_err)?,
+        languages: row.try_get(3).map_err(db_err)?,
+    }))
 }
 
 /// Invoices and payments use the only receivable and payable account of a company, so a company
@@ -504,8 +530,9 @@ async fn has_own_partner_account(
 }
 
 /// Replace the chart `old` of a company by `new`: each account keeps its place in the company
-/// settings, journals and drafts and only takes the code and name of its counterpart. Posted
-/// entries fix the chart, because their accounts would be renamed in closed reports.
+/// settings, journals and drafts and only takes the code and name of its counterpart. An account
+/// with another type or name than the template gave it belongs to the company and stays as it is.
+/// Posted entries fix the chart, because their accounts would be renamed in closed reports.
 async fn replace_chart(
     tx: &mut Transaction,
     accounts: &Records,
@@ -513,15 +540,23 @@ async fn replace_chart(
     old: &str,
     new: &str,
 ) -> Result<()> {
+    let mut chart = Vec::new();
     let mut renamed = Vec::new();
     let mut taken = Vec::new();
     for (from, to) in chart_template_accounts(old)?
         .iter()
         .zip(chart_template_accounts(new)?)
     {
-        let Some(account) = account_with_code(tx, company, from.code).await? else {
+        let Some(account) = chart_account(tx, company, from).await? else {
             continue;
         };
+        if !account.same_type {
+            continue;
+        }
+        chart.push(account.id);
+        if account.languages.is_empty() {
+            continue;
+        }
         let used = tx
             .query(
                 "SELECT 1 FROM account_account_code m JOIN res_company c \
@@ -535,12 +570,11 @@ async fn replace_chart(
         }
         renamed.push((account, to));
     }
-    let ids: Vec<i64> = renamed.iter().map(|(id, _)| *id).collect();
     let posted = tx
         .query(
             "SELECT 1 FROM account_move_line l JOIN account_move m ON m.id = l.move_id \
              WHERE l.account_id = ANY($1::int8[]) AND m.state = 'posted' LIMIT 1",
-            &[&ids],
+            &[&chart],
         )
         .await?;
     let label = chart_setup(old).0;
@@ -559,13 +593,21 @@ async fn replace_chart(
         )));
     }
     for (account, to) in renamed {
+        let name = account
+            .languages
+            .into_iter()
+            .map(|language| (language, to.name.into()))
+            .collect();
         accounts
-            .browse([account])?
+            .browse([account.id])?
             .write(
                 tx,
                 RawVals::new()
                     .set_cell("code", Cell::Str(to.code.into()))
-                    .set_cell("name", Cell::Str(to.name.into())),
+                    .set_cell(
+                        "name",
+                        Cell::Json(Arc::new(serde_json::Value::Object(name))),
+                    ),
             )
             .await?;
     }
@@ -666,24 +708,27 @@ impl CompanyChartTemplateAction {
             let mut by_code = BTreeMap::new();
             let mut role_targets: Vec<(&'static str, i64)> = Vec::new();
             for spec in specs {
-                let account_id =
-                    if let Some(account) = account_with_code(tx, company_id, spec.code).await? {
-                        account
-                    } else if has_own_partner_account(tx, company_id, spec.account_type).await? {
+                let account_id = if let Some(account) = chart_account(tx, company_id, spec).await? {
+                    // journals and defaults refuse an archived account or another type
+                    if !(account.active && account.same_type) {
                         continue;
-                    } else {
-                        let mut vals = RawVals::new();
-                        vals.insert("code".into(), Cell::Str(spec.code.into()));
-                        vals.insert("name".into(), Cell::Str(spec.name.into()));
-                        vals.insert("account_type".into(), Cell::Str(spec.account_type.into()));
-                        vals.insert("reconcile".into(), Cell::Bool(spec.reconcile));
-                        let created = account_model.create(tx, vec![vals]).await?;
-                        created
-                            .ids()
-                            .into_iter()
-                            .next()
-                            .ok_or_else(|| Error::invariant("Created account returned no id."))?
-                    };
+                    }
+                    account.id
+                } else if has_own_partner_account(tx, company_id, spec.account_type).await? {
+                    continue;
+                } else {
+                    let mut vals = RawVals::new();
+                    vals.insert("code".into(), Cell::Str(spec.code.into()));
+                    vals.insert("name".into(), Cell::Str(spec.name.into()));
+                    vals.insert("account_type".into(), Cell::Str(spec.account_type.into()));
+                    vals.insert("reconcile".into(), Cell::Bool(spec.reconcile));
+                    let created = account_model.create(tx, vec![vals]).await?;
+                    created
+                        .ids()
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| Error::invariant("Created account returned no id."))?
+                };
                 by_code.insert(spec.code, account_id);
                 if let Some(role_col) = spec.company_role {
                     role_targets.push((role_col, account_id));

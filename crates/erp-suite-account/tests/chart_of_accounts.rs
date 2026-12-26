@@ -442,7 +442,24 @@ async fn replace_chart() {
     let id = company(&mut tx, main, "PT Ganti").await;
     let companies = tx.env().records("res.company").unwrap();
     let target = companies.browse([id]).unwrap();
-    activate(&mut tx, &target, "generic_coa").await.unwrap();
+    // an Indonesian user activates the first chart, an English one the second
+    let languages = tx
+        .env()
+        .with_context([("active_test", Value::Bool(false))])
+        .records("res.lang")
+        .unwrap()
+        .search(
+            &mut tx,
+            &Domain::condition("code", Operator::Eq, "id_ID").unwrap(),
+        )
+        .await
+        .unwrap();
+    languages
+        .write(&mut tx, RawVals::new().set_cell("active", Cell::Bool(true)))
+        .await
+        .unwrap();
+    let indonesian = target.with_context([("lang", Value::str("id_ID"))]);
+    activate(&mut tx, &indonesian, "generic_coa").await.unwrap();
     let env = tx.env().with_company(id).unwrap();
     let branch = create(
         &mut tx,
@@ -477,6 +494,13 @@ async fn replace_chart() {
     let chart = rows(&mut tx, CHART, id).await;
     assert_eq!(chart.len(), 16);
     assert_eq!(chart, rows(&mut tx, CHART, fresh).await);
+    let names = "SELECT a.name->>'id_ID' FROM account_account a \
+         JOIN account_account_res_company_rel r ON r.account_account_id = a.id \
+         WHERE r.res_company_id = $1 AND a.account_type LIKE '%able' ORDER BY 1";
+    assert_eq!(
+        rows(&mut tx, names, id).await,
+        ["Piutang Usaha", "Utang Usaha"]
+    );
     assert_eq!(codes(&mut tx, id, "asset_receivable").await, ["112100"]);
     assert_eq!(codes(&mut tx, id, "liability_payable").await, ["211100"]);
     assert_eq!(
@@ -529,6 +553,9 @@ async fn imported_chart() {
     let id = company(&mut tx, main, "PT Impor").await;
     account(&mut tx, id, "1130", "asset_receivable").await;
     account(&mut tx, id, "2110", "liability_payable").await;
+    // these codes are also in the generic chart, for a receivable and for an expense account
+    account(&mut tx, id, "110000", "asset_cash").await;
+    account(&mut tx, id, "600000", "expense").await;
     let income = account(&mut tx, id, "4110", "income").await;
     let env = tx.env().with_company(id).unwrap();
     create(
@@ -543,18 +570,101 @@ async fn imported_chart() {
     )
     .await;
     let target = env.records("res.company").unwrap().browse([id]).unwrap();
-    activate(&mut tx, &target, "id_sak").await.unwrap();
+    // the other package renames only the accounts that the first one created
+    for template in ["generic_coa", "id_sak"] {
+        activate(&mut tx, &target, template).await.unwrap();
+        let chart = rows(&mut tx, CHART, id).await;
+        for own in [
+            "110000 110000 asset_cash f",
+            "1130 1130 asset_receivable t",
+            "2110 2110 liability_payable t",
+            "4110 4110 income f",
+            "600000 600000 expense f",
+        ] {
+            assert!(chart.iter().any(|row| row == own), "{own}: {chart:?}");
+        }
+    }
     assert_eq!(codes(&mut tx, id, "asset_receivable").await, ["1130"]);
     assert_eq!(codes(&mut tx, id, "liability_payable").await, ["2110"]);
     assert_eq!(
+        codes(&mut tx, id, "expense%").await,
+        ["511000", "600000", "611000", "621000", "622000"]
+    );
+    assert_eq!(
         rows(&mut tx, JOURNALS, id).await[..2],
-        ["sale Penjualan 4110", "purchase Tagihan Pembelian 511000"]
+        ["sale Penjualan 4110", "purchase Vendor Bills 511000"]
     );
     // the only receivable account and the income account of the own journal are used
     let document = invoice(&mut tx, &env, 90_000).await;
     assert_eq!(
         rows(&mut tx, ITEMS, document.int().unwrap()).await,
         ["1130 90000 0", "4110 0 90000"]
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[test]
+fn activation_passes_over_archived_and_retyped_accounts() {
+    big_stack(unfit_accounts);
+}
+
+async fn unfit_accounts() {
+    let (_db, orm) = install("account").await;
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let main = xml_id(&mut tx, "base", "main_company").await;
+    let id = company(&mut tx, main, "PT Campur").await;
+    account(&mut tx, id, "111200", "asset_current").await;
+    let income = account(&mut tx, id, "411000", "income").await;
+    let transfer = account(&mut tx, id, "116100", "asset_current").await;
+    let env = tx.env().with_company(id).unwrap();
+    env.records("account.account")
+        .unwrap()
+        .browse([income, transfer])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("active", Cell::Bool(false)),
+        )
+        .await
+        .unwrap();
+    let target = env.records("res.company").unwrap().browse([id]).unwrap();
+    // the bank journal gets an account of its own, and a second press changes nothing
+    for _ in 0..2 {
+        activate(&mut tx, &target, "id_sak").await.unwrap();
+        assert_eq!(
+            rows(&mut tx, JOURNALS, id).await,
+            [
+                "sale Faktur Penjualan",
+                "purchase Tagihan Pembelian 511000",
+                "bank Bank 102001",
+                "cash Kas 111100",
+                "general Jurnal Umum",
+            ]
+        );
+        assert_eq!(codes(&mut tx, id, "asset_cash").await, ["102001", "111100"]);
+        for role in ["income_account_id", "transfer_account_id"] {
+            assert_eq!(
+                target.cell(&mut tx, role).await.unwrap(),
+                Cell::Null,
+                "{role}"
+            );
+        }
+    }
+    // back in use, the income account becomes the default with the next press
+    env.records("account.account")
+        .unwrap()
+        .browse([income])
+        .unwrap()
+        .write(&mut tx, RawVals::new().set_cell("active", Cell::Bool(true)))
+        .await
+        .unwrap();
+    activate(&mut tx, &target, "id_sak").await.unwrap();
+    let document = invoice(&mut tx, &env, 75_000).await;
+    assert_eq!(
+        rows(&mut tx, ITEMS, document.int().unwrap()).await,
+        ["112100 75000 0", "411000 0 75000"]
     );
     tx.rollback().await.unwrap();
 }

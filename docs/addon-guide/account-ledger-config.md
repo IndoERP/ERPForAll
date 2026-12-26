@@ -246,14 +246,16 @@ chart activation sets it.
 `chart_template_selection`, `generic_coa` or `id_sak`:
 
 - It creates the accounts of the template whose code is missing, except a receivable or payable account when the company
-  or a parent has an active one: invoices and payments use the only account of that type.
+  or a parent has an active one: invoices and payments use the only account of that type. An account that already has
+  the code but is archived or has another type stays as it is, and no journal or default uses it.
 - It creates the first sale, purchase, bank, cash and general journal, each only when neither the company nor a parent has
   a journal of that type, archived ones included, and one tax group without a country when there is none.
 - It fills the default accounts that are empty, the income and expense defaults (unless a sale or purchase journal has its
   own default account) and the exchange difference journal, the first statutory general journal of the company or a parent.
 - With another template than the active one it gives each account the code and name of its counterpart. The two templates
   list the same accounts in the same order (tested in `crates/erp-suite-account/tests/chart_of_accounts.rs`). The change is refused when posted entries use the
-  chart or when another account already has a new code.
+  chart or when another account already has a new code. An account with another type or name than the template gave it
+  belongs to the company and keeps its code and name.
 - A branch uses the chart of its parent whatever its own selection is, and it follows when the parent changes the
   template. A company cannot activate another chart than one of its branches already has.
 
