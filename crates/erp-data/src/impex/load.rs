@@ -614,17 +614,14 @@ impl Loader<'_, '_> {
             };
             let mut ids = Vec::new();
             for row in comodel.web_name_search(tx, search).await? {
-                let id = match &row {
-                    Value::Map(row) => row.get("id"),
-                    _ => None,
-                };
+                let id = row.dict().map(|row| row.get("id")).transpose()?;
                 let Some(Value::Int(id)) = id else {
                     return Err(Error::programming(format!(
                         "web_name_search of {} gave a row without an id: {row:?}",
                         comodel.model_name()
                     )));
                 };
-                ids.push(*id);
+                ids.push(id);
             }
             answers.names.insert((model, name), ids);
         }
