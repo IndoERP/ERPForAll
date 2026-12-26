@@ -210,6 +210,20 @@ impl EmployeePay {
         ])))
     }
 }
+/// The names of the employees in `domain` for a message, the first ten.
+async fn employee_names(tx: &mut Transaction, env: &Env, domain: Json) -> Result<Option<String>> {
+    let found = rows(tx, env, "hr.employee", domain, &["name"]).await?;
+    let mut names = found
+        .iter()
+        .take(10)
+        .map(|row| text(row, "name"))
+        .collect::<Result<Vec<_>>>()?
+        .join(", ");
+    if found.len() > 10 {
+        names.push_str(&format!(" and {} more", found.len() - 10));
+    }
+    Ok((!found.is_empty()).then_some(names))
+}
 async fn load_contracts(
     tx: &mut Transaction,
     run: &Records,
@@ -234,6 +248,7 @@ async fn load_contracts(
             .push(json!(["payroll_structure_id", "=", scope]));
     }
     let mut pay = Vec::new();
+    let mut open_ended = BTreeSet::new();
     for row in rows(
         tx,
         run.env(),
@@ -253,7 +268,10 @@ async fn load_contracts(
         let start = date(&row, "date_start")?.max(first);
         let end = match row.get("date_end") {
             Some(Value::Date(d)) => (*d).min(last),
-            Some(Value::False) => last,
+            Some(Value::False) => {
+                open_ended.insert(id(&row, "employee_id")?);
+                last
+            }
             _ => return Err(Error::validation("Invalid contract end date.")),
         };
         let monthly = number(&row, "wage")?;
@@ -279,6 +297,19 @@ async fn load_contracts(
         return Err(Error::validation(
             "Assign a salary structure to an eligible employment contract for this period.",
         ));
+    }
+    let left = json!([
+        ["id", "in", open_ended],
+        "|",
+        ["departure_date", "<", last.to_string()],
+        "&",
+        ["departure_date", "=", false],
+        ["active", "=", false]
+    ]);
+    if let Some(names) = employee_names(tx, run.env(), left).await? {
+        return Err(Error::validation(format!(
+            "These employees are archived or have left, but their contract has no end date: {names}. Enter the End Date in Contract History, or clear the departure date and restore the employee if they still work here."
+        )));
     }
     pay.sort_by_key(|p| (p.employee, p.start, p.contract));
     for pair in pay.windows(2) {

@@ -342,3 +342,73 @@ fn an_upgrade_leaves_the_option_off_in_older_dialogs() {
         assert!(!on);
     });
 }
+
+/// Before 1.11 the dialog left the contract open. The upgrade ends the contract of a person who
+/// left that way, so payroll stops; restoring the employee opens it again. The contract of an
+/// employee who still works here, or whose end date was kept on purpose, stays as it is.
+#[test]
+fn an_upgrade_ends_the_contracts_of_people_who_left() {
+    run(|| async {
+        let (db, orm) = cloned_installed().await;
+        let company = xid(&db, "base", "main_company").await;
+        let left = date(2026, 6, 30);
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut contracts = Vec::new();
+        for (name, active, end) in [
+            ("Left", false, Some(left)),
+            ("Kept", false, None),
+            ("Working", true, Some(left)),
+        ] {
+            let mut vals = employee(name, company, None)
+                .set_cell("active", Cell::Bool(active))
+                .set_cell("departure_date", Cell::Date(left));
+            if let Some(day) = end {
+                vals = vals.set_cell("contract_date_end", Cell::Date(day));
+            }
+            let person = create(&mut tx, "hr.employee", vals).await;
+            let contract = create(
+                &mut tx,
+                "hr.employee.version",
+                named(name)
+                    .set_cell("employee_id", Cell::Id(person))
+                    .set_cell("date_start", Cell::Date(date(2026, 1, 1))),
+            )
+            .await;
+            contracts.push((person, contract));
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+        drop(orm);
+        db.client()
+            .await
+            .unwrap()
+            .execute(
+                "UPDATE ir_module_module SET latest_version = '1.10.0' WHERE name = 'hr'",
+                &[],
+            )
+            .await
+            .unwrap();
+        let system = system_for_pool(db.pool().clone());
+        let module = [ModuleName::new("hr").unwrap()];
+        let outcome =
+            Box::pin(system.button_immediate_upgrade(&system.system_env(Context::new()), &module))
+                .await
+                .unwrap();
+        assert!(outcome.post_commit.is_clean(), "{:?}", outcome.post_commit);
+        let orm = policy_orm(&db).await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let running = Cell::Str("running".into());
+        for ((_, contract), end) in contracts
+            .iter()
+            .zip([Cell::Date(left), Cell::Null, Cell::Null])
+        {
+            assert_eq!(terms(&mut tx, *contract).await, (end, running.clone()));
+        }
+        let (person, contract) = contracts[0];
+        call(&mut tx, "hr.employee", person, "action_cancel_departure")
+            .await
+            .unwrap();
+        assert_eq!(terms(&mut tx, contract).await, (Cell::Null, running));
+        tx.rollback().await.unwrap();
+    });
+}

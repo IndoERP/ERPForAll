@@ -44,7 +44,7 @@ A batch may be computed and posted in the member's open browser session. A queue
 
 ## Calculate a batch
 
-Choose a company, the inclusive dates and a batch kind. Regular payroll covers the eligible days of each contract. The wage for a partial month uses covered calendar days divided by the number of calendar days in that month. A structure on the batch limits the contracts selected. An open attendance or overlapping eligible contracts prevents calculation. If a person changes contract during the period, assign their inputs to the relevant contract.
+Choose a company, the inclusive dates and a batch kind. Regular payroll covers the eligible days of each contract. The wage for a partial month uses covered calendar days divided by the number of calendar days in that month. A structure on the batch limits the contracts selected. An open attendance or overlapping eligible contracts prevents calculation. So does a contract without an end date when its employee is archived or has left: register the departure with **Set Contract End Date**, or enter the end date in Contract History. If a person changes contract during the period, assign their inputs to the relevant contract.
 
 Rules run in sequence order, with the record ID breaking ties. The batch end date selects the effective rule version. Duplicate versions of the same code in a structure must have disjoint date ranges. Fixed, wage, input, percentage and Luau rules can contribute to take-home pay. Clear **Include in net pay** on informational lines such as employer costs. A percentage can use a previously computed line or the period wage. Categories accumulate each earlier rounded line assigned to that category, including informational lines.
 

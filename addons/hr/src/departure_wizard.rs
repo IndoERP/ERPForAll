@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! `hr.departure.wizard`: transient wizard to register an employee's end of collaboration.
 
+use crate::version::{close_contracts, reopen_contracts};
 use erp_sdk::prelude::*;
 use erp_sdk::{Env, FieldOp, Operation, ValueMap};
 
@@ -37,7 +38,7 @@ pub struct HrDepartureWizard {
     /// Detailed notes on the departure.
     #[field(text, string = "Departure Description")]
     pub departure_description: Option<Arc<str>>,
-    /// Update the employee's contract end date to match the departure date.
+    /// End the employee's contracts on the departure date and cancel the ones that start later.
     #[field(boolean, default = true, string = "Set Contract End Date")]
     pub update_contract_end: bool,
     /// Archive the employee profile immediately.
@@ -165,12 +166,11 @@ impl HrDepartureWizard {
             return Err(Error::validation("An employee is required."));
         };
         let reason_cell = wiz.cell(tx, "departure_reason_id").await?;
-        let date_cell = wiz.cell(tx, "departure_date").await?;
-        if !matches!(date_cell, Cell::Date(_)) {
+        let Cell::Date(last_day) = wiz.cell(tx, "departure_date").await? else {
             return Err(Error::validation(
                 "Set the departure date before registering the departure.",
             ));
-        }
+        };
         let desc_cell = wiz.cell(tx, "departure_description").await?;
         let update_end = matches!(wiz.cell(tx, "update_contract_end").await?, Cell::Bool(true));
         let archive = matches!(wiz.cell(tx, "archive_employee").await?, Cell::Bool(true));
@@ -201,12 +201,16 @@ impl HrDepartureWizard {
                 .await?;
         }
 
+        // A departure registered again, with another date, replaces what the first one closed.
+        reopen_contracts(tx, &employee).await?;
         let mut vals = RawVals::new()
             .set_cell("departure_reason_id", reason_cell)
-            .set_cell("departure_date", date_cell.clone())
+            .set_cell("departure_date", Cell::Date(last_day))
             .set_cell("departure_description", desc_cell);
+        let mut contracts = Vec::new();
         if update_end {
-            vals = vals.set_cell("contract_date_end", date_cell);
+            vals = vals.set_cell("contract_date_end", Cell::Date(last_day));
+            contracts = close_contracts(tx, &employee, last_day).await?;
         }
         if archive {
             vals = vals.set_cell("active", Cell::Bool(false));
@@ -218,6 +222,9 @@ impl HrDepartureWizard {
         } else {
             "The departure is saved.".to_owned()
         };
+        if !contracts.is_empty() {
+            message.push_str(&format!(" Contract History: {}.", contracts.join(", ")));
+        }
         if matches!(user, Cell::Id(_)) {
             message.push_str(if user_active && !archive_user {
                 " The linked user is still active."

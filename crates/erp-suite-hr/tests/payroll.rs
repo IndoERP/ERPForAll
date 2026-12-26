@@ -12,6 +12,8 @@
 
 const SEALED_TEST_KEYS: &str = "t1 BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=\n";
 
+#[path = "support/payroll_people.rs"]
+mod payroll_people;
 #[path = "support/payroll_vault.rs"]
 mod payroll_vault;
 #[path = "support/payroll_views.rs"]
@@ -391,6 +393,7 @@ async fn check() {
     );
     verify_rule_versions(&mut tx, company, &structure, &rule, &employee).await;
     verify_nonbank_approval(&mut tx, company, &structure, &employee).await;
+    payroll_people::check(&mut tx, idr).await;
     tx.commit().await.unwrap();
     drop(tx);
     drop(client);

@@ -119,6 +119,7 @@ fn valid<T>(r: std::result::Result<T, &'static str>) -> Result<T> {
 }
 const PROFILE_FIELDS: &[&str] = &[
     "id",
+    "employee_id",
     "id_tax_recipient",
     "id_ptkp",
     "id_service_start",
@@ -819,6 +820,52 @@ impl IndonesiaRun {
     }
 }
 
+/// The last working day of the employees with a registered departure: the end of their last
+/// contract. It is the end of employment of a contract that does not name another date.
+async fn last_days(
+    tx: &mut Transaction,
+    env: &Env,
+    employees: Vec<i64>,
+) -> Result<BTreeMap<i64, Date>> {
+    let departed = env
+        .records("hr.employee")?
+        .search(
+            tx,
+            &Domain::and([
+                Domain::condition("id", Operator::In, employees)?,
+                Domain::condition("departure_date", Operator::Ne, false)?,
+                Domain::condition("active", Operator::In, vec![true, false])?,
+            ]),
+        )
+        .await?;
+    if departed.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let contracts = env
+        .records("hr.employee.version")?
+        .search(
+            tx,
+            &Domain::and([
+                Domain::condition("employee_id", Operator::In, departed.ids())?,
+                Domain::condition("state", Operator::In, vec!["running", "expired"])?,
+            ]),
+        )
+        .await?
+        .read_with(tx, &["employee_id", "date_end"], Load::Raw)
+        .await?;
+    let mut ends = BTreeMap::<i64, Option<Date>>::new();
+    for contract in contracts {
+        let end = opt_date(contract.get("date_end"))?;
+        ends.entry(id(contract.get("employee_id"))?)
+            .and_modify(|last| *last = last.zip(end).map(|(a, b)| a.max(b)))
+            .or_insert(end);
+    }
+    Ok(ends
+        .into_iter()
+        .filter_map(|(employee, end)| Some((employee, end?)))
+        .collect())
+}
+
 async fn prepare_rows(
     this: &RecordSet<Run>,
     tx: &mut Transaction,
@@ -861,7 +908,7 @@ async fn prepare_rows(
         .iter()
         .map(|v| id(map(Some(v))?.get("contract_id")))
         .collect::<Result<Vec<_>>>()?;
-    let profiles: BTreeMap<i64, Row> = this
+    let mut profiles: BTreeMap<i64, Row> = this
         .env()
         .records("hr.employee.version")?
         .browse(ids)?
@@ -870,6 +917,18 @@ async fn prepare_rows(
         .into_iter()
         .map(|r| Ok((id(r.get("id"))?, r)))
         .collect::<Result<_>>()?;
+    let employees = profiles
+        .values()
+        .map(|profile| id(profile.get("employee_id")))
+        .collect::<Result<_>>()?;
+    let last_days = last_days(tx, this.env(), employees).await?;
+    for profile in profiles.values_mut() {
+        if let Some(day) = last_days.get(&id(profile.get("employee_id"))?)
+            && opt_date(profile.get("id_employment_end"))?.is_none()
+        {
+            profile.insert("id_employment_end".into(), Value::Date(*day));
+        }
+    }
     let header = Value::Map(Arc::new(header.into_iter().collect()));
     let profiles = profiles
         .into_iter()

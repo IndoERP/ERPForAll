@@ -821,6 +821,110 @@ async fn check_standalone() {
         .await
         .unwrap();
     assert_eq!(batch.related(&mut tx, "slip_ids").await.unwrap().len(), 1);
+    verify_departure(&mut tx, company, structure.int().unwrap()).await;
+}
+
+/// June is the last tax month of an employee who leaves on 30 June, without a separate end of
+/// employment on the contract. July pays only the colleague.
+async fn verify_departure(tx: &mut Transaction, company: i64, structure: i64) {
+    let day = |month, day| Cell::Date(Date::from_ymd(2026, month, day).unwrap());
+    let mut people = Vec::new();
+    for name in ["June leaver", "Colleague"] {
+        let person = create(tx, "hr.employee", named(name, company))
+            .await
+            .int()
+            .unwrap();
+        create(
+            tx,
+            "hr.employee.version",
+            RawVals::new()
+                .set_cell("name", Cell::Str(name.into()))
+                .set_cell("employee_id", Cell::Id(person))
+                .set_cell("date_start", day(1, 1))
+                .set_cell("payroll_structure_id", Cell::Id(structure))
+                .set_cell("id_tax_recipient", Cell::Str("employee".into()))
+                .set_cell("id_ptkp", Cell::Str("K/0".into()))
+                .set_cell("id_jkk_risk", Cell::Str("none".into()))
+                .set_cell("wage", Cell::Decimal(Decimal::from(10_000_000))),
+        )
+        .await;
+        people.push(person);
+    }
+    let reason = tx
+        .env()
+        .records("hr.departure.reason")
+        .unwrap()
+        .search(tx, &erp_sdk::Domain::TRUE)
+        .await
+        .unwrap()
+        .ids()[0];
+    create(
+        tx,
+        "hr.departure.wizard",
+        RawVals::new()
+            .set_cell("employee_id", Cell::Id(people[0]))
+            .set_cell("departure_reason_id", Cell::Id(reason))
+            .set_cell("departure_date", day(6, 30)),
+    )
+    .await
+    .call::<_, Value>(tx, "action_register_departure", ())
+    .await
+    .unwrap();
+    // for the leaver and the colleague: a slip, and the settlement of the last month of work
+    for (month, last, expected) in [
+        (6, 30, [(true, true), (true, false)]),
+        (7, 31, [(false, false), (true, false)]),
+    ] {
+        let batch = create(
+            tx,
+            "hr.payslip.run",
+            named("Payroll after a departure", company)
+                .set_cell("date_from", day(month, 1))
+                .set_cell("date_to", day(month, last)),
+        )
+        .await;
+        batch.call::<_, ()>(tx, "action_compute", ()).await.unwrap();
+        for (person, (has_slip, settled)) in people.iter().zip(expected) {
+            let line = tx
+                .env()
+                .records("hr.payslip.line")
+                .unwrap()
+                .search(
+                    tx,
+                    &erp_sdk::Domain::and([
+                        erp_sdk::Domain::condition(
+                            "slip_id.run_id",
+                            erp_sdk::Operator::Eq,
+                            batch.int().unwrap(),
+                        )
+                        .unwrap(),
+                        erp_sdk::Domain::condition(
+                            "slip_id.employee_id",
+                            erp_sdk::Operator::Eq,
+                            *person,
+                        )
+                        .unwrap(),
+                        erp_sdk::Domain::condition("code", erp_sdk::Operator::Eq, "ID_PPH21")
+                            .unwrap(),
+                    ]),
+                )
+                .await
+                .unwrap();
+            assert_eq!(!line.is_empty(), has_slip, "month {month}, person {person}");
+            if !has_slip {
+                continue;
+            }
+            let Cell::Str(calculation) = line.cell(tx, "calculation").await.unwrap() else {
+                panic!("Missing statutory audit")
+            };
+            let calculation: serde_json::Value = serde_json::from_str(&calculation).unwrap();
+            assert_eq!(
+                calculation["localized"]["schedule"] == "Article 17 resident progressive",
+                settled,
+                "month {month}: {calculation}"
+            );
+        }
+    }
 }
 
 fn run_db<F: std::future::Future<Output = ()> + 'static>(work: fn() -> F) {

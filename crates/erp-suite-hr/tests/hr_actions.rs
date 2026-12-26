@@ -438,8 +438,17 @@ fn department_chart_and_counts_cover_the_subtree() {
     });
 }
 
-/// The wizard archives the employee and stores the departure date as the contract end; restoring
-/// reactivates the employee and clears the departure. A wizard without a date is refused.
+/// The end date and the status of a contract.
+async fn terms(tx: &mut Transaction, contract: i64) -> (Cell, Cell) {
+    (
+        cell(tx, "hr.employee.version", contract, "date_end").await,
+        cell(tx, "hr.employee.version", contract, "state").await,
+    )
+}
+
+/// The wizard archives the employee and ends the contracts on the departure date; restoring
+/// reactivates the employee, clears the departure and opens the contracts again. A wizard without
+/// a date is refused.
 #[test]
 fn departure_registers_and_cancels() {
     run(|| async {
@@ -455,6 +464,25 @@ fn departure_registers_and_cancels() {
             employee("Leaving", company, None).set_cell("contract_date_start", Cell::Date(start)),
         )
         .await;
+
+        let mut contracts = Vec::new();
+        for (name, from, to) in [
+            ("Past", start, Some(date(2025, 12, 31))),
+            ("Current", date(2026, 1, 1), None),
+            ("Renewal", date(2026, 8, 1), Some(date(2027, 7, 31))),
+        ] {
+            let mut vals = named(name)
+                .set_cell("employee_id", Cell::Id(person))
+                .set_cell("date_start", Cell::Date(from));
+            if let Some(day) = to {
+                vals = vals.set_cell("date_end", Cell::Date(day));
+            }
+            contracts.push(create(&mut tx, "hr.employee.version", vals).await);
+        }
+        let [past, current, renewal] = contracts[..] else {
+            panic!("three contracts");
+        };
+        let ended_before = terms(&mut tx, past).await;
 
         let wizard = |date: Option<Date>| {
             let vals = RawVals::new()
@@ -505,6 +533,51 @@ fn departure_registers_and_cancels() {
             cell(&mut tx, "hr.employee", person, "departure_reason_id").await,
             Cell::Id(reason)
         );
+        assert_eq!(terms(&mut tx, past).await, ended_before);
+        assert_eq!(
+            terms(&mut tx, current).await,
+            (Cell::Date(leaving), Cell::Str("running".into()))
+        );
+        assert_eq!(
+            terms(&mut tx, renewal).await,
+            (Cell::Date(date(2027, 7, 31)), Cell::Str("cancelled".into()))
+        );
+
+        // the same dialog again changes nothing; one with another date replaces the first
+        for (day, dialog) in [
+            (leaving, wiz),
+            (
+                date(2026, 7, 15),
+                create(
+                    &mut tx,
+                    "hr.departure.wizard",
+                    wizard(Some(date(2026, 7, 15))),
+                )
+                .await,
+            ),
+        ] {
+            let answer = call(
+                &mut tx,
+                "hr.departure.wizard",
+                dialog,
+                "action_register_departure",
+            )
+            .await
+            .unwrap();
+            let Value::Str(message) = key(key(&answer, "params"), "message") else {
+                panic!("not a message");
+            };
+            for text in [
+                format!("Current ends on {day}"),
+                "Renewal is cancelled".into(),
+            ] {
+                assert!(message.contains(&text), "{message}");
+            }
+            assert_eq!(
+                terms(&mut tx, current).await,
+                (Cell::Date(day), Cell::Str("running".into()))
+            );
+        }
 
         call(&mut tx, "hr.employee", person, "action_cancel_departure")
             .await
@@ -513,7 +586,16 @@ fn departure_registers_and_cancels() {
             cell(&mut tx, "hr.employee", person, "active").await,
             Cell::Bool(true)
         );
-        for field in ["departure_date", "departure_reason_id"] {
+        assert_eq!(terms(&mut tx, past).await, ended_before);
+        assert_eq!(
+            terms(&mut tx, current).await,
+            (Cell::Null, Cell::Str("running".into()))
+        );
+        assert_eq!(
+            terms(&mut tx, renewal).await,
+            (Cell::Date(date(2027, 7, 31)), Cell::Str("running".into()))
+        );
+        for field in ["departure_date", "departure_reason_id", "contract_date_end"] {
             assert_eq!(
                 cell(&mut tx, "hr.employee", person, field).await,
                 Cell::Null,

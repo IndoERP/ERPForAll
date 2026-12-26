@@ -10,6 +10,7 @@ use erp_sdk::prelude::*;
 use erp_sdk::{Operation, ValueMap};
 
 use crate::counts::{as_field, count_by};
+use crate::version::reopen_contracts;
 use crate::{HIERARCHY_DEPTH_KEY, ORG_CHART_ROWS_KEY, count_parameter};
 
 mod review;
@@ -1067,15 +1068,24 @@ impl HrEmployee {
         let rec = this.as_records();
         rec.ensure_one()?;
         rec.check_access(tx, Operation::Write).await?;
-        rec.write(
-            tx,
-            RawVals::new()
-                .set_cell("active", Cell::Bool(true))
-                .set_cell("departure_reason_id", Cell::Null)
-                .set_cell("departure_date", Cell::Null)
-                .set_cell("departure_description", Cell::Null),
-        )
-        .await?;
+        let mut vals = RawVals::new()
+            .set_cell("active", Cell::Bool(true))
+            .set_cell("departure_reason_id", Cell::Null)
+            .set_cell("departure_date", Cell::Null)
+            .set_cell("departure_description", Cell::Null);
+        let left = rec.cell(tx, "departure_date").await?;
+        if left != Cell::Null && rec.cell(tx, "contract_date_end").await? == left {
+            vals = vals.set_cell("contract_date_end", Cell::Null);
+        }
+        let contracts = reopen_contracts(tx, rec).await?;
+        rec.write(tx, vals).await?;
+        let mut message = "Employee has been reactivated and departure details cleared.".to_owned();
+        if !contracts.is_empty() {
+            message.push_str(&format!(
+                " Contracts open again: {}. Check their end dates in Contract History.",
+                contracts.join(", ")
+            ));
+        }
         Ok(Value::Map(Arc::new(ValueMap::from([
             ("type".into(), Value::str("ir.actions.client")),
             ("tag".into(), Value::str("display_notification")),
@@ -1083,10 +1093,7 @@ impl HrEmployee {
                 "params".into(),
                 Value::Map(Arc::new(ValueMap::from([
                     ("title".into(), Value::str("Collaboration Restored")),
-                    (
-                        "message".into(),
-                        Value::str("Employee has been reactivated and departure details cleared."),
-                    ),
+                    ("message".into(), Value::str(message)),
                     ("type".into(), Value::str("success")),
                 ]))),
             ),
