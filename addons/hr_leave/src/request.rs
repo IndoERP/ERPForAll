@@ -7,6 +7,7 @@ use crate::{
 use erp_addon_hr::employee::{ReviewKind, reviewer_for};
 use erp_sdk::prelude::*;
 use erp_sdk::{Context, Operation, ValueMap, client_actions::ClientActionDecl, serde_json::json};
+use std::collections::BTreeMap;
 
 fn actions() -> Result<Vec<ClientActionDecl>> {
     Ok(vec![ClientActionDecl::new(
@@ -62,6 +63,8 @@ async fn integer(tx: &mut Transaction, rec: &Records, field: &str) -> Result<i32
         _ => Err(Error::validation(format!("Enter {field}."))),
     }
 }
+const OVERLAP: &str = "This employee already has approved leave during the requested working time.";
+
 struct Preview {
     minutes: i32,
     summary: String,
@@ -97,6 +100,7 @@ async fn evaluate(
     }
     let mut slots = Vec::new();
     let mut charges = Vec::new();
+    let mut scheduled = BTreeMap::new();
     let mut excluded = Vec::new();
     for day in days(tx, person, who.company, start, end, from, to, false).await? {
         if let Some(holiday) = day.holiday {
@@ -110,6 +114,7 @@ async fn evaluate(
             continue;
         }
         charges.push((day.date, used));
+        scheduled.insert(day.date, minutes(&day.work));
         slots.extend(intervals.into_iter().map(|(a, b)| (day.date, a, b)));
     }
     let total: i64 = charges.iter().map(|(_, n)| n).sum();
@@ -129,9 +134,29 @@ async fn evaluate(
         let a: i64 = r.try_get(0).map_err(db)?;
         let b: i64 = r.try_get(1).map_err(db)?;
         if slots.iter().any(|(_, x, y)| a < *y && b > *x) {
-            return Err(Error::validation(
-                "This employee already has approved leave during the requested working time.",
-            ));
+            return Err(Error::validation(OVERLAP));
+        }
+    }
+    // Leave taken over from another system has minutes but no time of day: all leave of a day has
+    // to fit into its working time.
+    let rows = tx.query(
+        "SELECT d.day, sum(d.minutes)::bigint + COALESCE((
+                    SELECT sum(extract(epoch FROM s.end_at-s.start_at)/60)::bigint
+                      FROM hr_leave_slot s JOIN hr_leave_request q ON q.id=s.request_id
+                     WHERE q.employee_id=$1 AND q.company_id=$2 AND q.state='approved' AND s.day=d.day),0)
+           FROM hr_leave_history_debit d JOIN hr_leave_history_request r ON r.id=d.request_id
+          WHERE r.employee_id=$1 AND r.company_id=$2 AND r.activation_id IS NOT NULL AND d.day BETWEEN $3 AND $4
+          GROUP BY d.day",
+        &[&person, &who.company, &start, &end],
+    ).await?;
+    for r in rows {
+        let day: Date = r.try_get(0).map_err(db)?;
+        let taken: i64 = r.try_get(1).map_err(db)?;
+        if charges
+            .iter()
+            .any(|(date, used)| *date == day && taken + used > scheduled[date])
+        {
+            return Err(Error::validation(OVERLAP));
         }
     }
     let mut summary = format!("Requested: {} h {:02} min.", total / 60, total % 60);
