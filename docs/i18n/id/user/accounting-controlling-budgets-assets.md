@@ -8,7 +8,7 @@ kind: "task"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "b27a8db7ed66461808d63bc2e9c04311fd7e3f7109b33ce9654b30b748fc0b87"
+source_hash: "64c936b1eb32255c604d8842bc8c609f9d5419241b34274bc25caabaf318aad8"
 models: []
 rpc: []
 spec_ids: []
@@ -24,7 +24,7 @@ ERPForAll menyertakan modul akuntansi manajemen dan siklus hidup aset langsung d
 
 1. Buka **Accounting → More → Configuration → Settings** (periksa cakupan **Current company** maupun **Global settings** sesuai kebutuhan).
 2. Aktifkan modul yang digunakan organisasi Anda:
-   * **Controlling** — *Cost Center & Profit Center Controlling* (membuka Analytic Plans, Cost & Profit Centers, Default Cost Center Rules, Statistical Key Figures, Cost Allocation Cycles/Runs, dan Cost Center Performance).
+   * **Controlling** — *Cost Center & Profit Center Controlling* (membuka Analytic Dimensions, Cost & Profit Centers, Analytic Assignment Rules, Statistical Key Figures, Cost Allocation Cycles/Runs, dan Cost Center Performance).
    * **Budgeting & AVC** — *Advanced Budgeting & Availability Control (AVC)* (membuka Budget Control Profiles, Budgets, Budget Amendments, Budget Commitments, dan laporan Budget Availability Control).
    * **Fixed Assets & CIP** — *Fixed Assets & Construction in Progress (CIP)* (membuka Asset Classes, Assets & CIP, CIP Settlements, dan Depreciation Runs).
    * **Group Consolidation** — *Group Financial Statement Consolidation* (dibahas pada [Konsolidasi Multi-Perusahaan](accounting-consolidation.md)).
@@ -35,20 +35,20 @@ ERPForAll menyertakan modul akuntansi manajemen dan siklus hidup aset langsung d
 <a id="controlling-and-skf"></a>
 ## Cost & Profit Center Controlling dan Alokasi SKF
 
-1. **Analytic Plans & Cost Centers**:
-   * Atur dimensi analitik pada **Accounting → More → Configuration → Analytic Plans** (misalnya *Departments* dan *Projects*).
+1. **Analytic Dimensions & Cost Centers**
+   * Atur dimensi analitik pada **Accounting → More → Configuration → Analytic Dimensions** (misalnya *Departments* dan *Projects*).
    * Buat unit organisasi pada **Configuration → Cost & Profit Centers** (lengkapi kode, **Category** seperti *Cost Center*, *Profit Center*, atau *Service / Shared*, hierarki induk, dan analytic plan).
-   * Atur **Default Cost Center Rules** agar posting pada akun atau produk tertentu otomatis mengisi cost center bawaan.
+   * Atur **Analytic Assignment Rules** di tiap perusahaan atau cabang. Aturan mitra tanpa produk atau awalan akun berlaku untuk akun pendapatan dan beban. Gunakan awalan akun untuk memasukkan akun neraca. Setelah peningkatan versi, periksa kemungkinan salah penetapan pada baris analitik piutang, utang, bank dan pajak. Nilai posting terdahulu tetap tersimpan.
 2. **Statistical Key Figures (SKF) & Siklus Alokasi Biaya**:
    * Definisikan dasar alokasi (seperti jumlah karyawan, luas ruangan, atau unit server) di **Configuration → Statistical Key Figures**.
    * Buat aturan distribusi overhead di **Configuration → Cost Allocation Cycles** (cost center pengirim, penerima, pemicu SKF atau persentase tetap).
    * Jalankan alokasi berkala di **Accounting → More → Accounting → Cost Allocation Runs** lalu posting entri alokasinya.
 3. **Pelaporan Analitik & Kinerja Pusat Biaya**:
-   * Buka **Reporting → Analytic Report** atau **Reporting → Cost Center Performance** untuk membandingkan biaya aktual, pendapatan, dan alokasi overhead per pusat biaya.
+   * Buka **Reporting → Primary Assignment Report** atau **Reporting → Cost Center Performance** untuk membandingkan biaya aktual, pendapatan, dan alokasi overhead per pusat biaya.
 
 ![Cost & Profit Centers mengelompokkan departemen dan unit laba untuk akuntansi manajemen.](../../../assets/user-manual/accounting/cost-centers.webp)
 
-![Analytic Report menggabungkan pendapatan dan beban terposting berdasarkan pusat biaya dan rencana analitik.](../../../assets/user-manual/accounting/analytic-report.webp)
+![Primary Assignment Report menggabungkan pendapatan dan beban terposting berdasarkan pusat biaya dan rencana analitik.](../../../assets/user-manual/accounting/analytic-report.webp)
 
 <a id="budgets-and-avc"></a>
 ## Anggaran dan Kontrol Ketersediaan Real-Time (AVC)
@@ -61,6 +61,8 @@ Budget Availability Control memantau komitmen (Pesanan Pembelian) dan realisasi 
    * Isi nama anggaran, rentang periode fiskal, dan **Budget Control Profile**.
    * Tambahkan baris anggaran berisi **Account**, **Cost Center**, dan **Planned Amount**.
    * Klik **Confirm** lalu **Approve & Activate AVC**. Saat aktif, form anggaran menampilkan saldo **Released**, **Committed**, **Actual**, dan **Available**.
+   * Persetujuan menghitung pesanan terkonfirmasi, permintaan disetujui dan tagihan terposting yang sudah ada dalam periode tersebut. Jika nilainya melampaui batas, anggaran tetap disetujui dan baris menampilkan **Exceeded**. Klik **Refresh Availability** untuk menghitung ulang.
+   * Baris dengan **Cost Center** saja menghitung beban pada anggaran operasional, serta beban dan aset pada anggaran modal.
 3. **Memantau Komitmen, Amandemen, dan Utilisasi**:
    * Tinjau komitmen PO aktif di **Accounting → Budget Commitments**.
    * Ajukan realokasi atau penambahan anggaran tengah tahun melalui **Accounting → Budget Amendments** agar baseline awal dan anggaran revisi tetap terdokumentasi.
@@ -78,11 +80,23 @@ Budget Availability Control memantau komitmen (Pesanan Pembelian) dan realisasi 
    * Tinjau atau sesuaikan isian **Fixed Asset / CIP Account**, **Accumulated Depreciation Account**, dan **Depreciation Expense Account** bila perlu.
 3. **Menghitung Penyusutan & Menjalankan Aset**:
    * Klik **Compute Depreciation** untuk menyusun **Depreciation Board** per periode.
-   * Konfirmasi aset sehingga statusnya berpindah ke **Running**.
-   * Posting penyusutan berkala satu per satu lewat **Post Next Depreciation** pada form aset, atau secara massal di **Accounting → Depreciation Runs**.
+   * Dengan **Pro-Rata Temporis**, penyusutan pertama mencakup tanggal akuisisi hingga akhir periodenya berdasarkan 30 hari per bulan. Tambahan satu angsuran di akhir mencakup sisanya. Periode beberapa bulan mengikuti tahun fiskal. Untuk penyusutan tahunan dengan tahun kalender, pembelian pada 16 Oktober menghasilkan penyusutan pertama sebesar 2,5 dari 12 bulan.
+   * Klik **Confirm** untuk mengubah status menjadi **Running** dan menyusun ulang jadwal dari nilai di formulir. Setelah itu kelas, nilai, tanggal, metode, jurnal dan akun terkunci. Nama, penetapan analitik dan **Disposal Gain/Loss Account** masih dapat diubah.
+   * Gunakan **Post Next Depreciation** pada aset untuk satu angsuran atau buka **Accounting → Depreciation Runs** untuk semua aset berjalan. Setiap langkah memposting hingga 500 entri. Jika masih ada angsuran jatuh tempo, status tetap draf. Klik **Post Remaining Depreciations** sampai status menjadi **Posted**.
 4. **Kapitalisasi Aset Dalam Penyelesaian (CIP)**:
-   * Kumpulkan biaya proyek modal pada aset CIP selama masa pembangunan.
-   * Saat siap digunakan, buka **Accounting → CIP Settlements** untuk memindahkan akumulasi biaya CIP menjadi satu atau beberapa Aset Tetap yang siap disusutkan.
+   * Selama pembangunan, pilih proyek pada **Asset / CIP** di baris pesanan pembelian, tagihan dan jurnal agar baris memakai akun proyek. Pajak tagihan yang tidak dapat dikembalikan dan tidak memiliki akun pajak sendiri juga menjadi biaya proyek.
+   * Saat aset siap digunakan, buka **Accounting → CIP Settlements** untuk mengalihkan biaya CIP ke satu atau beberapa aset tetap yang dapat disusutkan. Penyelesaian mencakup biaya hingga **Settlement Date**. Biaya berikutnya tetap di CIP hingga penyelesaian selanjutnya.
+   * Gunakan **Share %** dengan total 100 atau isi **Fixed Amount** jika persentase semua aturan nol. Sistem menolak campuran kedua metode.
+   * Tagihan atau kredit yang diposting setelah penyelesaian membuka kembali proyek. Ubah aturan ke **Existing Fixed Asset (Post-Capitalization)** dengan aset penerima biaya awal, lalu lakukan penyelesaian lagi. Kredit menurunkan nilai aset dan harus memakai **Full Final Settlement**.
+   * **Reverse Settlement** membatalkan penyelesaian. Jika penyelesaian berikutnya menambahkan biaya pada aset yang dibuat sebelumnya, batalkan penyelesaian berikutnya lebih dahulu.
+5. **Menjual, melepas atau menutup aset**
+   * Posting penyusutan yang jatuh tempo sampai hari pelepasan.
+   * Pada aset berjalan atau tertutup, isi **Disposal Date** (kosongkan untuk hari ini) dan **Disposal Gain/Loss Account** lalu klik **Dispose / Scrap**. Jurnal menghapus biaya perolehan dan akumulasi penyusutan serta membukukan sisa nilai buku ke akun tersebut.
+   * **Close Asset** menghentikan penyusutan. Nilai buku tetap tercatat sampai Anda mengklik **Dispose / Scrap**. Klik **Reopen Asset** untuk melanjutkan penyusutan.
+6. **Mengoreksi kesalahan**. Lakukan pembalikan dari aset agar nilainya tetap sama dengan buku besar. **Reverse Entry** pada jurnal tidak berlaku untuk langkah ini.
+   * **Undo Last Depreciation** membalik jurnal penyusutan terakhir dan menjadwalkannya kembali. Ulangi untuk angsuran sebelumnya.
+   * **Undo Disposal** membalik jurnal pelepasan dan mencatat aset kembali dalam pembukuan.
+   * Pembalikan memakai tanggal jurnal asal. Jika bulan tersebut terkunci, sistem memindahkannya ke bulan terbuka pertama.
 
 ![Depreciation Board menjadwalkan setiap entri penyusutan bulanan sepanjang masa manfaat aset.](../../../assets/user-manual/accounting/asset-depreciation-board.webp)
 
