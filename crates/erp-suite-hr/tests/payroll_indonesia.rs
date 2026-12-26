@@ -13,6 +13,9 @@ mod payroll_views;
 #[path = "payroll_indonesia/review_access.rs"]
 mod review_access;
 
+#[path = "payroll_indonesia/scenarios.rs"]
+mod scenarios;
+
 use erp_fields::{Cell, Date, Decimal, RecId, Value};
 use erp_modules::{AddonIndex, InitOptions, ModuleName, ModuleSystem};
 use erp_orm::{Command, Context, RawVals, Records, SUPERUSER_ID, Transaction};
