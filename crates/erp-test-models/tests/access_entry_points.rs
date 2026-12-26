@@ -1400,7 +1400,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "membership/ledger.rs::elevated",
         1,
-        "Private helper drops caller defaults for fixed ledger, reward, voucher and settlement operations. Their entry points check program and company participation, role or card admission before locks and service-owned writes; ledger rows are anchored to their sources.",
+        "Private helper drops caller defaults for fixed ledger, reward, voucher and settlement operations. Their entry points check program and company participation, role or card admission before locks and service-owned writes; ledger rows are anchored to their sources. A return checks the role and the company's own earlier entry instead, because the card, program or participation may have ended since; a register reads only the clearing account of its own company.",
     ),
     (
         "membership/settlement.rs::post",
