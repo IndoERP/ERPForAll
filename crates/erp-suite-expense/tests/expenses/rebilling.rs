@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Taking a customer charge back.
+use super::*;
+use erp_fields::{RecId, Result};
+use erp_orm::{BeginOptions, Command};
+
+const CLAIM: &str = "hr.expense";
+
+fn amount(n: i64) -> Cell {
+    Cell::Decimal(Decimal::from(n))
+}
+fn text(value: &str) -> Cell {
+    Cell::Str(value.into())
+}
+fn id(value: i64) -> RecId {
+    RecId::from_real(value).unwrap()
+}
+fn day() -> Cell {
+    Cell::Date(Date::from_ymd(2026, 11, 30).unwrap())
+}
+fn record(tx: &Transaction, model: &str, id: i64) -> Records {
+    tx.env().records(model).unwrap().browse([id]).unwrap()
+}
+async fn system(orm: &Orm, company: i64) -> Transaction {
+    erp_testkit::begin_audited_fixture_with(
+        orm,
+        BeginOptions::new(SUPERUSER_ID).context(Context::new().with_company_id(company)),
+    )
+    .await
+    .unwrap()
+}
+async fn refusal<T>(
+    tx: &mut Transaction,
+    call: impl AsyncFnOnce(&mut Transaction) -> Result<T>,
+) -> String {
+    let result = tx.savepoint(call).await.map(|_| ());
+    result.unwrap_err().to_string()
+}
+async fn open(tx: &mut Transaction, on: &Records, action: &'static str) -> Result<Value> {
+    on.call(tx, action, ()).await
+}
+async fn step(tx: &mut Transaction, on: &Records, action: &'static str) -> Result<()> {
+    on.call(tx, action, ()).await
+}
+
+/// One claimant, a category that posts to the demo ledger, and a customer project.
+struct Office {
+    company: i64,
+    person: i64,
+    people: ExpenseActors,
+    currency: i64,
+    category: i64,
+    customer: i64,
+    project: i64,
+}
+
+impl Office {
+    async fn open(tx: &mut Transaction, company: i64) -> Self {
+        let person = ensure_admin(tx, company).await;
+        let people = ExpenseActors::create(tx, company).await;
+        let currency = record(tx, "res.company", company)
+            .related(tx, "currency_id")
+            .await
+            .unwrap()
+            .int()
+            .unwrap();
+        let category = RawVals::new()
+            .set_cell("company_id", Cell::Id(company))
+            .set_cell("name", text("Site costs"))
+            .set_cell("requires_receipt", Cell::Bool(false));
+        let category = category
+            .set_cell(
+                "journal_id",
+                Cell::Id(external(tx, "account", "journal_demo_general").await),
+            )
+            .set_cell(
+                "account_id",
+                Cell::Id(external(tx, "account", "account_demo_purchases").await),
+            )
+            .set_cell(
+                "payable_id",
+                Cell::Id(external(tx, "account", "account_demo_payable").await),
+            )
+            .set_cell(
+                "clearing_id",
+                Cell::Id(external(tx, "account", "account_demo_bank").await),
+            );
+        let category = create(tx, "hr.expense.category", category)
+            .await
+            .int()
+            .unwrap();
+        let customer = external(tx, "base", "partner_demo_griya_persada").await;
+        let mut office = Self {
+            company,
+            person,
+            people,
+            currency,
+            category,
+            customer,
+            project: 0,
+        };
+        office.project = office
+            .project(tx, "Customer works", Some(customer), "company")
+            .await;
+        office
+    }
+    async fn project(
+        &self,
+        tx: &mut Transaction,
+        name: &str,
+        customer: Option<i64>,
+        visible: &str,
+    ) -> i64 {
+        create(
+            tx,
+            "project.project",
+            RawVals::new()
+                .set_cell("name", text(name))
+                .set_cell("company_id", Cell::Id(self.company))
+                .set_cell("partner_id", customer.map_or(Cell::Null, Cell::Id))
+                .set_cell("privacy_visibility", text(visible)),
+        )
+        .await
+        .int()
+        .unwrap()
+    }
+    fn claim(&self, employee: i64, name: &str, total: i64) -> RawVals {
+        RawVals::new()
+            .set_cell("name", text(name))
+            .set_cell("employee_id", Cell::Id(employee))
+            .set_cell("date", day())
+            .set_cell("category_id", Cell::Id(self.category))
+            .set_cell("currency_id", Cell::Id(self.currency))
+            .set_cell("amount_total", amount(total))
+    }
+    async fn posted(&self, tx: &mut Transaction, vals: RawVals) -> Records {
+        let claim = create(tx, CLAIM, vals).await;
+        step(tx, &claim, "action_submit").await.unwrap();
+        step(tx, &claim, "action_approve").await.unwrap();
+        open(tx, &claim, "action_post").await.unwrap();
+        claim
+    }
+    async fn billable(&self, tx: &mut Transaction, name: &str, total: i64) -> Records {
+        let vals = self
+            .claim(self.people.employee, name, total)
+            .set_cell("billable", Cell::Bool(true))
+            .set_cell("project_id", Cell::Id(self.project));
+        self.posted(tx, vals).await
+    }
+    /// A confirmed order with one service that is billed by delivery, so only charges are invoiced.
+    async fn order(&self, tx: &mut Transaction, product: i64) -> Records {
+        let order = create(
+            tx,
+            "sale.order",
+            RawVals::new()
+                .set_cell("partner_id", Cell::Id(self.customer))
+                .set_cell("company_id", Cell::Id(self.company)),
+        )
+        .await;
+        create(
+            tx,
+            "sale.order.line",
+            RawVals::new()
+                .set_cell("order_id", Cell::Id(order.int().unwrap()))
+                .set_cell("product_id", Cell::Id(product))
+                .set_cell("product_uom_qty", amount(1))
+                .set_cell("price_unit", amount(90)),
+        )
+        .await;
+        step(tx, &order, "action_confirm").await.unwrap();
+        order
+    }
+    /// The charge of a posted claim on `order`, as somebody whose name the order can note.
+    async fn charge(
+        &self,
+        tx: &mut Transaction,
+        claim: &Records,
+        order: &Records,
+        product: i64,
+    ) -> (Records, Records) {
+        open(tx, claim, "action_release_to_sales").await.unwrap();
+        let charge = claim.related(tx, "charge_ids").await.unwrap();
+        charge
+            .write(
+                tx,
+                RawVals::new()
+                    .set_cell("order_id", Cell::Id(order.int().unwrap()))
+                    .set_cell("product_id", Cell::Id(product)),
+            )
+            .await
+            .unwrap();
+        open(tx, &charge, "action_add_to_order").await.unwrap();
+        let line = charge.related(tx, "sale_line_id").await.unwrap();
+        (
+            charge.with_env(tx.env().with_user(self.person).sudo(true)),
+            line,
+        )
+    }
+}
+
+async fn service(tx: &mut Transaction, name: &str, taxes: &[i64]) -> i64 {
+    let unit = external(tx, "uom", "product_uom_unit").await;
+    create(
+        tx,
+        "product.product",
+        RawVals::new()
+            .set_cell("name", text(name))
+            .set_cell("type", text("service"))
+            .set_cell("invoice_policy", text("delivery"))
+            .set_cell("uom_id", Cell::Id(unit))
+            .set_commands(
+                "taxes_id",
+                [Command::set(
+                    taxes.iter().map(|tax| id(*tax)).collect::<Vec<_>>(),
+                )],
+            ),
+    )
+    .await
+    .int()
+    .unwrap()
+}
+
+/// The draft credit note of `invoice`.
+async fn credit(tx: &mut Transaction, invoice: &Records, method: &str) -> Records {
+    let wizard = create(
+        tx,
+        "account.move.reversal",
+        RawVals::new()
+            .set_cell("move_id", Cell::Id(invoice.int().unwrap()))
+            .set_cell("refund_method", text(method))
+            .set_cell("reason", text("Wrong customer")),
+    )
+    .await;
+    let action = open(tx, &wizard, "reverse_moves").await.unwrap();
+    let action = erp_fields::convert::value_to_json(&action).unwrap();
+    record(tx, "account.move", action["res_id"].as_i64().unwrap())
+}
+
+#[test]
+fn charges_and_used_up_advances_can_be_taken_back() {
+    run(|| async {
+        let (_db, orm) = installed(&["hr_expense", "sale_expense"], true).await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let company = external(&mut tx, "base", "main_company").await;
+        drop(tx);
+        let mut tx = system(&orm, company).await;
+        let office = Office::open(&mut tx, company).await;
+        let product = service(&mut tx, "Rebilled costs", &[]).await;
+        invoiced_charge(&mut tx, &office, product).await;
+        cancelled_order(&mut tx, &office, product).await;
+        tx.rollback().await.unwrap();
+    });
+}
+
+/// Only a full credit frees the charge: no draft, no other unit and no other amount may be left.
+async fn invoiced_charge(tx: &mut Transaction, office: &Office, product: i64) {
+    let order = office.order(tx, product).await;
+    let claim = office.billable(tx, "Crane hire", 100).await;
+    let (charge, line) = office.charge(tx, &claim, &order, product).await;
+    open(tx, &charge, "action_invoice").await.unwrap();
+    let rows = tx
+        .query(
+            "SELECT i.move_id::bigint FROM sale_invoice_item k
+             JOIN account_move_line i ON i.id=k.invoice_item_id WHERE k.sale_line_id=$1",
+            &[&line.int().unwrap()],
+        )
+        .await
+        .unwrap();
+    let invoice = record(tx, "account.move", rows[0].get(0));
+    let still_billed = async |tx: &mut Transaction, when: &str| {
+        let refused = refusal(tx, async |tx| open(tx, &charge, "action_withdraw").await).await;
+        assert!(refused.contains("post a credit note"), "{when}: {refused}");
+    };
+    still_billed(tx, "draft invoice").await;
+    invoice
+        .write(
+            tx,
+            RawVals::new().set_cell("invoice_date", Cell::Date(Date::today())),
+        )
+        .await
+        .unwrap();
+    step(tx, &invoice, "action_post").await.unwrap();
+    still_billed(tx, "posted invoice").await;
+    let price = credit(tx, &invoice, "price").await;
+    let items = price.related(tx, "invoice_line_ids").await.unwrap();
+    let five = RawVals::new().set_cell("price_unit", amount(5));
+    price
+        .write(
+            tx,
+            RawVals::new().set_commands(
+                "invoice_line_ids",
+                [Command::update(id(items.int().unwrap()), five)],
+            ),
+        )
+        .await
+        .unwrap();
+    step(tx, &price, "action_post").await.unwrap();
+    still_billed(tx, "price correction").await;
+    let rest = credit(tx, &invoice, "refund").await;
+    assert_eq!(rest.cell(tx, "amount_total").await.unwrap(), amount(95));
+    still_billed(tx, "draft credit note").await;
+    step(tx, &rest, "action_post").await.unwrap();
+    open(tx, &charge, "action_withdraw").await.unwrap();
+    for field in ["product_uom_qty", "qty_delivered", "qty_to_invoice"] {
+        assert_eq!(line.cell(tx, field).await.unwrap(), amount(0), "{field}");
+    }
+    assert!(claim.related(tx, "charge_ids").await.unwrap().is_empty());
+    open(tx, &claim, "action_reverse").await.unwrap();
+    let actual: Decimal = tx
+        .query(
+            "SELECT sum(actual) FROM hr_expense_posting WHERE expense_id=$1",
+            &[&claim.int().unwrap()],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(actual, Decimal::ZERO);
+}
+
+/// A cancelled order keeps its cancelled draft invoice, but no longer the expense.
+async fn cancelled_order(tx: &mut Transaction, office: &Office, product: i64) {
+    let lost = office.order(tx, product).await;
+    let next = office.order(tx, product).await;
+    let claim = office.billable(tx, "Permit", 300).await;
+    let (charge, line) = office.charge(tx, &claim, &lost, product).await;
+    open(tx, &charge, "action_invoice").await.unwrap();
+    step(tx, &lost, "action_cancel").await.unwrap();
+    let refused = refusal(tx, async |tx| {
+        charge
+            .write(
+                tx,
+                RawVals::new().set_cell("order_id", Cell::Id(next.int().unwrap())),
+            )
+            .await
+    })
+    .await;
+    assert!(refused.contains("Withdraw the charge"), "{refused}");
+    open(tx, &charge, "action_withdraw").await.unwrap();
+    assert_eq!(line.cell(tx, "product_uom_qty").await.unwrap(), amount(0));
+    let (charge, line) = office.charge(tx, &claim, &next, product).await;
+    assert_eq!(line.cell(tx, "price_subtotal").await.unwrap(), amount(300));
+    assert_eq!(next.cell(tx, "amount_untaxed").await.unwrap(), amount(390));
+    open(tx, &charge, "action_withdraw").await.unwrap();
+    open(tx, &claim, "action_reverse").await.unwrap();
+}
