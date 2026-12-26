@@ -239,17 +239,22 @@ async fn owners(env: &Env, tx: &mut Transaction, ids: &[i64]) -> Result<()> {
         .await
 }
 pub(crate) fn defaults(vals: &mut RawVals) {
-    if vals.commands("repartition_line_ids").is_some() || vals.contains("repartition_line_ids") {
-        return;
-    }
+    let given = |vals: &RawVals, field| vals.commands(field).is_some() || vals.contains(field);
+    let complete = given(vals, "repartition_line_ids");
     for (field, doc) in [
         ("invoice_repartition_line_ids", "invoice"),
         ("refund_repartition_line_ids", "refund"),
     ] {
-        if vals.commands(field).is_some() || vals.contains(field) {
+        if given(vals, field) {
             continue;
         }
-        vals.insert_commands(field.into(), default_lines(doc, &RawVals::new()));
+        // an empty list keeps `default_get` from adding the default lines to a given distribution
+        let lines = if complete {
+            Vec::new()
+        } else {
+            default_lines(doc, &RawVals::new())
+        };
+        vals.insert_commands(field.into(), lines);
     }
 }
 

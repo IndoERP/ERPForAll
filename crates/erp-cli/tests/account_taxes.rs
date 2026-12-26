@@ -1483,7 +1483,7 @@ async fn copies() {
         .await
         .unwrap()
         .ids()[0];
-    let mut lines = vec![Command::clear()];
+    let mut lines = Vec::new();
     for document in ["invoice", "refund"] {
         lines.push(Command::create(line(document, "base", "100", 1)));
         for (sequence, percent) in [(2, "60"), (3, "40")] {
