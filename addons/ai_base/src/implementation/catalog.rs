@@ -366,12 +366,6 @@ pub fn coverage(addon: &str) -> Coverage {
             "Associate delivery methods with the carrier dispatch process.",
             "Prepare a test transfer for its carrier and verify the shipment status in the transfer.",
         ),
-        "stock_dropshipping" => (
-            "Drop shipping",
-            "stock.route",
-            "Configure drop-ship routes and supplier information on relevant products.",
-            "Trace a test sale through supplier purchase and direct shipment to the customer.",
-        ),
         "stock_fleet" => (
             "Fleet dispatch",
             "fleet.vehicle",
@@ -644,6 +638,8 @@ pub fn coverage(addon: &str) -> Coverage {
         ),
         // Monthly reporting projections have no independent business records or setup view.
         "account_htap" => return Coverage::Platform,
+        // It only marks transfers from a vendor to a customer; there is nothing to set up or to test.
+        "stock_dropshipping" => return Coverage::Platform,
         // Shared design tools and additional view types have no independent business workflow.
         "web" | "web_gantt" | "web_grid" | "theme_office_blue" | "report_fonts" | "ai_base"
         | "account_map" | "crm_grid" | "mass_mailing_grid" | "report_designer" | "view_editor" => {

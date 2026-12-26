@@ -2437,7 +2437,6 @@ dependencies = [
  "erp-sdk",
  "erp-testkit",
  "tokio",
- "toml 0.8.23",
 ]
 
 [[package]]
