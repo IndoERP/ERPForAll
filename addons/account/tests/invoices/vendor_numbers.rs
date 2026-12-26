@@ -36,6 +36,8 @@ async fn a_vendor_invoice_is_booked_once() {
     let vendor = b.customer;
     let contact = tx
         .env()
+        .with_company(b.company)
+        .unwrap()
         .records("res.partner")
         .unwrap()
         .create(
