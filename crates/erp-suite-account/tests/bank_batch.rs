@@ -917,6 +917,11 @@ async fn match_registered_payments() {
         try_call(&single, &mut tx, "action_post").await.unwrap();
         let wrong = transaction(&mut tx, rupiah, "1", "matched_payment_id", id).await;
         refused(&mut tx, &wrong, "exactly the amount").await;
+        let unrelated = transaction(&mut tx, rupiah, bank_amount, "matched_payment_id", id).await;
+        let partner = if outbound { b.customer } else { b.vendor };
+        let vals = RawVals::new().set_cell("partner_id", Cell::Id(partner));
+        write(&unrelated, &mut tx, vals).await.unwrap();
+        refused(&mut tx, &unrelated, "payment partner").await;
         try_call(&early, &mut tx, "action_reconcile_line")
             .await
             .unwrap();

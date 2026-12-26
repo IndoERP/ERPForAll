@@ -194,7 +194,7 @@ pub(super) async fn prepare(
                 "The bank transaction must be exactly the sum of the original open payments of the batch, in the currency of the bank journal."
             }
             Source::Payment(_) => {
-                "Choose a confirmed payment of this bank journal that is still open and has exactly the amount and direction of the bank transaction. Its outstanding account must differ from the bank account."
+                "Choose a confirmed payment of this bank journal that is still open and has exactly the amount and direction of the bank transaction. If the transaction names a partner, it must match the payment partner. Its outstanding account must differ from the bank account."
             }
         }));
     }
