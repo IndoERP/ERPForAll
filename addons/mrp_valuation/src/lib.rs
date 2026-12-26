@@ -718,6 +718,28 @@ impl CostOrder {
         )))
     }
     #[method(override)]
+    async fn _mrp_before_cancel(
+        this: &RecordSet<Production>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        let r = this.ensure_one()?.as_records();
+        let _: () = sup.call(tx, r, ()).await?;
+        if !tx
+            .query(
+                "SELECT 1 FROM mrp_cost_charge WHERE production_id=$1 LIMIT 1",
+                &[&r.int()?],
+            )
+            .await?
+            .is_empty()
+        {
+            return Err(Error::validation(
+                "Conversion charges are recorded on this order. Delete them before you cancel it. An order with a posted charge has to be produced and closed.",
+            ));
+        }
+        Ok(())
+    }
+    #[method(override)]
     async fn _mrp_before_close(
         this: &RecordSet<Production>,
         tx: &mut Transaction,

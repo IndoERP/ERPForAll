@@ -10,6 +10,10 @@ Install the **Manufacturing Suite** (`manufacturing`) for planning, production, 
 4. Under **Operations → Manufacturing Orders**, select the revision, warehouse, locations, quantity and scheduled date. Release the order to generate its operations and material requirements. Each released order retains the requirements of its revision. Planned quantities have as many decimals as the **Product Unit** precision allows, so that they can be posted in full.
 5. On **Shop Floor**, start the assigned operation, record material consumption and output, and finish each operation. Specify the lot or serial for tracked materials. Post a correction against its original transaction to retain the audit trail. The manufacturing order links to the resulting inventory and cost records.
 
+## Correct, finish or cancel an order
+
+A Manufacturing Manager stops an order that will not be made with **Cancel Order** and enters the reason. First take back everything that is posted, the outputs before the components, and pause a running operation. The open operations then leave the shop floor and the schedule, and the next plan proposes the demand again. If an outside operation has a service purchase order, cancel that first. If a batch gave no usable output, take its components back with **Unbuild**, record them as **Scrap** and cancel the order. Delete an order that is still a draft.
+
 ## Cost an order
 
 These steps need inventory accounting with a **Work in progress** account on the posting book.

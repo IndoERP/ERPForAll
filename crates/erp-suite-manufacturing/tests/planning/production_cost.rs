@@ -564,6 +564,57 @@ fn every_batch_enters_stock_at_the_cost_of_its_units() {
 }
 
 #[test]
+fn a_batch_without_yield_is_scrapped_and_its_order_cancelled() {
+    run(|| async {
+        let (_db, p, mut tx) = plant().await;
+        p.material(&mut tx, 20).await;
+        let order = p.order(&mut tx, "manual", 10).await;
+        let issue = order.consume(&mut tx, 20).await;
+        assert_eq!(p.wip_balance(&mut tx).await, 1_000_000.into());
+        order
+            .post(&mut tx, "unbuild", order.component, 20, Some(issue))
+            .await;
+        order
+            .post(&mut tx, "scrap", order.component, 20, None)
+            .await;
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+
+        let wages = p.debit_wip(&mut tx, 300_000, p.f.today).await;
+        let charge = p
+            .charge(&mut tx, &order, wages, 300_000, p.f.today)
+            .await
+            .unwrap();
+        for charged in [true, false] {
+            let cancelled = tx
+                .savepoint(async |tx| {
+                    order
+                        .record
+                        .call::<_, ()>(tx, "action_cancel", ("The glue did not set".to_owned(),))
+                        .await
+                })
+                .await;
+            if charged {
+                let refused = cancelled.unwrap_err().to_string();
+                assert!(refused.contains("Conversion charges"), "{refused}");
+                charge.unlink(&mut tx).await.unwrap();
+            } else {
+                cancelled.unwrap();
+            }
+        }
+        assert_eq!(
+            order.record.cell(&mut tx, "state").await.unwrap(),
+            text("cancel")
+        );
+        let refused = p
+            .charge(&mut tx, &order, wages, 300_000, p.f.today)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("cancelled"), "{refused}");
+    });
+}
+
+#[test]
 fn output_received_again_after_rework_or_unbuild_keeps_its_cost() {
     run(|| async {
         let (_db, p, mut tx) = plant().await;

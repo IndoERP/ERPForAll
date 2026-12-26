@@ -1074,3 +1074,144 @@ fn an_order_plans_quantities_that_can_be_posted_in_full() {
         assert_eq!(plant.on_hand(&mut tx, plant.output).await, 100.into());
     });
 }
+
+#[test]
+fn a_released_order_that_will_not_be_made_is_cancelled_once_its_postings_are_reversed() {
+    common::run(|| async {
+        let plant = plant().await;
+        let mut tx = plant.begin().await;
+        let [syrup, _] = plant.inputs;
+        let center = create(
+            &mut tx,
+            "mrp.workcenter",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Filling line".into()))
+                .set_cell("company_id", Cell::Id(plant.company)),
+        )
+        .await;
+        let idle = center.cell(&mut tx, "dashboard_card").await.unwrap();
+        let bom = plant
+            .bill(
+                &mut tx,
+                1,
+                &[(syrup, "2", "variable", "manual")],
+                Some(&center),
+            )
+            .await;
+        let order = plant.draft(&mut tx, &bom, "10").await;
+        let refused = refusal(&mut tx, &order, "action_cancel", Some("No demand")).await;
+        assert!(refused.contains("Delete the draft"), "{refused}");
+        order
+            .call::<(), ()>(&mut tx, "action_release", ())
+            .await
+            .unwrap();
+        let work = order.related(&mut tx, "workorder_ids").await.unwrap();
+        let day = |day| Cell::DateTime(Date::from_ymd(2026, 1, day).unwrap().at_midnight());
+        work.write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("planned_start", day(5))
+                .set_cell("planned_end", day(6)),
+        )
+        .await
+        .unwrap();
+        assert_ne!(center.cell(&mut tx, "dashboard_card").await.unwrap(), idle);
+
+        // Material that was issued by mistake has to come back before the order can stop.
+        let issue = post(&mut tx, &order, "consume", syrup, "20", None, None)
+            .await
+            .unwrap();
+        work.call::<(), ()>(&mut tx, "action_start", ())
+            .await
+            .unwrap();
+        let refused = refusal(&mut tx, &order, "action_cancel", Some("No demand")).await;
+        assert!(refused.contains("Unbuild"), "{refused}");
+        post(
+            &mut tx,
+            &order,
+            "unbuild",
+            syrup,
+            "20",
+            Some(issue),
+            Some("No demand"),
+        )
+        .await
+        .unwrap();
+        let refused = refusal(&mut tx, &order, "action_cancel", Some("No demand")).await;
+        assert!(refused.contains("Pause"), "{refused}");
+        work.call::<(), ()>(&mut tx, "action_pause", ())
+            .await
+            .unwrap();
+        let refused = refusal(&mut tx, &order, "action_cancel", Some("  ")).await;
+        assert!(refused.contains("reason"), "{refused}");
+        let line = material(&mut tx, &order, syrup).await.int().unwrap();
+        create(
+            &mut tx,
+            "mrp.event",
+            RawVals::new()
+                .set_cell("production_id", Cell::Id(order.int().unwrap()))
+                .set_cell("material_id", Cell::Id(line)),
+        )
+        .await;
+
+        // A second click changes nothing.
+        for _ in 0..2 {
+            order
+                .call::<_, ()>(&mut tx, "action_cancel", ("No demand".to_owned(),))
+                .await
+                .unwrap();
+        }
+        assert_eq!(state(&mut tx, &order).await, "cancel");
+        assert_eq!(
+            order.cell(&mut tx, "cancel_reason").await.unwrap(),
+            Cell::Str("No demand".into())
+        );
+        assert_eq!(
+            order.cell(&mut tx, "availability").await.unwrap(),
+            Cell::Str("Cancelled".into())
+        );
+        assert_eq!(state(&mut tx, &work).await, "cancel");
+        for field in ["planned_start", "planned_end", "started_at"] {
+            assert_eq!(work.cell(&mut tx, field).await.unwrap(), Cell::Null);
+        }
+        assert_eq!(center.cell(&mut tx, "dashboard_card").await.unwrap(), idle);
+        // The issue and its reversal stay as evidence, the draft is gone.
+        assert_eq!(order.related(&mut tx, "event_ids").await.unwrap().len(), 2);
+        assert_eq!(plant.on_hand(&mut tx, syrup).await, 100.into());
+
+        for (kind, product) in [("consume", syrup), ("produce", plant.output)] {
+            let refused = post(&mut tx, &order, kind, product, "1", None, None)
+                .await
+                .unwrap_err();
+            assert!(refused.to_string().contains("open"), "{refused}");
+        }
+        for (records, method) in [
+            (&work, "action_start"),
+            (&order, "action_close"),
+            (&order, "action_release"),
+        ] {
+            let before = state(&mut tx, records).await;
+            let _ = tx
+                .savepoint(async |tx| records.call::<(), ()>(tx, method, ()).await)
+                .await;
+            assert_eq!(state(&mut tx, records).await, before, "{method}");
+        }
+        let refused = refusal(&mut tx, &order, "action_cancel", Some("Other reason")).await;
+        assert!(refused.contains("already cancelled"), "{refused}");
+        let env = tx.env();
+        for model in ["mrp.production", "mrp.workorder"] {
+            erp_addon_web::metadata_test_support::test_get_views(
+                &env,
+                &mut tx,
+                model,
+                vec![erp_fields::Value::list([
+                    erp_fields::Value::False,
+                    erp_fields::Value::str("form"),
+                ])],
+                32 * 1024 * 1024,
+            )
+            .await
+            .unwrap();
+        }
+    });
+}

@@ -203,6 +203,20 @@ async fn confirmed(s: &Setup, tx: &mut Transaction) -> Result<i64> {
     }
     Ok(id)
 }
+/// New vendor documents need an order that is still being made.
+async fn open_order(work: &Records, tx: &mut Transaction) -> Result<Records> {
+    let order = work.related(tx, "production_id").await?;
+    let state = order.cell(tx, "state").await?;
+    if ["closed", "cancel"]
+        .map(|s| Cell::Str(s.into()))
+        .contains(&state)
+    {
+        return Err(Error::validation(
+            "The production order is closed or cancelled.",
+        ));
+    }
+    Ok(order)
+}
 async fn vendor(r: &Records, tx: &mut Transaction) -> Result<bool> {
     Ok(!tx.query("SELECT 1 FROM mrp_workorder w JOIN mrp_routing_operation op ON op.id=w.operation_id WHERE w.id=$1 AND op.mrp_vendor_id IS NOT NULL",&[&r.int()?]).await?.is_empty())
 }
@@ -247,11 +261,7 @@ impl VendorWork {
             .with_company(s.company)?
             .with_context_replaced(erp_sdk::Context::new().with_company_id(s.company));
         r.check_access(tx, Operation::Write).await?;
-        let origin = r
-            .related(tx, "production_id")
-            .await?
-            .cell(tx, "name")
-            .await?;
+        let origin = open_order(r, tx).await?.cell(tx, "name").await?;
         let doc = company_env
             .records("purchase.order")?
             .create(
@@ -358,6 +368,24 @@ struct VendorOrder {}
 #[methods(Production, addon = "mrp_subcontracting")]
 impl VendorOrder {
     #[method(override)]
+    async fn _mrp_before_cancel(
+        this: &RecordSet<Production>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        let r = this.ensure_one()?.as_records();
+        let (): () = sup.call(tx, r, ()).await?;
+        let open=tx.query("SELECT p.name FROM mrp_workorder w JOIN purchase_order_line l ON l.id=w.mrp_service_line_id
+            JOIN purchase_order p ON p.id=l.order_id WHERE w.production_id=$1 AND p.state<>'cancel' ORDER BY w.id LIMIT 1",&[&r.int()?]).await?;
+        if let Some(row) = open.first() {
+            return Err(Error::validation(format!(
+                "Cancel the service purchase order {} before you cancel this production order.",
+                row.try_get::<_, &str>(0).map_err(db)?
+            )));
+        }
+        Ok(())
+    }
+    #[method(override)]
     async fn _mrp_before_close(
         this: &RecordSet<Production>,
         tx: &mut Transaction,
@@ -424,11 +452,8 @@ impl Transfer {
                 .await?;
             return Ok(form("stock.picking", "Vendor inventory transfer", picking));
         }
+        let order = open_order(&work, tx).await?;
         confirmed(&s, tx).await?;
-        let order = work.related(tx, "production_id").await?;
-        if order.cell(tx, "state").await? == Cell::Str("closed".into()) {
-            return Err(Error::validation("The production order is closed."));
-        }
         let item = r.related(tx, "product_id").await?;
         let product = item.int()?;
         let Cell::Str(kind) = r.cell(tx, "kind").await? else {
@@ -571,7 +596,10 @@ impl VendorCompletion {
         let r = this.as_records();
         let _: () = sup.call(tx, r, ()).await?;
         let rows=tx.query("WITH RECURSIVE parents(id) AS (SELECT move_id FROM stock_move_line WHERE id=ANY($1) UNION SELECT a FROM parents p JOIN stock_move m ON m.id=p.id CROSS JOIN LATERAL unnest(ARRAY[m.backorder_root_move_id,m.origin_returned_move_id]) AS ancestor(a) WHERE a IS NOT NULL)
-            SELECT DISTINCT v.workorder_id FROM parents p JOIN mrp_vendor_transfer v ON v.move_id=p.id ORDER BY v.workorder_id",&[&r.ids()]).await?;
+            SELECT DISTINCT v.workorder_id FROM parents p JOIN mrp_vendor_transfer v ON v.move_id=p.id
+            JOIN mrp_workorder w ON w.id=v.workorder_id JOIN mrp_production o ON o.id=w.production_id
+            WHERE o.state<>'cancel' ORDER BY v.workorder_id",&[&r.ids()]).await?;
+        // The goods of a cancelled order may still come back, but it buys no service any more.
         for row in rows {
             let work = r
                 .env()

@@ -55,8 +55,8 @@
     <field name="inherit_id" ref="mrp.workorder_form" />
     <field name="arch" type="xml">
       <xpath expr="//header" position="inside">
-        <button type="object" name="action_vendor_po" string="Service purchase order" invisible="not mrp_vendor_id" groups="purchase.group_purchase_user" />
-        <button type="object" name="action_vendor_transfer" string="Vendor movement" invisible="not mrp_vendor_id" groups="stock.group_stock_user" />
+        <button type="object" name="action_vendor_po" string="Service purchase order" invisible="not mrp_vendor_id or (state == 'cancel' and not mrp_service_line_id)" groups="purchase.group_purchase_user" />
+        <button type="object" name="action_vendor_transfer" string="Vendor movement" invisible="not mrp_vendor_id or state == 'cancel'" groups="stock.group_stock_user" />
       </xpath>
       <xpath expr="//sheet" position="inside">
         <field name="mrp_vendor_id" invisible="1" />

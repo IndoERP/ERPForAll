@@ -209,6 +209,8 @@ pub struct Production {
     pub availability: Option<Arc<str>>,
     #[field(text, string = "Short close reason", readonly = true, copy = false)]
     pub short_close_reason: Option<Arc<str>>,
+    #[field(text, string = "Cancellation reason", readonly = true, copy = false)]
+    pub cancel_reason: Option<Arc<str>>,
     #[field(
         char,
         string = "Reference",
@@ -274,7 +276,7 @@ pub struct Production {
     pub produced_qty: Decimal,
     #[field(datetime, string = "Scheduled Start")]
     pub scheduled_date: Option<DateTime>,
-    #[field(selection, selection=[("draft","Draft"),("released","Released"),("progress","In progress"),("produced","Produced"),("closed","Closed")], required=true, default="draft", readonly=true)]
+    #[field(selection, selection=[("draft","Draft"),("released","Released"),("progress","In progress"),("produced","Produced"),("closed","Closed"),("cancel","Cancelled")], required=true, default="draft", readonly=true)]
     pub state: Option<Arc<str>>,
     #[field(
         one2many,
@@ -369,7 +371,7 @@ pub struct Workorder {
     pub planned_start: Option<DateTime>,
     #[field(datetime, string = "Scheduled Finish")]
     pub planned_end: Option<DateTime>,
-    #[field(selection, selection=[("ready","Ready"),("running","Running"),("paused","Paused"),("done","Done")], required=true, default="ready", readonly=true)]
+    #[field(selection, selection=[("ready","Ready"),("running","Running"),("paused","Paused"),("done","Done"),("cancel","Cancelled")], required=true, default="ready", readonly=true)]
     pub state: Option<Arc<str>>,
     #[field(datetime, string = "Timer started")]
     pub started_at: Option<DateTime>,
