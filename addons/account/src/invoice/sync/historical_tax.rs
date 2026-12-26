@@ -66,7 +66,7 @@ pub(super) fn verify_original_keys<'a>(
         }
     }
     let mut generated = BTreeMap::new();
-    for ((rep, account, allocation, _), group) in std::mem::take(computed) {
+    for ((rep, account, allocation, _, _), group) in std::mem::take(computed) {
         if !group.0.is_zero() {
             generated
                 .entry((rep, allocation))
@@ -90,7 +90,7 @@ pub(super) fn verify_original_keys<'a>(
             if amount != direction_sign(&invoice.move_type) * group.0 {
                 return Err(differs());
             }
-            computed.insert((rep, account, allocation.clone(), asset), group);
+            computed.insert((rep, account, allocation.clone(), asset, None), group);
         }
     }
     if !original.is_empty() {

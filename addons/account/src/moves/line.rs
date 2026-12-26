@@ -401,6 +401,19 @@ pub struct AccountMoveLine {
         string = "Originator Tax Distribution Line"
     )]
     pub tax_repartition_line_id: Option<RecId>,
+    /// Vendor bill line that generated this inventory tax. Keep its tax separate
+    /// until posting can distinguish cleared stock from purchases left in expense.
+    #[field(
+        many2one,
+        comodel = "account.move.line",
+        check_company = true,
+        ondelete = "set null",
+        index = "btree_not_null",
+        readonly = true,
+        copy = false,
+        string = "Inventory Tax Base Line"
+    )]
+    pub stock_tax_base_line_id: Option<RecId>,
     /// The tax of a tax line, from its repartition line.
     #[field(
         many2one,
@@ -1295,6 +1308,7 @@ impl AccountMoveLine {
                 "move_id",
                 "parent_state",
                 "analytic_reversal_line_id",
+                "stock_tax_base_line_id",
                 "advance_exchange_source_id",
                 "dimension_set_id",
                 "bill_source_line_id",
@@ -1325,6 +1339,9 @@ impl AccountMoveLine {
             clear_replaced_allocation(vals);
             refuse_line_inputs(vals)?;
             refuse_tax_rate(&env, vals)?;
+            if vals.contains("stock_tax_base_line_id") && !env.su() {
+                return Err(Error::access("Only the invoice calculation can set the inventory tax source."));
+            }
             if let Some(id) = id_cell(vals.get("move_id"), "move_id")? {
                 move_ids.push(id);
                 if matches!(vals.get("is_storno"), Some(Cell::Bool(true))) {
@@ -1427,6 +1444,9 @@ impl AccountMoveLine {
         }
         clear_replaced_allocation(&mut vals);
         refuse_line_inputs(&vals)?;
+        if vals.contains("stock_tax_base_line_id") {
+            return Err(Error::access("Only the invoice calculation can set the inventory tax source."));
+        }
         let env = this.env().clone();
         // a new product on an invoice line takes that product's taxes unless the write gives some
         if matches!(vals.get("product_id"), Some(Cell::Id(_)))

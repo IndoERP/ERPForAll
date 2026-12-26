@@ -560,7 +560,9 @@ async fn purchase_amount(
             "A perpetual supplier receipt needs a priced purchase order. Install the Purchase Stock bridge.",
         ));
     }
-    let rows=tx.query("SELECT l.id,l.price_subtotal,l.product_uom_qty,o.currency_rate,o.currency_id=c.currency_id,o.currency_id,cur.rounding
+    // Use the purchase tax calculation, including its currency rounding. Older
+    // orders have no opted-in tax and keep their original receipt basis.
+    let rows=tx.query("SELECT l.id,l.price_subtotal+COALESCE(l.price_inventory_tax,0),l.product_uom_qty,o.currency_rate,o.currency_id=c.currency_id,o.currency_id,cur.rounding
         FROM stock_move m JOIN purchase_stock_receipt_move_link k ON k.move_id=COALESCE(m.backorder_root_move_id,m.id) AND k.company_id=m.company_id
         JOIN purchase_order_line l ON l.id=k.purchase_line_id AND l.company_id=k.company_id AND l.product_id=m.product_id
         JOIN purchase_order o ON o.id=l.order_id AND o.company_id=l.company_id JOIN res_company c ON c.id=o.company_id JOIN res_currency cur ON cur.id=o.currency_id WHERE m.id=$1 AND m.company_id=$2 AND o.state IN ('purchase','done')",&[&m.movement,&m.company]).await?;

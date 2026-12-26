@@ -168,6 +168,7 @@ struct Line {
     analytic: Option<i64>,
     distribution: Option<Arc<erp_sdk::serde_json::Value>>,
     asset: Option<i64>,
+    stock_tax_base: Option<i64>,
     currency: Option<i64>,
     amount_currency: Decimal,
     balance: Decimal,
@@ -180,9 +181,9 @@ struct Line {
 }
 
 type Allocation = Vec<(Vec<i64>, Decimal)>;
-/// Repartition, account, analytic allocation, and the project under construction whose cost the
-/// tax is part of.
-type InvoiceTaxKey = (i64, i64, Allocation, Option<i64>);
+/// Repartition, account, analytic allocation, project and (for a tax included
+/// in inventory cost) the source bill line whose clearing account it follows.
+type InvoiceTaxKey = (i64, i64, Allocation, Option<i64>, Option<i64>);
 
 impl Line {
     fn allocation(&self) -> Result<Allocation> {
@@ -505,6 +506,7 @@ async fn load_lines(tx: &mut Transaction, env: &Env, invoices: &[Invoice]) -> Re
         "analytic_account_id",
         "analytic_distribution",
         "asset_id",
+        "stock_tax_base_line_id",
         "currency_id",
         "amount_currency",
         "balance",
@@ -556,6 +558,7 @@ async fn load_lines(tx: &mut Transaction, env: &Env, invoices: &[Invoice]) -> Re
                 }
             },
             asset: id(cell("asset_id", i)?, "asset_id")?,
+            stock_tax_base: id(cell("stock_tax_base_line_id", i)?, "stock_tax_base_line_id")?,
             currency: id(cell("currency_id", i)?, "currency_id")?,
             amount_currency: amount(cell("amount_currency", i)?, "amount_currency")?,
             balance: amount(cell("balance", i)?, "balance")?,
@@ -858,6 +861,7 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
         .flat_map(|l| l.taxes.iter().copied())
         .collect();
     let (taxes, repartitions, analytic_taxes) = load_taxes(tx, env, &tax_ids).await?;
+    let inventory_taxes = crate::tax::inventory_taxes(env, tx, &tax_ids).await?;
     // The issued tax checks share the already loaded tax definitions across the batch.
     let issued_repartitions: BTreeMap<_, _> =
         if invoices.iter().any(|invoice| invoice.issued_tax.is_some()) {
@@ -878,6 +882,7 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
     .await?;
     let items = unchecked(&env.records("account.move.line")?);
     let mut creates = Vec::new();
+    let mut inventory_creates = Vec::new();
     let mut deletes = Vec::new();
     let mut totals = Vec::with_capacity(invoices.len());
     for invoice in &invoices {
@@ -898,7 +903,7 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
         for line in own.iter().copied().filter(|l| l.kind.as_ref() == "tax") {
             if let (Some(rep), Some(account)) = (line.repartition, line.account) {
                 existing_taxes
-                    .entry((rep, account, line.allocation()?, line.asset))
+                    .entry((rep, account, line.allocation()?, line.asset, line.stock_tax_base))
                     .or_insert(line);
             }
         }
@@ -969,6 +974,10 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                         },
                         // tax on the project's own account is cost of the project
                         line.asset.filter(|_| account == base_account),
+                        (invoice.issued_tax.is_none()
+                            && matches!(invoice.move_type.as_ref(), "in_invoice" | "in_refund" | "in_receipt")
+                            && inventory_taxes.contains(&tax.tax_id))
+                            .then_some(line.id),
                     );
                     own_rates.add(invoice, &key, part, own_shares.get(&rep.id))?;
                     let slot = by_key
@@ -1040,12 +1049,10 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
             continue;
         }
         own_rates.give_back(invoice, &increments)?;
-        // Repartition, account, effective analytic allocation and project identify generated tax
-        // items.
         let mut tax_total = Decimal::ZERO;
         let mut kept = BTreeSet::new();
         for (key, (amount, label, dimension_source)) in &by_key {
-            let (rep, account, _, asset) = key;
+            let (rep, account, _, asset, stock_tax_base) = key;
             let own = own_rates.item(invoice, key);
             if amount.is_zero() && own.as_ref().is_none_or(tax_rate::OwnRate::is_zero) {
                 continue;
@@ -1083,7 +1090,7 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                     }
                 }
                 None => {
-                    let vals = RawVals::new()
+                    let mut vals = RawVals::new()
                         .set_cell(
                             "analytic_account_id",
                             dimension_source
@@ -1104,8 +1111,12 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                         .set_cell("tax_repartition_line_id", Cell::Id(*rep))
                         .set_cell("partner_id", ledger_partner.map_or(Cell::Null, Cell::Id))
                         .set_cell("amount_currency", Cell::Decimal(amount_currency));
+                    if let Some(source) = stock_tax_base {
+                        vals.insert("stock_tax_base_line_id".into(), Cell::Id(*source));
+                    }
                     match own {
                         Some(own) => own_rates.create(&own, vals, amount_currency),
+                        None if stock_tax_base.is_some() => inventory_creates.push(vals),
                         None => creates.push(vals),
                     }
                 }
@@ -1126,6 +1137,10 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
     }
     if !creates.is_empty() {
         items.create(tx, std::mem::take(&mut creates)).await?;
+    }
+    if !inventory_creates.is_empty() {
+        // The source is system-managed, as on tax items with their own exchange rate.
+        items.sudo(true).create(tx, inventory_creates).await?;
     }
     own_rates
         .book(tx, env, &invoices, &lines, &reconverted)

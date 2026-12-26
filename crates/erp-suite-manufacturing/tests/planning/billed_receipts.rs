@@ -1199,3 +1199,6 @@ fn goods_brought_back_to_another_warehouse_enter_it_at_their_original_cost() {
         .await;
     });
 }
+
+#[path = "inventory_tax.rs"]
+mod inventory_tax;

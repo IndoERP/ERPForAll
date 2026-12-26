@@ -116,6 +116,15 @@ pub struct AccountTax {
         help = "Documents in another currency book this tax at the rate of the document, or at the rate of type Tax that is valid on the tax date."
     )]
     pub exchange_rate: Option<Arc<str>>,
+    /// Include the full non-recoverable tax when valuing purchased stock.
+    #[field(
+        boolean,
+        default = false,
+        tracking = true,
+        string = "Include in Inventory Cost",
+        help = "For a fully non-recoverable purchase tax. With perpetual posting, include it in the receipt cost and clear it with the goods on the vendor bill. Do not add it again as a landed cost."
+    )]
+    pub capitalize_stock_tax: bool,
     /// Propagate analytic information to tax lines.
     #[field(boolean)]
     pub analytic: bool,
@@ -277,6 +286,20 @@ impl AccountTax {
             }
         }
         let guard = lifecycle::Guard::enter(tx, &records.ids()).await?;
+        // The purchase bridge counts orders here, including receipts awaiting a bill.
+        // Their frozen receipt costs and the later credits must use the same tax policy.
+        if let Some(value) = vals.get("capitalize_stock_tax") {
+            let include = matches!(value, Cell::Bool(true));
+            let flags = records.cells(tx, "capitalize_stock_tax").await?;
+            let used: Vec<bool> = records.call(tx, "_is_used", ()).await?;
+            if flags.into_iter().zip(used).any(|(old, used)| {
+                used && matches!(old, Cell::Bool(true)) != include
+            }) {
+                return Err(Error::validation(
+                    "The inventory cost setting of a tax in use cannot change. Duplicate the tax for new purchases.",
+                ));
+            }
+        }
         let mut proposed = vals;
         // a new company moves only the derived root; country and tax group stay as they are
         if proposed.contains("company_id") {
@@ -506,6 +529,26 @@ impl AccountTax {
         }
         Ok(OnchangeResult::none())
     }
+}
+
+/// The taxes selected for inventory cost, shared by purchase orders and vendor bills.
+///
+/// # Errors
+///
+/// Returns the access or read error of the selected taxes.
+pub async fn inventory_taxes(
+    env: &Env,
+    tx: &mut Transaction,
+    ids: &BTreeSet<i64>,
+) -> Result<BTreeSet<i64>> {
+    if ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let taxes = env.records("account.tax")?.browse(ids.iter().copied())?;
+    let flags = taxes.cells(tx, "capitalize_stock_tax").await?;
+    Ok(taxes.ids().into_iter().zip(flags)
+        .filter_map(|(id, flag)| matches!(flag, Cell::Bool(true)).then_some(id))
+        .collect())
 }
 
 /// Which of `taxes` meet `condition`, SQL on the tax `t`, for an implementation of `_is_used`.

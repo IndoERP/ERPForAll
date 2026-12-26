@@ -38,9 +38,10 @@ pub async fn drop_replaced_taxes(
 
 /// Fields only this module writes: the amounts, the quantities in the product unit, the vendor
 /// price the line was priced from, and the billed quantities with their private bill links.
-pub(crate) const COMPUTED: [&str; 11] = [
+pub(crate) const COMPUTED: [&str; 12] = [
     "price_subtotal",
     "price_tax",
+    "price_inventory_tax",
     "price_total",
     "product_uom_qty",
     "selected_seller_id",
@@ -244,6 +245,15 @@ pub struct PurchaseOrderLine {
         string = "Tax"
     )]
     pub price_tax: Decimal,
+    /// Portion of the line tax included in the cost of stock receipts.
+    #[field(
+        monetary,
+        currency_field = "currency_id",
+        readonly = true,
+        copy = false,
+        string = "Tax Included in Inventory Cost"
+    )]
+    pub price_inventory_tax: Decimal,
     /// Amount with taxes, in the order currency.
     #[field(
         monetary,
@@ -2090,6 +2100,7 @@ async fn sync_lines(tx: &mut Transaction, env: &Env, lines: &Records) -> Result<
         }
     }
     let defs = load_taxes(tx, &sudo, &tax_ids).await?;
+    let inventory_taxes = erp_addon_account::tax::inventory_taxes(&sudo, tx, &tax_ids).await?;
     let currency_ids: Vec<RecId> = currencies
         .iter()
         .filter_map(|c| RecId::from_real(*c))
@@ -2129,6 +2140,9 @@ async fn sync_lines(tx: &mut Transaction, env: &Env, lines: &Records) -> Result<
             .total_included
             .checked_sub(result.total_excluded)
             .ok_or_else(out_of_range)?;
+        let inventory_tax = result.taxes.iter()
+            .filter(|part| inventory_taxes.contains(&part.tax_id))
+            .try_fold(Decimal::ZERO, |sum, part| sum.checked_add(part.amount).ok_or_else(out_of_range))?;
         let in_product_unit = product_quantity(
             tx,
             &sudo,
@@ -2145,6 +2159,7 @@ async fn sync_lines(tx: &mut Transaction, env: &Env, lines: &Records) -> Result<
                 RawVals::new()
                     .set_cell("price_subtotal", Cell::Decimal(result.total_excluded))
                     .set_cell("price_tax", Cell::Decimal(tax))
+                    .set_cell("price_inventory_tax", Cell::Decimal(inventory_tax))
                     .set_cell("price_total", Cell::Decimal(result.total_included))
                     .set_cell("product_uom_qty", Cell::Decimal(in_product_unit)),
             )
