@@ -140,11 +140,14 @@ fn partners_and_refusals() {
         doc(1, "out_invoice", "100", 4),
         doc(2, "out_refund", "100", 4),
     ];
+    let settled = plan(&even, true, d("0"), d("0"), None).unwrap();
+    assert_eq!((settled.len(), settled[0].amount), (1, d("0")));
+    assert_eq!(settled[0].documents, [1, 2]);
     assert!(
-        plan(&even, true, d("0"), d("0"), None)
+        plan(&even, true, d("5"), d("0"), None)
             .unwrap_err()
             .message()
-            .contains("offset each other")
+            .contains("Set the amount to zero")
     );
     let mixed = [
         doc(1, "out_invoice", "100", 4),

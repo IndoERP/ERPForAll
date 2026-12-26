@@ -114,12 +114,12 @@ come from a read-only `#[compute(candidate, ...)]`: that only keeps such a creat
 currency. The documents are linked after the INSERT, so the company and currency arrive with the recompute that
 follows the link, and that recompute keeps what the row already holds: the entered amount and memo on the first
 computation, the chosen journal, and the chosen method line while it is a line of that journal and direction. It cannot
-tell a typed zero or an emptied bank account from no value, so `create` writes both again; Pay refuses the zero.
+tell a typed zero or an emptied bank account from no value, so `create` writes both again; Pay refuses the zero while something is due.
 
 `action_create_payments()` asks the write right on the dialog row and locks it, reads the documents after the caller's
 read check, refuses by name what cannot be paid together (not an invoice, bill or credit note; not confirmed; blocked;
 nothing left to pay; documents in different currencies; an amount due on several receivable or payable accounts; several
-companies; customer and vendor documents mixed; documents that cancel each other out; an amount of zero or less; an
+companies; customer and vendor documents mixed; an amount of zero or less while something is due; an
 amount due that changed since the dialog opened; a changed amount when several payments would be made; a journal of
 neither the documents' company nor one of its parents; a payment method of the other direction), then creates the
 payments in the documents' company, each with the chosen method line, through `account.payment.create` with the caller's
@@ -130,7 +130,8 @@ name only one account, else they get a payment of their own, and credit notes lo
 `group_payment` there is one payment per document for its own amount due. When there is one payment it carries the
 entered amount and bank account. When that is less than the amount due, **Mark as fully paid** posts the rest to the
 chosen account, in the first miscellaneous journal of the documents' company or its nearest parent, and matches that
-entry too. The dialog row is deleted with the registration, so a second call finds it gone (`Missing`) and registers
+entry too. A group whose documents offset each other exactly gets no payment: its open items are matched with each
+other, and a journal is not needed when every group does. The dialog row is deleted with the registration, so a second call finds it gone (`Missing`) and registers
 nothing. The dialog closes with a notification naming the payments.
 
 Documents in a foreign currency are paid in that currency. The payment and the write-off are converted at the rate that

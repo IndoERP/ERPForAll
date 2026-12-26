@@ -243,6 +243,80 @@ async fn grouped_body() {
     db.cleanup().await.unwrap();
 }
 
+/// A bill and a refund of the same amount settle each other: nothing is paid. Together with another
+/// vendor's bill only that one gets a payment, to its own bank account.
+#[test]
+fn documents_that_offset_each_other_are_settled_without_a_payment() {
+    big_stack(offset_body);
+}
+
+async fn offset_body() {
+    let (db, orm) = install().await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let company = main_company(&mut tx).await;
+    tx.commit().await.unwrap();
+    periods(&orm, company).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let b = books(&mut tx, company).await;
+    let day = d(2024, 1, 10);
+    let pair = async |tx: &mut Transaction| {
+        let bill = posted_invoice(tx, &b, "in_invoice", b.vendor, "250", day).await;
+        let refund = posted_invoice(tx, &b, "in_refund", b.vendor, "250", day).await;
+        (bill, refund)
+    };
+    let settled = async |tx: &mut Transaction, bill: &Records, refund: &Records| {
+        for document in [bill, refund] {
+            assert_eq!(decimal(document, tx, "amount_residual").await, num("0"));
+        }
+        assert_eq!(string(bill, tx, "payment_state").await, "reversed");
+        assert_eq!(string(refund, tx, "payment_state").await, "paid");
+    };
+    // no journal is needed: the books have no bank yet
+    let (bill, refund) = pair(&mut tx).await;
+    let both = dialog(&mut tx, company, &[&bill, &refund], RawVals::new()).await;
+    assert_eq!(decimal(&both, &mut tx, "amount_due").await, num("0"));
+    let done = pay(&both, &mut tx).await.unwrap();
+    let message = done["params"]["message"].as_str().unwrap();
+    assert!(message.contains("settle each other"), "{message}");
+    settled(&mut tx, &bill, &refund).await;
+    assert!(all_payments(&mut tx, company).await.is_empty());
+
+    bank_journal(&mut tx, company, "BNKO").await;
+    let (bill, refund) = pair(&mut tx).await;
+    let other = partner(&mut tx, "Another vendor").await;
+    let account = tx
+        .env()
+        .records("res.partner.bank")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("account_number", text("110-220-330"))
+                    .set_cell("partner_id", Cell::Id(other)),
+            ],
+        )
+        .await
+        .unwrap()
+        .ids()[0];
+    let vals = RawVals::new().set_cell("partner_bank_id", Cell::Id(account));
+    let due = posted_document(&mut tx, &b, "in_invoice", other, "70", day, vals).await;
+    let all = dialog(&mut tx, company, &[&bill, &refund, &due], RawVals::new()).await;
+    pay(&all, &mut tx).await.unwrap();
+    settled(&mut tx, &bill, &refund).await;
+    assert_eq!(string(&due, &mut tx, "payment_state").await, "paid");
+    let made = all_payments(&mut tx, company).await;
+    assert_eq!(made.len(), 1);
+    assert_eq!(decimal(&made, &mut tx, "amount").await, num("70"));
+    assert_eq!(
+        made.cell(&mut tx, "partner_bank_id").await.unwrap(),
+        Cell::Id(account)
+    );
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
 /// An invoice to the billing contact of a customer, its payment and a bank receipt from that contact
 /// are all items of the customer, also after an upgrade from the version that split them.
 #[test]
