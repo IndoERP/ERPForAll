@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use erp_sdk::{Operation, prelude::*};
 
-use crate::{count::CountScope, db_err, scope::require_read};
+use crate::{count::CountScope, db_err, keeps_expiration, scope::require_read};
 
 /// Picking is locked before the session on every operation touching both documents.
 pub(super) async fn lock_for_session(tx: &mut Transaction, session: i64) -> Result<()> {
@@ -60,6 +60,7 @@ pub(super) struct Scan<'a> {
     pub scope: CountScope,
     pub quantity: Decimal,
     pub lot_name: Option<&'a str>,
+    pub expiration: Option<DateTime>,
 }
 
 fn scanned_quantity(
@@ -81,6 +82,34 @@ fn scanned_quantity(
         ));
     }
     Ok(next)
+}
+
+/// A lot that arrives gets the expiration date of its label. Goods in stock keep that of their lot.
+async fn note_expiration(tx: &mut Transaction, line: &Records, date: DateTime) -> Result<()> {
+    let env = line.env();
+    if !keeps_expiration(env, "stock.move.line") {
+        return Ok(());
+    }
+    let source = line.related(tx, "location_id").await?;
+    if matches!(source.cell(tx, "usage").await?, Cell::Str(usage) if matches!(usage.as_ref(), "internal" | "transit"))
+    {
+        return Ok(());
+    }
+    let label = Date::context_today_at(env.tz(), date)?;
+    if let Cell::DateTime(known) = line.cell(tx, "expiration_date").await? {
+        let known = Date::context_today_at(env.tz(), known)?;
+        if known == label {
+            return Ok(());
+        }
+        return Err(Error::user(format!(
+            "This label expires on {label}, but the same lot on this transfer expires on {known}. Check the lot number and the date on the goods.",
+        )));
+    }
+    line.write(
+        tx,
+        RawVals::new().set_cell("expiration_date", Cell::DateTime(date)),
+    )
+    .await
 }
 
 pub(super) async fn stage(
@@ -167,9 +196,8 @@ pub(super) async fn stage(
         }
     }
     let line_model = env.records("stock.move.line")?;
-    let effective_dst;
     let move_id: i64;
-    if let Some(line) = lines.first() {
+    let staged = if let Some(line) = lines.first() {
         let id: i64 = line.try_get(0).map_err(db_err)?;
         let prev = line.try_get(4).map_err(db_err)?;
         let picked = line.try_get(5).map_err(db_err)?;
@@ -184,7 +212,7 @@ pub(super) async fn stage(
             values.insert("location_dest_id".into(), Cell::Id(loc));
         }
         rec.write(tx, values).await?;
-        effective_dst = rec.related(tx, "location_dest_id").await?.int()?;
+        rec
     } else {
         if !tx
             .query(
@@ -244,9 +272,12 @@ pub(super) async fn stage(
             values.insert("lot_name".into(), Cell::Str(name.into()));
         }
         scan.scope.add_to(&mut values);
-        let line = line_model.create(tx, vec![values]).await?;
-        effective_dst = line.related(tx, "location_dest_id").await?.int()?;
+        line_model.create(tx, vec![values]).await?
+    };
+    if let Some(date) = scan.expiration {
+        note_expiration(tx, &staged, date).await?;
     }
+    let destination = staged.related(tx, "location_dest_id").await?.int()?;
     tx.flush().await?;
     let rows=tx.query("SELECT m.product_qty, COALESCE(sum(l.quantity_product_uom) FILTER (WHERE l.picked AND l.membership='open' AND l.active),0)
         FROM stock_move m LEFT JOIN stock_move_line l ON l.move_id=m.id WHERE m.id=$1 GROUP BY m.id",&[&move_id]).await?;
@@ -256,7 +287,7 @@ pub(super) async fn stage(
     let required: Decimal = stats.try_get(0).map_err(db_err)?;
     let scanned: Decimal = stats.try_get(1).map_err(db_err)?;
     Ok((
-        effective_dst,
+        destination,
         format!(
             "Scanned {scanned} of {required} · {} remaining.",
             (required - scanned).max(Decimal::ZERO)

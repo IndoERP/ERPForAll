@@ -9,7 +9,7 @@
 mod common;
 use common::{ensure_admin, installed, policy_orm, xid};
 use erp_addon_stock::{QuantChange, QuantKey, apply_quant_changes};
-use erp_fields::{Cell, Decimal, Value};
+use erp_fields::{Cell, Date, DateTime, Decimal, Value};
 use erp_orm::{RawVals, Records, SUPERUSER_ID, Transaction, UserId};
 
 async fn create(tx: &mut Transaction, model: &str, vals: RawVals) -> Records {
@@ -1153,9 +1153,9 @@ fn weight_labels_use_product_units_for_receipts_and_physical_counts() {
     });
 }
 
-/// Company-wide lot tracking, as the Inventory settings switch it on.
-async fn track_lots(setup: &mut Transaction) {
-    let feature = xid(setup, "stock", "group_production_lot").await;
+/// A company-wide stock feature, as the Inventory settings switch it on.
+async fn enable(setup: &mut Transaction, feature: &str) {
+    let feature = xid(setup, "stock", feature).await;
     let internal = xid(setup, "base", "group_user").await;
     setup
         .env()
@@ -1216,7 +1216,7 @@ fn a_carton_label_finds_its_product_in_every_form_of_the_number() {
             .unwrap();
         let company = xid(&mut setup, "base", "main_company").await;
         let user = warehouse_user(&mut setup, company).await;
-        track_lots(&mut setup).await;
+        enable(&mut setup, "group_production_lot").await;
         let dozen = xid(&mut setup, "uom", "product_uom_dozen").await;
         let item = |name: &str, field: &'static str, code: &str| {
             RawVals::new()
@@ -1304,5 +1304,301 @@ fn a_carton_label_finds_its_product_in_every_form_of_the_number() {
             .await
             .unwrap_err();
         assert!(error.message().contains("several active products"));
+    });
+}
+
+fn days_ahead(days: i64) -> DateTime {
+    DateTime::from_micros(DateTime::now().micros() + days * 86_400_000_000)
+}
+
+/// A lot-tracked product with 365 days shelf life, removed 30 and alerted 60 days before the end.
+async fn perishable(tx: &mut Transaction, name: &str, barcode: &str) -> i64 {
+    create(
+        tx,
+        "product.product",
+        RawVals::new()
+            .set_cell("name", Cell::Str(name.into()))
+            .set_cell("barcode", Cell::Str(barcode.into()))
+            .set_cell("type", Cell::Str("consu".into()))
+            .set_cell("is_storable", Cell::Bool(true))
+            .set_cell("tracking", Cell::Str("lot".into()))
+            .set_cell("use_expiration_date", Cell::Bool(true))
+            .set_cell("expiration_time", Cell::Int(365))
+            .set_cell("removal_time", Cell::Int(30))
+            .set_cell("alert_time", Cell::Int(60)),
+    )
+    .await
+    .int()
+    .unwrap()
+}
+
+async fn lot(tx: &mut Transaction, product: i64, name: &str) -> Records {
+    let found = tx
+        .env()
+        .records("stock.lot")
+        .unwrap()
+        .search(
+            tx,
+            &(erp_sdk::Domain::field("product_id").unwrap().eq(product)
+                & erp_sdk::Domain::field("name").unwrap().eq(name)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1, "{name}");
+    found
+}
+
+/// The expiration, removal and alert date of a lot.
+async fn dates(tx: &mut Transaction, lot: &Records) -> [Option<DateTime>; 3] {
+    let mut read = [None; 3];
+    for (slot, field) in read
+        .iter_mut()
+        .zip(["expiration_date", "removal_date", "alert_date"])
+    {
+        *slot = match lot.cell(tx, field).await.unwrap() {
+            Cell::DateTime(date) => Some(date),
+            _ => None,
+        };
+    }
+    read
+}
+
+fn before(date: DateTime, days: i64) -> Option<DateTime> {
+    Some(DateTime::from_micros(date.micros() - days * 86_400_000_000))
+}
+
+/// The receipt line of the whole quantity takes a lot name and an expiration date by hand.
+async fn enter_lot(tx: &mut Transaction, receipt: &Records, name: &str, date: Option<DateTime>) {
+    let lines = receipt
+        .related(tx, "move_ids")
+        .await
+        .unwrap()
+        .related(tx, "move_line_ids")
+        .await
+        .unwrap();
+    let mut vals = RawVals::new().set_cell("lot_name", Cell::Str(name.into()));
+    if let Some(date) = date {
+        vals = vals.set_cell("expiration_date", Cell::DateTime(date));
+    }
+    lines.write(tx, vals).await.unwrap();
+}
+
+async fn validate(tx: &mut Transaction, transfer: &Records) {
+    transfer
+        .call::<(), ()>(tx, "button_validate", ())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(state(tx, transfer, "state").await, "done");
+}
+
+#[test]
+fn an_arriving_lot_takes_the_expiration_date_on_the_goods() {
+    common::run(|| async {
+        let (db, bootstrap) = installed(&["product_expiry", "stock_barcode"], false).await;
+        let mut setup = erp_testkit::begin_audited_fixture(&bootstrap, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut setup, "base", "main_company").await;
+        let user = warehouse_user(&mut setup, company).await;
+        enable(&mut setup, "group_production_lot").await;
+        let yoghurt = perishable(&mut setup, "Yoghurt", "8991234567891").await;
+        setup.commit().await.unwrap();
+        let orm = policy_orm(&db, &bootstrap).await;
+        let mut tx = orm.begin(user).await.unwrap();
+        for (model, view) in [
+            ("stock.lot", "form"),
+            ("stock.move.line", "form"),
+            ("stock.barcode.session", "form"),
+            ("stock.barcode.scan.line", "form"),
+            ("stock.barcode.scan.line", "list"),
+        ] {
+            let env = tx.env();
+            erp_addon_web::metadata_test_support::test_get_views(
+                &env,
+                &mut tx,
+                model,
+                vec![Value::list([Value::False, Value::str(view)])],
+                32 * 1024 * 1024,
+            )
+            .await
+            .unwrap();
+        }
+
+        // Typed on the receipt line.
+        let printed = days_ahead(170);
+        let receipt = confirmed_receipt(&mut tx, company, yoghurt, 24).await;
+        enter_lot(&mut tx, &receipt, "LOT-A", Some(printed)).await;
+        validate(&mut tx, &receipt).await;
+        let first = lot(&mut tx, yoghurt, "LOT-A").await;
+        assert_eq!(
+            dates(&mut tx, &first).await,
+            [Some(printed), before(printed, 30), before(printed, 60)]
+        );
+        assert_eq!(on_hand(&mut tx, yoghurt).await, Decimal::from(24));
+
+        // The form proposes the date of a known lot and the shelf life of a new one, and leaves a
+        // typed date alone.
+        let model = tx.env().records("stock.move.line").unwrap();
+        let typed = days_ahead(90);
+        for (name, entered, expected) in [
+            ("LOT-A", None, Some(printed)),
+            ("LOT-N", None, None),
+            ("LOT-N", Some(typed), Some(typed)),
+        ] {
+            let mut values = erp_sdk::ValueMap::from([
+                ("product_id".into(), Value::Int(yoghurt)),
+                ("lot_name".into(), Value::str(name)),
+            ]);
+            if let Some(date) = entered {
+                values.insert("expiration_date".into(), Value::DateTime(date));
+            }
+            let answer = model
+                .onchange(
+                    &mut tx,
+                    values,
+                    vec!["lot_name".into()],
+                    erp_orm::Spec::new()
+                        .field("product_id")
+                        .field("lot_name")
+                        .field("expiration_date"),
+                )
+                .await
+                .unwrap();
+            let proposed = answer
+                .dict()
+                .unwrap()
+                .get("value")
+                .unwrap()
+                .dict()
+                .unwrap()
+                .get("expiration_date")
+                .ok();
+            match (entered, expected) {
+                (Some(_), _) => assert_eq!(proposed, None, "{name}"),
+                (None, Some(date)) => assert_eq!(proposed, Some(Value::DateTime(date)), "{name}"),
+                (None, None) => {
+                    let Some(Value::DateTime(date)) = proposed else {
+                        panic!("a new lot needs a proposal")
+                    };
+                    assert_eq!(date.date(), days_ahead(365).date());
+                }
+            }
+        }
+
+        // Two lines of one new lot must agree, and a known lot keeps its own date.
+        let split = confirmed_receipt(&mut tx, company, yoghurt, 10).await;
+        let moves = split.related(&mut tx, "move_ids").await.unwrap();
+        moves
+            .related(&mut tx, "move_line_ids")
+            .await
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new()
+                    .set_cell("quantity", Cell::Decimal(6.into()))
+                    .set_cell("lot_name", Cell::Str("LOT-B".into())),
+            )
+            .await
+            .unwrap();
+        let second = create(
+            &mut tx,
+            "stock.move.line",
+            RawVals::new()
+                .set_cell("move_id", Cell::Id(moves.int().unwrap()))
+                .set_cell("quantity", Cell::Decimal(4.into()))
+                .set_cell("lot_name", Cell::Str("LOT-A".into()))
+                .set_cell("expiration_date", Cell::DateTime(days_ahead(200))),
+        )
+        .await;
+        tx.commit().await.unwrap();
+        assert!(
+            refusal(&mut tx, &split, "button_validate")
+                .await
+                .contains("Lot LOT-A of Yoghurt expires on")
+        );
+        second
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("lot_name", Cell::Str("LOT-B".into())),
+            )
+            .await
+            .unwrap();
+        validate(&mut tx, &split).await;
+        let shared = lot(&mut tx, yoghurt, "LOT-B").await;
+        assert_eq!(
+            dates(&mut tx, &shared).await[0].map(DateTime::date),
+            Some(days_ahead(200).date())
+        );
+
+        // Read from the label, on a receipt and in a count of goods that no lot is known for.
+        let day = days_ahead(120).date();
+        let label = |lot: &str, day: Date, quantity: i64| {
+            let (year, month, date) = day.ymd();
+            format!(
+                "(01)08991234567891(17){:02}{month:02}{date:02}(10){lot}(30){quantity}",
+                year % 100
+            )
+        };
+        let scanned = confirmed_receipt(&mut tx, company, yoghurt, 12).await;
+        let session = scan_session(&mut tx, company, &scanned).await;
+        scan_stock(&mut tx, &session, &label("LOT-C", day, 8))
+            .await
+            .unwrap();
+        let other = label("LOT-C", days_ahead(121).date(), 4);
+        let error = tx
+            .savepoint(async |tx| scan_stock(tx, &session, &other).await)
+            .await
+            .unwrap_err();
+        assert!(error.message().contains("Check the lot number"));
+        scan_stock(&mut tx, &session, &label("LOT-C", day, 4))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        session
+            .call::<(), Value>(&mut tx, "action_validate_session", ())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(state(&mut tx, &scanned, "state").await, "done");
+        let received = lot(&mut tx, yoghurt, "LOT-C").await;
+        let end = dates(&mut tx, &received).await[0].unwrap();
+        assert_eq!((end.date(), end.time()), (day, (23, 59, 59, 0)));
+
+        let mut manager = orm.begin(SUPERUSER_ID).await.unwrap();
+        let bin: i64 = manager
+            .query(
+                "SELECT lot_stock_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
+                &[&company],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let count = create(
+            &mut manager,
+            "stock.barcode.session",
+            RawVals::new()
+                .set_cell("mode", Cell::Str("inventory".into()))
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("location_id", Cell::Id(bin)),
+        )
+        .await;
+        scan_stock(&mut manager, &count, &label("LOT-D", day, 3))
+            .await
+            .unwrap();
+        let other = label("LOT-D", days_ahead(121).date(), 1);
+        assert!(
+            manager
+                .savepoint(async |tx| scan_stock(tx, &count, &other).await)
+                .await
+                .is_err()
+        );
+        count
+            .call::<(), Value>(&mut manager, "action_validate_session", ())
+            .await
+            .unwrap();
+        let counted = lot(&mut manager, yoghurt, "LOT-D").await;
+        assert_eq!(dates(&mut manager, &counted).await[0], Some(end));
+        manager.commit().await.unwrap();
     });
 }

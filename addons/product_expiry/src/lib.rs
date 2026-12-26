@@ -156,6 +156,41 @@ pub struct ProductTemplateExpiry {
     pub alert_time: i32,
 }
 
+/// The durations in days of the products that use expiration dates: expiration, best before,
+/// removal and alert time.
+type Durations = (i32, i32, i32, i32);
+
+async fn durations(tx: &mut Transaction, products: &[i64]) -> Result<BTreeMap<i64, Durations>> {
+    let decode = |e| Error::internal(format!("product expiry lookup: {e}"));
+    let mut rules = BTreeMap::new();
+    for row in tx
+        .query(
+            "SELECT pp.id::int8, pt.expiration_time, pt.use_time, pt.removal_time, pt.alert_time \
+             FROM product_product pp \
+             JOIN product_template pt ON pt.id = pp.product_tmpl_id \
+             WHERE pp.id = ANY($1) AND pt.use_expiration_date IS TRUE",
+            &[&products],
+        )
+        .await?
+    {
+        rules.insert(
+            row.try_get(0).map_err(decode)?,
+            (
+                row.try_get(1).map_err(decode)?,
+                row.try_get(2).map_err(decode)?,
+                row.try_get(3).map_err(decode)?,
+                row.try_get(4).map_err(decode)?,
+            ),
+        );
+    }
+    Ok(rules)
+}
+
+/// The same day on the calendar of the user, who mostly enters a day and not a time.
+fn same_day(env: &Env, left: DateTime, right: DateTime) -> Result<bool> {
+    Ok(Date::context_today_at(env.tz(), left)? == Date::context_today_at(env.tz(), right)?)
+}
+
 async fn require_lot_tracking(env: &Env, tx: &mut Transaction) -> Result<()> {
     if !(env.principal().kind() == erp_sdk::PrincipalKind::System && env.su())
         && !erp_addon_base::feature_gate::group_enabled(tx, "stock.group_production_lot").await?
@@ -279,26 +314,7 @@ impl StockLotExpiry {
             })
             .collect();
         if !product_ids.is_empty() {
-            let rows = tx
-                .query(
-                    "SELECT pp.id::int8, pt.use_expiration_date, pt.expiration_time, \
-                            pt.use_time, pt.removal_time, pt.alert_time \
-                     FROM product_product pp \
-                     JOIN product_template pt ON pt.id = pp.product_tmpl_id \
-                     WHERE pp.id = ANY($1) AND pt.use_expiration_date IS TRUE",
-                    &[&product_ids],
-                )
-                .await?;
-            let mut rules: BTreeMap<i64, (i32, i32, i32, i32)> = BTreeMap::new();
-            for row in rows {
-                let decode = |e| Error::internal(format!("product expiry lookup: {e}"));
-                let pid: i64 = row.try_get(0).map_err(decode)?;
-                let exp_t: i32 = row.try_get(2).map_err(decode)?;
-                let use_t: i32 = row.try_get(3).map_err(decode)?;
-                let rem_t: i32 = row.try_get(4).map_err(decode)?;
-                let alert_t: i32 = row.try_get(5).map_err(decode)?;
-                rules.insert(pid, (exp_t, use_t, rem_t, alert_t));
-            }
+            let rules = durations(tx, &product_ids).await?;
             let now = DateTime::now();
             for vals in &mut vals_list {
                 let pid = match vals.get("product_id") {
@@ -398,7 +414,8 @@ impl PickingExpiry {
 
 #[extend(StockMoveLine, addon = "product_expiry")]
 pub struct StockMoveLineExpiry {
-    /// Expiration date recorded on this operation line (or copied from the selected lot).
+    /// Expiration date of the lot on this line. A new lot takes this date; the date of an existing
+    /// lot is changed on the lot.
     #[field(datetime, string = "Expiration Date")]
     pub expiration_date: Option<DateTime>,
 }
@@ -420,6 +437,153 @@ impl StockMoveLineExpiry {
         }
         Ok(())
     }
+
+    /// A chosen lot shows its own date, a new lot the date that follows from today.
+    #[onchange("lot_id", "lot_name")]
+    async fn _onchange_lot(
+        this: &RecordSet<StockMoveLine>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        for line in this.as_records().iter() {
+            let mut lot = line.related(tx, "lot_id").await?;
+            let name = match line.cell(tx, "lot_name").await? {
+                Cell::Str(name) if !name.trim().is_empty() => Some(name),
+                _ => None,
+            };
+            let product = line.related(tx, "product_id").await?;
+            if lot.is_empty()
+                && let Some(name) = &name
+                && !product.is_empty()
+            {
+                lot = this
+                    .env()
+                    .records("stock.lot")?
+                    .search(
+                        tx,
+                        &(Domain::field("product_id")?.eq(product.int()?)
+                            & Domain::field("name")?.eq(name.trim())),
+                    )
+                    .await?;
+            }
+            let date = if let Some(lot) = lot.iter().next() {
+                lot.cell(tx, "expiration_date").await?
+            } else if name.is_none() {
+                Cell::Null
+            } else if let Some((days @ 1.., ..)) =
+                durations(tx, &product.ids()).await?.into_values().next()
+                && line.cell(tx, "expiration_date").await?.is_null()
+            {
+                Cell::DateTime(add_days(tx.now().unwrap_or_else(DateTime::now), days)?)
+            } else {
+                continue;
+            };
+            line.write_base(tx, RawVals::new().set_cell("expiration_date", date))
+                .await?;
+        }
+        Ok(OnchangeResult::none())
+    }
+
+    /// A lot that arrives keeps the date that somebody read from the goods. Another line of the
+    /// same new lot may hold it.
+    #[method(override)]
+    async fn _new_lot_values(
+        this: &RecordSet<StockMoveLine>,
+        tx: &mut Transaction,
+        vals: RawVals,
+        sup: Super,
+    ) -> Result<RawVals> {
+        let line = this.as_records().ensure_one()?.int()?;
+        let vals: RawVals = sup.call(tx, this.as_records(), (vals,)).await?;
+        let date = tx
+            .query(
+                "SELECT other.expiration_date FROM stock_move_line line \
+                 JOIN stock_move_line other ON other.id=line.id OR (other.picking_id=line.picking_id \
+                   AND other.product_id=line.product_id AND trim(other.lot_name)=trim(line.lot_name)) \
+                 WHERE line.id=$1 AND other.expiration_date IS NOT NULL \
+                 ORDER BY other.id=line.id DESC, other.id LIMIT 1",
+                &[&line],
+            )
+            .await?
+            .first()
+            .map(|row| row.try_get::<_, DateTime>(0))
+            .transpose()
+            .map_err(decode)?;
+        Ok(match date {
+            Some(date) => vals.set_cell("expiration_date", Cell::DateTime(date)),
+            None => vals,
+        })
+    }
+
+    #[method(override)]
+    async fn _after_stock_completion(
+        this: &RecordSet<StockMoveLine>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        check_completed_lots(this.as_records(), tx).await?;
+        sup.call(tx, this.as_records(), ()).await
+    }
+}
+
+fn decode(e: impl std::error::Error + Send + Sync + 'static) -> Error {
+    Error::db("The expiration dates of a transfer could not be read.").with_source(e)
+}
+
+/// The date on an arriving line is the date of its lot.
+async fn check_completed_lots(lines: &Records, tx: &mut Transaction) -> Result<()> {
+    tx.flush().await?;
+    let rows = tx
+        .query(
+            "SELECT l.lot_id::int8, l.product_id::int8, lot.expiration_date, \
+                    CASE WHEN src.usage NOT IN ('internal', 'transit') THEN l.expiration_date END \
+             FROM stock_move_line l JOIN stock_lot lot ON lot.id = l.lot_id \
+             JOIN stock_location src ON src.id = l.location_id \
+             WHERE l.id = ANY($1) AND (lot.expiration_date IS NOT NULL OR l.expiration_date IS NOT NULL) \
+             ORDER BY l.id",
+            &[&lines.ids()],
+        )
+        .await?;
+    let env = lines.env();
+    let mut dated = BTreeMap::<i64, DateTime>::new();
+    for row in rows {
+        let lot_id: i64 = row.try_get(0).map_err(decode)?;
+        let product: i64 = row.try_get(1).map_err(decode)?;
+        let expiration: Option<DateTime> = row.try_get(2).map_err(decode)?;
+        let arrived: Option<DateTime> = row.try_get(3).map_err(decode)?;
+        let lot = env.records("stock.lot")?.browse([lot_id])?;
+        match (arrived, expiration.or_else(|| dated.get(&lot_id).copied())) {
+            (Some(date), None) => {
+                lot.write(
+                    tx,
+                    RawVals::new().set_cell("expiration_date", Cell::DateTime(date)),
+                )
+                .await?;
+                dated.insert(lot_id, date);
+            }
+            (Some(date), Some(own)) if !same_day(env, date, own)? => {
+                return Err(Error::user(format!(
+                    "{} expires on {}, but a line of this transfer says {}. Enter one date for the lot, or correct the date on the lot first.",
+                    lot_label(&lot, tx, product).await?,
+                    Date::context_today_at(env.tz(), own)?,
+                    Date::context_today_at(env.tz(), date)?,
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+async fn lot_label(lot: &Records, tx: &mut Transaction, product: i64) -> Result<String> {
+    let product = lot.env().records("product.product")?.browse([product])?;
+    let mut names = Vec::new();
+    for (record, field) in [(lot, "name"), (&product, "display_name")] {
+        names.push(match record.cell(tx, field).await? {
+            Cell::Str(name) => name.to_string(),
+            _ => String::new(),
+        });
+    }
+    Ok(format!("Lot {} of {}", names[0], names[1]))
 }
 
 #[cfg(test)]
