@@ -880,3 +880,114 @@ fn routing_uses_the_matching_team_and_never_exposes_another_companys_pipeline() 
         active.rollback().await.unwrap();
     });
 }
+
+#[test]
+fn a_duplicate_is_an_open_deal_without_the_outcome_of_the_original() {
+    run(async {
+        let (db, installed) = install_crm().await;
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let w = world(&mut setup).await;
+        admin(&mut setup).await;
+        let seller = user(&mut setup, "crm.duplicate", "group_sale_salesman").await;
+        let team_id = team(&mut setup, "Branches", seller).await;
+        setup.commit().await.unwrap();
+        drop(setup);
+        let orm = policy_orm(&db, &installed).await;
+        let mut tx = orm
+            .begin_with(
+                erp_orm::UserId::new(seller).unwrap(),
+                Context::new().with_company_id(w.company),
+            )
+            .await
+            .unwrap();
+        let env = tx.env();
+        for (kind, outcome) in [
+            ("lead", None),
+            ("opportunity", None),
+            ("opportunity", Some("action_win")),
+            ("opportunity", Some("action_lose")),
+        ] {
+            let original = env
+                .records("crm.lead")
+                .unwrap()
+                .create(
+                    &mut tx,
+                    vec![
+                        RawVals::new()
+                            .set_cell("name", Cell::Str("Service contract".into()))
+                            .set_cell("kind", Cell::Str(kind.into()))
+                            .set_cell("user_id", Cell::Id(seller))
+                            .set_cell("team_id", Cell::Id(team_id))
+                            .set_cell("partner_id", Cell::Id(w.customer))
+                            .set_cell("phone", Cell::Str("+62 812 3456 7890".into()))
+                            .set_cell("probability", Cell::Int(45))
+                            .set_cell("deal_amount", Cell::Decimal(120.into())),
+                    ],
+                )
+                .await
+                .unwrap();
+            if let Some(action) = outcome {
+                let _: () = original
+                    .call(&mut tx, action, ("Decided".to_owned(),))
+                    .await
+                    .unwrap();
+            }
+            let copy = original.copy(&mut tx, None).await.unwrap();
+            assert_ne!(copy.ids(), original.ids());
+            for field in [
+                "kind",
+                "partner_id",
+                "phone",
+                "deal_amount",
+                "deal_currency_id",
+                "expected_revenue",
+                "stage_id",
+                "user_id",
+                "team_id",
+            ] {
+                assert_eq!(
+                    copy.cell(&mut tx, field).await.unwrap(),
+                    original.cell(&mut tx, field).await.unwrap(),
+                    "{kind} {outcome:?} {field}"
+                );
+            }
+            for (field, expected) in [
+                ("state", Cell::Str("open".into())),
+                ("forecast_category", Cell::Str("pipeline".into())),
+                ("probability", Cell::Int(10)),
+                ("originated_as_lead", Cell::Bool(kind == "lead")),
+                ("closed_date", Cell::Null),
+                ("close_reason", Cell::Null),
+                ("won_user_id", Cell::Null),
+                ("won_team_id", Cell::Null),
+                ("won_currency_id", Cell::Null),
+                ("won_rate", Cell::Null),
+                ("won_count", Cell::Int(0)),
+            ] {
+                assert_eq!(
+                    copy.cell(&mut tx, field).await.unwrap(),
+                    expected,
+                    "{kind} {outcome:?} {field}"
+                );
+            }
+            assert!(!matches!(
+                copy.cell(&mut tx, "won_amount").await.unwrap(),
+                Cell::Decimal(amount) if amount != erp_fields::Decimal::ZERO
+            ));
+            let visit = copy.related(&mut tx, "history_ids").await.unwrap();
+            assert_eq!(
+                visit
+                    .ensure_one()
+                    .unwrap()
+                    .cell(&mut tx, "exited_at")
+                    .await
+                    .unwrap(),
+                Cell::Null
+            );
+        }
+        tx.rollback().await.unwrap();
+    });
+}
+
