@@ -658,7 +658,18 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
                 let goods = line.cell(&mut tx, "product_id").await.unwrap() == Cell::Id(b.f.item);
                 let quantity = if goods { units } else { services };
                 if quantity == 0 {
-                    line.unlink(&mut tx).await.unwrap();
+                    credit
+                        .write(
+                            &mut tx,
+                            RawVals::new().set_commands(
+                                "invoice_line_ids",
+                                [Command::Delete(
+                                    RecId::from_real(line.int().unwrap()).unwrap(),
+                                )],
+                            ),
+                        )
+                        .await
+                        .unwrap();
                 } else {
                     line.write(
                         &mut tx,
