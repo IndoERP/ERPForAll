@@ -133,7 +133,11 @@ async fn post_entry(
     let env = source
         .env()
         .with_context_replaced(erp_sdk::Context::new().with_company_id(company));
-    let currency = source.cell(tx, "company_currency_id").await?;
+    let currency = source
+        .related(tx, "company_id")
+        .await?
+        .cell(tx, "currency_id")
+        .await?;
     let prefix = source.cell(tx, "name").await?;
     let Cell::Str(description) = prefix else {
         return Err(Error::validation("Enter a description."));
@@ -291,8 +295,8 @@ pub(crate) async fn expense(tx: &mut Transaction, claim: &Records, post: bool) -
     let gross = amount(tx, claim, "amount_total").await?;
     let tax = amount(tx, claim, "recoverable_tax").await?;
     let currency = claim.related(tx, "currency_id").await?;
-    let home = claim.related(tx, "company_currency_id").await?;
     let company = claim.related(tx, "company_id").await?;
+    let home = company.related(tx, "currency_id").await?;
     let Cell::Date(day) = claim.cell(tx, "date").await? else {
         return Err(Error::user("Choose the expense date."));
     };

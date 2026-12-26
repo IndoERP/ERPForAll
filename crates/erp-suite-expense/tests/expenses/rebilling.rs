@@ -489,6 +489,7 @@ fn a_claimant_and_finance_complete_a_claim_with_their_own_rights() {
         let orm = ui_orm(&db, &installed).await;
         let team = Team { orm, office };
         customer_project(&team).await;
+        company_currency(&team).await;
     });
 }
 
@@ -570,5 +571,29 @@ async fn customer_project(team: &Team) {
     assert_eq!(charged[0].get::<_, i64>(0), office.customer);
     assert_eq!(charged[0].get::<_, i64>(1), private);
     assert_eq!(charged[0].get::<_, Decimal>(2), Decimal::from(40));
+    tx.rollback().await.unwrap();
+}
+
+/// The amounts are kept in the currency of the company, whatever a request writes.
+async fn company_currency(team: &Team) {
+    let (office, people) = (&team.office, &team.office.people);
+    let mut tx = team.actor(people.claimant).await;
+    let claim = create(&mut tx, CLAIM, office.claim(people.employee, "Lunch", 30)).await;
+    let foreign = external(&mut tx, "base", "EUR").await;
+    for (field, value) in [
+        ("company_currency_id", Cell::Id(foreign)),
+        ("department_id", Cell::Null),
+    ] {
+        let refused = refusal(&mut tx, async |tx| {
+            claim.write(tx, RawVals::new().set_cell(field, value)).await
+        })
+        .await;
+        assert!(refused.contains("expense workflow"), "{field}: {refused}");
+    }
+    let copy = claim.copy(&mut tx, None).await.unwrap();
+    assert_eq!(
+        copy.cell(&mut tx, "company_currency_id").await.unwrap(),
+        Cell::Id(office.currency)
+    );
     tx.rollback().await.unwrap();
 }
