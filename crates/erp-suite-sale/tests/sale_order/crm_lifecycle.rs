@@ -934,6 +934,18 @@ fn a_duplicate_is_an_open_deal_without_the_outcome_of_the_original() {
                 .write(&mut tx, RawVals::new().set_cell("stage_id", Cell::Id(late)))
                 .await
                 .unwrap();
+            env.records("crm.lead.contact")
+                .unwrap()
+                .create(
+                    &mut tx,
+                    vec![
+                        RawVals::new()
+                            .set_cell("lead_id", Cell::Id(original.int().unwrap()))
+                            .set_cell("partner_id", Cell::Id(w.customer)),
+                    ],
+                )
+                .await
+                .unwrap();
             for (field, expected) in [
                 ("probability", Cell::Int(85)),
                 ("forecast_category", Cell::Str("commit".into())),
@@ -995,6 +1007,12 @@ fn a_duplicate_is_an_open_deal_without_the_outcome_of_the_original() {
                 copy.cell(&mut tx, "won_amount").await.unwrap(),
                 Cell::Decimal(amount) if amount != erp_fields::Decimal::ZERO
             ));
+            let contact = copy.related(&mut tx, "contact_role_ids").await.unwrap();
+            let contact = contact.ensure_one().unwrap();
+            assert_eq!(
+                contact.cell(&mut tx, "partner_id").await.unwrap(),
+                Cell::Id(w.customer)
+            );
             let visit = copy.related(&mut tx, "history_ids").await.unwrap();
             let visit = visit.ensure_one().unwrap();
             assert_eq!(visit.cell(&mut tx, "exited_at").await.unwrap(), Cell::Null);

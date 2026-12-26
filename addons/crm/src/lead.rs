@@ -110,6 +110,7 @@ pub struct CrmLead {
         one2many,
         comodel = "crm.lead.contact",
         inverse_name = "lead_id",
+        copy = true,
         string = "Contact Roles"
     )]
     pub contact_role_ids: Vec<RecId>,
