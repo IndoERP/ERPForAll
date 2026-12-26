@@ -72,12 +72,12 @@
           <group>
             <group string="Member">
               <field name="name" />
-              <field name="partner_id" />
+              <field name="partner_id" readonly="entry_ids" />
               <field name="phone" />
               <field name="type_id" />
             </group>
             <group string="Program">
-              <field name="program_id" />
+              <field name="program_id" readonly="entry_ids" />
               <field name="balance" />
               <field name="active" />
             </group>
