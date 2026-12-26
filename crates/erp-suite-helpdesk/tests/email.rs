@@ -256,6 +256,7 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
         mail["sender_verified"] = false.into();
         mail["message_id"] = "unverified@example.org".into();
         mail["delivery_key"] = "4/9".into();
+        mail["attachments"] = json!([{"filename":"photo.jpg","content":"cGhvdG8="}]);
         mailbox
             .call::<_, ()>(&mut tx, "receive_v1", (mail.to_string(),))
             .await
@@ -274,6 +275,16 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
         assert!(receipts[2].get::<_, Option<i64>>(1).is_none());
         assert_eq!(receipts[3].get::<_, String>(0), "review");
         assert!(receipts[3].get::<_, Option<i64>>(1).is_none());
+        let reason: String = tx
+            .query(
+                "SELECT reason::text FROM helpdesk_incoming WHERE delivery_key='4/9'",
+                &[],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert!(reason.contains("photo.jpg"), "{reason}");
+        mail["attachments"] = json!([]);
         // Mail that the team can no longer take waits for review. It does not stop the mailbox.
         tx.execute(
             "UPDATE helpdesk_team SET active=false WHERE id=$1",
@@ -403,6 +414,21 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
             "SELECT FROM helpdesk_incoming WHERE id=$1 AND disposition='reviewed' AND ticket_id=$2",
             &[&pending, &ticket_id],
         ).await.unwrap().len(), 1);
+        // The file that waited with the message belongs to the published message now.
+        let published = tx
+            .query(
+                "SELECT f.filename::text,f.content,i.files IS NULL FROM helpdesk_public_file f
+                 JOIN helpdesk_update u ON u.id=f.update_id, helpdesk_incoming i
+                 WHERE u.ticket_id=$1 AND u.kind='customer' AND u.body='Confirmed by telephone.'
+                   AND i.id=$2",
+                &[&ticket_id, &pending],
+            )
+            .await
+            .unwrap();
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].get::<_, String>(0), "photo.jpg");
+        assert_eq!(published[0].get::<_, Vec<u8>>(1), b"photo");
+        assert!(published[0].get::<_, bool>(2));
         let ticket = tx
             .env()
             .records("helpdesk.ticket")

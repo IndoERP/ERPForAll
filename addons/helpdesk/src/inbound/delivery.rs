@@ -141,6 +141,17 @@ pub(super) async fn receive(
         ),
         routed => routed?,
     };
+    let mut reason = reason;
+    let mut files = Cell::Null;
+    if disposition == "review" && !d.attachments.is_empty() {
+        let names: Vec<_> = d
+            .attachments
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        reason = format!("{reason} Files that go with it: {}.", names.join(", "));
+        files = Cell::Json(Arc::new(d.attachments.iter().map(file).collect()));
+    }
     let mut vals = RawVals::new()
         .set_cell("mailbox_id", Cell::Id(id))
         .set_cell("delivery_key", Cell::Str(d.key.into()))
@@ -156,6 +167,7 @@ pub(super) async fn receive(
         .set_cell("sender", Cell::Str(d.sender.into()))
         .set_cell("body", Cell::Str(d.body.into()))
         .set_cell("reason", Cell::Str(reason.into()))
+        .set_cell("files", files)
         .set_cell("disposition", Cell::Str(disposition.into()));
     if let Some(ticket) = ticket {
         vals = vals.set_cell("ticket_id", Cell::Id(ticket));
@@ -164,6 +176,10 @@ pub(super) async fn receive(
         .create(tx, vec![vals])
         .await?;
     Ok(())
+}
+
+fn file((name, content): &(String, String)) -> Json {
+    erp_sdk::serde_json::json!({"filename": name, "content": content})
 }
 
 /// Bring a message to its ticket. Returns the disposition, the ticket and the reason to show.

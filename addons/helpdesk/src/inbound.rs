@@ -64,6 +64,10 @@ pub struct Incoming {
     pub disposition: Option<Arc<str>>,
     #[field(text, readonly = true)]
     pub reason: Option<Arc<str>>,
+    /// The files of a message that waits for review, by name and base64 content, until they are
+    /// published with it. Its reason names them; no user reads them here.
+    #[field(json, readonly = true, copy = false, groups = ".")]
+    pub files: Option<Json>,
     #[field(
         many2one,
         comodel = "helpdesk.ticket",
