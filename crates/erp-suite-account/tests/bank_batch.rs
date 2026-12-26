@@ -113,7 +113,7 @@ async fn keep_statements_apart() {
         .unwrap();
     let system = xml_id(&mut tx, "base", "group_system").await;
     user(&mut tx, "statement-admin", company, &[system]).await;
-    let accounting = xml_id(&mut tx, "account", "group_account_user").await;
+    let accounting = xml_id(&mut tx, "account", "group_account_manager").await;
     let accountant = user(&mut tx, "statement-accountant", company, &[accounting]).await;
     tx.commit().await.unwrap();
     drop(tx);
