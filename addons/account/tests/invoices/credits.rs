@@ -105,6 +105,7 @@ async fn partial_credits_add_up_to_the_original_to_the_cent() {
         let mut last = model.browse(documents.pop()).unwrap();
         for full in [kind == "in_invoice", false] {
             let back = if full {
+                let date = last.cell(&mut tx, "date").await.unwrap();
                 let form = last
                     .env()
                     .records("account.move.reversal")
@@ -114,7 +115,7 @@ async fn partial_credits_add_up_to_the_original_to_the_cent() {
                         vec![
                             RawVals::new()
                                 .set_cell("move_id", Cell::Id(last.ids()[0]))
-                                .set_cell("date", last.cell(&mut tx, "date").await.unwrap())
+                                .set_cell("date", date)
                                 .set_cell("refund_method", text("cancel")),
                         ],
                     )
