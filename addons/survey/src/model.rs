@@ -523,6 +523,28 @@ survey_detail!(Question, "survey.survey", "survey_id");
 survey_detail!(OptionChoice, "survey.question", "question_id");
 reject_upsert!(Survey);
 
+#[methods(Question, addon = "survey")]
+impl Question {
+    #[constrains("kind", "option_ids")]
+    async fn _check_options(this: &RecordSet<Question>, tx: &mut Transaction) -> Result<()> {
+        for item in this.as_records().iter() {
+            let (Cell::Str(kind), Cell::Str(title)) =
+                (item.cell(tx, "kind").await?, item.cell(tx, "title").await?)
+            else {
+                return Err(Error::validation("Choose an answer type."));
+            };
+            if matches!(kind.as_ref(), "text" | "number" | "file")
+                && !item.related(tx, "option_ids").await?.is_empty()
+            {
+                return Err(Error::validation(format!(
+                    "Remove the answer options of \"{title}\" before you change its answer type."
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[methods(OptionChoice, addon = "survey")]
 impl OptionChoice {
     #[constrains("question_id", "is_row", "correct")]

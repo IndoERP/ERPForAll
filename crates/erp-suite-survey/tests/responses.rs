@@ -614,6 +614,32 @@ async fn run() {
     .map(|(kind, title, correct)| (kind.to_owned(), title.to_owned(), correct));
     assert_eq!(copied, expected);
     issue(&mut tx, copy).await;
+    // The answer type cannot hide options that still exist.
+    let draft = self::survey(&mut tx, "public", false).await;
+    let department = question(&mut tx, draft, "single").await;
+    let sales = self::option(&mut tx, department, "Sales", false, false).await;
+    let changed = tx
+        .env()
+        .records("survey.question")
+        .unwrap()
+        .browse([department])
+        .unwrap();
+    let as_text = || {
+        RawVals::new()
+            .set_cell("title", Cell::Str("Department?".into()))
+            .set_cell("kind", Cell::Str("text".into()))
+    };
+    let refused = tx
+        .savepoint(async |tx| changed.write(tx, as_text()).await)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("\"Department?\""), "{refused}");
+    let remove = Command::Delete(RecId::from_real(sales).unwrap());
+    changed
+        .write(&mut tx, as_text().set_commands("option_ids", [remove]))
+        .await
+        .unwrap();
+    issue(&mut tx, draft).await;
     tx.env()
         .records("survey.survey")
         .unwrap()
