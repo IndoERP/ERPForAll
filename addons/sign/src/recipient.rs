@@ -16,7 +16,7 @@ const OTP_COOLDOWN: i64 = 60;
 const MAX_ATTEMPTS: i32 = 5;
 const MAX_CHALLENGES: i32 = 20;
 const SESSION_TTL: i64 = 3600;
-const DOWNLOAD_TTL: i64 = 90 * 86400;
+pub(crate) const DOWNLOAD_TTL: i64 = 90 * 86400;
 const MAX_VALUE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DOCUMENT_MARK_BYTES: usize = 3 * 1024 * 1024;
 
