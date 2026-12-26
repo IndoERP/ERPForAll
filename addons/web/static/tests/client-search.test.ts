@@ -440,13 +440,14 @@ describe("search revision regressions", () => {
     expect(model.getDomain()).toEqual([["name", "ilike", "Needle"], "|", ["active", "=", true], ["active", "=", false]]);
   });
 
+  // Plain days: the server turns them into midnight in the user's time zone, a time would be read as UTC.
   test("date option OR preserves each two-term range as a conjunction", () => {
     const model = setupModel();
     model.toggleDateOption("filter_date_create_date", "date_create_date_month");
     model.toggleDateOption("filter_date_create_date", "date_create_date_year");
-    expect(model.getDomain()).toEqual(["|", "&", ["create_date", ">=", "2026-10-01 00:00:00"], ["create_date", "<", "2026-11-01 00:00:00"], "&", ["create_date", ">=", "2026-01-01 00:00:00"], ["create_date", "<", "2027-01-01 00:00:00"]]);
+    expect(model.getDomain()).toEqual(["|", "&", ["create_date", ">=", "2026-10-01"], ["create_date", "<", "2026-11-01"], "&", ["create_date", ">=", "2026-01-01"], ["create_date", "<", "2027-01-01"]]);
     vi.setSystemTime(new Date(2026, 10, 1, 12));
-    expect(model.getDomain()).toContainEqual(["create_date", ">=", "2026-11-01 00:00:00"]);
+    expect(model.getDomain()).toContainEqual(["create_date", ">=", "2026-11-01"]);
   });
 
   test("different operators retain their own values through editing and URL reload", () => {
