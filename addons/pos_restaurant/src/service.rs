@@ -660,6 +660,43 @@ impl Check {
         Ok(i64::from(rev))
     }
 
+    /// A waiter confirms delivery of the entire check, including kitchens using paper slips.
+    #[method]
+    #[rpc(effect=write)]
+    async fn serve_all_v1(
+        this: &RecordSet<Check>,
+        tx: &mut Transaction,
+        expected_revision: i64,
+    ) -> Result<i64> {
+        let check = this.as_records();
+        let rev = lock_check(tx, check, expected_revision, true).await?;
+        let paid = string(tx, check, "state").await? == "paid";
+        if !paid {
+            for line in children(tx, check, "pos.restaurant.line", "check_id").await?.iter() {
+                if kitchen::dispatched(tx, &line).await? < number(tx, &line, "qty").await? {
+                    return Err(Error::validation("Send every item to the kitchen before marking the check served."));
+                }
+            }
+        }
+        // Check the caller can see the whole set before marking any ticket served.
+        let pending = privileged(check)
+            .records("pos.restaurant.ticket")?
+            .search(tx, &kitchen::pending_tickets(check)?)
+            .await?
+            .with_env(check.env().clone());
+        if pending.is_empty() {
+            return Err(Error::validation("There are no remaining tickets to serve."));
+        }
+        pending.check_access(tx, Operation::Read).await?;
+        write(tx, &pending, RawVals::new().set_cell("state", Cell::Str("served".into()))).await?;
+        let mut vals = RawVals::new();
+        if paid {
+            vals.insert("state".into(), Cell::Str("closed".into()));
+        }
+        bump(tx, check, rev, vals).await?;
+        Ok(i64::from(rev))
+    }
+
     #[method]
     #[rpc(effect=write)]
     async fn move_table_v1(

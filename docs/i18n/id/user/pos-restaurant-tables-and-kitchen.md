@@ -80,15 +80,15 @@ Sif tidak bisa ditutup jika masih ada pesanan terbuka atau pesanan yang sudah di
 1. Buka pesanan lalu pilih **Split & Pay**. Gunakan **Single Bill** untuk satu tagihan atau pilih cara membagi tagihan.
    * **Split by Item** menentukan jumlah tagihan dan jumlah masing-masing produk untuk tagihan kedua dan seterusnya. Tagihan pertama menampung sisanya.
    * **Split by Amount** menerima daftar nominal yang dipisahkan koma.
-2. Klik **Preview Bills** untuk melihat tagihan setiap tamu. Ulangi setelah setiap perubahan, termasuk setelah mengisi **Promo code**.
+2. Pilih **Customer** atau **Member** untuk seluruh pesanan. Centang **Issue customer invoice** bila perlu. Pilih **Preview Bills** untuk meninjau bagian tiap tamu.
 3. **Print bills** mencetak tiap tagihan melalui printer struk sebelum pembayaran. Lembar ini bertanda tagihan dan tidak berlaku sebagai bukti pembayaran.
-4. Masukkan pembayaran semua tamu lalu pilih **Confirm Checkout**. Semua tagihan satu pesanan dibayar bersamaan dan menghasilkan satu struk. **Print split bills** mencetak bagian setiap tamu beserta nomor struk. Lihat rinciannya di **Point of Sale → More → Restaurant → Split Bills**.
-5. Setelah pesanan meja dibayar dan semua tiketnya disajikan, meja otomatis kembali berstatus **Available**. Semua struk lunas masuk ke total penjualan dan rekonsiliasi kas sif aktif. Lihat [Mesin kasir, sif dan rekonsiliasi kas](pos-registers-and-terminals.md).
+4. Masukkan pembayaran semua tamu. Untuk voucer, masukkan kode dan nominal lalu pilih **Reserve Voucher** saat terhubung. **Release Voucher** atau **Cancel payment** akan melepas reservasi.
+5. Pilih **Confirm Checkout** untuk melunasi seluruh tagihan sekaligus dalam satu struk. Setelah lunas dan semua hidangan disajikan, status meja kembali menjadi **Available**.
 
 <a id="troubleshooting"></a>
 ## Mengatasi Kendala POS Restoran
 
 * **Lantai atau Meja Tidak Muncul**: Pastikan kasir aktif sudah memiliki minimal satu **Dining Floor** dan **Dining Table** yang diatur pada **Point of Sale → More → Restaurant**.
-* Jika meja tetap terisi setelah pembayaran, buka **Kitchen Display** atau **Restaurant Checks**. Periksa apakah masih ada tiket yang belum ditandai disajikan atau pesanan yang belum dibayar.
+* **Meja Tetap Berstatus Terisi Setelah Bayar**: Tandai tiket yang sudah disajikan di **Kitchen Display**. Bila semua hidangan sudah diterima tamu, buka pesanan dan pilih **All served**. Cara ini juga berlaku bila dapur memakai tiket cetak.
 * Jika **Split & Pay** tidak aktif, lihat alasan di bawah tombol. Sif mungkin dipegang kasir lain atau pesanan telah diserahkan ke sif yang belum dibuka.
 * **Tombol Restaurant Tidak Tampil di Terminal POS**: Pastikan modul `pos_restaurant` sudah terpasang lalu muat ulang halaman peramban.

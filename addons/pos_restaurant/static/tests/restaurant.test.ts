@@ -756,6 +756,24 @@ test("A voucher reservation survives a lost reply, releases on cancellation and 
   room.handle!.dispose();
 });
 
+test("An all-served confirmation frees a paid table from the check screen", async () => {
+  const room = await diningRoom({
+    "pos.restaurant.check/serve_all_v1": body => {
+      expect(body).toMatchObject({ ids: [40], expected_revision: 3 });
+      Object.assign(room.checks[0]!, { state: "closed", revision: 4 });
+      return 4;
+    },
+  });
+  room.check(40, "Meja 01", [10, "Meja 01"], { state: "paid", revision: 3 });
+  room.line(411, [40, "Meja 01"], rice, kitchen, "1");
+  room.ticket(701, room.lines[0]!);
+  await room.start();
+  await room.press("Meja 01");
+  await room.press("All served");
+  expect(room.button("Meja 01").textContent).toContain("Available");
+  room.handle!.dispose();
+});
+
 test("A waiter serves on a colleague's shift but leaves the payment to her", async () => {
   const room = await diningRoom({
     "pos.session/open_check_v1": body => {

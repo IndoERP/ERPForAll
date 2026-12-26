@@ -79,15 +79,15 @@ A shift cannot close while it has open checks or paid checks that are not served
 1. Open the check and choose **Split & Pay**. Keep **Single Bill**, or divide the check:
    * **Split by Item**: Set the number of bills, then enter how many of each item bills 2 and up pay for. Bill 1 keeps the rest.
    * **Split by Amount**: Enter the amounts separated by commas.
-2. Choose **Preview Bills** to see what each guest pays. Preview again after every change, also after entering a **Promo code**.
+2. Use **Customer** or **Member** to select the customer for the whole check. Tick **Issue customer invoice** if needed. Choose **Preview Bills** to see what each guest pays. Preview again after every change, also after entering a **Promo code**.
 3. **Print bills** prints one slip per bill on the receipt printer before anyone pays. These slips are marked as a bill and are not a proof of payment.
-4. Add the tenders of all guests and choose **Confirm Checkout**. The bills of one check are paid together and produce one receipt. **Print split bills** then prints each guest's part with the receipt number. **Point of Sale → More → Restaurant → Split Bills** lists the bills afterwards.
+4. Add the tenders of all guests. For a voucher, enter its code and amount and choose **Reserve Voucher** online. **Release Voucher** or **Cancel payment** releases the reservation. Choose **Confirm Checkout**. The bills of one check are paid together and produce one receipt. **Print split bills** then prints each guest's part with the receipt number. **Point of Sale → More → Restaurant → Split Bills** lists the bills afterwards.
 5. Once a table check is paid and all its tickets are served, the table automatically returns to **Available** on the floor plan, and all settled receipts flow into the active shift's sales and cash reconciliation totals (see [Point of Sale: Registers, Shifts, Cashier Terminal, and Cash Reconciliation](pos-registers-and-terminals.md)).
 
 <a id="troubleshooting"></a>
 ## Troubleshooting POS Restaurant
 
 * **No Floors or Tables Appear**: Confirm you are on a register that has at least one active **Dining Floor** and **Dining Table** configured under **Point of Sale → More → Restaurant**.
-* **Table Stays Occupied After Checkout**: A paid check keeps its table until the kitchen tickets are marked served. Open **Kitchen Display** or **Restaurant Checks** and look for tickets that are not served or a check that is not paid.
+* **Table Stays Occupied After Checkout**: A paid check keeps its table until the kitchen tickets are marked served. Mark each served ticket in **Kitchen Display**, or open the check and choose **All served** once every dish has reached the guests. This also works with printed kitchen slips. An unpaid check stays open until payment.
 * **Split & Pay Is Disabled**: The line below the button says why. Either another cashier runs the shift, or the check was handed over to a shift that is not open yet.
 * **Restaurant Button Missing in POS Terminal**: Verify the `pos_restaurant` addon is installed and refresh the browser session.

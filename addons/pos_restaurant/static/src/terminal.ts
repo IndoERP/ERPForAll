@@ -83,6 +83,7 @@ function ensureRestaurantTranslations(): void {
   if (restI18nRegistered) return;
   restI18nRegistered = true;
   registerTranslations("id", {
+    "All served": "Semua sudah disajikan",
     "Enter the voucher code and an amount up to the balance due.": "Masukkan kode voucer dan nominal hingga sebesar sisa tagihan.",
     "Use at most {count} tenders.": "Gunakan paling banyak {count} pembayaran.",
     "No matching customer or member.": "Pelanggan atau member tidak ditemukan.",
@@ -1404,6 +1405,18 @@ export async function restaurantTerminal(
       el("span", activeLines.every(line => productById.has(line.product_id[0])) ? money(estSubtotal) : "—", "pos-summary-grand pos-num"),
     );
     checkFoot.append(sumGrid);
+    if ((currentCheck.state === "open" || currentCheck.state === "paid") && !totalUnsentQty.isPositive()
+        && currentTickets.some(ticket => ticket.state === "sent" || ticket.state === "ready")) {
+      checkFoot.append(button(t("All served"), () => {
+        void withConflictHandling(t("All served"), async rev => {
+          await restApi.serveAll(currentCheck!.id, register!.company_id[0], rev);
+          if (currentCheck!.state === "paid") {
+            currentCheck = null;
+            view = "floors";
+          }
+        });
+      }, "pos-btn pos-btn-lg"));
+    }
 
     if (currentCheck.state === "open") {
       const padGrid = el("div", undefined, "pos-actionpad-grid");

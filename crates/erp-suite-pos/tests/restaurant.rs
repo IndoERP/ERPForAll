@@ -181,6 +181,49 @@ async fn pay(tx: &mut Transaction, check: &Records, method: i64) -> Decimal {
     total.parse().unwrap()
 }
 
+#[test]
+fn serving_every_ticket_on_a_paid_check_frees_its_table_once() {
+    run(|| async {
+        let (db, orm) = support::demo().await;
+        let config = support::xid(&db, "point_of_sale", "demo_register").await;
+        let product = support::xid(&db, "point_of_sale", "demo_service").await;
+        let cash = support::xid(&db, "point_of_sale", "demo_cash").await;
+        let cashier = support::xid(&db, "point_of_sale", "demo_cashier").await;
+        let company = support::xid(&db, "membership", "demo_operator").await;
+        let table = support::xid(&db, "pos_restaurant", "demo_table_a").await;
+        let kitchen = support::xid(&db, "pos_restaurant", "demo_station_kitchen").await;
+        let shift = support::shift(&orm, config).await;
+        let app = support::application(&db, &orm).await;
+        let mut tx = acting(&app, cashier).await;
+        let session = record(&tx, company, "pos.session", shift);
+        let check = open(&mut tx, &session, "Meja 01", Some(table)).await;
+        let first = order(&mut tx, &check, product, kitchen, "1").await;
+        let second = order(&mut tx, &check, product, kitchen, "2").await;
+        let _: () = first.call(&mut tx, "action_ready", ()).await.unwrap();
+        let other = open(&mut tx, &session, "", None).await;
+        let separate = order(&mut tx, &other, product, kitchen, "1").await;
+        pay(&mut tx, &check, cash).await;
+        assert_eq!(check.cell(&mut tx, "state").await.unwrap(), Cell::Str("paid".into()));
+        let rev = revision(&mut tx, &check).await;
+        let stale = check.call::<_, i64>(&mut tx, "serve_all_v1", (rev - 1,)).await.unwrap_err();
+        assert_eq!(stale.kind(), ErrorKind::Conflict);
+        let next: i64 = check.call(&mut tx, "serve_all_v1", (rev,)).await.unwrap();
+        assert_eq!(next, rev + 1);
+        assert!(check.call::<_, i64>(&mut tx, "serve_all_v1", (rev,)).await.is_err());
+        for ticket in [first, second] {
+            assert_eq!(ticket.cell(&mut tx, "state").await.unwrap(), Cell::Str("served".into()));
+        }
+        assert_eq!(separate.cell(&mut tx, "state").await.unwrap(), Cell::Str("sent".into()));
+        assert_eq!(check.cell(&mut tx, "state").await.unwrap(), Cell::Str("closed".into()));
+        let fresh = open(&mut tx, &session, "Meja 01", Some(table)).await;
+        assert_ne!(fresh.int().unwrap(), check.int().unwrap());
+        let rev = revision(&mut tx, &other).await;
+        let _: i64 = other.call(&mut tx, "serve_all_v1", (rev,)).await.unwrap();
+        assert_eq!(other.cell(&mut tx, "state").await.unwrap(), Cell::Str("open".into()));
+        tx.rollback().await.unwrap();
+    });
+}
+
 async fn second_waiter() {
     let (db, orm) = support::demo().await;
     let config = support::xid(&db, "point_of_sale", "demo_register").await;
