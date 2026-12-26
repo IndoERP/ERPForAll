@@ -525,8 +525,9 @@ async fn settle_several_documents() {
         "a second click books nothing"
     );
 
-    // One customer pays a part: the rest of the last invoice stays open.
-    let one = posted_invoice(&mut tx, b, "out_invoice", b.customer, "300000", january).await;
+    // One customer pays a part: the invoice that is due first is settled first.
+    let early = d(2024, 1, 5);
+    let one = posted_invoice(&mut tx, b, "out_invoice", b.customer, "300000", early).await;
     let two = posted_invoice(&mut tx, b, "out_invoice", b.customer, "200000", january).await;
     let part = transaction(&mut tx, rupiah, "400000", &[&one, &two], None).await;
     try_call(&part, &mut tx, "action_reconcile_line")

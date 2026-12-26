@@ -53,7 +53,7 @@ To import rows, paste them under **CSV Import** and click **Import CSV Lines**. 
 2. Select an unreconciled line to inspect its date, label, partner, and amount.
 3. Choose how to reconcile the movement:
    * **Match Invoice/Bill**: Select an unpaid invoice or vendor bill that still has open receivable/payable items to settle it directly.
-   * **More Invoices/Bills**: Add the other documents that the same transaction pays. Documents of one partner can be paid in part: the rest of the last document stays open.
+   * **More Invoices/Bills**: Add the other documents that the same transaction pays. Documents of one partner can be paid in part: the document that is due first is settled first, and the rest stays open.
    * **Difference Account**: Choose the account that takes what the documents and the transaction differ by, such as *Bank Charges* or a tax that the customer withheld. Every document is then settled in full. Documents of several partners are always settled in full, so they need this account when the amounts differ. All documents must use the currency of the bank journal.
    * **Match Payment**: Select a confirmed payment that this transaction carries out. The field offers payments of the same journal with the same amount and direction that are not matched yet.
    * **Match Payment Batch**: Select a sent batch of customer payments for a deposit, or of vendor payments for a withdrawal. The transaction must be exactly the sum of its payments.
