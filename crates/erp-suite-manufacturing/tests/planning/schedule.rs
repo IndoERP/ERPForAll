@@ -531,3 +531,116 @@ fn a_held_up_operation_leaves_the_schedule_of_the_others_in_place() {
         tx.commit().await.unwrap();
     });
 }
+
+#[test]
+fn effectiveness_counts_scrap_rework_and_reversals_once() {
+    run(|| async {
+        let floor = floor().await;
+        let mut tx = floor.begin().await;
+        let prepare = floor.center(&mut tx, "Preparation", &[]).await;
+        let press = floor.center(&mut tx, "Press", &[]).await;
+        let operations = [
+            ("Prepare", prepare, 10, "variable"),
+            ("Press", press, 10, "variable"),
+        ];
+        let bom = floor.definition(&mut tx, 0, 1, &operations).await;
+        let steps = floor.order(&mut tx, bom, 10).await;
+        let row = &tx
+            .query(
+                "SELECT production_id,id FROM mrp_material WHERE workorder_id=$1 AND role='primary'",
+                &[&steps[1]],
+            )
+            .await
+            .unwrap()[0];
+        let (order, output): (i64, i64) = (row.get(0), row.get(1));
+        let post =
+            async |tx: &mut Transaction, kind: &str, quantity: i32, original: Option<i64>| {
+                let event = create(
+                    tx,
+                    "mrp.event",
+                    RawVals::new()
+                        .set_cell("production_id", Cell::Id(order))
+                        .set_cell("material_id", Cell::Id(output))
+                        .set_cell("kind", Cell::Str(kind.into()))
+                        .set_cell("quantity", Cell::Decimal(quantity.into()))
+                        .set_cell("original_id", original.map_or(Cell::Null, Cell::Id))
+                        .set_cell("reason", Cell::Str("Wrong size".into())),
+                )
+                .await;
+                event.call::<(), ()>(tx, "action_post", ()).await.unwrap();
+                event.int().unwrap()
+            };
+        clock(&mut tx, steps[0], &["action_start", "action_finish"]).await;
+        clock(&mut tx, steps[1], &["action_start"]).await;
+        let first = post(&mut tx, "produce", 10, None).await;
+        post(&mut tx, "scrap", 2, None).await;
+        clock(&mut tx, steps[1], &["action_pause"]).await;
+
+        // One shift of 480 minutes yesterday, in which each center ran for 100 minutes.
+        let base = DateTime::now().micros() - 86_400_000_000;
+        let at = |minutes: i64| DateTime::from_micros(base + minutes * 60_000_000);
+        tx.execute(
+            "UPDATE mrp_operation_confirmation SET create_date=CASE WHEN action='start' THEN $1::timestamp ELSE $2::timestamp END",
+            &[&at(10), &at(110)],
+        )
+        .await
+        .unwrap();
+        let mut reviews = vec![];
+        for center in [press, prepare] {
+            floor.window(&mut tx, center, "shift", at(0), at(480)).await;
+            reviews.push(
+                create(
+                    &mut tx,
+                    "mrp.performance.review",
+                    RawVals::new()
+                        .set_cell("workcenter_id", Cell::Id(center))
+                        .set_cell("start_at", Cell::DateTime(at(0)))
+                        .set_cell("end_at", Cell::DateTime(at(480))),
+                )
+                .await,
+            );
+        }
+        let check = async |tx: &mut Transaction, review: &Records, expected: [&str; 4]| {
+            tx.invalidate_model("mrp.performance.review", None)
+                .await
+                .unwrap();
+            for (field, value) in ["availability", "performance", "quality", "oee"]
+                .into_iter()
+                .zip(expected)
+            {
+                assert_eq!(
+                    review.cell(tx, field).await.unwrap(),
+                    Cell::Str(value.into()),
+                    "{field}"
+                );
+            }
+        };
+        let dated = async |tx: &mut Transaction| {
+            tx.execute(
+                "UPDATE mrp_event SET write_date=$1 WHERE kind IN ('produce','scrap')",
+                &[&at(60)],
+            )
+            .await
+            .unwrap();
+        };
+        dated(&mut tx).await;
+        check(&mut tx, &reviews[0], ["20.83%", "100%", "80%", "16.67%"]).await;
+        // Three units were booked by mistake. Taking them back and making them changes nothing,
+        // although the reversal is posted a day later.
+        post(&mut tx, "unbuild", 3, Some(first)).await;
+        check(&mut tx, &reviews[0], ["20.83%", "70%", "71.43%", "10.42%"]).await;
+        post(&mut tx, "produce", 3, None).await;
+        dated(&mut tx).await;
+        check(&mut tx, &reviews[0], ["20.83%", "100%", "80%", "16.67%"]).await;
+        // A unit that goes back for rework was made, but not good.
+        post(&mut tx, "rework", 1, Some(first)).await;
+        check(&mut tx, &reviews[0], ["20.83%", "100%", "70%", "14.58%"]).await;
+        let Value::Json(evidence) = action(&reviews[0], &mut tx, "action_output").await else {
+            unreachable!("the evidence is a window")
+        };
+        assert_eq!(evidence["domain"][0][2].as_array().unwrap().len(), 5);
+        // An operation without output of its own says nothing about speed.
+        let none = "Insufficient data";
+        check(&mut tx, &reviews[1], ["20.83%", none, none, none]).await;
+    });
+}
