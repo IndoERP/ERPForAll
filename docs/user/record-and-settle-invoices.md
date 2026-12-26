@@ -31,7 +31,7 @@ Verify the following before recording AR/AP documents:
 ## Creating and Posting a Customer Invoice
 
 1. Navigate to **Accounting → Customers → Invoices**. The top dashboard strip displays live icon cards for **Draft**, **Posted**, and **Unpaid** documents with an inline period selector—click any card to filter immediately. Click **+ New** to draft an invoice.
-2. Select the **Customer**, confirm **Invoice Date**, **Payment Terms** (or explicit **Due Date**), **Journal**, and **Currency** (default journal, company, and date populate automatically).
+2. Select the **Customer**, confirm **Invoice Date**, **Payment Terms** (or explicit **Due Date**), **Journal**, and **Currency** (default journal, company, and date populate automatically). The customer can be a contact or an invoice address of a company. The invoice then goes to that contact, and its amounts belong to the company, together with the payments.
 3. Under **Invoice Lines**, click **Add a line** to select the **Product** (or enter a description), **Quantity**, **Unit Price**, optional **Discount (%)**, and **Taxes** (for example, `VAT 11% (Sales)`).
 4. Click **Save** and review **Untaxed Amount**, **Tax**, and **Total**.
 5. Click **Confirm** (or **Post**). ERPForAll assigns the official invoice number (for example, `INV/2026/00025`), posts the receivable and revenue/tax journal items, and displays **Send by Email** (with **Preview PDF**), **Register Payment**, and **Credit Note**.

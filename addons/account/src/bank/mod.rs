@@ -1429,7 +1429,9 @@ impl AccountBankStatementLine {
                 .query(
                     "SELECT l.statement_id::int8, l.journal_id::int8, j.company_id::int8, \
                             j.default_account_id::int8, COALESCE(j.currency_id, c.currency_id)::int8, \
-                            c.currency_id::int8, l.date, l.payment_ref::text, l.partner_id::int8, \
+                            c.currency_id::int8, l.date, l.payment_ref::text, \
+                            (SELECT COALESCE(p.commercial_partner_id, p.id) FROM res_partner p \
+                             WHERE p.id = l.partner_id)::int8, \
                             COALESCE(l.amount, 0), l.matched_move_id::int8, \
                             l.counterpart_account_id::int8, COALESCE(l.is_reconciled, false), l.move_id::int8,
                             (l.history_adoption->>'suspense_item')::int8, l.matched_batch_id::int8, \

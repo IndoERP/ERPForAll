@@ -130,6 +130,8 @@ struct Invoice {
     term: Option<i64>,
     journal: i64,
     partner: Option<i64>,
+    /// The firm of `partner`: it carries the journal items, as it carries the payments.
+    ledger_partner: Option<i64>,
     reversal_account: Option<i64>,
     invoice_date: Option<Date>,
     due: Option<Date>,
@@ -237,6 +239,7 @@ async fn load_invoices(tx: &mut Transaction, env: &Env, move_ids: &[i64]) -> Res
     let terms = moves.cells(tx, "invoice_payment_term_id").await?;
     let journals = moves.cells(tx, "journal_id").await?;
     let partners = moves.cells(tx, "partner_id").await?;
+    let firms = commercial_partners(tx, env, &partners).await?;
     let invoice_dates = moves.cells(tx, "invoice_date").await?;
     let dues = moves.cells(tx, "invoice_date_due").await?;
     let reversal_accounts = moves.cells(tx, "reversal_control_account_id").await?;
@@ -254,6 +257,7 @@ async fn load_invoices(tx: &mut Transaction, env: &Env, move_ids: &[i64]) -> Res
     let mut invoices = Vec::with_capacity(chosen.len());
     for (i, (id, move_type)) in chosen.into_iter().zip(kinds).enumerate() {
         let missing = |field: &str| Error::invariant(format!("draft invoice {id} has no {field}"));
+        let partner = id_cell(Some(nth(&partners, i, "partner_id")?), "partner_id")?;
         invoices.push(Invoice {
             id,
             move_type,
@@ -276,7 +280,8 @@ async fn load_invoices(tx: &mut Transaction, env: &Env, move_ids: &[i64]) -> Res
             )?,
             journal: id_cell(Some(nth(&journals, i, "journal_id")?), "journal_id")?
                 .ok_or_else(|| missing("journal"))?,
-            partner: id_cell(Some(nth(&partners, i, "partner_id")?), "partner_id")?,
+            partner,
+            ledger_partner: partner.map(|id| firms.get(&id).copied().unwrap_or(id)),
             reversal_account: id_cell(
                 Some(nth(&reversal_accounts, i, "reversal control account")?),
                 "reversal_control_account_id",
@@ -302,6 +307,30 @@ async fn load_invoices(tx: &mut Transaction, env: &Env, move_ids: &[i64]) -> Res
         });
     }
     Ok(invoices)
+}
+
+/// The commercial partner of each contact in `partners`.
+async fn commercial_partners(
+    tx: &mut Transaction,
+    env: &Env,
+    partners: &[Cell],
+) -> Result<BTreeMap<i64, i64>> {
+    let ids: BTreeSet<i64> = partners
+        .iter()
+        .filter_map(|partner| id_cell(Some(partner), "partner_id").transpose())
+        .collect::<Result<_>>()?;
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let contacts = env.records("res.partner")?.browse(ids)?;
+    let firms = contacts.cells(tx, "commercial_partner_id").await?;
+    let mut out = BTreeMap::new();
+    for (contact, firm) in contacts.ids().into_iter().zip(&firms) {
+        if let Some(firm) = id_cell(Some(firm), "commercial_partner_id")? {
+            out.insert(contact, firm);
+        }
+    }
+    Ok(out)
 }
 
 /// An invoice's journal must be of its kind: sale for customer documents, purchase for vendor
@@ -852,7 +881,7 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
         let ledger_partner = issued
             .filter(|(id, _)| *id == invoice.id)
             .and_then(|(_, parent)| parent)
-            .or(invoice.partner);
+            .or(invoice.ledger_partner);
         let sign = direction_sign(&invoice.move_type);
         let refund = is_refund(&invoice.move_type);
         let reconvert = reconverted.contains(&invoice.id);
@@ -1295,7 +1324,7 @@ async fn sync_terms(
         let existing = terms_by_move
             .get(&invoice.id)
             .and_then(|terms| terms.first())
-            .filter(|term| term.partner == invoice.partner)
+            .filter(|term| term.partner == invoice.ledger_partner)
             .and_then(|term| term.account)
             .filter(|account| types.get(account).and_then(Option::as_deref) == Some(wanted));
         if let Some(account) = invoice.reversal_account.or(existing) {
@@ -1397,13 +1426,16 @@ async fn sync_terms(
                         && term.amount_currency == wanted_line.amount_currency
                         && term.currency == Some(invoice.currency)
                         && term.account == Some(account)
-                        && term.partner == invoice.partner
+                        && term.partner == invoice.ledger_partner
                         && term.maturity == due;
                     if !same {
                         let vals = RawVals::new()
                             .set_cell("currency_id", Cell::Id(invoice.currency))
                             .set_cell("account_id", Cell::Id(account))
-                            .set_cell("partner_id", invoice.partner.map_or(Cell::Null, Cell::Id))
+                            .set_cell(
+                                "partner_id",
+                                invoice.ledger_partner.map_or(Cell::Null, Cell::Id),
+                            )
                             .set_cell("date_maturity", due.map_or(Cell::Null, Cell::Date))
                             .set_cell("balance", Cell::Decimal(wanted_line.balance))
                             .set_cell(
@@ -1418,7 +1450,10 @@ async fn sync_terms(
                         .set_cell("move_id", Cell::Id(invoice.id))
                         .set_cell("display_type", Cell::Str("payment_term".into()))
                         .set_cell("account_id", Cell::Id(account))
-                        .set_cell("partner_id", invoice.partner.map_or(Cell::Null, Cell::Id))
+                        .set_cell(
+                            "partner_id",
+                            invoice.ledger_partner.map_or(Cell::Null, Cell::Id),
+                        )
                         .set_cell("date_maturity", due.map_or(Cell::Null, Cell::Date))
                         .set_cell("balance", Cell::Decimal(wanted_line.balance))
                         .set_cell(

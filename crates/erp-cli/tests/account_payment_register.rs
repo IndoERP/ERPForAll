@@ -243,6 +243,134 @@ async fn grouped_body() {
     db.cleanup().await.unwrap();
 }
 
+/// An invoice to the billing contact of a customer, its payment and a bank receipt from that contact
+/// are all items of the customer, also after an upgrade from the version that split them.
+#[test]
+fn an_invoice_to_a_contact_and_its_payments_belong_to_the_same_customer() {
+    big_stack(contact_body);
+}
+
+async fn contact_body() {
+    let (db, orm) = install().await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let company = main_company(&mut tx).await;
+    tx.commit().await.unwrap();
+    periods(&orm, company).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let b = books(&mut tx, company).await;
+    let bank = bank_journal(&mut tx, company, "BNK7").await;
+    let contact = partner(&mut tx, "Finance").await;
+    let env = tx.env().with_company(company).unwrap();
+    env.records("res.partner")
+        .unwrap()
+        .browse([contact])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("parent_id", Cell::Id(b.customer))
+                .set_cell("type", text("invoice")),
+        )
+        .await
+        .unwrap();
+    let invoice = posted_invoice(&mut tx, &b, "out_invoice", contact, "100", d(2024, 1, 10)).await;
+    let part = RawVals::new().set_cell("amount", Cell::Decimal(num("60")));
+    let part = dialog(&mut tx, company, &[&invoice], part).await;
+    pay(&part, &mut tx).await.unwrap();
+    let receipt = RawVals::new()
+        .set_cell("journal_id", Cell::Id(bank))
+        .set_cell("date", Cell::Date(d(2024, 3, 2)))
+        .set_cell("payment_ref", text("Transfer"))
+        .set_cell("amount", Cell::Decimal(num("40")))
+        .set_cell("partner_id", Cell::Id(contact))
+        .set_cell("matched_move_id", Cell::Id(invoice.ids()[0]));
+    let receipt = env
+        .records("account.bank.statement.line")
+        .unwrap()
+        .create(&mut tx, vec![receipt])
+        .await
+        .unwrap();
+    try_call(&receipt, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    // a journal entry keeps the partner that somebody wrote
+    let by_hand = Command::create(
+        RawVals::new()
+            .set_cell("account_id", Cell::Id(b.receivable))
+            .set_cell("partner_id", Cell::Id(contact))
+            .set_cell("balance", Cell::Decimal(num("5"))),
+    );
+    let against = Command::create(
+        RawVals::new()
+            .set_cell("account_id", Cell::Id(b.income))
+            .set_cell("balance", Cell::Decimal(num("-5"))),
+    );
+    let entry = RawVals::new()
+        .set_cell("date", Cell::Date(d(2024, 3, 3)))
+        .set_commands("line_ids", vec![by_hand, against]);
+    let entry = moves(&tx, company)
+        .create(&mut tx, vec![entry])
+        .await
+        .unwrap();
+    entry
+        .call::<(), ()>(&mut tx, "action_post", ())
+        .await
+        .unwrap();
+
+    for upgraded in [false, true] {
+        if upgraded {
+            for sql in [
+                "UPDATE account_move_line l SET partner_id = $1 FROM account_move m \
+                 WHERE m.id = l.move_id AND m.partner_id IN ($1, $2) AND m.origin_payment_id IS NULL",
+                "UPDATE account_open_item o SET partner_id = l.partner_id \
+                 FROM account_move_line l WHERE l.id = o.line_id AND $1::int8 <> $2::int8",
+            ] {
+                tx.execute(sql, &[&contact, &b.customer]).await.unwrap();
+            }
+            erp_addon_account::moves::book_items_on_firms(
+                &mut tx,
+                &erp_sdk::migrations::SemverVersion::new(1, 50, 0),
+            )
+            .await
+            .unwrap();
+        }
+        tx.flush().await.unwrap();
+        let rows = tx
+            .query(
+                "SELECT l.partner_id::int8, SUM(l.balance)::text, count(*)::int8, \
+                        bool_and(o.id IS NULL OR o.partner_id = l.partner_id) \
+                 FROM account_move_line l LEFT JOIN account_open_item o ON o.line_id = l.id \
+                 WHERE l.account_id = $1 GROUP BY 1 ORDER BY 1",
+                &[&b.receivable],
+            )
+            .await
+            .unwrap();
+        let found: Vec<(i64, Decimal, i64, bool)> = rows
+            .iter()
+            .map(|row| {
+                let balance: String = row.get(1);
+                (row.get(0), num(&balance), row.get(2), row.get(3))
+            })
+            .collect();
+        let mut expected = vec![
+            (b.customer, num("0"), 3, true),
+            (contact, num("5"), 1, true),
+        ];
+        expected.sort();
+        assert_eq!(found, expected, "upgraded: {upgraded}");
+    }
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+    for document in [&invoice, &receipt] {
+        assert_eq!(
+            document.cell(&mut tx, "partner_id").await.unwrap(),
+            Cell::Id(contact)
+        );
+    }
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
 #[test]
 fn a_dollar_document_is_paid_in_full_whatever_the_rate_of_the_payment() {
     big_stack(exchange_body);

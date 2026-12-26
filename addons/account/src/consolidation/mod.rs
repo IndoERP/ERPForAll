@@ -35,6 +35,11 @@ pub fn partner_company_sql(partner: &str) -> String {
     )
 }
 
+/// SQL for the contact that an item `l` was dealt with: the contact `h` that the header of its
+/// entry names while the item carries the firm of that contact, else the partner of the item.
+pub(crate) const ITEM_CONTACT: &str =
+    "CASE WHEN h.commercial_partner_id = l.partner_id THEN h.id ELSE l.partner_id END";
+
 /// SQL that tells whether an entity can post on an account. Branches use the accounts of the
 /// companies above them, and their entries belong to the entity.
 fn entity_account_sql(account: &str, company: &str) -> String {

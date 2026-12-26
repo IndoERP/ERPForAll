@@ -15,7 +15,9 @@ WITH source AS (
 ), removed AS (
     SELECT s.id, h.original_partial_id AS partial, h.matched_on, h.removed_on, h.create_date,
            h.matched_delta AS delta, h.company_id=s.company_id AND h.currency_id=s.book_currency
-           AND h.account_id=s.account_id AND h.partner_id IS NOT DISTINCT FROM s.partner_id
+           AND h.account_id=s.account_id AND (h.partner_id IS NOT DISTINCT FROM s.partner_id
+                -- an item can have moved from a contact to its firm since then
+                OR s.partner_id=(SELECT p.commercial_partner_id FROM res_partner p WHERE p.id=h.partner_id))
            AND EXISTS (SELECT FROM account_reconcile_removal twin WHERE twin.original_partial_id=h.original_partial_id
                        AND twin.line_id<>s.id AND twin.currency_id=h.currency_id AND twin.matched_delta=-h.matched_delta) AS valid
       FROM source s JOIN account_reconcile_removal h ON h.line_id=s.id

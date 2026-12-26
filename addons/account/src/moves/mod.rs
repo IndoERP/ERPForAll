@@ -1067,6 +1067,35 @@ pub async fn restate_entry_totals(
     refresh_all_entry_totals(tx).await
 }
 
+/// Before 1.51 the items of an invoice to a contact or an address were booked on that contact, and
+/// the payment on its firm. This moves the items of documents, of bank transactions and of exchange
+/// differences to the firm. Entries that people wrote keep their partners, and so do documents
+/// whose original items are sealed.
+#[erp_sdk::migration(addon = "account", version = "1.51", stage = post)]
+pub async fn book_items_on_firms(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    tx.execute(
+        "WITH moved AS ( \
+             UPDATE account_move_line l SET partner_id = p.commercial_partner_id \
+             FROM account_move m, res_partner p \
+             WHERE m.id = l.move_id AND p.id = l.partner_id AND p.commercial_partner_id <> p.id \
+               AND m.issued_installments IS NULL \
+               AND (m.move_type <> 'entry' \
+                    OR EXISTS (SELECT 1 FROM account_bank_statement_line b \
+                               WHERE b.move_id = m.id AND b.history_adoption IS NULL) \
+                    OR EXISTS (SELECT 1 FROM account_partial_reconcile x \
+                               WHERE x.exchange_move_id = m.id)) \
+             RETURNING l.id, l.partner_id) \
+         UPDATE account_open_item o SET partner_id = moved.partner_id \
+         FROM moved WHERE o.line_id = moved.id",
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Invoices and bills without a total stayed "Not Paid" after posting before 1.51, although
 /// nothing is due and no payment can settle them.
 #[erp_sdk::migration(addon = "account", version = "1.51", stage = post)]

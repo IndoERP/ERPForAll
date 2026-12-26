@@ -975,7 +975,22 @@ async fn an_invoice_to_an_address_of_a_group_company_is_intercompany() {
     let link = RawVals::new().set_cell("trading_partner_company_id", Cell::Id(holding.id));
     address.write(&mut tx, link).await.unwrap();
     call(&mut tx, &run, "action_execute_run").await;
-    assert_items(&mut tx, &run, &[("1200", "100"), ("4100", "-100")]).await;
+    let outside = [("1200", "100"), ("4100", "-100")];
+    assert_items(&mut tx, &run, &outside).await;
+
+    // The items of a document carry the firm of the contact that its header names, and the link of
+    // that contact still comes first.
+    let changed = tx
+        .execute(
+            "WITH document AS (UPDATE account_move SET partner_id = $1 WHERE company_id = $2 RETURNING id) \
+             UPDATE account_move_line l SET partner_id = $3 FROM document WHERE l.move_id = document.id",
+            &[&address.ids()[0], &holding.id, &plant.partner],
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed, 2);
+    call(&mut tx, &run, "action_execute_run").await;
+    assert_items(&mut tx, &run, &outside).await;
     tx.rollback().await.unwrap();
     drop(tx);
     h.cleanup().await.unwrap();

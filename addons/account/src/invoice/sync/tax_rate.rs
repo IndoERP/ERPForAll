@@ -695,11 +695,14 @@ impl TaxRates {
                         && l.amount_currency.is_zero()
                         && l.account == Some(account)
                         && l.currency == Some(invoice.currency)
-                        && l.partner == invoice.partner
+                        && l.partner == invoice.ledger_partner
                 });
                 let vals = RawVals::new()
                     .set_cell("account_id", Cell::Id(account))
-                    .set_cell("partner_id", invoice.partner.map_or(Cell::Null, Cell::Id))
+                    .set_cell(
+                        "partner_id",
+                        invoice.ledger_partner.map_or(Cell::Null, Cell::Id),
+                    )
                     .set_cell("currency_id", Cell::Id(invoice.currency))
                     .set_cell("amount_currency", Cell::Decimal(Decimal::ZERO))
                     .set_cell("balance", Cell::Decimal(result));

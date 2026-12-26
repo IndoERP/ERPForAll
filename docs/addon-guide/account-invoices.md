@@ -59,6 +59,9 @@ that changes its lines, partner, currency, type, journal, company or dates. For 
    [The receivable or payable account](#the-receivable-or-payable-account);
 4. writes the header totals, the amount due and the payment state when one of them changed.
 
+The header keeps the contact that the document is addressed to. Every item carries the commercial partner of that
+contact, as the items of a payment do, so the ledger shows one balance for a customer or vendor.
+
 New product lines without an account take the journal's default account; without one the save is refused (product
 accounts are not available yet). When creating a draft without a journal, the addon searches sale or purchase journals for the company and its parents in journal order. If the draft supplies a foreign `currency_id` (directly or through `default_currency_id`), a journal in that currency takes priority. Without a match it takes the first eligible journal and keeps the requested document currency.
 A currency change moves every product, tax and receivable or payable line to the new currency: the amount in

@@ -67,7 +67,8 @@ const HAS_COST_AMOUNT: &str = "(l.balance<>0 OR (l.amount_currency<>0 AND l.disp
     )))";
 
 /// SQL: the default cost center rule `m` applies to the item `l` of the company `comp`, whose
-/// account has the code `cm`.
+/// account has the code `cm`. A rule for the contact that a document names applies to its items,
+/// which carry the firm of that contact.
 const DEFAULT_RULE: &str = "COALESCE(m.active, true) = true \
     AND (m.company_id = l.company_id \
          OR (comp.parent_path IS NOT NULL \
@@ -75,7 +76,10 @@ const DEFAULT_RULE: &str = "COALESCE(m.active, true) = true \
                          WHERE mc.id = m.company_id \
                            AND mc.parent_path IS NOT NULL \
                            AND starts_with(comp.parent_path, mc.parent_path)))) \
-    AND (m.partner_id IS NULL OR m.partner_id = l.partner_id) \
+    AND (m.partner_id IS NULL OR m.partner_id = l.partner_id \
+         OR EXISTS (SELECT 1 FROM account_move doc JOIN res_partner contact ON contact.id = doc.partner_id \
+                    WHERE doc.id = l.move_id AND contact.id = m.partner_id \
+                      AND contact.commercial_partner_id = l.partner_id)) \
     AND (m.product_id IS NULL OR m.product_id = l.product_id) \
     AND (m.account_prefix IS NULL OR m.account_prefix = '' \
          OR starts_with(COALESCE(cm.code, ''), m.account_prefix))";
@@ -113,7 +117,7 @@ pub async fn apply_default_cost_centers(tx: &mut Transaction, move_ids: &[i64]) 
                  (CASE WHEN m.product_id IS NOT NULL THEN 4 ELSE 0 END \
                 + CASE WHEN m.partner_id IS NOT NULL THEN 2 ELSE 0 END \
                 + CASE WHEN m.account_prefix IS NOT NULL AND m.account_prefix <> '' THEN 1 ELSE 0 END) DESC, \
-                 m.sequence ASC, m.id ASC \
+                 COALESCE(m.partner_id = l.partner_id, false), m.sequence ASC, m.id ASC \
              ) \
              UPDATE account_move_line l \
              SET analytic_account_id = matched.analytic_account_id, analytic_distribution=matched.analytic_distribution \
@@ -235,7 +239,7 @@ pub(crate) async fn validate_schedule(
                         EXISTS (SELECT 1 FROM account_analytic_plan p \
                                 WHERE (p.company_id IS NULL OR p.company_id = l.company_id) \
                                   AND p.default_applicability = 'mandatory') \
-                 FROM (SELECT e.company_id, e.partner_id, NULL::int8 AS product_id, \
+                 FROM (SELECT e.company_id, e.partner_id, NULL::int8 AS product_id, NULL::int8 AS move_id, \
                               e.analytic_distribution, e.analytic_account_id, side.account_id \
                        FROM account_recurring_entry e \
                        CROSS JOIN unnest(ARRAY[e.debit_account_id, e.credit_account_id]) \
