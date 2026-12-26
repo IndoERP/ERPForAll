@@ -308,7 +308,8 @@ async fn documents(tx: &mut Transaction, moves: &Records) -> Result<Vec<Document
         .collect()
 }
 
-/// One payment a registration creates.
+/// One payment a registration creates; an amount of zero settles the documents with each other
+/// and creates none.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Planned {
     pub partner: Option<i64>,
@@ -422,7 +423,7 @@ fn groups(docs: &[Document], group: bool) -> Vec<Group<'_>> {
         let net: Decimal = docs.iter().map(|d| d.signed()).sum();
         let received = docs[0].customer() == (net > Decimal::ZERO);
         let banks: BTreeSet<i64> = docs.iter().filter_map(|d| d.bank).collect();
-        if received || banks.len() < 2 {
+        if received || net.is_zero() || banks.len() < 2 {
             let bank = banks.first().copied().filter(|_| !received);
             out.push(Group {
                 account,
@@ -498,14 +499,15 @@ fn plan(
     {
         let customer = members[0].customer();
         let net: Decimal = members.iter().map(|d| d.signed()).sum();
-        if net.is_zero() {
+        let pay = if single { amount } else { net.abs() };
+        if net.is_zero() && !pay.is_zero() {
             return Err(Error::user(format!(
-                "The amounts due of {} offset each other, so no payment is made.",
+                "The amounts due of {} offset each other. Set the amount to zero to settle them \
+                 without a payment.",
                 memo(&members)
             )));
         }
-        let pay = if single { amount } else { net.abs() };
-        if pay <= Decimal::ZERO {
+        if pay <= Decimal::ZERO && !net.is_zero() {
             return Err(Error::user(
                 "The amount to pay must be more than zero. To close a rest that nobody pays, \
                  confirm a credit note for it instead.",
@@ -950,10 +952,7 @@ impl AccountPaymentRegister {
             .get(tx, AccountPaymentRegister::PAYMENT_DATE)
             .await?
             .ok_or_else(|| Error::validation("Set the payment date."))?;
-        let journal = wizard
-            .get(tx, AccountPaymentRegister::JOURNAL_ID)
-            .await?
-            .ok_or_else(|| Error::validation("Choose the bank or cash journal of the payment."))?;
+        let journal = wizard.get(tx, AccountPaymentRegister::JOURNAL_ID).await?;
         let line = wizard
             .get(tx, AccountPaymentRegister::PAYMENT_METHOD_LINE_ID)
             .await?;
@@ -974,11 +973,25 @@ impl AccountPaymentRegister {
             .await?
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| Arc::from("Write-Off"));
-        let planned = plan(&docs, group, amount, due, memo_given.as_deref())?;
+        let (planned, offset): (Vec<Planned>, Vec<Planned>) =
+            plan(&docs, group, amount, due, memo_given.as_deref())?
+                .into_iter()
+                .partition(|p| !p.amount.is_zero());
         let env = wizard.env().clone();
         let company = docs.first().map(|d| d.company).unwrap_or_default();
         let doc_currency = docs.first().map(|d| d.currency).unwrap_or_default();
-        fits_company(tx, &env, journal.get(), company).await?;
+        let journal = match journal {
+            Some(journal) => {
+                fits_company(tx, &env, journal.get(), company).await?;
+                Cell::Id(journal.get())
+            }
+            None if planned.is_empty() => Cell::Null,
+            None => {
+                return Err(Error::validation(
+                    "Choose the bank or cash journal of the payment.",
+                ));
+            }
+        };
         let line = match line {
             Some(line) => Some(chosen_line(tx, &env, line.get()).await?),
             None => None,
@@ -995,7 +1008,7 @@ impl AccountPaymentRegister {
         let mut vals_list = Vec::with_capacity(planned.len());
         for p in &planned {
             // the dialog shows the bank account of its only payment, and the user may change it
-            let bank = if planned.len() == 1 && !p.inbound {
+            let bank = if planned.len() == 1 && offset.is_empty() && !p.inbound {
                 bank
             } else {
                 p.bank
@@ -1004,7 +1017,7 @@ impl AccountPaymentRegister {
                 .set_cell("date", Cell::Date(date))
                 .set_cell("company_id", Cell::Id(company))
                 .set_cell("currency_id", Cell::Id(doc_currency))
-                .set_cell("journal_id", Cell::Id(journal.get()))
+                .set_cell("journal_id", journal.clone())
                 .set_cell("amount", Cell::Decimal(p.amount))
                 .set_cell(
                     "payment_type",
@@ -1092,7 +1105,8 @@ impl AccountPaymentRegister {
                 .await?;
         }
         let lines = env.records("account.move.line")?;
-        for (payment, p) in payments.ids().into_iter().zip(&planned) {
+        let made = payments.ids().into_iter().map(Some).zip(&planned);
+        for (payment, p) in made.chain(std::iter::repeat(None).zip(&offset)) {
             let rows = tx
                 .query(
                     "SELECT l.id::int8 FROM account_move_line l \
@@ -1129,20 +1143,24 @@ impl AccountPaymentRegister {
             })
             .collect();
         wizard.as_records().unlink(tx).await?;
-        let message = if names.len() == 1 {
-            format!("Payment {} is registered.", names[0])
-        } else {
-            format!(
+        let mut message: Vec<String> = offset
+            .iter()
+            .map(|p| format!("{} settle each other without a payment.", p.memo))
+            .collect();
+        match names.as_slice() {
+            [] => {}
+            [name] => message.push(format!("Payment {name} is registered.")),
+            _ => message.push(format!(
                 "{} payments are registered: {}.",
                 names.len(),
                 names.join(", ")
-            )
-        };
+            )),
+        }
         Ok(action(json!({
             "type": "ir.actions.client",
             "tag": "display_notification",
             "params": {
-                "message": message,
+                "message": message.join(" "),
                 "type": "success",
                 "next": {"type": "ir.actions.act_window_close"},
             },
