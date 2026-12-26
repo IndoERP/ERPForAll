@@ -140,6 +140,7 @@
         <field name="account_id"/>
         <field name="partner_id"/>
         <field name="name"/>
+        <field name="asset_id" domain="[('asset_type', '=', 'cip')]" feature_group="account.group_asset_cip"/>
         <field name="analytic_account_id" feature_group="account.group_cost_center_controlling"/>
         <field name="analytic_distribution" widget="analytic_distribution" string="Dimensions" feature_group="account.group_cost_center_controlling"/>
         <field name="ledger_dimension_label" readonly="1"/>
@@ -164,6 +165,7 @@
           <group>
             <group>
               <field name="account_id" readonly="parent_state in ('posted', 'cancel')"/>
+              <field name="asset_id" domain="[('asset_type', '=', 'cip')]" feature_group="account.group_asset_cip" readonly="parent_state in ('posted', 'cancel')"/>
               <field name="partner_id" readonly="parent_state in ('posted', 'cancel')"/>
               <field name="analytic_account_id" feature_group="account.group_cost_center_controlling" readonly="parent_state in ('posted', 'cancel')"/>
               <field name="analytic_distribution" widget="analytic_distribution" string="Dimensions" feature_group="account.group_cost_center_controlling" readonly="parent_state in ('posted', 'cancel')"/>

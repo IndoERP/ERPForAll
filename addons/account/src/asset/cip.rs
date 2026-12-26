@@ -6,6 +6,7 @@ use erp_sdk::Operation;
 use erp_sdk::prelude::*;
 
 use super::db;
+use crate::moves::AccountMoveLine;
 
 /// `account.asset.cip.line`: one posted cost item accumulated onto a CIP asset from a vendor
 /// bill or general ledger journal entry.
@@ -121,6 +122,25 @@ impl AccountAssetCipLine {
             batch.set(i, AccountAssetCipLine::UNSETTLED_AMOUNT, amt - settled)?;
         }
         Ok(())
+    }
+}
+
+#[methods(AccountMoveLine, addon = "account")]
+impl AccountMoveLine {
+    /// The cost of a project is posted to the account of the project.
+    #[onchange("asset_id")]
+    async fn _onchange_asset_id(
+        this: &RecordSet<AccountMoveLine>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        let line = this.as_records();
+        let project = line.related(tx, "asset_id").await?;
+        if !project.is_empty() {
+            let account = project.cell(tx, "account_asset_id").await?;
+            line.write_base(tx, RawVals::new().set_cell("account_id", account))
+                .await?;
+        }
+        Ok(OnchangeResult::none())
     }
 }
 
