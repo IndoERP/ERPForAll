@@ -100,6 +100,13 @@ async fn revision(tx: &mut Transaction, check: &Records) -> i64 {
     i64::from(revision)
 }
 
+async fn name(tx: &mut Transaction, record: &Records) -> String {
+    let Cell::Str(name) = record.cell(tx, "name").await.unwrap() else {
+        panic!("missing name")
+    };
+    name.to_string()
+}
+
 async fn open(
     tx: &mut Transaction,
     session: &Records,
@@ -225,6 +232,24 @@ async fn second_waiter() {
     );
     assert_eq!(shown, json!({"session":known,"catalog":null}));
 
+    // Takeaways without a name get the next number, also after one moved to a table.
+    let first = open(&mut tx, &session, "", None).await;
+    assert_eq!(name(&mut tx, &first).await, "Takeaway #1");
+    let second = open(&mut tx, &session, " ", None).await;
+    assert_eq!(name(&mut tx, &second).await, "Takeaway #2");
+    let _: i64 = second
+        .call(&mut tx, "move_table_v1", (1i64, table_b))
+        .await
+        .unwrap();
+    assert_eq!(name(&mut tx, &second).await, "Takeaway #2");
+    let _: i64 = second
+        .call(&mut tx, "cancel_check_v1", (2i64,))
+        .await
+        .unwrap();
+    let third = open(&mut tx, &session, "", None).await;
+    assert_eq!(name(&mut tx, &third).await, "Takeaway #3");
+
+    // A check named after its table follows it, so the next guests there are not its namesake.
     let dinner = open(&mut tx, &session, "Meja 01", Some(table_a)).await;
     let ticket = order(&mut tx, &dinner, product, kitchen, "2").await;
     assert_eq!(
@@ -236,6 +261,7 @@ async fn second_waiter() {
         .call(&mut tx, "move_table_v1", (current, table_b))
         .await
         .unwrap();
+    assert_eq!(name(&mut tx, &dinner).await, "Meja 02");
     let next = open(&mut tx, &session, "Meja 01", Some(table_a)).await;
     let current = revision(&mut tx, &dinner).await;
     let _: i64 = next

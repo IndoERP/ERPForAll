@@ -14,6 +14,7 @@ use erp_sdk::{
 const MAX_ITEMS: usize = 256;
 const MAX_GUESTS: i32 = 1000;
 const CASHIER: &str = "point_of_sale.group_cashier";
+const TAKEAWAY: &str = "Takeaway #";
 
 pub(crate) fn privileged(record: &Records) -> Env {
     record.env().without_default_overrides().sudo(true)
@@ -110,6 +111,27 @@ async fn served_shift(tx: &mut Transaction, s: &Records) -> Result<Records> {
         Err(error) if error.kind() == ErrorKind::Access => Err(unavailable()),
         Err(error) => Err(error),
     }
+}
+
+/// The next number after every one this shift has used: a finished takeaway or one that moved to
+/// a table does not free its number.
+async fn takeaway_name(tx: &mut Transaction, shift: &Records) -> Result<String> {
+    let used = privileged(shift)
+        .records("pos.restaurant.check")?
+        .search(
+            tx,
+            &(Domain::field("session_id")?.eq(shift.int()?)
+                & Domain::field("name")?.like(TAKEAWAY)),
+        )
+        .await?;
+    let mut last = 0u32;
+    for check in used.iter() {
+        let name = string(tx, &check, "name").await?;
+        if let Some(n) = name.strip_prefix(TAKEAWAY).and_then(|n| n.parse().ok()) {
+            last = last.max(n);
+        }
+    }
+    Ok(format!("{TAKEAWAY}{}", last.saturating_add(1)))
 }
 
 /// A check has no place for a lot, a serial number or bundle choices. Refuse the item before it is
@@ -231,6 +253,11 @@ impl DiningSession {
         if string(tx, s, "state").await? != "open" {
             return Err(Error::validation("Open the POS session first."));
         }
+        let name = if name.trim().is_empty() && table_id.is_none() {
+            takeaway_name(tx, s).await?
+        } else {
+            name
+        };
         if name.trim().is_empty()
             || name.chars().count() > 100
             || !(1..=i64::from(MAX_GUESTS)).contains(&guests)
@@ -531,15 +558,18 @@ impl Check {
         let table = visible(tx, c.env(), "pos.restaurant.table", table_id).await?;
         let cfg = config_id(tx, c).await?;
         check_scope(tx, cfg, &table, true).await?;
-        bump(
-            tx,
-            c,
-            rev,
-            RawVals::new()
-                .set_cell("table_id", Cell::Id(table_id))
-                .set_cell("service_mode", Cell::Str("dine_in".into())),
-        )
-        .await?;
+        let mut vals = RawVals::new()
+            .set_cell("table_id", Cell::Id(table_id))
+            .set_cell("service_mode", Cell::Str("dine_in".into()));
+        // A check named after its table follows it, because the next guests there open a check of
+        // that name.
+        if let Cell::Id(left) = c.cell(tx, "table_id").await? {
+            let left = visible(tx, c.env(), "pos.restaurant.table", left).await?;
+            if left.cell(tx, "name").await? == c.cell(tx, "name").await? {
+                vals.insert("name".into(), table.cell(tx, "name").await?);
+            }
+        }
+        bump(tx, c, rev, vals).await?;
         Ok(i64::from(rev))
     }
 
