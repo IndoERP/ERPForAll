@@ -273,6 +273,36 @@ async fn check_copy_of_a_readable_order(
         .await
         .expect_err("a new link needs write access to the order");
     assert_eq!(refused.kind(), ErrorKind::Access);
+    tx.commit().await.expect("publish the copy");
+    drop(tx);
+
+    // Once the version is sent for signing, neither the file nor the copies made from it can go.
+    let mut tx = installed
+        .begin(SUPERUSER_ID)
+        .await
+        .expect("signing request");
+    let request = create_row(
+        &mut tx,
+        "sign.request",
+        named("Order terms")
+            .set_cell("company_id", Cell::Id(company))
+            .set_cell("sender_id", Cell::Id(accountant.get())),
+    )
+    .await;
+    let link = RawVals::new()
+        .set_cell("request_id", Cell::Id(request))
+        .set_cell("document_id", Cell::Id(document))
+        .set_cell("version_id", Cell::Id(source.version_id));
+    create_row(&mut tx, "documents.sign.link", link).await;
+    let documents = tx.env().records("documents.document").expect("documents");
+    for file in [copy, document] {
+        let file = documents.browse([file]).expect("document");
+        let kept = tx
+            .savepoint(async |tx| file.unlink(tx).await)
+            .await
+            .expect_err("a file of a signing request stays");
+        assert!(kept.to_string().contains("signing request"), "{kept}");
+    }
     tx.rollback().await.expect("finish");
 }
 

@@ -98,7 +98,7 @@
     <field name="name">documents.document.form</field>
     <field name="model">documents.document</field>
     <field name="arch" type="xml">
-      <form string="Document" create="false" delete="false">
+      <form string="Document" create="false">
         <sheet>
           <div class="oe_title"><h1><field name="name"/></h1></div>
           <group>

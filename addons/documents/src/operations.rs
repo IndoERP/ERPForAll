@@ -45,6 +45,7 @@ enum VersionMutation {
     Seal(i64),
     SetCurrent(i64),
     SetSource(i64),
+    Delete,
 }
 
 /// Set while a copy made from a document is filed. The copy keeps the business record of its
@@ -497,11 +498,46 @@ impl Document {
                             "Move private files within their existing access scope.",
                         ));
                     }
-                    check_folder_boundary(&scope, origin.company, origin.confidential)?;
+                    if scope.company != origin.company
+                        || (origin.confidential && !scope.confidential)
+                    {
+                        return Err(Error::validation(
+                            "A file moves within its company, and a confidential file stays in \
+                             confidential folders. Choose another folder.",
+                        ));
+                    }
+                    if !scope.active {
+                        return Err(Error::validation("Choose an active folder."));
+                    }
                 }
             }
         }
         sup.call(tx, records, (vals,)).await
+    }
+
+    /// Delete files for good, with their versions, stored files, texts and links. A file that is
+    /// evidence of a release, a signature or a review stays.
+    #[method(override)]
+    async fn unlink(this: &RecordSet<Document>, tx: &mut Transaction, sup: Super) -> Result<()> {
+        let documents = this.as_records();
+        documents.check_access(tx, Operation::Unlink).await?;
+        // A release, a new version or a signing request that starts now waits for this one.
+        documents.lock_for_update(tx, false).await?;
+        check_deletable(tx, documents).await?;
+        let versions = documents
+            .env()
+            .records(VERSION)?
+            .search(
+                tx,
+                &Domain::condition("document_id", Operator::In, documents.ids())?,
+            )
+            .await?;
+        // Only versions deleted as records take their stored files along; a cascade leaves them.
+        *tx.extension::<VersionMutation>() = VersionMutation::Delete;
+        let deleted = versions.unlink(tx).await;
+        *tx.extension::<VersionMutation>() = VersionMutation::Closed;
+        deleted?;
+        sup.call(tx, documents, ()).await
     }
 
     #[method]
@@ -673,9 +709,77 @@ impl Version {
         sup.call(tx, records, (vals,)).await
     }
     #[method(override)]
-    async fn unlink(_this: &RecordSet<Version>, _tx: &mut Transaction, _sup: Super) -> Result<()> {
-        Err(Error::access("A saved document version is immutable."))
+    async fn unlink(this: &RecordSet<Version>, tx: &mut Transaction, sup: Super) -> Result<()> {
+        if *tx.extension::<VersionMutation>() != VersionMutation::Delete {
+            return Err(Error::access("A saved document version is immutable."));
+        }
+        sup.call(tx, this.as_records(), ()).await
     }
+}
+
+async fn check_deletable(tx: &mut Transaction, documents: &Records) -> Result<()> {
+    let env = documents.env();
+    let ids = documents.ids();
+    // The addons that keep these records build on this one and may be absent.
+    if env
+        .registry()
+        .model(DOCUMENT)
+        .is_some_and(|model| model.field("released_version_id").is_some())
+        && documents
+            .cells(tx, "released_version_id")
+            .await?
+            .iter()
+            .any(|version| matches!(version, Cell::Id(_)))
+    {
+        return Err(Error::validation(
+            "A file with a released version cannot be deleted. Archive it instead.",
+        ));
+    }
+    if env.registry().model("documents.sign.link").is_some() {
+        // The signed copies and the evidence file name the version that was signed as their source.
+        let signed = tx
+            .query(
+                "SELECT FROM documents_document d JOIN documents_sign_link l
+                     ON l.document_id=d.id OR l.version_id=d.source_version_id
+                 WHERE d.id=ANY($1::int8[]) LIMIT 1",
+                &[&ids],
+            )
+            .await?;
+        if !signed.is_empty() {
+            return Err(Error::validation(
+                "A file of a signing request cannot be deleted. Archive it instead.",
+            ));
+        }
+    }
+    let reviewed = tx
+        .query(
+            "SELECT FROM ir_approval_request r
+             WHERE r.target_model='documents.document' AND r.document_id=ANY($1::int8[])
+                OR r.target_model='documents.version' AND r.document_id IN
+                   (SELECT id FROM documents_version WHERE document_id=ANY($1::int8[]))
+             LIMIT 1",
+            &[&ids],
+        )
+        .await?;
+    if !reviewed.is_empty() {
+        return Err(Error::validation(
+            "A file that went through a review cannot be deleted. Archive it instead.",
+        ));
+    }
+    let copies = env
+        .records(DOCUMENT)?
+        .search_with(
+            tx,
+            &Domain::condition("source_version_id.document_id", Operator::In, ids)?,
+            &SearchOptions::new().limit(1).active_test(false),
+        )
+        .await?;
+    if let Cell::Str(copy) = copies.cell(tx, "name").await? {
+        return Err(Error::validation(format!(
+            "The file {copy} was made from this one. Delete that copy first.",
+        )));
+    }
+    Ok(())
 }
 
 /// Upload a staged file as the first version of a new document in an authorized folder.
