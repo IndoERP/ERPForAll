@@ -2,6 +2,13 @@
 use super::*;
 
 #[test]
+fn replenishment_controls_match_their_permissions() {
+    let xml = include_str!("../../../../addons/purchase_stock/views/replenishment.xml");
+    assert!(xml.contains(r#"string="Request Quotation" groups="purchase.group_purchase_user""#));
+    assert!(xml.contains(r#"string="Snooze 7 Days" groups="stock.group_stock_manager""#));
+}
+
+#[test]
 fn a_manual_buy_rule_creates_one_vendor_rfq_only_below_minimum() {
     run_body(|| async {
         let (_db, orm) = installed(&["purchase_stock"]).await;
@@ -196,6 +203,9 @@ fn shared_destination_keeps_buy_rules_local_and_requires_complete_local_access()
         let system = xmlid(&mut tx, "base", "group_system").await;
         user(&mut tx, "cross-dock-admin", &[system], &[main]).await;
         let buyer_group = xmlid(&mut tx, "purchase", "group_purchase_user").await;
+        let stock_group = xmlid(&mut tx, "stock", "group_stock_user").await;
+        let reader = user(&mut tx, "cross-dock-reader", &[stock_group], &[main]).await;
+        let clerk = user(&mut tx, "cross-dock-clerk", &[stock_group, buyer_group], &[main]).await;
         let manager_group = xmlid(&mut tx, "stock", "group_stock_manager").await;
         let buyer = user(
             &mut tx,
@@ -350,6 +360,7 @@ fn shared_destination_keeps_buy_rules_local_and_requires_complete_local_access()
                         .set_cell("warehouse_id", Cell::Id(warehouse))
                         .set_cell("location_id", Cell::Id(stock))
                         .set_cell("route_id", Cell::Id(route))
+                        .set_cell("qty_to_order_manual", Cell::Decimal(dec("7")))
                         .set_cell("product_min_qty", Cell::Decimal(dec("1")))
                         .set_cell("product_max_qty", Cell::Decimal(dec("12"))),
                 ],
@@ -360,6 +371,23 @@ fn shared_destination_keeps_buy_rules_local_and_requires_complete_local_access()
         tx.install_audit_schema().await.unwrap();
         tx.commit().await.unwrap();
         let orm = purchase_policy_orm(&db, &orm, &[]).await;
+        for (uid, can_buy) in [(reader, false), (clerk, true)] {
+            let mut tx = orm.begin(uid).await.unwrap();
+            let rule = tx.env().with_company(main).unwrap()
+                .records("stock.warehouse.orderpoint").unwrap().browse([point]).unwrap();
+            let result = rule.call::<(), Value>(&mut tx, "action_replenish_buy", ()).await;
+            if can_buy {
+                let Value::Json(rfq) = result.unwrap() else {
+                    panic!("expected a buyer with read-only stock access to get an RFQ")
+                };
+                assert_eq!(rfq["res_model"], "purchase.order");
+                assert_eq!(rule.cell(&mut tx, "qty_to_order_manual").await.unwrap(), Cell::Decimal(Decimal::ZERO));
+                assert!(rule.write(&mut tx, RawVals::new().set_cell("product_min_qty", Cell::Decimal(dec("2")))).await.is_err());
+            } else {
+                assert!(result.is_err(), "inventory access alone must not allow buying");
+            }
+            tx.rollback().await.unwrap();
+        }
         let mut tx = orm.begin(buyer).await.unwrap();
         let buyer_point = tx
             .env()

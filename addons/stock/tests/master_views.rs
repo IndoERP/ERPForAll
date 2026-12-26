@@ -109,6 +109,7 @@ fn replenishment_forms_only_offer_limits_and_routes_that_take_effect() {
     let rule = read("views/stock_orderpoint_views.xml");
     assert!(rule.contains(r#"<field name="product_min_qty"/>"#));
     assert!(rule.contains(r#"<field name="product_max_qty"/>"#));
+    assert!(rule.contains(r#"string="Order Once" groups="stock.group_stock_manager""#));
     assert!(!rule.contains("daily_demand"));
     assert!(!rule.contains("min_max_based_on"));
     let warehouse = read("views/stock_warehouse_views.xml");

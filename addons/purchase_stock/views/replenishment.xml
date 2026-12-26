@@ -8,7 +8,7 @@
     <field name="arch" type="xml">
       <xpath expr="//header" position="inside">
         <button type="object" name="action_replenish_buy" string="Request Quotation" groups="purchase.group_purchase_user" invisible="not active"/>
-        <button type="object" name="action_snooze" string="Snooze 7 Days" invisible="trigger != 'auto'"/>
+        <button type="object" name="action_snooze" string="Snooze 7 Days" groups="stock.group_stock_manager" invisible="trigger != 'auto'"/>
       </xpath>
       <xpath expr="//field[@name='location_id']" position="after">
         <field name="trigger"/>

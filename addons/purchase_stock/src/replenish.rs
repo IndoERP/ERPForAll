@@ -116,7 +116,7 @@ impl BuyOrderpoint {
     ) -> Result<Value> {
         let point = this.as_records();
         point.ensure_one()?;
-        point.check_access(tx, Operation::Write).await?;
+        point.check_access(tx, Operation::Read).await?;
         let action = tx
             .savepoint(async |tx| replenish(tx, point, false).await)
             .await?;
@@ -378,8 +378,10 @@ async fn replenish(tx: &mut Transaction, point: &Records, scheduled: bool) -> Re
     let order = orders.create(tx, vec![vals]).await?;
     let order_id = order.ensure_one()?.int()?;
     tx.execute("INSERT INTO purchase_stock_replenishment_link (company_id,orderpoint_id,order_id) VALUES ($1,$2,$3) ON CONFLICT (orderpoint_id) DO UPDATE SET order_id=EXCLUDED.order_id,company_id=EXCLUDED.company_id",&[&company,&point_id,&order_id]).await?;
-    // A manual quantity is ordered once.
+    // Only consume the one-shot quantity after the caller created the RFQ. Buyers
+    // need read access to the rule, but must not be able to change its limits.
     point
+        .with_env(point.env().sudo(true))
         .write(
             tx,
             RawVals::new().set_cell("qty_to_order_manual", Cell::Decimal(Decimal::ZERO)),
