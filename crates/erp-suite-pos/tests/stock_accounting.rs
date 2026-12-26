@@ -1042,3 +1042,120 @@ async fn late_invoice() {
     drop(tx);
     db.cleanup().await.unwrap();
 }
+
+#[test]
+fn cash_rounding_settles_the_original_invoice_and_reverses_the_actual_cash() {
+    run(async {
+        let (db, orm) = support::demo().await;
+        let store = support::xid(&db, "point_of_sale", "demo_register").await;
+        let service = support::xid(&db, "point_of_sale", "demo_service").await;
+        let price = support::xid(&db, "point_of_sale", "demo_price_service").await;
+        let tax = support::xid(&db, "point_of_sale", "demo_tax").await;
+        let cash = support::xid(&db, "point_of_sale", "demo_cash").await;
+        let bank = support::xid(&db, "point_of_sale", "demo_bank").await;
+        let profit = support::xid(&db, "point_of_sale", "demo_sales_income").await;
+        let loss = support::xid(&db, "point_of_sale", "demo_variance").await;
+        let company = support::xid(&db, "membership", "demo_operator").await;
+        let party = support::xid(&db, "membership", "demo_customer").await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let env = tx.env().with_company(company).unwrap();
+        let one = |model: &str, id: i64| env.records(model).unwrap().browse([id]).unwrap();
+        let n = Decimal::from;
+        let vat = one("account.tax", tax).copy(&mut tx, None).await.unwrap();
+        vat.write(&mut tx, RawVals::new()
+            .set_cell("name", Cell::Str("VAT 11%".into()))
+            .set_cell("amount", Cell::Decimal(n(11)))).await.unwrap();
+        one("product.product", service).related(&mut tx, "product_tmpl_id").await.unwrap()
+            .write(&mut tx, RawVals::new().set_commands("taxes_id", [Command::set(vat.rec_ids().iter().copied())])).await.unwrap();
+        one("product.pricelist.item", price)
+            .write(&mut tx, RawVals::new().set_cell("fixed_price", Cell::Decimal(n(12345)))).await.unwrap();
+        one("res.company", company).write(&mut tx, RawVals::new().set_cell("account_cash_rounding_enabled", Cell::Bool(true))).await.unwrap();
+        let rule = env.records("account.cash.rounding").unwrap().create(&mut tx, vec![RawVals::new()
+            .set_cell("name", Cell::Str("Nearest 100".into()))
+            .set_cell("company_id", Cell::Id(company))
+            .set_cell("rounding", Cell::Decimal(n(100)))
+            .set_cell("profit_account_id", Cell::Id(profit))
+            .set_cell("loss_account_id", Cell::Id(loss))]).await.unwrap();
+        let rule_id = rule.int().unwrap();
+        one("pos.config", store).write(&mut tx, RawVals::new().set_cell("cash_rounding_id", Cell::Id(rule_id))).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let shift_id = support::shift(&orm, store).await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let env = tx.env().with_company(company).unwrap();
+        let one = |model: &str, id: i64| env.records(model).unwrap().browse([id]).unwrap();
+        let shift = one("pos.session", shift_id);
+        let mut cart = json!({"key":"invoice","invoice":true,"partner_id":party,
+            "lines":[{"key":"class","product_id":service,"qty":"1"}],
+            "payments":[{"method_id":cash,"amount":"14000"}]});
+        let nominal: Decimal = "13702.95".parse().unwrap();
+        let loss_amount = nominal - n(13700);
+        let quote = call(&shift, &mut tx, "quote_v1", &cart).await;
+        assert_eq!(money(&quote["total"]), nominal);
+        assert_eq!(money(&quote["cash_rounding"]), -loss_amount);
+        assert_eq!(quote["cash_rule"].as_object().unwrap().len(), 2);
+        cart["expected_cash_rounding"] = quote["cash_rounding"].clone();
+        let paid = call(&shift, &mut tx, "submit_v1", &cart).await;
+        assert_eq!(call(&shift, &mut tx, "submit_v1", &cart).await, paid);
+        assert_eq!(money(&paid["change"]), n(300));
+        let sale = one("pos.order", paid["order_id"].as_i64().unwrap());
+        assert_eq!(value(&sale, &mut tx, "cash_rounding").await, -loss_amount);
+        let invoice = sale.related(&mut tx, "invoice_id").await.unwrap();
+        assert_eq!(value(&invoice, &mut tx, "amount_total").await, nominal);
+        let mixed = json!({"key":"mixed","lines":cart["lines"],"payments":[
+            {"method_id":cash,"amount":"10000"},{"method_id":bank,"amount":"3702.95"}]});
+        let exact = call(&shift, &mut tx, "submit_v1", &mixed).await;
+        assert!(exact.get("cash_rounding").is_none());
+        assert_eq!(money(&exact["change"]), Decimal::ZERO);
+
+        let Value::Json(catalog) = shift.call::<_,Value>(&mut tx, "catalog_v1", ()).await.unwrap() else {panic!("Missing catalog")};
+        assert_eq!(catalog["cash_rule"], quote["cash_rule"]);
+        one("account.cash.rounding", rule_id).write(&mut tx, RawVals::new()
+            .set_cell("rounding_method", Cell::Str("UP".into()))).await.unwrap();
+        cart["key"] = json!("offline");
+        cart["invoice"] = json!(false);
+        // A stale online quote must be refreshed, while the issued offline rule remains binding.
+        assert!(shift.call::<_,Value>(&mut tx, "submit_v1", (cart.to_string(),)).await.is_err());
+        cart["catalog_id"] = catalog["catalog_id"].clone();
+        cart["expected_total"] = quote["total"].clone();
+        let offline = call(&shift, &mut tx, "submit_v1", &cart).await;
+        assert_eq!(money(&offline["change"]), n(300));
+        let receipt = one("pos.order", offline["order_id"].as_i64().unwrap());
+        let Value::Json(reprint) = receipt.call::<_,Value>(&mut tx, "receipt_v1", ()).await.unwrap() else {panic!("Missing receipt")};
+        assert_eq!(money(&reprint["cash_rounding"]), -loss_amount);
+        let line = receipt.related(&mut tx, "line_ids").await.unwrap().int().unwrap();
+        let mut refund = json!({"key":"return","session_id":shift_id,"reason":"Changed plans",
+            "lines":[{"line_id":line,"qty":"1"}],"refund_method_id":bank,"payments":[]});
+        assert!(receipt.call::<_,Value>(&mut tx, "refund_v1", (refund.to_string(),)).await.is_err());
+        refund["refund_method_id"] = json!(cash);
+        let credit = call(&receipt, &mut tx, "refund_v1", &refund).await;
+        assert_eq!(credit, call(&receipt, &mut tx, "refund_v1", &refund).await);
+        assert_eq!(money(&credit["cash_rounding"]), loss_amount);
+
+        shift.call::<_, ()>(&mut tx, "close_v1", ("23700".to_owned(), String::new())).await.unwrap();
+        assert_eq!(value(&shift, &mut tx, "cash_difference").await, Decimal::ZERO);
+        assert_eq!(value(&invoice, &mut tx, "amount_residual").await, Decimal::ZERO);
+        let entry = shift.related(&mut tx, "move_id").await.unwrap();
+        let mut balance = Decimal::ZERO;
+        let mut losses = Decimal::ZERO;
+        for item in entry.related(&mut tx, "line_ids").await.unwrap().iter() {
+            let booked = value(&item, &mut tx, "balance").await;
+            balance += booked;
+            if item.cell(&mut tx, "account_id").await.unwrap() == Cell::Id(loss) {
+                losses += booked;
+            }
+        }
+        assert_eq!((balance, losses), (Decimal::ZERO, loss_amount));
+        // A rerun of the migration cannot zero a real adjustment.
+        tx.flush().await.unwrap();
+        let migration = include_str!("../../../addons/point_of_sale/migrations/1.10/post-cash-rounding.sql");
+        tx.execute(migration, &[]).await.unwrap();
+        assert_eq!(tx.execute(migration, &[]).await.unwrap(), 0);
+        tx.invalidate_all().await.unwrap();
+        assert_eq!(value(&sale, &mut tx, "cash_rounding").await, -loss_amount);
+        tx.rollback().await.unwrap();
+        drop(tx);
+        db.cleanup().await.unwrap();
+    });
+}

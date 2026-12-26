@@ -49,6 +49,7 @@
               <field name="pricelist_id" />
               <field name="membership_program_id" />
               <field name="cash_tolerance" />
+              <field name="cash_rounding_id" groups="account.group_account_readonly" />
             </group>
           </group>
           <notebook>
@@ -231,6 +232,7 @@
               <field name="total" />
               <field name="tax" />
               <field name="discount" />
+              <field name="cash_rounding" invisible="cash_rounding == 0" />
               <field name="change" />
               <field name="currency_id" />
             </group>

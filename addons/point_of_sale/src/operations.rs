@@ -204,12 +204,14 @@ impl PosConfig {
         "sale_journal_id",
         "income_account_id",
         "difference_account_id",
+        "cash_rounding_id",
         "cash_account_id",
         "cash_transfer_account_id",
         "product_ids"
     )]
     async fn _valid_setup(this: &RecordSet<PosConfig>, tx: &mut Transaction) -> Result<()> {
         for c in this.as_records().iter() {
+            crate::rounding::rule(&c, tx).await?;
             let company = relation(c.cell(tx, "company_id").await?)?;
             let currency = c
                 .related(tx, "company_id")
@@ -440,6 +442,7 @@ async fn open(
             return Err(invalid("Open a scheduled session."));
         }
         let config = s.related(tx, "config_id").await?;
+        crate::rounding::rule(&config, tx).await?;
         let currency = s.related(tx, "currency_id").await?;
         let float = amount(s.cell(tx, "opening_cash").await?)?;
         let opening = match counted {

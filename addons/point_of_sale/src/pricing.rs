@@ -391,7 +391,10 @@ pub(crate) async fn catalog(
             methods.push(json!({"id":m.int()?,"code":text(m.cell(tx,"code").await?)?,"name":text(m.cell(tx,"name").await?)?,"kind":text(m.cell(tx,"kind").await?)?}));
         }
     }
-    let doc = json!({"items":items,"gift_items":gift_items,"payment_methods":methods,"promotion":promo,"date":date.to_string(),"store":store,"rounding":rounding.to_string()});
+    let mut doc = json!({"items":items,"gift_items":gift_items,"payment_methods":methods,"promotion":promo,"date":date.to_string(),"store":store,"rounding":rounding.to_string()});
+    if let Some(rule) = crate::rounding::rule(&cfg, tx).await? {
+        doc["cash_rule"] = rule;
+    }
     let version = if let (Some(id), Some(old)) = (previous, prior.as_ref())
         && old == &doc
     {
@@ -422,9 +425,11 @@ pub(crate) async fn catalog(
             .collect::<Result<Vec<_>>>()?,
         None => Vec::new(),
     };
-    Ok(
-        json!({"version":if bundles{2}else{1},"catalog_id":version,"previous_id":previous,"business_date":date.to_string(),"currency_id":currency,"rounding":rounding.to_string(),"products":visible,"gift_products":gift_products,"removed_product_ids":removed,"payment_methods":methods,"promotion":promotion}),
-    )
+    let mut output = json!({"version":if bundles{2}else{1},"catalog_id":version,"previous_id":previous,"business_date":date.to_string(),"currency_id":currency,"rounding":rounding.to_string(),"products":visible,"gift_products":gift_products,"removed_product_ids":removed,"payment_methods":methods,"promotion":promotion});
+    if let Some(rule) = doc.get("cash_rule") {
+        output["cash_rule"] = crate::rounding::public_rule(rule);
+    }
+    Ok(output)
 }
 async fn stored_catalog(s: &Records, tx: &mut Transaction, id: i64) -> Result<J> {
     let ver = s.env().records("pos.catalog")?.browse([id])?;
@@ -554,6 +559,9 @@ pub(crate) fn public_quote(mut quote: J) -> Result<J> {
         .map(public_line)
         .collect::<Result<Vec<_>>>()?;
     quote["lines"] = J::Array(rows);
+    if let Some(rule) = quote.get_mut("cash_rule") {
+        *rule = crate::rounding::public_rule(rule);
+    }
     Ok(quote)
 }
 fn serde_map() -> erp_sdk::serde_json::Map<String, J> {
@@ -700,9 +708,12 @@ pub(crate) async fn quote(
         return Err(invalid("Choose a customer to request an invoice."));
     }
     let mut pays = Vec::new();
+    let mut cash_only = true;
     for p in array(&j["payments"], 16)? {
         let m = method(env, tx, cfg.int()?, id(&p["method_id"])?).await?;
-        let voucher = m.cell(tx, "kind").await? == Cell::Str("voucher".into());
+        let kind = m.cell(tx, "kind").await?;
+        cash_only &= kind == Cell::Str("cash".into());
+        let voucher = kind == Cell::Str("voucher".into());
         if let Some(vid) = optional_id(&p["voucher_id"])? {
             let v = env.records("membership.voucher")?.browse([vid])?;
             if v.cell(tx, "program_id").await? != cfg.cell(tx, "membership_program_id").await? {
@@ -992,9 +1003,25 @@ pub(crate) async fn quote(
     } else if offline.is_some() {
         return Err(invalid("Offline replay requires the original total."));
     }
-    Ok(
-        json!({"version":1,"business_date":date,"rounding":rounding.to_string(),"partner_id":partner,"lines":lines,"total":total.to_string(),"tax":tax.to_string(),"discount":discount.to_string(),"promotion":promo}),
-    )
+    let mut q = json!({"version":1,"business_date":date,"rounding":rounding.to_string(),"partner_id":partner,"lines":lines,"total":total.to_string(),"tax":tax.to_string(),"discount":discount.to_string(),"promotion":promo});
+    let rule = match snapshot {
+        Some(catalog) => catalog.get("cash_rule").cloned(),
+        None => crate::rounding::rule(&cfg, tx).await?,
+    };
+    let mut adjustment = Decimal::ZERO;
+    if let Some(rule) = rule {
+        if cash_only && !pays.is_empty() {
+            adjustment = crate::rounding::adjustment(&rule, total, Decimal::ZERO)?;
+            q["cash_rounding"] = json!(adjustment.to_string());
+        }
+        q["cash_rule"] = rule;
+    }
+    if let Some(expected) = j.get("expected_cash_rounding")
+        && decimal(expected)? != adjustment
+    {
+        return Err(invalid("Cash rounding changed. Review the amount and change before payment."));
+    }
+    Ok(q)
 }
 
 #[cfg(test)]

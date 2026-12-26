@@ -27,6 +27,7 @@ async fn cart(tx: &mut Transaction, c: &Records, options: &Json, submit: bool) -
         "invoice",
         "code",
         "expected_total",
+        "expected_cash_rounding",
     ];
     let mut payload = options
         .as_object()

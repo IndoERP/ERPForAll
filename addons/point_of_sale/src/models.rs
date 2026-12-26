@@ -145,6 +145,8 @@ pub struct PosConfig {
     pub membership_program_id: Option<RecId>,
     #[field(monetary, currency_field = "currency_id", default = 0)]
     pub cash_tolerance: Decimal,
+    #[field(many2one, comodel = "account.cash.rounding", ondelete = "restrict", string = "Cash rounding")]
+    pub cash_rounding_id: Option<RecId>,
     #[field(boolean, default = true)]
     pub active: bool,
     #[field(many2many, comodel = "product.product")]
@@ -385,6 +387,9 @@ pub struct PosOrder {
     pub discount: Decimal,
     #[field(monetary, currency_field = "currency_id", default = 0)]
     pub change: Decimal,
+    /// Signed settlement adjustment. Sales, taxes and invoice lines remain at face value.
+    #[field(monetary, currency_field = "currency_id", default = 0)]
+    pub cash_rounding: Decimal,
     #[field(many2one, comodel = "pos.order", ondelete = "restrict")]
     pub original_id: Option<RecId>,
     #[field(many2one, comodel = "stock.picking", ondelete = "restrict")]

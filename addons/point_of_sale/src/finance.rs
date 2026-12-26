@@ -449,7 +449,21 @@ pub(crate) async fn close(
                 amount(r.cell(tx, "total").await?)?,
             )?;
         }
-        if let Cell::Id(id) = r.cell(tx, "invoice_id").await? {
+        let invoice = r.cell(tx, "invoice_id").await?;
+        let adjustment = amount(r.cell(tx, "cash_rounding").await?)?;
+        let q: J = if invoice.is_null() || !adjustment.is_zero() {
+            erp_sdk::serde_json::from_str(&text(r.cell(tx, "pricing").await?)?)
+                .map_err(|_| invalid("Invalid saved pricing."))?
+        } else {
+            J::Null
+        };
+        if !adjustment.is_zero() {
+            // Reverse the original account on a return. Invoices settle at face value.
+            let field = if direction * adjustment > Decimal::ZERO { "profit_account_id" } else { "loss_account_id" };
+            let account = id(&q["cash_rule"][field])?;
+            book(totals, account, None, None, -adjustment)?;
+        }
+        if let Cell::Id(id) = invoice {
             let terms = receivable(&svc, tx, id).await?;
             // A fully discounted zero-total invoice legitimately has no receivable.
             if terms.is_empty() && !amount(r.cell(tx, "total").await?)?.is_zero() {
@@ -470,8 +484,6 @@ pub(crate) async fn close(
                 )?;
             }
         } else {
-            let q: J = erp_sdk::serde_json::from_str(&text(r.cell(tx, "pricing").await?)?)
-                .map_err(|_| invalid("Invalid saved pricing."))?;
             for l in array(&q["lines"], 512)? {
                 let income = id(&l["income_account_id"])?;
                 book(totals, income, None, None, -direction * decimal(&l["net"])?)?;
