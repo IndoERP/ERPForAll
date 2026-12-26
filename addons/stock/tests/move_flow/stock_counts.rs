@@ -151,7 +151,10 @@ async fn an_empty_bin_counts_as_zero_and_a_row_without_a_count_is_named() {
 /// One person counts and another applies, so goods can move in between.
 #[tokio::test]
 async fn a_count_is_refused_when_the_stock_moved_after_it() {
-    let f = fixture().await;
+    let policy = erp_testkit::FieldPolicy::new()
+        .group_name("stock.group_stock_manager", "Inventory / Administrator")
+        .member(7, ["base.group_user"]);
+    let f = build_fixture(fixture_builder().policy(policy)).await;
     let mut tx = f.h.begin().await.unwrap();
     count_groups(&mut tx).await;
     f.stock(&mut tx, f.p, "10").await;

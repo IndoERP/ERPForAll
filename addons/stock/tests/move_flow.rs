@@ -167,7 +167,15 @@ async fn fixture() -> Fixture {
 /// The fixture under a record policy for the ordinary users of a test (the superuser of the
 /// fixture's own transactions is not held to it).
 async fn fixture_with(policy: Option<DomainPolicy>) -> Fixture {
-    let mut builder = Harness::builder([
+    let mut builder = fixture_builder();
+    if let Some(policy) = policy {
+        builder = builder.policy(policy);
+    }
+    build_fixture(builder).await
+}
+
+fn fixture_builder() -> erp_testkit::HarnessBuilder {
+    Harness::builder([
         &erp_addon_base::ADDON,
         &erp_addon_web::ADDON,
         &erp_addon_barcodes::ADDON,
@@ -179,10 +187,10 @@ async fn fixture_with(policy: Option<DomainPolicy>) -> Fixture {
         &ADDON,
     ])
     .require_sql_objects([&erp_addon_stock::schema_guards::MANIFEST])
-    .schema_sync_options(erp_testkit::SchemaSyncOptions::inline().lifecycle(true));
-    if let Some(policy) = policy {
-        builder = builder.policy(policy);
-    }
+    .schema_sync_options(erp_testkit::SchemaSyncOptions::inline().lifecycle(true))
+}
+
+async fn build_fixture(builder: erp_testkit::HarnessBuilder) -> Fixture {
     let h = builder.build().await.unwrap();
     let mut tx = h.begin().await.unwrap();
     tx.batch(include_str!("../../uom/src/guard_sql.sql"))
