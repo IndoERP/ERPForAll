@@ -616,6 +616,7 @@ async fn rejected_and_stale_documents(people: &Buyers, orm: &Orm) {
 /// Nobody signs twice, so a signature must not use up the only reviewer of a later step.
 /// Sending the unchanged RFQ keeps its review.
 /// Archiving the workflow returns the waiting orders to their requesters.
+/// So does a manager while a requester is away.
 async fn orders_in_a_two_step_workflow(people: &Buyers, orm: &Orm) {
     let revision = people
         .publish_steps(
@@ -659,6 +660,43 @@ async fn orders_in_a_two_step_workflow(people: &Buyers, orm: &Orm) {
 
     let id = people.new_order(orm, 100).await;
     people.confirm(orm, people.buyer, id, "draft").await;
+    let mut tx = people.start(orm, people.admin).await;
+    let source = order(&tx, id);
+    let error = source
+        .call::<_, ()>(&mut tx, "button_confirm", ())
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("Another user submitted this review"),
+        "{error}"
+    );
+    tx.rollback().await.unwrap();
+    drop(tx);
+    let mut tx = people.start(orm, people.admin).await;
+    let source = order(&tx, id);
+    assert_eq!(
+        source.cell(&mut tx, "can_withdraw_order").await.unwrap(),
+        Cell::Bool(true)
+    );
+    assert_eq!(
+        source.cell(&mut tx, "review_status").await.unwrap(),
+        Cell::Null
+    );
+    let token = source.value(&mut tx, "review_token").await.unwrap();
+    source
+        .with_env(
+            source
+                .env()
+                .with_context([("purchase_review_token", token)]),
+        )
+        .call::<_, ()>(&mut tx, "action_withdraw_approval", ())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    people.confirm(orm, people.buyer, id, "draft").await;
     people.archive(orm, revision).await;
     let mut tx = people.start(orm, people.admin).await;
     let rows = tx
@@ -669,13 +707,15 @@ async fn orders_in_a_two_step_workflow(people: &Buyers, orm: &Orm) {
         )
         .await
         .unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].get::<_, &str>(0), "cancelled");
-    assert_eq!(rows[0].get::<_, i64>(1), people.admin);
-    assert_eq!(
-        rows[0].get::<_, &str>(2),
-        "Workflow replaced or archived"
-    );
+    assert_eq!(rows.len(), 2);
+    for (row, reason) in rows
+        .iter()
+        .zip(["Withdrawn by a manager", "Workflow replaced or archived"])
+    {
+        assert_eq!(row.get::<_, &str>(0), "cancelled");
+        assert_eq!(row.get::<_, i64>(1), people.admin);
+        assert_eq!(row.get::<_, &str>(2), reason);
+    }
     tx.rollback().await.unwrap();
     drop(tx);
     // No workflow is left, so the order follows the ordinary purchase rules again.

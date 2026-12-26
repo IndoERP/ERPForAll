@@ -472,6 +472,7 @@ fn quotation_workflow(automatic: bool) {
         drop(tx);
         let mut tx = start(reviewer).await;
         let quote = offer(&tx);
+        assert!(flag(&mut tx, &quote, "can_withdraw_review").await);
         erp_addon_approvals::documents::decide(&mut tx, &quote, true, "")
             .await
             .unwrap();

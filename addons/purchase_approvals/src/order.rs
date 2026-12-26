@@ -124,24 +124,27 @@ impl OrderReview {
     ) -> Result<()> {
         let orders = this.as_records().origin();
         let visible = documents::visible_sources(tx, &orders).await?;
+        // A manager can withdraw a review without seeing its receipt or status.
+        let open = routing::withdrawable(tx, &orders, MANAGER_GROUP).await?;
         let mut by_order = std::collections::BTreeMap::new();
-        if !visible.is_empty() {
-            let ids = visible.into_iter().collect::<Vec<_>>();
+        if !visible.is_empty() || !open.is_empty() {
+            let ids = visible.union(&open).copied().collect::<Vec<_>>();
             let rows = tx.query(
-                "SELECT DISTINCT ON (r.document_id) r.document_id, r.state, r.requester_id,
+                "SELECT DISTINCT ON (r.document_id) r.document_id, r.state,
                     r.document_stages->(r.current_step-1)->>'name', r.id::text || '/' || r.current_step::text,
-                    s.to_review
-                 FROM ir_approval_request r JOIN approval_request_scope s ON s.request_id=r.id
-                 WHERE r.target_model='purchase.order' AND r.document_id=ANY($1) AND s.viewer_id=$2
+                    coalesce(s.to_review,false)
+                 FROM ir_approval_request r
+                 LEFT JOIN approval_request_scope s ON s.request_id=r.id AND s.viewer_id=$2
+                 WHERE r.target_model='purchase.order' AND r.document_id=ANY($1)
                  ORDER BY r.document_id, r.id DESC",
                 &[&ids, &this.env().uid()],
             ).await?;
             for row in rows {
+                let order: i64 = row.try_get(0).map_err(db)?;
                 let state: &str = row.try_get(1).map_err(db)?;
-                let owner: Option<i64> = row.try_get(2).map_err(db)?;
-                let stage: &str = row.try_get(3).map_err(db)?;
-                let token: String = row.try_get(4).map_err(db)?;
-                let reviewable: bool = row.try_get(5).map_err(db)?;
+                let stage: &str = row.try_get(2).map_err(db)?;
+                let token: String = row.try_get(3).map_err(db)?;
+                let reviewable: bool = row.try_get(4).map_err(db)?;
                 let status = match state {
                     "pending" => format!("Awaiting {stage}"),
                     "approved" => "Approved · Ready to confirm".to_owned(),
@@ -150,11 +153,14 @@ impl OrderReview {
                     "denied" => "Declined".to_owned(),
                     _ => return Err(Error::invariant("Unknown purchase review status.")),
                 };
-                let withdraw =
-                    matches!(state, "pending" | "approved") && owner == Some(this.env().uid());
                 by_order.insert(
-                    row.try_get::<_, i64>(0).map_err(db)?,
-                    (status, token, reviewable, withdraw),
+                    order,
+                    (
+                        visible.contains(&order).then_some(status),
+                        token,
+                        reviewable,
+                        open.contains(&order),
+                    ),
                 );
             }
         }
@@ -163,7 +169,7 @@ impl OrderReview {
             out.set(
                 index,
                 Self::REVIEW_STATUS,
-                review.map(|r| Arc::from(r.0.as_str())),
+                review.and_then(|r| r.0.as_deref()).map(Arc::from),
             )?;
             out.set(
                 index,
@@ -205,7 +211,7 @@ impl OrderReview {
         let order = this.as_records();
         order.check_access(tx, Operation::Write).await?;
         require_current(tx, order).await?;
-        routing::withdraw(tx, order).await
+        routing::withdraw(tx, order, MANAGER_GROUP).await
     }
 
     #[method]
