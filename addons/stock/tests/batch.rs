@@ -545,6 +545,39 @@ async fn transfers_join_a_batch_only_when_they_fit() {
         .get(0);
     assert_eq!(name, "BATCH/00001");
     assert_eq!(batch_row(&mut tx, batch).await.0, "draft");
+    // a date in the number is the day of the company, here one that is not the day in UTC
+    tx.batch(
+        "UPDATE ir_sequence SET prefix = '%(year)s-%(month)s-%(day)s/' \
+         WHERE code = 'stock.picking.batch'",
+    )
+    .await
+    .unwrap();
+    let zone: String = tx
+        .query(
+            "SELECT CASE WHEN extract(hour FROM now() AT TIME ZONE 'UTC') >= 10 \
+             THEN 'Pacific/Kiritimati' ELSE 'Pacific/Pago_Pago' END",
+            &[],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    f.env(&tx)
+        .records("res.company")
+        .unwrap()
+        .browse([f.company])
+        .unwrap()
+        .write(&mut tx, RawVals::new().set_cell("tz", text(&zone)))
+        .await
+        .unwrap();
+    let dated = f.batch(&mut tx).await.unwrap();
+    let day = erp_addon_base::company_calendar::business_date(&mut tx, f.company)
+        .await
+        .unwrap();
+    let dated = f.batches(&tx, dated);
+    assert_eq!(
+        dated.cell(&mut tx, "name").await.unwrap(),
+        text(&format!("{day}/00002"))
+    );
 
     let first = f.transfer(&mut tx, true, "1").await;
     let second = f.transfer(&mut tx, true, "1").await;

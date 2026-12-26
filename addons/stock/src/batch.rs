@@ -20,6 +20,7 @@
 //! responsible propagation to the transfers, and the batch state following a transfer that is
 //! validated or cancelled on its own (the state is settled at the end of a validation).
 
+use erp_addon_base::company_calendar::business_days;
 use erp_sdk::jobs::{
     EnqueueRequest, HandlerRef, JobKey, JobKindDecl, OnDuplicate, StepArgs, StepOutcome,
 };
@@ -649,12 +650,13 @@ impl StockPickingBatch {
                     .get("company_id")
                     .and_then(cell_id)
                     .ok_or_else(|| Error::user("A batch transfer needs a company."))?;
+                let days = business_days(tx, &env, &[company]).await?;
                 let name = erp_sdk::sequence::draw_by_code(
                     tx,
                     &env,
                     SEQUENCE_CODE,
                     CompanyId::new(company)?,
-                    None,
+                    days.get(&company).map(|day| day.date),
                 )
                 .await?;
                 vals.insert("name".into(), Cell::Str(name.into()));
