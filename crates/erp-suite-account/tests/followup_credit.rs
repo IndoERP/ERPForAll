@@ -533,3 +533,80 @@ async fn exercise(tx: &mut Transaction) -> Result<()> {
     }
     Ok(())
 }
+
+mod installed;
+
+#[test]
+fn a_daily_followup_refresh_belongs_to_the_accountant_and_is_unique_per_company() {
+    installed::big_stack(schedule_body);
+}
+
+async fn schedule_body() {
+    use erp_sdk::SUPERUSER_ID;
+    use installed::{install, policy_orm, user, xml_id};
+
+    assert_eq!(erp_addon_account::followup::job_kinds().len(), 1);
+    let (db, orm) = install("account").await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let company = xml_id(&mut tx, "base", "main_company").await;
+    let group = xml_id(&mut tx, "account", "group_account_user").await;
+    let owner = user(&mut tx, company, group, "Schedule owner").await;
+    let colleague = user(&mut tx, company, group, "Other accountant").await;
+    tx.commit().await.unwrap();
+    drop(tx);
+    let policy = policy_orm(&db, &orm).await;
+    for (uid, mode, expected, count) in [
+        (owner, "manual", None, 0_i64),
+        (owner, "daily", None, 1),
+        (owner, "daily", None, 1),
+        (colleague, "daily", Some("Another daily follow-up"), 1),
+        (colleague, "stop", Some("No daily refresh of yours"), 1),
+        (owner, "manual", None, 1),
+        (owner, "stop", None, 0),
+    ] {
+        let mut tx = policy
+            .begin(erp_orm::UserId::new(uid).unwrap())
+            .await
+            .unwrap();
+        let wizard = tx
+            .env()
+            .with_company(company)
+            .unwrap()
+            .records("account.followup.refresh")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("company_id", Cell::Id(company))
+                        .set_cell("schedule", text(mode)),
+                ],
+            )
+            .await
+            .unwrap();
+        let result = wizard.call::<_, Value>(&mut tx, "action_refresh", ()).await;
+        if let Some(reason) = expected {
+            let error = result.unwrap_err();
+            assert!(error.message().contains(reason), "{error}");
+            tx.rollback().await.unwrap();
+        } else {
+            result.unwrap();
+            tx.commit().await.unwrap();
+        }
+        drop(tx);
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let jobs = tx
+            .query(
+                "SELECT run_as_user FROM erp_job WHERE kind='account.refresh_followups'",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(jobs.len() as i64, count);
+        assert!(jobs.iter().all(|row| row.get::<_, i64>(0) == owner));
+        tx.rollback().await.unwrap();
+    }
+    drop(policy);
+    drop(orm);
+    db.cleanup().await.unwrap();
+}

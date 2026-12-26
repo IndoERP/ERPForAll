@@ -8,7 +8,7 @@ kind: "task"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "4b3aa8ceafb8ec98be9f2e0b2eb59536e53b9854cf6dfec8f3bb3d4a9e5915f0"
+source_hash: "83564b49de26d73650a5e31cfa2a80f4ece2551b077022825f5b0be3e14e7a85"
 models: []
 rpc: []
 spec_ids: []
@@ -152,6 +152,7 @@ Pajak dalam mata uang perusahaan dihitung dan dibulatkan per baris. Mintalah kon
 
 * **Batch Payments** (**Customers → Batch Payments** / **Vendors → Batch Payments**): Mengelompokkan beberapa pembayaran dari jurnal yang sama ke satu slip setoran atau batch transfer bank agar satu baris rekening koran dapat merekonsiliasi banyak faktur sekaligus. Buka tiap pembayaran dan pilih kelompok pembayaran yang masih berupa draf pada **Batch Payment**. Pembayaran melalui **Register Payment** langsung berstatus **Reconciled** dengan fakturnya dan masih bisa dimasukkan ke kelompok sampai dicocokkan dengan bank. **Cancel** pada draf pembayaran juga mengeluarkannya dari kelompok draf. Klik **Validate** pada kelompok pembayaran, lalu pilih kelompok tersebut di **Match Payment Batch** pada transaksi bank.
 * Buka **Customers → Refresh Follow-ups**, pilih perusahaan untuk memperbarui **Follow-up Reports** dan menambahkan pelanggan dengan saldo jatuh tempo bersih. **As of** menampilkan tanggal kerja setempat saat pembaruan. Pembayaran dan kredit terbuka mengurangi saldo jatuh tempo lebih dahulu. Laporan mencakup seluruh kontak pelanggan. **Overdue Documents** merinci baris jatuh tempo sebelum pengurangan kredit.
+* Pilih **Refresh now and daily** untuk memperbarui daftar setiap hari dengan hak akses akuntansi Anda. Setiap perusahaan hanya memiliki satu jadwal aktif. Pembaruan satu kali tidak mengubah jadwal. Untuk menghentikan jadwal Anda, pilih **Refresh now and stop my daily refresh**. Pembaruan daftar tidak mengirim pesan.
 * Hubungi pelanggan lalu pilih **Log Reminder** untuk mencatat pengingat tanpa mengirim email atau SMS. **Refresh Overdue** memperbarui satu laporan tanpa menghapus riwayat. Pelanggan muncul kembali di daftar tindakan pada **Next Reminder** (bawaan tujuh hari) atau lebih awal jika naik ke tingkat berikutnya sesuai **Configuration → Follow-up Levels**.
 * **Recurring & Deferred Entries** (**Accounting → More → Accounting → Recurring & Deferred**): Mengotomatisasi pengakuan pendapatan berkala, amortisasi biaya dibayar di muka, atau jadwal jurnal berulang bulanan.
 

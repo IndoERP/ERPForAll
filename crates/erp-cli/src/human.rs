@@ -1330,6 +1330,7 @@ fn server_orm_builder(
         .require_job_kinds(erp_addon_membership::job_kinds())
         .require_job_kinds(erp_addon_stock::job_kinds())
         .require_job_kinds(erp_addon_mass_mailing::job_kinds())
+        .require_job_kinds(erp_addon_account::followup::job_kinds())
         .require_job_kinds(erp_addon_account_deferral_scheduler::job_kinds())
         .require_job_kinds(erp_addon_documents::job_kinds())
         .require_job_kinds(erp_addon_sign::job_kinds())

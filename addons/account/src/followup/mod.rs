@@ -2,6 +2,9 @@
 //! Payment Follow-Up Levels (`account.followup.level`) and Customer Follow-Up Statements
 //! (`account.followup.report`).
 
+mod daily;
+pub use daily::job_kinds;
+
 use erp_sdk::Operation;
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::json;
@@ -814,6 +817,13 @@ pub struct AccountFollowupRefresh {
     /// Company whose customers are listed.
     #[field(many2one, comodel = "res.company", required = true, string = "Company")]
     pub company_id: Option<RecId>,
+    /// A one-time refresh leaves a daily job unchanged.
+    #[field(selection, selection = [
+        ("manual", "Refresh now without changing the schedule"),
+        ("daily", "Refresh now and daily"),
+        ("stop", "Refresh now and stop my daily refresh")
+    ], required = true, default = "manual", string = "Schedule")]
+    pub schedule: Option<Arc<str>>,
 }
 
 #[methods(AccountFollowupRefresh, addon = "account")]
@@ -853,32 +863,12 @@ impl AccountFollowupRefresh {
             .await?
             .ok_or_else(|| Error::validation("Choose the company whose follow-ups to refresh."))?
             .get();
-        let reports = dialog
-            .env()
-            .with_company(company)?
-            .records("account.followup.report")?;
-        reports.check_access(tx, Operation::Create).await?;
-        let listed = reports
-            .search(tx, &Domain::field("company_id")?.eq(company))
-            .await?;
-        if !listed.is_empty() {
-            let _: () = listed.call(tx, "action_compute_overdue", ()).await?;
-        } else {
-            tx.flush().await?;
-        }
-        let today = erp_addon_base::company_calendar::business_date(tx, company).await?;
-        let added: Vec<RawVals> = unlisted_customers(tx, company, today)
+        let mode = dialog
+            .get(tx, AccountFollowupRefresh::SCHEDULE)
             .await?
-            .into_iter()
-            .map(|customer| {
-                RawVals::new()
-                    .set_cell("partner_id", Cell::Id(customer))
-                    .set_cell("company_id", Cell::Id(company))
-            })
-            .collect();
-        if !added.is_empty() {
-            reports.create(tx, added).await?;
-        }
+            .ok_or_else(|| Error::validation("Choose a follow-up refresh schedule."))?;
+        refresh_company(tx, dialog.env(), company).await?;
+        daily::schedule(tx, dialog.env(), company, &mode).await?;
         Ok(Value::Json(Arc::new(json!({
             "type": "ir.actions.act_window",
             "name": "Follow-up Reports",
@@ -888,6 +878,35 @@ impl AccountFollowupRefresh {
             "domain": [["company_id", "=", company]],
         }))))
     }
+}
+
+async fn refresh_company(tx: &mut Transaction, env: &Env, company: i64) -> Result<()> {
+    let reports = env
+        .with_company(company)?
+        .records("account.followup.report")?;
+    reports.check_access(tx, Operation::Create).await?;
+    let listed = reports
+        .search(tx, &Domain::field("company_id")?.eq(company))
+        .await?;
+    if !listed.is_empty() {
+        let _: () = listed.call(tx, "action_compute_overdue", ()).await?;
+    } else {
+        tx.flush().await?;
+    }
+    let today = erp_addon_base::company_calendar::business_date(tx, company).await?;
+    let added: Vec<RawVals> = unlisted_customers(tx, company, today)
+        .await?
+        .into_iter()
+        .map(|customer| {
+            RawVals::new()
+                .set_cell("partner_id", Cell::Id(customer))
+                .set_cell("company_id", Cell::Id(company))
+        })
+        .collect();
+    if !added.is_empty() {
+        reports.create(tx, added).await?;
+    }
+    Ok(())
 }
 
 /// Before 1.51 a customer could have several follow-up reports in a company, also through its

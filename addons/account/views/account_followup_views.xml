@@ -173,6 +173,7 @@
       <form string="Refresh Follow-ups">
         <group>
           <field name="company_id"/>
+          <field name="schedule"/>
         </group>
         <footer>
           <button name="action_refresh" type="object" string="Refresh Follow-ups" class="btn-primary"/>
