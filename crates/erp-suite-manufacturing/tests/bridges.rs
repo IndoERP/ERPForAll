@@ -1710,6 +1710,69 @@ fn weight_labels_use_product_units_for_receipts_and_physical_counts() {
     });
 }
 
+
+#[test]
+fn a_scanned_count_is_refused_when_the_stock_moved_after_the_scan() {
+    common::run(|| async {
+        let (_db, orm) = installed(&["stock_barcode"], false).await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let company = xid(&mut tx, "base", "main_company").await;
+        let bin: i64 = tx
+            .query(
+                "SELECT lot_stock_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
+                &[&company],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let washer = product(&mut tx, "Steel washer", "WASHER").await;
+        let stock = |quantity: i64| {
+            [QuantChange::new(
+                QuantKey::new(company, washer, bin),
+                quantity.into(),
+                Decimal::ZERO,
+            )]
+        };
+        apply_quant_changes(&mut tx, &stock(3)).await.unwrap();
+        let session = || {
+            RawVals::new()
+                .set_cell("mode", Cell::Str("inventory".into()))
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("location_id", Cell::Id(bin))
+        };
+        let count = create(&mut tx, "stock.barcode.session", session()).await;
+        for _ in 0..2 {
+            scan_stock(&mut tx, &count, "WASHER").await.unwrap();
+        }
+        apply_quant_changes(&mut tx, &stock(-1)).await.unwrap();
+        let error = tx
+            .savepoint(async |tx| {
+                count
+                    .call::<(), Value>(tx, "action_validate_session", ())
+                    .await
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .message()
+                .contains("The stock of Steel washer changed after it was scanned."),
+            "{error}"
+        );
+        assert_eq!(on_hand(&mut tx, washer).await, Decimal::from(2));
+        count
+            .call::<(), ()>(&mut tx, "action_cancel_session", ())
+            .await
+            .unwrap();
+        let again = create(&mut tx, "stock.barcode.session", session()).await;
+        scan_stock(&mut tx, &again, "WASHER").await.unwrap();
+        again
+            .call::<(), Value>(&mut tx, "action_validate_session", ())
+            .await
+            .unwrap();
+        assert_eq!(on_hand(&mut tx, washer).await, Decimal::ONE);
+    });
+}
 /// A company-wide stock feature, as the Inventory settings switch it on.
 async fn enable(setup: &mut Transaction, feature: &str) {
     let feature = xid(setup, "stock", feature).await;

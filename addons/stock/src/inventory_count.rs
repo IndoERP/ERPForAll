@@ -380,7 +380,12 @@ async fn post_inventory_adjustment(
 
 #[methods(StockQuant, addon = "stock")]
 impl StockQuant {
-    #[compute(depends = ["quantity", "inventory_quantity", "inventory_quantity_set"])]
+    #[compute(depends = [
+        "quantity",
+        "inventory_quantity",
+        "inventory_quantity_set",
+        "inventory_quantity_base"
+    ])]
     async fn _compute_inventory_diff_quantity(
         this: &RecordSet<StockQuant>,
         tx: &mut Transaction,
@@ -389,8 +394,22 @@ impl StockQuant {
         let qtys = this.mapped(tx, StockQuant::QUANTITY).await?;
         let counted = this.mapped(tx, StockQuant::INVENTORY_QUANTITY).await?;
         let is_set = this.mapped(tx, StockQuant::INVENTORY_QUANTITY_SET).await?;
-        for (index, ((qty, cnt), set)) in qtys.into_iter().zip(counted).zip(is_set).enumerate() {
-            let diff = if set { cnt - qty } else { Decimal::ZERO };
+        let bases = this
+            .as_records()
+            .cells(tx, "inventory_quantity_base")
+            .await?;
+        for (index, (((qty, cnt), set), base)) in qtys
+            .into_iter()
+            .zip(counted)
+            .zip(is_set)
+            .zip(bases)
+            .enumerate()
+        {
+            let compared = match base {
+                Cell::Decimal(base) => base,
+                _ => qty,
+            };
+            let diff = if set { cnt - compared } else { Decimal::ZERO };
             out.set(index, StockQuant::INVENTORY_DIFF_QUANTITY, diff)?;
         }
         Ok(())
@@ -468,10 +487,12 @@ impl StockQuant {
         match counted {
             Some(c) => {
                 vals.insert("inventory_quantity_set".into(), Cell::Bool(true));
+                vals.insert("inventory_quantity_base".into(), Cell::Decimal(qty));
                 vals.insert("inventory_diff_quantity".into(), Cell::Decimal(c - qty));
             }
             None => {
                 vals.insert("inventory_quantity_set".into(), Cell::Bool(false));
+                vals.insert("inventory_quantity_base".into(), Cell::Null);
                 vals.insert(
                     "inventory_diff_quantity".into(),
                     Cell::Decimal(Decimal::ZERO),
@@ -541,7 +562,9 @@ impl StockQuant {
 
     /// Apply counted inventory quantities on selected rows, posting exact inventory adjustment
     /// moves and advancing `inventory_date` to the next cycle/annual count date. A row that is not
-    /// marked as counted is refused by name, so no count is lost without a message.
+    /// marked as counted is refused by name, so no count is lost without a message. So is a count
+    /// whose stock moved since: nobody can tell whether the goods left before or after they were
+    /// counted.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_apply_inventory(
@@ -572,7 +595,7 @@ impl StockQuant {
                     "SELECT id::int8, company_id::int8, product_id::int8, location_id::int8, \
                             lot_id::int8, package_id::int8, owner_id::int8, quantity, \
                             inventory_quantity, COALESCE(inventory_quantity_set, false), \
-                            inventory_note \
+                            inventory_note, inventory_quantity_base \
                      FROM stock_quant WHERE id = ANY($1) \
                      ORDER BY company_id, product_id, location_id, \
                               lot_id NULLS LAST, package_id NULLS LAST, owner_id NULLS LAST",
@@ -592,11 +615,28 @@ impl StockQuant {
                 let counted_opt: Option<Decimal> = row.try_get(8).map_err(db_err)?;
                 let is_set: bool = row.try_get(9).map_err(db_err)?;
                 let note: Option<String> = row.try_get(10).map_err(db_err)?;
+                let base: Option<Decimal> = row.try_get(11).map_err(db_err)?;
 
                 if !is_set {
                     let row = row_label(env, tx, product_id, location_id).await?;
                     return Err(Error::user(format!(
                         "{row} is not marked as counted. Enter the counted quantity and save. If the location is empty, tick Counted and leave the quantity at zero."
+                    )));
+                }
+                if base != Some(quantity) {
+                    let row = row_label(env, tx, product_id, location_id).await?;
+                    let change = match base {
+                        Some(base) => format!(
+                            "The stock of {row} changed after it was counted: {} on hand then, {} now.",
+                            base.normalize(),
+                            quantity.normalize()
+                        ),
+                        None => format!(
+                            "The count of {row} does not say how much was on hand when it was entered."
+                        ),
+                    };
+                    return Err(Error::user(format!(
+                        "{change} Use Clear Count, count the location again and enter the new quantity."
                     )));
                 }
                 // the form shows an empty quantity as zero, and Counted confirms what it shows
