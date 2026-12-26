@@ -943,7 +943,9 @@ pub(super) async fn a_colleague_takes_a_request_over(office: &Office<'_>) {
         }
     };
     let employ = async |active: bool| {
-        let mut tx = office.orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(office.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let users = tx.env().records("res.users").unwrap();
         users
             .browse([office.sender])
