@@ -49,8 +49,8 @@ Before it writes, a batch is checked as a whole. It is refused with nothing chan
 - a change has neither quantity nor reserved quantity;
 - a delta has more decimal digits than the Product Unit precision;
 - the product is not storable, the location is a view, or the lot belongs to another product;
-- the product, location, lot or owner belongs to another company than the key (a location of a
-  parent company is accepted);
+- the product, location, lot, package or owner belongs to another company than the key (a location of
+  a parent company is accepted);
 - the company, product, location, lot, package or owner does not exist (a defect of the caller);
 - a release would take the reserved counter below zero. This is a defect of the caller and is
   reported, never clamped.

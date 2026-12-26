@@ -749,7 +749,7 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
     }
     let package = if let Some(reference) = decoded.package_reference.as_deref() {
         Some(
-            scope::package_for_ref(tx, reference)
+            scope::package_for_ref(tx, company_id, reference)
                 .await?
                 .ok_or_else(|| Error::user("This pallet reference does not exist."))?,
         )
@@ -811,7 +811,7 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
         if decoded.lot_name.is_none()
             && decoded.unit.is_none()
             && package.is_none()
-            && let Some(id) = scope::package_for_ref(tx, &decoded.product_key).await?
+            && let Some(id) = scope::package_for_ref(tx, company_id, &decoded.product_key).await?
         {
             scope::check_package(&env, tx, company_id, id).await?;
             return apply_package(&records, tx, &mode, picking_id, company_id, id).await;

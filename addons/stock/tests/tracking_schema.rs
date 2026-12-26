@@ -1068,7 +1068,8 @@ async fn package_keeps_explicit_name_and_numeric_weight() {
                 "package_dest_id",
                 "parent_path",
                 "shipping_weight",
-                "pack_date"
+                "pack_date",
+                "company_id"
             ]
         )
         .await,
@@ -1080,6 +1081,7 @@ async fn package_keeps_explicit_name_and_numeric_weight() {
             ("parent_path", "character varying", true),
             ("shipping_weight", "numeric", true),
             ("pack_date", "date", true),
+            ("company_id", "bigint", true),
         ])
     );
     tx.rollback().await.unwrap();
