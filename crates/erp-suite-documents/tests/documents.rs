@@ -589,6 +589,37 @@ async fn revoked_links(office: &Office) {
     }
 }
 
+/// A merge across folders is refused when it is asked for, not later in the background.
+async fn merged_files(office: &Office) {
+    const PDF: &[u8] = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n";
+    let mut tx = office.begin(office.alice).await;
+    let warehouse = make(&mut tx, "documents.folder", named("Warehouse")).await;
+    tx.commit().await.unwrap();
+    drop(tx);
+    let mut files = Vec::new();
+    for folder in [office.team, office.team, warehouse] {
+        let file = office.upload(office.alice, folder, "page.pdf", PDF).await;
+        files.push(file.version_id);
+    }
+    let mut tx = office.begin(office.alice).await;
+    let versions = tx.env().records("documents.version").unwrap();
+    let queued = "SELECT count(*) FROM erp_job WHERE kind='documents.process' AND $1::int8>0";
+    let before = count(&mut tx, queued, 1).await;
+    let merge = |other: usize| (vec![files[0], files[other]], "All pages.pdf".to_owned());
+    let error = versions
+        .call::<_, Value>(&mut tx, "erp_pdf_merge", merge(2))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("same folder"), "{error}");
+    assert_eq!(count(&mut tx, queued, 1).await, before);
+    versions
+        .call::<_, Value>(&mut tx, "erp_pdf_merge", merge(1))
+        .await
+        .unwrap();
+    assert_eq!(count(&mut tx, queued, 1).await, before + 1);
+    tx.rollback().await.unwrap();
+}
+
 /// Upgrade a database that holds what version 1.0 could store.
 async fn upgrade() {
     let snapshot = tempfile::tempdir().unwrap();
@@ -1235,4 +1266,5 @@ async fn scenario() {
     misfiled_document(&office).await;
     deleted_document(&office).await;
     revoked_links(&office).await;
+    merged_files(&office).await;
 }
