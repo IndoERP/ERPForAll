@@ -27,7 +27,7 @@ Installation does not make a shared restaurant check available offline. Check th
 
 ## Set up a register
 
-1. Select the company, assortment, company-currency pricelist, outgoing and incoming stock operations. Set a common store code for terminals that share promotions.
+1. Select the company, assortment, company-currency pricelist, outgoing and incoming stock operations. Set a common store code for terminals that share promotions. The register sells from the source location of its outgoing operation and from the bins below it: what lies in the location itself first, then the oldest stock in the bins. Goods that no bin holds are taken from the location itself, or refused when it does not allow negative stock.
 2. Select a sales journal for customer invoices, a general journal for closing, revenue, cash, transfer and variance accounts. Set the cash variance tolerance. Add named payment methods and their posting accounts. Cash methods use the register's cash account and follow it when you change it. Voucher tenders use the membership finance profile's clearing account.
 3. Configure promotion campaigns and their offers. Use **Promotions → Simulate a Basket** to inspect discounts, gifts and exclusions for a particular basket, store, date and combination of tenders.
 4. To accept members, select a program, its operating company, participating companies and program currency. Configure each company's membership finance profile before processing settlements.
