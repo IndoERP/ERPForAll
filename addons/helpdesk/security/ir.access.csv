@@ -10,5 +10,5 @@ tag_manager,Manage routing tags,helpdesk.model_helpdesk_tag,helpdesk.group_helpd
 holiday_agent,Service holidays,helpdesk.model_helpdesk_holiday,helpdesk.group_helpdesk_agent,r,
 holiday_manager,Manage service holidays,helpdesk.model_helpdesk_holiday,helpdesk.group_helpdesk_manager,crud,
 cycle_agent,Completed service cycles,helpdesk.model_helpdesk_sla_cycle,helpdesk.group_helpdesk_agent,r,"[('ticket_id','access','read')]"
-staff_change_agent,Choose support agent,model_helpdesk_staff_change,helpdesk.group_helpdesk_agent,crud,"[('create_uid','=',user.id)]"
-handover_agent,Move a ticket to another team,model_helpdesk_handover,helpdesk.group_helpdesk_agent,crud,"[('create_uid','=',user.id)]"
+staff_change_agent,Choose support agent,model_helpdesk_staff_change,helpdesk.group_helpdesk_agent,crud,"[('create_uid','=',user.id),('team_id','access','read'),'|',('ticket_id','=',False),('ticket_id','access','write'),'|',('tag_id','=',False),('tag_id','access','write')]"
+handover_agent,Move a ticket to another team,model_helpdesk_handover,helpdesk.group_helpdesk_agent,crud,"[('create_uid','=',user.id),('ticket_id','access','write'),('team_id','access','read')]"

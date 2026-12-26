@@ -377,6 +377,69 @@ fn an_employee_submits_a_ticket_and_reaches_only_their_own() {
 }
 
 #[test]
+fn a_manager_opens_the_helpdesk_forms_and_sees_agents_without_reading_their_accounts() {
+    use serde_json::json;
+
+    common::run(|| async {
+        let w = world().await;
+        let mut tx = erp_testkit::begin_audited_fixture(&w.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut tx, "base", "main_company").await;
+        let agents = xid(&mut tx, "helpdesk", "group_helpdesk_agent").await;
+        let managers = xid(&mut tx, "helpdesk", "group_helpdesk_manager").await;
+        let (other, _) = employee(&mut tx, "other", &[company], agents).await;
+        let (manager, _) = employee(&mut tx, "manager", &[company], managers).await;
+        let members = [w.agent.0, other].map(|id| RecId::from_real(id).unwrap());
+        browse(&tx, "helpdesk.team", w.desk)
+            .write(
+                &mut tx,
+                RawVals::new().set_commands("member_ids", [Command::Set(members.into())]),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = start(&w.orm, manager).await;
+        for model in [
+            "helpdesk.team",
+            "helpdesk.ticket",
+            "helpdesk.mailbox",
+            "helpdesk.incoming",
+            "helpdesk.incoming.review",
+            "helpdesk.handover",
+            "helpdesk.staff.change",
+        ] {
+            let mut views = vec![Value::list([Value::False, Value::str("form")])];
+            if model == "helpdesk.incoming" {
+                views.extend(["list", "search"].map(|kind| Value::list([Value::False, Value::str(kind)])));
+            }
+            erp_addon_web::metadata_test_support::test_get_views(
+                &tx.env(), &mut tx, model, views, 32 * 1024 * 1024,
+            )
+            .await
+            .unwrap();
+        }
+        let args = erp_orm::ir_default::json_to_value(&json!({
+            "specification": {"member_ids": {"fields": {"display_name": {}}}}
+        }));
+        let shown = browse(&tx, "helpdesk.team", w.desk)
+            .web_call(&mut tx, "web_read", &args)
+            .await
+            .unwrap();
+        let shown = erp_fields::convert::value_to_json(&shown).unwrap();
+        let names = shown[0]["member_ids"].as_array().unwrap();
+        assert_eq!(names.len(), 2);
+        for (id, name) in [(w.agent.0, "agent"), (other, "other")] {
+            assert!(names.contains(&json!({"id": id, "display_name": name})));
+            assert!(!browse(&tx, "res.users", id)
+                .has_access(&mut tx, Operation::Read).await.unwrap());
+        }
+    });
+}
+
+#[test]
 fn only_members_and_managers_read_the_tickets_of_a_private_team() {
     common::run(|| async {
         let w = world().await;
@@ -435,6 +498,20 @@ fn only_members_and_managers_read_the_tickets_of_a_private_team() {
             assert_eq!(refused.unwrap_err().kind(), ErrorKind::Access);
         }
 
+        // A dialog must not disclose the title of an inaccessible ticket by its id.
+        for model in ["helpdesk.handover", "helpdesk.staff.change"] {
+            let dialogs = tx.env().records(model).unwrap();
+            let values = RawVals::new()
+                .set_cell("team_id", Cell::Id(w.support))
+                .set_cell("ticket_id", Cell::Id(ticket));
+            let error = tx
+                .savepoint(async |tx| dialogs.create(tx, vec![values]).await)
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Access, "{model}: {error}");
+            assert!(found(&mut tx, model).await.is_empty());
+        }
+
         // That agent reports a ticket to the team and follows it as every reporter does.
         let own_id = submit(&mut tx, w.desk).await.unwrap()["id"]
             .as_i64()
@@ -468,6 +545,7 @@ fn only_members_and_managers_read_the_tickets_of_a_private_team() {
         let end = move_to(&mut tx, handed, w.desk).await;
         assert_eq!(end["res_model"], "helpdesk.ticket");
         assert!(found(&mut tx, "helpdesk.ticket").await.is_empty());
+        assert!(found(&mut tx, "helpdesk.handover").await.is_empty());
         tx.commit().await.unwrap();
         drop(tx);
 

@@ -33,6 +33,7 @@ pub struct Team {
     #[field(
         many2many,
         comodel = "res.users",
+        bypass_search_access,
         relation = "helpdesk_team_user_rel",
         column1 = "team_id",
         column2 = "user_id",
