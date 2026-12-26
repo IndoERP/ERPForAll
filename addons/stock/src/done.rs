@@ -634,6 +634,15 @@ async fn validate(records: &Records, tx: &mut Transaction) -> Result<Vec<i64>> {
     touched.extend(done_lines.iter().filter(|id| !fresh.contains(id)));
     reservation_changes(tx, &touched, Decimal::NEGATIVE_ONE, &mut released).await?;
 
+    // before the placement: a line without goods could hold the open-line key another line takes
+    if !deleted.is_empty() {
+        let lines = records.env().records("stock.move.line")?.browse(deleted)?;
+        tx.extension::<DeferSettle>().active = true;
+        let result = lines.unlink(tx).await;
+        tx.extension::<DeferSettle>().active = false;
+        result?;
+    }
+
     // Propagate transfer consignment owner to lines that have no explicit owner set.
     if !done_lines.is_empty() {
         let mut lines_by_owner = BTreeMap::<i64, Vec<i64>>::new();
@@ -652,7 +661,9 @@ async fn validate(records: &Records, tx: &mut Transaction) -> Result<Vec<i64>> {
         }
         crate::move_lines::write_completion_field(records, tx, "owner_id", lines_by_owner).await?;
     }
-    crate::putaway::complete(records, tx, &done_lines).await?;
+    let joined = crate::putaway::complete(records, tx, &done_lines).await?;
+    done_lines.retain(|id| !joined.contains(id));
+    original_lines.retain(|id| !joined.contains(id));
     resolve_and_check_lots(records, tx, &done_lines).await?;
     crate::trade_steps::guard_lines(tx, &move_ids, &done_lines).await?;
     crate::returns::guard_completion(records, tx, &origins, &done_lines).await?;
@@ -704,14 +715,6 @@ async fn validate(records: &Records, tx: &mut Transaction) -> Result<Vec<i64>> {
         crate::negative_stock::check(records, tx, &changes, &balances).await?;
     }
 
-    let env = records.env();
-    if !deleted.is_empty() {
-        let lines = env.records("stock.move.line")?.browse(deleted)?;
-        tx.extension::<DeferSettle>().active = true;
-        let result = lines.unlink(tx).await;
-        tx.extension::<DeferSettle>().active = false;
-        result?;
-    }
     stamp_completion(
         records,
         tx,

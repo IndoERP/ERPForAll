@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Storage placement shared by the operator preview, move-line suggestions and final validation.
 
+use crate::move_lines::{DeferSettle, join_meeting_lines, write_completion_field};
 use erp_sdk::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -488,10 +489,16 @@ pub(super) async fn suggest(
 
 /// Re-evaluate against the actual product-unit quantity and package, including lines packed
 /// after the initial suggestion. A category write fence serializes different lots competing
-/// for the same physical capacity under repeatable read.
-pub(super) async fn complete(records: &Records, tx: &mut Transaction, lines: &[i64]) -> Result<()> {
+/// for the same physical capacity under repeatable read. Bins chosen by hand are filled first,
+/// the suggested ones take the room that is left. Returns the lines that joined another line of
+/// their move in its bin and no longer exist.
+pub(super) async fn complete(
+    records: &Records,
+    tx: &mut Transaction,
+    lines: &[i64],
+) -> Result<BTreeSet<i64>> {
     if lines.is_empty() {
-        return Ok(());
+        return Ok(BTreeSet::new());
     }
     let rows=tx.query("SELECT
             l.id,l.company_id,l.product_id,l.location_dest_id,m.location_dest_id,l.quantity_product_uom,l.result_package_id,l.auto_putaway
@@ -502,9 +509,9 @@ pub(super) async fn complete(records: &Records, tx: &mut Transaction, lines: &[i
             AND (d.storage_category_id IS NOT NULL OR (l.auto_putaway AND EXISTS(SELECT 1
             FROM stock_putaway_rule r
             WHERE r.active AND r.company_id=l.company_id AND r.location_in_id=m.location_dest_id)))
-            ORDER BY l.id",&[&lines]).await?;
+            ORDER BY l.auto_putaway IS TRUE,l.id",&[&lines]).await?;
     if rows.is_empty() {
-        return Ok(());
+        return Ok(BTreeSet::new());
     }
     let companies = rows
         .iter()
@@ -561,8 +568,14 @@ pub(super) async fn complete(records: &Records, tx: &mut Transaction, lines: &[i
             lines_by_destination.entry(chosen).or_default().push(id);
         }
     }
-    crate::move_lines::write_completion_field(records, tx, "location_dest_id", lines_by_destination)
-        .await
+    // the validation holds the captured reservations: it settles the joined lines with the others
+    tx.extension::<DeferSettle>().active = true;
+    let joined =
+        join_meeting_lines(records, tx, "location_dest_id", &mut lines_by_destination).await;
+    tx.extension::<DeferSettle>().active = false;
+    let joined = joined?;
+    write_completion_field(records, tx, "location_dest_id", lines_by_destination).await?;
+    Ok(joined)
 }
 #[cfg(test)]
 mod tests {

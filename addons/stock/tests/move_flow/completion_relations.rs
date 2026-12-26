@@ -247,13 +247,15 @@ async fn a_second_reservation_grows_the_line_in_its_bin() {
     assert_eq!(move_row(&mut tx, mv).await.2, "assigned");
 }
 
-#[tokio::test]
-async fn more_goods_than_one_bin_holds_are_planned_first_and_split_at_the_door() {
-    let f = fixture().await;
-    let mut tx = f.h.begin().await.unwrap();
-    feature_groups::enable(&mut tx, "group_stock_multi_locations").await;
+/// Bins below `parent` that hold 40 of P each, and the rule that fills them in their order.
+pub(super) async fn capped_bins(
+    f: &Fixture,
+    tx: &mut Transaction,
+    parent: i64,
+    names: &[&str],
+) -> Vec<i64> {
     let category = create(
-        &mut tx,
+        tx,
         "stock.storage.category",
         RawVals::new()
             .set_cell("name", text("Pallet places"))
@@ -262,7 +264,7 @@ async fn more_goods_than_one_bin_holds_are_planned_first_and_split_at_the_door()
     )
     .await;
     create(
-        &mut tx,
+        tx,
         "stock.storage.category.capacity",
         RawVals::new()
             .set_cell("storage_category_id", Cell::Id(category))
@@ -271,33 +273,42 @@ async fn more_goods_than_one_bin_holds_are_planned_first_and_split_at_the_door()
     )
     .await;
     let mut bins = Vec::new();
-    for name in ["Bin 1", "Bin 2", "Bin 3"] {
+    for name in names {
         bins.push(
             create(
-                &mut tx,
+                tx,
                 "stock.location",
                 RawVals::new()
                     .set_cell("name", text(name))
                     .set_cell("usage", text("internal"))
                     .set_cell("company_id", Cell::Id(f.company))
-                    .set_cell("location_id", Cell::Id(f.l))
+                    .set_cell("location_id", Cell::Id(parent))
                     .set_cell("storage_category_id", Cell::Id(category)),
             )
             .await,
         );
     }
     create(
-        &mut tx,
+        tx,
         "stock.putaway.rule",
         RawVals::new()
             .set_cell("company_id", Cell::Id(f.company))
             .set_cell("product_id", Cell::Id(f.p))
-            .set_cell("location_in_id", Cell::Id(f.l))
-            .set_cell("location_out_id", Cell::Id(f.l))
+            .set_cell("location_in_id", Cell::Id(parent))
+            .set_cell("location_out_id", Cell::Id(parent))
             .set_cell("storage_category_id", Cell::Id(category))
             .set_cell("sublocation", text("closest_location")),
     )
     .await;
+    bins
+}
+
+#[tokio::test]
+async fn more_goods_than_one_bin_holds_are_planned_first_and_split_at_the_door() {
+    let f = fixture().await;
+    let mut tx = f.h.begin().await.unwrap();
+    feature_groups::enable(&mut tx, "group_stock_multi_locations").await;
+    let bins = capped_bins(&f, &mut tx, f.l, &["Bin 1", "Bin 2", "Bin 3", "Bin 4"]).await;
     // no bin takes 100: the receipt is planned at the warehouse location all the same
     let (picking, mv) = f.ready_receipt(&mut tx, "100").await;
     let planned: Vec<(i64, i64, bool)> = tx
@@ -317,23 +328,67 @@ async fn more_goods_than_one_bin_holds_are_planned_first_and_split_at_the_door()
     f.write_lines(
         &mut tx,
         &[planned[0].0],
-        RawVals::new().set_cell("quantity", Cell::Decimal(dec("40"))),
+        RawVals::new().set_cell("quantity", Cell::Decimal(dec("20"))),
     )
     .await
     .unwrap();
-    // the open lines of one move differ by their bin
+    // the open lines of one move differ by their bin; the emptied line does not hold Bin 3
     f.add_lines(
         &mut tx,
         vec![
+            line(mv, "40").set_cell("location_dest_id", Cell::Id(bins[0])),
             line(mv, "40").set_cell("location_dest_id", Cell::Id(bins[1])),
-            line(mv, "20").set_cell("location_dest_id", Cell::Id(bins[2])),
+            line(mv, "0").set_cell("location_dest_id", Cell::Id(bins[2])),
+        ],
+    )
+    .await
+    .unwrap();
+    // the older automatic line takes what the bins chosen by hand leave
+    f.validate(&mut tx, picking).await.unwrap();
+    for (bin, quantity) in bins.iter().zip(["40", "40", "20", "0"]) {
+        assert_eq!(on_hand(&mut tx, f.p, *bin, None).await, dec(quantity));
+    }
+
+    // its only room can be in a bin that a line of the same receipt already goes to
+    let (picking, mv) = f.ready_receipt(&mut tx, "50").await;
+    let waiting: i64 = tx
+        .query("SELECT id FROM stock_move_line WHERE move_id = $1", &[&mv])
+        .await
+        .unwrap()[0]
+        .get(0);
+    f.write_lines(
+        &mut tx,
+        &[waiting],
+        RawVals::new().set_cell("quantity", Cell::Decimal(dec("5"))),
+    )
+    .await
+    .unwrap();
+    f.add_lines(
+        &mut tx,
+        vec![
+            line(mv, "15").set_cell("location_dest_id", Cell::Id(bins[2])),
+            line(mv, "30").set_cell("location_dest_id", Cell::Id(bins[3])),
         ],
     )
     .await
     .unwrap();
     f.validate(&mut tx, picking).await.unwrap();
-    for (bin, quantity) in bins.into_iter().zip(["40", "40", "20"]) {
-        assert_eq!(on_hand(&mut tx, f.p, bin, None).await, dec(quantity));
+    for (bin, quantity) in bins.iter().zip(["40", "40", "40", "30"]) {
+        assert_eq!(on_hand(&mut tx, f.p, *bin, None).await, dec(quantity));
     }
     assert_eq!(on_hand(&mut tx, f.p, f.l, None).await, Decimal::ZERO);
+    let moved = move_row(&mut tx, mv).await;
+    assert_eq!((moved.0, moved.2.as_str()), (dec("50"), "done"));
+    let done: Vec<(Decimal, i64)> = tx
+        .query(
+            "SELECT quantity, location_dest_id FROM stock_move_line \
+             WHERE move_id = $1 AND membership = 'done' ORDER BY id",
+            &[&mv],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert_eq!(done, vec![(dec("20"), bins[2]), (dec("30"), bins[3])]);
 }

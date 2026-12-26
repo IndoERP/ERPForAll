@@ -314,6 +314,46 @@ async fn split_lines_that_meet_at_the_new_place_become_one_line() {
 }
 
 #[tokio::test]
+async fn a_suggested_bin_counts_the_goods_the_transfer_already_sends_there() {
+    let f = fixture().await;
+    let mut tx = f.h.begin().await.unwrap();
+    feature_groups::enable(&mut tx, "group_stock_multi_locations").await;
+    let hall = location(&mut tx, "Hall B", "internal").await;
+    let bins =
+        completion_relations::capped_bins(&f, &mut tx, hall, &["Bin 1", "Bin 2", "Bin 3"]).await;
+    let old = below(&mut tx, f.l, "Old bin", "internal").await;
+    let picking = f.picking(&mut tx, f.receipt_type, f.vendor, f.l).await;
+    let mv = f
+        .move_in(&mut tx, Some(picking), f.p, f.vendor, f.l, "60")
+        .await;
+    f.add_lines(
+        &mut tx,
+        vec![
+            line(mv, "10"),
+            line(mv, "30").set_cell("location_dest_id", Cell::Id(bins[0])),
+            line(mv, "20").set_cell("location_dest_id", Cell::Id(old)),
+        ],
+    )
+    .await
+    .unwrap();
+    header(&f, &mut tx, picking, "location_dest_id", Cell::Id(hall))
+        .await
+        .unwrap();
+    assert_eq!(
+        routes(&mut tx, mv).await,
+        vec![
+            (dec("40"), f.vendor, bins[0]),
+            (dec("20"), f.vendor, bins[1])
+        ],
+        "10 join the 30 in the first bin, which is full then"
+    );
+    f.validate(&mut tx, picking).await.unwrap();
+    for (bin, quantity) in bins.into_iter().zip(["40", "20", "0"]) {
+        assert_eq!(balance(&mut tx, f.p, bin).await.0, dec(quantity));
+    }
+}
+
+#[tokio::test]
 async fn a_new_destination_asks_its_own_putaway_rule_for_a_bin() {
     let f = fixture().await;
     let mut tx = f.h.begin().await.unwrap();
