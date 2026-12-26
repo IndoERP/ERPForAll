@@ -212,6 +212,39 @@ fn text_of(value: &Option<Arc<str>>) -> &str {
     value.as_deref().unwrap_or_default()
 }
 
+/// Statements group historical postings by the account's current type. A change must
+/// satisfy the lock policy of every company whose posted items it would reclassify.
+async fn check_reclassification(
+    tx: &mut Transaction,
+    accounts: &Records,
+    kind: &str,
+) -> Result<()> {
+    use crate::locking::{JournalClass, LockCheck, LockVerdict, TaxImpact, check_lock_dates};
+    accounts.check_access(tx, Operation::Write).await?;
+    tx.flush().await?;
+    let rows = tx.query(
+        "SELECT DISTINCT l.company_id,l.date
+         FROM account_move_line l JOIN account_account a ON a.id=l.account_id
+         WHERE l.account_id=ANY($1::bigint[]) AND l.parent_state='posted' AND a.account_type<>$2
+         ORDER BY l.company_id,l.date",
+        &[&accounts.ids(), &kind],
+    ).await?;
+    let mut checks = Vec::with_capacity(rows.len());
+    for row in rows {
+        let company = row.try_get(0).map_err(|e| Error::db(format!("Reading posting company: {e}")))?;
+        let date = row.try_get(1).map_err(|e| Error::db(format!("Reading posting date: {e}")))?;
+        checks.push(LockCheck::new(company, date, JournalClass::Other, TaxImpact::None)?);
+    }
+    for verdict in check_lock_dates(tx, &checks).await? {
+        if let LockVerdict::Refused(reason) = verdict {
+            return Err(Error::validation(format!(
+                "Cannot change the account type of posted items in a closed period. {reason} Reclassify the balance with an entry in an open period."
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[methods(AccountAccount, addon = "account")]
 impl AccountAccount {
     /// The computed company accounts resolve dated chart mappings. Invalidate their cached
@@ -223,6 +256,9 @@ impl AccountAccount {
         vals: RawVals,
         sup: Super,
     ) -> Result<()> {
+        if let Some(Cell::Str(kind)) = vals.get("account_type") {
+            check_reclassification(tx, this.as_records(), kind).await?;
+        }
         let suitability_changed = ["active", "account_type", "company_ids"]
             .iter()
             .any(|field| vals.contains(field) || vals.commands(field).is_some());
