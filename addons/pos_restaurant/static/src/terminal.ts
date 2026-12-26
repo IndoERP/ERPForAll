@@ -36,6 +36,7 @@ import { compactNavigation } from "../../../point_of_sale/static/src/navigation.
 import { createPosStandaloneController } from "../../../point_of_sale/static/src/pwa.js";
 import {
   buildReceiptDocument,
+  printedAt,
   renderReceiptElement,
   type KitchenTicketDocument,
   type PaperWidthMm,
@@ -541,7 +542,7 @@ export async function restaurantTerminal(
         checkName: currentCheck.name,
         course,
         ticketId: stTickets[0]!.id,
-        timestamp: new Date().toISOString().slice(11, 19),
+        timestamp: printedAt(env.editorLocale.tz).slice(11),
         items: stTickets.map(tk => {
           const line = currentLines.find(l => l.id === tk.line_id[0]);
           return {
@@ -1710,7 +1711,7 @@ export async function restaurantTerminal(
           registerId: register.id,
           printerId: printer.id,
           documentId: settledOrderId ?? settledReceiptDoc.referenceKey,
-          receipt: duplicate ? { ...settledReceiptDoc, duplicate: true, duplicateAt: new Date().toISOString() } : settledReceiptDoc,
+          receipt: duplicate ? { ...settledReceiptDoc, duplicate: true, duplicateAt: printedAt(env.editorLocale.tz) } : settledReceiptDoc,
           widthMm: paperWidth,
           copyStatus: duplicate ? "duplicate" : "original",
           attemptKey: duplicate ? newRequestId() : "orig",

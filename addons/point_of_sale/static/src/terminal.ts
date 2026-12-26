@@ -59,6 +59,7 @@ import { createPosStandaloneController } from "./pwa.js";
 import {
   buildReceiptDocument,
   buildTestReceiptDocument,
+  printedAt,
   maskMemberCard,
   renderReceiptElement,
   returnItems,
@@ -1227,7 +1228,7 @@ export async function terminal(
           ...activeReceiptDoc,
           duplicate: true,
           duplicateReason: "Cashier reprint",
-          duplicateAt: new Date().toISOString().slice(0, 19).replace("T", " "),
+          duplicateAt: printedAt(env.editorLocale.tz),
         }
       : activeReceiptDoc;
     const printer = bridgeCaps?.printers.find(p => p.role === "receipt")?.id ?? "browser-default";
@@ -3205,7 +3206,7 @@ export async function terminal(
     const testRow = el("div", undefined, "pos-row");
     const testPrintBtn = button(t("Test Print"), () => env.run(async () => {
       if (!activeRegister || !activeSession) return;
-      const doc = buildTestReceiptDocument(activeRegister.name, activeRegister.code, activeSession.cashier_id[1], decorate);
+      const doc = buildTestReceiptDocument(activeRegister.name, activeRegister.code, activeSession.cashier_id[1], env.editorLocale.tz, decorate);
       const printer = bridgeCaps?.printers.find(p => p.role === "receipt")?.id ?? "browser-default";
       const job = buildReceiptPrintJob({
         registerId: activeRegister.id,

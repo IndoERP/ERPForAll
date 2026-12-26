@@ -373,6 +373,8 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
   findBtn("Reprint").click();
   await flush();
   expect(submit.mock.lastCall?.[0]).toMatchObject({copy_status:"duplicate", receipt:{duplicate:true}, open_drawer:false});
+  const reprinted = Date.parse(submit.mock.lastCall![0].receipt!.duplicateAt!.replace(" ", "T") + "+07:00");
+  expect(Math.abs(reprinted - Date.now())).toBeLessThan(60_000);
   findBtn("Back to dashboard").click();
   await flush();
   expect(openMenuAction).toHaveBeenCalledExactlyOnceWith("point_of_sale.config_board_window");
