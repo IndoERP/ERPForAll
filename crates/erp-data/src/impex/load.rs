@@ -391,6 +391,12 @@ fn collect_declared_xids(record: &RawRecord<'_>, settings: &Settings, out: &mut 
     }
 }
 
+#[derive(Eq, PartialEq, Hash)]
+enum OwnId {
+    External(String),
+    Database(ModelId, i64),
+}
+
 struct Loader<'a, 'opt> {
     records: &'a Records,
     registry: &'a Registry,
@@ -405,7 +411,7 @@ struct Loader<'a, 'opt> {
     /// Qualified external ids of the open group's records.
     pending_xids: HashSet<String>,
     /// The own ids (external, else database) of every record of this load.
-    own_ids: HashSet<String>,
+    own_ids: HashSet<OwnId>,
 }
 
 /// The record's own text entry for `key` (`id`, `.id`), when non-empty.
@@ -414,6 +420,49 @@ fn own<'a>(extracted: &Extracted<'a>, key: &str) -> Option<&'a str> {
         Some(Raw::Text(t)) if !t.is_empty() => Some(*t),
         _ => None,
     }
+}
+
+/// One2many lines are imported records too. A repeated id can silently overwrite
+/// the first line or move it to another parent. References to the same customer
+/// or product, on the other hand, may be used on as many lines as needed.
+fn duplicate_line<'a>(
+    registry: &Registry,
+    spec: &ModelSpec,
+    record: &RawRecord<'a>,
+    settings: &Settings,
+    seen: &mut HashSet<OwnId>,
+) -> Result<Option<(String, &'a str)>> {
+    for (key, raw) in &record.entries {
+        let Raw::Records(lines) = raw else { continue };
+        let Some(field) = key.field().and_then(|name| spec.field(name)) else { continue };
+        if !matches!(field.ty, FieldType::One2many { .. }) {
+            continue;
+        }
+        let child = extract::comodel(registry, field)?;
+        for line in lines {
+            // A reference-only cell may list several lines separated by commas.
+            let inline = lines.len() == 1 && line.entries.iter().all(|(key, _)| key.is_reference());
+            for column in ["id", ".id"] {
+                let Some(Raw::Text(text)) = line.get_field(column) else { continue };
+                for id in text.split(|character| inline && character == ',').filter(|id| !id.is_empty()) {
+                    let key = if column == "id" {
+                        OwnId::External(settings.qualify(id))
+                    } else if let Ok(dbid) = id.trim().parse::<i64>() && dbid > 0 {
+                        OwnId::Database(child.id, dbid)
+                    } else {
+                        continue;
+                    };
+                    if !seen.insert(key) {
+                        return Ok(Some((format!("{}/{column}", field.name), id)));
+                    }
+                }
+            }
+            if let Some((path, id)) = duplicate_line(registry, child, line, settings, seen)? {
+                return Ok(Some((format!("{}/{path}", field.name), id)));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The path of a one2many field whose values add a line without an external id to a record that
@@ -563,7 +612,8 @@ impl Loader<'_, '_> {
                     .push(field_message(item.rows, item_record_index, issue));
             }
             let xid = own(item, "id").map(|x| self.options.settings.qualify(x));
-            let own_id = xid.clone().or_else(|| dbid.map(|id| id.to_string()));
+            let own_id = xid.clone().map(OwnId::External)
+                .or_else(|| dbid.map(|id| OwnId::Database(self.spec().id, id)));
             if let Some(id) = own_id
                 && !self.own_ids.insert(id)
             {
@@ -583,6 +633,16 @@ impl Loader<'_, '_> {
                         ),
                     )
                     .with_field(column),
+                );
+                continue;
+            }
+            if let Some((column, id)) = duplicate_line(
+                self.registry, self.records.spec(), &item.record, &self.options.settings, &mut self.own_ids,
+            )? {
+                self.messages.push(
+                    ImportMessage::at(MessageType::Error, item.rows, item_record_index,
+                        format!("The line ID '{id}' is repeated in '{column}'. Give each line its own ID."))
+                        .with_field(column),
                 );
                 continue;
             }

@@ -2275,6 +2275,38 @@ async fn a_repeated_id_is_reported_with_its_row() {
     h.cleanup().await.unwrap();
 }
 
+/// Each line belongs to one parent and gets one value, even after a file is corrected.
+#[tokio::test]
+async fn repeating_a_line_id_cannot_overwrite_or_reassign_the_first_line() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let fields = ["id", "const", "value/id", "value/value"];
+    let same = import(&mut tx, "export.one2many", &fields, &[
+        &["a", "1", "line", "11"], &["", "", "__import__.line", "12"],
+    ]).await;
+    assert!(same.ids.is_none());
+    assert_eq!(same.messages[0].field.as_deref(), Some("value/id"));
+    assert!(same.messages[0].message.contains("__import__.line"));
+    assert!(all(&mut tx, "export.one2many.child").await.is_empty());
+
+    let first = import(&mut tx, "export.one2many", &fields, &[&["a", "1", "line", "11"]]).await;
+    let parent = first.ids.unwrap()[0];
+    let other = import(&mut tx, "export.one2many", &fields, &[
+        &["a", "1", "line", "12"], &["b", "2", "line", "13"],
+    ]).await;
+    assert!(other.ids.is_none());
+    assert_eq!(other.messages[0].rows, Some(RowSpan::new(1, 1)));
+    let child = all(&mut tx, "export.one2many.child").await.ids()[0];
+    let repeated = format!("{child},{child}");
+    let by_id = import(&mut tx, "export.one2many", &["const", "value/.id"], &[&["2", &repeated]]).await;
+    assert!(by_id.ids.is_none());
+    assert_eq!(by_id.messages[0].field.as_deref(), Some("value/.id"));
+    assert_eq!(ints(&mut tx, "export.one2many.child", "parent_id").await, vec![Some(parent)]);
+    assert_eq!(ints(&mut tx, "export.one2many.child", "value").await, vec![Some(11)]);
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
 /// Nested child line without xid having a grandchild with new xid is refused
 /// (naming) with no wrong links or partial writes committed.
 #[tokio::test]
