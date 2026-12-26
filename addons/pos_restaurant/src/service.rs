@@ -113,6 +113,55 @@ async fn served_shift(tx: &mut Transaction, s: &Records) -> Result<Records> {
     }
 }
 
+/// Only the cashier who counts the drawer, or a manager, passes the open checks of a shift on.
+async fn shift_owner(tx: &mut Transaction, s: &Records) -> Result<()> {
+    cashier(tx, s).await?;
+    let env = s.env();
+    if env.su()
+        || s.cell(tx, "cashier_id").await? == Cell::Id(env.uid())
+        || tx.has_group(env, "point_of_sale.group_manager").await?
+    {
+        return Ok(());
+    }
+    Err(Error::access(
+        "Only the cashier of this shift or a retail manager can hand over its checks.",
+    ))
+}
+
+/// Closing a shift and opening or moving its checks change different rows. Touch the common
+/// session so REPEATABLE READ forces a retry instead of closing over an invisible check.
+async fn touch(tx: &mut Transaction, shift: &Records) -> Result<()> {
+    let Cell::Int(current) = shift.cell(tx, "revision").await? else {
+        return Err(Error::invariant("Missing session revision."));
+    };
+    let next = current
+        .checked_add(1)
+        .ok_or_else(|| Error::invariant("Session revision exhausted."))?;
+    write(
+        tx,
+        shift,
+        RawVals::new().set_cell("revision", Cell::Int(next)),
+    )
+    .await
+}
+
+/// The checks that keep a shift from closing, of every waiter.
+async fn active_checks(
+    tx: &mut Transaction,
+    shift: &Records,
+    options: &SearchOptions,
+) -> Result<Records> {
+    privileged(shift)
+        .records("pos.restaurant.check")?
+        .search_with(
+            tx,
+            &(Domain::field("session_id")?.eq(shift.int()?)
+                & (Domain::field("state")?.eq("open") | Domain::field("state")?.eq("paid"))),
+            options,
+        )
+        .await
+}
+
 /// The next number after every one this shift has used: a finished takeaway or one that moved to
 /// a table does not free its number.
 async fn takeaway_name(tx: &mut Transaction, shift: &Records) -> Result<String> {
@@ -287,15 +336,7 @@ impl DiningSession {
             check_scope(tx, cfg, &table, true).await?;
             vals.insert("table_id".into(), Cell::Id(id));
         }
-        // Closing and opening a check change different rows. Touch the common session so
-        // REPEATABLE READ forces a retry instead of closing over an invisible new check.
-        let Cell::Int(current) = s.cell(tx, "revision").await? else {
-            return Err(Error::invariant("Missing session revision."));
-        };
-        let next = current
-            .checked_add(1)
-            .ok_or_else(|| Error::invariant("Session revision exhausted."))?;
-        write(tx, s, RawVals::new().set_cell("revision", Cell::Int(next))).await?;
+        touch(tx, s).await?;
         let check = privileged(s)
             .records("pos.restaurant.check")?
             .create(tx, vec![vals])
@@ -311,24 +352,96 @@ impl DiningSession {
     ) -> Result<()> {
         let s = this.as_records();
         for row in s.iter() {
-            // Session close already authorized and locked the session. Check every waiter's active orders.
-            let pending = privileged(&row)
-                .records("pos.restaurant.check")?
-                .search_with(
-                    tx,
-                    &(Domain::field("session_id")?.eq(row.int()?)
-                        & (Domain::field("state")?.eq("open")
-                            | Domain::field("state")?.eq("paid"))),
-                    &SearchOptions::new().limit(1),
-                )
-                .await?;
+            // Session close already authorized and locked the session.
+            let pending = active_checks(tx, &row, &SearchOptions::new().limit(1)).await?;
             if !pending.is_empty() {
                 return Err(Error::validation(
-                    "Settle or cancel all open restaurant checks and finish serving paid orders before closing the POS session.",
+                    "This shift still has open restaurant checks. Settle or cancel them and serve the paid orders, or hand them over to the next shift in Floor & Kitchen. Then close the shift.",
                 ));
             }
         }
         sup.call(tx, s, ()).await
+    }
+
+    /// The scheduled shifts of this register that can take over its checks. An ordinary cashier
+    /// cannot read a colleague's shift, so only what the choice needs is returned.
+    #[method]
+    #[rpc(effect=read)]
+    async fn handover_shifts_v1(this: &RecordSet<Session>, tx: &mut Transaction) -> Result<Value> {
+        let s = this.as_records();
+        shift_owner(tx, s).await?;
+        let register = config_id(tx, s).await?;
+        let now = tx.now().unwrap_or_else(DateTime::now);
+        let shifts = privileged(s)
+            .records("pos.session")?
+            .search_with(
+                tx,
+                &(Domain::field("config_id")?.eq(register)
+                    & Domain::field("state")?.eq("scheduled")
+                    & Domain::field("ends_at")?.gt(now.to_string())),
+                &SearchOptions::new().order("starts_at, id").limit(20),
+            )
+            .await?;
+        let mut rows = Vec::new();
+        for shift in shifts.iter() {
+            let cashier = shift.related(tx, "cashier_id").await?;
+            let Cell::DateTime(starts_at) = shift.cell(tx, "starts_at").await? else {
+                return Err(Error::invariant("Missing shift start."));
+            };
+            rows.push(json!({"id":shift.int()?,"name":string(tx, &shift, "name").await?,
+                "cashier":string(tx, &cashier, "display_name").await?,"starts_at":starts_at.to_string()}));
+        }
+        Ok(result(json!(rows)))
+    }
+
+    /// Move every open or unserved check to the next shift, so that this one can close while
+    /// guests are still eating. Receipts and cash stay with the shift that took the payment.
+    #[method]
+    #[rpc(effect=write)]
+    async fn hand_over_checks_v1(
+        this: &RecordSet<Session>,
+        tx: &mut Transaction,
+        target_session_id: i64,
+    ) -> Result<i64> {
+        let s = this.as_records();
+        shift_owner(tx, s).await?;
+        // One answer for every shift that cannot take over: the caller may not read them.
+        let unavailable = || Error::validation("Choose a scheduled shift of the same register.");
+        if target_session_id <= 0 {
+            return Err(unavailable());
+        }
+        let next = privileged(s)
+            .records("pos.session")?
+            .browse([target_session_id])?;
+        if next.exists(tx).await?.is_empty()
+            || config_id(tx, &next).await? != config_id(tx, s).await?
+        {
+            return Err(unavailable());
+        }
+        // Checkout locks its check before the shift. Keep that order.
+        let checks = active_checks(tx, s, &SearchOptions::new().order("id")).await?;
+        checks.lock_for_update(tx, true).await?;
+        s.lock_for_update(tx, true).await?;
+        next.lock_for_update(tx, true).await?;
+        if string(tx, &next, "state").await? != "scheduled" {
+            return Err(unavailable());
+        }
+        if checks.is_empty() {
+            return Err(Error::validation(
+                "This shift has no open restaurant checks to hand over.",
+            ));
+        }
+        touch(tx, s).await?;
+        touch(tx, &next).await?;
+        for check in checks.iter() {
+            let Cell::Int(current) = check.cell(tx, "revision").await? else {
+                return Err(Error::invariant("Missing check revision."));
+            };
+            let revision = check_revision(current, i64::from(current))?;
+            let vals = RawVals::new().set_cell("session_id", Cell::Id(next.int()?));
+            bump(tx, &check, revision, vals).await?;
+        }
+        i64::try_from(checks.len()).map_err(|_| Error::invariant("Too many restaurant checks."))
     }
 }
 

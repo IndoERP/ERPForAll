@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "integration assertions")]
 mod support;
 
-use erp_fields::{Cell, Decimal, ErrorKind, RecId, Value};
+use erp_fields::{Cell, DateTime, Decimal, ErrorKind, RecId, Value};
 use erp_orm::{Command, Operation, Orm, RawVals, Records, SUPERUSER_ID, Transaction, UserId};
 use erp_testkit::TestDb;
 use serde_json::{Value as Json, json};
@@ -43,6 +43,11 @@ fn every_cashier_serves_on_the_open_shift_of_the_register() {
 #[test]
 fn a_check_refuses_items_that_need_a_lot_or_bundle_choices() {
     run(unsellable_items);
+}
+
+#[test]
+fn open_checks_move_to_the_next_shift_before_closing() {
+    run(handover);
 }
 
 /// Another cashier of the Jakarta company, who may not read a colleague's shift.
@@ -412,6 +417,177 @@ async fn unsellable_items() {
         lines.cell(&mut tx, "product_id").await.unwrap(),
         Cell::Id(coffee)
     );
+    tx.rollback().await.unwrap();
+}
+
+async fn scheduled(orm: &Orm, company: i64, config: i64, cashier: i64) -> i64 {
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = tx.env().with_company(company).unwrap();
+    let hour = 3_600_000_000;
+    let start = DateTime::now().micros() + 8 * hour;
+    let shift = env
+        .records("pos.session")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", Cell::Str("Evening shift".into()))
+                    .set_cell("config_id", Cell::Id(config))
+                    .set_cell("cashier_id", Cell::Id(cashier))
+                    .set_cell("starts_at", Cell::DateTime(DateTime::from_micros(start)))
+                    .set_cell(
+                        "ends_at",
+                        Cell::DateTime(DateTime::from_micros(start + 8 * hour)),
+                    ),
+            ],
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    shift.int().unwrap()
+}
+
+async fn handover() {
+    let (db, orm) = support::demo().await;
+    let config = support::xid(&db, "point_of_sale", "demo_register").await;
+    let other_register = support::xid(&db, "point_of_sale", "demo_register_partner").await;
+    let product = support::xid(&db, "point_of_sale", "demo_service").await;
+    let cash = support::xid(&db, "point_of_sale", "demo_cash").await;
+    let rina = support::xid(&db, "point_of_sale", "demo_cashier").await;
+    let andi = support::xid(&db, "point_of_sale", "demo_cashier_partner").await;
+    let company = support::xid(&db, "membership", "demo_operator").await;
+    let other_company = support::xid(&db, "membership", "demo_participant").await;
+    let table = support::xid(&db, "pos_restaurant", "demo_table_a").await;
+    let kitchen = support::xid(&db, "pos_restaurant", "demo_station_kitchen").await;
+    let budi = second_cashier(&db, &orm, company).await;
+    let day = support::shift(&orm, config).await;
+    let evening = scheduled(&orm, company, config, budi).await;
+    let foreign = scheduled(&orm, other_company, other_register, andi).await;
+    let app = support::application(&db, &orm).await;
+
+    // One takeaway is paid but not served, one table is still eating.
+    let mut tx = acting(&app, rina).await;
+    let session = record(&tx, company, "pos.session", day);
+    let takeaway = open(&mut tx, &session, "", None).await;
+    let waiting = order(&mut tx, &takeaway, product, kitchen, "1").await;
+    let paid = pay(&mut tx, &takeaway, cash).await;
+    let dinner = open(&mut tx, &session, "Meja 01", Some(table)).await;
+    let _ = order(&mut tx, &dinner, product, kitchen, "2").await;
+    let before = revision(&mut tx, &dinner).await;
+    let refused = session
+        .call::<_, ()>(&mut tx, "close_v1", (paid.to_string(), String::new()))
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("hand them over"), "{refused}");
+    let choices = returned(
+        session
+            .call(&mut tx, "handover_shifts_v1", ())
+            .await
+            .unwrap(),
+    );
+    let choices = choices.as_array().unwrap();
+    let choice = choices.iter().find(|row| row["id"] == evening).unwrap();
+    assert_eq!(choice["name"], "Evening shift");
+    assert_eq!(choice["cashier"], "Budi Santoso");
+    assert!(
+        choices
+            .iter()
+            .all(|row| row["id"] != day && row["id"] != foreign)
+    );
+    for target in [day, foreign, i64::from(i32::MAX), 0] {
+        let refused = session
+            .call::<_, i64>(&mut tx, "hand_over_checks_v1", (target,))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("scheduled shift of the same"),
+            "{refused}"
+        );
+    }
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    // The next cashier cannot take the checks away.
+    let mut tx = acting(&app, budi).await;
+    let refused = record(&tx, company, "pos.session", day)
+        .call::<_, i64>(&mut tx, "hand_over_checks_v1", (evening,))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Access, "{refused}");
+    tx.rollback().await.unwrap();
+    drop(tx);
+
+    let mut tx = acting(&app, rina).await;
+    let session = record(&tx, company, "pos.session", day);
+    let moved: i64 = session
+        .call(&mut tx, "hand_over_checks_v1", (evening,))
+        .await
+        .unwrap();
+    assert_eq!(moved, 2);
+    let again = session
+        .call::<_, i64>(&mut tx, "hand_over_checks_v1", (evening,))
+        .await
+        .unwrap_err();
+    assert!(again.to_string().contains("no open restaurant checks"));
+    let dinner = record(&tx, company, "pos.restaurant.check", dinner.int().unwrap());
+    assert_eq!(revision(&mut tx, &dinner).await, before + 1);
+    let (): () = session
+        .call(&mut tx, "close_v1", (paid.to_string(), String::new()))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    // The evening cashier serves the takeaway and is paid for the dinner.
+    let mut tx = acting(&app, budi).await;
+    let session = record(&tx, company, "pos.session", evening);
+    let (): () = session.call(&mut tx, "action_open", ()).await.unwrap();
+    let dinner = record(&tx, company, "pos.restaurant.check", dinner.int().unwrap());
+    let bill = pay(&mut tx, &dinner, cash).await;
+    assert!(bill > paid);
+    let waiting = record(
+        &tx,
+        company,
+        "pos.restaurant.ticket",
+        waiting.int().unwrap(),
+    );
+    let (): () = waiting.call(&mut tx, "action_ready", ()).await.unwrap();
+    let (): () = waiting.call(&mut tx, "action_serve", ()).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    for (shift, state, sales) in [(day, "closed", paid), (evening, "open", bill)] {
+        let shift = record(&tx, company, "pos.session", shift);
+        assert_eq!(
+            shift.cell(&mut tx, "state").await.unwrap(),
+            Cell::Str(state.into())
+        );
+        assert_eq!(
+            shift.cell(&mut tx, "sales").await.unwrap(),
+            Cell::Decimal(sales)
+        );
+        assert_eq!(
+            shift.cell(&mut tx, "cash_difference").await.unwrap(),
+            Cell::Decimal(Decimal::ZERO)
+        );
+    }
+    for (check, shift, state) in [
+        (takeaway.int().unwrap(), day, "closed"),
+        (dinner.int().unwrap(), evening, "paid"),
+    ] {
+        let check = record(&tx, company, "pos.restaurant.check", check);
+        assert_eq!(
+            check.cell(&mut tx, "state").await.unwrap(),
+            Cell::Str(state.into())
+        );
+        let receipt = check.related(&mut tx, "order_id").await.unwrap();
+        assert_eq!(
+            receipt.cell(&mut tx, "session_id").await.unwrap(),
+            Cell::Id(shift)
+        );
+    }
     tx.rollback().await.unwrap();
 }
 
