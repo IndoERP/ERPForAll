@@ -429,7 +429,10 @@ Before replacing a template's main unit, product checks caller write authority,
 registers the target unit, then calls variant `_update_uom(to_uom_id)` with
 `skip_uom_conversion=true`. Base product returns true without changing business
 documents. An override can update or refuse its own documents; false or an error
-refuses the enclosing operation. Base `_trigger_uom_warning` is false; an override
+refuses the enclosing operation. Stock refuses another unit while a variant has
+stock, a stock move that is not cancelled or a reordering rule, because their
+quantities are plain numbers in the product unit. A unit with the same reference
+and ratio passes. Base `_trigger_uom_warning` is false; an override
 can enable the template/variant form warning for an actual unit change. It describes
 one-to-one replacement, not arithmetic conversion. Ordinary transaction poisoning
 still applies to failed writes; native callers recovering within a transaction use
