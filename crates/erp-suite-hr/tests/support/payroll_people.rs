@@ -900,8 +900,8 @@ async fn the_bank_file_names_everybody_it_leaves_out(tx: &mut Transaction, offic
             .into()
         )
     );
-    move_to(tx, office.company).await;
-    // Finance enters when the bank paid the file, and nothing else.
+    // Finance can still record the payment date after the transfer, but cannot change
+    // who was paid or the total used to check a repeat payment.
     let files = own.env().records("hr.payroll.bank.file").unwrap();
     let domain = Domain::field("run_id").unwrap().eq(batch.int().unwrap());
     let files = files.search(tx, &domain).await.unwrap();
@@ -921,6 +921,15 @@ async fn the_bank_file_names_everybody_it_leaves_out(tx: &mut Transaction, offic
         .await
         .unwrap_err();
     assert!(error.to_string().contains("Only Paid on"), "{error}");
+    let error = tx
+        .savepoint(async |tx| {
+            let vals = RawVals::new().set_commands("employee_ids", [Command::Clear]);
+            files.write(tx, vals).await
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Only Paid on"), "{error}");
+    move_to(tx, office.company).await;
 
     let new_hire = Cell::Id(people[2].int().unwrap());
     let details = |number: &str| {

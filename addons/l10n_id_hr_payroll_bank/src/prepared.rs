@@ -31,9 +31,12 @@ struct BankFile {
     filename: Option<Arc<str>>,
     #[field(date, required, readonly = true)]
     payment_date: Option<Date>,
+    // Only the export of approved slips sets these IDs. A later transfer changes the
+    // employee's company, but the payment and its duplicate check stay with the batch.
     #[field(
         many2many,
         comodel = "hr.employee",
+        check_company = false,
         relation = "hr_payroll_bank_file_employee_rel",
         column1 = "file_id",
         column2 = "employee_id",
