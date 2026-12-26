@@ -48,9 +48,13 @@ Open **Purchase → Configuration → Settings** (requires Purchase Administrato
 Use **Purchase Agreements** to lock in framework pricing and target quantities with a vendor over a contract period:
 
 1. Open **Purchase → Orders → Purchase Agreements** and click **New**.
-2. Choose the **Agreement Type** (*Blanket Order* or *Purchase Template*), select the **Vendor**, set contract dates, and add product lines with contracted quantities and unit prices.
+2. Choose the **Agreement Type**. A *Blanket Order* needs a **Vendor** before confirmation. For a *Call for Tenders*, you can change the vendor between quotations. Choose the contract currency (initially the company currency), enter the dates and list each product once with its quantity and unit price.
 3. Click **Save** and **Confirm** (assigning a sequence such as `PA00001`).
-4. When you need a delivery call-off, create an RFQ linked to the agreement so contracted prices copy cleanly and ordered quantities accumulate against the agreement target. The RFQ opens with the whole remaining quantity; lower it to what this delivery needs. The contracted price stays, without the discount of the vendor's pricelist; if you change the currency of the RFQ, it is converted. A product without a contracted price takes the vendor's price.
+4. During the agreement period, choose **New Quotation**. A blanket order proposes only the quantity left after other active quotations and orders. Reduce it to the amount needed for this delivery. A call for tenders proposes the same quantities for each vendor.
+5. You can also select the confirmed **Purchase Agreement** on an RFQ. A blanket order must match the vendor. The agreed price is converted to the line unit and quotation currency without the vendor's pricelist discount. A product without a positive agreed price follows ordinary pricing.
+6. Confirm or cancel open quotations before closing or cancelling the agreement. A quotation issued in time can still be confirmed after the deadline.
+
+If an older agreement lists a product twice, combine those lines before using it for another quotation. The upgrade keeps the original lines.
 
 ![A confirmed Blanket Purchase Agreement tracks contracted vendor products, target quantities, and agreed unit prices.](../assets/user-manual/purchasing/purchase-agreement.webp)
 
@@ -60,9 +64,10 @@ Use **Purchase Agreements** to lock in framework pricing and target quantities w
 To solicit competitive bids from multiple suppliers for the same requirement:
 
 1. Open a draft RFQ (for example, `PO00023`) and click **Alternative** (or **Create Alternative**).
-2. Select an **Alternative Vendor** belonging to the active company (or a shared company-agnostic contact) and confirm to generate a linked alternative RFQ (for example, `PO00024`).
+2. Choose the **Alternative Vendor** and click **Create Alternative**. With **Copy Products** selected, the new RFQ covers the same purchase request and retains its cost allocation and asset. A blanket order for a different vendor stays on the original RFQ only.
 3. Enter each vendor's quoted unit prices and lead times on their respective RFQs.
-4. Click **Compare Product Lines** (or open the **Alternatives** comparison view) to compare vendor quotes line by line—including unit price, quantity, currency, and expected arrival—and choose the winning line or RFQ to confirm.
+4. Click **Alternatives** to compare current quotations by status, unit price, quantity, currency and expected arrival. Click **Open Order** on a line to review and confirm the winning RFQ.
+5. Once the order is confirmed, click **Cancel Alternatives** to cancel the other draft and sent quotations in that group. Quotations awaiting approval and confirmed orders keep their status. Cancelled quotations disappear from the comparison.
 
 ![Alternative RFQ comparison displays competing vendor quotes side by side so buyers can select the best offer before confirming.](../assets/user-manual/purchasing/compare-alternatives.webp)
 
