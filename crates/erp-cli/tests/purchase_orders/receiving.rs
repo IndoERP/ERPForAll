@@ -281,6 +281,96 @@ fn a_new_expected_arrival_moves_the_open_receipt_and_counts_by_the_local_day() {
         let lines = lines_of(&mut tx, &[company], &purchase).await;
         promise(&mut tx, &lines[0], "2027-01-05 02:00:00").await;
         assert_eq!(due(&mut tx, &purchase).await[0].1, "12-27 02");
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // Bolts that the vendor sends later are due on their own day, also as a backorder.
+        let mut tx = orm.begin(buyer).await.unwrap();
+        let parts = confirmed(&mut tx).await;
+        let lines = lines_of(&mut tx, &[company], &parts).await;
+        promise(&mut tx, &lines[0], "2027-01-05 02:00:00").await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let env = tx.env().with_company(company).unwrap();
+        env.records("stock.picking.type")
+            .unwrap()
+            .search(
+                &mut tx,
+                &Domain::condition("company_id", Operator::Eq, company).unwrap(),
+            )
+            .await
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("create_backorder", text("always")),
+            )
+            .await
+            .unwrap();
+        let row_ids = &tx
+            .query(
+                "SELECT m.picking_id, ml.id FROM purchase_stock_receipt_link l
+                 JOIN stock_move m ON m.picking_id=l.picking_id
+                 JOIN stock_move_line ml ON ml.move_id=m.id
+                 WHERE l.order_id=$1 AND m.product_id=$2",
+                &[&parts.ids()[0], &k.bolt],
+            )
+            .await
+            .unwrap()[0];
+        let (nuts, bolts): (i64, i64) = (row_ids.get(0), row_ids.get(1));
+        env.records("stock.move.line")
+            .unwrap()
+            .browse([bolts])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("quantity", Cell::Decimal(dec("0"))),
+            )
+            .await
+            .unwrap();
+        super::returns::validate(&mut tx, nuts).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        assert_eq!(
+            due(&mut tx, &parts).await[1..],
+            [row("assigned", "01-05 02", "01-05 02")]
+        );
+        let rest: i64 = tx
+            .query(
+                "SELECT id FROM stock_picking WHERE backorder_id=$1",
+                &[&nuts],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        super::returns::validate(&mut tx, rest).await.unwrap();
+        tx.flush().await.unwrap();
+        for (receipt, done) in [
+            (picking, "2026-12-27 07:00:00"),
+            (nuts, "2026-12-27 07:00:00"),
+            (rest, "2027-01-05 07:00:00"),
+        ] {
+            tx.execute(
+                "UPDATE stock_picking SET date_done=$2 WHERE id=$1",
+                &[&receipt, &DateTime::parse_odoo(done).unwrap()],
+            )
+            .await
+            .unwrap();
+        }
+        let env = tx.env().with_company(company).unwrap();
+        let vendor = env
+            .records("res.partner")
+            .unwrap()
+            .browse([k.vendor])
+            .unwrap();
+        assert_eq!(
+            num(&mut tx, &vendor, "purchase_receipt_done_count").await,
+            dec("3")
+        );
+        assert_eq!(num(&mut tx, &vendor, "on_time_rate").await, dec("100"));
 
         // In a warehouse with receiving steps the goods reach stock later as well.
         for group in [
