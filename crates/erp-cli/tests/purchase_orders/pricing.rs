@@ -695,6 +695,12 @@ fn a_new_currency_or_deadline_prices_saved_lines_again() {
         .await
         .unwrap();
         assert_eq!(cell(tx, nut, "date_planned").await, promised);
+        // a date typed in the form and not saved yet is the user's too
+        let edited = vec![(hand, "date_planned", Value::DateTime(later(35)))];
+        let deadline_40 = Value::DateTime(later(40));
+        let shown = preview_edited(tx, &po, "date_order", deadline_40, edited).await;
+        let shown = shown.get(&hand.ids()[0]);
+        assert!(shown.is_none_or(|line| !line.contains_key("date_planned")));
         // a promised date outlives another deadline, in the form as in the save
         let shown = preview(tx, &po, "date_order", Value::DateTime(later(40))).await;
         write(

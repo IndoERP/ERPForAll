@@ -1412,10 +1412,14 @@ async fn hand_dated(
     former: Option<(i64, i64, DateTime)>,
     lead_days: i64,
 ) -> Result<bool> {
-    let saved = line.origin();
+    let mut saved = line.origin();
     let Some((partner, _, date_order)) = former.filter(|_| !saved.is_empty()) else {
         return Ok(false);
     };
+    // a date changed in the form is the user's unless it is the proposal for what the form holds
+    if line.cell(tx, "date_planned").await? != saved.cell(tx, "date_planned").await? {
+        saved = line.clone();
+    }
     let (Cell::DateTime(planned), Some(product), Some(unit)) = (
         saved.cell(tx, "date_planned").await?,
         id_of(Some(&saved.cell(tx, "product_id").await?), "product_id")?,
