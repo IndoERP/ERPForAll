@@ -250,7 +250,8 @@ async fn two_workers_submit_each_frozen_document_once_via_its_company_relay() {
 
 #[tokio::test]
 async fn only_an_email_with_an_opt_out_address_offers_one_click_unsubscribe() {
-    let url = "https://newsletter.erpforall.example.id/erp/mailing/u/0123456789abcdef0123456789abcdef";
+    let url =
+        "https://newsletter.erpforall.example.id/erp/mailing/u/0123456789abcdef0123456789abcdef";
     for unsubscribe in [Some(url.to_owned()), None] {
         let offered = unsubscribe.is_some();
         let (port, server) = smtp::tests::listen("250 OK\r\n", Some("250 queued\r\n")).await;
@@ -274,7 +275,11 @@ async fn only_an_email_with_an_opt_out_address_offers_one_click_unsubscribe() {
             format!("\r\nList-Unsubscribe: <{url}>\r\n"),
             "\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n".to_owned(),
         ] {
-            assert_eq!(content.matches(&line).count(), usize::from(offered), "{content}");
+            assert_eq!(
+                content.matches(&line).count(),
+                usize::from(offered),
+                "{content}"
+            );
         }
         assert_eq!(content.contains("List-Unsubscribe"), offered, "{content}");
     }

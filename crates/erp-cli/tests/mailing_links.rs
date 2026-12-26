@@ -159,9 +159,9 @@ fn recipients_unsubscribe_and_follow_links_that_carry_added_parameters() {
         // A mail program posts its one-click request itself, without an origin or a form page.
         runtime
             .block_on(
-                native.client.batch_execute(
-                    "UPDATE mailing_contact SET consent=true,unsubscribed_at=NULL",
-                ),
+                native
+                    .client
+                    .batch_execute("UPDATE mailing_contact SET consent=true,unsubscribed_at=NULL"),
             )
             .unwrap();
         let recorded = native_http::request(

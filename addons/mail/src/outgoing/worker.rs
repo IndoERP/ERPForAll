@@ -56,7 +56,7 @@ erp_sdk::jobs::register_job_kind!(
 );
 
 enum Reservation {
-    Send(Box<dyn PreparedSender>, Envelope, i32),
+    Send(Box<dyn PreparedSender>, Box<Envelope>, i32),
     Finished,
 }
 
@@ -173,7 +173,7 @@ async fn reserve(tx: &mut Transaction, id: i64, job: &str) -> Result<Reservation
         message_id: r.try_get(9).map_err(|_| invalid_row())?,
         attachments,
     };
-    Ok(Reservation::Send(relay, envelope, attempt))
+    Ok(Reservation::Send(relay, Box::new(envelope), attempt))
 }
 
 async fn record_result(
@@ -249,7 +249,7 @@ impl JobHandler for SendExternal {
                             "Email submission was cancelled.",
                         ));
                     }
-                    Ok(relay.send(message).await)
+                    Ok(relay.send(*message).await)
                 })
                 .await?;
             let (state, reason) = match outcome {
