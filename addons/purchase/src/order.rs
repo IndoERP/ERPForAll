@@ -851,6 +851,15 @@ impl PurchaseOrder {
             .collect())
     }
 
+    /// Called in the transaction of a change that raises the total of confirmed or waiting orders,
+    /// or gives a waiting order another vendor or currency, after the amounts were written. An
+    /// addon whose approval does not cover the new figures refuses here; never callable over RPC.
+    #[method]
+    async fn _check_raise(this: &RecordSet<PurchaseOrder>, tx: &mut Transaction) -> Result<()> {
+        let _ = (this, tx);
+        Ok(())
+    }
+
     /// The approval step: the orders become purchase orders with today's approval date, and are
     /// locked when their company locks confirmed orders. The one extension
     /// point for what happens when an order is confirmed (receipts: `purchase_stock`).

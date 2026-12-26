@@ -148,6 +148,37 @@ pub async fn enabled(
         &[&source.model_name(),&method,&company,&source.ids()]).await?.is_empty())
 }
 
+/// Whether an active workflow of the company would review a document with these facts now.
+///
+/// # Errors
+/// A database error, or an invalid condition of a workflow.
+pub async fn reviews(
+    tx: &mut Transaction,
+    source: &Records,
+    method: &str,
+    company: i64,
+    facts: &Json,
+) -> Result<bool> {
+    let model = source.model_name();
+    let rows = tx
+        .query(
+            "SELECT applies_when FROM ir_approval_policy
+             WHERE active AND model=$1 AND method=$2 AND company_id=$3
+               AND EXISTS(SELECT FROM res_company WHERE id=$3 AND active)
+               AND review_mode IN ('workflow','additional')",
+            &[&model, &method, &company],
+        )
+        .await?;
+    for row in rows {
+        let domain =
+            conditions::parse(row.try_get::<_, Option<&str>>(0).map_err(db)?.unwrap_or(""))?;
+        if conditions::matches(model, &domain, Some(facts))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 // Report exclusion categories, without disclosing membership or identities.
 async fn no_reviewer(
     tx: &mut Transaction,

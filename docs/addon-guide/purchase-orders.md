@@ -157,7 +157,8 @@ quantities in the product's own unit. A tax with a negative distribution
 do not change, and lines of a confirmed order are added but not deleted. A change of the lines of an approved order
 that takes its total in the company currency above the limit the caller may approve is refused naming the order;
 managers, a lower total and a raise inside the limit pass, and the lines of an order waiting for approval stay
-editable. A company change is refused on an order that has lines; the deadline is refused once the order is approved. The total in the company currency converts at the UTC calendar day of the deadline (a rate dated that day does not count yet), whoever saves the order; the user's time zone is not used for stored amounts. A line created without `tax_ids` takes the product's vendor taxes; a given set, the empty one included, is kept.
+editable. A raise of either order also asks `_check_raise`: with the purchase approvals addon it is refused when a
+review workflow applies to the new figures, and so is a new vendor or currency of a waiting order. A company change is refused on an order that has lines; the deadline is refused once the order is approved. The total in the company currency converts at the UTC calendar day of the deadline (a rate dated that day does not count yet), whoever saves the order; the user's time zone is not used for stored amounts. A line created without `tax_ids` takes the product's vendor taxes; a given set, the empty one included, is kept.
 
 To change how a line is priced, extend the seller service of `product` (ADR 0197 D6, worked example), not the
 line.
@@ -207,6 +208,7 @@ these methods with `#[method(override)]`, calling `sup` exactly once (ADR 0197 D
 | Method | Called | Use it to |
 |---|---|---|
 | `_approval_allowed` → `Vec<bool>` (one answer per order, id order) | by confirm and approve | add an approval rule |
+| `_check_raise` | after a raised total of a confirmed or waiting order, or a new vendor or currency of a waiting one | refuse figures that your approval did not see |
 | `_approve` | for the orders that become purchase orders | create receipts, start follow-up work |
 | `_action_cancel` | for the orders being cancelled, never twice for one order | cancel what the order started |
 | `_mark_rfqs_as_sent` | after an RFQ is sent or printed | react to sending |

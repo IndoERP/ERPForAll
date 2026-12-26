@@ -60,6 +60,8 @@ The job worker runs `base.approval_action` after the decision commits. Keep an o
 
 Suppose the company requires a Purchase Manager at IDR 50 million. For a buyer confirming an IDR 100 million RFQ, choose `purchase.order` and `button_confirm`, **Document workflow**, then Purchase Manager followed by Finance. Restrict the first step to qualified Purchase Managers. The buyer confirms, Purchasing signs once, Finance signs once and the buyer confirms the reviewed order. No third signature is due. The buyer retains their original rights. If a separate manager review is required, choose the additional mode and provide another qualified manager.
 
+The review covers the figures it saw. When a confirmed purchase order, or one that is **To Approve**, is raised to a total that the workflow would review, the change is refused. Order the extra amount on a new request for quotation. An order that is still **To Approve** can also be cancelled, set to draft, changed and confirmed again. Lower totals need no new review.
+
 For quotations use `sale.order` and `action_confirm`. The discount measure uses the greater of the highest line discount and the effective order discount. A matching quotation needs internal authorization before the customer can sign it.
 
 <a id="customer-credit-notes"></a>

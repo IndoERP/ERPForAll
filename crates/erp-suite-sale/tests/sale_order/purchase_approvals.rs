@@ -155,6 +155,10 @@ impl Buyers {
     }
 
     async fn settings(&self, orm: &Orm) {
+        self.native(orm, "two_step", 50_000_000.0).await;
+    }
+
+    async fn native(&self, orm: &Orm, approval: &str, amount: f64) {
         let mut tx = self.start(orm, self.admin).await;
         let env = tx.env();
         let scope = || SettingsScope::Company {
@@ -170,8 +174,8 @@ impl Buyers {
             scope(),
             revision,
             vec![
-                (APPROVAL_SETTING.into(), Value::str("two_step")),
-                (AMOUNT_SETTING.into(), Value::Float(50_000_000.0)),
+                (APPROVAL_SETTING.into(), Value::str(approval)),
+                (AMOUNT_SETTING.into(), Value::Float(amount)),
                 (
                     "purchase_approvals.review_requests".into(),
                     Value::Bool(true),
@@ -184,6 +188,10 @@ impl Buyers {
     }
 
     async fn publish(&self, orm: &Orm, mode: &str) -> i64 {
+        self.publish_when(orm, mode, "").await
+    }
+
+    async fn publish_when(&self, orm: &Orm, mode: &str, condition: &str) -> i64 {
         let mut stages = vec![json!({"name":"Finance", "user_ids":[self.finance]})];
         if mode == "workflow" {
             let mut tx = self.start(orm, self.admin).await;
@@ -191,10 +199,20 @@ impl Buyers {
             tx.rollback().await.unwrap();
             stages.insert(0, json!({"name":"Purchasing", "group_ids":[manager]}));
         }
-        self.publish_steps(orm, mode, stages).await
+        self.publish_plan(orm, mode, stages, condition).await
     }
 
     async fn publish_steps(&self, orm: &Orm, mode: &str, stages: Vec<serde_json::Value>) -> i64 {
+        self.publish_plan(orm, mode, stages, "").await
+    }
+
+    async fn publish_plan(
+        &self,
+        orm: &Orm,
+        mode: &str,
+        stages: Vec<serde_json::Value>,
+        condition: &str,
+    ) -> i64 {
         let mut tx = self.start(orm, self.admin).await;
         let revision = tx
             .env()
@@ -212,6 +230,7 @@ impl Buyers {
                         .set_cell("model", text(ORDERS))
                         .set_cell("method", text("button_confirm"))
                         .set_cell("requester_authority", text("own"))
+                        .set_cell("applies_when", text(condition))
                         .set_cell("review_mode", text(mode))
                         .set_cell("auto_execute", Cell::Bool(mode == "additional"))
                         .set_cell("auto_cancel", Cell::Bool(mode == "additional"))
@@ -453,7 +472,7 @@ fn one_submission_and_receipt_for_both_review_surfaces() {
 
         people.archive(&orm, revision).await;
         orders_in_a_two_step_workflow(&people, &orm).await;
-        people.publish(&orm, "additional").await;
+        let revision = people.publish(&orm, "additional").await;
         let po = people.new_order(&orm, 100_000_000).await;
         people.confirm(&orm, people.buyer, po, "draft").await;
         people.sign(&orm, people.finance, po, false).await;
@@ -463,6 +482,8 @@ fn one_submission_and_receipt_for_both_review_surfaces() {
         people.verify(&orm, po, 2).await;
         rejected_and_stale_documents(&people, &orm).await;
         requester_access_and_manual_retry(&people, &orm).await;
+        people.archive(&orm, revision).await;
+        a_raise_does_not_outlive_its_review(&people, &second, &orm).await;
         drop(orm);
         db.cleanup().await.unwrap();
     });
@@ -938,4 +959,138 @@ async fn requests_in_both_surfaces(people: &Buyers, orm: &Orm) {
         );
         tx.commit().await.unwrap();
     }
+}
+
+/// Change an order as its buyer; a refusal leaves its total as it was.
+async fn change(
+    people: &Buyers,
+    orm: &Orm,
+    order: i64,
+    edit: impl AsyncFnOnce(&mut Transaction, &Records) -> erp_sdk::Result<()>,
+) -> erp_sdk::Result<()> {
+    let mut tx = people.start(orm, people.buyer).await;
+    let po = tx.env().records(ORDERS).unwrap().browse([order]).unwrap();
+    let before = po.cell(&mut tx, "amount_total").await.unwrap();
+    let result = edit(&mut tx, &po).await;
+    if result.is_ok() {
+        tx.commit().await.unwrap();
+        return result;
+    }
+    tx.rollback().await.unwrap();
+    drop(tx);
+    let mut tx = people.start(orm, people.buyer).await;
+    let po = tx.env().records(ORDERS).unwrap().browse([order]).unwrap();
+    assert_eq!(po.cell(&mut tx, "amount_total").await.unwrap(), before);
+    tx.rollback().await.unwrap();
+    result
+}
+
+async fn price(people: &Buyers, orm: &Orm, order: i64, amount: i64) -> erp_sdk::Result<()> {
+    change(people, orm, order, async |tx, po| {
+        let line = po.related(tx, "order_line").await?;
+        let price = Cell::Decimal(Decimal::from(amount));
+        line.browse([line.ids()[0]])?
+            .write(tx, RawVals::new().set_cell("price_unit", price))
+            .await
+    })
+    .await
+}
+
+fn refused(result: erp_sdk::Result<()>, reason: &str) {
+    let error = result.unwrap_err();
+    assert!(error.message().contains(reason), "{error}");
+}
+
+/// The review belongs to the amount and the vendor it saw. A higher figure on a confirmed order,
+/// or on one that waits for the manager, does not slip past the workflow that would review it.
+async fn a_raise_does_not_outlive_its_review(people: &Buyers, second: &Buyers, orm: &Orm) {
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let watched = partner(
+        &mut tx,
+        RawVals::new().set_cell("name", text("Watched vendor")),
+    )
+    .await;
+    tx.commit().await.unwrap();
+    drop(tx);
+    let condition = json!([
+        "|",
+        ["company_amount", ">=", 50_000_000],
+        ["partner_id", "=", watched]
+    ]);
+    people
+        .publish_when(orm, "workflow", &condition.to_string())
+        .await;
+    let item = |amount: i64| {
+        RawVals::new()
+            .set_cell("product_id", Cell::Id(people.product))
+            .set_cell("uom_id", Cell::Id(people.unit))
+            .set_cell("product_qty", Cell::Decimal(Decimal::ONE))
+            .set_cell("price_unit", Cell::Decimal(Decimal::from(amount)))
+    };
+    // one step: nobody but the workflow looks at the amount
+    people.native(orm, "one_step", 5_000_000.0).await;
+    let reviewed = people.new_order(orm, 100_000_000).await;
+    people.confirm(orm, people.buyer, reviewed, "draft").await;
+    people.sign(orm, people.manager, reviewed, false).await;
+    people.sign(orm, people.finance, reviewed, true).await;
+    people
+        .confirm(orm, people.buyer, reviewed, "purchase")
+        .await;
+    let again = "is confirmed, and its higher total needs another review";
+    refused(price(people, orm, reviewed, 600_000_000).await, again);
+    price(people, orm, reviewed, 90_000_000).await.unwrap();
+    let small = people.new_order(orm, 10_000_000).await;
+    people.confirm(orm, people.buyer, small, "purchase").await;
+    price(people, orm, small, 40_000_000).await.unwrap();
+    refused(price(people, orm, small, 60_000_000).await, again);
+    let added = change(people, orm, small, async |tx, po| {
+        let line = [Command::create(item(20_000_000))];
+        po.write(tx, RawVals::new().set_commands("order_line", line))
+            .await
+    });
+    refused(added.await, again);
+    // the company without a workflow keeps its one step
+    let other = second.new_order(orm, 10_000_000).await;
+    second.confirm(orm, second.buyer, other, "purchase").await;
+    price(second, orm, other, 600_000_000).await.unwrap();
+
+    // two steps: the manager alone may not approve what the workflow has to see
+    people.native(orm, "two_step", 5_000_000.0).await;
+    let waiting = people.new_order(orm, 60_000_000).await;
+    change(people, orm, waiting, async |tx, po| {
+        let line = [Command::create(item(-20_000_000))];
+        po.write(tx, RawVals::new().set_commands("order_line", line))
+            .await
+    })
+    .await
+    .unwrap();
+    people
+        .confirm(orm, people.buyer, waiting, "to approve")
+        .await;
+    let again = "waits for its approval, and this change needs the review workflow";
+    refused(price(people, orm, waiting, 80_000_000).await, again);
+    let removed = change(people, orm, waiting, async |tx, po| {
+        let lines = po.related(tx, "order_line").await?;
+        lines.browse([lines.ids()[1]])?.unlink(tx).await
+    });
+    refused(removed.await, again);
+    let vendor = change(people, orm, waiting, async |tx, po| {
+        po.write(tx, RawVals::new().set_cell("partner_id", Cell::Id(watched)))
+            .await
+    });
+    refused(vendor.await, again);
+    price(people, orm, waiting, 65_000_000).await.unwrap();
+    let mut tx = people.start(orm, people.manager).await;
+    let po = tx.env().records(ORDERS).unwrap().browse([waiting]).unwrap();
+    po.call::<_, ()>(&mut tx, "button_approve", ())
+        .await
+        .unwrap();
+    assert_eq!(po.cell(&mut tx, "state").await.unwrap(), text("purchase"));
+    assert_eq!(
+        po.cell(&mut tx, "amount_untaxed").await.unwrap(),
+        Cell::Decimal(Decimal::from(45_000_000))
+    );
+    tx.commit().await.unwrap();
 }
