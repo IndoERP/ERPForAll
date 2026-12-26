@@ -39,6 +39,8 @@ const ID_CATALOG: Readonly<Record<string, string>> = {
   "The refund of {receipt} is not confirmed yet. Send it again to finish it. ERP records it only once.": "Refund {receipt} belum dikonfirmasi. Kirim ulang untuk menyelesaikannya. ERP hanya mencatatnya satu kali.",
   "Open Returns and send the refund of {receipt} again before you close the shift.": "Buka Retur dan kirim ulang refund {receipt} sebelum menutup shift.",
   "{count} paid receipt(s) of this shift are not in ERP yet. Open Sync Queue and press Check Status, then close the shift.": "{count} struk lunas pada shift ini belum masuk ERP. Buka Antrean Kirim dan tekan Periksa Status, lalu tutup shift.",
+  "Voucher value": "Nilai voucher",
+  "Valid through {date}": "Berlaku sampai {date}",
   "Finish the payment or cash movement, or remove its tenders before leaving.": "Selesaikan pembayaran atau mutasi kas, atau hapus metode pembayaran sebelum keluar.",
   "Device storage is unavailable. Complete or discard the cart before leaving POS.": "Penyimpanan perangkat tidak tersedia. Selesaikan atau kosongkan keranjang sebelum keluar dari POS.",
   "Device storage is unavailable. Complete or discard held carts before leaving POS.": "Penyimpanan perangkat tidak tersedia. Selesaikan atau buang keranjang tertahan sebelum keluar dari POS.",

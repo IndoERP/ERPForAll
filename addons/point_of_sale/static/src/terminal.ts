@@ -1367,6 +1367,55 @@ export async function terminal(
     }
   }
 
+  /** Exchange points for a voucher and show its code on the receipt screen, ready to print. */
+  async function redeemVoucher(card: MemberCardRecord, points: number): Promise<void> {
+    if (redeeming || !activeRegister || !activeSession) return;
+    const register = activeRegister;
+    const cashier = activeSession.cashier_id[1];
+    const company = register.company_id[0];
+    redeeming = true;
+    try {
+      const { reference, voucher } = await sendOnce(
+        `redeem:${card.id}:points:${points}`, `POS-RED-${newRequestId().slice(0, 8)}`,
+        async reference => {
+          const entry = await api.redeemVoucherPoints(card.id, company, reference, points);
+          return { reference, voucher: await api.readIssuedVoucher(entry, company) };
+        });
+      activeReceiptOrderId = null;
+      activeReceiptQueueId = null;
+      activeReceiptDoc = {
+        storeName: register.name,
+        registerCode: register.code,
+        receiptNumber: voucher.name,
+        referenceKey: reference,
+        cashierName: cashier,
+        timestamp: activeCatalog?.business_date ?? "",
+        state: "paid",
+        duplicate: false,
+        maskedMemberCard: maskMemberCard(card.name),
+        rounding: activeCatalog?.rounding ?? "1",
+        currencySymbol,
+        currencyPosition,
+        locale,
+        lines: [],
+        subtotal: "0",
+        discount: "0",
+        tax: "0",
+        total: "0",
+        change: "0",
+        payments: [],
+        issuedVoucherCode: voucher.code,
+        issuedVoucher: { value: voucher.value, expires: voucher.expires },
+      };
+      tab = "receipt";
+      announce(t("Voucher issued from member points."));
+      await refreshCardBalance(card, company);
+    } finally {
+      redeeming = false;
+      render();
+    }
+  }
+
   async function redeemReward(card: MemberCardRecord, reward: MembershipRewardRecord): Promise<void> {
     if (redeeming || !activeRegister) return;
     const company = activeRegister.company_id[0];
@@ -2300,12 +2349,7 @@ export async function terminal(
       ptsRow.append(ptsInput, button(t("Redeem Voucher"), () => env.run(async () => {
         const pts = Number(ptsInput.value);
         if (!Number.isSafeInteger(pts) || pts <= 0) throw new Error("Enter positive points.");
-        const ref = `POS-RED-${newRequestId().slice(0, 8)}`;
-        await api.redeemVoucherPoints(activeMemberCard!.id, activeRegister!.company_id[0], ref, pts);
-        const bal = await api.refreshMemberBalance(activeMemberCard!.id, activeRegister!.company_id[0]);
-        activeMemberCard = { ...activeMemberCard!, balance: bal };
-        env.notice(t("Voucher issued from member points."));
-        render();
+        await redeemVoucher(activeMemberCard!, pts);
       }), "pos-btn pos-btn-sm"));
       redeemDetails.append(ptsRow);
       for (const rew of programRewards) {
@@ -2677,6 +2721,7 @@ export async function terminal(
       const pending = activeReceiptDoc.state === "offline_pending" || activeReceiptDoc.state === "review";
       const label = activeReceiptDoc.state === "offline_pending" ? t("Pending sync")
         : activeReceiptDoc.state === "review" ? t("Awaiting manager review")
+        : activeReceiptDoc.issuedVoucher ? t("Voucher issued from member points.")
         : t("Payment recorded — ready for receipt print or next customer.");
       const banner = el("div", undefined, pending ? "pos-alert pos-alert-warn" : "pos-success-banner");
       banner.append(icon(pending ? "clock" : "badge-check"), el("span", label));

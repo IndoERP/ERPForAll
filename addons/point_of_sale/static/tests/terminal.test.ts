@@ -148,7 +148,7 @@ async function openTestShift(options: {
       id: 1,
       name: "POS Terminal",
       tag: "point_of_sale.terminal",
-      params: { can_returns: true, can_manager: options.manager !== false, can_member_service: false, restaurant_installed: false },
+      params: { can_returns: true, can_manager: options.manager !== false, can_member_service: options.memberService === true, restaurant_installed: false },
     },
     restored: options.restoredSession ? { configId: 7, sessionId: options.restoredSession } : null,
     run: (job: () => Promise<void>) => { tasks.push(job()); },
@@ -813,6 +813,57 @@ test("a refused offline receipt shows its items and comes back as a cart, or is 
     await press(shift, "Close with Reason");
     expect(shift.host.textContent).toContain("Closed: Uang dikembalikan");
     expect([...shift.host.querySelectorAll("button")].some(b => b.textContent === "Reopen as Cart")).toBe(false);
+  } finally {
+    shift.handle.dispose();
+  }
+});
+
+test("a voucher bought with points shows its code and value, and a lost answer does not spend the points twice", async () => {
+  const references: unknown[] = [];
+  const shift = await openTestShift({
+    alreadyOpen: true,
+    memberService: true,
+    rpc: (path, body) => {
+      if (path.endsWith("/membership.reward/search_read")) return Response.json([]);
+      if (path.endsWith("/membership.card/refresh_balance_v1")) return Response.json("0");
+      if (path.endsWith("/membership.card/redeem_voucher_v1")) {
+        references.push(body["reference"]);
+        expect(body["points"]).toBe(10);
+        return references.length === 1 ? Response.json({}, { status: 503 }) : Response.json(77);
+      }
+      if (path.endsWith("/membership.entry/read")) return Response.json([{ id: 77, voucher_id: [9, "VC/0009"] }]);
+      if (path.endsWith("/membership.voucher/read")) {
+        return Response.json([{ id: 9, name: "VC/0009", bearer_code: "KOPI-9F2A", issued: "1000", expires: "2027-11-29" }]);
+      }
+      return undefined;
+    },
+  });
+  const redeem = () => {
+    type(shift, "Points to Voucher", "10");
+    shift.findBtn("Redeem Voucher").click();
+    shift.findBtn("Redeem Voucher").click();
+  };
+  try {
+    await scan(shift, "v1");
+    type(shift, "Find member card or customer…", "SAHABAT-0001");
+    await press(shift, "Member");
+    redeem();
+    await expect(shift.flush()).rejects.toThrow();
+    expect(references).toHaveLength(1);
+    await shift.flush();
+    redeem();
+    await shift.flush();
+    expect(references).toHaveLength(2);
+    expect(references[1]).toBe(references[0]);
+    const paper = shift.host.querySelector(".pos-receipt-paper")!.textContent;
+    expect(paper).toContain("KOPI-9F2A");
+    expect(paper).toContain("Rp1,000");
+    expect(paper).toContain("Valid through 2027-11-29");
+    expect(paper).not.toContain("Subtotal");
+    expect(shift.findBtn("Print").disabled).toBe(false);
+    // The cart of the customer is still there.
+    await press(shift, "Next Transaction");
+    expect(lines(shift)).toHaveLength(1);
   } finally {
     shift.handle.dispose();
   }

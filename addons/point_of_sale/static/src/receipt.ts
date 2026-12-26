@@ -77,6 +77,8 @@ export interface ReceiptDocument {
   readonly change: string;
   readonly payments: readonly { readonly label: string; readonly amount: string }[];
   readonly issuedVoucherCode?: string;
+  /** Set when the document hands over a voucher and sells nothing. */
+  readonly issuedVoucher?: { readonly value: string; readonly expires: string };
 }
 
 export function maskMemberCard(cardNumber: string | null | undefined): string | undefined {
@@ -239,6 +241,15 @@ export function renderReceiptElement(doc: ReceiptDocument, widthMm: PaperWidthMm
   }
   paper.append(head);
 
+  if (doc.issuedVoucher) {
+    const row = el("div", undefined, "pos-receipt-row pos-receipt-grand");
+    row.append(el("span", t("Voucher value")), el("strong", money(doc.issuedVoucher.value), "pos-num"));
+    paper.append(row);
+    if (doc.issuedVoucher.expires) {
+      paper.append(el("div", t("Valid through {date}", { date: doc.issuedVoucher.expires }), "pos-receipt-meta"));
+    }
+  }
+
   const items = el("div", undefined, "pos-receipt-items");
   for (const line of displayLines(doc.lines)) {
     const row = el("div", undefined, "pos-receipt-line");
@@ -261,7 +272,7 @@ export function renderReceiptElement(doc: ReceiptDocument, widthMm: PaperWidthMm
     }
     items.append(row);
   }
-  paper.append(items);
+  if (!doc.issuedVoucher) paper.append(items);
 
   const totals = el("div", undefined, "pos-receipt-totals");
   const addRow = (label: string, val: string, strong = false) => {
@@ -273,7 +284,7 @@ export function renderReceiptElement(doc: ReceiptDocument, widthMm: PaperWidthMm
   if (!Decimal.parse(doc.discount).isZero()) addRow(t("Discount"), `-${money(doc.discount)}`);
   if (!Decimal.parse(doc.tax).isZero()) addRow(t("Tax"), money(doc.tax));
   addRow(t("Total"), money(doc.total), true);
-  paper.append(totals);
+  if (!doc.issuedVoucher) paper.append(totals);
 
   const tenders = el("div", undefined, "pos-receipt-tenders");
   for (const p of doc.payments) {
@@ -286,7 +297,7 @@ export function renderReceiptElement(doc: ReceiptDocument, widthMm: PaperWidthMm
     r.append(el("span", t("Change")), el("strong", money(doc.change), "pos-num"));
     tenders.append(r);
   }
-  paper.append(tenders);
+  if (!doc.issuedVoucher) paper.append(tenders);
 
   if (doc.issuedVoucherCode) {
     paper.append(el("div", `${t("Voucher")}: ${doc.issuedVoucherCode}`, "pos-receipt-voucher"));

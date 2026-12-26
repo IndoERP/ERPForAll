@@ -26,6 +26,13 @@ import {
   type SubmitResponse,
 } from "./wire.js";
 
+export interface IssuedVoucher {
+  readonly name: string;
+  readonly code: string;
+  readonly value: string;
+  readonly expires: string;
+}
+
 export interface PosRegisterRecord {
   readonly id: number;
   readonly name: string;
@@ -590,6 +597,24 @@ export class PosApi {
       { write: true, idempotencyKey },
     );
     return asPositiveId(raw, "redeem_voucher_v1");
+  }
+
+  /** The voucher that a redemption issued. Its code is readable for member services only. */
+  async readIssuedVoucher(entryId: number, companyId: number): Promise<IssuedVoucher> {
+    const context = this.ctx(companyId);
+    const entries = await this.rpc.call("membership.entry", "read", { ids: [entryId], fields: ["voucher_id"], context });
+    const entry = asObject(asArray(entries, "membership.entry.read", 1)[0], `membership.entry(${entryId})`);
+    const [voucherId] = requiredM2o(entry["voucher_id"], "membership.entry.voucher_id");
+    const vouchers = await this.rpc.call("membership.voucher", "read", {
+      ids: [voucherId], fields: ["name", "bearer_code", "issued", "expires"], context,
+    });
+    const voucher = asObject(asArray(vouchers, "membership.voucher.read", 1)[0], `membership.voucher(${voucherId})`);
+    return {
+      name: strOrEmpty(voucher["name"]),
+      code: asNonEmptyString(voucher["bearer_code"], "membership.voucher.bearer_code"),
+      value: numStr(voucher["issued"]),
+      expires: strOrEmpty(voucher["expires"]),
+    };
   }
 
   async redeemReward(
