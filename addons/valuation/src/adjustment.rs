@@ -44,6 +44,13 @@ pub(crate) struct Adjustment {
         copy = false
     )]
     approval_visible: bool,
+    #[field(
+        boolean,
+        compute = "_compute_from_landed_cost",
+        readonly = true,
+        copy = false
+    )]
+    from_landed_cost: bool,
     #[field(char, required = true, string = "Reference")]
     name: Option<Arc<str>>,
     #[field(
@@ -267,7 +274,23 @@ async fn require_editable_source(tx: &mut Transaction, records: &Records) -> Res
             ));
         }
     }
-    Ok(())
+    refuse_landed_share(tx, records).await
+}
+
+/// A withdrawn share of a partly posted landed cost stays with its document.
+async fn refuse_landed_share(tx: &mut Transaction, records: &Records) -> Result<()> {
+    let shares = tx
+        .query(
+            "SELECT 1 FROM stock_cost_adjustment WHERE id=ANY($1) AND landed_document_id>0 LIMIT 1",
+            &[&records.ids()],
+        )
+        .await?;
+    if shares.is_empty() {
+        return Ok(());
+    }
+    Err(Error::validation(
+        "This request belongs to a landed cost. Open the landed cost and press Submit Cost Requests.",
+    ))
 }
 
 #[methods(Adjustment, addon = "valuation")]
@@ -281,6 +304,27 @@ impl Adjustment {
         let ids = crate::reviews::visible(tx, this.as_records()).await?;
         for (i, id) in this.as_records().rec_ids().iter().enumerate() {
             out.set(i, Adjustment::APPROVAL_VISIBLE, ids.contains(&id.get()))?;
+        }
+        Ok(())
+    }
+    #[compute(depends=["landed_document_id"])]
+    async fn _compute_from_landed_cost(
+        this: &RecordSet<Adjustment>,
+        tx: &mut Transaction,
+        out: &mut Assign<'_, Adjustment>,
+    ) -> Result<()> {
+        let ids: Vec<i64> = tx
+            .query(
+                "SELECT id FROM stock_cost_adjustment WHERE id=ANY($1) AND landed_document_id>0",
+                &[&this.ids()],
+            )
+            .await?
+            .iter()
+            .map(|row| row.try_get(0).map_err(db))
+            .collect::<Result<_>>()?;
+        for (i, id) in this.rec_ids().iter().enumerate() {
+            let landed = id.as_real().is_some_and(|id| ids.contains(&id.get()));
+            out.set(i, Adjustment::FROM_LANDED_COST, landed)?;
         }
         Ok(())
     }
@@ -361,6 +405,14 @@ impl Adjustment {
         id: i64,
     ) -> Result<()> {
         landed::withdraw(this.env(), tx, id).await
+    }
+    #[method]
+    async fn _resubmit_landed_document(
+        this: &RecordSet<Adjustment>,
+        tx: &mut Transaction,
+        id: i64,
+    ) -> Result<()> {
+        landed::resubmit(this.env(), tx, id).await
     }
     #[method(override)]
     async fn create(
@@ -456,6 +508,7 @@ impl Adjustment {
     async fn action_submit(this: &RecordSet<Adjustment>, tx: &mut Transaction) -> Result<()> {
         let records = this.ensure_one()?.as_records().clone();
         lock_editable(tx, &records, Operation::Write).await?;
+        refuse_landed_share(tx, &records).await?;
         require_active_book(tx, &records).await?;
         let changed=tx.execute("UPDATE stock_cost_adjustment SET state='submitted', submitted_by=$2,write_uid=$2,write_date=now() AT TIME ZONE 'UTC' WHERE id=$1 AND state='draft' AND btrim(reason)<>'' AND btrim(name)<>''",&[&records.ids()[0],&this.env().uid()]).await?;
         if changed != 1 {

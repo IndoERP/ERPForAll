@@ -109,7 +109,7 @@ The activity clock counts stages you can decide. A stage drops off when another 
 
 On purchase orders, **To Review** shows your current assignments. **To Approve** shows orders in the native approval state and feeds the **Awaiting Approval** count on Purchase Overview. On purchase requests, sales orders and accounting entries, use **To Approve** for your current assignments. **Waiting Approval** shows pending submissions you can see. Clear other status filters first if they exclude drafts.
 
-Inventory adjustments require an Accounting Manager other than the preparer. A landed cost completes after every associated adjustment posts. A declined adjustment stays blocked until the preparer withdraws and resubmits it. Replanning cancels outstanding reviews of replaced supply proposals.
+Inventory adjustments require an Accounting Manager other than the preparer. A landed cost completes after every associated adjustment posts. A declined adjustment stays blocked until the preparer withdraws and resubmits it. For a landed cost, use **Withdraw Cost Requests** and **Submit Cost Requests** on the landed cost itself. Replanning cancels outstanding reviews of replaced supply proposals.
 
 <a id="troubleshooting"></a>
 ## If a review cannot proceed

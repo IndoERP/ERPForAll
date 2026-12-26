@@ -325,6 +325,14 @@ pub struct StockLandedCost {
         string = "Has Cost Requests"
     )]
     pub has_cost_requests: bool,
+    /// Whether requests of a partly posted document were withdrawn and wait to be submitted again.
+    #[field(
+        boolean,
+        compute = "_compute_withdrawn_costs",
+        readonly = true,
+        copy = false
+    )]
+    pub withdrawn_costs: bool,
     /// Lifecycle status.
     #[field(
         selection,
@@ -1136,6 +1144,35 @@ impl StockLandedCost {
         Ok(())
     }
 
+    #[compute(depends = ["state"])]
+    async fn _compute_withdrawn_costs(
+        this: &RecordSet<StockLandedCost>,
+        tx: &mut Transaction,
+        out: &mut Assign<'_, StockLandedCost>,
+    ) -> Result<()> {
+        let registry = this.env().registry();
+        let withdrawn: Vec<i64> = if registry.model("stock.cost.adjustment").is_some() {
+            tx.query(
+                "SELECT DISTINCT landed_document_id FROM stock_cost_adjustment \
+                 WHERE landed_document_id = ANY($1) AND state = 'draft'",
+                &[&this.ids()],
+            )
+            .await?
+            .iter()
+            .map(|row| row.try_get(0).map_err(db_err))
+            .collect::<Result<_>>()?
+        } else {
+            Vec::new()
+        };
+        for (index, key) in this.rec_ids().iter().enumerate() {
+            let open = key
+                .as_real()
+                .is_some_and(|id| withdrawn.contains(&id.get()));
+            out.set(index, StockLandedCost::WITHDRAWN_COSTS, open)?;
+        }
+        Ok(())
+    }
+
     #[method(override)]
     async fn create(
         this: &RecordSet<StockLandedCost>,
@@ -1435,7 +1472,8 @@ impl StockLandedCost {
         requests.check_access(tx, Operation::Read).await?;
         Ok(cost_requests_action(records.ids()[0]))
     }
-    /// Withdraw all unposted inventory cost requests so the source can be corrected.
+    /// Withdraw all unposted inventory cost requests. The source can be corrected as long as none
+    /// was posted; otherwise the withdrawn requests wait for [`Self::action_submit_costs`].
     #[method]
     #[rpc(effect=write)]
     pub async fn action_withdraw_costs(
@@ -1451,6 +1489,25 @@ impl StockLandedCost {
             records
                 .modified_external(tx, &["state", "has_cost_requests"])
                 .await
+        })
+        .await
+    }
+
+    /// Submit the withdrawn cost requests of a partly posted landed cost again.
+    #[method]
+    #[rpc(effect=write)]
+    pub async fn action_submit_costs(
+        this: &RecordSet<StockLandedCost>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        let records = this.ensure_one()?.as_records().clone();
+        records.check_access(tx, Operation::Write).await?;
+        tx.savepoint(async |tx| {
+            let unit = records.env().records("stock.cost.adjustment")?;
+            let _: () = unit
+                .call(tx, "_resubmit_landed_document", (records.ids()[0],))
+                .await?;
+            records.modified_external(tx, &["state"]).await
         })
         .await
     }
@@ -1544,11 +1601,13 @@ mod tests {
                 && node.attr("invisible") == Some("not has_cost_requests")
         }));
         let sheet = form.children().find(|node| node.tag() == "sheet").unwrap();
-        assert!(sheet.children().any(|node| {
-            node.tag() == "field"
-                && node.attr("name") == Some("has_cost_requests")
-                && node.attr("invisible") == Some("1")
-        }));
+        for flag in ["has_cost_requests", "withdrawn_costs"] {
+            assert!(sheet.children().any(|node| {
+                node.tag() == "field"
+                    && node.attr("name") == Some(flag)
+                    && node.attr("invisible") == Some("1")
+            }));
+        }
     }
 
     #[test]

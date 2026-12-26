@@ -2973,9 +2973,14 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "After write access on the locked draft landed cost and company, currency and receipt checks, submits only the generated adjustment for review. The stock manager remains the submitter and does not need direct ledger access.",
     ),
     (
+        "valuation/adjustment/landed.rs::resubmit",
+        1,
+        "With write access on the landed cost, submits only that cost's own withdrawn adjustment rows for review again. The caller becomes their submitter and does not need direct ledger access.",
+    ),
+    (
         "valuation/adjustment/landed.rs::withdraw",
         1,
-        "With write access on the landed cost, cancels reviews only for that cost's locked adjustment rows. Each must still be submitted by the caller before the source can return to draft.",
+        "With write access on the landed cost, cancels reviews only for that cost's locked adjustment rows that the caller submitted. A request submitted by someone else refuses the whole withdrawal.",
     ),
     (
         "valuation/ledger.rs::post_dimensional_entry",

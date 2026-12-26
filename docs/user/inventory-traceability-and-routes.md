@@ -67,6 +67,8 @@ When inbound freight, insurance, or customs duties must be capitalized into inve
 5. Click **Compute** and switch to the **Valuation Adjustments** tab to verify each product's **Former Cost**, **Additional Landed Cost**, and **New Cost** (for example, `$500.00 + $100.00 = $600.00`).
 6. Click **Validate**. The Landed Cost moves to **Posted** and adjusts inventory valuation accordingly.
 
+With Inventory Accounting, **Validate** creates one cost request per receipt line, and an Accounting Manager other than you approves each one. The Landed Cost is **Posted** after the last approval. If a request is declined, click **Withdraw Cost Requests**. While no request is posted, the Landed Cost returns to draft and you can correct it. Once a part is posted, the amounts stay as they are. Click **Submit Cost Requests** to ask for the remaining approvals again.
+
 ![A posted Landed Cost shows the exact Former Cost, Additional Landed Cost, and New Cost breakdown under Valuation Adjustments.](../assets/user-manual/inventory/landed-cost-valuation.webp)
 
 <a id="troubleshooting"></a>

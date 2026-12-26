@@ -153,7 +153,7 @@ The addon link opens the reviewed implementation or manifest. **Test** links ide
 | [valuation](../addons/valuation/src/receipt.rs) | Value a stock transfer | Transfer validation hook | Keep inventory evidence with the completed transfer | Linked | [#296][296] | Source |
 | [valuation](../addons/valuation/src/adjustment.rs) | Preview an inventory close | Cost completeness checks | Report unresolved adjustments and their effect on close | Control | [#296][296] | Source |
 | [valuation](../addons/valuation/src/fiscal.rs) | Close the inventory period | Subledger close checks | Keep the fiscal prerequisites | Control | [#296][296] | Source |
-| [stock_landed_costs](../addons/stock_landed_costs/src/lib.rs) | Validate and withdraw landed costs | Linked cost corrections | Route linked adjustments through Valuation and wait for completion | Linked | [#295][295] | [Test](../crates/erp-suite-manufacturing/tests/planning/reviews.rs) |
+| [stock_landed_costs](../addons/stock_landed_costs/src/lib.rs) | Validate, withdraw and resubmit landed costs | Linked cost corrections | Route linked adjustments through Valuation and wait for completion | Linked | [#295][295] | [Test](../crates/erp-suite-manufacturing/tests/planning/landed_reviews.rs) |
 | [stock](../addons/stock/src/confirm.rs) | Confirm a transfer | Stock reservation and routing | Keep stock availability checks | Control | [#296][296] | Source |
 | [stock](../addons/stock/src/done.rs) | Validate a transfer | Quantity and tracking validation | Run stock and installed quality controls | Control | [#296][296] | Source |
 | [stock](../addons/stock/src/returns.rs) | Return stock | Original move and quantities | Validate the return against its source | Control | [#296][296] | Source |
