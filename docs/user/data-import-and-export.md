@@ -76,7 +76,24 @@ If files stay queued, ask the administrator to check that a job runner processes
 <a id="open-orders-at-the-cut-over"></a>
 ## Open orders at the cut-over
 
-A sales order that is partly delivered or partly invoiced on the day you change systems cannot be taken over with its earlier deliveries and invoices. Import what is still to be done:
+A migration administrator can restore an open sales order with one original completed direct
+delivery and one or more original posted invoices. Every line must be a stock item without lot
+or serial tracking, have matching positive delivered and invoiced quantities, and retain its
+original invoicing policy. At least one line must still have goods to deliver. Returns, bundles,
+credits, advances and prior local approvals are outside this route.
+
+Use **Trade History Migration** with **Sales Inventory** installed. Send `restore_invoiced_sale`
+the original identifiers and evidence, including `state` set to `sale`, `source_has_stock_moves`
+set to true, the `transfers` and `invoices` lists, and `invoice_policy` (`order` or `delivery`)
+on each line. A retry with unchanged evidence returns the same receipt. The restored order is
+unlocked. No new reservation, shipment or invoice occurs during restoration. After review,
+choose **Create Delivery** on the order to prepare the outstanding units. The usual invoicing
+policy determines when the remaining units can be billed.
+
+For example, if six of ten units were delivered and invoiced, restore all ten in the order and
+link those six to the historical documents. Create Delivery will prepare four units.
+
+If the evidence is incomplete or the order is outside this route, import just the balance:
 
 1. Import a new quotation with only the quantity still to deliver. Enter the old order number as the **Customer Reference** and confirm the order. For a purchase order, enter the quantity still to receive and use the **Vendor Reference**.
 2. Do not enter the quantity that was already delivered or received. The opening stock already reflects it, and the order would move and invoice it a second time.

@@ -228,7 +228,8 @@ impl TradeHistoryReceipt {
         admit(tx, this.as_records(), evidence, Route::FulfilledSale).await
     }
 
-    /// Attribute the original invoice on a fully billed, stock-delivered historical sale.
+    /// Restore original invoice links. Open sales require the complete transfer and
+    /// invoices lists with matching delivered and billed quantities and invoice policies.
     #[method]
     #[rpc(effect = write, model)]
     async fn restore_invoiced_sale(
@@ -350,7 +351,7 @@ async fn require_single_purchase_alias(tx: &mut Transaction, order_id: i64) -> R
 
 fn goods_refusal() -> Error {
     Error::validation(
-        "An order with goods can be restored only when it is a closed sale with its deliveries and invoices, or a purchase with its completed receipt. For a sales order that is still open, import a new order with only the quantity still to deliver, keep the old order number as its customer reference, and enter goods that are invoiced but not delivered and customer advances through the opening balances.",
+        "For goods, provide the completed purchase receipt or the original sales delivery and posted invoices. An open sale needs the invoices list, matching delivered and billed quantities, and each line's invoice_policy. Without this evidence, import a new order with only the quantity still to deliver, keep the old order number as its customer reference, and enter goods that are invoiced but not delivered and customer advances through the opening balances.",
     )
 }
 
@@ -373,12 +374,13 @@ async fn restore(
         }
     };
     let sale_with_goods = matches!(route, Route::InvoicedSale | Route::FulfilledSale);
-    if sale_with_goods && (model, source_state) == ("sale.order", "sale") {
+    let open_sale=route==Route::InvoicedSale && data.contains_key("invoices") && source_state=="sale";
+    if sale_with_goods && (model, source_state) == ("sale.order", "sale") && !open_sale {
         return Err(goods_refusal());
     }
     if sale_with_goods
         && (model != "sale.order"
-            || source_state != "done"
+            || !(source_state == "done" || open_sale)
             || !matches!(data.get("source_has_stock_moves"), Some(Value::Bool(true))))
     {
         return Err(Error::validation(
