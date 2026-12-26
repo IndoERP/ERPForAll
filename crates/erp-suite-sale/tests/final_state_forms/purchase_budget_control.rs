@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Budgets see purchase orders and requests before their bills: with the account that the bill will
-//! use, and in the budget year of the request.
+//! use, also from before the budget was approved, and in the budget year of the request.
 use super::purchase_budget_billing::{document, set_finance_features};
 use super::{create, installed, run};
-use erp_sdk::SUPERUSER_ID;
 use erp_sdk::prelude::*;
+use erp_sdk::{Context, SUPERUSER_ID};
 
 fn d(year: i32, month: u32, day: u32) -> Date {
     Date::from_ymd(year, month, day).unwrap()
@@ -36,6 +36,7 @@ struct Shop {
     expense: i64,
     centers: [i64; 2],
     buyer: i64,
+    accountant: i64,
 }
 
 impl Shop {
@@ -186,20 +187,26 @@ async fn shop(tx: &mut Transaction) -> Shop {
     )
     .await
     .ids()[0];
-    let role = external(tx, "purchase", "group_purchase_user").await;
-    let buyer = RawVals::new()
-        .set_cell("name", text("budget-buyer"))
-        .set_cell("login", text("budget-buyer"))
-        .set_cell("company_id", Cell::Id(company))
-        .set_commands(
-            "company_ids",
-            [Command::set([RecId::from_real(company).unwrap()])],
-        )
-        .set_commands(
-            "group_ids",
-            [Command::set([RecId::from_real(role).unwrap()])],
-        );
-    let buyer = create(tx, &env, "res.users", buyer).await.ids()[0];
+    let mut users = Vec::new();
+    for (login, module, role) in [
+        ("budget-buyer", "purchase", "group_purchase_user"),
+        ("budget-accountant", "account", "group_account_manager"),
+    ] {
+        let role = external(tx, module, role).await;
+        let vals = RawVals::new()
+            .set_cell("name", text(login))
+            .set_cell("login", text(login))
+            .set_cell("company_id", Cell::Id(company))
+            .set_commands(
+                "company_ids",
+                [Command::set([RecId::from_real(company).unwrap()])],
+            )
+            .set_commands(
+                "group_ids",
+                [Command::set([RecId::from_real(role).unwrap()])],
+            );
+        users.push(create(tx, &env, "res.users", vals).await.ids()[0]);
+    }
     Shop {
         company,
         vendor,
@@ -211,7 +218,8 @@ async fn shop(tx: &mut Transaction) -> Shop {
         group,
         expense: accounts[1],
         centers,
-        buyer,
+        buyer: users[0],
+        accountant: users[1],
     }
 }
 
@@ -627,6 +635,24 @@ fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_comp
         for line in [old_lines[0], new_lines[0]] {
             assert_eq!(stages(&mut tx, line).await, amounts(0, 0, 0));
         }
+        // a refresh also corrects an order of the old year that was carried into this budget
+        tx.execute(
+            "UPDATE purchase_order SET date_order='2026-12-20' WHERE id=$1",
+            &[&part.ids()[0]],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "UPDATE account_budget_commitment SET open_amount=open_amount+5
+             WHERE budget_line_id=$1 AND state='open'",
+            &[&carried],
+        )
+        .await
+        .unwrap();
+        call(&mut tx, &new, "action_refresh_practical")
+            .await
+            .unwrap();
+        assert_eq!(stages(&mut tx, carried).await, amounts(80, 120, 0));
 
         // without a carryforward the order stays with the budget that approved the request
         let late = quote(&mut tx, &requests[1]).await;
@@ -651,7 +677,11 @@ fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_comp
 
         // a closed budget takes no order, and the message says how to go on
         call(&mut tx, &old, "action_budget_done").await.unwrap();
-        // an order that is on it already stays, also when it changes
+        // an order that is on it already stays, also when the next year is refreshed or it changes
+        call(&mut tx, &new, "action_refresh_practical")
+            .await
+            .unwrap();
+        assert_eq!(stages(&mut tx, old_lines[1]).await, amounts(20, 130, 0));
         late.related(&mut tx, "order_line")
             .await
             .unwrap()
@@ -663,5 +693,146 @@ fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_comp
         let refused = call(&mut tx, &blocked, "button_confirm").await.unwrap_err();
         assert!(refused.message().contains("approve a new one"), "{refused}");
         tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
+fn approving_a_budget_counts_the_orders_and_requests_that_came_first() {
+    run(async {
+        let (db, orm, _) = installed().await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let shop = shop(&mut tx).await;
+        let [it, hr] = shop.centers;
+        let (head, lines) = budget(
+            &mut tx,
+            &shop,
+            always(),
+            &[
+                (
+                    &[("account_id", shop.expense), ("analytic_account_id", it)],
+                    1000,
+                ),
+                (&[("analytic_account_id", hr)], 100),
+            ],
+        )
+        .await;
+        let head = head.ids()[0];
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // an approval that began before these documents were saved starts again
+        let mut stale = orm.begin(SUPERUSER_ID).await.unwrap();
+        stale.query("SELECT 1", &[]).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let first = order(&mut tx, &shop, shop.consulting, (6, 100), it, None).await;
+        let large = order(&mut tx, &shop, shop.consulting, (5, 50), hr, None).await;
+        for order in [&first, &large] {
+            call(&mut tx, order, "button_confirm").await.unwrap();
+        }
+        let today = tx.env().context_today().unwrap();
+        let wanted = request(
+            &mut tx,
+            &shop,
+            shop.consulting,
+            (1, 100),
+            Some(it),
+            today,
+            None,
+        )
+        .await;
+        call(&mut tx, &wanted, "action_approve").await.unwrap();
+        bill(&mut tx, &first, 2, 100).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        let missed = shop
+            .record(&stale, "account.budget", head)
+            .call::<_, ()>(&mut stale, "action_budget_validate", ())
+            .await
+            .unwrap_err();
+        assert_eq!(missed.sqlstate(), Some("40001"), "{missed}");
+        stale.rollback().await.unwrap();
+        drop(stale);
+
+        // an accountant without purchase rights approves the budget
+        let accountant = erp_sdk::UserId::new(shop.accountant).unwrap();
+        let mut tx = orm
+            .begin_with(accountant, Context::new().with_company_id(shop.company))
+            .await
+            .unwrap();
+        let approved = shop.record(&tx, "account.budget", head);
+        call(&mut tx, &approved, "action_budget_confirm")
+            .await
+            .unwrap();
+        call(&mut tx, &approved, "action_budget_validate")
+            .await
+            .unwrap();
+        let expected = [amounts(100, 400, 200), amounts(0, 250, 0)];
+        for (line, expected) in lines.iter().zip(expected) {
+            assert_eq!(stages(&mut tx, *line).await, expected);
+        }
+        // the second budget line is over its limit already: approved, and shown as exceeded
+        let over = shop.record(&tx, "account.budget.line", lines[1]);
+        assert_eq!(
+            over.cell(&mut tx, "avc_status").await.unwrap(),
+            text("exceeded")
+        );
+        call(&mut tx, &approved, "action_refresh_practical")
+            .await
+            .unwrap();
+        assert_eq!(stages(&mut tx, lines[0]).await, expected[0]);
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let first = shop.record(&tx, "purchase.order", first.ids()[0]);
+        assert_eq!(
+            commitment(&mut tx, &first).await,
+            [(
+                "partially_billed".to_owned(),
+                Decimal::from(400),
+                Decimal::from(200)
+            )]
+        );
+        let next = order(&mut tx, &shop, shop.consulting, (1, 400), it, None).await;
+        let refused = call(&mut tx, &next, "button_confirm").await.unwrap_err();
+        assert!(
+            refused
+                .message()
+                .contains("Budget Availability Control exceeded"),
+            "{refused}"
+        );
+
+        // a budget from before the upgrade gets what it missed
+        for table in ["account_budget_commitment", "account_budget_reservation"] {
+            tx.execute(&format!("DELETE FROM {table}"), &[])
+                .await
+                .unwrap();
+        }
+        tx.execute(
+            "UPDATE account_budget_line SET reserved_amount=0,committed_amount=0",
+            &[],
+        )
+        .await
+        .unwrap();
+        let upgrade = erp_modules::migrations::MIGRATIONS
+            .iter()
+            .find(|m| m.addon() == "purchase" && m.name() == "count_missed_purchases")
+            .unwrap();
+        for _ in 0..2 {
+            (upgrade.run())(&mut tx, &erp_modules::SemverVersion::new(1, 22, 0))
+                .await
+                .unwrap();
+        }
+        for (line, expected) in lines.iter().zip(expected) {
+            assert_eq!(stages(&mut tx, *line).await, expected);
+        }
+        tx.rollback().await.unwrap();
+        drop(tx);
+        drop(orm);
+        db.cleanup().await.unwrap();
     });
 }
