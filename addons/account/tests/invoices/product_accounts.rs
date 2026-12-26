@@ -825,7 +825,7 @@ async fn another_unit_brings_its_own_price() {
             home,
             "",
             water,
-            piece,
+            bottle,
             "72000",
             Some("3000"),
             "30000",
