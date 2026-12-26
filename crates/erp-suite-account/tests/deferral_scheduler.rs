@@ -288,3 +288,82 @@ async fn batch_body() {
     );
     job.rollback().await.unwrap();
 }
+
+#[test]
+fn a_corrected_or_stopped_schedule_no_longer_counts_as_refused() {
+    big_stack(corrected_body);
+}
+
+async fn corrected_body() {
+    let (db, orm) = install().await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let main = xml_id(&mut tx, "base", "main_company").await;
+    let worker = xml_id(&mut tx, "account_deferral_scheduler", "user_scheduler").await;
+    tx.commit().await.unwrap();
+    periods(&orm, main).await;
+
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    auto_post(&mut tx, main, true).await;
+    let b = books(&mut tx, main).await;
+    let old = journal(&mut tx, main, "OLD").await;
+    let start = Date::from_ymd(2024, 1, 31).unwrap();
+    let corrected = running(&mut tx, &b, old, start).await;
+    let stopped = running(&mut tx, &b, old, start).await;
+    stopped
+        .call::<_, ()>(&mut tx, "action_post_next_entry", ())
+        .await
+        .unwrap();
+    set_journal_active(&mut tx, old, false).await;
+    tx.install_audit_schema().await.unwrap();
+    tx.commit().await.unwrap();
+
+    let mut job = as_worker(&db, &orm, worker).await;
+    assert_eq!(counts(&step(&mut job, None).await), (2, Some(0), Some(2)));
+    job.commit().await.unwrap();
+
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let refused = erp_sdk::Domain::field("post_error").unwrap().ne(false);
+    let model = tx.env().records("account.recurring.entry").unwrap();
+    assert_eq!(model.search(&mut tx, &refused).await.unwrap().len(), 2);
+    let (corrected, stopped) = (corrected.with_env(tx.env()), stopped.with_env(tx.env()));
+    corrected
+        .call::<_, ()>(&mut tx, "action_reset_draft", ())
+        .await
+        .unwrap();
+    assert_eq!(
+        progress(&mut tx, &corrected).await,
+        ("draft".to_owned(), 0, None)
+    );
+    corrected
+        .write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("journal_id", Cell::Id(b.journal))
+                .set_cell(
+                    "start_date",
+                    Cell::Date(Date::from_ymd(2099, 3, 1).unwrap()),
+                ),
+        )
+        .await
+        .unwrap();
+    corrected
+        .call::<_, ()>(&mut tx, "action_start", ())
+        .await
+        .unwrap();
+    assert_eq!(
+        progress(&mut tx, &corrected).await,
+        ("running".to_owned(), 0, None)
+    );
+    stopped
+        .call::<_, ()>(&mut tx, "action_stop", ())
+        .await
+        .unwrap();
+    assert_eq!(
+        progress(&mut tx, &stopped).await,
+        ("running".to_owned(), 1, None)
+    );
+    assert!(model.search(&mut tx, &refused).await.unwrap().is_empty());
+    tx.rollback().await.unwrap();
+}

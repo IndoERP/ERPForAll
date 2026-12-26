@@ -86,7 +86,8 @@ fn reason_is_the_jobs() -> Error {
 /// What the job leaves on a schedule it could not post.
 #[extend(AccountRecurringEntry, addon = "account_deferral_scheduler")]
 pub struct ScheduledPosting {
-    /// Why the hourly job could not post this schedule's due period; cleared when a period posts.
+    /// Why the hourly job could not post this schedule's due period; cleared when a period posts
+    /// and when the schedule is stopped or reset.
     #[field(
         text,
         readonly = true,
@@ -127,6 +128,27 @@ impl ScheduledPosting {
     /// A period that posts, by hand or by the job, clears the reason of the last refusal.
     #[method(override)]
     async fn action_post_next_entry(
+        this: &RecordSet<AccountRecurringEntry>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        let (): () = sup.call(tx, this.as_records(), ()).await?;
+        set_reason(tx, this.as_records(), None).await
+    }
+
+    /// The reason was about the plan that the reset removes.
+    #[method(override)]
+    async fn action_reset_draft(
+        this: &RecordSet<AccountRecurringEntry>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        let (): () = sup.call(tx, this.as_records(), ()).await?;
+        set_reason(tx, this.as_records(), None).await
+    }
+
+    #[method(override)]
+    async fn action_stop(
         this: &RecordSet<AccountRecurringEntry>,
         tx: &mut Transaction,
         sup: Super,
