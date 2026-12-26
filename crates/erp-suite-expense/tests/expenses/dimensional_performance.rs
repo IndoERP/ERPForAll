@@ -408,7 +408,7 @@ fn performance_reports_hierarchies_intersections_and_unique_open_sources() {
 #[test]
 fn analytic_credits_offset_their_own_accounts_and_secondary_allocations_net_to_zero() {
     run(|| async {
-        let (_db, orm) = installed(&["account_reporting", "hr_expense"], false).await;
+        let (db, orm) = installed(&["account_reporting", "hr_expense"], false).await;
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
         let company = external(&mut tx, "base", "main_company").await;
         drop(tx);
@@ -418,6 +418,8 @@ fn analytic_credits_offset_their_own_accounts_and_secondary_allocations_net_to_z
         let env = tx.env();
         erp_addon_base::ir_config_setting::toggle_group(&env, &mut tx,
             erp_addon_account::COST_CENTER_GROUP, true).await.unwrap();
+        erp_addon_base::ir_config_setting::toggle_group(&env, &mut tx,
+            erp_addon_account::BUDGET_AVC_GROUP, true).await.unwrap();
         let report = external(&mut tx, "account_reporting", "report_analytic_report").await;
         let migration = erp_sdk::__private::MIGRATIONS.iter()
             .find(|m| m.addon() == "account_reporting" && m.name() == "classify_analytic_postings").unwrap();
@@ -466,6 +468,35 @@ fn analytic_credits_offset_their_own_accounts_and_secondary_allocations_net_to_z
             let row = data["lines"].as_array().unwrap().iter().find(|row| row["name"] == name).unwrap();
             assert_eq!(cell(row, 1), Decimal::from(amount), "{name}");
         }
+        let budget = create(&mut tx, "account.budget", RawVals::new()
+            .set_cell("name", Cell::Str("Services".into()))
+            .set_cell("company_id", Cell::Id(company))
+            .set_cell("date_from", Cell::Date(date)).set_cell("date_to", Cell::Date(date))).await;
+        create(&mut tx, "account.budget.line", RawVals::new()
+            .set_cell("name", Cell::Str("Plant services".into()))
+            .set_cell("budget_id", Cell::Id(budget.int().unwrap()))
+            .set_cell("original_amount", Cell::Decimal(Decimal::from(50)))
+            .set_cell("analytic_account_id", Cell::Id(b))
+            .set_cell("date_from", Cell::Date(date)).set_cell("date_to", Cell::Date(date))).await;
+        for action in ["action_budget_confirm", "action_budget_validate"] {
+            budget.call::<_, ()>(&mut tx, action, ()).await.unwrap();
+        }
+        let report = external(&mut tx, "account_reporting", "report_cost_center_performance").await;
+        let opts = runtime::report_options(&env, &mut tx, report,
+            &json!({"report":report,"companies":[company],"date":{"preset":"custom","from":"2026-10-01","to":"2026-10-31"}}))
+            .await.unwrap();
+        let data = runtime::report_lines(&env, &mut tx, &opts["options"]).await.unwrap();
+        let plant = data["lines"].as_array().unwrap().iter().find(|row| row["name"] == "Departments · Plant").unwrap();
+        assert_eq!(cell(plant, 2), Decimal::from(60));
+        assert_eq!(cell(plant, 5), Decimal::from(-10));
+        let id = plant["id"].as_str().unwrap();
+        let detail = runtime::report_expand(&env, &mut tx, &opts["options"], id, 0).await.unwrap();
+        assert_eq!(detail["lines"].as_array().unwrap().len(), 1);
+        let drill = runtime::report_drill(&env, &mut tx, &opts["options"], id, &json!({"cell":2})).await.unwrap();
+        let domain = erp_sdk::Domain::from_json(&drill["domain"]).unwrap();
+        assert_eq!(env.records("account.analytic.line").unwrap().search(&mut tx, &domain).await.unwrap().len(), 1);
         tx.rollback().await.unwrap();
+        drop(tx);
+        db.cleanup().await.unwrap();
     });
 }

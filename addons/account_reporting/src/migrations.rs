@@ -1266,6 +1266,7 @@ async fn invoice_totals_with_tax_exchange(
 /// under costs. Manual entries without a ledger account retain their sign convention.
 #[erp_sdk::migration(addon = "account_reporting", version = "1.27", stage = post)]
 async fn classify_analytic_postings(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
+    set_if(tx, COLUMN, "cc_rep_col_budget", "name", Some("Budget Released"), Some("Budget Released (Full Period)")).await?;
     let sales = r#"[["active","=",true],"|",["general_account_id.internal_group","=","income"],"&","&",["general_account_id","=",false],["cost_kind","=","primary"],["amount",">",0]]"#;
     let costs = r#"[["active","=",true],"!","|",["general_account_id.internal_group","=","income"],"&","&",["general_account_id","=",false],["cost_kind","=","primary"],["amount",">",0]]"#;
     for (name, sign, current) in [

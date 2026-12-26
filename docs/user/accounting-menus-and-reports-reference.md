@@ -91,7 +91,7 @@ This reference catalogs **every menu, ledger tool, configuration table, and fina
 | Report | Feature Toggle | What It Shows |
 | --- | --- | --- |
 | **Primary Assignment Report** | Controlling | Revenues and costs grouped by analytic dimension and Cost/Profit Center |
-| **Cost Center Performance** | Controlling + Budgets | Compares **Primary/Total Actual**, **Committed**, **Budget Released**, and **Available** per Cost Center |
+| **Cost Center Performance** | Controlling + Budgets | Compares actual costs and commitments with the full amount released for each overlapping budget period. Sales do not increase **Available**. Select the entire budget period to check the remaining balance. |
 | **Asset & CIP History Sheet** | Fixed Assets & CIP | Rollforward schedule of acquisition cost, CIP additions/settlements, accumulated depreciation, and net book value with full unfold and export |
 | **Budget Availability Control** | Budgeting & AVC | Live company-wide budget table showing **Original**, **Revisions**, **Released**, **Committed**, **Actual**, **Available**, and **Utilization %** |
 
