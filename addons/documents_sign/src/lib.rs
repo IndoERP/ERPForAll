@@ -88,6 +88,45 @@ async fn link(
     Ok(())
 }
 
+struct SignedDocument;
+#[methods(Document, addon = "documents_sign")]
+impl SignedDocument {
+    /// The signed copies are filed beside the document with the rights of the sender, who may have
+    /// no access to a confidential folder.
+    #[method(override)]
+    async fn write(
+        this: &RecordSet<Document>,
+        tx: &mut Transaction,
+        vals: RawVals,
+        sup: Super,
+    ) -> Result<()> {
+        let documents = this.as_records();
+        let folder = match vals.get("folder_id") {
+            Some(Cell::Id(id)) => *id,
+            Some(Cell::Int(id)) => i64::from(*id),
+            _ => return sup.call(tx, documents, (vals,)).await,
+        };
+        documents.check_access(tx, Operation::Write).await?;
+        let open = tx
+            .query(
+                "SELECT FROM documents_sign_link l JOIN sign_request r ON r.id=l.request_id
+                 JOIN documents_document d ON d.id=l.document_id
+                 JOIN documents_folder origin ON origin.id=d.folder_id
+                 JOIN documents_folder target ON target.id=$2
+                 WHERE d.id=ANY($1::int8[]) AND r.state IN ('draft','sent','sealing')
+                   AND target.confidential AND origin.confidential IS NOT TRUE LIMIT 1",
+                &[&documents.ids(), &folder],
+            )
+            .await?;
+        if !open.is_empty() {
+            return Err(Error::validation(
+                "A signing request of this file is not finished, and its sender may be unable to file the signed copies in a confidential folder. Finish, cancel or delete the request first, then move the file.",
+            ));
+        }
+        sup.call(tx, documents, (vals,)).await
+    }
+}
+
 struct VersionSign;
 #[methods(Version, addon = "documents_sign")]
 impl VersionSign {

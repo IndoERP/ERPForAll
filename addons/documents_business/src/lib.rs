@@ -59,6 +59,25 @@ async fn check_links(records: &Records, tx: &mut Transaction, vals: &RawVals) ->
     Ok(())
 }
 
+/// Check `right` on every business record that the files are linked to.
+async fn check_sources(documents: &Records, tx: &mut Transaction, right: Operation) -> Result<()> {
+    for document in documents.iter() {
+        for (field, model) in SOURCES {
+            if document.spec().field(field).is_some()
+                && let Cell::Id(id) = document.cell(tx, field).await?
+            {
+                document
+                    .env()
+                    .records(model)?
+                    .browse([id])?
+                    .check_access(tx, right)
+                    .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[extend(Document, addon = "documents_business")]
 pub struct LinkedDocument {}
 
@@ -92,20 +111,17 @@ impl DocumentLinks {
         let right = link_right(tx);
         let records: Records = sup.call(tx, this.as_records(), (vals_list,)).await?;
         // Defaults and nested one-to-many commands are materialized by super.
-        for record in records.iter() {
-            for (field, model) in SOURCES {
-                if record.spec().field(field).is_some()
-                    && let Cell::Id(id) = record.cell(tx, field).await?
-                {
-                    record
-                        .env()
-                        .records(model)?
-                        .browse([id])?
-                        .check_access(tx, right)
-                        .await?;
-                }
-            }
-        }
+        check_sources(&records, tx, right).await?;
         Ok(records)
+    }
+
+    /// A linked file is evidence of its business record. Like an attachment of that record, it is
+    /// deleted only by somebody who may change the record.
+    #[method(override)]
+    async fn unlink(this: &RecordSet<Document>, tx: &mut Transaction, sup: Super) -> Result<()> {
+        let documents = this.as_records();
+        documents.check_access(tx, Operation::Unlink).await?;
+        check_sources(documents, tx, Operation::Write).await?;
+        sup.call(tx, documents, ()).await
     }
 }
