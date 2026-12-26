@@ -537,6 +537,58 @@ async fn deleted_document(office: &Office) {
     tx.rollback().await.unwrap();
 }
 
+/// Whoever may change a file or manages a request ends the links that others issued.
+async fn revoked_links(office: &Office) {
+    let file = office
+        .upload(office.alice, office.team, "prices.txt", b"price list")
+        .await;
+    let mut tx = office.begin(office.alice).await;
+    let request = named("Send the price list").set_cell("folder_id", Cell::Id(office.team));
+    let request = make(&mut tx, "documents.request", request).await;
+    browse(&tx, "documents.request", request)
+        .call::<_, bool>(&mut tx, "erp_assign_user", ("doc-reader".to_owned(),))
+        .await
+        .unwrap();
+    let mut tokens = Vec::new();
+    for (model, id) in [
+        ("documents.version", file.version_id),
+        ("documents.request", request),
+    ] {
+        let link = browse(&tx, model, id)
+            .call::<_, String>(&mut tx, "erp_share_public", (600_i64,))
+            .await
+            .unwrap();
+        tokens.push(link.split_once('#').unwrap().1.to_owned());
+    }
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    // The assignee neither created the request nor manages requests, so that link stays.
+    for (user, model, id, revoked) in [
+        (office.bob, "documents.version", file.version_id, true),
+        (office.bob, "documents.version", file.version_id, false),
+        (office.bob, "documents.request", request, false),
+        (office.officer, "documents.request", request, true),
+    ] {
+        let target = usize::from(model == "documents.request");
+        let purpose = [public::Purpose::Download, public::Purpose::Upload][target];
+        let mut tx = office.begin(user).await;
+        assert_eq!(
+            browse(&tx, model, id)
+                .call::<_, bool>(&mut tx, "erp_revoke_public", ())
+                .await
+                .unwrap(),
+            revoked,
+            "{model}"
+        );
+        let open = public::resolve(&mut tx, &tokens[target], purpose)
+            .await
+            .unwrap();
+        assert_eq!(open.is_some(), model == "documents.request" && !revoked);
+        tx.commit().await.unwrap();
+    }
+}
+
 /// Upgrade a database that holds what version 1.0 could store.
 async fn upgrade() {
     let snapshot = tempfile::tempdir().unwrap();
@@ -1182,4 +1234,5 @@ async fn scenario() {
     upload_rules(&office).await;
     misfiled_document(&office).await;
     deleted_document(&office).await;
+    revoked_links(&office).await;
 }

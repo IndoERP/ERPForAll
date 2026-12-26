@@ -161,17 +161,12 @@ impl FileRequest {
         let id = records.ensure_one()?.int()?;
         let env = records.env();
         check_open(tx, records).await?;
-        let row = one_row(tx, records, &["folder_id", "create_uid"]).await?;
-        if field_id(&row, "create_uid")? != env.uid()
-            && !env.su()
-            && !tx
-                .has_group(env, "documents.group_documents_manager")
-                .await?
-        {
+        if !manages_request(tx, records).await? {
             return Err(Error::access(
                 "Only the request creator or a Documents manager may assign a file request.",
             ));
         }
+        let row = one_row(tx, records, &["folder_id"]).await?;
         let folder = field_id(&row, "folder_id")?;
         let assignee = eligible_folder_user(tx, env, folder, &login, true).await?;
         // Keep the write scoped to the one authorized open request and one eligible recipient.
@@ -190,13 +185,7 @@ impl FileRequest {
     #[rpc(effect = write)]
     async fn action_cancel(this: &RecordSet<FileRequest>, tx: &mut Transaction) -> Result<bool> {
         let records = this.as_records();
-        let row = one_row(tx, records, &["create_uid"]).await?;
-        if !matches!(row.get("create_uid"), Some(Value::Int(user)) if *user == this.env().uid())
-            && !this.env().su()
-            && !tx
-                .has_group(this.env(), "documents.group_documents_manager")
-                .await?
-        {
+        if !manages_request(tx, records).await? {
             return Err(Error::access(
                 "Only the request creator or a Documents manager may cancel this request.",
             ));
@@ -253,21 +242,29 @@ async fn resolve(
     result
 }
 
+/// The creator of a request and every Documents manager manage it.
+pub(crate) async fn manages_request(tx: &mut Transaction, records: &Records) -> Result<bool> {
+    let env = records.env();
+    let row = one_row(tx, records, &["create_uid"]).await?;
+    Ok(
+        matches!(row.get("create_uid"), Some(Value::Int(user)) if *user == env.uid())
+            || env.su()
+            || tx
+                .has_group(env, "documents.group_documents_manager")
+                .await?,
+    )
+}
+
 pub(crate) async fn request_target(tx: &mut Transaction, records: &Records) -> Result<(i64, i64)> {
     let id = records.ensure_one()?.int()?;
     check_open(tx, records).await?;
-    let row = one_row(tx, records, &["folder_id", "create_uid"]).await?;
-    let env = records.env();
-    if field_id(&row, "create_uid")? != env.uid()
-        && !tx
-            .has_group(env, "documents.group_documents_manager")
-            .await?
-    {
+    if !manages_request(tx, records).await? {
         return Err(Error::access(
             "Only the request creator or a Documents manager may issue an external intake link.",
         ));
     }
-    let company = ensure_public_folder(tx, env, field_id(&row, "folder_id")?).await?;
+    let row = one_row(tx, records, &["folder_id"]).await?;
+    let company = ensure_public_folder(tx, records.env(), field_id(&row, "folder_id")?).await?;
     check_deadline(tx, id).await?;
     Ok((id, company))
 }
