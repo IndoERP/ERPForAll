@@ -172,6 +172,37 @@ impl ArchiveResult {
         Ok(copies)
     }
 
+    /// The signed copies are archived as those of the linked version, so its PDF has to be signed.
+    #[method(override)]
+    async fn erp_remove_document(
+        this: &RecordSet<Request>,
+        tx: &mut Transaction,
+        document_id: i64,
+        sup: Super,
+    ) -> Result<()> {
+        let req = this.as_records();
+        let request = req.ensure_one()?.int()?;
+        req.check_access(tx, Operation::Write).await?;
+        req.lock_for_update(tx, true).await?;
+        // The same file added twice may lose one of the two.
+        let source = tx
+            .query(
+                "SELECT 1 FROM documents_sign_link l
+                 JOIN sign_request r ON r.id=l.request_id AND r.state='draft'
+                 JOIN documents_version v ON v.id=l.version_id
+                 JOIN sign_document d ON d.request_id=r.id AND d.source_sha256=v.checksum
+                 WHERE r.id=$1 HAVING bool_and(d.id=$2)",
+                &[&request, &document_id],
+            )
+            .await?;
+        if !source.is_empty() {
+            return Err(Error::validation(
+                "This request was started from this PDF in Documents, and its signed copy is archived there. To sign another document instead, delete this draft and select Request signatures on the right document.",
+            ));
+        }
+        sup.call(tx, req, (document_id,)).await
+    }
+
     #[method(override)]
     async fn _on_finalized(
         this: &RecordSet<Request>,
