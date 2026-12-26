@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Corrections of an asset: undone depreciation and disposal, reopening, the disposal date and the
-//! order of settlement reversals.
+//! Corrections of an asset: undone depreciation and disposal, reopening, the disposal date, the
+//! order of settlement reversals and depreciation runs of several steps.
 use super::*;
+use erp_addon_account::asset::{AccountAssetDepreciationRun, post_due_depreciations};
 
 struct Books {
     company: i64,
@@ -530,6 +531,64 @@ async fn a_settlement_is_reversed_after_the_ones_that_added_to_its_asset() {
     let text = refused(&mut tx, &hall, "action_reopen").await;
     assert!(text.contains("has no value"), "{text}");
 
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_large_depreciation_run_posts_in_several_steps() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx).await;
+    for _ in 0..3 {
+        let press = b.asset(&mut tx, "100", d(2026, 1, 1), 2).await;
+        act(&mut tx, &press, "action_validate").await;
+    }
+    let run = co_env(&tx, b.company)
+        .records("account.asset.depreciation.run")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", Cell::Str("January".into()))
+                    .set_cell("company_id", Cell::Id(b.company))
+                    .set_cell("cutoff_date", Cell::Date(d(2026, 1, 31))),
+            ],
+        )
+        .await
+        .unwrap();
+    let typed: RecordSet<AccountAssetDepreciationRun> = run.clone().try_into().unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        post_due_depreciations(&typed, &mut tx, 2).await.unwrap();
+        seen.push((
+            state(&mut tx, &run).await,
+            run.cell(&mut tx, "entries_posted").await.unwrap(),
+            run.cell(&mut tx, "total_depreciation").await.unwrap(),
+            b.balances(&mut tx).await[1],
+        ));
+    }
+    assert_eq!(
+        seen,
+        [
+            (
+                "draft".to_owned(),
+                Cell::Int(2),
+                Cell::Decimal(dec("100")),
+                dec("-100")
+            ),
+            (
+                "posted".to_owned(),
+                Cell::Int(3),
+                Cell::Decimal(dec("150")),
+                dec("-150")
+            ),
+        ]
+    );
+    let text = refused(&mut tx, &run, "action_post_due_depreciations").await;
+    assert!(text.contains("already been posted"), "{text}");
     tx.rollback().await.unwrap();
     drop(tx);
     h.cleanup().await.unwrap();

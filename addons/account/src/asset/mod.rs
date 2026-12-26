@@ -14,6 +14,9 @@ use crate::fiscal::calendar::{FiscalYearEnd, add_months};
 use crate::fiscal::settings::FiscalCalendar;
 use crate::moves::post_moves;
 
+/// Installments that one click on a depreciation run posts, so that its transaction stays bounded.
+const MAX_LINES_PER_RUN: i64 = 500;
+
 /// One row of a computed depreciation schedule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DepreciationRow {
@@ -1784,7 +1787,13 @@ pub struct AccountAssetDepreciationRun {
     )]
     pub state: Option<Arc<str>>,
     /// Count of depreciation journal entries posted by this run.
-    #[field(integer, readonly = true, default = 0, string = "Entries Posted")]
+    #[field(
+        integer,
+        readonly = true,
+        default = 0,
+        string = "Entries Posted",
+        help = "A run posts up to 500 entries at a time. It stays a draft while more are due; click Post Remaining Depreciations until it is posted."
+    )]
     pub entries_posted: i32,
     /// Total depreciation posted by this run.
     #[field(
@@ -1841,10 +1850,10 @@ impl AccountAssetDepreciationRun {
                     "Depreciation run status and totals cannot be edited directly.",
                 ));
             }
-            for state in this.mapped(tx, AccountAssetDepreciationRun::STATE).await? {
-                if state.as_deref() != Some("draft") {
-                    return Err(Error::user("Posted depreciation runs cannot be modified."));
-                }
+            if started(this, tx).await? {
+                return Err(Error::user(
+                    "A depreciation run that posted entries cannot be modified.",
+                ));
             }
         }
         sup.call(tx, this.as_records(), (vals,)).await
@@ -1856,114 +1865,141 @@ impl AccountAssetDepreciationRun {
         tx: &mut Transaction,
         sup: Super,
     ) -> Result<()> {
-        if !this.as_records().is_empty() && !this.env().su() {
-            for state in this.mapped(tx, AccountAssetDepreciationRun::STATE).await? {
-                if state.as_deref() != Some("draft") {
-                    return Err(Error::user("Posted depreciation runs cannot be deleted."));
-                }
-            }
+        if !this.env().su() && started(this, tx).await? {
+            return Err(Error::user(
+                "A depreciation run that posted entries cannot be deleted.",
+            ));
         }
         sup.call(tx, this.as_records(), ()).await
     }
 
-    /// Posts every scheduled depreciation line dated on or before `cutoff_date` for open
-    /// depreciable fixed assets in the company (capped per run for bounded transaction work).
+    /// Posts the scheduled depreciation lines dated on or before `cutoff_date` for open depreciable
+    /// fixed assets in the company, at most [`MAX_LINES_PER_RUN`] in one call.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_post_due_depreciations(
         this: &RecordSet<AccountAssetDepreciationRun>,
         tx: &mut Transaction,
     ) -> Result<()> {
-        crate::require_feature(tx, crate::ASSET_CIP_GROUP).await?;
-        const MAX_LINES_PER_RUN: i64 = 500;
-        let run = this.ensure_one()?;
-        run.as_records().check_access(tx, Operation::Write).await?;
-        tx.flush().await?;
-        let run_id = run.as_records().ids()[0];
-        let run_rows = tx
-            .query(
-                "SELECT state::text, company_id::int8, cutoff_date \
-                 FROM account_asset_depreciation_run WHERE id = $1 FOR UPDATE",
-                &[&run_id],
-            )
-            .await?;
-        let Some(rrow) = run_rows.first() else {
-            return Err(Error::missing("Depreciation run no longer exists."));
-        };
-        let state: String = rrow.try_get(0).map_err(db)?;
-        if state != "draft" {
-            return Err(Error::user(
-                "This depreciation run has already been posted.",
-            ));
-        }
-        let company_id: i64 = rrow.try_get(1).map_err(db)?;
-        let cutoff: Date = rrow
-            .try_get::<_, Option<Date>>(2)
-            .map_err(db)?
-            .ok_or_else(|| Error::validation("Cutoff Date is required."))?;
-
-        let due_rows = tx
-            .query(
-                "SELECT l.id::int8, l.asset_id::int8, COALESCE(l.amount, 0) \
-                 FROM account_asset_depreciation_line l \
-                 JOIN account_asset a ON a.id = l.asset_id \
-                 WHERE a.company_id = $1 AND a.state = 'open' \
-                   AND COALESCE(a.asset_type, 'normal') = 'normal' \
-                   AND l.state = 'draft' AND l.depreciation_date <= $2 \
-                   AND NOT EXISTS (SELECT 1 FROM account_asset_depreciation_line hold \
-                                   WHERE hold.asset_id=l.asset_id AND hold.state='draft' \
-                                     AND hold.manual_posting AND hold.sequence<=l.sequence) \
-                 ORDER BY l.asset_id, l.depreciation_date, l.sequence, l.id \
-                 LIMIT $3",
-                &[&company_id, &cutoff, &(MAX_LINES_PER_RUN + 1)],
-            )
-            .await?;
-        if due_rows.is_empty() {
-            return Err(Error::user(format!(
-                "No scheduled depreciation entries are due on or before {cutoff}."
-            )));
-        }
-        if due_rows.len() as i64 > MAX_LINES_PER_RUN {
-            return Err(Error::user(format!(
-                "More than {MAX_LINES_PER_RUN} depreciation entries are due on or before {cutoff}; run depreciation for an earlier cutoff date in smaller batches."
-            )));
-        }
-
-        let mut posted_count: i32 = 0;
-        let mut total = Decimal::ZERO;
-        let env = run.env().clone();
-        for row in due_rows {
-            let line_id: i64 = row.try_get(0).map_err(db)?;
-            let aid: i64 = row.try_get(1).map_err(db)?;
-            let amt: Decimal = row.try_get(2).map_err(db)?;
-            let rec: RecordSet<AccountAsset> =
-                env.records("account.asset")?.browse([aid])?.try_into()?;
-            post_asset_depreciation(tx, &rec, aid, Some(line_id)).await?;
-            posted_count += 1;
-            total += amt;
-        }
-
-        let uid = run.env().uid();
-        let updated = tx
-            .execute(
-                "UPDATE account_asset_depreciation_run \
-                 SET state = 'posted', entries_posted = $2, total_depreciation = $3, \
-                     write_uid = $4, write_date = now() AT TIME ZONE 'UTC' \
-                 WHERE id = $1 AND state = 'draft'",
-                &[&run_id, &posted_count, &total, &uid],
-            )
-            .await?;
-        if updated != 1 {
-            return Err(Error::conflict(
-                "Depreciation run state changed concurrently; retry.",
-            ));
-        }
-        tx.invalidate_records(
-            run.as_records(),
-            Some(&["state", "entries_posted", "total_depreciation"]),
-        )
-        .await
+        post_due_depreciations(this, tx, MAX_LINES_PER_RUN).await
     }
+}
+
+/// Whether one of `runs` posted entries, all of its due ones or a first part.
+async fn started(
+    runs: &RecordSet<AccountAssetDepreciationRun>,
+    tx: &mut Transaction,
+) -> Result<bool> {
+    let states = runs.mapped(tx, AccountAssetDepreciationRun::STATE).await?;
+    let entries = runs
+        .mapped(tx, AccountAssetDepreciationRun::ENTRIES_POSTED)
+        .await?;
+    Ok(states.iter().any(|state| state.as_deref() != Some("draft"))
+        || entries.iter().any(|count| *count != 0))
+}
+
+/// Posts at most `limit` of the installments that a run covers and adds them to its totals. The run
+/// stays a draft while more are due, so the next call goes on; an installment already posted is no
+/// longer selected.
+///
+/// # Errors
+///
+/// `UserError` for a run that is posted or has nothing due; whatever posting an entry refuses.
+pub async fn post_due_depreciations(
+    this: &RecordSet<AccountAssetDepreciationRun>,
+    tx: &mut Transaction,
+    limit: i64,
+) -> Result<()> {
+    crate::require_feature(tx, crate::ASSET_CIP_GROUP).await?;
+    let run = this.ensure_one()?;
+    run.as_records().check_access(tx, Operation::Write).await?;
+    tx.flush().await?;
+    let run_id = run.as_records().ids()[0];
+    let run_rows = tx
+        .query(
+            "SELECT state::text, company_id::int8, cutoff_date, COALESCE(entries_posted, 0) \
+             FROM account_asset_depreciation_run WHERE id = $1 FOR UPDATE",
+            &[&run_id],
+        )
+        .await?;
+    let Some(rrow) = run_rows.first() else {
+        return Err(Error::missing("Depreciation run no longer exists."));
+    };
+    let state: String = rrow.try_get(0).map_err(db)?;
+    if state != "draft" {
+        return Err(Error::user(
+            "This depreciation run has already been posted.",
+        ));
+    }
+    let company_id: i64 = rrow.try_get(1).map_err(db)?;
+    let cutoff: Date = rrow
+        .try_get::<_, Option<Date>>(2)
+        .map_err(db)?
+        .ok_or_else(|| Error::validation("Cutoff Date is required."))?;
+    let before: i32 = rrow.try_get(3).map_err(db)?;
+
+    let mut due_rows = tx
+        .query(
+            "SELECT l.id::int8, l.asset_id::int8, COALESCE(l.amount, 0) \
+             FROM account_asset_depreciation_line l \
+             JOIN account_asset a ON a.id = l.asset_id \
+             WHERE a.company_id = $1 AND a.state = 'open' \
+               AND COALESCE(a.asset_type, 'normal') = 'normal' \
+               AND l.state = 'draft' AND l.depreciation_date <= $2 \
+               AND NOT EXISTS (SELECT 1 FROM account_asset_depreciation_line hold \
+                               WHERE hold.asset_id=l.asset_id AND hold.state='draft' \
+                                 AND hold.manual_posting AND hold.sequence<=l.sequence) \
+             ORDER BY l.asset_id, l.depreciation_date, l.sequence, l.id \
+             LIMIT $3",
+            &[&company_id, &cutoff, &(limit + 1)],
+        )
+        .await?;
+    if due_rows.is_empty() && before == 0 {
+        return Err(Error::user(format!(
+            "No scheduled depreciation entries are due on or before {cutoff}."
+        )));
+    }
+    let more = due_rows.len() as i64 > limit;
+    if more {
+        due_rows.pop();
+    }
+
+    let mut posted_count: i32 = 0;
+    let mut total = Decimal::ZERO;
+    let env = run.env().clone();
+    for row in due_rows {
+        let line_id: i64 = row.try_get(0).map_err(db)?;
+        let aid: i64 = row.try_get(1).map_err(db)?;
+        let amt: Decimal = row.try_get(2).map_err(db)?;
+        let rec: RecordSet<AccountAsset> =
+            env.records("account.asset")?.browse([aid])?.try_into()?;
+        post_asset_depreciation(tx, &rec, aid, Some(line_id)).await?;
+        posted_count += 1;
+        total += amt;
+    }
+
+    let uid = run.env().uid();
+    let state = if more { "draft" } else { "posted" };
+    let updated = tx
+        .execute(
+            "UPDATE account_asset_depreciation_run \
+             SET state = $2, entries_posted = COALESCE(entries_posted, 0) + $3, \
+                 total_depreciation = COALESCE(total_depreciation, 0) + $4, \
+                 write_uid = $5, write_date = now() AT TIME ZONE 'UTC' \
+             WHERE id = $1 AND state = 'draft'",
+            &[&run_id, &state, &posted_count, &total, &uid],
+        )
+        .await?;
+    if updated != 1 {
+        return Err(Error::conflict(
+            "Depreciation run state changed concurrently; retry.",
+        ));
+    }
+    tx.invalidate_records(
+        run.as_records(),
+        Some(&["state", "entries_posted", "total_depreciation"]),
+    )
+    .await
 }
 
 #[cfg(test)]
