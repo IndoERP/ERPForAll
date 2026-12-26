@@ -135,7 +135,10 @@ impl Filing<'_> {
         let eligible = match channel {
             "bpmp" => recipient == "employee" && !final_month,
             "bpa1" => final_month,
-            "bp21" => recipient != "employee",
+            "bp21" => {
+                recipient == "monthly_temp"
+                    || recipient != "employee" && (source_gross, source_tax) != (0, 0)
+            }
             _ => false,
         };
         if !eligible {
