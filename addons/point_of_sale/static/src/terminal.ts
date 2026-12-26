@@ -3109,12 +3109,14 @@ export async function terminal(
         closeBtn.disabled = !online || closingShift || recordingMovement || pendingMovement !== null;
         closeCard.append(cntField, noteField, closeBtn);
       } else if (activeSession.closing_journal_id) {
+        const entries = [...activeSession.earlier_entry_ids, activeSession.closing_journal_id[0]];
         const journalBtn = button(t("View Closing Journal"), () => env.run(() => env.open({
           type: "ir.actions.act_window",
           name: "Closing Journal Entry",
           res_model: "account.move",
-          res_id: activeSession!.closing_journal_id![0],
-          views: [[false, "form"]],
+          ...(entries.length === 1
+            ? { res_id: entries[0], views: [[false, "form"]] }
+            : { domain: [["id", "in", entries]], views: [[false, "list"], [false, "form"]] }),
           target: "current",
         })), "pos-btn pos-btn-primary pos-btn-lg");
         journalBtn.prepend(icon("external-link"));

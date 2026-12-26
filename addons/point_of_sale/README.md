@@ -86,6 +86,8 @@ Customer Service can look up receipts in the selected company and process refund
 
 The entry that closes a shift books the tax of receipts without an invoice with one item for each tax and account. The items name their tax, so the tax report includes them. A tax lock date therefore moves the closing entry to the first open day.
 
+A shift may run over midnight. Closing then posts one entry for each business day: receipts on their own date, cash movements on the day they were recorded and the cash difference on the day of closing. **Closing Journal Entry** is the last one, and **Entries of earlier days** lists the others. A late receipt is posted on its own date as well.
+
 ## Product bundles in the web register
 
 Publish a configured bundle variant in the register assortment. The cashier can scan the parent barcode or choose its tile, select an option for each slot and check the price before adding the bundle. The receipt shows the package price once and lists what it contains. A prepacked SKU consumes assembled inventory. A pick-on-sale bundle consumes its selected components and records their tax, discount and returnable value separately.

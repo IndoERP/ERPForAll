@@ -52,6 +52,10 @@ fn a_paid_receipt_gets_its_invoice_while_the_shift_is_open() {
     run(late_invoice());
 }
 
+#[test]
+fn a_shift_over_midnight_posts_each_business_day_by_itself() {
+    run(night_shift());
+}
 fn money(value: &Json) -> Decimal {
     value.as_str().unwrap().parse().unwrap()
 }
@@ -99,6 +103,162 @@ async fn return_one(
         .browse([refunded["order_id"].as_i64().unwrap()])
         .unwrap();
     (refund, -money(&refunded["total"]))
+}
+
+/// A shift over a month end: two receipts and a cash drop before midnight, a sale, a return and the
+/// count after it.
+async fn night_shift() {
+    let (db, orm) = support::demo().await;
+    let store = support::xid(&db, "point_of_sale", "demo_register").await;
+    let service = support::xid(&db, "point_of_sale", "demo_service").await;
+    let demo_tax = support::xid(&db, "point_of_sale", "demo_tax").await;
+    let party = support::xid(&db, "membership", "demo_customer").await;
+    let cash = support::xid(&db, "point_of_sale", "demo_cash").await;
+    let company = support::xid(&db, "membership", "demo_operator").await;
+    let shift_id = support::shift(&orm, store).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = tx.env().with_company(company).unwrap();
+    let one = |model: &str, id: i64| env.records(model).unwrap().browse([id]).unwrap();
+    let text = |value: &str| Cell::Str(value.into());
+    one("res.company", company)
+        .write(&mut tx, RawVals::new().set_cell("tz", text("Asia/Jakarta")))
+        .await
+        .unwrap();
+    one("account.tax", demo_tax)
+        .write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("amount", Cell::Decimal(Decimal::from(11)))
+                .set_cell("price_include_override", text("tax_included")),
+        )
+        .await
+        .unwrap();
+    let shift = one("pos.session", shift_id);
+    let cart = |key: &str, qty: &str| json!({"key":key,"lines":[{"key":"class","product_id":service,"qty":qty}]});
+    let evening = sell(&shift, &mut tx, cash, cart("evening", "2")).await;
+    let mut invoiced = cart("invoiced", "1");
+    invoiced["invoice"] = json!(true);
+    invoiced["partner_id"] = json!(party);
+    let invoiced = sell(&shift, &mut tx, cash, invoiced).await;
+    let to_safe: i64 = shift
+        .call(
+            &mut tx,
+            "cash_movement_v1",
+            ("Safe".to_owned(), "-5000".to_owned()),
+        )
+        .await
+        .unwrap();
+    let night = sell(&shift, &mut tx, cash, cart("night", "1")).await;
+    let (back, paid_back) = return_one(&evening, &mut tx, shift_id, cash, "back").await;
+    tx.flush().await.unwrap();
+    tx.execute(
+        "UPDATE pos_order SET business_date=date_trunc('month', business_date)::date - 1 WHERE id = ANY($1::int8[])",
+        &[&vec![evening.int().unwrap(), invoiced.int().unwrap()]],
+    )
+    .await
+    .unwrap();
+    // Half past midnight in Jakarta on that last day of the month.
+    tx.execute(
+        "UPDATE pos_cash_event SET create_date=(SELECT business_date FROM pos_order WHERE id=$2) - interval '6 hours 30 minutes' WHERE id=$1",
+        &[&to_safe, &evening.int().unwrap()],
+    )
+    .await
+    .unwrap();
+    tx.invalidate_all().await.unwrap();
+
+    let sold = value(&evening, &mut tx, "total").await + value(&invoiced, &mut tx, "total").await;
+    let late = value(&night, &mut tx, "total").await - paid_back;
+    let counted = sold + late - Decimal::from(5100);
+    shift
+        .call::<_, ()>(
+            &mut tx,
+            "close_v1",
+            (counted.to_string(), "Coins short".to_owned()),
+        )
+        .await
+        .unwrap();
+    let drawer = shift
+        .related(&mut tx, "config_id")
+        .await
+        .unwrap()
+        .cell(&mut tx, "cash_account_id")
+        .await
+        .unwrap();
+    let before = shift.related(&mut tx, "earlier_entry_ids").await.unwrap();
+    let after = shift.related(&mut tx, "move_id").await.unwrap();
+    for (entry, dated, kept, receipts) in [
+        (
+            &before,
+            &evening,
+            sold - Decimal::from(5000),
+            vec![&evening],
+        ),
+        (
+            &after,
+            &night,
+            late - Decimal::from(100),
+            vec![&night, &back],
+        ),
+    ] {
+        assert_eq!(entry.len(), 1);
+        assert_eq!(
+            entry.cell(&mut tx, "date").await.unwrap(),
+            dated.cell(&mut tx, "business_date").await.unwrap()
+        );
+        assert_eq!(
+            entry.cell(&mut tx, "state").await.unwrap(),
+            Cell::Str("posted".into())
+        );
+        let (mut balance, mut in_drawer, mut tax) = (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO);
+        for line in entry.related(&mut tx, "line_ids").await.unwrap().iter() {
+            let n = value(&line, &mut tx, "balance").await;
+            balance += n;
+            if line.cell(&mut tx, "account_id").await.unwrap() == drawer {
+                in_drawer += n;
+            }
+            if !line.cell(&mut tx, "tax_line_id").await.unwrap().is_null() {
+                tax -= n;
+            }
+        }
+        let mut due = Decimal::ZERO;
+        for receipt in receipts {
+            due += value(receipt, &mut tx, "tax").await;
+        }
+        assert_eq!((balance, in_drawer, tax), (Decimal::ZERO, kept, due));
+    }
+    let document = invoiced.related(&mut tx, "invoice_id").await.unwrap();
+    assert_eq!(
+        value(&document, &mut tx, "amount_residual").await,
+        Decimal::ZERO
+    );
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    // A cashier without accounting rights reads the closed shift, but not its entries.
+    let cashier = support::xid(&db, "point_of_sale", "demo_cashier").await;
+    support::role(&db, &orm, cashier, "group_cashier").await;
+    let application = support::application(&db, &orm).await;
+    let mut tx = application
+        .begin(UserId::new(cashier).unwrap())
+        .await
+        .unwrap();
+    let own = tx
+        .env()
+        .with_company(company)
+        .unwrap()
+        .records("pos.session")
+        .unwrap()
+        .browse([shift_id])
+        .unwrap();
+    let hidden = own.related(&mut tx, "earlier_entry_ids").await.unwrap();
+    assert!(hidden.is_empty());
+    assert_eq!(
+        own.cell(&mut tx, "closing_journal_id").await.unwrap(),
+        Cell::Null
+    );
+    tx.rollback().await.unwrap();
+    drop(tx);
+    db.cleanup().await.unwrap();
 }
 
 async fn till_tax() {
@@ -278,6 +438,13 @@ async fn till_tax() {
         );
     }
     // The tax report reads the items that name a sales tax.
+    assert!(
+        shift
+            .related(&mut tx, "earlier_entry_ids")
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let closing = shift.related(&mut tx, "move_id").await.unwrap();
     let reported = env
         .records("account.move.line")

@@ -67,6 +67,7 @@ export interface PosSessionRecord {
   readonly refunds: string;
   readonly closing_note: string;
   readonly closing_journal_id: [number, string] | null;
+  readonly earlier_entry_ids: readonly number[];
 }
 
 export interface PosCashEventRecord {
@@ -163,7 +164,7 @@ function shiftState(raw: unknown): PosSessionRecord["state"] {
 const SESSION_FIELDS = [
   "id", "name", "config_id", "company_id", "cashier_id", "currency_id", "state",
   "starts_at", "ends_at", "opening_cash", "expected_opening", "counted_cash", "expected_cash",
-  "cash_difference", "sales", "refunds", "closing_note", "closing_journal_id",
+  "cash_difference", "sales", "refunds", "closing_note", "closing_journal_id", "earlier_entry_ids",
 ];
 
 function sessionRecord(raw: unknown, path: string): PosSessionRecord {
@@ -187,6 +188,8 @@ function sessionRecord(raw: unknown, path: string): PosSessionRecord {
     refunds: numStr(r["refunds"]),
     closing_note: strOrEmpty(r["closing_note"]),
     closing_journal_id: m2o(r["closing_journal_id"]),
+    earlier_entry_ids: asArray(r["earlier_entry_ids"] ?? [], `${path}.earlier_entry_ids`, 366)
+      .map(id => asPositiveId(id, `${path}.earlier_entry_ids`)),
   };
 }
 

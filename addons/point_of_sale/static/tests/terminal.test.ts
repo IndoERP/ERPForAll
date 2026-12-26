@@ -39,6 +39,7 @@ async function openTestShift(options: {
   select?: boolean;
   journalReadable?: boolean;
   expectedOpening?: string;
+  earlierEntries?: number[];
   restoredSession?: number;
   otherCashier?: "open" | "scheduled";
   ownVisible?: boolean;
@@ -75,6 +76,7 @@ async function openTestShift(options: {
     refunds: "0",
     closing_note: "",
     closing_journal_id: sessionState === "closed" && options.journalReadable !== false ? [500, "GPOS/2026/0001"] : null,
+    earlier_entry_ids: sessionState === "closed" ? options.earlierEntries ?? [] : [],
   });
 
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -184,7 +186,7 @@ async function openTestShift(options: {
     expect(sessionState).toBe("open");
   }
 
-  return { host, findBtn, flush, bridge, handle, storage, openAction: env.openAction, openMenuAction, fetcher,
+  return { host, findBtn, flush, bridge, handle, storage, open: env.open, openAction: env.openAction, openMenuAction, fetcher,
     get submitCalls() { return submitCalls; },
     get lastSubmitKey() { return lastSubmitKey; },
     get closeCalled() { return closeCalled; },
@@ -587,6 +589,24 @@ test("closing a shift without access to its accounting entry does not offer the 
   shift.handle.dispose();
 });
 
+
+test("a shift over midnight offers the entries of both days", async () => {
+  for (const earlierEntries of [[], [499]]) {
+    const shift = await openTestShift({ alreadyOpen: true, earlierEntries });
+    shift.findBtn("Cash & Close").click();
+    await shift.flush();
+    const counted = shift.host.querySelector<HTMLInputElement>('input[placeholder="Counted cash"]')!;
+    counted.value = "290000";
+    counted.dispatchEvent(new Event("input"));
+    shift.findBtn("Close Shift").click();
+    await shift.flush();
+    shift.findBtn("View Closing Journal").click();
+    expect(shift.open).toHaveBeenCalledWith(expect.objectContaining(earlierEntries.length
+      ? { domain: [["id", "in", [499, 500]]], views: [[false, "list"], [false, "form"]] }
+      : { res_id: 500, views: [[false, "form"]] }));
+    shift.handle.dispose();
+  }
+});
 
 test("a full page of history still finds the cashier’s live shift", async () => {
   const shift = await openTestShift({ manager: false, alreadyOpen: true, longHistory: true });
