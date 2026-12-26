@@ -1260,7 +1260,13 @@ async fn undo_body() {
         batch.cell(&mut tx, "payment_count").await.unwrap(),
         Cell::Int(0)
     );
-    assert!(batch.related(&mut tx, "payment_ids").await.unwrap().is_empty());
+    assert!(
+        batch
+            .related(&mut tx, "payment_ids")
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(string(&invoice, &mut tx, "payment_state").await, "not_paid");
     assert_eq!(account_balance(&mut tx, receipts).await, num("0"));
     assert_eq!(account_balance(&mut tx, b.receivable).await, num("1130"));
