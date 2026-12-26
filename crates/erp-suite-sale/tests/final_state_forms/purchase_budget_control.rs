@@ -306,7 +306,12 @@ async fn request(
 }
 
 async fn call(tx: &mut Transaction, records: &Records, method: &'static str) -> Result<()> {
-    tx.savepoint(async |tx| records.call::<(), Value>(tx, method, ()).await)
+    tx.savepoint(async |tx| records.call::<(), ()>(tx, method, ()).await)
+        .await
+}
+
+async fn approve(tx: &mut Transaction, request: &Records) -> Result<()> {
+    tx.savepoint(async |tx| request.call::<(), Value>(tx, "action_approve", ()).await)
         .await
         .map(drop)
 }
@@ -447,7 +452,7 @@ fn orders_and_requests_use_the_budget_of_the_account_that_their_bill_will_use() 
             Some(office),
         )
         .await;
-        call(&mut tx, &pooled, "action_approve").await.unwrap();
+        approve(&mut tx, &pooled).await.unwrap();
         assert_eq!(stages(&mut tx, office).await, amounts(100, 0, 0));
         let ordered = quote(&mut tx, &pooled).await;
         call(&mut tx, &ordered, "button_confirm").await.unwrap();
@@ -462,7 +467,7 @@ fn orders_and_requests_use_the_budget_of_the_account_that_their_bill_will_use() 
             Some(office),
         )
         .await;
-        let refused = call(&mut tx, &outside, "action_approve").await.unwrap_err();
+        let refused = approve(&mut tx, &outside).await.unwrap_err();
         for part in ["did not reserve funds", "Travel", "BC6900", "Office costs"] {
             assert!(refused.message().contains(part), "{part}: {refused}");
         }
@@ -483,7 +488,7 @@ fn orders_and_requests_use_the_budget_of_the_account_that_their_bill_will_use() 
             Some(operating),
         )
         .await;
-        let refused = call(&mut tx, &asset, "action_approve").await.unwrap_err();
+        let refused = approve(&mut tx, &asset).await.unwrap_err();
         assert!(refused.message().contains("only expenses"), "{refused}");
 
         // the whole quantity billed at a lower price leaves nothing to bill
@@ -567,7 +572,7 @@ fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_comp
                 Some(line),
             )
             .await;
-            call(&mut tx, &request, "action_approve").await.unwrap();
+            approve(&mut tx, &request).await.unwrap();
             requests.push(request);
         }
         assert_eq!(stages(&mut tx, old_lines[0]).await, amounts(200, 0, 0));

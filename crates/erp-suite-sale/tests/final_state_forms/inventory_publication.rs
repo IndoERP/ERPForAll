@@ -108,8 +108,9 @@ fn inventory_publication_reports_the_blocker_and_replays_only_pending_journals()
                 for (published, expected) in [(false, vec![expense.ids()[0]]), (true, Vec::new())] {
                     tx.flush().await?;
                     tx.execute(
-                        "UPDATE stock_posting_book SET published=$2 WHERE id=$1",
-                        &[&book, &published],
+                        "UPDATE stock_posting_book SET published=$2,method='fifo',journal_id=$3,asset_id=$4,
+                                grni_id=$5,cogs_id=$6,adjustment_id=$6 WHERE id=$1",
+                        &[&book, &published, &journal, &asset, &normal, &expense.ids()[0]],
                     )
                     .await?;
                     let found = erp_addon_account::budget::avc::expected_bill_accounts(

@@ -176,7 +176,7 @@ pub(super) async fn check_reservations(
         let item = named(
             env.records("product.product")?
                 .browse([product])?
-                .cell(tx, "display_name")
+                .cell(tx, "name")
                 .await?,
         );
         match (account, group) {
