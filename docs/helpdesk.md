@@ -74,7 +74,8 @@ download access to the organization's tickets for one ERP company and revoke tha
 The Project tab opens or creates a follow-up task. Sales links a customer order or prepares
 a quotation. In Returns select the completed outbound transfer, then open the return or
 arrange a replacement. In Accounting select a posted customer invoice and open its credit-note
-wizard. Reopening a follow-up takes the agent to the existing document. The portal shows
+wizard. Reopening a follow-up takes the agent to the existing document, or starts a new one when that document
+was deleted or cancelled. The portal shows
 published progress and customer references. Install the Inventory and Accounting connectors
 with demo data to inspect the damaged-delivery example.
 
