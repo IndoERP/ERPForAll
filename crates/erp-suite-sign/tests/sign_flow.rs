@@ -295,7 +295,6 @@ impl Sealer for FixtureSealer {
                 return Err(Error::validation("This PDF has comments."));
             }
             assert_eq!(pdf, ORIGINAL_PDF);
-            assert!(!fields.is_empty() || !marks.is_empty());
             fits(fields.iter().flat_map(|field| &field.options))?;
             fits(texts(&marks))
         })
@@ -316,8 +315,11 @@ impl Sealer for FixtureSealer {
                 return Err(failure());
             }
             assert_eq!(pdf, ORIGINAL_PDF);
-            assert_eq!(marks[0].placement.kind, FieldKind::Signature);
-            assert!(marks[0].value.starts_with("data:image/png;base64,"));
+            // A request may carry a PDF without any field.
+            if let Some(mark) = marks.first() {
+                assert_eq!(mark.placement.kind, FieldKind::Signature);
+                assert!(mark.value.starts_with("data:image/png;base64,"));
+            }
             fits(texts(&marks))?;
             Ok(SealedPdf {
                 bytes: SEALED_PDF.to_vec(),

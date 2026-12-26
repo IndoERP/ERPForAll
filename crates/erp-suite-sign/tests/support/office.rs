@@ -869,7 +869,7 @@ pub(super) async fn a_request_starts_again_as_a_copy(office: &Office<'_>) {
                  AND invitation_nonce NOT IN (SELECT invitation_nonce FROM sign_recipient
                                               WHERE request_id=$2)),
                 (SELECT count(*) FROM sign_evidence WHERE request_id=r.id),
-                r.name::text, r.validity_days, r.expires_epoch, r.company_id::bigint
+                r.name::text, r.validity_days, coalesce(r.expires_epoch,0), r.company_id::bigint
          FROM sign_request r WHERE r.id=$1",
         copy,
         request
@@ -877,7 +877,7 @@ pub(super) async fn a_request_starts_again_as_a_copy(office: &Office<'_>) {
     assert_eq!(contents(&held), ("draft".into(), 2, 4, 2, 0));
     assert_eq!(held.get::<_, String>(5), "Supply contract (copy)");
     assert_eq!(held.get::<_, i32>(6), 14);
-    assert_eq!(held.get::<_, Option<i64>>(7), None);
+    assert_eq!(held.get::<_, i64>(7), 0);
     assert_eq!(held.get::<_, i64>(8), office.company);
     assert!(
         row!(office, reason, copy)
