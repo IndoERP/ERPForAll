@@ -514,6 +514,32 @@
     <field name="view_id" ref="redeem_form" />
     <field name="target">new</field>
   </record>
+  <record id="settlement_post_form" model="ir.ui.view">
+    <field name="name">membership.settlement.post.form</field>
+    <field name="model">membership.settlement.post</field>
+    <field name="arch" type="xml">
+      <form string="Post Settlements">
+        <sheet>
+          <group>
+            <field name="company_id" />
+            <field name="program_id" />
+            <field name="date_to" />
+          </group>
+        </sheet>
+        <footer>
+          <button name="action_post_pending" type="object" string="Post settlements" class="btn-primary" />
+          <button string="Close" special="cancel" />
+        </footer>
+      </form>
+    </field>
+  </record>
+  <record id="action_post_settlements" model="ir.actions.act_window">
+    <field name="name">Post Settlements</field>
+    <field name="res_model">membership.settlement.post</field>
+    <field name="view_mode">form</field>
+    <field name="view_id" ref="settlement_post_form" />
+    <field name="target">new</field>
+  </record>
   <menuitem id="menu_membership" name="Membership" web_icon="base,static/description/icons/membership.svg" sequence="72" groups="membership.group_member_operator">
     <menuitem id="menu_cards" name="Member Cards" action="action_cards" sequence="5" />
     <menuitem id="menu_redeem" name="Redeem Points" groups="membership.group_member_service" action="action_redeem" sequence="15" />
@@ -522,6 +548,7 @@
     <menuitem id="menu_redemptions" name="Redemptions" action="action_redemptions" sequence="45" />
     <menuitem id="menu_ledger" name="Member Ledger" action="action_ledger" sequence="55" />
     <menuitem id="menu_settlements" name="Settlements" action="action_settlements" sequence="65" groups="membership.group_member_manager" />
+    <menuitem id="menu_post_settlements" name="Post Settlements" action="action_post_settlements" sequence="70" groups="account.group_account_manager" />
     <menuitem id="menu_config" name="Configuration" groups="membership.group_member_manager" sequence="80">
       <menuitem id="menu_programs" name="Programs" action="action_programs" />
       <menuitem id="menu_types" name="Member Types" action="action_types" />
@@ -537,6 +564,7 @@
   <record id="menu_redemptions" model="ir.ui.menu"><field name="web_icon">lucide:gift</field></record>
   <record id="menu_ledger" model="ir.ui.menu"><field name="web_icon">lucide:book-open</field></record>
   <record id="menu_settlements" model="ir.ui.menu"><field name="web_icon">lucide:landmark</field></record>
+  <record id="menu_post_settlements" model="ir.ui.menu"><field name="web_icon">lucide:landmark</field></record>
   <record id="menu_config" model="ir.ui.menu"><field name="web_icon">lucide:settings</field></record>
   <record id="menu_programs" model="ir.ui.menu"><field name="web_icon">lucide:sliders-horizontal</field></record>
   <record id="menu_types" model="ir.ui.menu"><field name="web_icon">lucide:tags</field></record>
