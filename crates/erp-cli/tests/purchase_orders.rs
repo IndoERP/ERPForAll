@@ -759,6 +759,65 @@ fn order_lifecycle_as_purchase_user_and_administrator() {
 }
 
 #[test]
+fn the_request_for_quotation_names_the_currency_of_its_total() {
+    run(async {
+        let (_db, orm) = installed(&["purchase"]).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let main = xmlid(&mut tx, "base", "main_company").await;
+        let vendor = tx
+            .env()
+            .with_company(main)
+            .unwrap()
+            .records("res.partner")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![RawVals::new().set_cell("name", text("Vendor"))],
+            )
+            .await
+            .unwrap()
+            .ids()[0];
+        let order = order(
+            &mut tx,
+            &[main],
+            RawVals::new().set_cell("partner_id", Cell::Id(vendor)),
+        )
+        .await
+        .ids()[0];
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        tx.execute(
+            "UPDATE purchase_order SET amount_total=11100000,
+                    currency_id=(SELECT id FROM res_currency WHERE name='IDR') WHERE id=$1::bigint",
+            &[&order],
+        )
+        .await
+        .unwrap();
+        let defaults: erp_sdk::ValueMap = tx
+            .env()
+            .with_company(main)
+            .unwrap()
+            .with_context([("default_order_id", Value::Int(order))])
+            .records("purchase.rfq.send")
+            .unwrap()
+            .call(&mut tx, "default_get", (vec!["body".to_owned()],))
+            .await
+            .unwrap();
+        let Some(Value::Str(body)) = defaults.get("body") else {
+            panic!("no message: {defaults:?}")
+        };
+        assert!(
+            body.contains("estimated total: Rp\u{a0}11,100,000.00"),
+            "{body}"
+        );
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
 fn each_order_follows_its_company_settings() {
     run(async {
         let (db, orm) = installed(&["purchase"]).await;
