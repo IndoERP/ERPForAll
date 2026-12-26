@@ -273,3 +273,89 @@ fn leave_that_has_started_is_given_back_by_hr_only() {
         tx.rollback().await.unwrap();
     });
 }
+
+#[test]
+fn hr_managers_correct_an_allocation_while_approved_leave_stays_covered() {
+    run(|| async {
+        let leave = Leave::new().await;
+        let minutes = |n: i32| RawVals::new().set_cell("minutes", Cell::Int(n));
+        let mut tx = leave.begin(leave.admin).await;
+        let bonus = leave.kind(&mut tx, "Bonus leave").await;
+        let typed_wrong = leave
+            .grant(&mut tx, bonus, once(date(2026, 1, 1), 57600))
+            .await;
+        let accrual = leave
+            .grant(&mut tx, leave.annual, monthly(date(2027, 1, 1), 480))
+            .await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        for user in [leave.officer, leave.worker] {
+            let mut tx = leave.begin(user).await;
+            let grant = records(&tx, "hr.leave.allocation", typed_wrong);
+            let refused = grant.write(&mut tx, minutes(5760)).await.unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::Access);
+            let refused = grant.unlink(&mut tx).await.unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::Access);
+            tx.rollback().await.unwrap();
+        }
+
+        let mut tx = leave.begin(leave.admin).await;
+        records(&tx, "hr.leave.allocation", typed_wrong)
+            .write(&mut tx, minutes(5760))
+            .await
+            .unwrap();
+        assert_eq!(leave.balance_at(&mut tx, "2027-12-31").await, 5760);
+        let end = RawVals::new().set_cell("end_on", Cell::Date(date(2027, 3, 31)));
+        records(&tx, "hr.leave.allocation", accrual)
+            .write(&mut tx, end)
+            .await
+            .unwrap();
+        assert_eq!(leave.balance_at(&mut tx, "2027-03-31").await, 1440);
+        assert_eq!(leave.balance_at(&mut tx, "2027-12-31").await, 0);
+        let moved = RawVals::new().set_cell("type_id", Cell::Id(bonus));
+        let refused = records(&tx, "hr.leave.allocation", accrual)
+            .write(&mut tx, moved)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Validation);
+        records(&tx, "hr.leave.allocation", accrual)
+            .unlink(&mut tx)
+            .await
+            .unwrap();
+        assert_eq!(leave.balance_at(&mut tx, "2027-03-31").await, 0);
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(leave.my_balance(bonus).await, 5760);
+
+        let day = past_workday();
+        let mut tx = leave.begin(leave.worker).await;
+        let taken = request(&mut tx, leave.person, bonus, day, day).await;
+        call(&mut tx, "hr.leave.request", taken, "action_submit")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = leave.begin(leave.officer).await;
+        call(&mut tx, "hr.leave.request", taken, "action_approve")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = leave.begin(leave.admin).await;
+        let grant = records(&tx, "hr.leave.allocation", typed_wrong);
+        let refused = grant.write(&mut tx, minutes(240)).await.unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Validation);
+        assert!(refused.message().contains("short by 240"), "{refused}");
+        let refused = grant.unlink(&mut tx).await.unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Validation);
+        assert_eq!(
+            cell(&mut tx, "hr.leave.allocation", typed_wrong, "minutes").await,
+            Cell::Int(5760)
+        );
+        grant.write(&mut tx, minutes(480)).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(leave.my_balance(bonus).await, 0);
+    });
+}

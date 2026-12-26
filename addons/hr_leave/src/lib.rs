@@ -7,6 +7,7 @@ erp_sdk::addon!(
     depends = ["approvals", "base", "web", "hr", "mail"]
 );
 
+mod allocation;
 mod approvals;
 mod entitlement;
 mod history;

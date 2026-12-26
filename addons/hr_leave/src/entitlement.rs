@@ -315,10 +315,7 @@ mod tests {
             year("2027-01-01", "2027-12-31"),
             year("2028-01-01", "2028-12-31"),
         ];
-        let charges = [
-            used("2027-03-09", 480, true),
-            used("2027-12-24", 240, true),
-        ];
+        let charges = [used("2027-03-09", 480, true), used("2027-12-24", 240, true)];
         for (day, expected) in [("2027-12-31", -240), ("2028-01-01", 240), ("2029-01-01", 0)] {
             assert_eq!(
                 balance(&grants, &charges, date(day)).unwrap().minutes,
