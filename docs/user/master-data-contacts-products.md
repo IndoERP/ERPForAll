@@ -65,7 +65,7 @@ Products can be opened from **Sales → Products → Products**, **Purchase → 
 Administrators maintain shared reference tables under **Settings → Reference Data**:
 
 * **Units of Measure**: Define categories (Units, Weight, Length, Volume, Time) and conversion ratios (for example, `Dozen = 12 Units` or `Box = 24 Units`) so purchasing in boxes automatically converts into units when received into stock.
-* **Currencies**: Activate foreign currencies, set currency symbols/rounding, and maintain dated exchange rates for multi-currency pricelists, invoices, vendor bills, and group consolidation.
+* **Currencies**: Activate foreign currencies, set currency symbols/rounding, and maintain dated exchange rates for multi-currency pricelists, invoices, vendor bills, and group consolidation. An Accounting manager can also enter the ordinary rates of the company, under **Accounting → More → Configuration → Exchange Rates**.
 * **Languages**: Activate interface and document translation languages (such as English and Indonesian) so users can switch UI language and print customer documents in the partner's preferred language.
 * **Barcode Rules**: Configure barcode nomenclature rules (including GS1) for automated parsing during warehouse scanning.
 

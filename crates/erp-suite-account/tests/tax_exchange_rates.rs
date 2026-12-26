@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Accountants enter the official tax rates of their company. Every other exchange rate, also a tax
-//! rate that all companies share, stays with administrators.
+//! Accountants enter the official tax rates of their company, Accounting managers also its ordinary
+//! rates. Every other exchange rate, also one that all companies share, stays with administrators.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "integration fixture")]
 
 #[allow(dead_code, reason = "shared installation fixture")]
@@ -32,6 +32,8 @@ struct World {
     reader: i64,
     employee: i64,
     administrator: i64,
+    manager: i64,
+    branch_manager: i64,
 }
 
 fn rate(currency: i64, day: u32, value: i64) -> RawVals {
@@ -80,6 +82,8 @@ async fn world() -> World {
         ("reader", company, "account", "group_account_readonly"),
         ("employee", company, "base", "group_user"),
         ("administrator", company, "base", "group_system"),
+        ("manager", company, "account", "group_account_manager"),
+        ("branch manager", branch, "account", "group_account_manager"),
     ] {
         let group = xml_id(&mut tx, module, group).await;
         users.push(user(&mut tx, company, group, name).await);
@@ -102,6 +106,8 @@ async fn world() -> World {
         reader: users[2],
         employee: users[3],
         administrator: users[4],
+        manager: users[5],
+        branch_manager: users[6],
     }
 }
 
@@ -109,12 +115,12 @@ async fn begin(w: &World, user: i64) -> Transaction {
     w.orm.begin(UserId::new(user).unwrap()).await.unwrap()
 }
 
-/// The rates as the screen opens them: its action makes every new one a tax rate.
-fn screen(tx: &Transaction, w: &World, company: i64) -> Records {
+/// The rates as the screen opens them: its action makes every new one a rate of `kind`.
+fn screen(tx: &Transaction, kind: i64, company: i64) -> Records {
     tx.env()
         .with_company(company)
         .unwrap()
-        .with_context([("default_rate_type_id", Value::Int(w.tax))])
+        .with_context([("default_rate_type_id", Value::Int(kind))])
         .records("res.currency.rate")
         .unwrap()
 }
@@ -161,7 +167,7 @@ async fn rights() {
     // a branch uses the rates of its main company, so its accountant enters them there
     for (user, company) in [(w.accountant, w.company), (w.branch_accountant, w.branch)] {
         let mut tx = begin(&w, user).await;
-        let rates = screen(&tx, &w, company);
+        let rates = screen(&tx, w.tax, company);
         let own = rates
             .create(&mut tx, vec![published(16_300)])
             .await
@@ -203,7 +209,7 @@ async fn rights() {
     }
     for user in [w.reader, w.employee] {
         let mut tx = begin(&w, user).await;
-        let rates = screen(&tx, &w, w.company);
+        let rates = screen(&tx, w.tax, w.company);
         create_refused(&mut tx, &rates, published(1), "entering a rate as a reader").await;
         let shared = rates.browse([w.shared]).unwrap();
         let read = shared.cell(&mut tx, "inverse_rate").await.unwrap();
@@ -212,7 +218,7 @@ async fn rights() {
     }
     // administrators enter and change every rate, as before
     let mut tx = begin(&w, w.administrator).await;
-    let rates = screen(&tx, &w, w.company);
+    let rates = screen(&tx, w.tax, w.company);
     let vals = published(16_300).set_cell("company_id", Cell::Null);
     let any = rates.create(&mut tx, vec![vals]).await.unwrap();
     let vals = RawVals::new()
@@ -223,21 +229,107 @@ async fn rights() {
 }
 
 #[test]
-fn the_accounting_menu_opens_the_tax_rates_for_entry() {
+fn accounting_managers_keep_the_ordinary_rates_of_their_company() {
+    big_stack(ordinary_rates);
+}
+
+async fn ordinary_rates() {
+    let w = world().await;
+    let on = Date::from_ymd(2026, 11, 12).unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&w.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let vals = |company| {
+        rate(w.currency, 3, 15_000)
+            .set_cell("rate_type_id", Cell::Id(w.spot))
+            .set_cell("company_id", company)
+    };
+    let seeded = screen(&tx, w.spot, w.company)
+        .create(&mut tx, vec![vals(Cell::Null), vals(Cell::Id(w.other))])
+        .await
+        .unwrap()
+        .ids();
+    let closing = xml_id(&mut tx, "base", "rate_type_closing").await;
+    tx.commit().await.unwrap();
+    // a branch uses the rates of its main company, so its manager enters them there
+    for (user, company) in [(w.manager, w.company), (w.branch_manager, w.branch)] {
+        let mut tx = begin(&w, user).await;
+        let rates = screen(&tx, w.spot, company);
+        let published = |value| rate(w.currency, 10, value);
+        let own = rates
+            .create(&mut tx, vec![published(16_500)])
+            .await
+            .unwrap();
+        let value = RawVals::new().set_cell("inverse_rate", Cell::Decimal(Decimal::from(16_000)));
+        own.write(&mut tx, value.clone()).await.unwrap();
+        for (field, expected) in [
+            ("rate_type_id", Cell::Id(w.spot)),
+            ("company_id", Cell::Id(w.company)),
+        ] {
+            assert_eq!(own.cell(&mut tx, field).await.unwrap(), expected, "{field}");
+        }
+        // documents of that day convert at it
+        let env = tx.env().with_company(company).unwrap();
+        let home = env.records("res.company").unwrap();
+        let home = home.browse([w.company]).unwrap();
+        let home = home.related(&mut tx, "currency_id").await.unwrap();
+        let foreign = env.records("res.currency").unwrap();
+        let (amount, _): (Decimal, String) = foreign
+            .browse([w.currency])
+            .unwrap()
+            .call(
+                &mut tx,
+                "_convert_with_factor",
+                (
+                    home.rec_ids()[0],
+                    RecId::from_real(company).unwrap(),
+                    on,
+                    Decimal::from(100),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(amount, Decimal::from(1_600_000));
+
+        for (field, cell, what) in [
+            ("rate_type_id", Cell::Id(closing), "a closing rate"),
+            ("company_id", Cell::Null, "a rate for all companies"),
+            ("company_id", Cell::Id(w.other), "a rate of another company"),
+        ] {
+            let vals = published(1).set_cell(field, cell.clone());
+            create_refused(&mut tx, &rates, vals, &format!("entering {what}")).await;
+            let vals = RawVals::new().set_cell(field, cell);
+            write_refused(&mut tx, &own, vals, &format!("turning a rate into {what}")).await;
+        }
+        for (id, what) in seeded.iter().zip(["the shared rate", "a foreign rate"]) {
+            let rate = rates.browse([*id]).unwrap();
+            write_refused(&mut tx, &rate, value.clone(), &format!("changing {what}")).await;
+        }
+        unlink_refused(&mut tx, &own, "deleting an ordinary rate").await;
+        tx.rollback().await.unwrap();
+    }
+}
+
+#[test]
+fn the_accounting_menus_open_the_rates_for_entry() {
     big_stack(opened);
 }
 
 async fn opened() {
     let w = world().await;
-    for (user, has_menu, may_enter) in [
-        (w.accountant, true, true),
-        (w.reader, true, false),
-        (w.employee, false, false),
+    for (user, kind, has_menu, may_enter, may_delete) in [
+        (w.accountant, "tax_", true, true, true),
+        (w.reader, "tax_", true, false, false),
+        (w.employee, "tax_", false, false, false),
+        (w.manager, "", true, true, false),
+        (w.accountant, "", false, false, false),
     ] {
         let mut tx = begin(&w, user).await;
         let env = tx.env().with_company(w.company).unwrap();
-        let menu = xml_id(&mut tx, "account", "menu_tax_exchange_rates").await;
-        let action = xml_id(&mut tx, "account", "action_tax_exchange_rates").await;
+        let menu = format!("menu_{kind}exchange_rates");
+        let menu = xml_id(&mut tx, "account", &menu).await;
+        let action = format!("action_{kind}exchange_rates");
+        let action = xml_id(&mut tx, "account", &action).await;
         let tree = test_load_menus(&env, &mut tx, BYTES).await.unwrap();
         let tree = to_value(tree).unwrap();
         let node = tree["nodes"]
@@ -255,21 +347,26 @@ async fn opened() {
         let screen = test_load_action_views(&env, &mut tx, action, BYTES).await;
         let screen = to_value(screen.unwrap()).unwrap();
         let mut ids = Vec::new();
+        let prefix = kind;
         for kind in ["list", "form"] {
-            let name = format!("view_tax_exchange_rate_{kind}");
+            let name = format!("view_{prefix}exchange_rate_{kind}");
             ids.push(json!({"id": xml_id(&mut tx, "account", &name).await, "type": kind}));
         }
         assert_eq!(screen["action"]["views"], Json::Array(ids));
         let views = screen["views"]["views"].as_array().unwrap();
         assert_eq!(views.len(), 2);
         for view in views {
-            for command in ["create", "edit", "delete"] {
+            for (command, allowed) in [
+                ("create", may_enter),
+                ("edit", may_enter),
+                ("delete", may_delete),
+            ] {
                 let shown = view["nodes"][0][command] != false;
-                assert_eq!(shown, may_enter, "{command}: {view}");
+                assert_eq!(shown, allowed, "{command}: {view}");
             }
         }
 
-        // the screen lists tax rates only, and every rate entered on it is one
+        // the screen lists the rates of its type only, and every rate entered on it is one
         let stored = tx
             .query(
                 "SELECT domain, context FROM ir_act_window WHERE id = $1",
@@ -278,11 +375,16 @@ async fn opened() {
             .await
             .unwrap();
         let stored: [String; 2] = [stored[0].get(0), stored[0].get(1)];
-        let type_default = format!("{{'default_rate_type_id': {}}}", w.tax);
-        assert_eq!(
-            stored,
-            ["[('rate_type_id.code', '=', 'tax')]", &type_default]
-        );
+        let (code, id) = if kind.is_empty() {
+            ("spot", w.spot)
+        } else {
+            ("tax", w.tax)
+        };
+        let expected = [
+            format!("[('rate_type_id.code', '=', '{code}')]"),
+            format!("{{'default_rate_type_id': {id}}}"),
+        ];
+        assert_eq!(stored, expected);
 
         // Settings and the currency form keep their own list, which shows every type
         let general = vec![Value::list([Value::False, Value::str("list")])];

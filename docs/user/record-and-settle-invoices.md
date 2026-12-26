@@ -99,7 +99,7 @@ Some tax authorities publish exchange rates of their own, often one a week. The 
 
 **Enter each new rate:** an accountant does this. Open **Accounting → More → Configuration → Tax Exchange Rates** and click **New**. Choose the **Currency**, enter the published value in **Company Currency per Unit**, for example `16,300`, and enter the first day the rate is valid in **Valid From**. The rate is valid for seven days from its first day. If the authority extends it, enter it again with the new first day.
 
-The rate belongs to the main company, and its branches use it too. Only administrators can enter a tax rate for all companies: they leave **Company** empty. A valid rate of the company itself is used before a rate for all companies. The ordinary rates stay with administrators, under **Settings → Reference Data → Currencies**.
+The rate belongs to the main company, and its branches use it too. Only administrators can enter a tax rate for all companies: they leave **Company** empty. A valid rate of the company itself is used before a rate for all companies. An Accounting manager enters the ordinary rates of the company under **Accounting → More → Configuration → Exchange Rates**. Ordinary rates for all companies stay with administrators, under **Settings → Reference Data → Currencies**.
 
 An invoice of USD 1,000 with 11% tax, a spot rate of 16,500 and a tax rate of 16,300 is booked like this:
 

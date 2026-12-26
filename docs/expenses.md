@@ -4,7 +4,7 @@
 
 In **Expenses → Configuration → Expense categories**, an Accounting manager chooses the company, posting journal, expense account, recoverable input tax account, employee payable account and company payment clearing account for each category. Enable **Receipt required** for categories that need supporting evidence. The employee payable account must support reconciliation. Demo installations include an Office supplies category.
 
-Link each claimant's employee record to a user, link that user to its contact and set the employee's line manager. The claimant submits expenses, the direct manager reviews them and an Accounting user posts them. Finance configures an exchange rate in Accounting for the receipt date when the receipt currency differs from the company currency.
+Link each claimant's employee record to a user, link that user to its contact and set the employee's line manager. The claimant submits expenses, the direct manager reviews them and an Accounting user posts them. When the receipt currency differs from the company currency, posting needs an exchange rate that is valid on the receipt date. An Accounting manager enters it under **Accounting → More → Configuration → Exchange Rates**.
 
 ## Record and review a receipt
 

@@ -603,7 +603,8 @@ async fn a_currency_without_rates_is_refused_by_name() {
     let model = moves(&tx, b.company).with_context([SKIP]);
     let message = format!(
         "No exchange rate is defined for currency XAU for company {} on 2026-06-15. Add a rate \
-         for this currency first.",
+         for this currency first, under Accounting > Configuration > Exchange Rates or Settings > \
+         Reference Data > Currencies.",
         b.company
     );
     let error = try_create(
