@@ -528,7 +528,7 @@ mod tests {
             sold("8000.5", "fixed").unwrap(),
             (Decimal::from(3), Decimal::new(80005, 1))
         );
-        let uneven = "8333.3333333333333333333333333";
+        let uneven = "8333.333333333333333333333333";
         assert_eq!(
             sold(uneven, "percent").unwrap(),
             (Decimal::ONE, Decimal::from(25_000))

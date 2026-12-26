@@ -167,15 +167,21 @@ async fn till_tax() {
     let cart = |key: &str, qty: &str| json!({"key":key,"lines":[{"key":"class","product_id":service,"qty":qty}]});
     let mut drawer = Decimal::ZERO;
 
-    // Without an invoice the returns pay back exactly what each unit cost.
+    // Without an invoice each return pays back what the unit cost; together they are the sale.
     let plain = sell(&shift, &mut tx, cash, cart("plain", "2")).await;
-    let sold_tax = value(&plain, &mut tx, "tax").await;
-    assert_eq!(sold_tax, Decimal::new(99_099, 2));
-    drawer += value(&plain, &mut tx, "total").await;
-    let (first, paid_back) = return_one(&plain, &mut tx, shift_id, cash, "plain-1").await;
-    assert_eq!(paid_back, Decimal::from(5000));
-    drawer -= paid_back;
-    let report = -(sold_tax + value(&first, &mut tx, "tax").await);
+    let mut left = value(&plain, &mut tx, "total").await;
+    let mut left_tax = value(&plain, &mut tx, "tax").await;
+    assert_eq!(left_tax, Decimal::new(99_099, 2));
+    for key in ["plain-1", "plain-2"] {
+        let (refund, paid_back) = return_one(&plain, &mut tx, shift_id, cash, key).await;
+        assert_eq!(paid_back, Decimal::from(5000));
+        left -= paid_back;
+        left_tax += value(&refund, &mut tx, "tax").await;
+    }
+    assert_eq!((left, left_tax), (Decimal::ZERO, Decimal::ZERO));
+    let kept = sell(&shift, &mut tx, cash, cart("kept", "1")).await;
+    drawer += value(&kept, &mut tx, "total").await;
+    let report = -value(&kept, &mut tx, "tax").await;
 
     // An invoiced receipt can be returned unit by unit, each with a credit note of its own.
     let mut invoiced = cart("invoiced", "3");
@@ -289,7 +295,7 @@ async fn till_tax() {
         Cell::Id(vat.int().unwrap())
     );
     assert_eq!(value(&reported, &mut tx, "balance").await, report);
-    assert_eq!(report, Decimal::new(-49_549, 2));
+    assert_eq!(report, Decimal::new(-49_550, 2));
 
     // The upgrade names the tax on earlier closing entries, except in a period locked for taxes.
     let company = closing
