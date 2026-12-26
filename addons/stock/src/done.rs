@@ -929,10 +929,16 @@ async fn resolve_and_check_lots(
                          this operation type only allows existing lots."
                     )));
                 }
-                let mut vals = RawVals::new();
-                vals.insert("name".into(), Cell::Str(raw_name.into()));
-                vals.insert("product_id".into(), Cell::Id(product_id));
-                vals.insert("company_id".into(), Cell::Id(company_id));
+                let vals = RawVals::new()
+                    .set_cell("name", Cell::Str(raw_name.into()))
+                    .set_cell("product_id", Cell::Id(product_id))
+                    .set_cell("company_id", Cell::Id(company_id));
+                let vals: RawVals = records
+                    .env()
+                    .records("stock.move.line")?
+                    .browse([line_id])?
+                    .call(tx, "_new_lot_values", (vals,))
+                    .await?;
                 let created = lot_model.create(tx, vec![vals]).await?;
                 tx.flush().await?;
                 created
@@ -1151,6 +1157,16 @@ impl StockPicking {
 
 #[methods(StockMoveLine, addon = "stock")]
 impl StockMoveLine {
+    /// The values of the lot that this line creates from its lot name when it is completed.
+    #[method]
+    async fn _new_lot_values(
+        _this: &RecordSet<StockMoveLine>,
+        _tx: &mut Transaction,
+        vals: RawVals,
+    ) -> Result<RawVals> {
+        Ok(vals)
+    }
+
     /// Runs under the validating caller in the same savepoint as the physical transfer. Only
     /// original lines just moved to done are included. A corrected or reopened line has its own
     /// original date and is outside this hook. Observers must establish any earlier lock class
