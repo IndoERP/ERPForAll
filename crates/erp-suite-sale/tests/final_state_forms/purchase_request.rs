@@ -175,6 +175,15 @@ fn conversion_respects_approved_demand_and_restores_only_an_open_request() {
             Cell::Decimal(Decimal::from(100))
         );
         let (first, line) = quote(&mut tx, &env, &request, None).await;
+        let copy = request.copy(&mut tx, None).await.unwrap();
+        assert_eq!(copy.cell(&mut tx, "state").await.unwrap(), Cell::Str("draft".into()));
+        assert_ne!(copy.cell(&mut tx, "name").await.unwrap(), request.cell(&mut tx, "name").await.unwrap());
+        let copied = copy.related(&mut tx, "line_ids").await.unwrap();
+        assert_ne!(copied.ids(), source.ids());
+        for field in ["product_id", "product_qty", "uom_id", "price_unit"] {
+            assert_eq!(copied.cell(&mut tx, field).await.unwrap(), source.cell(&mut tx, field).await.unwrap());
+        }
+        assert!(copied.related(&mut tx, "purchase_line_ids").await.unwrap().is_empty());
         let alternative = create(
             &mut tx,
             &env,

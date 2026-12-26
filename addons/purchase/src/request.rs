@@ -65,6 +65,7 @@ pub struct PurchaseRequest {
         one2many,
         comodel = "purchase.request.line",
         inverse_name = "request_id",
+        copy = true,
         string = "Requested Items"
     )]
     pub line_ids: Vec<RecId>,
