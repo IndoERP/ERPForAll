@@ -378,7 +378,6 @@ The total with taxes and
         <header>
           <button name="action_open_invoice_wizard" type="object" string="Create Invoice"
                   groups="account.group_account_user" invisible="invoicing_closed" class="btn-primary"/>
-          <field name="invoice_status" widget="badge"/>
         </header>
         <sheet>
           <group>
@@ -386,6 +385,7 @@ The total with taxes and
             <field name="company_id"/><field name="partner_invoice_id"/>
             <field name="currency_id"/><field name="payment_term_id"/>
             <field name="amount_total"/><field name="invoicing_closed"/>
+            <field name="invoice_status" widget="badge"/>
           </group>
           <field name="order_line" readonly="1">
             <list>
