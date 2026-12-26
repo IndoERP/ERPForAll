@@ -341,6 +341,55 @@ fn customer_sees_only_their_own_released_followups_and_retries_reopen_the_same_d
             .await
             .unwrap_err();
         assert!(err.to_string().contains("customer organization"), "{err}");
+        // A contact without a company opened a ticket. The order of their company belongs to it only
+        // after a manager updated the ticket's organization, and a linked order then fixes that.
+        let partners = env.records("res.partner").unwrap();
+        let contact = RawVals::new().set_cell("name", Cell::Str("New buyer".into()));
+        let contact = partners.create(&mut tx, vec![contact]).await.unwrap();
+        let vals = RawVals::new()
+            .set_cell("name", Cell::Str("Wrong colour".into()))
+            .set_cell("team_id", ticket.cell(&mut tx, "team_id").await.unwrap())
+            .set_cell("partner_id", Cell::Id(contact.ids()[0]))
+            .set_cell("followup_order_id", Cell::Id(foreign));
+        let tickets = env.records("helpdesk.ticket").unwrap();
+        let late = tickets.create(&mut tx, vec![vals]).await.unwrap();
+        let order = env
+            .records("sale.order")
+            .unwrap()
+            .browse([foreign])
+            .unwrap();
+        let buyer = order.cell(&mut tx, "partner_id").await.unwrap();
+        contact
+            .write(&mut tx, RawVals::new().set_cell("parent_id", buyer))
+            .await
+            .unwrap();
+        let refused = tx
+            .savepoint(async |tx| {
+                late.call::<(), Value>(tx, "action_helpdesk_quotation", ())
+                    .await
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message().contains("customer organization"),
+            "{refused}"
+        );
+        late.call::<(), ()>(&mut tx, "action_update_organization", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            action(&mut tx, &late, "action_helpdesk_quotation").await,
+            foreign
+        );
+        contact
+            .write(&mut tx, RawVals::new().set_cell("parent_id", Cell::Null))
+            .await
+            .unwrap();
+        let refused = late
+            .call::<(), ()>(&mut tx, "action_update_organization", ())
+            .await
+            .unwrap_err();
+        assert!(refused.message().contains("linked documents"), "{refused}");
         tx.rollback().await.unwrap();
         drop(tx);
         // Hold an older snapshot across another agent's creation. Retrying that same

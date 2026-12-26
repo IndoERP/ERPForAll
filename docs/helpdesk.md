@@ -16,16 +16,15 @@ Use **Service holidays** for closures. For a Jakarta team that works weekdays, e
 when the team next opens. The team can pause its resolution clock while waiting for a customer.
 A paused ticket has no due date for a customer update until the customer answers.
 
-On a saved team, use **Manage agents** to add or remove members by name. On a routing
-tag, use **Manage specialists** to record who covers that specialty. Routing considers agents
-who cover all the ticket's tags and selects the one with the fewest open tickets. The ticket
-records the reason for the assignment. If no one qualifies, it appears in **Unassigned**
-for manual triage. Use **Assign agent** on the ticket for a manual handoff, and **Move to another
-team** when a different team should handle it. **Customer replied** counts the open tickets whose
-reporter wrote after the last public answer, whatever their stage. The queue also
-has filters for approaching SLA deadlines and overdue
-customer updates. **Reporting → Resolution history** preserves previous resolution cycles
-when a customer reopens a ticket.
+On a saved team, use **Manage agents** to add or remove members by name. On a routing tag, use
+**Manage specialists** to record who covers that specialty. Routing considers agents who cover all the
+ticket's tags and selects the one with the fewest open tickets. The ticket records the reason for the
+assignment. If no one qualifies, it appears in **Unassigned** for manual triage. Use **Assign agent**
+on the ticket for a manual handoff, and **Move to another team** when a different team should handle
+it. **Customer replied** counts the open tickets whose reporter wrote after the last public answer,
+whatever their stage. The queue also has filters for approaching SLA deadlines and overdue customer
+updates. **Reporting → Resolution history** preserves previous resolution cycles when a customer
+reopens a ticket.
 
 ### Keep a team's tickets private
 
@@ -69,16 +68,21 @@ an agent replies by email. Under **Helpdesk →
 Configuration → Customer Supervisors**, a manager can grant a nominated contact read and
 download access to the organization's tickets for one ERP company and revoke that mandate.
 
+A ticket keeps the organization its reporter had when they were linked, also when the contact moves to
+another company later. If the contact had no company yet, or a wrong one, correct the contact and let
+a manager choose **Update organization** on the ticket. The after-sales lists then offer the documents
+of that customer, its supervisors get access to the ticket, and those of the earlier organization lose
+it. This is not possible once the ticket has a linked document; open a new ticket then.
+
 ## After-sales actions
 
 The Project tab opens or creates a follow-up task in a project of the ticket's company, or in one
-without a company, which all companies share. Sales links a customer order or prepares
-a quotation. In Returns select the completed outbound transfer, then open the return or
-arrange a replacement. In Accounting select a posted customer invoice and open its credit-note
-wizard. Reopening a follow-up takes the agent to the existing document, or starts a new one when that document
-was deleted or cancelled. The portal shows
-published progress and customer references. Install the Inventory and Accounting connectors
-with demo data to inspect the damaged-delivery example.
+without a company, which all companies share. Sales links a customer order or prepares a quotation. In
+Returns select the completed outbound transfer, then open the return or arrange a replacement. In
+Accounting select a posted customer invoice and open its credit-note wizard. Reopening a follow-up
+takes the agent to the existing document, or starts a new one when that document was deleted or
+cancelled. The portal shows published progress and customer references. Install the Inventory and
+Accounting connectors with demo data to inspect the damaged-delivery example.
 
 A custom frontend can use the same portal account and permissions through the [same-origin portal gateway](../integrations/portal/README.md).
 
@@ -206,18 +210,18 @@ python3 integrations/helpdesk/mailbox_worker.py connect /private/support.toml
 ~~~
 
 **Helpdesk → Incoming Mail** opens with the messages that wait for a manager, and the reason each one
-needs review. Clear the filter to see all received messages and the ticket they created or updated. A ticket from a new email shows its agent the unverified sender address under
-**Reporter** until a contact is linked. Verify the reporter before linking a portal contact.
-Automatic routing of replies checks the reference to an outgoing notification and its recipient
-against the current reporter, also after the ticket moved to another team, and requires an aligned DMARC pass in the first
+needs review. Clear the filter to see all received messages and the ticket they created or updated. A
+ticket from a new email shows its agent the unverified sender address under **Reporter** until a
+contact is linked. Verify the reporter before linking a portal contact. Automatic routing of replies
+checks the reference to an outgoing notification and its recipient against the current reporter, also
+after the ticket moved to another team, and requires an aligned DMARC pass in the first
 Authentication-Results header from the configured trusted receiving MTA. Leave trusted_authserv_id
-unset when that boundary cannot be verified. Until it is set, every reply by email waits in
-**Incoming Mail** and does not reach its ticket by itself.
-After checking an ambiguous message, use **Review and Route** to publish it to a ticket, or to a new
-one made in the same dialog. The files that came with the message are published with it; the reason
-names them. A message takes up to four files and 384 KiB together. The reason also names every file
-that was left out; fetch those from the source mailbox.
-Unsupported MIME, oversized messages and ambiguous replies
-are retained in the source mailbox for review. A message that Helpdesk cannot turn into a ticket also
-waits there, with the cause as its reason, and the import continues with the next one. The mailbox form shows connection status and
-last successful sync. A neutralized database refuses imports.
+unset when that boundary cannot be verified. Until it is set, every reply by email waits in **Incoming
+Mail** and does not reach its ticket by itself. After checking an ambiguous message, use **Review and
+Route** to publish it to a ticket, or to a new one made in the same dialog. The files that came with
+the message are published with it; the reason names them. A message takes up to four files and 384 KiB
+together. The reason also names every file that was left out; fetch those from the source mailbox.
+Unsupported MIME, oversized messages and ambiguous replies are retained in the source mailbox for
+review. A message that Helpdesk cannot turn into a ticket also waits there, with the cause as its
+reason, and the import continues with the next one. The mailbox form shows connection status and last
+successful sync. A neutralized database refuses imports.
