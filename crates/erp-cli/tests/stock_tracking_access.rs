@@ -354,7 +354,7 @@ fn packages_belong_to_one_company() {
         tx.commit().await.unwrap();
         drop(tx);
 
-        let package = async |user: UserId, name: &str| {
+        let package = async |user: UserId, name: &'static str| {
             let mut tx = orm.begin(user).await.unwrap();
             let id = tx
                 .env()
@@ -461,14 +461,15 @@ fn packages_belong_to_one_company() {
             "{error}"
         );
         // the first company still works with its pallet
-        let operation: i64 = tx
+        let delivery = tx
             .query(
-                "SELECT int_type_id FROM stock_warehouse WHERE company_id = $1 ORDER BY id LIMIT 1",
+                "SELECT w.out_type_id, l.id FROM stock_warehouse w, stock_location l \
+                  WHERE w.company_id = $1 AND l.usage = 'customer' ORDER BY w.id, l.id LIMIT 1",
                 &[&main],
             )
             .await
-            .unwrap()[0]
-            .get(0);
+            .unwrap();
+        let [operation, customer]: [i64; 2] = std::array::from_fn(|n| delivery[0].get(n));
         tx.commit().await.unwrap();
         drop(tx);
         let mut tx = orm.begin(users[1]).await.unwrap();
@@ -483,7 +484,7 @@ fn packages_belong_to_one_company() {
                         .set_cell("company_id", Cell::Id(main))
                         .set_cell("picking_type_id", Cell::Id(operation))
                         .set_cell("location_id", Cell::Id(bin))
-                        .set_cell("location_dest_id", Cell::Id(bin)),
+                        .set_cell("location_dest_id", Cell::Id(customer)),
                 ],
             )
             .await
@@ -498,7 +499,7 @@ fn packages_belong_to_one_company() {
                         .set_cell("product_id", Cell::Id(product))
                         .set_cell("product_uom_qty", Cell::Decimal(Decimal::from(40)))
                         .set_cell("location_id", Cell::Id(bin))
-                        .set_cell("location_dest_id", Cell::Id(bin)),
+                        .set_cell("location_dest_id", Cell::Id(customer)),
                 ],
             )
             .await
