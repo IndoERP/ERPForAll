@@ -260,6 +260,22 @@ impl AccountTax {
         admit(records, tx, std::slice::from_ref(&vals), Operation::Write).await?;
         reject_internal(&vals)?;
         repartition::admit_size(&vals, tx).await?;
+        if matches!(vals.get("active"), Some(Cell::Bool(false))) {
+            tx.flush().await?;
+            if !tx
+                .query(
+                    "SELECT 1 FROM res_company WHERE account_sale_tax_id = ANY($1::int8[]) \
+                 OR account_purchase_tax_id = ANY($1::int8[]) LIMIT 1",
+                    &[&records.ids()],
+                )
+                .await?
+                .is_empty()
+            {
+                return Err(Error::validation(
+                    "Choose another default tax for the company before archiving this tax.",
+                ));
+            }
+        }
         let guard = lifecycle::Guard::enter(tx, &records.ids()).await?;
         let mut proposed = vals;
         // a new company moves only the derived root; country and tax group stay as they are

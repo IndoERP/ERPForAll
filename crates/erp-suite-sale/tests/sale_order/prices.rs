@@ -314,7 +314,7 @@ fn taxes_line_amounts_and_order_totals() {
         assert_eq!(ids_of(&mut tx, &mapped, "tax_ids").await, vec![export]);
         assert_eq!(amount(&mut tx, &mapped, "price_tax").await, dec("0"));
 
-        // 037: the company default reaches only a productless ordinary line
+        // An explicitly untaxed product stays untaxed even with a default.
         tx.env()
             .records("res.company")
             .unwrap()
@@ -357,6 +357,30 @@ fn taxes_line_amounts_and_order_totals() {
         assert!(ids_of(&mut tx, &note, "tax_ids").await.is_empty());
         assert_eq!(amount(&mut tx, &mixed, "amount_untaxed").await, dec("70"));
         assert_eq!(amount(&mut tx, &mixed, "amount_tax").await, dec("2"));
+
+        // The product still links to a retired rate. Only a new line uses the default.
+        tx.env()
+            .records("account.tax")
+            .unwrap()
+            .browse([fifteen])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("active", Cell::Bool(false)),
+            )
+            .await
+            .unwrap();
+        let replacement = add_line(
+            &mut tx,
+            &mixed,
+            RawVals::new().set_cell("product_id", Cell::Id(lamp)),
+        )
+        .await;
+        assert_eq!(
+            ids_of(&mut tx, &replacement, "tax_ids").await,
+            vec![default]
+        );
+        assert_eq!(ids_of(&mut tx, &mapped, "tax_ids").await, vec![export]);
     });
 }
 

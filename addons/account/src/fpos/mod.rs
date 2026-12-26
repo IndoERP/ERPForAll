@@ -385,21 +385,73 @@ pub async fn product_taxes(
     } else {
         "supplier_taxes_id"
     };
-    let proposed = product.related(tx, field).await?.ids();
-    if proposed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut ids = env
-        .records("account.tax")?
-        .search(
-            tx,
-            &Domain::and([
-                Domain::condition("id", Operator::In, proposed)?,
-                Domain::condition("company_id", Operator::ParentOf, company)?,
-            ]),
-        )
+    let proposed = product
+        .with_context([("active_test", Value::Bool(false))])
+        .related(tx, field)
         .await?
         .ids();
+    let taxes = env.records("account.tax")?;
+    let in_company = Domain::condition("company_id", Operator::ParentOf, company)?;
+    let active = Domain::condition("active", Operator::Eq, true)?;
+    let no_visible_links = proposed.is_empty();
+    let mut ids = if no_visible_links {
+        Vec::new()
+    } else {
+        taxes
+            .search(
+                tx,
+                &Domain::and([
+                    Domain::condition("id", Operator::In, proposed)?,
+                    in_company.clone(),
+                    active.clone(),
+                ]),
+            )
+            .await?
+            .ids()
+    };
+    if ids.is_empty() {
+        let default = if sale {
+            "effective_account_sale_tax_id"
+        } else {
+            "effective_account_purchase_tax_id"
+        };
+        let Cell::Id(tax) = env
+            .records("res.company")?
+            .browse([company])?
+            .cell(tx, default)
+            .await?
+        else {
+            return Ok(Vec::new());
+        };
+        if no_visible_links {
+            // Record rules can hide every tax of a shared product. Only check whether
+            // links exist, never read a hidden tax. An empty selection stays untaxed.
+            let template = if product.spec().name == "product.template" {
+                product.int()?
+            } else {
+                product.related(tx, "product_tmpl_id").await?.int()?
+            };
+            let exists = if sale {
+                "SELECT 1 FROM product_taxes_rel WHERE prod_id=$1 LIMIT 1"
+            } else {
+                "SELECT 1 FROM product_supplier_taxes_rel WHERE prod_id=$1 LIMIT 1"
+            };
+            if tx.query(exists, &[&template]).await?.is_empty() {
+                return Ok(Vec::new());
+            }
+        }
+        ids = taxes
+            .search(
+                tx,
+                &Domain::and([
+                    Domain::condition("id", Operator::Eq, tax)?,
+                    in_company,
+                    active,
+                ]),
+            )
+            .await?
+            .ids();
+    }
     if !ids.is_empty()
         && let Some(partner) = partner
     {

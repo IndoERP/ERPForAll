@@ -353,39 +353,35 @@ pub(crate) async fn taxes_of(
     product: Option<i64>,
 ) -> Result<Vec<RecId>> {
     let company_env = env.with_company(head.company)?;
-    let proposed = match product {
-        Some(product) => ids_of(
-            &company_env
-                .records("product.product")?
-                .browse([product])?
-                .cell(tx, "taxes_id")
-                .await?,
-        ),
-        None => id_of(
-            &company_env
-                .records("res.company")?
-                .browse([head.company])?
-                .cell(tx, "account_sale_tax_id")
-                .await?,
-            "account_sale_tax_id",
-        )?
-        .into_iter()
-        .collect(),
+    let mut taxes = if let Some(product) = product {
+        let item = company_env.records("product.product")?.browse([product])?;
+        erp_addon_account::fpos::product_taxes(tx, &item, true, None)
+            .await?
+            .into_iter()
+            .map(RecId::get)
+            .collect::<Vec<_>>()
+    } else {
+        let field = "effective_account_sale_tax_id";
+        let company = company_env.records("res.company")?.browse([head.company])?;
+        let Some(tax) = id_of(&company.cell(tx, field).await?, field)? else {
+            return Ok(Vec::new());
+        };
+        company_env
+            .records("account.tax")?
+            .search(
+                tx,
+                &Domain::and([
+                    Domain::condition("id", Operator::Eq, tax)?,
+                    Domain::condition("company_id", Operator::ParentOf, head.company)?,
+                    Domain::condition("active", Operator::Eq, true)?,
+                ]),
+            )
+            .await?
+            .ids()
     };
-    if proposed.is_empty() {
+    if taxes.is_empty() {
         return Ok(Vec::new());
     }
-    let mut taxes = company_env
-        .records("account.tax")?
-        .search(
-            tx,
-            &Domain::and([
-                Domain::condition("id", Operator::In, proposed)?,
-                Domain::condition("company_id", Operator::ParentOf, head.company)?,
-            ]),
-        )
-        .await?
-        .ids();
     if let Some(position) = head.fiscal_position {
         taxes = company_env
             .records("account.fiscal.position")?
