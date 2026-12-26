@@ -539,6 +539,12 @@ fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
                 .body
                 .contains("https://erp.example.test/erp/mailing/c/")
         }));
+        // Mail programs offer the opt-out link that ends the recipient's own email.
+        for email in &sent {
+            let url = email.unsubscribe.as_deref().unwrap();
+            assert!(url.starts_with("https://erp.example.test/erp/mailing/u/"));
+            assert!(email.body.ends_with(&format!("Unsubscribe: {url}")));
+        }
         refused(
             world.press(author, campaign, "action_retry_failed").await,
             "no failed deliveries",

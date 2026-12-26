@@ -16,8 +16,17 @@ pub struct Envelope {
     pub subject: String,
     pub body: String,
     pub html: Option<String>,
+    /// Where one POST withdraws the recipient's consent; mail programs offer it as a button.
+    pub unsubscribe: Option<String>,
     pub message_id: String,
     pub attachments: Vec<OutgoingAttachment>,
+}
+
+/// What `_outgoing_email_prepare` of a source document adds to its email.
+#[derive(Default)]
+pub struct Prepared {
+    pub html: Option<String>,
+    pub unsubscribe: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -104,10 +113,10 @@ async fn reserve(tx: &mut Transaction, id: i64, job: &str) -> Result<Reservation
             refusal = "The source record is unavailable or the sender lost write access.";
             let source = env.records(&model)?.browse([record])?;
             source.check_access(tx, Operation::Write).await?;
-            let html = if tx.has_method(source.model_id(), "_outgoing_email_prepare") {
+            let prepared = if tx.has_method(source.model_id(), "_outgoing_email_prepare") {
                 refusal = "The source document no longer permits this delivery.";
                 source
-                    .call::<_, Option<String>>(
+                    .call::<_, Prepared>(
                         tx,
                         "_outgoing_email_prepare",
                         (
@@ -117,15 +126,15 @@ async fn reserve(tx: &mut Transaction, id: i64, job: &str) -> Result<Reservation
                     )
                     .await?
             } else {
-                None
+                Prepared::default()
             };
             refusal = "No outbound mail transport is installed on this server.";
             let transport = env.generation_attachment::<TransportService>()?;
             refusal = "Check neutralization, the SMTP profile and the company's sender address.";
-            Ok::<_, Error>((transport.0.prepare(tx, company).await?, html))
+            Ok::<_, Error>((transport.0.prepare(tx, company).await?, prepared))
         })
         .await;
-    let (relay, html) = match relay {
+    let (relay, prepared) = match relay {
         Ok(relay) => relay,
         Err(e) if e.retries_transaction() || e.kind() == erp_sdk::ErrorKind::Database => {
             return Err(e);
@@ -159,7 +168,8 @@ async fn reserve(tx: &mut Transaction, id: i64, job: &str) -> Result<Reservation
         recipient: r.try_get(1).map_err(|_| invalid_row())?,
         subject: r.try_get(2).map_err(|_| invalid_row())?,
         body: r.try_get(3).map_err(|_| invalid_row())?,
-        html,
+        html: prepared.html,
+        unsubscribe: prepared.unsubscribe,
         message_id: r.try_get(9).map_err(|_| invalid_row())?,
         attachments,
     };

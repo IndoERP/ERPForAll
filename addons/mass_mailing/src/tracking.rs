@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 use erp_addon_link_tracker::random_code;
+use erp_addon_mail::outgoing::Prepared;
 use std::collections::BTreeMap;
 
 #[model(name="mailing.trace",description="Campaign Delivery",inherit=[Thread],company_access=parent(edge="mailing_id"),
@@ -206,10 +207,16 @@ impl Trace {
         tx: &mut Transaction,
         recipient: String,
         body: String,
-    ) -> Result<Option<String>> {
+    ) -> Result<Prepared> {
         let company = company(this.env())?;
         let open = preflight(tx, this.as_records().int()?, &recipient, company).await?;
-        Ok(Some(html(&body, &origin(tx)?, &open)))
+        Ok(Prepared {
+            html: Some(html(&body, &origin(tx)?, &open)),
+            // Only the hash of the code is stored; the campaign ended the body with this link.
+            unsubscribe: body
+                .rsplit_once("\n\nUnsubscribe: ")
+                .map(|(_, url)| url.to_owned()),
+        })
     }
     #[method]
     async fn _outgoing_email_accepted(this: &RecordSet<Trace>, tx: &mut Transaction) -> Result<()> {
