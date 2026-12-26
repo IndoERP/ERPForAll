@@ -1124,6 +1124,18 @@ fn a_partly_approved_landed_cost_can_be_withdrawn_resubmitted_and_completed_late
         assert!(refused.to_string().contains("track inventory"), "{refused}");
         let doc = create(&mut tx, "stock.landed.cost", charge(&receipts[0])).await;
         let id = doc.int().unwrap();
+        let ahead = Date::from_days(today.days() + 1);
+        doc.write(&mut tx, RawVals::new().set_cell("date", Cell::Date(ahead)))
+            .await
+            .unwrap();
+        let refused = tx
+            .savepoint(async |tx| doc.call::<_, ()>(tx, "button_validate", ()).await)
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("still ahead"), "{refused}");
+        doc.write(&mut tx, RawVals::new().set_cell("date", Cell::Date(today)))
+            .await
+            .unwrap();
         doc.call::<_, ()>(&mut tx, "button_validate", ())
             .await
             .unwrap();

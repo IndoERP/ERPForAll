@@ -224,7 +224,9 @@ impl BillClearing {
                 "Reconcile each original clearing account separately.",
             ));
         }
-        let mut date = env.context_today()?.max(bills[0].try_get(4).map_err(db)?);
+        let mut date = crate::adjustment::today(tx, company)
+            .await?
+            .max(bills[0].try_get(4).map_err(db)?);
         let mut corrected = Decimal::ZERO;
         let mut drafts = Vec::new();
         for r in tx.query("SELECT a.id,a.state,v.amount FROM stock_cost_bill_variance v JOIN stock_cost_adjustment a ON a.id=v.adjustment_id WHERE v.company_id=$1 AND v.purchase_line_id=$2 AND a.state<>'superseded' ORDER BY a.id",&[&company,&po]).await?{
