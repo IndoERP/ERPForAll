@@ -578,7 +578,8 @@ pub(crate) async fn create_lines(
             vals.get("result_package_id").and_then(cell_id),
             &mut planned,
         )
-        .await?;
+        .await?
+        .unwrap_or(row.location_dest_id);
         vals.insert("location_dest_id".into(), Cell::Id(chosen));
     }
     let created = sup.call(tx, records, (vals_list,)).await?;

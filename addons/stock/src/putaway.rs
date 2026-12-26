@@ -354,13 +354,21 @@ pub(super) struct Placement {
     rule: Option<i64>,
 }
 
+fn no_room() -> Error {
+    Error::user(
+        "No eligible bin has capacity for this product and package. Split the line over several bins in Detailed Operations, make room in a bin, or select another destination.",
+    )
+}
+
+/// The place the putaway rules and storage categories give `load` arriving at `arriving`, or none
+/// when no eligible bin has room for all of it.
 pub(super) async fn resolve(
     tx: &mut Transaction,
     company: i64,
     arriving: i64,
     load: &Load,
     planned: &Planned,
-) -> Result<Placement> {
+) -> Result<Option<Placement>> {
     let kinds: Vec<i64> = load.containers.iter().filter_map(|p| p.kind).collect();
     let rules=tx.query(
        "SELECT r.id,r.location_out_id,r.storage_category_id,r.sublocation
@@ -417,22 +425,20 @@ pub(super) async fn resolve(
         for row in rows {
             let bin = row.try_get(0).map_err(db_err)?;
             if accepts(tx, company, bin, load, planned).await? {
-                return Ok(Placement {
+                return Ok(Some(Placement {
                     location: bin,
                     rule: Some(id),
-                });
+                }));
             }
         }
     }
     if matched || !accepts(tx, company, arriving, load, planned).await? {
-        return Err(Error::user(
-            "No eligible bin has capacity for this product and package. Review occupied bins or select another destination.",
-        ));
+        return Ok(None);
     }
-    Ok(Placement {
+    Ok(Some(Placement {
         location: arriving,
         rule: None,
-    })
+    }))
 }
 
 /// The locations of `destinations` where arriving goods get a suggested bin: those with an active
@@ -459,7 +465,8 @@ pub(super) async fn suggesting(
 }
 
 /// The bin for `quantity` of `product` arriving at `arriving`, noted in `planned` for the next
-/// line of the same call.
+/// line of the same call. None when no bin has room for all of it yet: the line then waits at
+/// `arriving`, and its bin is decided when the goods are there ([`complete`]).
 pub(super) async fn suggest(
     tx: &mut Transaction,
     company: i64,
@@ -468,12 +475,14 @@ pub(super) async fn suggest(
     quantity: Decimal,
     package: Option<i64>,
     planned: &mut Planned,
-) -> Result<i64> {
+) -> Result<Option<i64>> {
     let load = Load::read(tx, company, product, quantity, package, None).await?;
     let bin = resolve(tx, company, arriving, &load, planned)
         .await?
-        .location;
-    planned.entry((company, bin)).or_default().push(load);
+        .map(|placement| placement.location);
+    if let Some(bin) = bin {
+        planned.entry((company, bin)).or_default().push(load);
+    }
     Ok(bin)
 }
 
@@ -531,6 +540,7 @@ pub(super) async fn complete(records: &Records, tx: &mut Transaction, lines: &[i
         let chosen = if auto {
             resolve(tx, company, arriving, &load, &planned)
                 .await?
+                .ok_or_else(no_room)?
                 .location
         } else {
             if !accepts(tx, company, current, &load, &planned).await? {
@@ -723,7 +733,9 @@ impl PlacementPreview {
             }
         }
         let load = Load::read(tx, company, product, quantity, None, kind).await?;
-        let result = resolve(tx, company, arriving, &load, &Planned::new()).await?;
+        let result = resolve(tx, company, arriving, &load, &Planned::new())
+            .await?
+            .ok_or_else(no_room)?;
         r.env()
             .records("stock.location")?
             .browse([result.location])?

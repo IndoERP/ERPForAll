@@ -39,6 +39,8 @@ mod billing;
 
 #[path = "purchase_orders/pricing.rs"]
 mod pricing;
+#[path = "purchase_orders/receiving.rs"]
+mod receiving;
 #[path = "purchase_orders/replenish.rs"]
 mod replenish;
 #[path = "purchase_orders/returns.rs"]

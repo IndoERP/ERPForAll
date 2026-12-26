@@ -161,3 +161,93 @@ async fn automatic_putaway_uses_the_final_rule_and_keeps_the_manual_destination(
     assert_eq!(on_hand(&mut tx, f.p, bins[0], None).await, dec("3"));
     assert_eq!(on_hand(&mut tx, f.p, bins[1], None).await, dec("2"));
 }
+
+#[tokio::test]
+async fn more_goods_than_one_bin_holds_are_planned_first_and_split_at_the_door() {
+    let f = fixture().await;
+    let mut tx = f.h.begin().await.unwrap();
+    enable_locations(&mut tx).await;
+    let category = create(
+        &mut tx,
+        "stock.storage.category",
+        RawVals::new()
+            .set_cell("name", text("Pallet places"))
+            .set_cell("company_id", Cell::Id(f.company))
+            .set_cell("allow_new_product", text("mixed")),
+    )
+    .await;
+    create(
+        &mut tx,
+        "stock.storage.category.capacity",
+        RawVals::new()
+            .set_cell("storage_category_id", Cell::Id(category))
+            .set_cell("product_id", Cell::Id(f.p))
+            .set_cell("quantity", Cell::Decimal(dec("40"))),
+    )
+    .await;
+    let mut bins = Vec::new();
+    for name in ["Bin 1", "Bin 2", "Bin 3"] {
+        bins.push(
+            create(
+                &mut tx,
+                "stock.location",
+                RawVals::new()
+                    .set_cell("name", text(name))
+                    .set_cell("usage", text("internal"))
+                    .set_cell("location_id", Cell::Id(f.l))
+                    .set_cell("storage_category_id", Cell::Id(category)),
+            )
+            .await,
+        );
+    }
+    create(
+        &mut tx,
+        "stock.putaway.rule",
+        RawVals::new()
+            .set_cell("company_id", Cell::Id(f.company))
+            .set_cell("product_id", Cell::Id(f.p))
+            .set_cell("location_in_id", Cell::Id(f.l))
+            .set_cell("location_out_id", Cell::Id(f.l))
+            .set_cell("storage_category_id", Cell::Id(category))
+            .set_cell("sublocation", text("closest_location")),
+    )
+    .await;
+    // no bin takes 100: the receipt is planned at the warehouse location all the same
+    let (picking, mv) = f.ready_receipt(&mut tx, "100").await;
+    let planned: Vec<(i64, i64, bool)> = tx
+        .query(
+            "SELECT id, location_dest_id, auto_putaway FROM stock_move_line WHERE move_id = $1",
+            &[&mv],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    assert_eq!(planned.len(), 1);
+    assert_eq!((planned[0].1, planned[0].2), (f.l, true));
+    let error = f.validate(&mut tx, picking).await.unwrap_err();
+    user_error(&error, "Split the line over several bins");
+    f.write_lines(
+        &mut tx,
+        &[planned[0].0],
+        RawVals::new().set_cell("quantity", Cell::Decimal(dec("40"))),
+    )
+    .await
+    .unwrap();
+    // the open lines of one move differ by their bin
+    f.add_lines(
+        &mut tx,
+        vec![
+            line(mv, "40").set_cell("location_dest_id", Cell::Id(bins[1])),
+            line(mv, "20").set_cell("location_dest_id", Cell::Id(bins[2])),
+        ],
+    )
+    .await
+    .unwrap();
+    f.validate(&mut tx, picking).await.unwrap();
+    for (bin, quantity) in bins.into_iter().zip(["40", "40", "20"]) {
+        assert_eq!(on_hand(&mut tx, f.p, bin, None).await, dec(quantity));
+    }
+    assert_eq!(on_hand(&mut tx, f.p, f.l, None).await, Decimal::ZERO);
+}

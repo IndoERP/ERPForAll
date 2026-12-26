@@ -380,6 +380,7 @@ async fn redirect(
                 &mut planned,
             )
             .await?
+            .unwrap_or(destination)
         } else {
             destination
         };
