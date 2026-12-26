@@ -73,18 +73,15 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
       };
       return ok(currency === "IDR" ? [dineIn, { ...dineIn, id: 8, code: "TAKE", name: "Takeaway Sudirman" }] : [dineIn]);
     }
-    if (path.endsWith("/pos.session/search_read")) {
-      return ok([{
-        id: takeaway ? 32 : 31, name: takeaway ? "Takeaway morning" : "JKT-01 Shift Pagi", config_id: takeaway ? [8, "Takeaway Sudirman"] : [7, "Gerai Jakarta"],
-        company_id: [10, "PT Nusantara Kopi"], cashier_id: takeaway ? [6, "Dewi"] : [5, "Rina Wijaya"],
-        currency_id: [12, currency], state: "open",
-        starts_at: "2026-11-29 08:00:00", ends_at: "2026-11-29 17:00:00",
-        opening_cash: "200000", counted_cash: "0", expected_cash: "0",
-        cash_difference: "0", sales: "0", refunds: "0", closing_note: "", move_id: null,
-      }]);
+    if (path.endsWith("/pos.config/dining_shift_v1")) {
+      const away = (body["ids"] as number[])[0] === 8;
+      const id = away ? 32 : 31;
+      return ok({
+        session: { id, name: away ? "Takeaway morning" : "JKT-01 Shift Pagi", cashier_id: away ? [6, "Dewi"] : [5, "Rina Wijaya"], state: "open" },
+        catalog: body["known_session_id"] === id ? null : JAKARTA_CATALOG_FIXTURE,
+      });
     }
     if (path.endsWith("/res.currency/read")) return ok([{ symbol: currency === "USD" ? "$" : "Rp", position: "before" }]);
-    if (path.endsWith("/pos.session/catalog_v1")) return ok(JAKARTA_CATALOG_FIXTURE);
     if (path.endsWith("/pos.restaurant.floor/write")) {
       expect(body).toMatchObject({ ids: [1], context: {allowed_company_ids:[10]} });
       expect(body["vals"]).toMatchObject({table_ids: [[1,10,{seats:8}]]});
@@ -108,7 +105,7 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
     if (path.endsWith("/pos.restaurant.check/search_read")) {
       boardReads++;
       if (boardOffline) throw new TypeError("Offline");
-      if (filters?.some(f => f[0] === "session_id" && f[2] === 32)) return ok([]);
+      if (takeaway) return ok([]);
       return ok(lines.length > 0 || checkRev > 1 ? [checkRow()] : []);
     }
     if (path.endsWith("/pos.restaurant.check/read")) return ok([checkRow()]);
@@ -117,7 +114,6 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
       return ok({ check_id: 40, revision: 1 });
     }
     if (path.endsWith("/pos.restaurant.line/search_read")) return ok(lines);
-    if (path.endsWith("/pos.restaurant.line/read")) return ok([{ id: 41, check_id: [40, "Meja 01"] }]);
     if (path.endsWith("/pos.restaurant.ticket/search_read")) return ok(tickets);
 
     if (path.endsWith("/pos.restaurant.check/add_item_v1")) {
@@ -148,6 +144,7 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
       checkRev = 4;
       tickets = [{
         id: 701,
+        check_id: [40, "Meja 01"],
         line_id: [41, "Kelas Seduh Kopi"],
         station_id: [1, "Dapur Utama"],
         course: 1,
@@ -380,4 +377,193 @@ test.each(["IDR", "USD"])("Restaurant %s full lifecycle: table open, revision co
   expect(openMenuAction).toHaveBeenCalledExactlyOnceWith("point_of_sale.config_board_window");
   handle.dispose();
   expect(host.children.length).toBe(0);
+});
+
+type Row = Record<string, unknown>;
+type Answers = Record<string, (body: Row) => unknown>;
+
+/** A dining room with two stations and a server in memory, seen by Rina (5), who runs the shift, or by a waiter. */
+async function diningRoom(answers: Answers = {}, userId = 5) {
+  const host = document.createElement("main");
+  document.body.append(host);
+  const checks: Row[] = [];
+  const lines: Row[] = [];
+  const tickets: Row[] = [];
+  const calls: { path: string; body: Row }[] = [];
+  const [course] = JAKARTA_CATALOG_FIXTURE.products;
+  const catalog = { ...JAKARTA_CATALOG_FIXTURE, products: [
+    ...JAKARTA_CATALOG_FIXTURE.products,
+    { ...course, product_id: 61, name: "Mesin Espresso", barcode: "8990000000611", storable: true, tracking: "serial" },
+    { ...course, product_id: 62, name: "Paket Kantor", barcode: "8990000000628", bundle_unavailable: "Choose the contents." },
+  ] };
+  let shift: Row | null = { id: 31, name: "Shift Pagi", cashier_id: [5, "Rina Wijaya"], state: "open" };
+  const wanted = (body: Row, field: string) => (body["domain"] as unknown[][]).find(f => f[0] === field)?.[2];
+  const known: Answers = {
+    "pos.config/search_read": () => [{
+      id: 7, name: "Gerai Jakarta", code: "JKT-01", company_id: [10, "PT Nusantara Kopi"], currency_id: [12, "IDR"],
+      membership_program_id: null, cash_tolerance: "1000", shift_status: "Open", shift_cashier_id: [5, "Rina Wijaya"],
+      shift_sales: "0", shift_refunds: "0", last_variance: "0",
+    }],
+    "res.currency/read": () => [{ symbol: "Rp", position: "before" }],
+    "pos.config/dining_shift_v1": body => ({
+      session: shift, catalog: shift && body["known_session_id"] !== shift["id"] ? catalog : null,
+    }),
+    "pos.restaurant.floor/search_read": () => [{ id: 1, name: "Ruang Makan", config_id: [7, "Gerai Jakarta"], sequence: 10, table_layout: "" }],
+    "pos.restaurant.table/search_read": () => [
+      { id: 10, name: "Meja 01", floor_id: [1, "Ruang Makan"], seats: 4 },
+      { id: 11, name: "Meja 02", floor_id: [1, "Ruang Makan"], seats: 6 },
+    ],
+    "pos.restaurant.station/search_read": () => [
+      { id: 1, name: "Dapur Utama", config_id: [7, "Gerai Jakarta"] },
+      { id: 2, name: "Bar Minuman", config_id: [7, "Gerai Jakarta"] },
+    ],
+    "pos.restaurant.check/search_read": body => {
+      expect(wanted(body, "config_id")).toBe(7);
+      return checks.filter(c => c["state"] === "open" || c["state"] === "paid");
+    },
+    "pos.restaurant.check/read": body => checks.filter(c => c["id"] === (body["ids"] as number[])[0]),
+    "pos.restaurant.line/search_read": body => lines.filter(l => (l["check_id"] as unknown[])[0] === wanted(body, "check_id")),
+    "pos.restaurant.ticket/search_read": body =>
+      tickets.filter(tk => (wanted(body, "line_id.check_id") as unknown[]).includes((tk["check_id"] as unknown[])[0])),
+    ...answers,
+  };
+  const fetcher = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input).split("/").slice(-2).join("/");
+    const body = JSON.parse(String(init?.body ?? "{}")) as Row;
+    const answer = known[path];
+    if (!answer) throw new Error(`Unhandled Restaurant RPC ${path}`);
+    calls.push({ path, body });
+    return new Response(JSON.stringify(answer(body)), { headers: { "Content-Type": "application/json" } });
+  };
+  const tasks: Promise<unknown>[] = [];
+  const bridge = new MockDeviceBridge();
+  const env = {
+    host, panel: document.createElement("div"), controls: document.createElement("div"),
+    rpc: new RpcClient(fetcher, () => {}), companies: [{ id: 10, name: "PT Nusantara Kopi" }], userId, currentCompanyId: 10,
+    editorLocale: { lang: "en_US", tz: "Asia/Jakarta" },
+    action: { id: 2, name: "Restaurant & Kitchen", tag: "pos_restaurant.terminal", params: {} },
+    restored: null, run: (job: () => Promise<void>) => { tasks.push(job()); }, notice: vi.fn(), open: vi.fn(),
+  } as unknown as ClientActionEnvironment;
+  const flush = async () => {
+    await Promise.all(tasks.splice(0));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    await Promise.all(tasks.splice(0));
+  };
+  const room = {
+    host, checks, lines, tickets, calls, bridge, flush,
+    setShift(next: Row | null) { shift = next; },
+    async start() {
+      room.handle = await restaurantTerminal(env, { bridge, pollIntervalMs: 60_000 });
+      await flush();
+    },
+    handle: undefined as Awaited<ReturnType<typeof restaurantTerminal>> | undefined,
+    button(label: string, scope: ParentNode = host) {
+      const found = [...scope.querySelectorAll("button")].find(b => b.textContent?.includes(label));
+      expect(found, `button "${label}"`).toBeDefined();
+      return found!;
+    },
+    async press(label: string, scope?: ParentNode) { room.button(label, scope).click(); await flush(); },
+    async refresh() { document.dispatchEvent(new Event("visibilitychange")); await flush(); },
+    check(id: number, name: string, table: [number, string] | null, more: Row = {}) {
+      checks.push({
+        id, name, session_id: [31, "Shift Pagi"], config_id: [7, "Gerai Jakarta"], table_id: table,
+        service_mode: table ? "dine_in" : "takeaway", guests: 2, revision: 1, state: "open", order_id: null,
+        create_date: "2026-11-29 12:00:00", ...more,
+      });
+    },
+    line(id: number, check: [number, string], product: [number, string], station: [number, string], qty: string) {
+      lines.push({ id, check_id: check, product_id: product, station_id: station, course: 1, qty, note: "" });
+    },
+    ticket(id: number, line: Row, more: Row = {}) {
+      tickets.push({
+        id, check_id: line["check_id"], line_id: [line["id"], (line["product_id"] as unknown[])[1]], station_id: line["station_id"],
+        course: 1, qty: line["qty"], cancelled_qty: "0", note: "", state: "sent", create_date: "2026-11-29 12:05:00", ...more,
+      });
+    },
+  };
+  return room;
+}
+
+const kitchen: [number, string] = [1, "Dapur Utama"];
+const bar: [number, string] = [2, "Bar Minuman"];
+const rice: [number, string] = [47, "Nasi Goreng"];
+const noodles: [number, string] = [48, "Mie Goreng"];
+
+test("The kitchen sees the table and the remaining portions of every ticket and hears the first order", async () => {
+  const room = await diningRoom();
+  room.check(40, "Meja 01", [10, "Meja 01"]);
+  room.check(41, "Pak Budi", [11, "Meja 02"]);
+  room.check(42, "Takeaway #3", null);
+  await room.start();
+  await room.press("Kitchen Display");
+  const live = room.host.querySelector('[aria-live="polite"]')!;
+  expect(live.textContent).toBe("");
+
+  // The queue was empty until now, and still the first order is announced.
+  room.line(411, [40, "Meja 01"], rice, kitchen, "3");
+  room.line(412, [41, "Pak Budi"], noodles, kitchen, "1");
+  room.line(413, [42, "Takeaway #3"], noodles, bar, "2");
+  room.ticket(701, room.lines[0]!, { cancelled_qty: "1", note: "Pedas" });
+  room.ticket(702, room.lines[1]!);
+  room.ticket(703, room.lines[2]!);
+  await room.refresh();
+  expect(live.textContent).toBe("New kitchen tickets: 3");
+  expect([...room.host.querySelectorAll(".pos-kds-banner-title")].map(e => e.textContent))
+    .toEqual(["Meja 01", "Meja 02 · Pak Budi", "Takeaway #3"]);
+  const [first] = room.host.querySelectorAll(".pos-kds-card");
+  expect(first!.querySelector(".pos-kds-item")?.textContent).toBe("2 × Nasi Goreng");
+  expect(first!.textContent).toContain("Cancelled: 1");
+
+  room.handle!.dispose();
+});
+
+test("A waiter serves on a colleague's shift but leaves the payment to her", async () => {
+  const room = await diningRoom({
+    "pos.session/open_check_v1": body => {
+      room.check(43, "Takeaway #1", null);
+      expect(body).toMatchObject({ ids: [31], name: "", table_id: null });
+      return { check_id: 43, revision: 1 };
+    },
+  }, 6);
+  await room.start();
+  expect(room.host.textContent).toContain("Rina Wijaya");
+  await room.press("New Takeaway");
+  expect(room.host.querySelector(".pos-check-pane h2")?.textContent).toBe("Takeaway #1");
+  const menu = [...room.host.querySelectorAll(".pos-product-name")].map(name => name.textContent);
+  expect(menu).toEqual(JAKARTA_CATALOG_FIXTURE.products.map(product => product.name));
+  room.line(431, [43, "Takeaway #1"], rice, kitchen, "1");
+  await room.refresh();
+  expect(room.button("Split & Pay").disabled).toBe(true);
+  expect(room.host.textContent).toContain("Only Rina Wijaya or a retail manager takes payments");
+  await room.press("Floor Plan");
+  expect(room.host.textContent).not.toContain("Hand over checks");
+  room.handle!.dispose();
+});
+
+test("Open checks go to the next shift, and the kitchen keeps seeing them", async () => {
+  const room = await diningRoom({
+    "pos.session/handover_shifts_v1": () => [{ id: 32, name: "Shift Sore", cashier: "Budi", starts_at: "2026-11-29 08:00:00" }],
+    "pos.session/hand_over_checks_v1": body => {
+      expect(body).toMatchObject({ ids: [31], target_session_id: 32 });
+      room.checks[0]!["session_id"] = [32, "Shift Sore"];
+      return 1;
+    },
+  });
+  room.check(40, "Meja 01", [10, "Meja 01"]);
+  room.line(411, [40, "Meja 01"], rice, kitchen, "1");
+  room.ticket(701, room.lines[0]!);
+  await room.start();
+  await room.press("Hand over checks");
+  expect(room.host.querySelector("option")?.textContent).toBe("Shift Sore · Budi · 2026-11-29 15:00");
+  room.button("Hand over", room.host.querySelector(".pos-alert")!).click();
+  await room.flush();
+  expect(room.host.textContent).toContain("Checks handed over: 1.");
+  expect(room.host.textContent).not.toContain("Hand over checks");
+
+  room.setShift(null);
+  await room.refresh();
+  expect(room.host.textContent).toContain("Open a POS shift first");
+  await room.press("Kitchen Display");
+  expect(room.host.querySelector(".pos-kds-item")?.textContent).toBe("1 × Nasi Goreng");
+  room.handle!.dispose();
 });

@@ -3029,7 +3029,7 @@ export async function terminal(
         closeCard.append(el("div", t("Local queue pending: {count}", { count: queueDiag.pendingCount }), "pos-alert pos-alert-warn"));
       }
       if (openRestaurantChecks > 0) {
-        closeCard.append(el("div", t("{count} open/unserved restaurant check(s) must be settled or served before closing.", { count: openRestaurantChecks }), "pos-alert pos-alert-warn"));
+        closeCard.append(el("div", t("{count} restaurant checks are open or not served yet. Finish them, or hand them over to the next shift in Floor & Kitchen.", { count: openRestaurantChecks }), "pos-alert pos-alert-warn"));
       }
 
       if (activeSession.state === "open") {
