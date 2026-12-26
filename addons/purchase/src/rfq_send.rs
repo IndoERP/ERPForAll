@@ -4,10 +4,12 @@
 
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::json;
-use erp_sdk::{Operation, ValueMap};
+use erp_sdk::{Operation, Records, ValueMap};
 
 use crate::line::PurchaseOrderLine;
 use crate::order::{PurchaseOrder, strip_default_context};
+
+const NO_MAIL: &str = "Vendors are emailed through the Mail application, which is not installed. Ask an administrator to install it.";
 
 fn db(err: impl std::fmt::Display) -> Error {
     Error::db(format!("Purchase RFQ action query failed: {err}"))
@@ -125,27 +127,36 @@ impl PurchaseRfqSend {
                     }
                 }
             }
-            if names.iter().any(|n| n == "subject") && !values.contains_key("subject") {
-                values.insert(
-                    "subject".into(),
-                    Value::Str(Arc::from(format!("Request for Quotation {oname}"))),
-                );
-            }
-            if names.iter().any(|n| n == "body") && !values.contains_key("body") {
-                let total =
-                    erp_addon_base::money_text(tx, &order, "amount_total", Some("en_US")).await?;
-                values.insert(
-                    "body".into(),
-                    Value::Str(Arc::from(format!(
-                        "Hello,\n\nPlease find attached our Request for Quotation {oname} (estimated total: {total}). Kindly reply with your best pricing and delivery schedule.\n\nBest regards,"
-                    ))),
-                );
+            let (document, request) =
+                if order.cell(tx, "state").await? == Cell::Str("purchase".into()) {
+                    ("Purchase Order", "confirm the order and its delivery date")
+                } else {
+                    (
+                        "Request for Quotation",
+                        "reply with your best pricing and delivery schedule",
+                    )
+                };
+            // our own estimate stays out of the text: the vendor is asked for a price
+            for (field, text) in [
+                ("subject", format!("{document} {oname}")),
+                (
+                    "body",
+                    format!(
+                        "Hello,\n\nPlease find attached our {document} {oname}. Kindly {request}.\n\nBest regards,"
+                    ),
+                ),
+            ] {
+                if names.iter().any(|n| n == field) {
+                    values
+                        .entry(field.to_owned())
+                        .or_insert(Value::Str(text.into()));
+                }
             }
         }
         Ok(values)
     }
 
-    /// Marks draft RFQs as Sent, logs the RFQ communication, and notifies the caller.
+    /// Emails the document to the vendor and marks a draft RFQ as Sent, both or neither.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_send_rfq(
@@ -202,6 +213,7 @@ impl PurchaseRfqSend {
                     tx,
                     "_on_rfq_emailed",
                     (
+                        wizard.as_records().clone(),
                         email_to.trim().to_owned(),
                         subject.trim().to_owned(),
                         body.to_string(),
@@ -216,7 +228,7 @@ impl PurchaseRfqSend {
             "type": "ir.actions.client",
             "tag": "display_notification",
             "params": {
-                "message": format!("RFQ logged for {}.", email_to.trim()),
+                "message": format!("Email queued for {}.", email_to.trim()),
                 "type": "success",
                 "next": {"type": "ir.actions.act_window_close"},
             },
@@ -392,17 +404,27 @@ impl PurchaseAlternativeWizard {
 
 #[methods(PurchaseOrder, addon = "purchase")]
 impl PurchaseOrder {
-    /// Extension hook invoked after an RFQ is emailed (bridges such as `purchase_mail` override
-    /// this to post to chatter).
+    /// Sends the document of one order to its vendor; `wizard` is the approved draft. The
+    /// `purchase_mail` bridge does it. Without it nothing can be sent, so the step is refused.
     #[method]
     async fn _on_rfq_emailed(
         _this: &RecordSet<PurchaseOrder>,
         _tx: &mut Transaction,
+        _wizard: Records,
         _email_to: String,
         _subject: String,
         _body: String,
     ) -> Result<()> {
-        Ok(())
+        Err(Error::user(NO_MAIL))
+    }
+
+    /// Sends the receipt reminder of one confirmed order to its vendor, as [`Self::_on_rfq_emailed`].
+    #[method]
+    async fn _on_receipt_reminder(
+        _this: &RecordSet<PurchaseOrder>,
+        _tx: &mut Transaction,
+    ) -> Result<()> {
+        Err(Error::user(NO_MAIL))
     }
 
     /// Counts sibling alternative RFQs sharing `rfq_group_key` that are visible to the caller.
@@ -455,7 +477,7 @@ impl PurchaseOrder {
         Ok(())
     }
 
-    /// Opens the Send RFQ by Email modal wizard.
+    /// Opens the Send by Email dialog of a request for quotation or a purchase order.
     #[method]
     #[rpc(effect = read)]
     pub async fn action_open_rfq_send(
@@ -467,7 +489,7 @@ impl PurchaseOrder {
         let oid = rec.as_records().ids()[0];
         Ok(Value::Json(Arc::new(json!({
             "type": "ir.actions.act_window",
-            "name": "Send RFQ by Email",
+            "name": "Send by Email",
             "res_model": "purchase.rfq.send",
             "target": "new",
             "views": [[false, "form"]],
@@ -475,7 +497,8 @@ impl PurchaseOrder {
         }))))
     }
 
-    /// Marks the vendor receipt reminder as logged for a confirmed purchase order.
+    /// Reminds the vendor of a confirmed purchase order once, and says so on the order only when
+    /// the reminder was queued.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_send_receipt_reminder(
@@ -484,27 +507,38 @@ impl PurchaseOrder {
     ) -> Result<Value> {
         let rec = this.ensure_one()?;
         rec.as_records().check_access(tx, Operation::Write).await?;
-        tx.flush().await?;
-        rec.as_records().lock_for_update(tx, true).await?;
-        let state = rec.get(tx, PurchaseOrder::STATE).await?;
-        if state.as_deref() != Some("purchase") {
-            return Err(Error::user(
-                "Receipt reminders can only be logged for confirmed purchase orders.",
-            ));
-        }
-        rec.as_records()
-            .write_base(
-                tx,
-                RawVals::new()
-                    .set_cell("receipt_reminder_email", Cell::Bool(true))
-                    .set_cell("mail_reminder_confirmed", Cell::Bool(true)),
-            )
-            .await?;
+        tx.savepoint(async |tx| {
+            tx.flush().await?;
+            rec.as_records().lock_for_update(tx, true).await?;
+            let state = rec.get(tx, PurchaseOrder::STATE).await?;
+            if state.as_deref() != Some("purchase") {
+                return Err(Error::user(
+                    "Receipt reminders can only be sent for confirmed purchase orders.",
+                ));
+            }
+            if rec.get(tx, PurchaseOrder::MAIL_REMINDER_CONFIRMED).await? {
+                return Err(Error::user(
+                    "The vendor was already reminded about this purchase order.",
+                ));
+            }
+            rec.as_records()
+                .write_base(
+                    tx,
+                    RawVals::new()
+                        .set_cell("receipt_reminder_email", Cell::Bool(true))
+                        .set_cell("mail_reminder_confirmed", Cell::Bool(true)),
+                )
+                .await?;
+            rec.as_records()
+                .call::<_, ()>(tx, "_on_receipt_reminder", ())
+                .await
+        })
+        .await?;
         Ok(Value::Json(Arc::new(json!({
             "type": "ir.actions.client",
             "tag": "display_notification",
             "params": {
-                "message": "Receipt reminder logged for vendor.",
+                "message": "Receipt reminder queued for the vendor.",
                 "type": "success",
             },
         }))))
