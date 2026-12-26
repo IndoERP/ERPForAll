@@ -508,6 +508,15 @@ impl PurchaseOrderLine {
         onchange_line_qty_uom(tx, this.as_records()).await
     }
 
+    /// Takes the discount that the save gives a price typed under a new vendor or deadline.
+    #[onchange("price_unit")]
+    async fn _onchange_price_unit(
+        this: &RecordSet<PurchaseOrderLine>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        onchange_line_price(tx, this.as_records()).await
+    }
+
     /// Refreshes line subtotal, tax and total when price, discount or taxes change.
     #[onchange("price_unit", "discount", "tax_ids")]
     async fn _onchange_amounts(
@@ -1361,6 +1370,13 @@ async fn price_cells(tx: &mut Transaction, line: &Records) -> Result<RawVals> {
         vals.insert(field.into(), line.cell(tx, field).await?);
     }
     Ok(vals)
+}
+
+/// Whether the saved `line` was priced from a vendor price other than `row`.
+async fn other_row(tx: &mut Transaction, line: &Records, row: Option<i64>) -> Result<bool> {
+    let former = line.cell(tx, "selected_seller_id").await?;
+    let former = id_of(Some(&former), "selected_seller_id")?;
+    Ok(former.is_some() && former != row)
 }
 
 /// Whether a person set the arrival date of a saved `line`: it is not the one that the `former`
@@ -2356,6 +2372,38 @@ async fn onchange_line_qty_uom(tx: &mut Transaction, line: &Records) -> Result<O
     }
     preview_line_amounts(tx, line, &head).await?;
     Ok(OnchangeResult::none())
+}
+
+/// A price typed after a new vendor, currency or deadline is saved as one typed before it: with
+/// the discount the saved line had, or none when that came with another vendor price.
+async fn onchange_line_price(tx: &mut Transaction, line: &Records) -> Result<OnchangeResult> {
+    let saved = line.origin();
+    let order = line.related(tx, "order_id").await?;
+    if !saved.is_empty()
+        && hand_priced(tx, line).await?
+        && let Some(head) = head_for_onchange(tx, line.env(), &order).await?
+        && let former = saved.related(tx, "order_id").await?
+        && let Some(former) = head_for_onchange(tx, line.env(), &former).await?
+        && (former.partner, former.currency, former.date_order)
+            != (head.partner, head.currency, head.date_order)
+        && let Some(product) = id_of(Some(&line.cell(tx, "product_id").await?), "product_id")?
+        && let Some(unit) = id_of(Some(&line.cell(tx, "uom_id").await?), "uom_id")?
+    {
+        let quantity = amount(&line.cell(tx, "product_qty").await?, "product_qty")?;
+        let (_, listed, row, _) = price_of(tx, line.env(), &head, product, quantity, unit).await?;
+        // another discount than the listed one was typed too
+        if amount(&line.cell(tx, "discount").await?, "discount")? == listed {
+            let net = former.partner != head.partner || other_row(tx, &saved, row).await?;
+            let discount = if net {
+                Cell::Decimal(Decimal::ZERO)
+            } else {
+                saved.cell(tx, "discount").await?
+            };
+            line.write_base(tx, RawVals::new().set_cell("discount", discount))
+                .await?;
+        }
+    }
+    onchange_line_amounts(tx, line).await
 }
 
 async fn onchange_line_amounts(tx: &mut Transaction, line: &Records) -> Result<OnchangeResult> {

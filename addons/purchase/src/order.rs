@@ -15,7 +15,8 @@ use erp_sdk::{CompanyId, Operation, ValueMap};
 
 use crate::MANAGER_GROUP;
 use crate::line::{
-    HeadChange, amount, in_company_currency, orders_without_product, reprice_orders, resync_orders,
+    HeadChange, amount, in_company_currency, orders_without_product, price_given, reprice_orders,
+    resync_orders,
 };
 use crate::settings::OrderPolicy;
 
@@ -614,8 +615,14 @@ impl PurchaseOrder {
             let mut changed = BTreeMap::new();
             for (id, [partner, currency, deadline]) in &after {
                 let [was_partner, was_currency, was_deadline] = &before[id];
-                let former = match (id_cell(Some(was_partner), "partner_id")?, was_deadline) {
-                    (Some(partner), Cell::DateTime(at)) => Some((partner, *at)),
+                let former = match (
+                    id_cell(Some(was_partner), "partner_id")?,
+                    id_cell(Some(was_currency), "currency_id")?,
+                    was_deadline,
+                ) {
+                    (Some(partner), Some(currency), Cell::DateTime(at)) => {
+                        Some((partner, currency, *at))
+                    }
                     _ => None,
                 };
                 let change = HeadChange {
@@ -627,7 +634,15 @@ impl PurchaseOrder {
                     changed.insert(*id, change);
                 }
             }
-            reprice_orders(tx, &env, &changed).await?;
+            let mut typed = BTreeSet::new();
+            for command in lines.iter().flatten() {
+                if let Command::Update(id, vals) = command
+                    && price_given(vals)?
+                {
+                    typed.extend(id.as_real().map(|id| id.get()));
+                }
+            }
+            reprice_orders(tx, &env, &changed, &typed).await?;
             if let Some(lines) = lines {
                 let vals = RawVals::new().set_commands("order_line", lines);
                 this.as_records().write_base(tx, vals).await?;
