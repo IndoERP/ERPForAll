@@ -54,8 +54,8 @@
         <header>
           <button name="action_start" type="object" string="Start Schedule" class="btn-primary" invisible="state != 'draft'"/>
           <button name="action_post_next_entry" type="object" string="Post Next Period" class="btn-primary" invisible="state != 'running'"/>
-          <button name="action_reset_draft" type="object" string="Reset to Draft" invisible="state != 'running' or posted_periods or deferral_move_id or issued_schedule"/>
-          <button name="action_stop" type="object" string="Stop Schedule" invisible="state != 'running' or issued_schedule or (not posted_periods and not deferral_move_id)" confirm="Stop this schedule? A recurring entry posts nothing more. A deferral recognizes its whole remaining amount in one last period dated today."/>
+          <button name="action_reset_draft" type="object" string="Reset to Draft" invisible="state != 'running' or posted_periods or deferral_move_id or adopted"/>
+          <button name="action_stop" type="object" string="Stop Schedule" invisible="state != 'running' or adopted or (not posted_periods and not deferral_move_id)" confirm="Stop this schedule? A recurring entry posts nothing more. A deferral recognizes its whole remaining amount in one last period dated today."/>
           <field name="state" widget="statusbar" statusbar_visible="draft,running,done,disabled"/>
         </header>
         <sheet>
@@ -84,7 +84,7 @@
               <field name="origin_move_id" readonly="1" invisible="not origin_move_id"/>
               <field name="origin_line_id" readonly="1" invisible="not origin_line_id"/>
               <field name="deferral_move_id" readonly="1" invisible="not deferral_move_id"/>
-              <field name="issued_schedule" invisible="1"/>
+              <field name="adopted" invisible="1"/>
               <field name="currency_id" readonly="1"/>
               <field name="company_id" readonly="1"/>
             </group>

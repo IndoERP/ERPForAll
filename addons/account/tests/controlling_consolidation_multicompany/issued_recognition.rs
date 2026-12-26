@@ -109,7 +109,11 @@ async fn issued_recognition_adopts_irregular_journals_and_reuses_reserved_period
         .call::<_, ()>(&mut tx, method, args("open", periods))
         .await
         .unwrap();
-    // its journals were issued elsewhere, so it is not stopped here
+    // its journals were issued elsewhere, so it is not stopped here and its form hides the buttons
+    assert_eq!(
+        schedule.cell(&mut tx, "adopted").await.unwrap(),
+        Cell::Bool(true)
+    );
     let stopped = tx
         .savepoint(async |tx| schedule.call::<_, ()>(tx, "action_stop", ()).await)
         .await
