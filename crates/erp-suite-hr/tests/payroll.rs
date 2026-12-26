@@ -136,6 +136,7 @@ async fn check() {
         ("hr_employee_version", "wage", "numeric", true),
         ("hr_employee", "bank_account_number", "varchar", true),
         ("hr_employee", "bank_name", "varchar", false),
+        ("hr_payroll_bank_file", "total", "numeric", true),
     ] {
         let stored: String = client
             .query_one(
