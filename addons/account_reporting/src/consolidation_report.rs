@@ -277,9 +277,6 @@ impl LevelCols {
     fn consolidated(&self) -> Decimal {
         self.translated + self.elimination + self.adj_nci
     }
-    fn is_zero(&self) -> bool {
-        self.translated.is_zero() && self.elimination.is_zero() && self.adj_nci.is_zero()
-    }
     fn add_signed(&mut self, level: &str, signed_amount: Decimal, sign: Decimal) -> Result<()> {
         let v = signed_amount * sign;
         match level {
@@ -626,9 +623,6 @@ mod bs {
                     for (&fs_id, (code, name, section, seq)) in &fs_meta {
                         if sections.contains(&section.as_str()) {
                             let cols = totals.get(&fs_id).copied().unwrap_or_default();
-                            if options.hide_zero && cols.is_zero() {
-                                continue;
-                            }
                             sec_sum.add(cols);
                             items.push((*seq, code.clone(), fs_id, format!("{code} {name}"), cols));
                         }
@@ -664,9 +658,7 @@ mod bs {
                         line.unfoldable = true;
                         out.push(line);
                     }
-                    if sec_code == "SEC_EQUITY"
-                        && (!options.hide_zero || !current_earnings.is_zero())
-                    {
+                    if sec_code == "SEC_EQUITY" {
                         out.push(Line::new(
                             root.child(Segment::line("CURR_EARNINGS")),
                             "Current-Year Earnings (Attributable to Parent)",
@@ -772,9 +764,6 @@ mod pl {
                     for (&fs_id, (code, name, section, seq)) in &fs_meta {
                         if sections.contains(&section.as_str()) {
                             let cols = totals.get(&fs_id).copied().unwrap_or_default();
-                            if options.hide_zero && cols.is_zero() {
-                                continue;
-                            }
                             sec_sum.add(cols);
                             items.push((*seq, code.clone(), fs_id, format!("{code} {name}"), cols));
                         }
@@ -1055,10 +1044,6 @@ mod ic {
 
                 for ((key_prefix, kind, a, b), (mag_a, mag_b)) in pairs {
                     let variance = (mag_a - mag_b).round_dp(run.scale);
-                    if options.hide_zero && mag_a.is_zero() && mag_b.is_zero() && variance.is_zero()
-                    {
-                        continue;
-                    }
                     tot_a += mag_a;
                     tot_b += mag_b;
                     tot_var += variance;

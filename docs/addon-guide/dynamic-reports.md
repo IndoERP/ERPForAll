@@ -30,6 +30,9 @@ A native provider that applies the resolved search to its result can declare
 PDF and XLSX exports use the provider's results and still apply hide-zero. Providers without the
 capability keep display-label filtering.
 
+Return the lines whose values are all zero, whatever `hide_zero` says. The screen and the export hide them, so
+showing them again needs no new answer.
+
 <a id="declared-by-data"></a>
 ## A report declared by data
 

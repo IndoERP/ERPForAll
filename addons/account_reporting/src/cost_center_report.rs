@@ -389,7 +389,7 @@ impl ReportProvider for CostCenterReport {
                     && m.secondary.is_zero()
                     && m.committed.is_zero()
                     && m.budget.is_zero();
-                if zero && (options.hide_zero || !center.active) {
+                if zero && !center.active {
                     continue;
                 }
                 if out.len() >= limit {

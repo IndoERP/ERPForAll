@@ -13,6 +13,8 @@
 )]
 #[path = "support/accounting.rs"]
 mod accounting;
+#[path = "support/workbook.rs"]
+mod workbook;
 
 use accounting::*;
 use erp_addon_reporting::line::{LineId, Segment};
@@ -867,6 +869,42 @@ async fn trial_balance() {
         error.message(),
         "Accounting access is required to view this financial report."
     );
+    drop(tx);
+
+    // An account whose balances are all zero although it was used: hide zero is a choice of the
+    // screen and of the file, the answer keeps the line, so Show zero lines brings it back.
+    let mut tx = f.orm.begin(SUPERUSER_ID).await.unwrap();
+    trial_entry(&mut tx, &f, b.other_receivable, bank, "2", d(2023, 12, 31)).await;
+    trial_entry(&mut tx, &f, b.other_receivable, bank, "-2", d(2023, 12, 31)).await;
+    tx.commit().await.unwrap();
+    let mut tx = f.orm.begin(f.reader).await.unwrap();
+    let env = tx.env();
+    let settled =
+        group_line(report, "account_id", "account.account", b.other_receivable).to_string();
+    for hide_zero in [true, false] {
+        let mut options = options.clone();
+        options["hide_zero"] = json!(hide_zero);
+        let shown = runtime::report_lines(&env, &mut tx, &options)
+            .await
+            .unwrap();
+        let (rows, _) = split_total(shown["lines"].as_array().unwrap(), report);
+        assert_eq!(rows.len(), 6);
+        let row = rows.iter().find(|row| line_id(row) == settled).unwrap();
+        assert!(cell_values(row).iter().all(|value| value.is_zero()));
+        let body = json!({"report": report, "options": options, "format": "xlsx"});
+        let book = erp_addon_reporting::export::prepare(&mut tx, body.to_string().as_bytes())
+            .await
+            .unwrap()
+            .xlsx()
+            .unwrap();
+        let cells = workbook::sheet_cells(&book.bytes, "xl/worksheets/sheet1.xml");
+        let names = workbook::first_column(&cells, 3);
+        assert_eq!(
+            names.iter().any(|name| row["name"] == name.as_str()),
+            !hide_zero,
+            "{names:?}"
+        );
+    }
     drop(tx);
 
     // A source-row restriction can make visible books unbalanced; never bypass it to force totals.

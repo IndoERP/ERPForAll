@@ -270,24 +270,13 @@ async fn render_lines(
 
     for aid in ids {
         let mut group_vals = Vec::with_capacity(per_group.len());
-        let mut all_zero = true;
         for (gi, map) in per_group.iter().enumerate() {
             let amt = map.get(&aid).copied().unwrap_or_default();
-            if !amt.opening.is_zero()
-                || !amt.debit.is_zero()
-                || !amt.credit.is_zero()
-                || !amt.closing.is_zero()
-            {
-                all_zero = false;
-            }
             totals[gi].opening += amt.opening;
             totals[gi].debit += amt.debit;
             totals[gi].credit += amt.credit;
             totals[gi].closing += amt.closing;
             group_vals.push(amt);
-        }
-        if all_zero && options.hide_zero {
-            continue;
         }
         let code = codes.get(&aid).cloned().unwrap_or_default();
         let raw_name = names

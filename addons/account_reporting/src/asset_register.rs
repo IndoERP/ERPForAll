@@ -486,14 +486,6 @@ impl ReportProvider for AssetRegisterReport {
             let root = LineId::root(report.id);
             let mut out = Vec::new();
             for (cat_id, totals) in by_cat {
-                if options.hide_zero
-                    && totals.gross.is_zero()
-                    && totals.settled.is_zero()
-                    && totals.depreciation.is_zero()
-                    && totals.nbv.is_zero()
-                {
-                    continue;
-                }
                 let (label, seg_val) = match cat_id {
                     Some(cid) => (
                         cat_names

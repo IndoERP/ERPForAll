@@ -222,14 +222,6 @@ impl BudgetMetrics {
                 .round_dp(2)
         }
     }
-    fn is_zero(&self) -> bool {
-        self.original.is_zero()
-            && self.revision.is_zero()
-            && self.released.is_zero()
-            && self.reserved.is_zero()
-            && self.committed.is_zero()
-            && self.actual.is_zero()
-    }
 }
 
 fn build_cells(
@@ -483,9 +475,6 @@ impl ReportProvider for BudgetAvcReport {
                 // A visible budget can legitimately have zero lines in this window.
                 let mut m = by_budget.remove(&bid).unwrap_or_default();
                 m.is_revenue = btype == "revenue";
-                if options.hide_zero && m.is_zero() {
-                    continue;
-                }
                 grand.original += m.original;
                 grand.revision += m.revision;
                 grand.released += m.released;
@@ -893,13 +882,6 @@ mod budget_avc_tests {
                 }
             );
         }
-        assert!(
-            !BudgetMetrics {
-                reserved: Decimal::ONE,
-                ..Default::default()
-            }
-            .is_zero()
-        );
     }
 
     #[test]
