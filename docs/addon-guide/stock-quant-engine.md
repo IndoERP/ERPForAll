@@ -312,9 +312,11 @@ A `write` of the transfer's source, destination, operation type, contact or sche
 moves that still hold the old value (`addons/stock/src/header_follow.rs`). A move with its own value keeps it, except
 that no move is due before its transfer. Lines follow: stock reserved outside the new source is released and reserved
 again below it in one engine call, and arriving lines take the new destination or its putaway bin, unless they
-already point inside it. The write is refused, with nothing changed, when goods were already picked from the old
+already point inside it. Lines of one move that end up at the same place are joined, because two open lines of a move
+never have the same key. The write is refused, with nothing changed, when goods were already picked from the old
 source, when the transfer is a step of a warehouse route or a backorder, and when another open transfer is linked
-through the old location and the new one is not inside it.
+to it and would not fit any more: a new source must contain the place where the earlier transfer brings the goods, and
+a new destination must be inside the place where the next transfer picks them up.
 
 <a id="validation"></a>
 ## Validation

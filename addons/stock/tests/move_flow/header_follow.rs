@@ -220,6 +220,99 @@ async fn a_receipt_arrives_at_its_new_destination_and_keeps_bins_inside_it() {
     assert_eq!(balance(&mut tx, f.p, f.l).await.0, Decimal::ZERO);
 }
 
+/// A location below `parent`.
+async fn below(tx: &mut Transaction, parent: i64, name: &str, usage: &str) -> i64 {
+    create(
+        tx,
+        "stock.location",
+        RawVals::new()
+            .set_cell("name", text(name))
+            .set_cell("usage", text(usage))
+            .set_cell("location_id", Cell::Id(parent)),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn split_lines_that_meet_at_the_new_place_become_one_line() {
+    let f = fixture().await;
+    let mut tx = f.h.begin().await.unwrap();
+    let hall = location(&mut tx, "Hall B", "internal").await;
+    let import = location(&mut tx, "Import vendors", "supplier").await;
+    let dock = below(&mut tx, f.vendor, "Dock", "supplier").await;
+    let first = below(&mut tx, f.l, "Bin 1", "internal").await;
+    let second = below(&mut tx, f.l, "Bin 2", "internal").await;
+    let picking = f.picking(&mut tx, f.receipt_type, f.vendor, f.l).await;
+    let mv = f
+        .move_in(&mut tx, Some(picking), f.p, f.vendor, f.l, "100")
+        .await;
+    let lines = f
+        .add_lines(
+            &mut tx,
+            vec![
+                line(mv, "40").set_cell("location_dest_id", Cell::Id(first)),
+                line(mv, "35").set_cell("location_dest_id", Cell::Id(second)),
+                line(mv, "25")
+                    .set_cell("location_id", Cell::Id(dock))
+                    .set_cell("location_dest_id", Cell::Id(second)),
+            ],
+        )
+        .await
+        .unwrap();
+    header(&f, &mut tx, picking, "location_id", Cell::Id(import))
+        .await
+        .unwrap();
+    assert_eq!(
+        routes(&mut tx, mv).await,
+        vec![(dec("40"), import, first), (dec("60"), import, second)]
+    );
+    // a row edited in the same save could be one that is joined
+    let mut vals = RawVals::new().set_cell("location_dest_id", Cell::Id(hall));
+    vals.insert_commands(
+        "move_line_ids".into(),
+        vec![erp_sdk::Command::Update(
+            RecId::from_real(lines[1]).unwrap(),
+            RawVals::new().set_cell("quantity", Cell::Decimal(dec("50"))),
+        )],
+    );
+    let error = f
+        .write_as(&mut tx, "stock.picking", &[picking], vals, false)
+        .await
+        .unwrap_err();
+    user_error(&error, "Save the new location first");
+    header(&f, &mut tx, picking, "location_dest_id", Cell::Id(hall))
+        .await
+        .unwrap();
+    assert_eq!(routes(&mut tx, mv).await, vec![(dec("100"), import, hall)]);
+    let row = move_row(&mut tx, mv).await;
+    assert_eq!((row.0, row.1), (dec("100"), dec("100")));
+    f.validate(&mut tx, picking).await.unwrap();
+    assert_eq!(balance(&mut tx, f.p, hall).await.0, dec("100"));
+
+    // goods reserved in the warehouse stay reserved once
+    f.stock(&mut tx, f.p, "10").await;
+    let old = location(&mut tx, "Old store", "internal").await;
+    let shelf = below(&mut tx, old, "Shelf", "internal").await;
+    let transfer = f.picking(&mut tx, f.delivery_type, f.l, old).await;
+    let inner = f
+        .move_in(&mut tx, Some(transfer), f.p, f.l, old, "10")
+        .await;
+    f.add_lines(
+        &mut tx,
+        vec![
+            line(inner, "4"),
+            line(inner, "6").set_cell("location_dest_id", Cell::Id(shelf)),
+        ],
+    )
+    .await
+    .unwrap();
+    header(&f, &mut tx, transfer, "location_dest_id", Cell::Id(hall))
+        .await
+        .unwrap();
+    assert_eq!(routes(&mut tx, inner).await, vec![(dec("10"), f.l, hall)]);
+    assert_eq!(balance(&mut tx, f.p, f.l).await, (dec("10"), dec("10")));
+}
+
 #[tokio::test]
 async fn a_new_destination_asks_its_own_putaway_rule_for_a_bin() {
     let f = fixture().await;
@@ -392,11 +485,17 @@ async fn linked_and_continued_transfers_keep_the_place_other_work_counts_on() {
     .await
     .unwrap();
     f.confirm(&mut tx, delivery).await;
-    for (picking, field) in [(receipt, "location_dest_id"), (delivery, "location_id")] {
-        let error = header(&f, &mut tx, picking, field, Cell::Id(hall))
+    for (picking, field, place, other) in [
+        (receipt, "location_dest_id", hall, "a location inside it"),
+        (delivery, "location_id", hall, "a location that contains it"),
+        // the receipt brings the goods to L, where a delivery from the bin does not look
+        (delivery, "location_id", bin, "a location that contains it"),
+    ] {
+        let error = header(&f, &mut tx, picking, field, Cell::Id(place))
             .await
             .unwrap_err();
         user_error(&error, "linked to this one through L");
+        user_error(&error, other);
     }
     header(&f, &mut tx, receipt, "location_dest_id", Cell::Id(bin))
         .await
@@ -404,6 +503,22 @@ async fn linked_and_continued_transfers_keep_the_place_other_work_counts_on() {
     assert_eq!(
         routes(&mut tx, inbound).await,
         vec![(dec("5"), f.vendor, bin)]
+    );
+    // now they arrive in the bin: the delivery may take from it, or from L around it
+    for place in [bin, f.l] {
+        header(&f, &mut tx, delivery, "location_id", Cell::Id(place))
+            .await
+            .unwrap();
+        assert_eq!(
+            move_fields(&mut tx, outbound, &["location_id"]).await,
+            vec![Some(place)]
+        );
+    }
+    f.validate(&mut tx, receipt).await.unwrap();
+    f.call(&mut tx, delivery, "action_assign").await.unwrap();
+    assert_eq!(
+        routes(&mut tx, outbound).await,
+        vec![(dec("5"), bin, f.customer)]
     );
 
     // the rest of a short receipt continues the first one

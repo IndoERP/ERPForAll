@@ -309,6 +309,77 @@ pub(crate) async fn write_completion_field(
     tx.flush().await
 }
 
+/// The open lines that would have the unique key of another open line of their move once the lines
+/// `$1` get the places `$2`, as their source when `$3`, else as their destination: the line they
+/// join (one that is not moved, else the oldest) and what it holds with them.
+const MEETING_LINES: &str = "SELECT keeper, id, total FROM ( \
+       SELECT l.id, first_value(l.id) OVER (met ORDER BY t.id IS NOT NULL, l.id) AS keeper, \
+         sum(l.quantity) OVER met AS total \
+       FROM stock_move_line l \
+       LEFT JOIN unnest($1::int8[], $2::int8[]) AS t(id, place) ON t.id = l.id \
+       WHERE l.move_id IN (SELECT move_id FROM stock_move_line WHERE id = ANY($1)) \
+         AND l.membership = 'open' AND l.done_at IS NULL \
+       WINDOW met AS (PARTITION BY l.move_id, l.product_id, \
+         CASE WHEN $3 THEN COALESCE(t.place, l.location_id) ELSE l.location_id END, \
+         CASE WHEN $3 THEN l.location_dest_id ELSE COALESCE(t.place, l.location_dest_id) END, \
+         l.lot_id, l.lot_name, l.package_id, l.result_package_id, l.owner_id, l.uom_id, l.picked)) x \
+     WHERE id <> keeper ORDER BY keeper, id";
+
+/// Before the lines of `grouped` get their new place in `field` (the source or the destination):
+/// goods of one move that meet there share one line, because two open lines of a move never have
+/// the same key. The lines that join another one are deleted, taken out of `grouped` and returned.
+/// The move and its reservations are settled unless the caller defers that.
+///
+/// shortcut: a line that takes a place another line of its move leaves in the same call is still
+/// refused by the unique index; order the writes when suggested lines of one move trade bins.
+///
+/// # Errors
+///
+/// The errors of the line writes; database errors.
+pub(crate) async fn join_meeting_lines(
+    records: &Records,
+    tx: &mut Transaction,
+    field: &str,
+    grouped: &mut BTreeMap<i64, Vec<i64>>,
+) -> Result<BTreeSet<i64>> {
+    let (ids, places): (Vec<i64>, Vec<i64>) = grouped
+        .iter()
+        .flat_map(|(place, ids)| ids.iter().map(|id| (*id, *place)))
+        .unzip();
+    let mut joined = BTreeSet::new();
+    if ids.is_empty() {
+        return Ok(joined);
+    }
+    tx.flush().await?;
+    let mut totals = BTreeMap::new();
+    let source = field == "location_id";
+    for row in tx.query(MEETING_LINES, &[&ids, &places, &source]).await? {
+        joined.insert(row.try_get(1).map_err(decode)?);
+        totals.insert(
+            row.try_get::<_, i64>(0).map_err(decode)?,
+            row.try_get::<_, Decimal>(2).map_err(decode)?,
+        );
+    }
+    if joined.is_empty() {
+        return Ok(joined);
+    }
+    let lines = records.env().records("stock.move.line")?;
+    lines.browse(joined.iter().copied())?.unlink(tx).await?;
+    for (line, total) in totals {
+        lines
+            .browse([line])?
+            .write(
+                tx,
+                RawVals::new().set_cell("quantity", Cell::Decimal(total)),
+            )
+            .await?;
+    }
+    for ids in grouped.values_mut() {
+        ids.retain(|id| !joined.contains(id));
+    }
+    Ok(joined)
+}
+
 /// The statement that sets each move of `$1` to the sum of its active lines converted to the move's
 /// unit (unrounded per line, then at the move's Product Unit digits), its
 /// product-unit quantity by the unit service's SQL form (so the table check holds), and bumps its

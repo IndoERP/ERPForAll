@@ -10,6 +10,7 @@
 //! Lines follow their move. Stock reserved below the old source and outside the new one is given
 //! back and reserved again below the new source, in one engine call. Lines that would arrive at
 //! the old destination arrive at the new one, with a new bin where a putaway rule suggests one.
+//! Lines of one move that end up at the same place become one line.
 //! Goods already picked, warehouse routes and work that continues an earlier transfer are refused
 //! with the way out, because there the locations are facts and not a plan.
 
@@ -21,7 +22,8 @@ use erp_sdk::prelude::*;
 use crate::confirm::reserving_now;
 use crate::move_counters::{cell_id, lock_move_roots};
 use crate::move_lines::{
-    DeferSettle, recompute_states, reservation_changes, sync_moves, write_completion_field,
+    DeferSettle, join_meeting_lines, recompute_states, reservation_changes, sync_moves,
+    write_completion_field,
 };
 use crate::reservation::assign_moves_from;
 
@@ -53,18 +55,22 @@ const FIXED_ROUTE: &str = "SELECT 1 FROM stock_move m WHERE m.id = ANY($1) \
      AND (m.backorder_root_move_id IS NOT NULL OR EXISTS ( \
        SELECT 1 FROM stock_warehouse_transfer_stage s WHERE s.picking_id = m.picking_id)) LIMIT 1";
 
-/// Where an open transfer brings the goods of the moves `$1` (or, of the moves `$2`, picks them
-/// up), when the new location `$3` is not inside that place.
-const LINKED_PLACE: &str = "SELECT place.complete_name FROM ( \
-       SELECT o.location_dest_id AS place FROM stock_move_move_rel r \
-         JOIN stock_move o ON o.id = r.move_orig_id \
-         WHERE r.move_dest_id = ANY($1) AND o.state NOT IN ('done', 'cancel') \
-       UNION SELECT d.location_id FROM stock_move_move_rel r \
-         JOIN stock_move d ON d.id = r.move_dest_id \
-         WHERE r.move_orig_id = ANY($2) AND d.state NOT IN ('done', 'cancel')) linked \
-     JOIN stock_location place ON place.id = linked.place \
-     JOIN stock_location target ON target.id = $3 \
-     WHERE NOT target.parent_path LIKE place.parent_path || '%' \
+/// Where an open transfer brings the goods of the moves `$1`, when their new source `$2` does not
+/// contain that place: a move finds stock at its source and below it.
+const SUPPLIED_PLACE: &str = "SELECT place.complete_name FROM stock_move_move_rel r \
+     JOIN stock_move o ON o.id = r.move_orig_id AND o.state NOT IN ('done', 'cancel') \
+     JOIN stock_location place ON place.id = o.location_dest_id \
+     JOIN stock_location target ON target.id = $2 \
+     WHERE r.move_dest_id = ANY($1) AND NOT place.parent_path LIKE target.parent_path || '%' \
+     ORDER BY place.id LIMIT 1";
+
+/// Where an open transfer picks up the goods of the moves `$1`, when their new destination `$2` is
+/// not inside that place.
+const AWAITED_PLACE: &str = "SELECT place.complete_name FROM stock_move_move_rel r \
+     JOIN stock_move d ON d.id = r.move_dest_id AND d.state NOT IN ('done', 'cancel') \
+     JOIN stock_location place ON place.id = d.location_id \
+     JOIN stock_location target ON target.id = $2 \
+     WHERE r.move_orig_id = ANY($1) AND NOT target.parent_path LIKE place.parent_path || '%' \
      ORDER BY place.id LIMIT 1";
 
 /// The open lines of the moves `$1` that take from the old source and not from the new one `$2`:
@@ -98,6 +104,14 @@ const ARRIVING_LINES: &str = "SELECT l.id, l.company_id, l.product_id, l.quantit
             OR (here.parent_path LIKE old.parent_path || '%' \
                 AND NOT here.parent_path LIKE new.parent_path || '%')) \
      ORDER BY l.id";
+
+/// The other open lines of the moves of the lines `$1`: goods that keep their place.
+const STAYING_LINES: &str = "SELECT company_id, product_id, location_dest_id, \
+       quantity_product_uom, result_package_id \
+     FROM stock_move_line \
+     WHERE move_id IN (SELECT move_id FROM stock_move_line WHERE id = ANY($1)) \
+       AND NOT id = ANY($1) AND membership = 'open' AND active AND quantity_product_uom > 0 \
+     ORDER BY id";
 
 fn decode(e: impl std::error::Error + Send + Sync + 'static) -> Error {
     Error::db("The stock moves of a changed transfer could not be read.").with_source(e)
@@ -189,19 +203,17 @@ async fn guard_route(
             "This transfer is a step of a warehouse route or continues an earlier transfer, so its operation type and locations are fixed. Change the location of each line in Detailed Operations instead.",
         ));
     }
-    let none = Vec::new();
-    for (origins, destinations, target) in [(&from, &none, source), (&none, &to, destination)] {
-        if (origins.is_empty() && destinations.is_empty()) || target.is_none() {
+    for (moves, target, linked, other) in [
+        (&from, source, SUPPLIED_PLACE, "a location that contains it"),
+        (&to, destination, AWAITED_PLACE, "a location inside it"),
+    ] {
+        if moves.is_empty() || target.is_none() {
             continue;
         }
-        if let Some(row) = tx
-            .query(LINKED_PLACE, &[origins, destinations, &target])
-            .await?
-            .first()
-        {
+        if let Some(row) = tx.query(linked, &[moves, &target]).await?.first() {
             let place: Option<String> = row.try_get(0).map_err(decode)?;
             return Err(Error::user(format!(
-                "Another open transfer is linked to this one through {place}. Choose a location inside {place}, or change the location of each line in Detailed Operations.",
+                "Another open transfer is linked to this one through {place}. Choose {place} or {other}, or change the location of each line in Detailed Operations.",
                 place = place.as_deref().unwrap_or("its location"),
             )));
         }
@@ -262,10 +274,7 @@ pub(crate) async fn follow_header(
         }
     }
     if !released.is_empty() {
-        if vals
-            .commands("move_line_ids")
-            .is_some_and(|rows| !rows.is_empty())
-        {
+        if edits_lines(vals) {
             return Err(Error::user(
                 "Save the new source location first and change the detailed operations after that. The reserved lines are replaced by stock from the new location.",
             ));
@@ -297,7 +306,7 @@ pub(crate) async fn follow_header(
     }
     if let Some(source) = source {
         let grouped = BTreeMap::from([(source, carried)]);
-        write_completion_field(records, tx, "location_id", grouped).await?;
+        place_lines(records, tx, vals, "location_id", grouped).await?;
     }
     write_moves(env, tx, &moves, vals).await?;
 
@@ -317,10 +326,33 @@ pub(crate) async fn follow_header(
     }
     match destination {
         Some(destination) if !arriving.is_empty() => {
-            redirect(records, tx, destination, &arriving).await
+            redirect(records, tx, vals, destination, &arriving).await
         }
         _ => Ok(()),
     }
+}
+
+/// Whether the save that changes the header also names rows of Detailed Operations.
+fn edits_lines(vals: &RawVals) -> bool {
+    vals.commands("move_line_ids")
+        .is_some_and(|rows| !rows.is_empty())
+}
+
+/// Write the lines their new place in `field`; goods of one move that meet there share a line.
+async fn place_lines(
+    records: &Records,
+    tx: &mut Transaction,
+    vals: &RawVals,
+    field: &'static str,
+    mut grouped: BTreeMap<i64, Vec<i64>>,
+) -> Result<()> {
+    let joined = join_meeting_lines(records, tx, field, &mut grouped).await?;
+    if !joined.is_empty() && edits_lines(vals) {
+        return Err(Error::user(
+            "Save the new location first and change the detailed operations after that. Lines that end up at the same location are joined.",
+        ));
+    }
+    write_completion_field(records, tx, field, grouped).await
 }
 
 /// Write each move the header values it follows, one write per set of fields.
@@ -358,6 +390,7 @@ async fn write_moves(
 async fn redirect(
     records: &Records,
     tx: &mut Transaction,
+    vals: &RawVals,
     destination: i64,
     rows: &[Row],
 ) -> Result<()> {
@@ -365,6 +398,27 @@ async fn redirect(
         .await?
         .is_empty();
     let mut planned = crate::putaway::Planned::new();
+    if suggests {
+        let lines = rows
+            .iter()
+            .map(|row| row.try_get(0))
+            .collect::<std::result::Result<Vec<i64>, _>>()
+            .map_err(decode)?;
+        for row in tx.query(STAYING_LINES, &[&lines]).await? {
+            let company = row.try_get(0).map_err(decode)?;
+            let load = crate::putaway::Load::read(
+                tx,
+                company,
+                row.try_get(1).map_err(decode)?,
+                row.try_get(3).map_err(decode)?,
+                row.try_get(4).map_err(decode)?,
+                None,
+            )
+            .await?;
+            let bin = row.try_get(2).map_err(decode)?;
+            planned.entry((company, bin)).or_default().push(load);
+        }
+    }
     let mut flagged = Vec::new();
     let mut places: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
     for row in rows {
@@ -400,5 +454,5 @@ async fn redirect(
             )
             .await?;
     }
-    write_completion_field(records, tx, "location_dest_id", places).await
+    place_lines(records, tx, vals, "location_dest_id", places).await
 }

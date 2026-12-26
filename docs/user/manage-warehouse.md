@@ -35,7 +35,7 @@ The **Inventory** application gives warehouse operators real-time visibility int
 3. Open a transfer in **Ready** status and review:
    * **Operations** tab: Planned products, initial demand, and units of measure.
    * **Detailed Operations** tab: Move lines showing source/destination locations, lot/serial numbers, expiration dates, and done quantities.
-4. To use another location, contact, operation type or date, change it at the top of the transfer and save. The open products follow: stock reserved at the old source is released and reserved at the new one, and goods arrive at the new destination. If something was already picked from the old source, remove its lines in **Detailed Operations** first.
+4. To use another location, contact, operation type or date, change it at the top of the transfer and save. The open products follow: stock reserved at the old source is released and reserved at the new one, and goods arrive at the new destination. Lines of one product that were split over several bins are joined when they end up at the same place. If something was already picked from the old source, remove its lines in **Detailed Operations** first.
 5. Click **Validate** once quantities are verified to transition the transfer to **Done** and update warehouse on-hand quants immediately. On completed transfers, clicking **Return** offers a one-click **Return All** action to prefill all original quantities.
 
 <a id="receive-less-than-planned"></a>
