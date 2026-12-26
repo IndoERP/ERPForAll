@@ -578,21 +578,9 @@ fn pick_pack_ship_short_pick_limits_native_downstream_transfers_and_delivery_qua
     });
 }
 
-/// Free the reservation of the open transfer `picking` and scrap one piece of `goods` through its
-/// Scrap button.
+/// Scrap one piece of `goods` through the Scrap button of the ready transfer `picking`, then free
+/// what it had reserved, so that the next Check Availability takes what is left.
 async fn scrap_from(orm: &Orm, company: i64, picking: i64, goods: i64) {
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
-    let env = tx.env().with_company(company).unwrap();
-    env.records("stock.picking")
-        .unwrap()
-        .browse([picking])
-        .unwrap()
-        .call::<(), ()>(&mut tx, "do_unreserve", ())
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    drop(tx);
-
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
     let env = tx.env().with_company(company).unwrap();
     let transfer = env
@@ -626,5 +614,45 @@ async fn scrap_from(orm: &Orm, company: i64, picking: i64, goods: i64) {
         .await
         .unwrap();
     assert_eq!(text(&mut tx, &scrap, "state").await, "done");
+    let scrapped = tx
+        .query(
+            "SELECT m.quantity, l.usage FROM stock_move m \
+             JOIN stock_location l ON l.id = m.location_dest_id \
+             WHERE m.picking_id = $1 AND m.is_scrap AND m.state = 'done'",
+            &[&picking],
+        )
+        .await
+        .unwrap();
+    assert_eq!(scrapped.len(), 1, "the scrap stays linked to its transfer");
+    assert_eq!(scrapped[0].get::<_, Decimal>(0), Decimal::ONE);
+    assert_eq!(scrapped[0].get::<_, &str>(1), "inventory");
+    // other goods on this step would be missing in the later ones
+    let extra = env
+        .records("stock.move")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("picking_id", Cell::Id(picking))
+                    .set_cell("product_id", Cell::Id(goods))
+                    .set_cell("product_uom_qty", Cell::Decimal(Decimal::ONE)),
+            ],
+        )
+        .await
+        .unwrap_err();
+    assert!(extra.message().contains("staged order"), "{extra}");
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = tx.env().with_company(company).unwrap();
+    env.records("stock.picking")
+        .unwrap()
+        .browse([picking])
+        .unwrap()
+        .call::<(), ()>(&mut tx, "do_unreserve", ())
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
 }
