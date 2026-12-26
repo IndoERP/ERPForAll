@@ -88,6 +88,11 @@ async fn issue(tx: &mut Transaction, orders: &Records) -> Result<Value> {
                 "Select orders with the same company, customer, invoice address, currency, payment terms and salesperson.",
             ));
         }
+        // As on a single invoice, preserve the salesperson ID from the
+        // readable order without opening that user's private profile.
+        if field == "user_id" {
+            continue;
+        }
         first
             .related(tx, field)
             .await?

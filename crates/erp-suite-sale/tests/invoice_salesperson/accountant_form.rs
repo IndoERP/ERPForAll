@@ -125,6 +125,10 @@ fn the_sales_order_count_follows_the_sources_of_a_draft_invoice() {
             .unwrap();
         let invoice = opened(&env_of(&tx, f.company), action, "account.move");
         assert_eq!(
+            invoice.cell(&mut tx, "invoice_user_id").await.unwrap(),
+            Cell::Id(f.seller)
+        );
+        assert_eq!(
             invoice.cell(&mut tx, "sale_order_count").await.unwrap(),
             Cell::Int(1)
         );
@@ -295,6 +299,19 @@ fn a_combined_invoice_uses_each_selected_source_once_or_none_at_all() {
         for refused in [first, other, advanced.int().unwrap()] {
             assert!(run(&mut tx, [first, refused]).await.is_err());
         }
+        let seller = env
+            .records("res.users")
+            .unwrap()
+            .browse([f.seller])
+            .unwrap();
+        assert_eq!(
+            seller
+                .check_access(&mut tx, erp_sdk::Operation::Read)
+                .await
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Access
+        );
         let ids = [second, first].map(|id| RealId::new(id).unwrap());
         let request = RunRequest::new(ActionId::new(action).unwrap(), "sale.order", &ids);
         let result = run_server_action(&mut tx, &env, &request)
