@@ -66,7 +66,7 @@ async fn correction_date(
         .any(|p| !p.is_open() && !matches!(p, PeriodVerdict::NoPeriod { .. }));
     if last <= prepared
         && !locked
-        && closed_through(tx, company, book, product, site, prepared)
+        && closed_through(tx, company, book, product, site, prepared, true)
             .await?
             .is_none()
     {
@@ -215,21 +215,26 @@ pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<(
         product: d.product,
         site,
     };
-    if d.kind != "period_reopen" {
-        check_open_period(tx, d.company, p.book_id, d.product, site, d.date).await?;
+    match d.kind.as_str() {
+        "period_reopen" => {}
+        "period_close" => check_unclosed(tx, unit, d.date).await?,
+        _ => check_open_period(tx, d.company, p.book_id, d.product, site, d.date).await?,
     }
     let last=tx.query("SELECT quantity,value,last_date,method,asset_account_id FROM stock_cost_pool WHERE company_id=$1 AND book_id=$2 AND product_id=$3 AND cost_site_id IS NOT DISTINCT FROM $4 FOR UPDATE",&[&d.company,&p.book_id,&d.product,&site]).await?;
     let last_date: Option<Date> = last.first().map(|r| r.try_get(2).map_err(db)).transpose()?;
     let (on_hand, gross): (Decimal, Decimal) = match last.first() {
         Some(r) => {
-            // An opening comes before everything else, whatever was posted in the meantime.
-            if !is_opening && last_date > Some(d.date) {
+            // An opening comes before everything else, whatever was posted in the meantime. A close
+            // takes the state of its own day, while the next period can already have movements.
+            let earlier = is_opening || matches!(d.kind.as_str(), "period_close" | "period_reopen");
+            if !earlier && last_date > Some(d.date) {
                 return Err(Error::validation(
                     "Later inventory postings exist. Reconcile in the current open period.",
                 ));
             }
             let qty: Decimal = r.try_get(0).map_err(db)?;
-            if qty > Decimal::ZERO
+            let value: Decimal = r.try_get(1).map_err(db)?;
+            if !(qty.is_zero() && value.is_zero())
                 && (r.try_get::<_, &str>(3).map_err(db)? != p.method
                     || r.try_get::<_, Option<i64>>(4).map_err(db)? != Some(p.asset_id))
             {
@@ -237,7 +242,7 @@ pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<(
                     "Reconcile the existing inventory method and control account before approving a cost adjustment.",
                 ));
             }
-            (qty, r.try_get(1).map_err(db)?)
+            (qty, value)
         }
         None => (Decimal::ZERO, Decimal::ZERO),
     };
@@ -563,8 +568,17 @@ async fn close(
     Ok((Decimal::ZERO, plan.delta, entries))
 }
 
+/// A close can follow a later measurement: it changes the cost and leaves the allowance alone.
+async fn check_unclosed(tx: &mut Transaction, u: Pool, date: Date) -> Result<()> {
+    let day = closed_through(tx, u.company, u.book, u.product, u.site, date, false).await?;
+    super::refuse_closed(day)
+}
+
 #[derive(Default)]
 struct ClosingPlan {
+    /// The units on hand at the end of the closing date, and their settled value.
+    on_hand: Decimal,
+    closing: Decimal,
     delta: Decimal,
     quantity_issued: Decimal,
     provisional: Decimal,
@@ -582,8 +596,16 @@ async fn closing_plan(
     inc: Decimal,
 ) -> Result<ClosingPlan> {
     crate::publication::require_settled(tx, u.company, u.book, date).await?;
+    let later = tx.query("SELECT COALESCE(SUM(quantity),0),COALESCE(SUM(value),0) FROM stock_cost_distribution WHERE company_id=$1 AND book_id=$2 AND product_id=$3 AND cost_site_id IS NOT DISTINCT FROM $4 AND recognition_date>$5",&[&u.company,&u.book,&u.product,&u.site,&date]).await?;
+    let on_hand = add(on_hand, -later[0].try_get::<_, Decimal>(0).map_err(db)?)?;
+    let gross = add(gross, -later[0].try_get::<_, Decimal>(1).map_err(db)?)?;
+    let unchanged = ClosingPlan {
+        on_hand,
+        closing: gross,
+        ..ClosingPlan::default()
+    };
     if mode != Method::PeriodicAverage {
-        return Ok(ClosingPlan::default());
+        return Ok(unchanged);
     }
     let rows = tx
         .query(
@@ -605,10 +627,10 @@ async fn closing_plan(
         }
         issued = add(issued, qty)?;
         provisional = add(provisional, value)?;
-        issues.push((id, acc, qty, value));
+        issues.push((id, acc, qty, value, r.try_get(4).map_err(db)?));
     }
     if issued.is_zero() && provisional.is_zero() {
-        return Ok(ClosingPlan::default());
+        return Ok(unchanged);
     }
     let totals = costing::period_close(
         add(on_hand, issued)?,
@@ -617,10 +639,10 @@ async fn closing_plan(
         provisional,
         inc,
     )?;
-    let delta = -totals.issue_adjustment;
+    let mut delta = Decimal::ZERO;
     let mut corrections = Vec::new();
     let (mut remaining, mut to_distribute) = (issued, totals.issue_value);
-    for (id, account, qty, old) in issues {
+    for (id, account, qty, old, kept) in issues {
         if qty.is_zero() {
             if !old.is_zero() {
                 return Err(Error::validation(
@@ -630,14 +652,19 @@ async fn closing_plan(
             continue;
         }
         let target = costing::return_issue(qty, remaining, to_distribute, inc)?;
-        let diff = add(target, -old)?;
+        // Units that came back after the closing date did so at the old cost. Their share stays
+        // with the stock.
+        let diff = costing::cost_adjustment(qty, kept, add(target, -old)?, inc)?.inventory_value;
         if !diff.is_zero() {
             corrections.push((id, account, diff));
+            delta = add(delta, -diff)?;
         }
         remaining = add(remaining, -qty)?;
         to_distribute = add(to_distribute, -target)?;
     }
     Ok(ClosingPlan {
+        on_hand,
+        closing: add(gross, delta)?,
         delta,
         quantity_issued: issued,
         provisional,
@@ -725,21 +752,16 @@ pub(super) async fn preview_close(records: &Records, tx: &mut Transaction) -> Re
         book: p.book_id,
         site: if p.per_site { site } else { None },
     };
-    check_open_period(tx, company, unit.book, product, unit.site, date).await?;
-    let snapshot=tx.query("SELECT quantity,value,last_date FROM stock_cost_pool WHERE company_id=$1 AND book_id=$2 AND product_id=$3 AND cost_site_id IS NOT DISTINCT FROM $4",&[&company,&unit.book,&product,&unit.site]).await?;
+    check_unclosed(tx, unit, date).await?;
+    let snapshot=tx.query("SELECT quantity,value FROM stock_cost_pool WHERE company_id=$1 AND book_id=$2 AND product_id=$3 AND cost_site_id IS NOT DISTINCT FROM $4",&[&company,&unit.book,&product,&unit.site]).await?;
     let (qty, gross) = if let Some(r) = snapshot.first() {
-        if r.try_get::<_, Date>(2).map_err(db)? > date {
-            return Err(Error::validation(
-                "A later inventory movement exists. Select a later open date.",
-            ));
-        }
         (r.try_get(0).map_err(db)?, r.try_get(1).map_err(db)?)
     } else {
         (Decimal::ZERO, Decimal::ZERO)
     };
     let plan = closing_plan(tx, unit, date, Method::parse(&p.method)?, qty, gross, inc).await?;
-    let closing = add(gross, plan.delta)?;
-    allowance::check_cover(tx, unit, closing).await?;
+    allowance::check_cover(tx, unit, add(gross, plan.delta)?).await?;
+    let (qty, closing) = (plan.on_hand, plan.closing);
     let message = if p.method == "periodic_average" {
         format!(
             "Closing stock {qty} units at {closing} {currency}. Issued {} units. Provisional issue cost {} {currency}, final {} {currency}. Inventory correction {} {currency} across {} affected issues.",
@@ -751,7 +773,7 @@ pub(super) async fn preview_close(records: &Records, tx: &mut Transaction) -> Re
         )
     } else {
         format!(
-            "Closing stock {qty} units at {gross} {currency}. Closing through {date} locks the valuation unit."
+            "Closing stock {qty} units at {closing} {currency}. Closing through {date} locks the valuation unit."
         )
     };
     Ok(Value::Json(Arc::new(

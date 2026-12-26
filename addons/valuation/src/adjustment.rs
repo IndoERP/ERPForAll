@@ -598,15 +598,21 @@ pub(crate) async fn check_open_period(
     site: Option<i64>,
     date: Date,
 ) -> Result<()> {
-    if let Some(day) = closed_through(tx, company, book, product, site, date).await? {
-        return Err(Error::validation(format!(
-            "Inventory for this valuation unit was closed or measured through {day}. Use an open accounting date."
-        )));
-    }
-    Ok(())
+    let day = closed_through(tx, company, book, product, site, date, true).await?;
+    refuse_closed(day)
 }
 
-/// The day of the latest close or measurement of the pool that leaves no room for an entry on `date`.
+fn refuse_closed(day: Option<Date>) -> Result<()> {
+    match day {
+        Some(day) => Err(Error::validation(format!(
+            "Inventory for this valuation unit was closed or measured through {day}. Use an open accounting date."
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The day of the latest close of the pool that leaves no room for an entry on `date`, or of the
+/// latest measurement when that counts as well.
 async fn closed_through(
     tx: &mut Transaction,
     company: i64,
@@ -614,8 +620,9 @@ async fn closed_through(
     product: i64,
     site: Option<i64>,
     date: Date,
+    measured: bool,
 ) -> Result<Option<Date>> {
-    tx.query("SELECT date FROM stock_cost_adjustment c WHERE company_id=$1 AND book_id=$2 AND product_id=$3 AND cost_site_id IS NOT DISTINCT FROM $4 AND state='posted' AND ((kind='period_close' AND date >= $5 AND NOT EXISTS(SELECT 1 FROM stock_cost_adjustment r WHERE r.reverses_id=c.id AND r.state='posted')) OR (kind='nrv' AND date > $5)) ORDER BY date DESC LIMIT 1",&[&company,&book,&product,&site,&date]).await?.first().map(|r|r.try_get(0).map_err(db)).transpose()
+    tx.query("SELECT date FROM stock_cost_adjustment c WHERE company_id=$1 AND book_id=$2 AND product_id=$3 AND cost_site_id IS NOT DISTINCT FROM $4 AND state='posted' AND ((kind='period_close' AND date >= $5 AND NOT EXISTS(SELECT 1 FROM stock_cost_adjustment r WHERE r.reverses_id=c.id AND r.state='posted')) OR ($6 AND kind='nrv' AND date > $5)) ORDER BY date DESC LIMIT 1",&[&company,&book,&product,&site,&date,&measured]).await?.first().map(|r|r.try_get(0).map_err(db)).transpose()
 }
 
 /// Approved dated standard prices, in the same currency and scope as the cost pool.
