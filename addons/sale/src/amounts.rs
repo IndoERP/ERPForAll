@@ -580,6 +580,46 @@ pub(crate) async fn convert_unlisted(
     Ok(())
 }
 
+/// Shows the stored price of a line without product in the currency chosen on the form, as
+/// [`convert_unlisted`] saves it. A price typed on the form stays.
+async fn preview_unlisted(tx: &mut Transaction, line: &Records, head: &Head) -> Result<()> {
+    let stored = line.origin();
+    if stored.is_empty() {
+        return Ok(());
+    }
+    let price = number(&stored.cell(tx, "price_unit").await?, "price_unit")?;
+    let shown = number(&line.cell(tx, "price_unit").await?, "price_unit")?;
+    let technical = number(
+        &line.cell(tx, "technical_price_unit").await?,
+        "technical_price_unit",
+    )?;
+    // only an earlier preview changes the technical price on the form
+    let previewed = technical == shown
+        && technical
+            != number(
+                &stored.cell(tx, "technical_price_unit").await?,
+                "technical_price_unit",
+            )?;
+    if shown != price && !previewed {
+        return Ok(());
+    }
+    let order = stored.related(tx, "order_id").await?;
+    let Some(from) = id_of(&order.cell(tx, "currency_id").await?, "currency_id")? else {
+        return Ok(());
+    };
+    let price = head.in_currency(tx, line.env(), price, from).await?;
+    if price != shown {
+        line.write_base(
+            tx,
+            RawVals::new()
+                .set_cell("price_unit", Cell::Decimal(price))
+                .set_cell("technical_price_unit", Cell::Decimal(price)),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// The taxes of `ids` as the tax computation takes them; a group of taxes and a reverse-charge tax
 /// are refused by name.
 pub(crate) async fn load_taxes(
@@ -1155,6 +1195,7 @@ pub(crate) async fn onchange_order_pricing(
                 continue;
             }
             let Some(product) = id_of(&line.cell(tx, "product_id").await?, "product_id")? else {
+                preview_unlisted(tx, &line, &head).await?;
                 continue;
             };
             let mut update = RawVals::new();

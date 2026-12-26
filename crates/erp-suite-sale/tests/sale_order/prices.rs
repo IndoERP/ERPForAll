@@ -913,7 +913,7 @@ fn the_read_only_rules_of_the_form_are_server_rules() {
 
 /// lines; one in the same currency is taken)
 #[test]
-fn a_pricelist_in_another_currency_is_refused_on_a_quotation_with_lines() {
+fn a_pricelist_in_another_currency_prices_the_lines_of_a_quotation_again() {
     run(async {
         let (_db, orm) = cloned_sale().await;
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();

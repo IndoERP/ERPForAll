@@ -3,6 +3,8 @@
 //! and their way onto the invoice.
 
 use erp_fields::Decimal;
+use erp_sdk::ValueMap;
+use erp_sdk::web::{Spec, SpecItem};
 
 use super::prices::{company_country, dec, foreign_pricelist, tax};
 use super::*;
@@ -573,6 +575,64 @@ fn a_coupon_in_company_currency_is_converted_for_a_foreign_order() {
     });
 }
 
+/// What the form of `order` shows after choosing `pricelist`: the new price of `line`, if it
+/// changes, and the total. `prices` are the unit and technical price the form had for the line.
+async fn preview(
+    tx: &mut Transaction,
+    order: &Records,
+    line: &Records,
+    pricelist: i64,
+    prices: Option<(&str, &str)>,
+) -> (Option<Decimal>, Decimal) {
+    let id = line.ids()[0];
+    let mut values = ValueMap::from([
+        ("pricelist_id".into(), Value::Int(pricelist)),
+        // a total the form cannot have, so that the answer always carries it
+        ("amount_total".into(), Value::Int(-1)),
+    ]);
+    if let Some((price, technical)) = prices {
+        let edited = ValueMap::from([
+            ("price_unit".into(), Value::Decimal(dec(price))),
+            (
+                "technical_price_unit".into(),
+                Value::Decimal(dec(technical)),
+            ),
+        ]);
+        let command = [Value::Int(1), Value::Int(id), Value::Map(edited.into())];
+        values.insert("order_line".into(), Value::list([Value::list(command)]));
+    }
+    let fields = Spec::new()
+        .field("price_unit")
+        .field("technical_price_unit");
+    let answer = order
+        .onchange(
+            tx,
+            values,
+            vec!["pricelist_id".into()],
+            Spec::new()
+                .field("pricelist_id")
+                .field("amount_total")
+                .with("order_line", SpecItem::fields(fields)),
+        )
+        .await
+        .unwrap();
+    let answer = erp_fields::convert::value_to_json(&answer).unwrap();
+    let number = |value: &erp_sdk::serde_json::Value| {
+        dec(&value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned))
+    };
+    let shown = answer["value"]["order_line"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|command| command[0] == 1 && command[1] == id)
+        .map(|command| &command[2]["price_unit"])
+        .filter(|price| !price.is_null())
+        .map(number);
+    (shown, number(&answer["value"]["amount_total"]))
+}
+
 #[test]
 fn a_quotation_in_another_currency_converts_its_discounts_and_options() {
     run(async {
@@ -604,6 +664,18 @@ fn a_quotation_in_another_currency_converts_its_discounts_and_options() {
         )
         .await;
         let to = |pricelist: i64| RawVals::new().set_cell("pricelist_id", Cell::Id(pricelist));
+        // the form shows the converted discount before Save, also after a second choice, and keeps
+        // a price typed on it; -20 is what the form already has
+        for (pricelist, prices, discount, total) in [
+            (abroad, None, Some("-18"), "72"),
+            (local, Some(("-18", "-18")), Some("-20"), "80"),
+            (abroad, Some(("-5", "-20")), None, "85"),
+        ] {
+            assert_eq!(
+                preview(&mut tx, &order, &reduction, pricelist, prices).await,
+                (discount.map(dec), dec(total))
+            );
+        }
         for (pricelist, discount, extra, total) in
             [(abroad, "-18", "45", "72"), (local, "-20", "50", "80")]
         {
