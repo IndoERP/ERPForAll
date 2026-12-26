@@ -80,6 +80,10 @@ Choose the customer or vendor before adding products. Purchase orders and invoic
 3. Only a user with the **Settings Administration** role can change lock dates. Choose an earlier **Global Lock Date** to reopen the periods after it. The form shows the **Hard Lock Date** but does not change it, because that date is permanent. Accounts with posted items in closed periods keep their account type. To reclassify a balance, use a new account and post an entry in an open period.
 4. When you post an entry dated in a locked month, ERPForAll moves it to the first open month. The **Hard Lock Date** refuses it instead, until you choose a later date. Entries that ERPForAll dates itself (schedules, payroll, expenses, bank transactions and point of sale) still move to the first open month. A payment keeps the day the money moved and shows the date of its entry as **Accounting Date**.
 
+To transfer earnings before locking the year, an accounting manager can mark an untaxed **Miscellaneous** journal entry as **Closing Entry**. Use the fiscal year end date and a statutory journal. Offset the full year-to-date balance of each selected income or expense account against retained earnings. Post one closing entry at a time. **Profit and Loss** and **Executive Summary** keep the operating result. **Balance Sheet** shows the transfer to equity. Reversing a closing entry keeps the same classification and must offset its original items exactly.
+
+Earlier entries keep their classification after upgrade. Review historical transfers and customized report filters before comparing years. The balance sheet separates unallocated earnings by fiscal year even without a transfer.
+
 <a id="manual-journal-entries"></a>
 ## Posting and Reversing Manual Journal Entries
 

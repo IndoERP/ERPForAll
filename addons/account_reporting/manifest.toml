@@ -11,6 +11,7 @@ required_migrations = [
     "migrations/1.27/post-classify_analytic_postings.sql",
     "migrations/1.27/post-enable_historical_aging.sql",
     "migrations/1.27/post-split_fiscal_earnings.sql",
+    "migrations/1.27/post-exclude_earnings_transfers.sql",
 ]
 depends = ["base", "account", "analytic", "reporting"]
 data = [

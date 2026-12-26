@@ -366,6 +366,7 @@ struct Header {
     issued_recognition: bool,
     full_reversal_of: Option<i64>,
     tax_rate_note: Option<String>,
+    closing: bool,
 }
 
 impl Header {
@@ -504,6 +505,38 @@ async fn post_or_submit(tx: &mut Transaction, moves: &Records, allow_pending: bo
     .await
 }
 
+/// Only a verified year-end transfer (or its exact reversal) can leave the operating results.
+async fn check_closing_entry(
+    tx: &mut Transaction,
+    env: &Env,
+    entry: &Header,
+    date: Date,
+    taxed: bool,
+) -> Result<()> {
+    if !env.su() && !tx.has_group(env, "account.group_account_manager").await? {
+        return Err(Error::access("Only an accounting manager may post a closing entry."));
+    }
+    if entry.move_type != "entry" || entry.journal_type != "general" || entry.payment || taxed {
+        return Err(Error::validation("Use an untaxed miscellaneous journal entry to close earnings."));
+    }
+    let year = FiscalCalendar::read(tx, entry.root_company).await?.year_end().fiscal_year_of(date)?;
+    // Concurrent closing attempts must retry against the newly posted balances.
+    tx.execute("UPDATE res_company SET write_date=write_date WHERE id=$1", &[&entry.company]).await?;
+    let result = tx.query(include_str!("closing_entry.sql"),
+        &[&entry.id, &entry.company, &year.date_from(), &date]).await?;
+    let [row] = result.as_slice() else {
+        return Err(Error::validation("Closing entries require a statutory journal."));
+    };
+    let reversal: bool = row.try_get(0).map_err(db)?;
+    let transfer: bool = row.try_get(1).map_err(db)?;
+    if !reversal && (date != entry.date || date != year.date_to() || !transfer) {
+        return Err(Error::validation(
+            "On the fiscal year end date, transfer the full balance of each selected income or expense account to equity. A reversal must offset the original closing entry exactly.",
+        ));
+    }
+    Ok(())
+}
+
 async fn post_authorized(
     tx: &mut Transaction,
     moves: &Records,
@@ -571,6 +604,12 @@ async fn post_authorized(
                     header.date
                 )));
             }
+        }
+        if let Some(header) = headers.iter().find(|h| h.closing) {
+            if headers.len() != 1 {
+                return Err(Error::validation("Post each closing entry separately."));
+            }
+            check_closing_entry(tx, moves.env(), header, dates[0], taxed.contains(&header.id)).await?;
         }
         let locked = lock_headers(tx, ids).await?;
         let unchanged = headers.len() == locked.len()
@@ -1835,7 +1874,7 @@ pub(super) async fn reverse_with_method(
                 "SELECT m.state::text, m.name::text, m.move_type::text, m.journal_id::int8, \
                         m.company_id::int8, m.currency_id::int8, m.partner_id::int8, m.date, \
                         COALESCE(c.account_storno, false), m.invoice_user_id::int8, \
-                        m.invoice_origin::text, m.price_only_credit \
+                        m.invoice_origin::text, m.price_only_credit, COALESCE(m.is_closing_entry, false) \
                  FROM account_move m \
                  JOIN res_company c ON c.id = m.company_id \
                  WHERE m.id = $1",
@@ -1944,6 +1983,7 @@ pub(super) async fn reverse_with_method(
         }
         let mut mvals = RawVals::new();
         mvals.insert("move_type".into(), Cell::Str(rev_type.into()));
+        mvals.insert("is_closing_entry".into(), Cell::Bool(hrow.try_get(12).map_err(db)?));
         mvals.insert("journal_id".into(), Cell::Id(journal_id));
         mvals.insert("company_id".into(), Cell::Id(company_id));
         mvals.insert("currency_id".into(), Cell::Id(currency_id));
@@ -2175,7 +2215,7 @@ async fn read_headers(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<Header>> 
              m.origin_payment_id IS NOT NULL, COALESCE(co.allow_posted_reset, false), \
              EXISTS (SELECT 1 FROM account_asset_depreciation_line dl WHERE dl.move_id=m.id AND dl.history_ref IS NOT NULL), \
              EXISTS (SELECT 1 FROM account_recurring_period rp WHERE rp.move_id=m.id), m.full_reversal_of_id::int8, \
-             m.tax_rate_note::text \
+             m.tax_rate_note::text, COALESCE(m.is_closing_entry, false) \
              FROM account_move m \
              JOIN res_company co ON co.id = m.company_id \
              JOIN account_journal j ON j.id = m.journal_id \
@@ -2218,6 +2258,7 @@ async fn read_headers(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<Header>> 
             issued_recognition: row.try_get(19).map_err(db)?,
             full_reversal_of: row.try_get(20).map_err(db)?,
             tax_rate_note: row.try_get(21).map_err(db)?,
+            closing: row.try_get(22).map_err(db)?,
         });
     }
     Ok(headers)

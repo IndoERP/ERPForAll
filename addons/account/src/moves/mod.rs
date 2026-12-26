@@ -174,6 +174,11 @@ pub struct AccountMove {
         string = "Type"
     )]
     pub move_type: Option<Arc<str>>,
+    /// A fiscal-year transfer to equity. Posting verifies the balances before reports exclude it.
+    #[field(boolean, required, default = false, db_default, copy = false,
+        string = "Closing Entry",
+        help = "Transfer year-end income and expense balances to equity without reducing profit in the closed year.")]
+    pub is_closing_entry: bool,
     /// The journal; the first miscellaneous journal of the company when none is given.
     #[field(
         many2one,
@@ -600,6 +605,9 @@ impl AccountMove {
             vals.insert("full_reversal_of_id".into(), Cell::Null);
             vals.insert("undone_asset_id".into(), Cell::Null);
             vals.insert("price_only_credit".into(), Cell::Bool(false));
+            if !vals.contains("is_closing_entry") {
+                vals.insert("is_closing_entry".into(), Cell::Bool(false));
+            }
             vals.insert("issued_installments".into(), Cell::Null);
             vals.insert("issued_tax_items".into(), Cell::Null);
             // given with the record, so no default (context or stored) can stand in for Post
@@ -650,6 +658,17 @@ impl AccountMove {
         refuse_state(&vals, "state")?;
         refuse_payment_link(&vals)?;
         refuse_service_owned_links(&vals)?;
+        if matches!(vals.get("is_closing_entry"), Some(Cell::Bool(false) | Cell::Null)) {
+            this.as_records().check_access(tx, erp_sdk::Operation::Write).await?;
+            tx.flush().await?;
+            if !tx.query(
+                "SELECT FROM account_move_line l JOIN account_move_line o ON o.id=l.analytic_reversal_line_id
+                 JOIN account_move m ON m.id=o.move_id WHERE l.move_id=ANY($1::bigint[]) AND m.is_closing_entry LIMIT 1",
+                &[&this.ids()],
+            ).await?.is_empty() {
+                return Err(Error::validation("A reversal must keep the closing entry classification."));
+            }
+        }
         if let Some(kind) = vals.get("move_type") {
             let moves = this.as_records();
             let types = moves.cells(tx, "move_type").await?;

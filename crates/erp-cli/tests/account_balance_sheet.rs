@@ -13,7 +13,7 @@ use accounting::*;
 use erp_addon_reporting::runtime;
 use erp_modules::{InitOptions, ModuleName};
 use erp_orm::UserId;
-use erp_sdk::{Context, SUPERUSER_ID};
+use erp_sdk::{Cell, Command, Context, RawVals, SUPERUSER_ID};
 use erp_testkit::TestDb;
 use serde_json::json;
 
@@ -40,13 +40,14 @@ async fn statement() {
     let orm = &installed.orm;
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
     let company = main_company(&mut tx).await;
+    fiscal_year_end(&mut tx, company, 30, 6).await.unwrap();
     tx.commit().await.unwrap();
     drop(tx);
-    periods(orm, company).await;
+    erp_addon_account::fiscal::ensure_periods(orm, erp_sdk::BeginOptions::new(SUPERUSER_ID),
+        company, d(2024,1,1), d(2025,6,30)).await.unwrap();
     let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
         .await
         .unwrap();
-    fiscal_year_end(&mut tx, company, 30, 6).await.unwrap();
     let b = books(&mut tx, company).await;
     let equity = account(&mut tx, company, "301900", "equity").await;
     posted_entry(&mut tx, &b, b.bank, equity, None, "1000", d(2024, 1, 1)).await;
@@ -95,6 +96,28 @@ async fn statement() {
     posted_entry(&mut tx, &b, equity, b.expense, None, "40", d(2024, 3, 1)).await;
     posted_entry(&mut tx, &b, b.bank, b.income, None, "300", d(2024, 6, 30)).await;
     posted_entry(&mut tx, &b, b.bank, b.income, None, "100", d(2024, 7, 1)).await;
+    // A partial transfer, or one passed off as a closing entry before fiscal year end,
+    // must never erase an operating result.
+    let transfer = |date, amount| RawVals::new()
+        .set_cell("date", Cell::Date(date))
+        .set_cell("is_closing_entry", Cell::Bool(true))
+        .set_commands("line_ids", [(b.income, num(amount)), (equity, -num(amount))].map(|(account, value)| {
+            Command::create(RawVals::new().set_cell("account_id", Cell::Id(account))
+                .set_cell("balance", Cell::Decimal(value)))
+        }));
+    let journal = moves(&tx, company);
+    for bad in [transfer(d(2025,6,29), "100"), transfer(d(2025,6,30), "10")] {
+        let err = tx.savepoint(async |tx| {
+            let entry = journal.create(tx, vec![bad]).await?;
+            entry.call::<_, ()>(tx, "action_post", ()).await
+        }).await.unwrap_err();
+        assert!(err.message().contains("full balance"), "{err}");
+    }
+    let closing = journal.create(&mut tx, vec![transfer(d(2025,6,30), "100")]).await.unwrap();
+    closing.call::<_, ()>(&mut tx, "action_post", ()).await.unwrap();
+    assert!(try_call(&closing, &mut tx, "action_post").await.is_err());
+    let profit = xml_id(&mut tx, "account_reporting", "report_profit_loss").await;
+    let summary = xml_id(&mut tx, "account_reporting", "report_executive_summary").await;
     let report = xml_id(&mut tx, "account_reporting", "report_balance_sheet").await;
     let group = xml_id(&mut tx, "base", "group_system").await;
     user(&mut tx, "position.admin", company, &[group]).await;
@@ -219,6 +242,22 @@ async fn statement() {
                 num(expected),
                 "{label}"
             );
+        }
+    }
+    for id in [profit, summary, report] {
+        let period = if id == report { json!({"preset":"custom","to":"2025-06-30"}) }
+            else { json!({"preset":"custom","from":"2024-07-01","to":"2025-06-30"}) };
+        let data = runtime::report_lines(&tx.env(), &mut tx, &json!({"report":id,"companies":[company],"date":period})).await.unwrap();
+        let amount = |name: &str| {
+            let row = data["lines"].as_array().unwrap().iter().find(|r| r["name"] == name).unwrap();
+            num(row["cells"][0]["value"].as_str().unwrap())
+        };
+        if id == report {
+            assert_eq!(amount("Current Year Earnings"), num("0"));
+            assert_eq!(amount("Retained Earnings & Capital"), num("1180"));
+            assert_eq!(amount("Assets"), amount("Liabilities and Equity"));
+        } else {
+            assert_eq!(amount("Net Profit"), num("100"));
         }
     }
 }
