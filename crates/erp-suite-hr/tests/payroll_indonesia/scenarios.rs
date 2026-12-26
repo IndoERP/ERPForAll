@@ -206,6 +206,43 @@ impl Office {
         let lines = self.lines(batch, employee, code).await;
         lines.into_iter().map(|(amount, _)| amount).collect()
     }
+
+    /// The text of a declaration of an approved batch, or the message of its refusal.
+    async fn export(
+        &mut self,
+        batch: &Records,
+        channel: &str,
+        supplements: serde_json::Value,
+    ) -> Result<String, String> {
+        let text = |value: &str| Cell::Str(value.into());
+        let form = create(
+            &mut self.tx,
+            "hr.payroll.id.export",
+            RawVals::new()
+                .set_cell("run_id", Cell::Id(batch.int().unwrap()))
+                .set_cell("channel", text(channel))
+                .set_cell("reporting_date", Cell::Date(day(2026, 12, 31)))
+                .set_cell("supplements", text(&supplements.to_string()))
+                .set_cell("business_id", text("0000000000000001000000"))
+                .set_cell("taxpayer_id", text("0000000000000001"))
+                .set_cell("bpjs_employer", text("TEST001")),
+        )
+        .await;
+        let action = self
+            .tx
+            .savepoint(async |tx| form.call::<_, Value>(tx, "action_download", ()).await)
+            .await
+            .map_err(|error| error.to_string())?;
+        let Value::Str(url) = action.dict().unwrap().get("url").unwrap() else {
+            panic!("no file")
+        };
+        let file = url.trim_start_matches("/erp/content/");
+        let file = file.split('?').next().unwrap().parse().unwrap();
+        let bytes = erp_sdk::attachments::read(&mut self.tx, file, 64 * 1024)
+            .await
+            .unwrap();
+        Ok(String::from_utf8(bytes.to_vec()).unwrap())
+    }
 }
 
 /// A company for each scenario, in rupiah.
@@ -241,6 +278,57 @@ async fn a_setup_error_names_its_employees(mut office: Office) {
             && !error.contains("Complete"),
         "{error}"
     );
+}
+
+/// A bonus dated 28 March joins the salary that was approved for the whole of March: 9% of
+/// 20,000,000 is due, less the 200,000 on the salary. A batch of 20 December after the salary of
+/// December leaves the settled year as it is.
+async fn approvals_of_the_month_count_whatever_their_dates(mut office: Office) {
+    let position = |person: i64| json!({ person.to_string(): { "Position": "Staff" } });
+    let person = office.employee("March bonus").await;
+    let march_only =
+        RawVals::new().set_cell("date_end", Cell::Date(day(2026, 3, 31)));
+    office.contract(person, day(2026, 3, 1), march_only).await;
+    let salary = office.month(3, &[]).await;
+    office.approve(&salary).await;
+    let on = day(2026, 3, 28);
+    let bonus = office
+        .batch("adjustment", on, on, &[(person, "ID_VARIABLE", 10_000_000)])
+        .await;
+    office.approve(&bonus).await;
+    let (tax, kept) = office.lines(&bonus, person, "ID_PPH21").await.remove(0);
+    assert_eq!(tax, -1_600_000);
+    assert_eq!(kept["already_withheld"], 200_000);
+    for (batch, gross) in [(&bonus, 20_000_000), (&salary, 10_000_000)] {
+        let file = office.export(batch, "bpmp", position(person)).await.unwrap();
+        assert!(file.contains(&format!("<Gross>{gross}</Gross>")), "{file}");
+    }
+
+    let person = office.employee("November starter").await;
+    let wage = RawVals::new().set_cell("wage", rupiah(100_000_000));
+    office.contract(person, day(2026, 11, 1), wage).await;
+    office.approve_months(11..=12).await;
+    let allowance = office
+        .batch(
+            "thr",
+            day(2026, 12, 1),
+            day(2026, 12, 20),
+            &[(person, "ID_THR_ELIGIBLE", 0)],
+        )
+        .await;
+    office.compute(&allowance).await;
+    assert_eq!(office.amounts(&allowance, person, "ID_PPH21").await, [0]);
+}
+
+async fn yearly_tax() {
+    let (_db, orm, companies) = companies(1).await;
+    let mut open = companies.into_iter();
+    let mut office = async || Office::open(&orm, open.next().unwrap()).await;
+    approvals_of_the_month_count_whatever_their_dates(office().await).await;
+}
+#[test]
+fn income_tax_is_settled_on_the_whole_month_and_year() {
+    run_db(yearly_tax);
 }
 
 async fn entitlements() {

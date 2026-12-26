@@ -117,6 +117,16 @@ fn opt_date(value: Option<&Value>) -> Result<Option<Date>> {
 fn valid<T>(r: std::result::Result<T, &'static str>) -> Result<T> {
     r.map_err(Error::validation)
 }
+fn month_end(day: Date) -> Result<Date> {
+    let (year, month, _) = day.ymd();
+    let next = if month == 12 {
+        Date::from_ymd(year + 1, 1, 1)
+    } else {
+        Date::from_ymd(year, month + 1, 1)
+    };
+    let next = next.ok_or_else(|| Error::validation("Invalid payroll month."))?;
+    Ok(Date::from_days(next.days() - 1))
+}
 /// Each message to the payroll staff, with the employees that it concerns.
 type Problems = BTreeMap<String, BTreeSet<i64>>;
 /// Keep a validation error for the message that names everybody; any other error stops at once.
@@ -191,18 +201,9 @@ fn months_milli(start: Date, end: Date) -> Result<i64> {
     let mut months = i64::from(ey - sy) * 12 + i64::from(em) - i64::from(sm);
     // Count full months on their calendar anniversary and use actual days for the residual.
     let month_end = |year: i32, month: u32| -> Result<u32> {
-        let next = if month == 12 {
-            Date::from_ymd(year + 1, 1, 1)
-        } else {
-            Date::from_ymd(year, month + 1, 1)
-        };
-        Ok(Date::from_days(
-            next.ok_or_else(|| Error::validation("Invalid anniversary."))?
-                .days()
-                - 1,
-        )
-        .ymd()
-        .2)
+        let first = Date::from_ymd(year, month, 1);
+        let first = first.ok_or_else(|| Error::validation("Invalid anniversary."))?;
+        Ok(month_end(first)?.ymd().2)
     };
     let mut year = ey;
     let mut month = em;
@@ -289,22 +290,10 @@ impl CalcRow<'_> {
                 if regular {
                     let a = history::record_date(self.ctx.get("indonesian_segment_from"))?;
                     let b = history::record_date(self.ctx.get("indonesian_segment_to"))?;
-                    let (y, m, _) = b.ymd();
-                    let next = if m == 12 {
-                        Date::from_ymd(y + 1, 1, 1)
-                    } else {
-                        Date::from_ymd(y, m + 1, 1)
-                    };
-                    let days = next
-                        .ok_or_else(|| Error::validation("Invalid payroll month."))?
-                        .days()
-                        - Date::from_ymd(y, m, 1)
-                            .ok_or_else(|| Error::validation("Invalid payroll month."))?
-                            .days();
                     valid(statute::ratio(
                         fixed,
                         i64::from(b.days() - a.days() + 1),
-                        i64::from(days),
+                        i64::from(month_end(b)?.ymd().2),
                         true,
                     ))?
                 } else {
