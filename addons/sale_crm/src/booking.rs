@@ -90,10 +90,10 @@ async fn value_foreign_bookings(
         .collect::<Result<_>>()?;
     let orders = tx.env().records("sale.order")?;
     for batch in ids.chunks(512) {
-        // not the rate itself: the costs on the order lines depend on it, also typed ones
+        // Notify the scalar booking input. Notifying the rate would overwrite typed line costs.
         orders
             .browse(batch.iter().copied())?
-            .modified_external(tx, &["opportunity_id"])
+            .modified_external(tx, &["amount_untaxed"])
             .await?;
         tx.flush().await?;
     }
