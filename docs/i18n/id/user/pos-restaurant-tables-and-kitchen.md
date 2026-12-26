@@ -8,7 +8,7 @@ kind: "task"
 module: "pos_restaurant"
 version: "next"
 lang: "id"
-source_hash: "487d8764eb299e90e1235a022363fc8dea19ae8df0471cf361496495b8d2e266"
+source_hash: "6ec00b73b0324d27abf013382a5dc6b4961a2d0f73b9bc658f884d3751844df7"
 models: []
 rpc: []
 spec_ids: []
@@ -51,7 +51,7 @@ Di ponsel, tekan **Pesanan** atau **Menu** untuk berganti tampilan. Buka **Menu 
 2. Beralih antarlantai pada bilah lantai di bagian atas dan pantau penghitung langsung untuk meja **Available** dan **Occupied**.
 3. Setiap kartu meja menampilkan kapasitas kursi atau jumlah tamu aktif, status (**Available** atau **Occupied**), serta durasi meja terisi (misalnya `Occupied · 5h 12m`).
 4. Klik meja berstatus **Available** untuk membuka pesanan makan di tempat baru, atau klik **New Takeaway** di pojok kanan atas untuk memulai pesanan bawa pulang tanpa menempati meja. Pesanan bungkus diberi nomor berurutan per sif (*Takeaway #1*, *Takeaway #2*).
-5. Klik meja berstatus **Occupied** untuk menambah pesanan susulan, mengubah jumlah porsi, memberi catatan penyajian, atau meninjau pesanan aktif melalui **Point of Sale → More → Restaurant → Restaurant Checks**. Pilih **Table Tools → Set guests** untuk mengubah jumlah tamu sebelum pembayaran.
+5. Klik meja berstatus **Occupied** untuk menambah pesanan susulan, mengubah jumlah porsi, memberi catatan penyajian, atau meninjau pesanan aktif melalui **Point of Sale → More → Restaurant → Restaurant Checks**. Pilih **Table Tools → Set guests** untuk mengubah jumlah tamu sebelum pembayaran. Jika pesanan memakai nama meja, namanya ikut berubah saat dipindahkan ke meja lain.
 6. Produk yang memerlukan lot atau nomor seri serta paket dengan pilihan tidak tampil di menu. Jual melalui **Retail Terminal**.
 
 ![Denah Restaurant & Kitchen menampilkan area lantai, status meja tersedia dan terisi, jumlah tamu, durasi layanan, serta akses cepat ke Kitchen Display dan New Takeaway.](../../../assets/user-manual/pos/pos-restaurant-floor.webp)
@@ -80,10 +80,10 @@ Sif tidak bisa ditutup jika masih ada pesanan terbuka atau pesanan yang sudah di
 1. Buka pesanan lalu pilih **Split & Pay**. Gunakan **Single Bill** untuk satu tagihan atau pilih cara membagi tagihan.
    * **Split by Item** menentukan jumlah tagihan dan jumlah masing-masing produk untuk tagihan kedua dan seterusnya. Tagihan pertama menampung sisanya.
    * **Split by Amount** menerima daftar nominal yang dipisahkan koma.
-2. Pilih **Customer** atau **Member** untuk seluruh pesanan. Centang **Issue customer invoice** bila perlu. Pilih **Preview Bills** untuk meninjau bagian tiap tamu.
+2. Pilih **Customer** atau **Member** untuk seluruh pesanan. Centang **Issue customer invoice** bila perlu. Pilih **Preview Bills** untuk meninjau bagian tiap tamu. Tinjau ulang setelah melakukan perubahan, termasuk saat memasukkan **Promo code**.
 3. **Print bills** mencetak tiap tagihan melalui printer struk sebelum pembayaran. Lembar ini bertanda tagihan dan tidak berlaku sebagai bukti pembayaran.
 4. Masukkan pembayaran semua tamu. Untuk voucer, masukkan kode dan nominal lalu pilih **Reserve Voucher** saat terhubung. **Release Voucher** atau **Cancel payment** akan melepas reservasi.
-5. Pilih **Confirm Checkout** untuk melunasi seluruh tagihan sekaligus dalam satu struk. Setelah lunas dan semua hidangan disajikan, status meja kembali menjadi **Available**.
+5. Pilih **Confirm Checkout** untuk melunasi seluruh tagihan sekaligus dalam satu struk. Pilih **Print split bills** untuk mencetak bagian tiap tamu beserta nomor struk. Daftar tagihan bisa dilihat di **Point of Sale → More → Restaurant → Split Bills**. Setelah lunas dan semua hidangan disajikan, status meja kembali menjadi **Available**. Struk masuk dalam total penjualan dan rekonsiliasi kas [sif berjalan](pos-registers-and-terminals.md).
 
 <a id="troubleshooting"></a>
 ## Mengatasi Kendala POS Restoran
