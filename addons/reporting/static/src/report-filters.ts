@@ -100,8 +100,12 @@ function dateChip(ctx: FilterContext): Chip {
   const date = obj(options["date"], "the date option"), mode = filters.dateMode, preset = textOf(date["preset"]) ?? "custom";
   const from = textOf(date["from"]), to = textOf(date["to"]);
   const period = periodText(options, lang);
-  return chip("date", preset === "custom" && period ? period : label(PRESETS, preset), "calendar", (panel, close) => {
-    const presets = PRESETS.filter(([key]) => key !== "today" || mode === "single");
+  const presets = PRESETS.filter(([key]) => key !== "today" || mode === "single").map(([key, name]) => {
+    if (filters.fiscalYear && key === "this_year") return [key, "This fiscal year"] as const;
+    if (filters.fiscalYear && key === "last_year") return [key, "Last fiscal year"] as const;
+    return [key, name] as const;
+  });
+  return chip("date", preset === "custom" && period ? period : label(presets, preset), "calendar", (panel, close) => {
     const picker = select("preset", presets, preset); const custom = document.createElement("div"); custom.className = "report-custom";
     custom.hidden = preset !== "custom";
     panel.append(field("Period", picker), custom);

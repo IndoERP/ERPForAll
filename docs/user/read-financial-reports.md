@@ -46,7 +46,7 @@ Open **Accounting → More → Reporting** to access the complete statutory and 
 Use the top filter bar to refine any report:
 
 * **Companies**: Choose the company the report covers.
-* **Period**: Choose presets (*This month*, *Last month*, *This quarter*, *This year*, *Today*) or enter a **Custom** date range.
+* **Period**: Choose presets (*This month*, *Last month*, *This quarter*, *This year*, *Today*) or enter a **Custom** date range. In the financial statements and ledgers, **This fiscal year** and **Last fiscal year** use the fiscal year end of the selected company’s root. Monthly and quarterly presets use calendar dates.
 * **Compare**: Add prior-period or same-period-last-year comparison columns to track variances side by side.
 * **Options**: Toggle **Unfold all lines** to expand every hierarchy level, **Hide lines at zero** to suppress zero-balance accounts, or **Use fiscal-year opening** in General Ledger.
 

@@ -17,6 +17,7 @@ export interface Filters {
   readonly indexedCells: boolean;
   readonly partnerLedger: boolean;
   readonly generalLedger: boolean;
+  readonly fiscalYear?: boolean;
   readonly serverSearch: boolean;
   readonly dateMode: "range" | "single"; readonly currentOnly: boolean; readonly comparison: boolean; readonly multiCompany: boolean; readonly unfoldAll: boolean;
   readonly hideZero: "never" | "optional" | "by_default"; readonly searchBar: boolean; readonly maxSearchChars: number; readonly totalsBelow: boolean;
@@ -125,7 +126,8 @@ export function filters(raw: unknown): Filters {
   if (!Number.isSafeInteger(maxSearchChars) || maxSearchChars < 1) throw new Error("The report search limit is invalid.");
   const provider = f["provider"] === undefined ? undefined : str(f["provider"], "the report provider");
   const indexedCells = f["indexed_cells"] === undefined ? false : bool(f["indexed_cells"], "the cell encoding");
-  return { indexedCells, dateMode: mode, partnerLedger: provider === "account_reporting.partner_ledger", generalLedger: provider === "account_reporting.general_ledger", serverSearch: f["server_search"] === undefined ? false : bool(f["server_search"], "the provider search option"), currentOnly, maxSearchChars, hideZero: hide, comparison: bool(f["comparison"], "the filters"), multiCompany: bool(f["multi_company"], "the filters"),
+  const fiscalYear = f["fiscal_year"] === undefined ? false : bool(f["fiscal_year"], "the fiscal year filter");
+  return { indexedCells, fiscalYear, dateMode: mode, partnerLedger: provider === "account_reporting.partner_ledger", generalLedger: provider === "account_reporting.general_ledger", serverSearch: f["server_search"] === undefined ? false : bool(f["server_search"], "the provider search option"), currentOnly, maxSearchChars, hideZero: hide, comparison: bool(f["comparison"], "the filters"), multiCompany: bool(f["multi_company"], "the filters"),
     unfoldAll: bool(f["unfold_all"], "the filters"), searchBar: bool(f["search_bar"], "the filters"), totalsBelow: bool(f["totals_below"], "the filters") };
 }
 /** Only the accounting Partner Ledger owns the reconciliation control. */

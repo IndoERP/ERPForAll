@@ -777,6 +777,16 @@ test("Stock Position can narrow and replace a refused initial product set", asyn
   }
 });
 
+test("accounting reports show fiscal year labels for the server's annual presets", async () => {
+  const r = mount(standard({
+    erp_report_options: () => optionsAnswer(wireOptions(), wireFilters({ fiscal_year: true }))
+  }));
+  await settle();
+  const date = r.env.host.querySelector("[data-filter=date]");
+  expect(date?.querySelector("button")?.textContent).toContain("This fiscal year");
+  expect(date?.querySelector('option[value="last_year"]')?.textContent).toBe("Last fiscal year");
+});
+
 test("General Ledger can switch fiscal opening and restores the raw opening", async () => {
   const defaults = wireOptions({ provider: { epoch: "current", fiscal_opening: false } });
   const filters = wireFilters({ provider: "account_reporting.general_ledger", unfold_all: false, hide_zero: "never" });

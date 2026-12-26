@@ -11,7 +11,18 @@ use crate::options::{self, Options};
 use crate::provider::{self, ReportCx, ReportProvider};
 use crate::settings::{self, Bounds};
 
+/// Addons can specialize a report's resolved periods and source scope before provider
+/// validation. Only the options call supplies the filter bar. Reads, drills and exports
+/// always resolve the same options again as the caller.
+pub type ReportOptionsHook = for<'a> fn(
+    &'a mut ReportCx<'_>,
+    &'a mut ReportDef,
+    &'a mut Options,
+    Option<&'a mut Json>,
+) -> erp_sdk::BoxFuture<'a, Result<()>>;
+
 pub(crate) struct Prepared {
+    filters: Option<Json>,
     pub(crate) def: ReportDef,
     pub(crate) options: Options,
     pub(crate) bounds: Bounds,
@@ -80,14 +91,21 @@ async fn read<T>(
 ) -> Result<T> {
     require_viewer(env, tx, report).await?;
     let bounds = settings::read(env, tx).await?;
-    let def = definition::load(env, tx, report, true, &bounds).await?;
+    let mut def = definition::load(env, tx, report, true, &bounds).await?;
     let provider = provider::find(env, &def.provider)?;
     let mut options = options::resolve(env, tx, &def, input, strict, &bounds).await?;
     let mut cx = ReportCx::new(env.clone(), tx, bounds);
+    let mut filters = (!strict).then(|| def.filters());
+    for (owner, hook) in erp_sdk::extensions::items::<ReportOptionsHook>("reporting.report_options")? {
+        if env.registry().addons().iter().any(|a| a.name == owner) {
+            hook(&mut cx, &mut def, &mut options, filters.as_mut()).await?;
+        }
+    }
     provider
         .init_options(&mut cx, &def, &mut options, strict)
         .await?;
     let p = Prepared {
+        filters,
         def,
         options,
         bounds,
@@ -119,9 +137,10 @@ pub async fn report_options(
     previous: &Json,
 ) -> Result<Json> {
     read(env, tx, report, previous, false, async |_, p| {
-        let mut filters = p.def.filters();
+        let server_search = p.searches_on_server();
+        let mut filters = p.filters.ok_or_else(|| Error::invariant("Missing report filter bar."))?;
         filters["indexed_cells"] = Json::Bool(true);
-        if p.searches_on_server() {
+        if server_search {
             filters["server_search"] = Json::Bool(true);
         }
         Ok(json!({"name": p.def.name, "options": p.options.to_json(&p.def), "filters": filters}))

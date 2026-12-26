@@ -47,7 +47,7 @@ Buka **Accounting → More → Reporting** untuk mengakses seluruh laporan keuan
 Gunakan bilah filter di bagian atas laporan untuk menyaring tampilan:
 
 * Pilih perusahaan yang dilaporkan di **Companies**.
-* **Period**: Pilih preset (*This month*, *Last month*, *This quarter*, *This year*, *Today*) atau tentukan rentang tanggal **Custom**.
+* **Period**: Pilih preset (*This month*, *Last month*, *This quarter*, *This year*, *Today*) atau tentukan rentang tanggal **Custom**. Pada laporan keuangan dan buku besar, **This fiscal year** dan **Last fiscal year** mengikuti tanggal tutup tahun fiskal perusahaan induk dari perusahaan yang dipilih. Preset bulan dan triwulan mengikuti kalender.
 * **Compare**: Tambahkan kolom perbandingan periode sebelumnya atau periode sama tahun lalu untuk melihat varians berdampingan.
 * **Options**: Aktifkan **Unfold all lines** untuk membuka seluruh level akun, **Hide lines at zero** untuk menyembunyikan akun bersaldo nol, atau **Use fiscal-year opening** pada General Ledger.
 
