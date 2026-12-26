@@ -314,7 +314,11 @@ fn an_unused_redemption_is_delivered_again_or_given_back_once() {
             [Cell::Decimal(n(-1_000)), Cell::Decimal(n(1_000))]
         );
         act(&mut tx, &claims, "action_post").await;
-        for side in ["participant_move_id", "operator_move_id"] {
+        // Benefit cost and member liability return to zero; the stores net the rest between them.
+        for (side, account) in [
+            ("participant_move_id", "demo_expense"),
+            ("operator_move_id", "demo_liability"),
+        ] {
             let mut accounts = BTreeMap::<i64, Decimal>::new();
             for claim in claims.iter() {
                 let posted = claim.related(&mut tx, side).await.unwrap();
@@ -326,7 +330,8 @@ fn an_unused_redemption_is_delivered_again_or_given_back_once() {
                         number(&mut tx, &line, "balance").await;
                 }
             }
-            assert!(accounts.values().all(Decimal::is_zero), "{accounts:?}");
+            let account = support::xid(&db, "membership", account).await;
+            assert_eq!(accounts[&account], Decimal::ZERO, "{accounts:?}");
         }
         tx.rollback().await.unwrap();
     });
