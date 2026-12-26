@@ -582,7 +582,7 @@ pub(crate) async fn fill_new(tx: &mut Transaction, env: &Env, lines: &mut [RawVa
         }
     }
     let mut fallback = Fallbacks::default();
-    let mut proposed: BTreeMap<(i64, Option<i64>), Vec<(usize, i64)>> = BTreeMap::new();
+    let mut proposed = BTreeMap::<_, Vec<_>>::new();
     for ((company, sale), group) in groups {
         let variants = group.iter().filter_map(|line| line.product).collect();
         let accounts = product_accounts(tx, env, company, sale, &variants).await?;
