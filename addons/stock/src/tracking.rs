@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use erp_addon_product::ProductTemplate;
+use erp_addon_product::{ProductProduct, ProductTemplate};
 use erp_sdk::{Operation, prelude::*};
 
 use crate::error::StockError;
@@ -208,6 +208,70 @@ impl StockProductTracking {
             &before.difference(&after).copied().collect::<Vec<_>>(),
         )
         .await
+    }
+}
+
+#[extend(ProductProduct, addon = "stock")]
+struct StockProductUnit {}
+
+#[methods(ProductProduct, addon = "stock")]
+impl StockProductUnit {
+    /// Balances, moves and reordering rules hold plain numbers in the product unit, so another unit
+    /// would turn 120 pieces into 120 dozens. Another name for the same quantity passes.
+    #[method(override)]
+    async fn _update_uom(
+        this: &RecordSet<ProductProduct>,
+        tx: &mut Transaction,
+        to_uom_id: i64,
+        sup: Super,
+    ) -> Result<bool> {
+        tx.flush().await?;
+        let decode = |e| Error::internal(format!("unit change read: {e}"));
+        let products = tx
+            .query(
+                "SELECT pp.id::int8 FROM product_product pp \
+                   JOIN product_template pt ON pt.id = pp.product_tmpl_id \
+                   JOIN uom_uom old ON old.id = pt.uom_id JOIN uom_uom new ON new.id = $2 \
+                  WHERE pp.id = ANY($1) AND (old.factor <> new.factor \
+                    OR split_part(old.parent_path, '/', 1) <> split_part(new.parent_path, '/', 1)) \
+                  ORDER BY pp.id",
+                &[&this.ids(), &to_uom_id],
+            )
+            .await?
+            .iter()
+            .map(|row| row.try_get(0))
+            .collect::<std::result::Result<Vec<i64>, _>>()
+            .map_err(decode)?;
+        if !products.is_empty() {
+            lock_products(tx, &products).await?;
+            let blocked = tx
+                .query(
+                    "SELECT id, moved FROM (SELECT pp.id::int8, \
+                        EXISTS (SELECT 1 FROM stock_quant q WHERE q.product_id = pp.id \
+                                 AND (q.quantity <> 0 OR q.reserved_quantity <> 0)) \
+                        OR EXISTS (SELECT 1 FROM stock_move m WHERE m.product_id = pp.id \
+                                 AND m.state <> 'cancel') AS moved, \
+                        EXISTS (SELECT 1 FROM stock_warehouse_orderpoint o \
+                                 WHERE o.product_id = pp.id) AS planned \
+                       FROM product_product pp WHERE pp.id = ANY($1)) p \
+                      WHERE moved OR planned ORDER BY moved DESC, id LIMIT 1",
+                    &[&products],
+                )
+                .await?;
+            if let Some(row) = blocked.first() {
+                let name = product_name(tx, row.try_get(0).map_err(decode)?).await?;
+                return Err(Error::user(if row.try_get(1).map_err(decode)? {
+                    format!(
+                        "{name} already has stock or stock movements, and their quantities are in its current unit. Add the new unit under Additional Units, or archive this product and create a new one in the right unit."
+                    )
+                } else {
+                    format!(
+                        "{name} has reordering rules with quantities in its current unit. Delete the rules, change the unit and create them again."
+                    )
+                }));
+            }
+        }
+        sup.call(tx, this.as_records(), (to_uom_id,)).await
     }
 }
 

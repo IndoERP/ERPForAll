@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Changes of a product that already has stock or transfers.
+//! Changes of a product that already has stock or transfers: inventory tracking and the main unit.
 use super::*;
 
 async fn write_template(
@@ -74,5 +74,95 @@ async fn inventory_tracking_changes_only_without_open_lines_and_stock() {
             .await
             .unwrap();
     }
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_main_unit_stays_once_quantities_are_kept_in_it() {
+    let f = fixture().await;
+    let mut tx = f.h.begin().await.unwrap();
+    let dozen = || Cell::Id(f.dozen);
+    let unit_of = async |tx: &mut Transaction, product: i64| {
+        f.env(tx)
+            .records("product.product")
+            .unwrap()
+            .browse([product])
+            .unwrap()
+            .cell(tx, "uom_id")
+            .await
+            .unwrap()
+    };
+
+    f.stock(&mut tx, f.p, "120").await;
+    let open = product(&mut tx, f.company, "Open", true).await;
+    let (delivery, _) = f.delivery(&mut tx, open, "24").await;
+    let ruled = product(&mut tx, f.company, "Ruled", true).await;
+    let view = location(&mut tx, "Shop", "view").await;
+    let warehouse = create(
+        &mut tx,
+        "stock.warehouse",
+        RawVals::new()
+            .set_cell("name", text("Shop"))
+            .set_cell("code", text("SHOP"))
+            .set_cell("company_id", Cell::Id(f.company))
+            .set_cell("view_location_id", Cell::Id(view))
+            .set_cell("lot_stock_id", Cell::Id(f.l)),
+    )
+    .await;
+    create(
+        &mut tx,
+        "stock.warehouse.orderpoint",
+        RawVals::new()
+            .set_cell("name", text("RULE-1"))
+            .set_cell("company_id", Cell::Id(f.company))
+            .set_cell("warehouse_id", Cell::Id(warehouse))
+            .set_cell("location_id", Cell::Id(f.l))
+            .set_cell("product_id", Cell::Id(ruled)),
+    )
+    .await;
+    for (product, needle) in [
+        (f.p, "P already has stock or stock movements"),
+        (open, "Open already has stock or stock movements"),
+        (ruled, "Ruled has reordering rules"),
+    ] {
+        let error = write_template(&f, &mut tx, product, "uom_id", dozen())
+            .await
+            .unwrap_err();
+        user_error(&error, needle);
+        assert_eq!(unit_of(&mut tx, product).await, Cell::Id(f.unit));
+    }
+    assert_eq!(
+        f.quant(&mut tx, f.p).await,
+        Some((dec("120"), Decimal::ZERO))
+    );
+
+    // delivered to the last piece, the history still counts in the old unit
+    let (last, _) = f.ready_delivery(&mut tx, f.p, "120").await;
+    f.validate(&mut tx, last).await.unwrap();
+    assert_eq!(f.quant(&mut tx, f.p).await, None);
+    assert!(
+        write_template(&f, &mut tx, f.p, "uom_id", dozen())
+            .await
+            .is_err()
+    );
+    // another name for the same quantity changes no number
+    let piece = create(
+        &mut tx,
+        "uom.uom",
+        RawVals::new()
+            .set_cell("name", text("Pieces"))
+            .set_cell("relative_factor", Cell::Decimal(Decimal::ONE))
+            .set_cell("relative_uom_id", Cell::Id(f.unit)),
+    )
+    .await;
+    write_template(&f, &mut tx, f.p, "uom_id", Cell::Id(piece))
+        .await
+        .unwrap();
+    // a cancelled transfer keeps nothing in the old unit
+    f.call(&mut tx, delivery, "action_cancel").await.unwrap();
+    write_template(&f, &mut tx, open, "uom_id", dozen())
+        .await
+        .unwrap();
+    assert_eq!(unit_of(&mut tx, open).await, dozen());
     tx.rollback().await.unwrap();
 }
