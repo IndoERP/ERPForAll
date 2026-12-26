@@ -51,8 +51,8 @@ that changes its lines, partner, currency, type, journal, company or dates. For 
    (subtotal times `invoice::direction_sign`: credit on a customer invoice, debit on a vendor bill, reversed on credit
    notes), `price_subtotal` and `price_total`;
 2. splits each tax amount over the tax's `tax` repartition lines of the document kind (invoice or refund) and keeps one
-   tax line per repartition line and account (the repartition line's account, else the product line's account); a
-   zero amount makes no line;
+   tax line per repartition line and account (the repartition line's account, else the product line's account; on a
+   credit note made from a document, the account that this document used for the tax); a zero amount makes no line;
 3. keeps the receivable (customer documents) or payable (vendor documents) lines that balance the entry in both
    currencies: one line, due at the due date, or one per instalment of the payment terms
    ([Payment terms](account-payment-terms.md)). Its account is chosen as described under

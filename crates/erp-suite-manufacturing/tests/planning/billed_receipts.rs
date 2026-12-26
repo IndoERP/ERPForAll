@@ -502,3 +502,126 @@ fn a_price_changed_between_two_receipts_applies_to_the_goods_that_still_arrive()
         assert_eq!(posted(&mut tx, b.expense).await, Decimal::ZERO);
     });
 }
+
+#[test]
+fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
+    run(|| async {
+        let (_db, b, mut tx) = Buyer::setup().await;
+        let handling = account(&mut tx, b.f.company, "610000", "expense").await;
+        let service = create(
+            &mut tx,
+            "product.product",
+            RawVals::new()
+                .set_cell("name", text("Handling"))
+                .set_cell("type", text("service"))
+                .set_cell("purchase_method", text("purchase")),
+        )
+        .await
+        .int()
+        .unwrap();
+        // The distribution lines of a new tax have no account.
+        let tax = create(
+            &mut tx,
+            "account.tax",
+            RawVals::new()
+                .set_cell("name", text("Purchase 11%"))
+                .set_cell("amount_type", text("percent"))
+                .set_cell("amount", Cell::Decimal(11.into()))
+                .set_cell("type_tax_use", text("purchase"))
+                .set_cell("company_id", Cell::Id(b.f.company)),
+        )
+        .await
+        .int()
+        .unwrap();
+        let taxed = || Command::Set(vec![RecId::from_real(tax).unwrap()]);
+        let (order, receipt) = b.order(&mut tx, 10).await;
+        receipt
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        let bill = document(&mut tx, &order, "action_create_vendor_bill", "account.move").await;
+        bill.related(&mut tx, "invoice_line_ids")
+            .await
+            .unwrap()
+            .write(&mut tx, RawVals::new().set_commands("tax_ids", [taxed()]))
+            .await
+            .unwrap();
+        bill.write(
+            &mut tx,
+            RawVals::new().set_commands(
+                "invoice_line_ids",
+                [Command::Create(
+                    RawVals::new()
+                        .set_cell("name", text("Handling"))
+                        .set_cell("product_id", Cell::Id(service))
+                        .set_cell("account_id", Cell::Id(handling))
+                        .set_cell("quantity", Cell::Decimal(Decimal::ONE))
+                        .set_cell("price_unit", Cell::Decimal(whole(UNIT_PRICE)))
+                        .set_commands("tax_ids", [taxed()]),
+                )],
+            ),
+        )
+        .await
+        .unwrap();
+        bill.call::<_, ()>(&mut tx, "action_post", ())
+            .await
+            .unwrap();
+        b.balances(
+            &mut tx,
+            [
+                ("stock", b.stock, 1_000_000),
+                ("goods received", b.clearing, 0),
+                ("tax on the goods", b.expense, 110_000),
+                ("handling with its tax", handling, 111_000),
+            ],
+        )
+        .await;
+
+        // Four units go back, then the rest with the service.
+        for (units, services, stock, goods_tax, service_cost) in
+            [(4, 0, 600_000, 66_000, 111_000), (6, 1, 0, 0, 0)]
+        {
+            b.give_back(&mut tx, &receipt, units).await;
+            let credit = document(&mut tx, &bill, "action_reverse", "account.move").await;
+            for line in credit
+                .related(&mut tx, "invoice_line_ids")
+                .await
+                .unwrap()
+                .ids()
+            {
+                let line = tx
+                    .env()
+                    .records("account.move.line")
+                    .unwrap()
+                    .browse([line])
+                    .unwrap();
+                let goods = line.cell(&mut tx, "product_id").await.unwrap() == Cell::Id(b.f.item);
+                let quantity = if goods { units } else { services };
+                if quantity == 0 {
+                    line.unlink(&mut tx).await.unwrap();
+                } else {
+                    line.write(
+                        &mut tx,
+                        RawVals::new().set_cell("quantity", Cell::Decimal(whole(quantity))),
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
+            credit
+                .call::<_, ()>(&mut tx, "action_post", ())
+                .await
+                .unwrap();
+            b.balances(
+                &mut tx,
+                [
+                    ("stock", b.stock, stock),
+                    ("goods received", b.clearing, 0),
+                    ("tax on the goods", b.expense, goods_tax),
+                    ("handling with its tax", handling, service_cost),
+                ],
+            )
+            .await;
+        }
+    });
+}

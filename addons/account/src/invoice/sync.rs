@@ -358,6 +358,56 @@ async fn load_increments(
     Ok(increments)
 }
 
+/// `(product line of a credit note, tax)` to the account that the original document used for this tax.
+///
+/// A tax without an account of its own follows the product line. Posting can move that line to another
+/// account afterwards (goods received, not invoiced), and a credit note copies the new account. The tax
+/// has to leave the account it was booked to. Several candidates give no entry: the tax then follows
+/// the line, as on any other document.
+async fn reversed_tax_accounts(
+    tx: &mut Transaction,
+    invoices: &[Invoice],
+) -> Result<BTreeMap<(i64, i64), i64>> {
+    let refunds: Vec<i64> = invoices
+        .iter()
+        .filter(|i| is_refund(&i.move_type))
+        .map(|i| i.id)
+        .collect();
+    if refunds.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    tx.flush().await?;
+    let rows = tx
+        .query(
+            "SELECT line, tax, CASE WHEN count(DISTINCT account) = 1 THEN min(account)
+                               ELSE min(account) FILTER (WHERE NOT shared) END
+             FROM (SELECT l.id AS line, r.tax_id AS tax, t.account_id AS account, l.account_id AS own,
+                          EXISTS (SELECT 1 FROM account_move_line p
+                                  WHERE p.move_id = src.move_id AND p.display_type = 'product'
+                                    AND p.account_id = t.account_id) AS shared
+                   FROM account_move_line l
+                   JOIN account_move_line src ON src.id = l.analytic_reversal_line_id
+                                             AND src.account_id = l.account_id
+                   JOIN account_move_line t ON t.move_id = src.move_id AND t.display_type = 'tax'
+                   JOIN account_tax_repartition_line r ON r.id = t.tax_repartition_line_id
+                                                      AND r.account_id IS NULL
+                   WHERE l.move_id = ANY($1) AND l.display_type = 'product') used
+             GROUP BY line, tax
+             HAVING NOT bool_or(account = own)
+                AND (count(DISTINCT account) = 1
+                     OR count(DISTINCT account) FILTER (WHERE NOT shared) = 1)",
+            &[&refunds],
+        )
+        .await?;
+    let id = |row: &erp_sdk::Row, index: usize| -> Result<i64> {
+        row.try_get(index)
+            .map_err(|e| Error::db(format!("A reversed tax account could not be read: {e}")))
+    };
+    rows.iter()
+        .map(|row| Ok(((id(row, 0)?, id(row, 1)?), id(row, 2)?)))
+        .collect()
+}
+
 /// Every journal item of the invoices.
 async fn load_lines(tx: &mut Transaction, env: &Env, invoices: &[Invoice]) -> Result<Vec<Line>> {
     let move_ids: Vec<i64> = invoices.iter().map(|i| i.id).collect();
@@ -710,6 +760,7 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
     check_journals(tx, env, &invoices).await?;
     let increments = load_increments(tx, env, &invoices).await?;
     let lines = load_lines(tx, env, &invoices).await?;
+    let reversed_accounts = reversed_tax_accounts(tx, &invoices).await?;
     let foreign_bills: Vec<_> = invoices
         .iter()
         .filter(|i| {
@@ -807,9 +858,13 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                     effective_line_tax = total(effective_line_tax, part)?;
                     let source = (!allocation.is_empty() && analytic_taxes.contains(&tax.tax_id))
                         .then_some(*line);
+                    let account = rep.account.unwrap_or_else(|| {
+                        let reversed = reversed_accounts.get(&(line.id, tax.tax_id));
+                        reversed.copied().unwrap_or(base_account)
+                    });
                     let key = (
                         rep.id,
-                        rep.account.unwrap_or(base_account),
+                        account,
                         if source.is_some() {
                             allocation.clone()
                         } else {
