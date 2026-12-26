@@ -55,6 +55,8 @@
               <field name="payment_type" readonly="state != 'draft'"/>
               <field name="partner_type" readonly="state != 'draft'"/>
               <field name="partner_id" readonly="state != 'draft'"/>
+              <field name="commercial_partner_id" invisible="1"/>
+              <field name="partner_bank_id" readonly="state != 'draft'" invisible="payment_type != 'outbound'" domain="[('partner_id.commercial_partner_id', '=', commercial_partner_id)]"/>
               <field name="amount" readonly="state != 'draft'"/>
               <field name="currency_id" readonly="state != 'draft'"/>
               <field name="date" readonly="state != 'draft'"/>
@@ -209,6 +211,8 @@
                    context="{'hide_payment_journal_id': 1}"
                    options="{'no_open': True}"/>
             <field name="partner_id" readonly="1"/>
+            <field name="partner_bank_id" invisible="not single_payment or payment_type != 'outbound'"
+                   domain="[('partner_id.commercial_partner_id', '=', partner_id)]"/>
             <field name="group_payment"/>
           </group>
           <group>

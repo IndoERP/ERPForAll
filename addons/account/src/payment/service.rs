@@ -300,6 +300,8 @@ struct Draft {
     line_name: Option<String>,
     line_account: Option<i64>,
     destination: Option<i64>,
+    /// The number of the recipient bank account when it is archived.
+    archived_bank: Option<String>,
 }
 
 async fn authorize(tx: &mut Transaction, payments: &Records) -> Result<()> {
@@ -344,7 +346,8 @@ async fn read_drafts(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<Draft>> {
              p.partner_type = 'customer', COALESCE(pa.commercial_partner_id, pa.id)::int8, \
              p.memo::text, p.payment_method_line_id::int8, ml.journal_id::int8, \
              pm.payment_type::text, ml.name::text, ml.payment_account_id::int8, \
-             p.destination_account_id::int8 \
+             p.destination_account_id::int8, \
+             (CASE WHEN bank.active IS NOT TRUE THEN bank.account_number END)::text \
              FROM account_payment p \
              JOIN account_journal j ON j.id = p.journal_id \
              JOIN res_company co ON co.id = p.company_id \
@@ -353,6 +356,7 @@ async fn read_drafts(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<Draft>> {
              LEFT JOIN res_partner pa ON pa.id = p.partner_id \
              LEFT JOIN account_payment_method_line ml ON ml.id = p.payment_method_line_id \
              LEFT JOIN account_payment_method pm ON pm.id = ml.payment_method_id \
+             LEFT JOIN res_partner_bank bank ON bank.id = p.partner_bank_id \
              WHERE p.id = ANY($1::int8[]) ORDER BY p.id",
             &[&ids],
         )
@@ -378,6 +382,7 @@ async fn read_drafts(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<Draft>> {
             line_name: row.try_get(15).map_err(db)?,
             line_account: row.try_get(16).map_err(db)?,
             destination: row.try_get(17).map_err(db)?,
+            archived_bank: row.try_get(18).map_err(db)?,
         });
     }
     Ok(drafts)
@@ -394,8 +399,8 @@ async fn read_drafts(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<Draft>> {
 /// # Errors
 ///
 /// `Access` without [`POSTER_GROUP`] or write access; `UserError` naming the payment for a missing
-/// or foreign method line, a missing outstanding or destination account, a cancelled or rejected
-/// payment; the posting refusals.
+/// or foreign method line, an archived recipient bank account, a missing outstanding or destination
+/// account, a cancelled or rejected payment; the posting refusals.
 pub async fn post_payments(tx: &mut Transaction, payments: &Records) -> Result<()> {
     if payments.is_empty() {
         return Ok(());
@@ -499,6 +504,12 @@ async fn entry_vals(tx: &mut Transaction, env: &Env, d: &Draft) -> Result<(RawVa
         return Err(Error::user(format!(
             "The payment method of the {label} is not one of the journal's {direction} methods; \
              choose the method again."
+        )));
+    }
+    if let Some(number) = &d.archived_bank {
+        return Err(Error::user(format!(
+            "The recipient bank account {number} of the {label} is archived: choose an active one, \
+             or leave it empty, before confirming the payment."
         )));
     }
     let Some(outstanding) = d.line_account.or(d.root_transfer) else {
