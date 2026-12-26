@@ -41,38 +41,41 @@ struct Document {
 
 /// A receipt cost correction can wait for its approval while the goods move on. It keeps its own
 /// date as long as nothing stands in the way. Once the pool moved, was measured or closed after that
-/// date, or the fiscal period is locked, it is posted on the day of the approval.
+/// date, or the fiscal period is locked, it is posted on the day of the approval. The pools that
+/// received the goods from this one count as well: every part of a correction is posted on one date.
 async fn correction_date(
     tx: &mut Transaction,
     company: i64,
     receipt: Option<i64>,
     prepared: Date,
 ) -> Result<Date> {
-    let rows=tx.query("SELECT p.book_id,p.product_id,p.cost_site_id,p.last_date
-        FROM stock_cost_distribution d JOIN stock_cost_pool p ON p.company_id=d.company_id AND p.book_id=d.book_id AND p.product_id=d.product_id AND p.cost_site_id IS NOT DISTINCT FROM d.cost_site_id
-        WHERE d.id=$1 AND d.company_id=$2",&[&receipt,&company]).await?;
-    let Some(pool) = rows.first() else {
+    let pools = tx
+        .query(include_str!("reached_pools.sql"), &[&receipt, &company])
+        .await?;
+    if pools.is_empty() {
         return Ok(prepared);
-    };
-    let (book, product, site) = (
-        pool.try_get(0).map_err(db)?,
-        pool.try_get(1).map_err(db)?,
-        pool.try_get(2).map_err(db)?,
-    );
-    let last: Date = pool.try_get(3).map_err(db)?;
-    let locked = period_admission(tx, WriteClass::Stock, &[(company, prepared)])
+    }
+    let mut waits = period_admission(tx, WriteClass::Stock, &[(company, prepared)])
         .await?
         .iter()
         .any(|p| !p.is_open() && !matches!(p, PeriodVerdict::NoPeriod { .. }));
-    if last <= prepared
-        && !locked
-        && closed_through(tx, company, book, product, site, prepared, true)
-            .await?
-            .is_none()
-    {
+    let mut last = prepared;
+    for pool in pools {
+        let (book, product, site) = (
+            pool.try_get(0).map_err(db)?,
+            pool.try_get(1).map_err(db)?,
+            pool.try_get(2).map_err(db)?,
+        );
+        last = last.max(pool.try_get(3).map_err(db)?);
+        waits = waits
+            || closed_through(tx, company, book, product, site, prepared, true)
+                .await?
+                .is_some();
+    }
+    if last == prepared && !waits {
         return Ok(prepared);
     }
-    Ok(super::today(tx, company).await?.max(last).max(prepared))
+    Ok(super::today(tx, company).await?.max(last))
 }
 
 pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<()> {
@@ -97,7 +100,7 @@ pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<(
     let product: i64 = scope.try_get(1).map_err(db)?;
     let prepared: Date = scope.try_get(2).map_err(db)?;
     let date = match scope.try_get::<_, &str>(4).map_err(db)? {
-        "landed_cost" | "downstream_cost" | "conversion_cost" | "production_settlement" => {
+        "landed_cost" | "conversion_cost" | "production_settlement" => {
             let receipt = scope.try_get(5).map_err(db)?;
             correction_date(tx, company, receipt, prepared).await?
         }
