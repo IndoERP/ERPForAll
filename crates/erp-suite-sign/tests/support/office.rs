@@ -14,6 +14,8 @@ use erp_testkit::TestDb;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::atomic::Ordering};
 
+const SENDER: &str = "signing.staff@example.invalid";
+
 pub(super) struct Office<'a> {
     pub db: &'a TestDb,
     pub orm: &'a Orm,
@@ -376,6 +378,24 @@ pub(super) async fn mail_leaves_for_the_second_company(office: &Office<'_>) {
         request
     );
     assert_eq!(expiry.get::<_, i64>(0), office.company);
+
+    row!(
+        office,
+        "UPDATE sign_request SET expires_epoch=1 WHERE id=$1 RETURNING id",
+        request
+    );
+    row!(
+        office,
+        "UPDATE erp_job SET run_after=clock_timestamp()
+         WHERE kind='sign.expire' AND (payload->>'request')::bigint=$1 RETURNING id",
+        request
+    );
+    office.run_jobs().await;
+    assert_eq!(office.state(request).await.0, "expired");
+    assert_eq!(
+        office.subjects(SENDER).last().unwrap(),
+        "Your signing request has expired"
+    );
 }
 
 /// What the signing worker refuses is refused while somebody can still correct it.
@@ -790,6 +810,45 @@ pub(super) async fn a_request_starts_again_as_a_copy(office: &Office<'_>) {
         "declined"
     );
     office.run_jobs().await;
+    assert_eq!(
+        office.subjects(SENDER).last().unwrap(),
+        "Your signing request was declined"
+    );
+    // The sender reads the reason and the times, also for a decline from before the upgrade.
+    let reason = "SELECT decline_reason FROM sign_request WHERE id=$1";
+    assert_eq!(
+        row!(office, reason, request).get::<_, String>(0),
+        "Wrong price on page 2"
+    );
+    let client = office.db.client().await.unwrap();
+    client
+        .execute(
+            "UPDATE sign_request SET decline_reason=NULL WHERE id=$1",
+            &[&request],
+        )
+        .await
+        .unwrap();
+    let migration = include_str!("../../../../addons/sign/migrations/1.1/post-decline-reason.sql");
+    assert_eq!(client.execute(migration, &[]).await.unwrap(), 1);
+    drop(client);
+    assert_eq!(
+        row!(office, reason, request).get::<_, String>(0),
+        "Wrong price on page 2"
+    );
+    let mut tx = office.begin(office.sender, &company).await;
+    let declined = Office::request(&tx, request);
+    let expires: i64 = row!(
+        office,
+        "SELECT expires_epoch FROM sign_request WHERE id=$1",
+        request
+    )
+    .get(0);
+    assert_eq!(
+        declined.cell(&mut tx, "expires_at").await.unwrap(),
+        Cell::DateTime(erp_sdk::DateTime::from_micros(expires * 1_000_000))
+    );
+    tx.rollback().await.unwrap();
+    drop(tx);
 
     let error = office
         .duplicate(office.clerk, "sign.request", request)
@@ -820,6 +879,11 @@ pub(super) async fn a_request_starts_again_as_a_copy(office: &Office<'_>) {
     assert_eq!(held.get::<_, i32>(6), 14);
     assert_eq!(held.get::<_, Option<i64>>(7), None);
     assert_eq!(held.get::<_, i64>(8), office.company);
+    assert!(
+        row!(office, reason, copy)
+            .get::<_, Option<String>>(0)
+            .is_none()
+    );
 
     office
         .press(office.sender, &company, copy, "action_send")
@@ -937,6 +1001,10 @@ pub(super) async fn a_colleague_takes_a_request_over(office: &Office<'_>) {
         request
     );
     assert_eq!(row.get::<_, i64>(0), office.clerk);
+    assert_eq!(
+        office.subjects("signing.clerk@example.invalid"),
+        ["Your signing request is completed"]
+    );
     assert_eq!(
         [1, 2, 3].map(|column| row.get::<_, String>(column)),
         [office.admin, office.sender, office.clerk].map(|id| id.to_string())

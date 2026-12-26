@@ -3,7 +3,9 @@
 use crate::recipient::{self, fingerprint};
 use crate::workflow::{self, Document, Request, inconsistent};
 use crate::{MAX_DOCUMENT_BYTES, Mark, SealedPdf, SignRuntime};
-use erp_addon_mail::outgoing::{Delivery, Envelope, PreparedSender, TransportService};
+use erp_addon_mail::outgoing::{
+    Delivery, Envelope, PreparedSender, TransportService, single_address,
+};
 use erp_sdk::jobs::{
     ChunkResult, EnqueueRequest, HandlerRef, JobContext, JobError, JobHandler, JobKey, JobKindDecl,
     OnDuplicate, RunAs, RunOutcome, When,
@@ -32,10 +34,16 @@ enum Message {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct DeliveryArgs {
-    recipient: i64,
-    message: Message,
+#[serde(untagged)]
+enum DeliveryArgs {
+    Recipient {
+        recipient: i64,
+        message: Message,
+    },
+    /// How a request ended, for its sender.
+    Sender {
+        request: i64,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -81,7 +89,19 @@ async fn queue_message(
         req,
         MAIL,
         format!("recipient:{recipient}:{tag}"),
-        &DeliveryArgs { recipient, message },
+        &DeliveryArgs::Recipient { recipient, message },
+        When::Now,
+    )
+    .await
+}
+
+pub(crate) async fn tell_sender(tx: &mut Transaction, req: &Request) -> Result<()> {
+    enqueue(
+        tx,
+        req,
+        MAIL,
+        format!("sender:{}", req.id),
+        &DeliveryArgs::Sender { request: req.id },
         When::Now,
     )
     .await
@@ -201,13 +221,9 @@ pub(crate) fn requirements() -> &'static [erp_sdk::jobs::JobKindRequirement] {
 
 type Handoff = (Box<dyn PreparedSender>, Envelope);
 
-async fn prepare_email(
-    tx: &mut Transaction,
-    args: &DeliveryArgs,
-    job: &str,
-) -> Result<Option<Handoff>> {
-    let person = recipient::load(tx, args.recipient, false).await?;
-    let req = workflow::request(tx, person.request, false).await?;
+/// The request, when this job may still mail for it.
+async fn mailed_request(tx: &mut Transaction, id: i64) -> Result<Request> {
+    let req = workflow::request(tx, id, false).await?;
     let env = tx.env();
     if env.company_id()? != Some(req.company) {
         return Err(Error::access(
@@ -218,9 +234,73 @@ async fn prepare_email(
         .browse([req.id])?
         .check_access(tx, Operation::Read)
         .await?;
+    Ok(req)
+}
+
+/// The address, subject and text of the mail to the sender, if there is anything to say and an
+/// address to say it to.
+async fn sender_text(
+    tx: &mut Transaction,
+    request: i64,
+) -> Result<Option<(String, &'static str, String)>> {
+    let req = mailed_request(tx, request).await?;
+    let rows = tx
+        .query(
+            "SELECT u.email,r.decline_reason,
+                    (SELECT name FROM sign_recipient WHERE request_id=r.id AND state='declined' LIMIT 1)
+             FROM sign_request r JOIN res_users u ON u.id=r.sender_id WHERE r.id=$1",
+            &[&request],
+        )
+        .await?;
+    let row = rows.first().ok_or_else(inconsistent)?;
+    let text = |column| {
+        row.try_get::<_, Option<String>>(column)
+            .map(Option::unwrap_or_default)
+            .map_err(|_| inconsistent())
+    };
+    let Ok(address) = single_address(text(0)?.trim()) else {
+        return Ok(None);
+    };
+    let (subject, body) = match req.state.as_str() {
+        "completed" => (
+            "Your signing request is completed",
+            format!(
+                "Everybody has signed \"{}\". The sealed documents are on the signing request.",
+                req.name
+            ),
+        ),
+        "declined" => (
+            "Your signing request was declined",
+            format!(
+                "{} declined to sign \"{}\".\n\nReason: {}",
+                text(2)?,
+                req.name,
+                text(1)?
+            ),
+        ),
+        "expired" => (
+            "Your signing request has expired",
+            format!(
+                "\"{}\" expired before everybody had signed. To ask again, duplicate the signing request and send the copy.",
+                req.name
+            ),
+        ),
+        _ => return Ok(None),
+    };
+    Ok(Some((address, subject, body)))
+}
+
+/// The address, subject and text of a mail to a recipient, unless it is out of date.
+async fn recipient_text(
+    tx: &mut Transaction,
+    recipient: i64,
+    message: &Message,
+) -> Result<Option<(String, &'static str, String)>> {
+    let person = recipient::load(tx, recipient, false).await?;
+    let req = mailed_request(tx, person.request).await?;
     let at = workflow::now(tx).await?;
     let runtime = tx.env().generation_attachment::<SignRuntime>()?;
-    let (subject, body) = match &args.message {
+    let (subject, body) = match message {
         Message::Otp { nonce_hash } => {
             let Some(nonce) = person
                 .challenge
@@ -258,13 +338,31 @@ async fn prepare_email(
         ),
         _ => return Ok(None),
     };
+    Ok(Some((person.email, subject, body)))
+}
+
+async fn prepare_email(
+    tx: &mut Transaction,
+    args: &DeliveryArgs,
+    job: &str,
+) -> Result<Option<Handoff>> {
+    let mail = match args {
+        DeliveryArgs::Recipient { recipient, message } => {
+            recipient_text(tx, *recipient, message).await?
+        }
+        DeliveryArgs::Sender { request } => sender_text(tx, *request).await?,
+    };
+    let Some((address, subject, body)) = mail else {
+        return Ok(None);
+    };
+    let company = tx.env().company_id()?.ok_or_else(inconsistent)?;
     let transport = tx.env().generation_attachment::<TransportService>()?;
-    let relay = transport.0.prepare(tx, req.company).await?;
+    let relay = transport.0.prepare(tx, company).await?;
     Ok(Some((
         relay,
         Envelope {
             html: None,
-            recipient: person.email,
+            recipient: address,
             reply_to: None,
             subject: subject.to_owned(),
             body,
@@ -274,19 +372,21 @@ async fn prepare_email(
     )))
 }
 
-/// Show the sender on the request what became of a mail.
+/// Show the sender on the request what became of a mail to a recipient.
 async fn record(
     ctx: &mut JobContext<'_>,
-    recipient: i64,
+    recipient: Option<i64>,
     event: &'static str,
     result: ChunkResult<u32>,
 ) -> std::result::Result<(), JobError> {
     ctx.chunk(move |tx| {
         let result = result.clone();
         Box::pin(async move {
-            let person = recipient::load(tx, recipient, false).await?;
-            let req = workflow::request(tx, person.request, false).await?;
-            workflow::evidence(tx, &req, Some(recipient), event, json!({})).await?;
+            if let Some(recipient) = recipient {
+                let person = recipient::load(tx, recipient, false).await?;
+                let req = workflow::request(tx, person.request, false).await?;
+                workflow::evidence(tx, &req, Some(recipient), event, json!({})).await?;
+            }
             Ok(result)
         })
     })
@@ -301,7 +401,10 @@ impl JobHandler for Deliver {
     ) -> BoxFuture<'a, std::result::Result<RunOutcome, JobError>> {
         Box::pin(async move {
             let args: DeliveryArgs = ctx.payload()?;
-            let id = args.recipient;
+            let recipient = match args {
+                DeliveryArgs::Recipient { recipient, .. } => Some(recipient),
+                DeliveryArgs::Sender { .. } => None,
+            };
             let job = ctx.job().uuid().to_string();
             let attempt = attempt(ctx)?;
             let handoff = Arc::new(Mutex::new(None));
@@ -326,7 +429,7 @@ impl JobHandler for Deliver {
                 // Without a mail server, for example, nothing leaves and nothing tries again.
                 Err(error @ JobError::Permanent { .. }) => {
                     let failed = ChunkResult::more(attempt, 0, Some(1));
-                    record(ctx, id, "email_failed", failed).await?;
+                    record(ctx, recipient, "email_failed", failed).await?;
                     return Err(error);
                 }
                 Err(error) => return Err(error),
@@ -355,7 +458,7 @@ impl JobHandler for Deliver {
                 }
                 Delivery::Permanent(_) | Delivery::Temporary(_) => "email_failed",
             };
-            record(ctx, id, event, ChunkResult::done(attempt, 1)).await?;
+            record(ctx, recipient, event, ChunkResult::done(attempt, 1)).await?;
             Ok(RunOutcome::Done)
         })
     }

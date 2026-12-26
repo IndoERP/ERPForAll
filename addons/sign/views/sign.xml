@@ -78,7 +78,7 @@
       <list string="Signing evidence">
         <field name="name"/>
         <field name="recipient_id"/>
-        <field name="occurred_epoch"/>
+        <field name="occurred_at" string="Time"/>
       </list>
     </field>
   </record>
@@ -91,7 +91,7 @@
           <group>
             <field name="name"/>
             <field name="recipient_id" options="{'no_open': True}"/>
-            <field name="occurred_epoch"/>
+            <field name="occurred_at" string="Time"/>
           </group>
         </sheet>
       </form>
@@ -125,6 +125,7 @@
         <field name="sender_id" string="Sender"/>
         <field name="recipient_ids" string="Recipients"/>
         <field name="validity_days" string="Validity (days)"/>
+        <field name="expires_at" string="Expires"/>
         <field name="company_id"/>
       </list>
     </field>
@@ -171,6 +172,8 @@
             <group string="Signing">
               <field name="template_id" invisible="not template_id"/>
               <field name="validity_days" string="Validity (days)" readonly="state != 'draft'"/>
+              <field name="expires_at" string="Expires" invisible="not expires_at"/>
+              <field name="decline_reason" string="Reason for declining" invisible="not decline_reason"/>
               <field name="seal_error" invisible="not seal_error"/>
             </group>
           </group>
