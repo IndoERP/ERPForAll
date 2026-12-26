@@ -528,6 +528,30 @@ async fn late_invoice() {
     let cart = |key: &str, qty: &str| json!({"key":key,"lines":[{"key":"beans","product_id":coffee,"qty":qty}]});
     let mut drawer = Decimal::ZERO;
 
+    // The unit keeps two decimals. The terminal learns it, and the preview refuses a third one.
+    let Value::Json(catalog) = shift
+        .call::<_, Value>(&mut tx, "catalog_v2", (None::<i64>,))
+        .await
+        .unwrap()
+    else {
+        panic!("Expected a catalog")
+    };
+    assert_eq!(catalog["products"][0]["qty_decimals"], 2);
+    let mut fine = cart("fine", "0.255");
+    fine["payments"] = json!([]);
+    let refusal = tx
+        .savepoint(async |tx| {
+            shift
+                .call::<_, Value>(tx, "quote_v1", (fine.to_string(),))
+                .await
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        refusal.to_string().contains("at most 2 decimals"),
+        "{refusal}"
+    );
+
     // The customer asks for an invoice after paying.
     let receipt = sell(&shift, &mut tx, cash, cart("later", "2")).await;
     drawer += value(&receipt, &mut tx, "total").await;

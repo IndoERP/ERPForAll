@@ -299,6 +299,7 @@ pub(crate) async fn catalog(
         None => None,
     };
     let mut visible = Vec::new();
+    let digits = crate::operations::decimals(env, tx, "Product Unit").await?;
     let pids = ids(cfg.cell(tx, "product_ids").await?)?;
     if pids.is_empty() || pids.len().saturating_mul(breaks.len()) > 20000 {
         return Err(invalid(
@@ -312,6 +313,10 @@ pub(crate) async fn catalog(
         }
         let mut i = item(&cfg, tx, pid).await?;
         i["prices"] = catalog_prices(&list, tx, pid, &breaks, at).await?;
+        if bundles {
+            // The web terminal checks a quantity offline with it.
+            i["qty_decimals"] = json!(digits);
+        }
         if packaged {
             let frozen = tx
                 .savepoint(async |tx| {
@@ -849,6 +854,7 @@ pub(crate) async fn quote(
     };
     let promo: J =
         erp_sdk::serde_json::from_str(&raw).map_err(|_| invalid("Invalid promotion quote."))?;
+    let digits = crate::operations::decimals(env, tx, "Product Unit").await?;
     // Refuse here what the invoice cannot show, before the customer pays.
     let invoice = if j["invoice"] == true {
         let price = crate::operations::decimals(env, tx, "Product Price").await?;
@@ -907,6 +913,12 @@ pub(crate) async fn quote(
         for part in postings {
             let i = &part.item;
             let q = part.qty;
+            if q.normalize().scale() > digits {
+                return Err(invalid(format!(
+                    "Enter the quantity of {} with at most {digits} decimals.",
+                    i["name"].as_str().unwrap_or("this item")
+                )));
+            }
             let eff = part
                 .net
                 .checked_div(q)
