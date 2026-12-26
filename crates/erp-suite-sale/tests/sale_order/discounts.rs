@@ -296,6 +296,25 @@ fn every_kind_of_discount_reaches_the_invoice() {
             assert_eq!(text(&mut tx, &order, "invoice_status").await, "invoiced");
             nothing_to_bill(&mut tx, &order).await;
         }
+        // a discount given after everything was billed comes on a credit note of its own
+        set_setting(&mut tx, "sale.automatic_invoice", Value::Bool(false)).await;
+        let order = new_order(&mut tx, &world).await.with_env(env.clone());
+        line(&mut tx, &order, 1, "1000", &[vat], of(desk)).await;
+        act(&mut tx, &order, "action_confirm").await.unwrap();
+        bill(&mut tx, &order).await;
+        let unit = xmlid(&mut tx, "uom", "product_uom_unit").await;
+        let rebate = RawVals::new()
+            .set_cell("name", Cell::Str("Rebate".into()))
+            .set_cell("product_uom_id", Cell::Id(unit));
+        line(&mut tx, &order, 1, "-100", &[vat], rebate).await;
+        assert_eq!(text(&mut tx, &order, "invoice_status").await, "to invoice");
+        let credit = bill(&mut tx, &order).await;
+        assert_eq!(text(&mut tx, &credit, "move_type").await, "out_refund");
+        assert_eq!(
+            totals(&mut tx, &credit).await,
+            ["100", "11", "111"].map(dec)
+        );
+        assert_eq!(text(&mut tx, &order, "invoice_status").await, "invoiced");
         tx.rollback().await.unwrap();
     });
 }
