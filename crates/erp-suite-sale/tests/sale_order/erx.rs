@@ -740,8 +740,8 @@ fn my_work_shows_every_campaign_that_should_have_been_sent() {
                    VALUES ('News','mailing.news','{\"en_US\":\"News\"}','{\"en_US\":\"Hello\"}') RETURNING id)
                  INSERT INTO mailing_mailing(name,company_id,list_id,template_id,state,scheduled_at)
                  SELECT v.name,list.company_id,list.id,template.id,v.state,v.at FROM list,template,(VALUES
-                   ('At once','scheduled',NULL),('An hour ago','scheduled',now()-interval '1 hour'),
-                   ('Tomorrow','scheduled',now()+interval '1 day'),('Draft','draft',NULL),('Sent','queued',NULL)
+                   ('At once','scheduled',NULL),('An hour ago','scheduled',(now() AT TIME ZONE 'UTC')-interval '1 hour'),
+                   ('Tomorrow','scheduled',(now() AT TIME ZONE 'UTC')+interval '1 day'),('Draft','draft',NULL),('Sent','queued',NULL)
                  ) v(name,state,at) RETURNING id::bigint,name::text",
                 &[&company],
             )
