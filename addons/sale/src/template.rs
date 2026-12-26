@@ -203,8 +203,11 @@ pub struct SaleOrderTemplateLine {
     pub product_uom_id: Option<RecId>,
 }
 
+const UNDESCRIBED: &str = "Each quotation template line requires a product or a description.";
+
 #[methods(SaleOrderTemplateLine, addon = "sale")]
 impl SaleOrderTemplateLine {
+    /// A cleared description is the one of the product again, as on a new line.
     #[method(override)]
     async fn write(
         this: &RecordSet<SaleOrderTemplateLine>,
@@ -213,7 +216,26 @@ impl SaleOrderTemplateLine {
         sup: Super,
     ) -> Result<()> {
         crate::settings::require(tx, crate::settings::USE_QUOTATION_TEMPLATES).await?;
-        sup.call(tx, this.as_records(), (vals,)).await
+        let described = vals.contains("name") || vals.contains("product_id");
+        sup.call(tx, this.as_records(), (vals,)).await?;
+        if !described {
+            return Ok(());
+        }
+        for line in this.iter() {
+            let name = line.get(tx, SaleOrderTemplateLine::NAME).await?;
+            if name.is_some_and(|name| !name.trim().is_empty()) {
+                continue;
+            }
+            let product = line.as_records().related(tx, "product_id").await?;
+            if product.is_empty() {
+                return Err(Error::validation(UNDESCRIBED));
+            }
+            let name = product.cell(tx, "display_name").await?;
+            line.as_records()
+                .write_base(tx, RawVals::new().set_cell("name", name))
+                .await?;
+        }
+        Ok(())
     }
 
     #[method(override)]
@@ -276,9 +298,7 @@ impl SaleOrderTemplateLine {
                 _ => false,
             };
             if empty_name {
-                return Err(Error::validation(
-                    "Each quotation template line requires a product or a description.",
-                ));
+                return Err(Error::validation(UNDESCRIBED));
             }
         }
         sup.call(tx, this.as_records(), (vals_list,)).await
@@ -828,14 +848,17 @@ impl SaleOrder {
                     let seq: i32 = lrow.try_get(0).map_err(db)?;
                     let dtype: Option<String> = lrow.try_get(1).map_err(db)?;
                     let pid: Option<i64> = lrow.try_get(2).map_err(db)?;
-                    let lname: String = lrow.try_get(3).map_err(db)?;
+                    let lname: Option<String> = lrow.try_get(3).map_err(db)?;
                     let qty: Decimal = lrow.try_get(4).map_err(db)?;
                     let uom: Option<i64> = lrow.try_get(5).map_err(db)?;
 
                     let mut v = RawVals::new();
                     v.insert("order_id".into(), Cell::Id(oid));
                     v.insert("sequence".into(), Cell::Int(seq));
-                    v.insert("name".into(), Cell::Str(lname.into()));
+                    // without one, the order line takes the description of its product
+                    if let Some(name) = lname.filter(|name| !name.trim().is_empty()) {
+                        v.insert("name".into(), Cell::Str(name.into()));
+                    }
                     if let Some(dt) = dtype {
                         v.insert("display_type".into(), Cell::Str(dt.into()));
                     } else {
