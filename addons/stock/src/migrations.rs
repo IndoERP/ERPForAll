@@ -2,7 +2,7 @@
 //! Stock upgrade steps: missing reservation lead times keep their former zero (1.1); the stock unit
 //! policy moves from the Settings store to its declared system parameters (1.5);
 //! every company without a warehouse gets one (1.8); the move flags become two-valued and a done
-//! move has its completion time (1.9).
+//! move has its completion time (1.9); reserved quantities agree with the open lines again (1.22).
 use erp_sdk::migrations::SemverVersion;
 use erp_sdk::prelude::*;
 
@@ -231,6 +231,48 @@ async fn repair_stale_step_defaults(tx: &mut Transaction, _from: &SemverVersion)
             Error::db("Could not identify stale warehouse operation defaults.").with_source(e)
         })?;
     crate::procurement::sync_warehouse_step_rules(&tx.env(), tx, &ids, true).await
+}
+
+/// Until 1.22 a product could start or stop being tracked in inventory while its lines were open.
+/// A line that opened before the switch then released a quantity that was never reserved, which
+/// blocked its transfer, or left a reservation behind that nothing could release. Every reservation
+/// comes from an open line, so the lines say what is reserved.
+#[erp_sdk::migration(addon = "stock", version = "1.22", stage = post)]
+async fn reservations_follow_open_lines(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
+    let usages = crate::quant_engine::BYPASS_USAGES.as_slice();
+    tx.execute(
+        "WITH held AS MATERIALIZED (
+           SELECT l.company_id, l.product_id, l.location_id, l.lot_id, l.package_id, l.owner_id,
+                  sum(l.quantity_product_uom) AS reserved
+             FROM stock_move_line l
+             JOIN product_product pp ON pp.id = l.product_id
+             JOIN product_template pt ON pt.id = pp.product_tmpl_id
+             JOIN stock_location s ON s.id = l.location_id
+            WHERE l.membership = 'open' AND l.active AND pt.is_storable
+              AND l.quantity_product_uom <> 0 AND s.usage <> ALL($1)
+            GROUP BY 1, 2, 3, 4, 5, 6),
+         released AS (
+           UPDATE stock_quant q SET reserved_quantity = 0
+            WHERE q.reserved_quantity <> 0 AND NOT EXISTS (
+                  SELECT 1 FROM held h
+                   WHERE h.company_id = q.company_id AND h.product_id = q.product_id
+                     AND h.location_id = q.location_id
+                     AND h.lot_id IS NOT DISTINCT FROM q.lot_id
+                     AND h.package_id IS NOT DISTINCT FROM q.package_id
+                     AND h.owner_id IS NOT DISTINCT FROM q.owner_id))
+         INSERT INTO stock_quant AS q (company_id, product_id, location_id, lot_id, package_id,
+                owner_id, quantity, reserved_quantity, in_date, create_uid, create_date, write_uid,
+                write_date)
+         SELECT company_id, product_id, location_id, lot_id, package_id, owner_id, 0, reserved,
+                now() AT TIME ZONE 'UTC', 1, now() AT TIME ZONE 'UTC', 1, now() AT TIME ZONE 'UTC'
+           FROM held
+         ON CONFLICT ON CONSTRAINT stock_quant_key DO UPDATE
+            SET reserved_quantity = EXCLUDED.reserved_quantity
+          WHERE q.reserved_quantity <> EXCLUDED.reserved_quantity",
+        &[&usages],
+    )
+    .await?;
+    Ok(())
 }
 
 /// Existing transfers confirmed before date-based scheduling could have no reservation date.

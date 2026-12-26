@@ -637,3 +637,153 @@ fn upgrade_keeps_the_picking_company_index_the_model_no_longer_declares() {
         db.cleanup().await.unwrap();
     });
 }
+
+/// A product that started or stopped being tracked in inventory with open lines left reservations
+/// that no longer agree with them; the upgrade takes them from the lines again.
+#[test]
+fn upgrade_takes_reservations_from_the_open_lines() {
+    use erp_fields::{Cell, Decimal};
+    use erp_orm::RawVals;
+    run(async {
+        let db = TestDb::create().await.unwrap();
+        let system = builder(&db).build().unwrap();
+        system.initialize(InitOptions::new()).await.unwrap();
+        let orm = system
+            .button_immediate_install(&system.system_env(Context::new()), &stock())
+            .await
+            .unwrap()
+            .orm;
+        let mut tx = orm.begin(erp_orm::SUPERUSER_ID).await.unwrap();
+        let warehouse = tx
+            .query(
+                "SELECT w.company_id, w.lot_stock_id, w.out_type_id, l.id FROM stock_warehouse w, \
+                        stock_location l WHERE l.usage = 'customer' ORDER BY w.id, l.id LIMIT 1",
+                &[],
+            )
+            .await
+            .unwrap();
+        let [company, shelf, delivery, customer]: [i64; 4] =
+            std::array::from_fn(|n| warehouse[0].get(n));
+        let mut products = Vec::new();
+        // ordered as they are read below: right, switched on late, switched off and on again
+        for (name, storable) in [("Right", true), ("Late", false), ("Stale", true)] {
+            let env = tx.env();
+            let product = env
+                .records("product.product")
+                .unwrap()
+                .create(
+                    &mut tx,
+                    vec![
+                        RawVals::new()
+                            .set_cell("name", Cell::Str(name.into()))
+                            .set_cell("is_storable", Cell::Bool(storable)),
+                    ],
+                )
+                .await
+                .unwrap()
+                .ids()[0];
+            if storable {
+                erp_addon_stock::apply_quant_changes(
+                    &mut tx,
+                    &[erp_addon_stock::QuantChange::new(
+                        erp_addon_stock::QuantKey::new(company, product, shelf),
+                        Decimal::from(10),
+                        Decimal::ZERO,
+                    )],
+                )
+                .await
+                .unwrap();
+            }
+            let transfer = env
+                .records("stock.picking")
+                .unwrap()
+                .create(
+                    &mut tx,
+                    vec![
+                        RawVals::new()
+                            .set_cell("company_id", Cell::Id(company))
+                            .set_cell("picking_type_id", Cell::Id(delivery))
+                            .set_cell("location_id", Cell::Id(shelf))
+                            .set_cell("location_dest_id", Cell::Id(customer)),
+                    ],
+                )
+                .await
+                .unwrap();
+            env.records("stock.move")
+                .unwrap()
+                .create(
+                    &mut tx,
+                    vec![
+                        RawVals::new()
+                            .set_cell("company_id", Cell::Id(company))
+                            .set_cell("picking_id", Cell::Id(transfer.ids()[0]))
+                            .set_cell("product_id", Cell::Id(product))
+                            .set_cell("product_uom_qty", Cell::Decimal(Decimal::from(4)))
+                            .set_cell("location_id", Cell::Id(shelf))
+                            .set_cell("location_dest_id", Cell::Id(customer)),
+                    ],
+                )
+                .await
+                .unwrap();
+            for step in ["action_confirm", "action_assign"] {
+                transfer.call::<(), ()>(&mut tx, step, ()).await.unwrap();
+            }
+            products.push((product, transfer));
+        }
+        // the stale one was validated while it was not tracked: nothing left the shelf
+        let (_, done) = &products[2];
+        done.call::<(), ()>(&mut tx, "do_unreserve", ())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let ids: Vec<i64> = products.iter().map(|(id, _)| *id).collect();
+        drop(products);
+        drop(orm);
+        let client = db.client().await.unwrap();
+        client
+            .execute(
+                "UPDATE stock_quant SET reserved_quantity = 4 WHERE product_id = $1",
+                &[&ids[2]],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "UPDATE product_template t SET is_storable = true FROM product_product p \
+                 WHERE p.product_tmpl_id = t.id AND p.id = $1",
+                &[&ids[1]],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "UPDATE ir_module_module SET latest_version = '1.21.2' WHERE name = 'stock'",
+                &[],
+            )
+            .await
+            .unwrap();
+        let system = builder(&db).build().unwrap();
+        assert_eq!(upgrade(&system, "reservations").await, Ok(()));
+        let stored: Vec<(i64, String)> = client
+            .query(
+                "SELECT product_id, trim_scale(quantity)::text || ' ' || trim_scale(reserved_quantity)::text \
+                 FROM stock_quant WHERE location_id = $1 ORDER BY product_id",
+                &[&shelf],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        assert_eq!(
+            stored,
+            vec![
+                (ids[0], "10 4".to_owned()),
+                (ids[1], "0 4".to_owned()),
+                (ids[2], "10 0".to_owned()),
+            ]
+        );
+        db.cleanup().await.unwrap();
+    });
+}
