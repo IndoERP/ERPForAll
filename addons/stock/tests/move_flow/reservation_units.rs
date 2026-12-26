@@ -96,6 +96,7 @@ async fn a_dozen_spread_over_shelves_is_reserved_and_shipped_whole() {
     .await;
     put(&f, &mut tx, &[(a, "5"), (b, "7")]).await;
     tx.commit().await.unwrap();
+    drop(tx);
 
     let mut tx = f.h.begin().await.unwrap();
     let (picking, mv) = demand(&f, &mut tx, f.dozen, "1").await;
@@ -121,6 +122,7 @@ async fn a_dozen_spread_over_shelves_is_reserved_and_shipped_whole() {
     let mut tx = f.h.begin().await.unwrap();
     put(&f, &mut tx, &[(a, "11.5")]).await;
     tx.commit().await.unwrap();
+    drop(tx);
     let mut tx = f.h.begin().await.unwrap();
     let (picking, mv) = demand(&f, &mut tx, f.dozen, "1").await;
     f.call(&mut tx, picking, "action_assign").await.unwrap();
@@ -134,10 +136,14 @@ async fn a_dozen_spread_over_shelves_is_reserved_and_shipped_whole() {
     let mut tx = f.h.begin().await.unwrap();
     put(&f, &mut tx, &[(b, "0.5")]).await;
     tx.commit().await.unwrap();
+    drop(tx);
     let mut tx = f.h.begin().await.unwrap();
     f.call(&mut tx, picking, "action_assign").await.unwrap();
     assert_eq!(held(&f, &mut tx).await, (dec("12"), dec("12")));
     assert_eq!(move_row(&mut tx, mv).await.2, "assigned");
+    tx.commit().await.unwrap();
+    drop(tx);
+    let mut tx = f.h.begin().await.unwrap();
     f.validate(&mut tx, picking).await.unwrap();
     assert_eq!(held(&f, &mut tx).await, (Decimal::ZERO, Decimal::ZERO));
     tx.commit().await.unwrap();
@@ -147,6 +153,7 @@ async fn a_dozen_spread_over_shelves_is_reserved_and_shipped_whole() {
     let mut tx = f.h.begin().await.unwrap();
     put(&f, &mut tx, &[(a, "500"), (b, "496")]).await;
     tx.commit().await.unwrap();
+    drop(tx);
     let mut tx = f.h.begin().await.unwrap();
     let (picking, mv) = demand(&f, &mut tx, boxed, "1").await;
     f.call(&mut tx, picking, "action_assign").await.unwrap();
@@ -186,6 +193,7 @@ async fn a_dozen_spread_over_two_lots_ships_both_lots_empty() {
     .unwrap();
     f.validate(&mut tx, receipt).await.unwrap();
     tx.commit().await.unwrap();
+    drop(tx);
     let mut tx = f.h.begin().await.unwrap();
     let (picking, mv) = demand(&f, &mut tx, f.dozen, "1").await;
     f.call(&mut tx, picking, "action_assign").await.unwrap();
@@ -221,6 +229,9 @@ async fn a_dozen_of_serials_takes_twelve_single_pieces() {
         (quantity, pieces, state.as_str()),
         (dec("1"), dec("12"), "assigned")
     );
+    tx.commit().await.unwrap();
+    drop(tx);
+    let mut tx = f.h.begin().await.unwrap();
     f.validate(&mut tx, picking).await.unwrap();
     assert_eq!(held(&f, &mut tx).await, (Decimal::ZERO, Decimal::ZERO));
 }
