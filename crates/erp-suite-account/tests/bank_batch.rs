@@ -38,6 +38,7 @@ async fn match_dollar_invoices() {
             (d(2024, 1, 1), "16000"),
             (d(2024, 1, 31), "15800"),
             (d(2024, 2, 29), "16200"),
+            (d(2024, 4, 10), "15625"),
         ],
     )
     .await;
@@ -80,6 +81,8 @@ async fn match_dollar_invoices() {
     for (bank, invoiced, day, amount, change) in [
         (0, d(2024, 1, 10), d(2024, 2, 10), "1000", "200000"),
         (0, d(2024, 1, 10), d(2024, 3, 10), "1000", "-200000"),
+        // on the day of a new rate the invoice and the bank line both use the one before
+        (0, d(2024, 4, 10), d(2024, 4, 10), "1000", "0"),
         (1, d(2024, 1, 10), d(2024, 2, 10), "15800000", "200000"),
     ] {
         let invoice =

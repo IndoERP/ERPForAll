@@ -7,14 +7,13 @@ mod batch;
 
 use std::str::FromStr;
 
-use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RateBook, RoundingTable};
 use erp_sdk::Operation;
-use erp_sdk::money::RateDateRule;
 use erp_sdk::prelude::*;
 
 use crate::fiscal::ensure::ANCESTOR_OF_C;
 use crate::moves::post::post_generated_moves;
 use crate::moves::post::strip_default_context;
+use crate::moves::{Conversion, convert_amounts};
 use crate::reconcile::reconcile_lines;
 
 const MAX_CSV_BYTES: usize = 1_048_576;
@@ -1153,30 +1152,22 @@ impl AccountBankStatementLine {
                 .ok_or_else(|| Error::user("The bank journal has no default account configured."))?;
             let env = base_env.with_company(company_id)?;
 
-            // Convert journal currency amount to company currency via RateBook/RoundingTable.
             let company_amount = if currency_id == company_currency_id {
                 amount
             } else {
-                let from_rec = RecId::from_real(currency_id)
-                    .ok_or_else(|| Error::invariant("Invalid bank journal currency id."))?;
-                let to_rec = RecId::from_real(company_currency_id)
-                    .ok_or_else(|| Error::invariant("Invalid company currency id."))?;
-                let co_rec = RecId::from_real(company_id)
-                    .ok_or_else(|| Error::invariant("Invalid company id."))?;
-                let currencies = [from_rec, to_rec];
-                let rounding = RoundingTable::load(&env, tx, &currencies).await?;
-                let book = RateBook::load(
+                convert_amounts(
                     &env,
                     tx,
-                    co_rec,
-                    date,
-                    RateDateRule::OnOrBefore,
-                    &currencies,
+                    &[Conversion {
+                        company: company_id,
+                        date,
+                        company_currency: company_currency_id,
+                        from: currency_id,
+                        to: company_currency_id,
+                        amount,
+                    }],
                 )
-                .await?;
-                book.snapshot(from_rec, to_rec)?
-                    .convert_exact(amount)?
-                    .quantize(rounding.get(to_rec)?.increment(), CURRENCY_ROUNDING_MODE)?
+                .await?[0]
             };
             let (bank_bal, counterpart_bal) = compute_statement_entry_balances(company_amount);
             let (bank_cur, counterpart_cur) = compute_statement_entry_balances(amount);

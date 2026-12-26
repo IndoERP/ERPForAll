@@ -380,6 +380,63 @@ async fn exchange_body() {
 }
 
 #[test]
+fn writing_off_the_rest_of_a_dollar_invoice_uses_the_rate_of_its_payment() {
+    big_stack(writeoff_rate_body);
+}
+
+async fn writeoff_rate_body() {
+    let (db, orm) = install().await;
+    // a rate counts from the day after its date: on 1 December the dollar is still at 16,000
+    let (mut tx, r) = rupiah_books(
+        &orm,
+        &[(d(2024, 11, 30), "16000"), (d(2024, 12, 1), "15625")],
+    )
+    .await;
+    let b = &r.books;
+    bank_journal(&mut tx, b.company, "BNK9").await;
+    let day = d(2024, 12, 1);
+    for (paid_on, written_off, loss, entries) in [
+        (day, "160000", "0", 0),
+        // USD 10 at 15,625 on top, and the invoice is worth 375,000 less than booked
+        (d(2024, 12, 10), "316250", "375000", 2),
+    ] {
+        let invoice = posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, "1000", day).await;
+        let paying = dialog(
+            &mut tx,
+            b.company,
+            &[&invoice],
+            RawVals::new()
+                .set_cell("payment_date", Cell::Date(paid_on))
+                .set_cell("amount", Cell::Decimal(num("990")))
+                .set_cell("payment_difference_handling", text("reconcile"))
+                .set_cell("writeoff_account_id", Cell::Id(b.expense)),
+        )
+        .await;
+        pay(&paying, &mut tx).await.unwrap();
+        assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+        assert_eq!(
+            decimal(&invoice, &mut tx, "amount_residual").await,
+            num("0")
+        );
+        assert_eq!(
+            account_balance(&mut tx, b.expense).await,
+            num(written_off),
+            "{paid_on}"
+        );
+        assert_eq!(account_balance(&mut tx, r.loss).await, num(loss));
+        assert_eq!(
+            exchange_entries(&mut tx, &invoice).await.len(),
+            entries,
+            "one for the payment and one for the write-off"
+        );
+        assert_eq!(unsettled_items(&mut tx, b.receivable).await, 0);
+    }
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+#[test]
 fn without_grouping_every_bill_gets_its_own_payment() {
     big_stack(separate_body);
 }

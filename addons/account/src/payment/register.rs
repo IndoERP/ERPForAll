@@ -12,9 +12,10 @@
 //! amount (below the due it leaves the rest open). A dialog is its creator's, registers once (its
 //! row is deleted with the payments) and pays only what it showed as due.
 //!
-//! First cut: documents in the company currency on one receivable or payable account per payment.
-//! Refused by name: other currencies, write-offs of a difference, installments, early-payment
-//! discounts and blocked documents.
+//! First cut: documents of one currency on one receivable or payable account per payment. What a
+//! foreign amount is worth at the payment differs from the document: the matching posts that
+//! difference. A payment that closes its document writes off the rest. Refused by name: documents in
+//! different currencies, early-payment discounts and blocked documents.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -65,7 +66,7 @@ pub struct AccountPaymentRegister {
         string = "Company"
     )]
     pub company_id: Option<RecId>,
-    /// The company currency, in which this release pays.
+    /// The currency of the documents, in which the dialog pays them.
     #[field(
         many2one,
         comodel = "res.currency",
@@ -951,22 +952,6 @@ impl AccountPaymentRegister {
             let wo_env = env.with_company(company)?;
             let (counterpart_cur, writeoff_cur) = compute_writeoff_balance(payment_diff, p.inbound);
             let gen_journal = find_misc_journal(tx, company).await?;
-            let comp_currency = company_currency_id(tx, company).await?;
-            let (counterpart_bal, writeoff_bal) = if doc_currency == comp_currency {
-                (counterpart_cur, writeoff_cur)
-            } else {
-                let converted = convert_to_company_currency(
-                    tx,
-                    &wo_env,
-                    doc_currency,
-                    comp_currency,
-                    company,
-                    date,
-                    counterpart_cur,
-                )
-                .await?;
-                (converted, -converted)
-            };
             let mut mvals = RawVals::new();
             mvals.insert("move_type".into(), Cell::Str("entry".into()));
             mvals.insert("journal_id".into(), Cell::Id(gen_journal));
@@ -985,7 +970,6 @@ impl AccountPaymentRegister {
             l1.insert("account_id".into(), Cell::Id(p.account));
             l1.insert("name".into(), Cell::Str(Arc::clone(&writeoff_label)));
             l1.insert("currency_id".into(), Cell::Id(doc_currency));
-            l1.insert("balance".into(), Cell::Decimal(counterpart_bal));
             l1.insert("amount_currency".into(), Cell::Decimal(counterpart_cur));
             if let Some(partner) = p.partner {
                 l1.insert("partner_id".into(), Cell::Id(partner));
@@ -995,7 +979,6 @@ impl AccountPaymentRegister {
             l2.insert("account_id".into(), Cell::Id(wo_account));
             l2.insert("name".into(), Cell::Str(Arc::clone(&writeoff_label)));
             l2.insert("currency_id".into(), Cell::Id(doc_currency));
-            l2.insert("balance".into(), Cell::Decimal(writeoff_bal));
             l2.insert("amount_currency".into(), Cell::Decimal(writeoff_cur));
             if let Some(partner) = p.partner {
                 l2.insert("partner_id".into(), Cell::Id(partner));
@@ -1199,52 +1182,6 @@ async fn find_misc_journal(tx: &mut Transaction, company: i64) -> Result<i64> {
         })?
         .try_get(0)
         .map_err(db)
-}
-
-async fn company_currency_id(tx: &mut Transaction, company: i64) -> Result<i64> {
-    let rows = tx
-        .query(
-            "SELECT currency_id::int8 FROM res_company WHERE id = $1",
-            &[&company],
-        )
-        .await?;
-    rows.first()
-        .ok_or_else(|| Error::missing("Company currency not found."))?
-        .try_get(0)
-        .map_err(db)
-}
-
-async fn convert_to_company_currency(
-    tx: &mut Transaction,
-    env: &Env,
-    from_currency: i64,
-    to_currency: i64,
-    company: i64,
-    date: Date,
-    amount: Decimal,
-) -> Result<Decimal> {
-    let from_rec = RecId::from_real(from_currency)
-        .ok_or_else(|| Error::invariant("Invalid source currency id."))?;
-    let to_rec = RecId::from_real(to_currency)
-        .ok_or_else(|| Error::invariant("Invalid target currency id."))?;
-    let co_rec =
-        RecId::from_real(company).ok_or_else(|| Error::invariant("Invalid company id."))?;
-    let currencies = [from_rec, to_rec];
-    let rounding = erp_addon_base::money::RoundingTable::load(env, tx, &currencies).await?;
-    let book = erp_addon_base::money::RateBook::load(
-        env,
-        tx,
-        co_rec,
-        date,
-        erp_sdk::money::RateDateRule::OnOrBefore,
-        &currencies,
-    )
-    .await?;
-    let exact = book.snapshot(from_rec, to_rec)?.convert_exact(amount)?;
-    Ok(exact.quantize(
-        rounding.get(to_rec)?.increment(),
-        erp_addon_base::money::CURRENCY_ROUNDING_MODE,
-    )?)
 }
 
 #[cfg(test)]

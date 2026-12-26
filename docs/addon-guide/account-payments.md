@@ -98,8 +98,8 @@ is one payment it carries the entered amount. When that is less than the amount 
 rest to the chosen account and matches that entry too. The dialog row is deleted with the registration, so a second call finds
 it gone (`Missing`) and registers nothing. The dialog closes with a notification naming the payments.
 
-Documents in a foreign currency are paid in that currency. The payment is converted at the rate that is valid
-on the payment date. The matching posts the
+Documents in a foreign currency are paid in that currency. The payment and the write-off are converted at the rate that
+is valid on the payment date, by the same rule as an invoice of that day. The matching posts the
 [exchange difference](account-reconciliation.md#exchange-differences) with the document.
 
 <a id="rights"></a>
