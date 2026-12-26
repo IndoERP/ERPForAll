@@ -55,6 +55,18 @@ async fn book(
     partner: Option<&Member>,
     amount: &str,
 ) {
+    let date = d(2026, 6, 15);
+    book_on(tx, date, company, (debit, credit), partner, amount).await;
+}
+
+async fn book_on(
+    tx: &mut Transaction,
+    date: Date,
+    company: &Member,
+    (debit, credit): (i64, i64),
+    partner: Option<&Member>,
+    amount: &str,
+) {
     let side = |account: i64, amount: Decimal| {
         let mut line = RawVals::new()
             .set_cell("account_id", Cell::Id(account))
@@ -68,7 +80,7 @@ async fn book(
     let entry = RawVals::new()
         .set_cell("move_type", Cell::Str("entry".into()))
         .set_cell("journal_id", Cell::Id(company.journal))
-        .set_cell("date", Cell::Date(d(2026, 6, 15)))
+        .set_cell("date", Cell::Date(date))
         .set_commands(
             "line_ids",
             vec![side(debit, dec(amount)), side(credit, -dec(amount))],
@@ -502,30 +514,21 @@ async fn changed_input_asks_for_a_new_execution_before_the_lock() {
         Cell::Decimal(dec("950"))
     );
 
-    // Before 1.51 the run stayed executed. The upgrade finds those without their adjustment.
+    // The upgrade to 1.51 asks for a new execution, and leaves a locked run alone.
     undone(&mut tx, async |tx| {
-        for stale in [false, true] {
-            if stale {
-                adjust(tx, (&group, &run), "5100", "1300", "20").await;
-                tx.execute(
-                    "UPDATE account_consolidation_run SET state = 'executed'",
-                    &[],
-                )
+        let from = erp_sdk::migrations::SemverVersion::new(1, 50, 0);
+        for (state, expected) in [("executed", "draft"), ("locked", "locked")] {
+            tx.execute("UPDATE account_consolidation_run SET state = $1", &[&state])
                 .await
                 .unwrap();
-            }
-            let from = erp_sdk::migrations::SemverVersion::new(1, 50, 0);
-            erp_addon_account::consolidation::engine::reopen_runs_without_their_adjustments(
-                tx, &from,
-            )
-            .await
-            .unwrap();
+            erp_addon_account::consolidation::engine::reopen_executed_runs(tx, &from)
+                .await
+                .unwrap();
             let states = tx
                 .query("SELECT state::text FROM account_consolidation_run", &[])
                 .await
                 .unwrap();
             assert_eq!(states.len(), 1);
-            let expected = if stale { "draft" } else { "executed" };
             assert_eq!(states[0].get::<_, String>(0), expected);
         }
     })
@@ -780,6 +783,139 @@ async fn investments_are_eliminated_at_every_level_of_the_group() {
     let (_, run) = group_run(&mut tx, idr, units).await;
     let message = refused(&mut tx, &run, "action_execute_run").await;
     assert!(message.contains("Parent Entity"), "{message}");
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
+/// An IDR rate per USD that starts on `date`.
+async fn idr_rate(tx: &mut Transaction, company: &Member, kind: &str, date: Date, rate: &str) {
+    let idr = ensure_currency(tx, "IDR", "Rp").await;
+    let kind = ensure_rate_type(tx, kind, kind).await;
+    let rate = RawVals::new()
+        .set_cell("currency_id", Cell::Id(idr))
+        .set_cell("company_id", Cell::Id(company.id))
+        .set_cell("rate_type_id", Cell::Id(kind))
+        .set_cell("name", Cell::Date(date))
+        .set_cell("rate", Cell::Decimal(dec(rate)));
+    co_env(tx, company.id)
+        .records("res.currency.rate")
+        .unwrap()
+        .create(tx, vec![rate])
+        .await
+        .unwrap();
+}
+
+/// The next run of the group of `run`, executed.
+async fn run_of(tx: &mut Transaction, run: &Records, from: Date, to: Date) -> Records {
+    let period = [("date_from", from), ("date_to", to)];
+    let period = period.map(|(name, date)| (name.to_owned(), Value::Date(date)));
+    let next = run
+        .copy(tx, Some(period.into_iter().collect()))
+        .await
+        .unwrap();
+    call(tx, &next, "action_execute_run").await;
+    next
+}
+
+#[tokio::test]
+async fn amounts_keep_the_exchange_rate_of_their_month_and_day() {
+    let (h, idr) = start().await;
+    let mut tx = h.begin().await.unwrap();
+    let usd = ensure_currency(&mut tx, "USD", "$").await;
+    let holding = member(&mut tx, "Holding", usd).await;
+    let plant = member(&mut tx, "Plant", idr).await;
+    // Capital is paid in twice, each time at the rate of its day, for USD 100,000.
+    let paid = (d(2026, 1, 10), d(2026, 9, 1));
+    idr_rate(&mut tx, &holding, "historical", paid.0, "14000").await;
+    idr_rate(&mut tx, &holding, "closing", d(2026, 1, 1), "16500").await;
+    for (day, amount) in [(paid.0, "1400000000"), (paid.1, "1600000000")] {
+        let sides = (holding.investment, holding.capital);
+        book_on(&mut tx, day, &holding, sides, Some(&plant), "100000").await;
+        let sides = (plant.cash, plant.capital);
+        book_on(&mut tx, day, &plant, sides, None, amount).await;
+    }
+    idr_rate(&mut tx, &holding, "historical", paid.1, "16000").await;
+    // Revenue of USD 100,000 in January and in November.
+    let sold = (plant.cash, plant.revenue);
+    for (month, last, rate) in [(1, 31, "14500"), (11, 30, "16000")] {
+        idr_rate(
+            &mut tx,
+            &holding,
+            "monthly_average",
+            d(2026, month, last),
+            rate,
+        )
+        .await;
+        let amount = (dec(rate) * dec("100000")).to_string();
+        book_on(&mut tx, d(2026, month, 12), &plant, sold, None, &amount).await;
+    }
+    let units = vec![parent(&holding), unit(&plant, "full", "100")];
+    let (group, draft) = group_run(&mut tx, usd, units).await;
+    let run = run_of(&mut tx, &draft, d(2026, 1, 1), d(2026, 11, 30)).await;
+    let expected = [
+        ("1550", "0"),
+        ("1600", "0"),
+        ("3100", "-200000"),
+        ("4100", "-200000"),
+    ];
+    assert_items(&mut tx, &run, &expected).await;
+    assert_eq!(
+        run.cell(&mut tx, "group_net_profit").await.unwrap(),
+        Cell::Decimal(dec("200000"))
+    );
+    assert_eq!(text_of(&mut tx, &run, "review_notes").await, "");
+
+    // The next year starts with the profit that the run of this year showed.
+    idr_rate(
+        &mut tx,
+        &holding,
+        "monthly_average",
+        d(2027, 1, 31),
+        "17000",
+    )
+    .await;
+    book_on(&mut tx, d(2027, 1, 5), &plant, sold, None, "1700000000").await;
+    book_on(&mut tx, d(2027, 2, 5), &plant, sold, None, "170000000").await;
+    let next = run_of(&mut tx, &draft, d(2027, 1, 1), d(2027, 2, 28)).await;
+    let expected = [
+        ("1600", "0"),
+        ("3100", "-200000"),
+        ("3200", "-200000"),
+        ("4100", "-110000"),
+    ];
+    assert_items(&mut tx, &next, &expected).await;
+    let notes = text_of(&mut tx, &next, "review_notes").await;
+    assert!(notes.contains("nearest rate: IDR 2027-02."), "{notes}");
+
+    // One average for the year, dated at its end, still counts for all its months.
+    tx.execute(
+        "DELETE FROM res_currency_rate r USING res_currency_rate_type t \
+         WHERE t.id = r.rate_type_id AND t.code = 'monthly_average' AND r.name < '2026-11-01'",
+        &[],
+    )
+    .await
+    .unwrap();
+    let run = run_of(&mut tx, &draft, d(2026, 1, 1), d(2026, 11, 30)).await;
+    // 3,050 million at 16,000
+    assert_items(&mut tx, &run, &[("4100", "-190625")]).await;
+    let notes = text_of(&mut tx, &run, "review_notes").await;
+    assert!(notes.contains("nearest rate: IDR 2026-01."), "{notes}");
+
+    // Without any average the group asks for one, unless it accepts spot rates.
+    tx.execute(
+        "DELETE FROM res_currency_rate WHERE name = '2026-11-30'",
+        &[],
+    )
+    .await
+    .unwrap();
+    let strict = RawVals::new().set_cell("fallback_to_spot", Cell::Bool(false));
+    group.write(&mut tx, strict).await.unwrap();
+    let message = refused(&mut tx, &run, "action_execute_run").await;
+    assert!(
+        message.contains("monthly_average is valid for IDR on 2026-01-31"),
+        "{message}"
+    );
     tx.rollback().await.unwrap();
     drop(tx);
     h.cleanup().await.unwrap();
