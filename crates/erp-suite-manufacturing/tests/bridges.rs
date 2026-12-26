@@ -691,6 +691,16 @@ async fn confirmed_receipt(
     product: i64,
     quantity: i64,
 ) -> Records {
+    confirmed_receipt_of(tx, company, product, &[quantity]).await
+}
+
+/// A confirmed receipt with one move for each quantity.
+async fn confirmed_receipt_of(
+    tx: &mut Transaction,
+    company: i64,
+    product: i64,
+    quantities: &[i64],
+) -> Records {
     let supplier = xid(tx, "stock", "stock_location_suppliers").await;
     let row = tx
         .query(
@@ -712,15 +722,18 @@ async fn confirmed_receipt(
             .set_cell("picking_type_id", Cell::Id(row.get(1))),
     )
     .await;
-    create(
-        tx,
-        "stock.move",
-        route
-            .set_cell("picking_id", Cell::Id(receipt.int().unwrap()))
-            .set_cell("product_id", Cell::Id(product))
-            .set_cell("product_uom_qty", Cell::Decimal(quantity.into())),
-    )
-    .await;
+    for quantity in quantities {
+        create(
+            tx,
+            "stock.move",
+            route
+                .clone()
+                .set_cell("picking_id", Cell::Id(receipt.int().unwrap()))
+                .set_cell("product_id", Cell::Id(product))
+                .set_cell("product_uom_qty", Cell::Decimal((*quantity).into())),
+        )
+        .await;
+    }
     receipt
         .call::<(), ()>(tx, "action_confirm", ())
         .await
@@ -1489,30 +1502,27 @@ fn an_arriving_lot_takes_the_expiration_date_on_the_goods() {
         }
 
         // Two lines of one new lot must agree, and a known lot keeps its own date.
-        let split = confirmed_receipt(&mut tx, company, yoghurt, 10).await;
+        let split = confirmed_receipt_of(&mut tx, company, yoghurt, &[6, 4]).await;
         let moves = split.related(&mut tx, "move_ids").await.unwrap();
-        moves
-            .related(&mut tx, "move_line_ids")
-            .await
-            .unwrap()
+        let lines = moves.related(&mut tx, "move_line_ids").await.unwrap();
+        lines
             .write(
                 &mut tx,
-                RawVals::new()
-                    .set_cell("quantity", Cell::Decimal(6.into()))
-                    .set_cell("lot_name", Cell::Str("LOT-B".into())),
+                RawVals::new().set_cell("lot_name", Cell::Str("LOT-B".into())),
             )
             .await
             .unwrap();
-        let second = create(
-            &mut tx,
-            "stock.move.line",
-            RawVals::new()
-                .set_cell("move_id", Cell::Id(moves.int().unwrap()))
-                .set_cell("quantity", Cell::Decimal(4.into()))
-                .set_cell("lot_name", Cell::Str("LOT-A".into()))
-                .set_cell("expiration_date", Cell::DateTime(days_ahead(200))),
-        )
-        .await;
+        let second = lines.env().records("stock.move.line").unwrap();
+        let second = second.browse([*lines.ids().last().unwrap()]).unwrap();
+        second
+            .write(
+                &mut tx,
+                RawVals::new()
+                    .set_cell("lot_name", Cell::Str("LOT-A".into()))
+                    .set_cell("expiration_date", Cell::DateTime(days_ahead(200))),
+            )
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
         assert!(
             refusal(&mut tx, &split, "button_validate")
@@ -1699,6 +1709,7 @@ fn a_corrected_expiration_date_moves_the_other_dates() {
 
 /// An internal location of the warehouse beside its stock.
 async fn dock(setup: &mut Transaction, company: i64) -> i64 {
+    enable(setup, "group_stock_multi_locations").await;
     let root: i64 = setup
         .query(
             "SELECT view_location_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
@@ -1709,7 +1720,6 @@ async fn dock(setup: &mut Transaction, company: i64) -> i64 {
         .get(0);
     create(
         setup,
-    enable(setup, "group_stock_multi_locations").await;
         "stock.location",
         RawVals::new()
             .set_cell("name", Cell::Str("Dock".into()))
