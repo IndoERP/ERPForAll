@@ -276,7 +276,7 @@ pub async fn execute(
             }
             PublicAction::Submit { .. } if person.state == "signed" => Ok(status("signed")),
             PublicAction::Submit { consent, values } if pending(&req, &person, at) => {
-                submit(tx, &req, &person, consent, values).await
+                submit(tx, &runtime, &req, &person, consent, values).await
             }
             PublicAction::Decline { reason } if pending(&req, &person, at) => {
                 decline(tx, &req, &person, &reason).await
@@ -479,6 +479,7 @@ fn valid_value(field: &crate::Placement, value: &str) -> bool {
 
 async fn submit(
     tx: &mut Transaction,
+    runtime: &SignRuntime,
     req: &Request,
     person: &Recipient,
     consent: bool,
@@ -549,6 +550,21 @@ async fn submit(
             return Err(Error::validation(
                 "This PDF's signing values exceed the 3 MiB limit. Use smaller signature images.",
             ));
+        }
+    }
+    // After the last signature nobody can correct a value, so the PDF has to take it now.
+    for document in &documents {
+        let entered = marks(document.fields.clone(), &values);
+        if entered.is_empty() {
+            continue;
+        }
+        let source =
+            erp_sdk::attachments::read(tx, document.attachment_id, MAX_DOCUMENT_BYTES).await?;
+        match runtime.sealer.validate(source, Vec::new(), entered).await {
+            Err(error) if error.kind() == erp_sdk::ErrorKind::Validation => {
+                return Ok(status("value_refused"));
+            }
+            checked => checked?,
         }
     }
     let values = crate::serialize(&values)?;

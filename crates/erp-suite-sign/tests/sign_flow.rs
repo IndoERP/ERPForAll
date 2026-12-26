@@ -6,6 +6,8 @@
     reason = "integration fixtures and assertions"
 )]
 
+#[path = "support/office.rs"]
+mod office;
 #[path = "support/relation_views.rs"]
 mod relation_views;
 
@@ -20,7 +22,7 @@ use erp_orm::{
     jobs::JobRunner,
 };
 use erp_sdk::blob::{AttachmentLimits, AttachmentRuntime, MemoryStore};
-use erp_sdk::{BoxFuture, Cell, RawVals, RecId, Result, Transaction, attachments};
+use erp_sdk::{BoxFuture, Cell, Error, RawVals, RecId, Result, Transaction, attachments};
 use erp_testkit::TestDb;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::Value;
@@ -108,13 +110,13 @@ fn run_scenario(bridge: bool) {
             bootstrap.commit().await.unwrap();
             drop(bootstrap);
 
+            let outside = Arc::new(Outside::default());
             let signer = Arc::new(SignRuntime::new("https://example.invalid".to_owned(),KEY,Arc::new(FixtureSealer(company))).unwrap());
             let registry = Arc::clone(outcome.orm.registry());
             let policy = erp_security::source::PolicySource::build(Arc::clone(&registry),db.pool().clone()).await.unwrap();
             let store = Arc::new(AttachmentRuntime::single("main",Arc::new(MemoryStore::new()),AttachmentLimits::default()));
-            let mailbox = Arc::new(Mutex::new(Vec::new()));
             let transport = Arc::new(TransportService(Arc::new(FakeRelay {
-                company,mailbox:Arc::clone(&mailbox),
+                company,outside:Arc::clone(&outside),
             })));
             let published = outcome.orm.env(SUPERUSER_ID, Context::new())
                 .generation_attachment::<erp_sdk::views::PublishedViewTypes>().unwrap();
@@ -185,7 +187,12 @@ fn run_scenario(bridge: bool) {
                 drop(tx);
                 Box::pin(quick_upload(&orm, company, sender, home)).await;
             }
-            Box::pin(delivery_and_completion(&orm,company,sender,&mailbox,bridge)).await;
+            Box::pin(delivery_and_completion(&orm,company,sender,&outside.mailbox,bridge)).await;
+            let office = office::Office { db: &db, orm: &orm, outside: &outside, runner: job_runner(&orm), company, sender };
+            if !bridge {
+                Box::pin(office::refusals_come_before_the_last_signature(&office)).await;
+            }
+            drop(office);
             drop(orm);
             drop(outcome);
             drop(init);
@@ -215,10 +222,32 @@ fn json(reply: PublicReply) -> Value {
 }
 
 const ORIGINAL_PDF: &[u8] = b"%PDF-1.7\nsource fixture\n%%EOF";
+const REFUSED_PDF: &[u8] = b"%PDF-1.7\ncommented fixture\n%%EOF";
 const SEALED_PDF: &[u8] = b"%PDF-1.7\nsealed fixture\n%%EOF";
 const CERTIFICATE: &str = "b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5";
 
+/// What reached the services outside the database.
+#[derive(Default)]
+struct Outside {
+    mailbox: Mutex<Vec<Envelope>>,
+}
+
 struct FixtureSealer(i64);
+
+/// The fixture fields take 64 characters.
+fn fits<'t>(mut texts: impl Iterator<Item = &'t String>) -> Result<()> {
+    if texts.any(|text| text.len() > 64) {
+        return Err(Error::validation("The text of a field does not fit."));
+    }
+    Ok(())
+}
+
+fn texts(marks: &[Mark]) -> impl Iterator<Item = &String> {
+    marks
+        .iter()
+        .filter(|mark| mark.placement.kind == FieldKind::Text)
+        .map(|mark| &mark.value)
+}
 
 impl Sealer for FixtureSealer {
     fn profile(&self, company: i64) -> Result<String> {
@@ -226,12 +255,20 @@ impl Sealer for FixtureSealer {
         Ok("test_profile".to_owned())
     }
 
-    fn validate<'a>(&'a self, pdf: Vec<u8>, fields: Vec<Placement>) -> BoxFuture<'a, Result<()>> {
+    fn validate<'a>(
+        &'a self,
+        pdf: Vec<u8>,
+        fields: Vec<Placement>,
+        marks: Vec<Mark>,
+    ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
+            if pdf == REFUSED_PDF {
+                return Err(Error::validation("This PDF has comments."));
+            }
             assert_eq!(pdf, ORIGINAL_PDF);
-            assert_eq!(fields.len(), 1);
-            assert_eq!(fields[0].key, "signature");
-            Ok(())
+            assert!(!fields.is_empty() || !marks.is_empty());
+            fits(fields.iter().flat_map(|field| &field.options))?;
+            fits(texts(&marks))
         })
     }
 
@@ -246,9 +283,9 @@ impl Sealer for FixtureSealer {
             assert_eq!(company, self.0);
             assert_eq!(profile, "test_profile");
             assert_eq!(pdf, ORIGINAL_PDF);
-            assert_eq!(marks.len(), 1);
-            assert_eq!(marks[0].placement.key, "signature");
+            assert_eq!(marks[0].placement.kind, FieldKind::Signature);
             assert!(marks[0].value.starts_with("data:image/png;base64,"));
+            fits(texts(&marks))?;
             Ok(SealedPdf {
                 bytes: SEALED_PDF.to_vec(),
                 certificate_sha256: CERTIFICATE.to_owned(),
@@ -259,7 +296,7 @@ impl Sealer for FixtureSealer {
 
 struct FakeRelay {
     company: i64,
-    mailbox: Arc<Mutex<Vec<Envelope>>>,
+    outside: Arc<Outside>,
 }
 
 impl Transport for FakeRelay {
@@ -271,17 +308,17 @@ impl Transport for FakeRelay {
         Box::pin(async move {
             assert_eq!(company, self.company);
             assert_eq!(tx.env().company_id()?, Some(company));
-            Ok(Box::new(Spool(Arc::clone(&self.mailbox))) as Box<dyn PreparedSender>)
+            Ok(Box::new(Spool(Arc::clone(&self.outside))) as Box<dyn PreparedSender>)
         })
     }
 }
 
-struct Spool(Arc<Mutex<Vec<Envelope>>>);
+struct Spool(Arc<Outside>);
 
 impl PreparedSender for Spool {
     fn send(self: Box<Self>, email: Envelope) -> BoxFuture<'static, Delivery> {
         Box::pin(async move {
-            self.0.lock().unwrap().push(email);
+            self.0.mailbox.lock().unwrap().push(email);
             Delivery::Accepted
         })
     }
@@ -424,6 +461,21 @@ async fn upload_counts(tx: &mut Transaction) -> [i64; 3] {
     [rows[0].get(0), rows[0].get(1), rows[0].get(2)]
 }
 
+fn job_runner(orm: &Orm) -> JobRunner {
+    JobRunner::builder(
+        orm.clone(),
+        erp_security::jobs::SecurityJobPrincipalResolver,
+    )
+    .only_caller_kinds(&[
+        "sign.deliver".into(),
+        "sign.expire".into(),
+        "sign.finalize".into(),
+    ])
+    .unwrap()
+    .build()
+    .unwrap()
+}
+
 async fn delivery_and_completion(
     orm: &Orm,
     company: i64,
@@ -431,14 +483,7 @@ async fn delivery_and_completion(
     mailbox: &Mutex<Vec<Envelope>>,
     bridge: bool,
 ) {
-    let runner = JobRunner::builder(
-        orm.clone(),
-        erp_security::jobs::SecurityJobPrincipalResolver,
-    )
-    .only_caller_kinds(&["sign.deliver".into(), "sign.finalize".into()])
-    .unwrap()
-    .build()
-    .unwrap();
+    let runner = job_runner(orm);
     let upload = stage_pdf(orm, company, sender, ORIGINAL_PDF).await;
     let mut tx = orm.begin_opts(caller(sender, company)).await.unwrap();
     let (request, document, source) = if bridge {

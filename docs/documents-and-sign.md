@@ -18,7 +18,9 @@ Documents installs optional Sales, Purchase, Accounting, Project and HR extensio
 
 ## Sign
 
-Create and save a signing request, then open **Edit PDF Fields**. Add PDFs, add the recipients and assign a role and order to each. Roles match a recipient to their fields. Click the PDF to place a field. Use the arrow keys to adjust its position and Shift with an arrow to resize. The template editor also supports pasting spreadsheet rows for up to 25 independent requests.
+Create and save a signing request, then open **Prepare PDF and Recipients**. Add PDFs, add the recipients and assign a role and order to each. Roles match a recipient to their fields. Click the PDF to place a field. Use the arrow keys to adjust its position and Shift with an arrow to resize. The template editor also supports pasting spreadsheet rows for up to 25 independent requests.
+
+A PDF must stay the same after it is signed. Adding a PDF is therefore refused, with the reason, when the file is password protected, has fillable form fields or a signature, contains scripts, actions, other files, layers, comments or notes, or is in an archive format (PDF/A). Links to web pages and to other pages are fine. For any other file, print it to a new PDF and add that one. Text is written over several lines when it is longer than its field; a text that still does not fit is refused before the recipient's signature is stored, so place long answers in a larger field.
 
 A recipient opens their invitation, requests an email verification code, reviews their documents and submits consent. The organization seal applies after the required recipients have signed. Evidence records identify the recipients, source file, sealed file and certificate. The email verification and organization certificate establish different identities.
 
