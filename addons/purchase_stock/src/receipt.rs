@@ -276,7 +276,7 @@ async fn demands(
                  {} \
                  WHERE o.id = ANY($1) AND l.display_type IS NULL AND ($2::int8[] IS NULL OR l.id = ANY($2)) \
                  ORDER BY o.company_id, o.id, l.sequence, l.id",
-                crate::received_quantity::COVER
+                crate::received_quantity::cover_sql()?
             ),
             &[&orders, &chosen],
         )

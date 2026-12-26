@@ -68,7 +68,8 @@ received (without returns) and what is on an open receipt, gets a receipt. A rai
 open receipt of the line in every step of a staged warehouse; when the line has none, or a step of it is
 finished, the save creates one further receipt for all lines it changed. A lower quantity reduces the open
 receipts, the newest first. `purchase.order.action_create_receipt` (**Create Receipt**, shown while
-`receipt_missing` is set) does the same for goods whose receipt was cancelled or closed short. Setting a
+`receipt_missing` is set) does the same for goods whose receipt was cancelled or closed short. A replacement
+made with **Exchange** on a return counts for the goods sent back, although `qty_received` leaves it out. Setting a
 cancelled order back to draft detaches its lines from the cancelled receipt, and the next approval creates a
 new one. Goods lines are still added on a new request for quotation, not on a confirmed order.
 

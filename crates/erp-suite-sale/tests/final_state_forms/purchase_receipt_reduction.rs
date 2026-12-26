@@ -676,6 +676,156 @@ fn an_order_receives_its_goods_again_after_its_receipt_was_cancelled() {
     });
 }
 
+/// The transfer that Return or Exchange opens on `picking`, with its moves in the order of the
+/// lines.
+async fn reverse(
+    tx: &mut Transaction,
+    picking: &Records,
+    action: &'static str,
+) -> (Records, Vec<Records>) {
+    let opened: Value = picking.call(tx, action, ()).await.unwrap();
+    let Value::Map(opened) = opened else {
+        panic!("{action} opens a transfer");
+    };
+    let Value::Int(id) = opened["res_id"] else {
+        panic!("{action} opens a saved transfer");
+    };
+    let opened = picking.browse([id]).unwrap();
+    let moves = opened.related(tx, "move_ids").await.unwrap();
+    let mut ids = moves.ids();
+    ids.sort_unstable();
+    let moves = ids.into_iter().map(|id| moves.browse([id]).unwrap());
+    (opened, moves.collect())
+}
+
+async fn set_demand(tx: &mut Transaction, movement: &Records, quantity: i64) {
+    movement
+        .write(
+            tx,
+            RawVals::new().set_cell("product_uom_qty", Cell::Decimal(quantity.into())),
+        )
+        .await
+        .unwrap();
+}
+
+async fn finish(tx: &mut Transaction, picking: &Records) {
+    for step in ["action_assign", "button_validate"] {
+        let _: () = picking.call(tx, step, ()).await.unwrap();
+    }
+}
+
+/// Whether the order offers Create Receipt, as the next request reads it.
+async fn missing(tx: &mut Transaction, order: &Records) -> bool {
+    tx.invalidate_model("purchase.order", Some(&["receipt_missing"]))
+        .await
+        .unwrap();
+    order.cell(tx, "receipt_missing").await.unwrap() == Cell::Bool(true)
+}
+
+/// The vendor replaced the goods that went back: the order receives them once only.
+#[test]
+fn a_replaced_vendor_return_is_not_received_a_second_time() {
+    run(async {
+        let (db, orm, buyer) = installed().await;
+        let fx = fixture(&orm).await;
+        let mut tx = orm
+            .begin_with(buyer, Context::new().with_company_id(fx.company))
+            .await
+            .unwrap();
+        let env = tx.env();
+        let add = |quantity: i64| {
+            Command::Create(
+                RawVals::new()
+                    .set_cell("product_id", Cell::Id(fx.bolt))
+                    .set_cell("price_unit", Cell::Decimal(1.into()))
+                    .set_cell("product_qty", Cell::Decimal(quantity.into())),
+            )
+        };
+        let po = create(
+            &mut tx,
+            &env,
+            "purchase.order",
+            RawVals::new()
+                .set_cell("partner_id", Cell::Id(fx.vendor))
+                .set_commands("order_line", [add(10), add(5)]),
+        )
+        .await;
+        let _: () = po.call(&mut tx, "button_confirm", ()).await.unwrap();
+        let receipt = po.related(&mut tx, "direct_receipt_id").await.unwrap();
+        finish(&mut tx, &receipt).await;
+        let mut lines = po.related(&mut tx, "order_line").await.unwrap().ids();
+        lines.sort_unstable();
+        let lines = lines.into_iter().map(|id| {
+            env.records("purchase.order.line")
+                .unwrap()
+                .browse([id])
+                .unwrap()
+        });
+        let [ten, five] = lines.collect::<Vec<_>>().try_into().unwrap();
+
+        // Two units of the first line and one of the second go back.
+        let (returned, moves) = reverse(&mut tx, &receipt, "action_return").await;
+        for (movement, quantity) in moves.iter().zip([2, 1]) {
+            set_demand(&mut tx, movement, quantity).await;
+        }
+        finish(&mut tx, &returned).await;
+        assert_eq!(received(&mut tx, &ten).await, Cell::Decimal(8.into()));
+        assert_eq!(received(&mut tx, &five).await, Cell::Decimal(4.into()));
+        assert!(missing(&mut tx, &po).await, "nobody replaces them yet");
+        let (replacement, moves) = reverse(&mut tx, &returned, "action_exchange").await;
+        assert!(!missing(&mut tx, &po).await, "the open replacement does");
+
+        // The vendor replaces only two of the three: one unit is still to be received.
+        let _: () = replacement.call(&mut tx, "do_unreserve", ()).await.unwrap();
+        set_demand(&mut tx, &moves[0], 1).await;
+        finish(&mut tx, &replacement).await;
+        assert_eq!(received(&mut tx, &ten).await, Cell::Decimal(8.into()));
+        assert!(missing(&mut tx, &po).await);
+        let _: () = po.call(&mut tx, "action_create_receipt", ()).await.unwrap();
+        assert!(!missing(&mut tx, &po).await);
+        assert!(open(&line_moves(&mut tx, &ten).await).is_empty());
+        assert_eq!(open(&line_moves(&mut tx, &five).await), [Decimal::from(1)]);
+
+        // The vendor agrees to two more units of the first line.
+        set_ordered(&mut tx, &ten, 12).await.unwrap();
+        assert_eq!(open(&line_moves(&mut tx, &ten).await), [Decimal::from(2)]);
+
+        // Everything went back and was replaced, then the order counts in dozens.
+        let dozen: i64 = tx
+            .query(
+                "SELECT res_id FROM ir_model_data WHERE module='uom' AND name='product_uom_dozen'",
+                &[],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let (line, receipt) = confirm_order(&mut tx, &fx, 12).await;
+        finish(&mut tx, &receipt).await;
+        let (returned, moves) = reverse(&mut tx, &receipt, "action_return").await;
+        set_demand(&mut tx, &moves[0], 12).await;
+        finish(&mut tx, &returned).await;
+        let (replacement, _) = reverse(&mut tx, &returned, "action_exchange").await;
+        finish(&mut tx, &replacement).await;
+        line.write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("uom_id", Cell::Id(dozen))
+                .set_cell("product_qty", Cell::Decimal(1.into())),
+        )
+        .await
+        .unwrap();
+        let po = line.related(&mut tx, "order_id").await.unwrap();
+        assert!(!missing(&mut tx, &po).await);
+        assert!(open(&line_moves(&mut tx, &line).await).is_empty());
+        set_ordered(&mut tx, &line, 2).await.unwrap();
+        assert_eq!(open(&line_moves(&mut tx, &line).await), [Decimal::from(1)]);
+        tx.rollback().await.unwrap();
+        drop(tx);
+        drop(orm);
+        db.cleanup().await.unwrap();
+    });
+}
+
 /// An order that was set back to draft before the upgrade keeps the link to its cancelled
 /// receipt; the upgrade releases it.
 #[test]
