@@ -13,6 +13,7 @@ mod accounting;
 use accounting::*;
 use erp_addon_reporting::runtime;
 use erp_modules::{InitOptions, ModuleName};
+use erp_sdk::expr::ExprValue;
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{Value as Json, json};
 use erp_sdk::{Command, Context, Orm, SUPERUSER_ID};
@@ -853,6 +854,30 @@ async fn accounting_user() {
         )
         .await
         .unwrap();
+
+    // the form offers what the server accepts: the disposal account and date until the disposal
+    for (state, locked) in [("open", false), ("close", false), ("disposed", true)] {
+        let form = erp_addon_web::metadata_test_support::test_form_readonly(
+            &env,
+            &mut tx,
+            "account.asset",
+            None,
+            &[
+                ("state", ExprValue::str(state)),
+                ("asset_type", ExprValue::str("normal")),
+                ("method", ExprValue::str("linear")),
+                ("source_cip_id", ExprValue::Bool(false)),
+                ("acquisition_line_ids", ExprValue::Bool(false)),
+                ("opening_depreciation", ExprValue::Bool(false)),
+            ],
+        )
+        .await
+        .unwrap();
+        for field in ["account_disposal_gain_loss_id", "disposal_date"] {
+            assert_eq!(form[field], locked, "{field} in {state}");
+        }
+        assert!(form["original_value"], "the value in {state}");
+    }
 
     // the lines of the asset ledgers are written by the actions alone
     let posted = tx
