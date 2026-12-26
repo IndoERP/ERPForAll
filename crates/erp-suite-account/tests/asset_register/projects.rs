@@ -266,6 +266,30 @@ async fn later_costs() {
         .await
         .unwrap_err();
     assert!(error.message().contains("left to depreciate"), "{error}");
+    assert_eq!(books(&mut tx).await, both("125", "-135"));
+
+    // Retry the same settlement after the matching costs arrive. Its total now equals
+    // the first credit, but the second credit and offsetting cost must also settle.
+    book(&mut tx, d(2024, 6, 12), "90").await;
+    credit
+        .call::<(), ()>(&mut tx, "action_post_settlement", ())
+        .await
+        .unwrap();
+    assert_eq!(books(&mut tx).await, both("80", "0"));
+    let portions: i64 = tx
+        .query(
+            "SELECT COUNT(*) FROM account_asset_settlement_component WHERE settlement_id=$1",
+            &[&credit.ids()[0]],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(portions, 3);
+    credit
+        .call::<(), ()>(&mut tx, "action_reverse_settlement", ())
+        .await
+        .unwrap();
+    assert_eq!(books(&mut tx).await, both("125", "-45"));
     tx.rollback().await.unwrap();
 }
 

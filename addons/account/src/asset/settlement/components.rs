@@ -131,13 +131,19 @@ pub(super) async fn consume(
     let mut credits = BTreeMap::new();
     let mut remainder = total;
     for row in rows {
-        if remainder.is_zero() {
-            break;
-        }
         let id: i64 = row.try_get(0).map_err(db)?;
         let gross: Decimal = row.try_get(1).map_err(db)?;
         let settled: Decimal = row.try_get(2).map_err(db)?;
-        let requested = remainder.min(gross - settled);
+        let open = gross - settled;
+        // Credits come first. Take each in full, even if later credits and costs net to zero.
+        // Only a positive cost can be split at the limit of a partial settlement.
+        let requested = if open < Decimal::ZERO {
+            open
+        } else if remainder <= Decimal::ZERO {
+            break;
+        } else {
+            remainder.min(open)
+        };
         let raw: Option<erp_sdk::serde_json::Value> = row.try_get(4).map_err(db)?;
         let shares = parse_distribution(raw.as_ref(), row.try_get(3).map_err(db)?)?;
         let ranges = allocate_open_ranges(
