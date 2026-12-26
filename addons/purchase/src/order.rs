@@ -964,6 +964,20 @@ impl PurchaseOrder {
             .iter()
             .map(|row| row.try_get(0).map_err(db))
             .collect::<Result<_>>()?;
+        // Never cancel another order's draft or an independently entered charge with this PO.
+        if !drafts.is_empty() && !tx.query(
+            "SELECT 1 FROM account_move_line l
+             WHERE l.move_id=ANY($1::int8[]) AND l.display_type='product'
+               AND NOT EXISTS (SELECT 1 FROM purchase_direct_bill_line s
+                               WHERE s.bill_line_id=l.id AND s.order_id=ANY($2::int8[]))
+               AND NOT EXISTS (SELECT 1 FROM purchase_deposit_item a
+                               WHERE a.bill_line_id=l.id AND a.order_id=ANY($2::int8[])) LIMIT 1",
+            &[&drafts, &records.ids()],
+        ).await?.is_empty() {
+            return Err(Error::user(
+                "A draft vendor bill also contains other items. Review and cancel the shared bill in Accounting before cancelling this purchase order.",
+            ));
+        }
         tx.savepoint(async |tx| {
             erp_addon_account::moves::cancel_document_drafts(tx, records.env(), &drafts).await?;
             for id in records.ids() {

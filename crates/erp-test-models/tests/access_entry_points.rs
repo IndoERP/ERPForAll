@@ -2525,7 +2525,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "purchase/direct_bill.rs::link_items",
         1,
-        "creates only the private source links of a vendor bill that this action just created as the caller (create access on the bill and its items checked, the order locked and its source fields authorized), one per bill item, so the billed quantities of the purchase lines follow through the ORM; no bill, order or line is read or written elevated and nothing is returned",
+        "creates only the private source links of the new vendor bill items created as the caller (create or write access on the bill and create access on its items checked, the order locked and its source fields authorized, new item positions above any existing ones), one per bill item, so the billed quantities of the purchase lines follow through the ORM; no bill, order or line is read or written elevated and nothing is returned",
     ),
     (
         "purchase/direct_bill_integrity.rs::_after_reverse_move",

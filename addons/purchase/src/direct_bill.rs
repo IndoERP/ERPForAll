@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 use crate::order::PurchaseOrder;
 
+mod append;
+
 pub(super) const SOURCE_LIMIT: &str = "purchase.max_direct_bill_source_rows";
 
 fn parameters() -> Result<Vec<erp_sdk::settings::ParameterDecl>> {
@@ -160,12 +162,7 @@ pub(super) async fn authorize_billing(tx: &mut Transaction, order: &Records) -> 
     Ok(())
 }
 
-pub(super) async fn draft_or_open(
-    tx: &mut Transaction,
-    order: &Records,
-    request: BillRequest,
-    requested: Option<Decimal>,
-) -> Result<Value> {
+async fn lock_source(tx: &mut Transaction, order: &Records) -> Result<(Env, i64)> {
     authorize_billing(tx, order).await?;
     authorize_fields(
         tx,
@@ -183,7 +180,6 @@ pub(super) async fn draft_or_open(
     .await?;
     tx.flush().await?;
     order.lock_for_update(tx, true).await?;
-    let order_id = order.ids()[0];
     let Cell::Id(company) = order.cell(tx, "company_id").await? else {
         return Err(Error::invariant("The purchase order has no company."));
     };
@@ -197,9 +193,21 @@ pub(super) async fn draft_or_open(
             "Confirm and approve the purchase order before creating a vendor bill.",
         ));
     }
+    Ok((env, company))
+}
+
+pub(super) async fn draft_or_open(
+    tx: &mut Transaction,
+    order: &Records,
+    request: BillRequest,
+    requested: Option<Decimal>,
+) -> Result<Value> {
+    let (env, company) = lock_source(tx, order).await?;
+    let order_id = order.int()?;
+    let bills = env.records("account.move")?;
     let limit = erp_sdk::params::get_int(tx, &crate::ADDON, SOURCE_LIMIT).await?;
     let history = crate::bill_history::read(tx, &env, company, order_id, limit).await?;
-    let (items, sources) = billable_items(tx, &env, company, order_id, limit).await?;
+    let (items, sources) = billable_items(tx, &env, company, order_id, limit, 0).await?;
     if items.is_empty() {
         if request == BillRequest::First
             && let Some(row) = tx
@@ -256,6 +264,27 @@ pub(super) async fn draft_or_open(
     if let term @ Cell::Id(_) = order.cell(tx, "payment_term_id").await? {
         header.insert("invoice_payment_term_id".into(), term);
     }
+    publish_order(tx, order_id, company).await?;
+    let created = bills.create(tx, vec![header]).await?;
+    let bill = created.ensure_one()?.ids()[0];
+    if matches!(created.cell(tx, "amount_total").await?, Cell::Decimal(total) if total < Decimal::ZERO)
+    {
+        return Err(Error::user(
+            "The items to bill add up to a negative total. Record it as a vendor credit note in Accounting, or bill it together with other items.",
+        ));
+    }
+    link_items(tx, company, order_id, bill, &sources, 0).await?;
+    created.check_access(tx, Operation::Read).await?;
+    let sources = crate::deposit::POLICY
+        .deduct(tx, order, &created, requested)
+        .await?;
+    if !sources.is_empty() {
+        crate::deposit::link(tx, company, order_id, bill, sources.len(), Some(sources)).await?;
+    }
+    document_action(tx, bill).await
+}
+
+async fn publish_order(tx: &mut Transaction, order_id: i64, company: i64) -> Result<()> {
     // A row lock alone leaves the PO visible to a transaction whose snapshot predates
     // this bill. Publish a new tuple version with the document, preserving audit fields.
     let changed = tx
@@ -269,23 +298,7 @@ pub(super) async fn draft_or_open(
             "The vendor bill lost its locked purchase order.",
         ));
     }
-    let created = bills.create(tx, vec![header]).await?;
-    let bill = created.ensure_one()?.ids()[0];
-    if matches!(created.cell(tx, "amount_total").await?, Cell::Decimal(total) if total < Decimal::ZERO)
-    {
-        return Err(Error::user(
-            "The items to bill add up to a negative total. Record it as a vendor credit note in Accounting, or bill it together with other items.",
-        ));
-    }
-    link_items(tx, company, order_id, bill, &sources).await?;
-    created.check_access(tx, Operation::Read).await?;
-    let sources = crate::deposit::POLICY
-        .deduct(tx, order, &created, requested)
-        .await?;
-    if !sources.is_empty() {
-        crate::deposit::link(tx, company, order_id, bill, sources.len(), Some(sources)).await?;
-    }
-    document_action(tx, bill).await
+    Ok(())
 }
 
 /// One bill item per line with a positive quantity to bill, the quantity being the line's
@@ -297,6 +310,7 @@ async fn billable_items(
     company: i64,
     order_id: i64,
     limit: i64,
+    first: i32,
 ) -> Result<(Vec<Command>, Vec<i64>)> {
     let probe = limit
         .checked_add(1)
@@ -456,8 +470,9 @@ async fn billable_items(
             continue;
         }
         let taxes = taxes_by_line.remove(&id).unwrap_or_default();
-        let position = i32::try_from(sources.len())
-            .map_err(|_| Error::validation("Too many purchase lines to number the bill."))?;
+        let position = i32::try_from(sources.len()).ok()
+            .and_then(|n| first.checked_add(n))
+            .ok_or_else(|| Error::validation("Too many purchase lines to number the bill."))?;
         let mut item = RawVals::new()
             .set_cell("sequence", Cell::Int(position))
             .set_cell("quantity", Cell::Decimal(remaining))
@@ -488,6 +503,7 @@ async fn link_items(
     order_id: i64,
     bill: i64,
     sources: &[i64],
+    first: i32,
 ) -> Result<()> {
     tx.flush().await?;
     // Match assigned commercial positions, never product names, prices or PostgreSQL row order.
@@ -495,7 +511,7 @@ async fn link_items(
         .ok()
         .and_then(|count| count.checked_add(1))
         .ok_or_else(|| Error::invariant("Invalid direct bill item count."))?;
-    let item_rows = tx.query("SELECT sequence::int8,id FROM account_move_line WHERE move_id=$1 AND display_type='product' ORDER BY sequence LIMIT $2", &[&bill,&probe]).await?;
+    let item_rows = tx.query("SELECT sequence::int8,id FROM account_move_line WHERE move_id=$1 AND display_type='product' AND sequence::int8 >= $3 ORDER BY sequence LIMIT $2", &[&bill,&probe,&i64::from(first)]).await?;
     if item_rows.len() != sources.len() {
         return Err(Error::invariant(
             "The draft vendor bill did not preserve its purchase items.",
@@ -504,7 +520,7 @@ async fn link_items(
     let mut bill_items = Vec::with_capacity(sources.len());
     for (expected, row) in item_rows.iter().enumerate() {
         let position: i64 = row.try_get(0).map_err(decode)?;
-        if usize::try_from(position).ok() != Some(expected) {
+        if usize::try_from(position - i64::from(first)).ok() != Some(expected) {
             return Err(Error::invariant(
                 "The draft vendor bill did not preserve its purchase item positions.",
             ));
