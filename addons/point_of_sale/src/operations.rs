@@ -517,6 +517,29 @@ impl PosSession {
         })
         .await
     }
+    /// Withdraw a shift that was scheduled by mistake.
+    #[method]
+    #[rpc(effect=write)]
+    async fn action_cancel(this: &RecordSet<PosSession>, tx: &mut Transaction) -> Result<()> {
+        tx.savepoint(async |tx| {
+            let s = this.ensure_one()?.as_records();
+            let env = session_env(s, tx, true).await?;
+            let s = s.with_env(env);
+            advance(&s, tx).await?;
+            if state(&s, tx).await? != "scheduled" {
+                return Err(invalid(
+                    "Only a scheduled shift can be cancelled. Close an open shift with its cash count.",
+                ));
+            }
+            s.sudo(true)
+                .write(
+                    tx,
+                    RawVals::new().set_cell("state", Cell::Str("cancelled".into())),
+                )
+                .await
+        })
+        .await
+    }
     #[method]
     #[rpc(effect=write)]
     async fn cash_movement_v1(

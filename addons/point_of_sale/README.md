@@ -39,7 +39,7 @@ When demo data is enabled, the two example IDR registers are in Jakarta and Band
 
 1. Open **Terminal** in the intended company. Use **Switch register** to change registers. Times follow the user's configured time zone.
 2. If the register has several scheduled shifts, use **Choose a shift**. Check the dates, cashier, shift name and opening cash. One eligible scheduled shift is preselected.
-3. Select **Open Shift** while connected. If you already have a shift open, choose **Resume Shift**. If the register is occupied or no shift is assigned to you, ask the manager to check the schedule.
+3. Select **Open Shift** while connected. If you already have a shift open, choose **Resume Shift**. If the register is occupied or no shift is assigned to you, ask the manager to check the schedule. A manager removes a shift scheduled by mistake with **Cancel shift** on its form.
 4. At closing, compare the counted cash with the expected amount and inspect the variance on **Dashboard**. [Example closing screen](../../docs/showcase/current/pos-close.jpg).
 
 ## Review late receipts

@@ -110,8 +110,9 @@
     <field name="arch" type="xml">
       <form string="Shifts">
         <header>
-          <button name="action_open_terminal" type="object" string="Open Terminal" invisible="state == 'closed'" class="oe_highlight" />
+          <button name="action_open_terminal" type="object" string="Open Terminal" invisible="state in ('closed', 'cancelled')" class="oe_highlight" />
           <button name="action_open" type="object" string="Open shift" invisible="state != 'scheduled'" class="oe_highlight" />
+          <button name="action_cancel" type="object" string="Cancel shift" invisible="state != 'scheduled'" groups="point_of_sale.group_manager" confirm="Cancel this shift? It cannot be opened afterwards." />
           <button name="action_cash_wizard" type="object" string="Cash movement" invisible="state != 'open'" />
           <button name="action_close_wizard" type="object" string="Close shift" invisible="state != 'open'" />
           <field name="state" widget="statusbar" readonly="1" />

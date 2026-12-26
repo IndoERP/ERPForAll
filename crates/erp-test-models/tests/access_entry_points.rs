@@ -1473,6 +1473,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "After checking the scheduled shift's cashier or manager, company, state and employee assignment, locks the register and writes the derived live-register and opening state.",
     ),
     (
+        "point_of_sale/operations.rs::action_cancel",
+        1,
+        "Requires a manager who can read the shift in its company, locks it and writes only the cancelled state on a shift that was never opened.",
+    ),
+    (
         "point_of_sale/operations.rs::advance",
         1,
         "Locks the register, shift or receipt and increments only its server-owned revision to serialize admitted operations and configuration updates.",

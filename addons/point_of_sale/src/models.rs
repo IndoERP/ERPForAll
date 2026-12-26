@@ -212,7 +212,7 @@ pub struct PosSession {
     pub starts_at: Option<DateTime>,
     #[field(datetime, required = true)]
     pub ends_at: Option<DateTime>,
-    #[field(selection, selection=[("scheduled","Scheduled"),("open","Open"),("closed","Closed")], default="scheduled", required=true)]
+    #[field(selection, selection=[("scheduled","Scheduled"),("open","Open"),("closed","Closed"),("cancelled","Cancelled")], default="scheduled", required=true)]
     pub state: Option<Arc<str>>,
     #[field(
         many2one,
@@ -375,7 +375,7 @@ pub struct PosOrder {
     pub settlement_session_id: Option<RecId>,
     #[field(
         selection,
-        selection = [("scheduled", "Scheduled"), ("open", "Open"), ("closed", "Closed")],
+        selection = [("scheduled", "Scheduled"), ("open", "Open"), ("closed", "Closed"), ("cancelled", "Cancelled")],
         related = "settlement_session_id.state",
         string = "Settlement shift status"
     )]

@@ -55,7 +55,7 @@ export interface PosSessionRecord {
   readonly company_id: [number, string];
   readonly cashier_id: [number, string];
   readonly currency_id: [number, string];
-  readonly state: "scheduled" | "open" | "closed";
+  readonly state: "scheduled" | "open" | "closed" | "cancelled";
   readonly starts_at: string;
   readonly ends_at: string;
   readonly opening_cash: string;
@@ -154,6 +154,11 @@ function strOrEmpty(raw: unknown): string {
   return typeof raw === "string" ? raw : "";
 }
 
+function shiftState(raw: unknown): PosSessionRecord["state"] {
+  if (raw === "scheduled" || raw === "open" || raw === "closed" || raw === "cancelled") return raw;
+  throw new Error(`Invalid pos.session state "${strOrEmpty(raw)}".`);
+}
+
 const SESSION_PAGE_SIZE = 50;
 
 export class PosApi {
@@ -241,10 +246,6 @@ export class PosApi {
     );
     return asArray(raw, "pos.session", 100).map((item, i) => {
       const r = asObject(item, `pos.session[${i}]`);
-      const st = strOrEmpty(r["state"]);
-      if (st !== "scheduled" && st !== "open" && st !== "closed") {
-        throw new Error(`Invalid pos.session state "${st}".`);
-      }
       return {
         id: asPositiveId(r["id"], `pos.session[${i}].id`),
         name: asNonEmptyString(r["name"], `pos.session[${i}].name`),
@@ -252,7 +253,7 @@ export class PosApi {
         company_id: requiredM2o(r["company_id"], `pos.session[${i}].company_id`),
         cashier_id: requiredM2o(r["cashier_id"], `pos.session[${i}].cashier_id`),
         currency_id: requiredM2o(r["currency_id"], `pos.session[${i}].currency_id`),
-        state: st,
+        state: shiftState(r["state"]),
         starts_at: strOrEmpty(r["starts_at"]),
         ends_at: strOrEmpty(r["ends_at"]),
         opening_cash: numStr(r["opening_cash"]),
@@ -285,8 +286,6 @@ export class PosApi {
     const rows = asArray(raw, "pos.session.read", 1);
     if (rows.length === 0) throw new Error(`Shift ${sessionId} not found.`);
     const r = asObject(rows[0], "pos.session");
-    const st = strOrEmpty(r["state"]);
-    if (st !== "scheduled" && st !== "open" && st !== "closed") throw new Error(`Invalid pos.session state "${st}".`);
     return {
       id: asPositiveId(r["id"], "pos.session.id"),
       name: asNonEmptyString(r["name"], "pos.session.name"),
@@ -294,7 +293,7 @@ export class PosApi {
       company_id: requiredM2o(r["company_id"], "pos.session.company_id"),
       cashier_id: requiredM2o(r["cashier_id"], "pos.session.cashier_id"),
       currency_id: requiredM2o(r["currency_id"], "pos.session.currency_id"),
-      state: st,
+      state: shiftState(r["state"]),
       starts_at: strOrEmpty(r["starts_at"]),
       ends_at: strOrEmpty(r["ends_at"]),
       opening_cash: numStr(r["opening_cash"]),

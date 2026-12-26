@@ -343,23 +343,18 @@ fn retail_manager_can_schedule_a_shift_but_cannot_rewrite_it() {
         );
 
         let now = DateTime::now().micros();
-        let created = sessions
-            .create(
-                &mut tx,
-                vec![
-                    RawVals::new()
-                        .set_cell("name", Cell::Str("Scheduled at the register".into()))
-                        .set_cell("config_id", Cell::Id(config))
-                        .set_cell("cashier_id", Cell::Id(uid))
-                        .set_cell("starts_at", Cell::DateTime(DateTime::from_micros(now)))
-                        .set_cell(
-                            "ends_at",
-                            Cell::DateTime(DateTime::from_micros(now + 3_600_000_000)),
-                        ),
-                ],
-            )
-            .await
-            .unwrap();
+        let schedule = || {
+            RawVals::new()
+                .set_cell("name", Cell::Str("Scheduled at the register".into()))
+                .set_cell("config_id", Cell::Id(config))
+                .set_cell("cashier_id", Cell::Id(uid))
+                .set_cell("starts_at", Cell::DateTime(DateTime::from_micros(now)))
+                .set_cell(
+                    "ends_at",
+                    Cell::DateTime(DateTime::from_micros(now + 3_600_000_000)),
+                )
+        };
+        let created = sessions.create(&mut tx, vec![schedule()]).await.unwrap();
         assert_eq!(
             created.cell(&mut tx, "state").await.unwrap(),
             Cell::Str("scheduled".into())
@@ -372,6 +367,74 @@ fn retail_manager_can_schedule_a_shift_but_cannot_rewrite_it() {
             .await
             .unwrap_err();
         assert_eq!(denied.kind(), erp_fields::ErrorKind::Access);
+
+        // A shift scheduled by mistake is cancelled instead, and the register no longer offers it.
+        let register = env.records("pos.config").unwrap().browse([config]).unwrap();
+        assert_eq!(
+            register.cell(&mut tx, "shift_status").await.unwrap(),
+            Cell::Str("Scheduled".into())
+        );
+        let scheduled = sessions
+            .search(
+                &mut tx,
+                &(erp_sdk::Domain::field("config_id").unwrap().eq(config)
+                    & erp_sdk::Domain::field("state").unwrap().eq("scheduled")),
+            )
+            .await
+            .unwrap();
+        assert!(scheduled.ids().contains(&created.int().unwrap()));
+        for shift in scheduled.iter() {
+            shift
+                .call::<_, ()>(&mut tx, "action_cancel", ())
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            created.cell(&mut tx, "state").await.unwrap(),
+            Cell::Str("cancelled".into())
+        );
+        assert_eq!(
+            register.cell(&mut tx, "shift_status").await.unwrap(),
+            Cell::Str("Closed".into())
+        );
+        let next = sessions.create(&mut tx, vec![schedule()]).await.unwrap();
+        next.call::<_, ()>(&mut tx, "action_open", ())
+            .await
+            .unwrap();
+        for (shift, method, message) in [
+            (&created, "action_open", "Open a scheduled session."),
+            (
+                &next,
+                "action_cancel",
+                "Only a scheduled shift can be cancelled.",
+            ),
+        ] {
+            let refused = shift.call::<_, ()>(&mut tx, method, ()).await.unwrap_err();
+            assert!(refused.message().contains(message), "{refused}");
+        }
+        tx.rollback().await.unwrap();
+        drop(tx);
+
+        let cashier = support::xid(&db, "point_of_sale", "demo_cashier_partner").await;
+        let mut tx = application
+            .begin(UserId::new(cashier).unwrap())
+            .await
+            .unwrap();
+        let own = tx
+            .env()
+            .records("pos.session")
+            .unwrap()
+            .search(
+                &mut tx,
+                &erp_sdk::Domain::field("state").unwrap().eq("scheduled"),
+            )
+            .await
+            .unwrap();
+        let refused = own
+            .call::<_, ()>(&mut tx, "action_cancel", ())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kind(), erp_fields::ErrorKind::Access);
         tx.rollback().await.unwrap();
         drop(tx);
         db.cleanup().await.unwrap();
