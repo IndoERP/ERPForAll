@@ -29,10 +29,10 @@ use std::sync::Arc;
 use erp_domain::{Domain, Operator, Value as DValue};
 use erp_fields::{Cell, Error, ErrorKind, FieldType, Result, Value};
 use erp_orm::web::{Spec, WebNameSearch};
-use erp_orm::{Env, NAME_SEARCH_LIMIT, RawVals, Records, Transaction};
+use erp_orm::{Command, Env, NAME_SEARCH_LIMIT, RawVals, Records, Transaction};
 use erp_registry::{ModelId, ModelSpec, Registry};
 
-use super::convert::{Answers, Collector, Converter, FieldIssue, LiftedLine, Settings};
+use super::convert::{Answers, Collector, Converter, Decimals, FieldIssue, LiftedLine, Settings};
 use super::extract::{self, Extracted, Key, Path, Raw, RawRecord};
 use super::message::{ImportMessage, LoadResult, MessageType, RowSpan};
 use super::path::checked_path;
@@ -81,8 +81,10 @@ fn is_import_failed(e: &Error) -> bool {
 /// Context keys: `module` (prefix of unqualified external ids, default `__import__`),
 /// `noupdate` (flag of new external ids), `mode` (`init`, the default, or `update`, which keeps
 /// records whose external id is `noupdate`), `import_file` (reference errors carry their column
-/// path, type and value), `update_many2many` (many2many references are added, not replaced),
-/// `_import_limit` (stop after that many rows; `nextrow` tells where to resume).
+/// path, type and value), `import_decimal` (how a file writes its numbers: `,` or `.` is the sign
+/// before the decimals and the other one groups thousands, `unknown` refuses a number that can be
+/// read in two ways; without the key numbers are plain literals with a point),
+/// `update_many2many` (many2many references are added, not replaced), `_import_limit` (stop after that many rows; `nextrow` tells where to resume).
 pub async fn load(
     records: &Records,
     tx: &mut Transaction,
@@ -305,12 +307,24 @@ impl Options {
                 )));
             }
         };
+        let decimals = match context_str(env, "import_decimal")?.as_deref() {
+            None => Decimals::Plain,
+            Some("unknown") => Decimals::Unknown,
+            Some(",") => Decimals::Mark(','),
+            Some(".") => Decimals::Mark('.'),
+            Some(other) => {
+                return Err(Error::programming(format!(
+                    "context key 'import_decimal' must be ',', '.' or 'unknown', got '{other}'"
+                )));
+            }
+        };
         Ok(Self {
             settings: Settings {
                 module: context_str(env, "module")?.unwrap_or_else(|| "__import__".to_owned()),
                 import_file: context_flag(env, "import_file")?,
                 update_many2many: context_flag(env, "update_many2many")?,
                 tz: env.tz().to_owned(),
+                decimals,
                 choices: Default::default(),
             },
             mode,

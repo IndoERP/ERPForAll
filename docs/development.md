@@ -545,7 +545,7 @@ CSV and XLSX downloads support the selected records or the current search, up to
 
 The import dialog offers blank CSV and XLSX templates before upload. The first Excel worksheet is for data.
 The Guide worksheet describes the columns and, for Contacts, includes example values. Users can drop a file or select one,
-choose a worksheet or CSV separator, preview records and map columns by label, field name or relation path such as
+choose a worksheet or the CSV delimiter and decimal separator, preview records and map columns by label, field name or relation path such as
 `partner_id/id`. An unmatched column needs a mapping or an explicit choice to ignore it. **Test import** runs the same
 loader as **Import** and rolls back its transaction. Loader errors identify the affected source rows. Browser uploads use
 session-authenticated multipart requests and accept up to 10 MiB and 10,000 data rows.
@@ -560,6 +560,8 @@ JSON-2 clients can also read a file with `read_import_file` on any model. The pa
 `file_type` (`csv` or `xlsx`), and optionally `sheet` (the worksheet; required when a workbook has more than one) or
 `separator` (`,`, `;` or a tab, CSV only). It answers `{header, rows, sheet}`: the first row as column titles and the
 data rows as strings, squared to the titles, without entirely empty rows. Clients can pass this matrix to `load`.
+`load` takes numbers as
+plain literals with a point unless the context key `import_decimal` names the decimal separator (`,` or `.`) of the text.
 Workbook cells are read as text `load`
 understands: numbers as stored, booleans as `1`/`0`, date-formatted cells as `YYYY-MM-DD` (with ` HH:MM:SS` when
 they have a time), formulas as their saved value. An error value, a formula saved without its value, a date before

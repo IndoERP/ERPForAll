@@ -37,6 +37,7 @@ ERPForAll provides a built-in **Import / Export** menu on list views so teams ca
    * ERPForAll automatically matches exact technical field names first, followed by unambiguous field labels, and previews the first rows directly in the dialog.
    * Technical relation paths (such as `parent_id/name` or `category_id/.id`) are preserved and validated against the server.
    * For any unmatched column, choose the target ERP field from the column dropdown or leave it unmapped to skip that column.
+   * **Decimal separator (`.csv` only)**: Choose the sign your file writes before the decimals. ERPForAll proposes the one of your language. With **Comma**, `750.000` is seven hundred and fifty thousand and `12,5` is twelve and a half; with **Point**, `750.000` is seven hundred and fifty. Files that ERPForAll exports use the point. Numbers that do not fit the chosen notation are refused with their row.
 4. **Run Dry-Run Validation (`Test`)**:
    * Click **Test** before committing changes. ERPForAll validates every row—checking required fields, data types, company rules, and relational links—without writing to the database.
    * Fix any reported row-level errors in your file or column mapping and re-run **Test** until validation passes cleanly.
@@ -46,7 +47,7 @@ ERPForAll provides a built-in **Import / Export** menu on list views so teams ca
 <a id="batch-monitor"></a>
 ## Batch monitor
 
-1. Map and test a sample file in **Import records**. Open **Batch monitor**, name the mapping and click **Save current mapping**. Choose a new name if the columns, delimiter or worksheet change.
+1. Map and test a sample file in **Import records**. Open **Batch monitor**, name the mapping and click **Save current mapping**. Choose a new name if the columns, delimiter, decimal separator or worksheet change. A mapping saved without a decimal separator refuses numbers such as `1.500`, which can be read in two ways; save a new mapping for such files.
 2. Select the saved mapping and up to 200 CSV or Excel files (10 MiB each). Choose **Queue files**. Each file runs independently. Refresh to check progress after a connection interruption.
 3. Expand **Attempts** to inspect the history. Correct rejected files without renaming them, select them again and choose **Retry failed files only**. The monitor skips successful files even if you select them again. Use a new name only for genuinely new business data.
 

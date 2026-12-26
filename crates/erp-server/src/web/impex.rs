@@ -56,6 +56,8 @@ pub struct ExchangeUpload {
     pub format: String,
     pub sheet: Option<String>,
     pub separator: Option<char>,
+    /// The sign before the decimals of a CSV file: a comma or a point.
+    pub decimal: Option<char>,
     /// A null entry skips the file column at that position.
     pub fields: Option<Vec<Option<String>>>,
     #[serde(default)]
