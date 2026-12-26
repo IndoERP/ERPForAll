@@ -2373,3 +2373,230 @@ fn a_validated_delivery_logs_its_customer_texts_and_never_calls_them_sent() {
         assert_eq!(rows(manager.query(LOG, &[]).await.unwrap()), expected);
     });
 }
+
+#[test]
+fn a_released_quality_hold_lets_the_output_and_the_order_go_on() {
+    common::run(|| async {
+        let (db, bootstrap) = installed(&["mrp_quality"], false).await;
+        let mut setup = erp_testkit::begin_audited_fixture(&bootstrap, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut setup, "base", "main_company").await;
+        let admin = ensure_admin(&mut setup, company).await;
+        let manager = xid(&mut setup, "stock", "group_stock_manager").await;
+        let user = setup
+            .env()
+            .records("res.users")
+            .unwrap()
+            .browse([admin])
+            .unwrap();
+        user.write(
+            &mut setup,
+            RawVals::new().set_commands(
+                "group_ids",
+                [erp_orm::Command::link(
+                    erp_fields::RecId::from_real(manager).unwrap(),
+                )],
+            ),
+        )
+        .await
+        .unwrap();
+        enable(&mut setup, "group_production_lot").await;
+        let wh = setup
+            .query(
+                "SELECT id,lot_stock_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
+                &[&company],
+            )
+            .await
+            .unwrap();
+        let raw = product(&mut setup, "Plain fabric", "MRP-FABRIC").await;
+        let good = product(&mut setup, "Dyed fabric", "MRP-DYED").await;
+        setup
+            .env()
+            .records("product.product")
+            .unwrap()
+            .browse([good])
+            .unwrap()
+            .write(
+                &mut setup,
+                RawVals::new().set_cell("tracking", Cell::Str("lot".into())),
+            )
+            .await
+            .unwrap();
+        let lot = create(
+            &mut setup,
+            "stock.lot",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Dye bath 7".into()))
+                .set_cell("product_id", Cell::Id(good))
+                .set_cell("company_id", Cell::Id(company)),
+        )
+        .await
+        .int()
+        .unwrap();
+        // One inspection of the whole operation and one of every lot.
+        for (title, each_lot) in [("Bath record", false), ("Shade", true)] {
+            create(
+                &mut setup,
+                "quality.point",
+                RawVals::new()
+                    .set_cell("title", Cell::Str(title.into()))
+                    .set_cell("company_id", Cell::Id(company))
+                    .set_cell("product_id", Cell::Id(good))
+                    .set_cell("inspection_scope", Cell::Str("production".into()))
+                    .set_cell("mrp_each_lot", Cell::Bool(each_lot)),
+            )
+            .await;
+        }
+        let bin = QuantKey::new(company, raw, wh[0].get(1));
+        apply_quant_changes(
+            &mut setup,
+            &[QuantChange::new(bin, 2.into(), Decimal::ZERO)],
+        )
+        .await
+        .unwrap();
+        setup.commit().await.unwrap();
+        let orm = policy_orm(&db, &bootstrap).await;
+        let mut tx = orm.begin(UserId::new(admin).unwrap()).await.unwrap();
+        let bom = create(
+            &mut tx,
+            "mrp.bom",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Dyed fabric".into()))
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("product_id", Cell::Id(good))
+                .set_cell("revision", Cell::Str("1".into()))
+                .set_cell(
+                    "effective_from",
+                    Cell::Date(erp_fields::Date::from_ymd(2024, 1, 1).unwrap()),
+                ),
+        )
+        .await;
+        let center = create(
+            &mut tx,
+            "mrp.workcenter",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Dye house".into()))
+                .set_cell("company_id", Cell::Id(company)),
+        )
+        .await;
+        let operation = create(
+            &mut tx,
+            "mrp.routing.operation",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Dye".into()))
+                .set_cell("bom_id", Cell::Id(bom.int().unwrap()))
+                .set_cell("workcenter_id", Cell::Id(center.int().unwrap())),
+        )
+        .await;
+        for (product, role) in [(raw, "component"), (good, "primary")] {
+            create(
+                &mut tx,
+                "mrp.bom.line",
+                RawVals::new()
+                    .set_cell("bom_id", Cell::Id(bom.int().unwrap()))
+                    .set_cell("operation_id", Cell::Id(operation.int().unwrap()))
+                    .set_cell("product_id", Cell::Id(product))
+                    .set_cell("role", Cell::Str(role.into()))
+                    .set_cell("quantity", Cell::Decimal(1.into()))
+                    .set_cell("issue_method", Cell::Str("backflush".into())),
+            )
+            .await;
+        }
+        bom.call::<(), ()>(&mut tx, "action_publish", ())
+            .await
+            .unwrap();
+        let order = create(
+            &mut tx,
+            "mrp.production",
+            RawVals::new()
+                .set_cell("bom_id", Cell::Id(bom.int().unwrap()))
+                .set_cell("warehouse_id", Cell::Id(wh[0].get(0)))
+                .set_cell("quantity", Cell::Decimal(2.into())),
+        )
+        .await;
+        order
+            .call::<(), ()>(&mut tx, "action_release", ())
+            .await
+            .unwrap();
+        let work = order.related(&mut tx, "workorder_ids").await.unwrap();
+        work.call::<(), ()>(&mut tx, "action_start", ())
+            .await
+            .unwrap();
+        let output: i64 = tx
+            .query(
+                "SELECT id FROM mrp_material WHERE production_id=$1 AND role='primary'",
+                &[&order.int().unwrap()],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let event = create(
+            &mut tx,
+            "mrp.event",
+            RawVals::new()
+                .set_cell("production_id", Cell::Id(order.int().unwrap()))
+                .set_cell("material_id", Cell::Id(output))
+                .set_cell("kind", Cell::Str("produce".into()))
+                .set_cell("lot_id", Cell::Id(lot))
+                .set_cell("quantity", Cell::Decimal(2.into())),
+        )
+        .await;
+        event
+            .call::<(), Value>(&mut tx, "action_prepare_inspection", ())
+            .await
+            .unwrap();
+        let ids: Vec<i64> = tx
+            .query(
+                "SELECT id FROM quality_check WHERE mrp_production_id=$1 AND mrp_lot_template IS NOT TRUE ORDER BY id",
+                &[&order.int().unwrap()],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(ids.len(), 2);
+        let checks = tx
+            .env()
+            .records("quality.check")
+            .unwrap()
+            .browse(ids)
+            .unwrap();
+        for check in checks.iter() {
+            check.call::<(), ()>(&mut tx, "do_fail", ()).await.unwrap();
+        }
+        for check in checks.iter() {
+            let refused = refusal(&mut tx, &event, "action_post").await;
+            assert!(refused.contains("quality hold"), "{refused}");
+            check
+                .write(
+                    &mut tx,
+                    RawVals::new()
+                        .set_cell("release_note", Cell::Str("The customer accepts it".into())),
+                )
+                .await
+                .unwrap();
+            check
+                .call::<(), ()>(&mut tx, "action_release_hold", ())
+                .await
+                .unwrap();
+        }
+        event
+            .call::<(), ()>(&mut tx, "action_post", ())
+            .await
+            .unwrap();
+        work.call::<(), ()>(&mut tx, "action_finish", ())
+            .await
+            .unwrap();
+        order
+            .call::<(), ()>(&mut tx, "action_close", ())
+            .await
+            .unwrap();
+        assert_eq!(state(&mut tx, &order, "state").await, "closed");
+        assert_eq!(on_hand(&mut tx, good).await, Decimal::from(2));
+        for check in checks.iter() {
+            assert_eq!(state(&mut tx, &check, "quality_state").await, "fail");
+        }
+    });
+}

@@ -356,10 +356,10 @@ impl QualityOrder {
     ) -> Result<()> {
         let r = this.ensure_one()?.as_records();
         let _: () = sup.call(tx, r, ()).await?;
-        let blockers=tx.query("SELECT 1 FROM quality_check c WHERE c.mrp_production_id=$1 AND c.mrp_lot_template IS NOT TRUE AND c.quality_state<>'pass' AND NOT EXISTS(SELECT 1 FROM quality_check n WHERE n.mrp_retests_id=c.id) LIMIT 1",&[&r.int()?]).await?;
+        let blockers=tx.query("SELECT 1 FROM quality_check c WHERE c.mrp_production_id=$1 AND c.mrp_lot_template IS NOT TRUE AND c.quality_state<>'pass' AND c.released_at IS NULL AND NOT EXISTS(SELECT 1 FROM quality_check n WHERE n.mrp_retests_id=c.id) LIMIT 1",&[&r.int()?]).await?;
         if !blockers.is_empty() {
             return Err(Error::user(
-                "Release or retest all outstanding production inspections before closing.",
+                "Pass, retest or release all outstanding production inspections before closing.",
             ));
         }
         Ok(())
@@ -432,13 +432,13 @@ impl InspectEvent {
         let blockers=tx.query("
             SELECT c.name FROM mrp_event e JOIN quality_check c ON c.mrp_production_id=e.production_id AND c.mrp_material_id=e.material_id
             WHERE e.id=$1 AND ((c.mrp_lot_template IS TRUE AND NOT EXISTS(SELECT 1 FROM quality_check s
-                WHERE s.mrp_template_id=c.id AND s.lot_id=e.lot_id AND s.quality_state='pass'))
+                WHERE s.mrp_template_id=c.id AND s.lot_id=e.lot_id AND (s.quality_state='pass' OR s.released_at IS NOT NULL)))
               OR (c.mrp_lot_template IS NOT TRUE AND (c.lot_id IS NULL OR c.lot_id=e.lot_id)
-                AND c.quality_state<>'pass' AND NOT EXISTS(SELECT 1 FROM quality_check s WHERE s.mrp_retests_id=c.id)))
+                AND c.quality_state<>'pass' AND c.released_at IS NULL AND NOT EXISTS(SELECT 1 FROM quality_check s WHERE s.mrp_retests_id=c.id)))
             ORDER BY c.id LIMIT 1",&[&r.int()?]).await?;
         if let Some(c) = blockers.first() {
             return Err(Error::user(format!(
-                "Output is on quality hold. Prepare and pass inspection {} before receiving it.",
+                "Output is on quality hold. Prepare and pass inspection {}, or release its quality hold, before you receive the output.",
                 c.try_get::<_, String>(0).map_err(db)?
             )));
         }
@@ -459,10 +459,10 @@ impl WorkChecks {
     ) -> Result<()> {
         let work = this.ensure_one()?.as_records();
         let _: () = sup.call(tx, work, ()).await?;
-        let failed=tx.query("SELECT c.name FROM quality_check c WHERE c.mrp_workorder_id=$1 AND c.mrp_lot_template IS NOT TRUE AND c.quality_state<>'pass' AND NOT EXISTS(SELECT 1 FROM quality_check n WHERE n.mrp_retests_id=c.id) ORDER BY c.id LIMIT 1",&[&work.int()?]).await?;
+        let failed=tx.query("SELECT c.name FROM quality_check c WHERE c.mrp_workorder_id=$1 AND c.mrp_lot_template IS NOT TRUE AND c.quality_state<>'pass' AND c.released_at IS NULL AND NOT EXISTS(SELECT 1 FROM quality_check n WHERE n.mrp_retests_id=c.id) ORDER BY c.id LIMIT 1",&[&work.int()?]).await?;
         if let Some(row) = failed.first() {
             return Err(Error::user(format!(
-                "Complete operation inspection {} first.",
+                "Pass operation inspection {} or release its quality hold first.",
                 row.try_get::<_, String>(0).map_err(db)?
             )));
         }
