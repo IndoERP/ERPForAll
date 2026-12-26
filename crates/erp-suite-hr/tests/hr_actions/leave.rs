@@ -1114,7 +1114,10 @@ fn approved_leave_respects_holidays_balances_calendar_privacy_and_cancellation()
             .await
             .unwrap();
         legacy
-            .batch("ALTER TABLE hr_leave_request RENAME COLUMN private_summary TO summary")
+            .batch(
+                "ALTER TABLE hr_leave_request RENAME COLUMN private_summary TO summary; \
+                 ALTER TABLE hr_leave_type DROP COLUMN unpaid",
+            )
             .await
             .unwrap();
         legacy.commit().await.unwrap();
@@ -1131,6 +1134,18 @@ fn approved_leave_respects_holidays_balances_calendar_privacy_and_cancellation()
         assert_eq!(
             cell(&mut legacy, "hr.leave.request", req, "summary").await,
             preview
+        );
+        let unpaid = legacy
+            .query(
+                "SELECT string_agg(d.name, ',') FROM hr_leave_type t JOIN ir_model_data d \
+                 ON d.model='hr.leave.type' AND d.res_id=t.id WHERE t.unpaid",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            unpaid[0].get::<_, Option<String>>(0).as_deref(),
+            Some("type_unpaid")
         );
         let signed=legacy.query("SELECT r.current_step,d.reviewer_id FROM ir_approval_request r JOIN ir_approval_decision d ON r.id=d.request_id WHERE r.target_model='hr.leave.request' AND r.document_id=$1",&[&req]).await.unwrap();
         assert_eq!(signed.len(), 1);

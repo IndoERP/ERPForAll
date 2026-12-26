@@ -56,6 +56,7 @@ fn sample(source: &str) -> Result<FormulaContext> {
             "scheduled_hours" => data.scheduled_hours = sample_decimal(v, key)?,
             "worked_days" => data.worked_days = sample_decimal(v, key)?,
             "leave_hours" => data.leave_hours = sample_decimal(v, key)?,
+            "unpaid_leave_hours" => data.unpaid_leave_hours = sample_decimal(v, key)?,
             "inputs" | "results" | "categories" | "parameters" | "contract_values" => {
                 let map = v
                     .as_object()

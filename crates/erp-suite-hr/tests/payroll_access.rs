@@ -449,6 +449,9 @@ async fn check() {
     ] {
         tx.execute("WITH source_request AS (INSERT INTO hr_leave_request(name,company_id,employee_id,type_id,unit,start_on,end_on,state) SELECT $2,e.company_id,e.id,t.res_id,'day','2026-01-05','2026-01-05',$3 FROM hr_employee e CROSS JOIN ir_model_data t WHERE e.user_id=$1 AND t.module='hr_leave' AND t.name='type_sick' RETURNING id) INSERT INTO hr_leave_slot(request_id,day,start_at,end_at) SELECT id,'2026-01-05','2026-01-05 02:00','2026-01-05 04:00' FROM source_request", &[&own,&label,&state]).await.unwrap();
     }
+    // Two unpaid hours on a working day, and two on a day that became a holiday afterwards.
+    tx.execute("INSERT INTO hr_leave_holiday(name,company_id,day,kind) VALUES ('Local closure',$1,'2026-01-20','local')", &[&company]).await.unwrap();
+    tx.execute("WITH source_request AS (INSERT INTO hr_leave_request(name,company_id,employee_id,type_id,unit,start_on,end_on,state) SELECT 'Unpaid hours',e.company_id,e.id,t.res_id,'day',d.day,d.day,'approved' FROM hr_employee e CROSS JOIN ir_model_data t CROSS JOIN (VALUES ('2026-01-06'::date),('2026-01-20')) d(day) WHERE e.user_id=$1 AND t.module='hr_leave' AND t.name='type_unpaid' RETURNING id,start_on) INSERT INTO hr_leave_slot(request_id,day,start_at,end_at) SELECT id,start_on,start_on+interval '2 hours',start_on+interval '4 hours' FROM source_request", &[&own]).await.unwrap();
     let batch = async |tx: &mut Transaction, name: &str, kind: &str| {
         let r = create(
             tx,
@@ -586,18 +589,20 @@ async fn check() {
         assert_eq!(value, Decimal::from(n), "{key}");
     };
     for (key, n) in [
-        ("scheduled_days", 22),
-        ("scheduled_hours", 176),
+        ("scheduled_days", 21),
+        ("scheduled_hours", 168),
         ("worked_days", 1),
         ("worked_hours", 2),
-        ("leave_hours", 2),
+        ("leave_hours", 6),
+        ("unpaid_leave_hours", 2),
     ] {
         check(&totals, key, n);
     }
-    // 21 office days of 8 hours, the shift instead of the Wednesday, and the Saturday shift
+    // 20 office days of 8 hours, the shift instead of the Wednesday, and the Saturday shift
     let totals = hours(&mut tx, "My colleague").await;
-    check(&totals, "scheduled_days", 23);
-    check(&totals, "scheduled_hours", 173);
+    check(&totals, "scheduled_days", 22);
+    check(&totals, "scheduled_hours", 165);
+    check(&totals, "unpaid_leave_hours", 0);
     let runs = tx.env().records("hr.payslip.run").unwrap();
     runs.browse([approved])
         .unwrap()

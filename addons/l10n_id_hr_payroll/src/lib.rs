@@ -71,6 +71,16 @@ pub(crate) fn text_of(v: Option<&Value>) -> Result<&str> {
         )),
     }
 }
+/// Payroll hours as whole minutes. A caller outside a batch gives no hours.
+fn minutes(hours: Option<&Value>) -> Result<i64> {
+    let Some(hours) = hours else { return Ok(0) };
+    let hours = match hours {
+        Value::Str(s) => Decimal::from_str_exact(s).ok(),
+        _ => None,
+    };
+    let minutes = hours.and_then(|h| h.checked_mul(Decimal::from(60)));
+    money(minutes.map(Value::Decimal).as_ref())
+}
 pub(crate) fn money(v: Option<&Value>) -> Result<i64> {
     let decimal = match v {
         Some(Value::Int(i)) => return Ok(*i),
@@ -387,7 +397,25 @@ impl CalcRow<'_> {
         let result = match code {
             "ID_BASIC" => {
                 if regular {
-                    money(self.ctx.get("wage"))?
+                    let wage = money(self.ctx.get("wage"))?;
+                    let unpaid = minutes(self.ctx.get("unpaid_leave_hours"))?;
+                    if unpaid == 0 {
+                        wage
+                    } else {
+                        let scheduled = minutes(self.ctx.get("scheduled_hours"))?;
+                        if scheduled == 0 {
+                            return Err(Error::validation(
+                                "Set a working schedule for the employee: the unpaid leave is deducted by scheduled hours.",
+                            ));
+                        }
+                        // The schedule can be shorter now than on the day of the approval.
+                        let deduction =
+                            valid(statute::ratio(wage, unpaid.min(scheduled), scheduled, true))?;
+                        audit.integer("unpaid_leave_minutes", unpaid);
+                        audit.integer("scheduled_minutes", scheduled);
+                        audit.integer("unpaid_leave_deduction", deduction);
+                        wage - deduction
+                    }
                 } else {
                     0
                 }

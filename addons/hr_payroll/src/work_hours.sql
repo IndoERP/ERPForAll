@@ -43,9 +43,14 @@ WITH periods AS (
        AND a.check_in<((p.last+1)::timestamp AT TIME ZONE p.tz) AT TIME ZONE 'UTC'
        AND (p.last<(now() AT TIME ZONE p.tz)::date OR a.check_in<(now() AT TIME ZONE 'UTC')-interval '16 hours')
 ), leave_hours AS (
-    SELECT p.id,sum(extract(epoch FROM (s.end_at-s.start_at)))/3600 AS hours
+    -- A day that became a holiday after the approval is not in the scheduled hours either.
+    SELECT p.id,sum(extract(epoch FROM (s.end_at-s.start_at)))/3600 AS hours,
+           sum(extract(epoch FROM (s.end_at-s.start_at))) FILTER (WHERE t.unpaid AND NOT EXISTS (
+               SELECT 1 FROM hr_leave_holiday h WHERE h.company_id=$1 AND h.day=s.day
+                  AND (h.location_id IS NULL OR h.location_id=p.work_location_id)))/3600 AS unpaid
       FROM periods p JOIN hr_leave_request r ON r.company_id=$1 AND r.employee_id=p.employee_id AND r.state='approved'
+      JOIN hr_leave_type t ON t.id=r.type_id
       JOIN hr_leave_slot s ON s.request_id=r.id AND s.day BETWEEN p.first AND p.last GROUP BY p.id
 )
-SELECT p.id,coalesce(a.hours,0)::numeric,coalesce(a.days,0)::bigint,coalesce(l.hours,0)::numeric,f.since,coalesce(s.hours,0)::numeric,coalesce(s.days,0)::bigint
+SELECT p.id,coalesce(a.hours,0)::numeric,coalesce(a.days,0)::bigint,coalesce(l.hours,0)::numeric,f.since,coalesce(s.hours,0)::numeric,coalesce(s.days,0)::bigint,coalesce(l.unpaid,0)::numeric
   FROM periods p LEFT JOIN attendance a ON a.id=p.id LEFT JOIN leave_hours l ON l.id=p.id LEFT JOIN scheduled s ON s.id=p.id LEFT JOIN forgotten f ON f.id=p.id
