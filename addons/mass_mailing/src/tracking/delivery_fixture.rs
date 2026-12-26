@@ -125,5 +125,20 @@ async fn one_delivery_per_subscription_and_aggregates_reveal_no_contact_identity
         .unwrap();
     assert_eq!(events[0].get::<_, i32>(0), 2);
     assert_eq!(events[0].get::<_, i32>(1), 2);
+    // The campaign labels only what the link and its address leave open.
+    tx.batch("INSERT INTO utm_source VALUES (3,'News'); INSERT INTO utm_campaign VALUES (4,'Lebaran');
+      UPDATE mailing_mailing SET source_id=3; UPDATE link_tracker SET destination='https://erpforall.example.id/promo?utm_campaign=ramadan&stay=1'").await.unwrap();
+    for (label, target) in [
+        (None, "utm_campaign=ramadan&stay=1&utm_source=News"),
+        (Some(4_i64), "stay=1&utm_source=News&utm_campaign=Lebaran"),
+    ] {
+        tx.execute("UPDATE link_tracker SET campaign_id=$1::bigint", &[&label])
+            .await
+            .unwrap();
+        assert_eq!(
+            clicked(&mut tx, click).await.unwrap().unwrap(),
+            format!("https://erpforall.example.id/promo?{target}")
+        );
+    }
     tx.rollback().await.unwrap();
 }
