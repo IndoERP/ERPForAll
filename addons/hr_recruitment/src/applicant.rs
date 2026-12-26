@@ -136,6 +136,7 @@ async fn advance(tx: &mut Transaction, row: &Records, target: &'static str) -> R
             | ("interview", "offer")
             | ("offer", "hired")
             | ("applied" | "screening" | "interview" | "offer", "rejected")
+            | ("rejected", "screening")
     );
     if !allowed {
         return Err(Error::validation(format!(
