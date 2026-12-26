@@ -615,6 +615,7 @@ async fn rejected_and_stale_documents(people: &Buyers, orm: &Orm) {
 
 /// Nobody signs twice, so a signature must not use up the only reviewer of a later step.
 /// Sending the unchanged RFQ keeps its review.
+/// Archiving the workflow returns the waiting orders to their requesters.
 async fn orders_in_a_two_step_workflow(people: &Buyers, orm: &Orm) {
     let revision = people
         .publish_steps(
@@ -655,7 +656,30 @@ async fn orders_in_a_two_step_workflow(people: &Buyers, orm: &Orm) {
     people.sign(orm, people.finance, id, false).await;
     people.confirm(orm, people.buyer, id, "purchase").await;
     people.verify(orm, id, 2).await;
+
+    let id = people.new_order(orm, 100).await;
+    people.confirm(orm, people.buyer, id, "draft").await;
     people.archive(orm, revision).await;
+    let mut tx = people.start(orm, people.admin).await;
+    let rows = tx
+        .query(
+            "SELECT state,decider_id,cancellation_reason FROM ir_approval_request
+             WHERE target_model='purchase.order' AND document_id=$1 ORDER BY id",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, &str>(0), "cancelled");
+    assert_eq!(rows[0].get::<_, i64>(1), people.admin);
+    assert_eq!(
+        rows[0].get::<_, &str>(2),
+        "Workflow replaced or archived"
+    );
+    tx.rollback().await.unwrap();
+    drop(tx);
+    // No workflow is left, so the order follows the ordinary purchase rules again.
+    people.confirm(orm, people.buyer, id, "purchase").await;
 }
 
 async fn changed_order_requires_a_new_submission(people: &Buyers, orm: &Orm) {
