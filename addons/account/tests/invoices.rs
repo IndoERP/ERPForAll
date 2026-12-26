@@ -2400,6 +2400,69 @@ async fn live_onchange_computes_draft_invoice_line_and_header_totals_before_save
     h.cleanup().await.unwrap();
 }
 
+/// A journal without a currency of its own keeps the one that the user chose for the document: no
+/// price is converted, so another currency would change what the customer owes.
+#[tokio::test]
+async fn another_journal_keeps_the_chosen_currency() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx, "Exporter").await;
+    let sister = books(&mut tx, "Exporter Branch").await;
+    let foreign = foreign_currency(&mut tx, b.company, &[("2026-01-01", "0.5")]).await;
+    let env = tx.env().with_company(b.company).unwrap();
+    let home = match env
+        .records("res.company")
+        .unwrap()
+        .browse([b.company])
+        .unwrap()
+        .cell(&mut tx, "currency_id")
+        .await
+        .unwrap()
+    {
+        Cell::Id(id) => Value::Int(id),
+        other => panic!("company currency is {other:?}"),
+    };
+    let export = journal(&mut tx, b.company, "EXP", "sale", Some(b.income)).await;
+    let priced = journal(&mut tx, b.company, "XEU", "sale", Some(b.income)).await;
+    env.records("account.journal")
+        .unwrap()
+        .browse([priced])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("currency_id", Cell::Id(foreign)),
+        )
+        .await
+        .unwrap();
+    let chosen = Value::Int(foreign);
+    let model = moves(&tx, b.company);
+    for (company, journal, currency, changed, expected) in [
+        (b.company, export, &chosen, "journal_id", None),
+        (b.company, priced, &home, "journal_id", Some(&chosen)),
+        (b.company, export, &Value::False, "journal_id", Some(&home)),
+        // the journal is still the one of the former company
+        (sister.company, export, &chosen, "company_id", Some(&home)),
+    ] {
+        let [shown] = onchange::onchange(
+            &model,
+            &mut tx,
+            vec![
+                ("move_type", Value::str("out_invoice")),
+                ("state", Value::str("draft")),
+                ("company_id", Value::Int(company)),
+                ("journal_id", Value::Int(journal)),
+                ("currency_id", currency.clone()),
+            ],
+            changed,
+            ["currency_id"],
+        )
+        .await;
+        assert_eq!(shown.as_ref(), expected, "{changed} {journal} {currency:?}");
+    }
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
+
 #[path = "invoices/receipts.rs"]
 mod receipts;
 
