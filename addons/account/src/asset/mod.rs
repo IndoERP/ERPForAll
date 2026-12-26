@@ -1827,6 +1827,7 @@ pub struct AccountAssetDepreciationRun {
     #[field(
         integer,
         readonly = true,
+        copy = false,
         default = 0,
         string = "Entries Posted",
         help = "A run posts up to 500 entries at a time. It stays a draft while more are due; click Post Remaining Depreciations until it is posted."
@@ -1837,6 +1838,7 @@ pub struct AccountAssetDepreciationRun {
         monetary,
         currency_field = "currency_id",
         readonly = true,
+        copy = false,
         string = "Total Posted"
     )]
     pub total_depreciation: Decimal,
@@ -1949,6 +1951,22 @@ async fn started(
         .await?;
     Ok(states.iter().any(|state| state.as_deref() != Some("draft"))
         || entries.iter().any(|count| *count != 0))
+}
+
+/// Before 1.51 a duplicated run kept the totals of its source, and only a posted run had entries.
+/// Since then a draft with entries is a run whose first part is posted.
+#[erp_sdk::migration(addon = "account", version = "1.51", stage = post)]
+pub async fn clear_copied_run_totals(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE account_asset_depreciation_run SET entries_posted = 0, total_depreciation = 0 \
+         WHERE state = 'draft' AND (entries_posted <> 0 OR total_depreciation <> 0)",
+        &[],
+    )
+    .await?;
+    Ok(())
 }
 
 /// Posts at most `limit` of the installments that a run covers and adds them to its totals. The run

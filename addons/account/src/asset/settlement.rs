@@ -291,6 +291,7 @@ pub struct AccountAssetSettlement {
         monetary,
         currency_field = "currency_id",
         readonly = true,
+        copy = false,
         string = "Total Settled"
     )]
     pub total_settled: Decimal,
