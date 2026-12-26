@@ -26,7 +26,9 @@ import {
   createPrintJobId,
   type BridgeCapabilities,
   type PosDeviceBridge,
+  type PrinterInfo,
   type PrintJobRecord,
+  type PrintJobRequest,
 } from "../../../point_of_sale/static/src/devices.js";
 import { positions, placeTables, serializePlan, type Positions } from "./floor.js";
 import { ensurePosTranslations } from "../../../point_of_sale/static/src/i18n.js";
@@ -60,6 +62,13 @@ type RestaurantView = "floors" | "check" | "checkout" | "receipt" | "kitchen";
 interface PendingConflictAction {
   readonly description: string;
   readonly retry: (latestRevision: number) => Promise<void>;
+}
+
+/** A kitchen slip that did not come out, or that nobody can vouch for. */
+interface FailedSlip {
+  readonly request: PrintJobRequest & { readonly kitchenTicket: KitchenTicketDocument };
+  readonly status: "failed_before_send" | "uncertain";
+  readonly reason: string;
 }
 
 export interface RestaurantTestOverrides {
@@ -108,7 +117,12 @@ function ensureRestaurantTranslations(): void {
     "Finish or cancel the payment before leaving the register.": "Selesaikan atau batalkan pembayaran sebelum meninggalkan register.",
     "Apply or clear the pending item change before leaving the register.": "Terapkan atau hapus perubahan item sebelum meninggalkan register.",
     "Resolve or dismiss the conflicting change before leaving the register.": "Selesaikan atau abaikan konflik perubahan sebelum meninggalkan register.",
-    "Reroute or dismiss the kitchen print job before leaving the register.": "Alihkan atau abaikan pencetakan tiket dapur sebelum meninggalkan register.",
+    "Print or dismiss the failed kitchen slips before leaving the register.": "Cetak atau abaikan slip dapur yang gagal sebelum meninggalkan register.",
+    "Slip #{ticket} for {station} did not print: {reason}": "Slip #{ticket} untuk {station} tidak tercetak: {reason}",
+    "Slip #{ticket} for {station} may not have printed. Check the paper: {reason}": "Slip #{ticket} untuk {station} mungkin tidak tercetak. Periksa kertasnya: {reason}",
+    "Print again": "Cetak lagi",
+    "Print on {printer}": "Cetak di {printer}",
+    "Print slip": "Cetak slip",
     "Cancelled: {count}": "Dibatalkan: {count}",
     "New kitchen tickets: {count}": "Pesanan dapur baru: {count}",
     "Only {cashier} or a retail manager takes payments on this shift.": "Hanya {cashier} atau manajer retail yang menerima pembayaran pada shift ini.",
@@ -315,8 +329,7 @@ export async function restaurantTerminal(
   let conflictAction: PendingConflictAction | null = null;
   let kitchenStationFilter: number | null = null;
   let kitchenStateFilter: "all" | "sent" | "ready" | "served" = "all";
-  const kitchenPrintJobs: PrintJobRecord[] = [];
-  let rerouteJob: { ticketDoc: KitchenTicketDocument; originalPrinterId: string } | null = null;
+  let failedSlips: FailedSlip[] = [];
 
   // Split & Checkout state
   let splitMode: "none" | "amounts" | "items" = "none";
@@ -365,7 +378,7 @@ export async function restaurantTerminal(
     if (draft) return t("Save or discard the floor plan first.");
     if (view === "checkout") return t("Finish or cancel the payment before leaving the register.");
     if (conflictAction) return t("Resolve or dismiss the conflicting change before leaving the register.");
-    if (rerouteJob) return t("Reroute or dismiss the kitchen print job before leaving the register.");
+    if (failedSlips.length) return t("Print or dismiss the failed kitchen slips before leaving the register.");
     if (itemNoteInput.trim() || itemQtyInput !== "1") {
       return t("Apply or clear the pending item change before leaving the register.");
     }
@@ -556,65 +569,97 @@ export async function restaurantTerminal(
     } finally { operationPending = false; }
   }
 
-  async function dispatchKitchenPrintJobs(
-    ticketIds: readonly number[],
-    course: number,
+  async function printSentTickets(check: RestaurantCheck, ticketIds: readonly number[]): Promise<void> {
+    if (!register || ticketIds.length === 0) return;
+    const sent = (await restApi.listTickets(register.company_id[0], { checkIds: [check.id] }))
+      .filter(ticket => ticketIds.includes(ticket.id));
+    await printSlips(check, sent.map(ticket => ({ ticket, qty: Decimal.parse(ticket.qty) })));
+  }
+
+  /** One slip per station and course. */
+  async function printSlips(
+    check: RestaurantCheck,
+    portions: readonly { readonly ticket: RestaurantTicket; readonly qty: Decimal }[],
+    kind?: "copy" | "cancel",
   ): Promise<void> {
-    if (!register || !currentCheck || ticketIds.length === 0) return;
-    await reloadCurrentCheck(currentCheck.id);
-    const created = currentTickets.filter(tk => ticketIds.includes(tk.id));
-    const byStation = new Map<number, RestaurantTicket[]>();
-    for (const tk of created) {
-      const list = byStation.get(tk.station_id[0]) ?? [];
-      list.push(tk);
-      byStation.set(tk.station_id[0], list);
+    const slips = new Map<string, (typeof portions)[number][]>();
+    for (const portion of portions) {
+      const key = `c${portion.ticket.course}-s${portion.ticket.station_id[0]}`;
+      slips.set(key, [...(slips.get(key) ?? []), portion]);
     }
-    for (const [stationId, stTickets] of byStation.entries()) {
-      const stationName = stTickets[0]!.station_id[1];
+    for (const [key, group] of slips) {
+      const { id, course, station_id: [stationId, stationName] } = group[0]!.ticket;
       const printer = bridgeCaps?.printers.find(p => p.role === "kitchen" && p.stationId === stationId)
         ?? bridgeCaps?.printers.find(p => p.role === "kitchen")
         ?? bridgeCaps?.printers[0];
-      const printerId = printer?.id ?? `station-${stationId}`;
-      const doc: KitchenTicketDocument = {
+      await submitSlip(slipRequest({
+        ...(kind ? { kind } : {}),
         stationName,
-        tableLabel: currentCheck.table_id ? currentCheck.table_id[1] : "Takeaway",
-        checkName: currentCheck.name,
+        tableLabel: check.table_id ? tableLabel(...check.table_id) : t("Takeaway"),
+        checkName: check.name,
         course,
-        ticketId: stTickets[0]!.id,
+        ticketId: id,
         timestamp: printedAt(env.editorLocale.tz).slice(11),
-        items: stTickets.map(tk => {
-          const line = currentLines.find(l => l.id === tk.line_id[0]);
-          return {
-            name: line ? line.product_id[1] : tk.line_id[1],
-            qty: tk.qty,
-            note: tk.note || null,
-          };
-        }),
-      };
-      const job = await bridge.submitPrint({
-        job_id: createPrintJobId({
-          printerId,
-          kind: "kitchen_ticket",
-          documentId: `${currentCheck.id}-c${course}-s${stationId}-t${stTickets[0]!.id}`,
-          attemptKey: "send",
-        }),
-        register_id: register.id,
-        printer_id: printerId,
-        document_kind: "kitchen_ticket",
-        document_id: stTickets[0]!.id,
-        template_version: 1,
-        content_hash: JSON.stringify(doc),
-        copy_status: "original",
-        open_drawer: false,
-        width_mm: bridgeCaps?.adapter === "browser" ? paperWidth : printer?.widthMm ?? 80,
-        kitchenTicket: doc,
-      });
-      kitchenPrintJobs.unshift(job);
-      if (job.status === "failed_before_send" || job.status === "uncertain") {
-        rerouteJob = { ticketDoc: doc, originalPrinterId: printerId };
-        alertMsg = { kind: "warn", text: `Kitchen printer "${stationName}" issue (${job.error ?? job.status}). You can reroute this ticket to another printer.` };
-      }
+        items: group.map(({ ticket, qty }) => ({
+          name: ticket.line_id[1], qty: qty.normalize().toString(), note: ticket.note || null,
+        })),
+      }, `${check.id}-${key}-t${id}`, printer ?? { id: `station-${stationId}`, widthMm: 80 }));
     }
+  }
+
+  function slipRequest(
+    doc: KitchenTicketDocument,
+    documentId: string,
+    printer: Pick<PrinterInfo, "id" | "widthMm">,
+  ): FailedSlip["request"] {
+    return {
+      job_id: createPrintJobId({
+        printerId: printer.id, kind: "kitchen_ticket", documentId, attemptKey: doc.kind ? newRequestId() : "send",
+      }),
+      register_id: register!.id,
+      printer_id: printer.id,
+      document_kind: "kitchen_ticket",
+      document_id: documentId,
+      template_version: 1,
+      content_hash: JSON.stringify(doc),
+      copy_status: doc.kind === "copy" ? "duplicate" : "original",
+      open_drawer: false,
+      width_mm: bridgeCaps?.adapter === "browser" ? paperWidth : printer.widthMm,
+      kitchenTicket: doc,
+    };
+  }
+
+  /** The order is already saved, so a slip that fails must neither stop the others nor get lost. */
+  async function submitSlip(request: FailedSlip["request"]): Promise<void> {
+    let job: Pick<PrintJobRecord, "status" | "error">;
+    try {
+      job = await bridge.submitPrint(request);
+    } catch (err) {
+      job = { status: "uncertain", error: errorMessage(err) };
+    }
+    if (job.status === "failed_before_send" || job.status === "uncertain") {
+      failedSlips = [...failedSlips, { request, status: job.status, reason: job.error ?? job.status }];
+    }
+  }
+
+  /** Tell a kitchen that works from paper what it no longer has to cook. */
+  async function withCancelSlips(check: RestaurantCheck, change: () => Promise<unknown>): Promise<void> {
+    const read = () => restApi.listTickets(register!.company_id[0], { checkIds: [check.id] });
+    const before = new Map((await read()).map(ticket => [ticket.id, Decimal.parse(ticket.cancelled_qty)]));
+    await change();
+    await printSlips(check, (await read()).flatMap(ticket => {
+      const qty = Decimal.parse(ticket.cancelled_qty).sub(before.get(ticket.id) ?? Decimal.ZERO);
+      return qty.isPositive() ? [{ ticket, qty }] : [];
+    }), "cancel");
+  }
+
+  async function changeQuantity(line: RestaurantLine, step: Decimal): Promise<void> {
+    const next = Decimal.parse(line.qty).add(step).max(Decimal.ZERO);
+    await withConflictHandling(`Set ${line.product_id[1]} qty to ${next.toString()}`, async rev => {
+      const check = currentCheck!;
+      const change = () => restApi.changeQuantity(check.id, register!.company_id[0], rev, line.id, next.toString());
+      await (step.isNegative() ? withCancelSlips(check, change) : change());
+    });
   }
 
   // A background redraw replaces the entire terminal. Never interrupt typing or checkout.
@@ -1025,6 +1070,33 @@ export async function restaurantTerminal(
     return box;
   }
 
+  function renderFailedSlip(slip: FailedSlip): HTMLElement {
+    const { request, status, reason } = slip;
+    const doc = request.kitchenTicket;
+    const box = el("div", undefined, "pos-alert pos-alert-warn");
+    box.setAttribute("role", "alert");
+    const drop = () => { failedSlips = failedSlips.filter(other => other !== slip); };
+    // Paper may already hang in the kitchen, so a second print says that it is a copy.
+    const printOn = (printer: Pick<PrinterInfo, "id" | "widthMm">) => runOperation(async () => {
+      drop();
+      await submitSlip(status === "failed_before_send" && printer.id === request.printer_id ? request : slipRequest(
+        status === "uncertain" && !doc.kind ? { ...doc, kind: "copy" } : doc, String(request.document_id), printer));
+      render();
+    });
+    const values = { ticket: doc.ticketId, station: doc.stationName, reason };
+    box.append(
+      el("span", status === "uncertain"
+        ? t("Slip #{ticket} for {station} may not have printed. Check the paper: {reason}", values)
+        : t("Slip #{ticket} for {station} did not print: {reason}", values)),
+      button(t("Print again"), () => printOn({ id: request.printer_id, widthMm: request.width_mm }), "pos-btn pos-btn-primary"),
+    );
+    for (const printer of (bridgeCaps?.printers ?? []).filter(p => p.id !== request.printer_id && p.connected)) {
+      box.append(button(t("Print on {printer}", { printer: printer.name }), () => printOn(printer), "pos-btn"));
+    }
+    box.append(button(t("Dismiss"), () => { drop(); render(); }, "pos-btn pos-btn-ghost"));
+    return box;
+  }
+
   function renderCheckView(): HTMLElement {
     const shell = el("div", undefined, "pos-floor-shell");
     if (!currentCheck || !register || !session) return shell;
@@ -1043,35 +1115,6 @@ export async function restaurantTerminal(
       );
       cBox.append(actRow);
       shell.append(cBox);
-    }
-
-    if (rerouteJob && bridgeCaps) {
-      const rBox = el("div", undefined, "pos-alert pos-alert-warn");
-      rBox.append(el("span", `Ticket #${rerouteJob.ticketDoc.ticketId} failed on ${rerouteJob.originalPrinterId}. Reroute to:`));
-      for (const p of bridgeCaps.printers.filter(pr => pr.id !== rerouteJob!.originalPrinterId && pr.connected)) {
-        rBox.append(button(p.name, () => runOperation(async () => {
-          const doc = rerouteJob!.ticketDoc;
-          const job = await bridge.submitPrint({
-            job_id: createPrintJobId({ printerId: p.id, kind: "kitchen_ticket", documentId: doc.ticketId, attemptKey: `reroute-${p.id}` }),
-            register_id: register!.id,
-            printer_id: p.id,
-            document_kind: "kitchen_ticket",
-            document_id: doc.ticketId,
-            template_version: 1,
-            content_hash: JSON.stringify(doc),
-            copy_status: "original",
-            open_drawer: false,
-            width_mm: p.widthMm,
-            kitchenTicket: doc,
-          });
-          kitchenPrintJobs.unshift(job);
-          rerouteJob = null;
-          alertMsg = null;
-          render();
-        }), "pos-btn pos-btn-sm"));
-      }
-      rBox.append(button(t("Dismiss"), () => { rerouteJob = null; render(); }, "pos-btn pos-btn-ghost"));
-      shell.append(rBox);
     }
 
     const addDish = (productId: number, qtyStr = itemQtyInput) => {
@@ -1190,7 +1233,8 @@ export async function restaurantTerminal(
           button(t("Confirm Cancel?"), () => {
             confirmCancelCheck = false;
             void withConflictHandling("Cancel check", async rev => {
-              await restApi.cancelCheck(currentCheck!.id, register!.company_id[0], rev);
+              const check = currentCheck!;
+              await withCancelSlips(check, () => restApi.cancelCheck(check.id, register!.company_id[0], rev));
               currentCheck = null;
               tableOpsOpen = false;
               view = "floors";
@@ -1258,7 +1302,7 @@ export async function restaurantTerminal(
         cHead.append(button(t("Send Course {n}", { n: course }), () => {
           void withConflictHandling(`Send course ${course} to kitchen`, async rev => {
             const res = await restApi.sendCourse(currentCheck!.id, register!.company_id[0], rev, course);
-            await dispatchKitchenPrintJobs(res.ticket_ids, course);
+            await printSentTickets(currentCheck!, res.ticket_ids);
           });
         }, courseUnsent.isPositive() ? "pos-btn pos-btn-sm pos-btn-primary" : "pos-btn pos-btn-sm"));
       }
@@ -1299,19 +1343,9 @@ export async function restaurantTerminal(
           const ctrls = el("div", undefined, "pos-cart-row-controls");
           const qRow = el("div", undefined, "pos-qty-group");
           qRow.append(
-            button("−", () => {
-              const next = Decimal.parse(line.qty).sub(Decimal.ONE).max(Decimal.ZERO);
-              void withConflictHandling(`Set ${line.product_id[1]} qty to ${next.toString()}`, async rev => {
-                await restApi.changeQuantity(currentCheck!.id, register!.company_id[0], rev, line.id, next.toString());
-              });
-            }, "pos-btn"),
+            button("−", () => { void changeQuantity(line, Decimal.ONE.neg()); }, "pos-btn"),
             el("span", Decimal.parse(line.qty).normalize().toString(), "pos-qty-input"),
-            button("+", () => {
-              const next = Decimal.parse(line.qty).add(Decimal.ONE);
-              void withConflictHandling(`Set ${line.product_id[1]} qty to ${next.toString()}`, async rev => {
-                await restApi.changeQuantity(currentCheck!.id, register!.company_id[0], rev, line.id, next.toString());
-              });
-            }, "pos-btn"),
+            button("+", () => { void changeQuantity(line, Decimal.ONE); }, "pos-btn"),
           );
           qRow.firstElementChild!.setAttribute("aria-label", t("Decrease quantity of {name}", { name: line.product_id[1] }));
           qRow.lastElementChild!.setAttribute("aria-label", t("Increase quantity of {name}", { name: line.product_id[1] }));
@@ -1344,7 +1378,7 @@ export async function restaurantTerminal(
         () => {
           void withConflictHandling(`Send course ${fireCourse} to kitchen`, async rev => {
             const res = await restApi.sendCourse(currentCheck!.id, register!.company_id[0], rev, fireCourse);
-            await dispatchKitchenPrintJobs(res.ticket_ids, fireCourse);
+            await printSentTickets(currentCheck!, res.ticket_ids);
           });
         },
         totalUnsentQty.isPositive() ? "pos-btn pos-btn-primary pos-btn-lg" : "pos-btn pos-btn-lg",
@@ -1926,15 +1960,17 @@ export async function restaurantTerminal(
         render();
       });
 
-      if (tk.state === "sent" || tk.state === "ready") {
-        const foot = el("div", undefined, "pos-kds-card-foot");
-        if (tk.state === "sent") {
-          foot.append(button(t("Mark Ready"), () => advance("ready"), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block"));
-        } else {
-          foot.append(button(t("Mark Served"), () => advance("served"), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block"));
-        }
-        card.append(foot);
+      const foot = el("div", undefined, "pos-kds-card-foot");
+      if (tk.state === "sent") {
+        foot.append(button(t("Mark Ready"), () => advance("ready"), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block"));
+      } else if (tk.state === "ready") {
+        foot.append(button(t("Mark Served"), () => advance("served"), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block"));
       }
+      foot.append(button(t("Print slip"), () => runOperation(async () => {
+        await printSlips(owner ?? (await restApi.readCheck(tk.check_id[0], register!.company_id[0])), [{ ticket: tk, qty }], "copy");
+        render();
+      }), "pos-btn pos-btn-block"));
+      card.append(foot);
       grid.append(card);
     }
     container.append(grid);
@@ -1981,6 +2017,7 @@ export async function restaurantTerminal(
       root.append(chooser);
       return;
     }
+    root.append(...failedSlips.map(renderFailedSlip));
     switch (view) {
       case "floors": root.append(renderFloorsView()); break;
       case "check": root.append(renderCheckView()); break;
@@ -2003,7 +2040,7 @@ export async function restaurantTerminal(
       async save() { throw new Error(pendingChange() ?? t("Finish the current operation before leaving the register.")); },
       discard() {
         itemQtyInput = "1"; itemNoteInput = ""; checkoutTenders = []; checkoutAmountInput = ""; checkoutPromoCode = "";
-        splitMode = "none"; splitAmountsInput = ""; splitItemSharesCount = 2; conflictAction = null; rerouteJob = null;
+        splitMode = "none"; splitAmountsInput = ""; splitItemSharesCount = 2; conflictAction = null; failedSlips = [];
         if (view === "checkout") view = "check";
       },
     },
