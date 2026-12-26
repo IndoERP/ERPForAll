@@ -233,6 +233,7 @@
             <field name="payment_difference" readonly="1" invisible="not single_payment or payment_difference == 0"/>
             <field name="payment_difference_handling" invisible="not single_payment or payment_difference == 0"/>
             <field name="writeoff_account_id" invisible="not single_payment or payment_difference == 0 or payment_difference_handling != 'reconcile'"/>
+            <field name="analytic_distribution" widget="analytic_distribution" string="Dimensions" feature_group="account.group_cost_center_controlling" invisible="not single_payment or payment_difference == 0 or payment_difference_handling != 'reconcile' or not writeoff_account_id"/>
             <field name="writeoff_label" invisible="not single_payment or payment_difference == 0 or payment_difference_handling != 'reconcile'"/>
           </group>
         </group>

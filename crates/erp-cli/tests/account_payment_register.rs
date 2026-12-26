@@ -588,6 +588,9 @@ fn writing_off_the_rest_of_a_dollar_invoice_uses_the_rate_of_its_payment() {
 
 async fn writeoff_rate_body() {
     let (db, orm) = install().await;
+    let mut settings = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID).await.unwrap();
+    erp_addon_base::ir_config_setting::toggle_group(&settings.env(), &mut settings, "account.group_cost_center_controlling", true).await.unwrap();
+    settings.commit().await.unwrap();
     // a rate counts from the day after its date: on 1 December the dollar is still at 16,000
     let (mut tx, r) = rupiah_books(
         &orm,
@@ -596,6 +599,12 @@ async fn writeoff_rate_body() {
     .await;
     let b = &r.books;
     bank_journal(&mut tx, b.company, "BNK9").await;
+    let env = tx.env().with_company(b.company).unwrap();
+    let plan = env.records("account.analytic.plan").unwrap().create(&mut tx,
+        vec![RawVals::new().set_cell("name", text("Departments"))]).await.unwrap().int().unwrap();
+    let center = env.records("account.analytic.account").unwrap().create(&mut tx,
+        vec![RawVals::new().set_cell("name", text("Services")).set_cell("company_id", Cell::Id(b.company))
+            .set_cell("plan_id", Cell::Id(plan))]).await.unwrap().int().unwrap();
     let day = d(2024, 12, 1);
     for (paid_on, written_off, loss, entries) in [
         (day, "160000", "0", 0),
@@ -611,7 +620,8 @@ async fn writeoff_rate_body() {
                 .set_cell("payment_date", Cell::Date(paid_on))
                 .set_cell("amount", Cell::Decimal(num("990")))
                 .set_cell("payment_difference_handling", text("reconcile"))
-                .set_cell("writeoff_account_id", Cell::Id(b.expense)),
+                .set_cell("writeoff_account_id", Cell::Id(b.expense))
+                .set_cell("analytic_distribution", Cell::Json(erp_sdk::serde_json::json!({center.to_string():100}).into())),
         )
         .await;
         pay(&paying, &mut tx).await.unwrap();
@@ -625,6 +635,9 @@ async fn writeoff_rate_body() {
             num(written_off),
             "{paid_on}"
         );
+        let assigned = tx.query("SELECT SUM(amount) FROM account_analytic_line WHERE account_id=$1 AND general_account_id=$2",
+            &[&center,&b.expense]).await.unwrap();
+        assert_eq!(assigned[0].get::<_, Decimal>(0), -num(written_off));
         assert_eq!(account_balance(&mut tx, r.loss).await, num(loss));
         assert_eq!(
             exchange_entries(&mut tx, &invoice).await.len(),

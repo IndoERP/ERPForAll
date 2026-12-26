@@ -48,6 +48,7 @@
               <field name="matched_payment_id" readonly="is_reconciled or move_id" invisible="matched_move_id or matched_batch_id" domain="[('state','in',['paid','reconciled']),('is_matched','=',False),('batch_payment_id','=',False),('payment_type','=','inbound' if (amount or 0) &gt; 0 else 'outbound'),('journal_id','=',journal_id),('amount','=',(amount or 0) if (amount or 0) &gt; 0 else -(amount or 0))]"/>
               <field name="matched_batch_id" readonly="is_reconciled or move_id" invisible="matched_move_id or matched_payment_id" domain="[('state','=','sent'),('batch_type','=','inbound' if (amount or 0) &gt; 0 else 'outbound'),('journal_id','=',journal_id)]"/>
               <field name="counterpart_account_id" readonly="is_reconciled or move_id" invisible="matched_batch_id or matched_payment_id or (matched_move_id and not is_reconciled)"/>
+              <field name="analytic_distribution" widget="analytic_distribution" string="Dimensions" feature_group="account.group_cost_center_controlling" readonly="is_reconciled or move_id" invisible="not analytic_distribution and (not counterpart_account_id or matched_batch_id or matched_payment_id or matched_move_id)"/>
               <field name="move_id" readonly="1"/>
               <field name="is_reconciled" readonly="1"/>
             </group>
@@ -91,6 +92,7 @@
               <field name="matched_payment_id" readonly="is_reconciled or move_id" invisible="matched_move_id or matched_batch_id" domain="[('state','in',['paid','reconciled']),('is_matched','=',False),('batch_payment_id','=',False),('payment_type','=','inbound' if (amount or 0) &gt; 0 else 'outbound'),('journal_id','=',journal_id),('amount','=',(amount or 0) if (amount or 0) &gt; 0 else -(amount or 0))]"/>
               <field name="matched_batch_id" readonly="is_reconciled or move_id" invisible="matched_move_id or matched_payment_id" domain="[('state','=','sent'),('batch_type','=','inbound' if (amount or 0) &gt; 0 else 'outbound'),('journal_id','=',journal_id)]"/>
               <field name="counterpart_account_id" readonly="is_reconciled or move_id" invisible="matched_batch_id or matched_payment_id or (matched_move_id and not is_reconciled)"/>
+              <field name="analytic_distribution" widget="analytic_distribution" string="Dimensions" feature_group="account.group_cost_center_controlling" readonly="is_reconciled or move_id" invisible="not analytic_distribution and (not counterpart_account_id or matched_batch_id or matched_payment_id or matched_move_id)"/>
               <field name="move_id" readonly="1" invisible="not move_id"/>
               <field name="is_reconciled" readonly="1"/>
               <field name="company_id" readonly="1"/>

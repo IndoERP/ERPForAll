@@ -57,7 +57,7 @@ To import rows, paste them under **CSV Import** and click **Import CSV Lines**. 
    * **Difference Account**: Choose the account that takes what the documents and the transaction differ by, such as *Bank Charges* or a tax that the customer withheld. Every document is then settled in full. Documents of several partners are always settled in full, so they need this account when the amounts differ. All documents must use the currency of the bank journal.
    * **Match Payment**: Select a confirmed payment that this transaction carries out. The field offers payments of the same journal with the same amount and direction that are not matched yet.
    * **Match Payment Batch**: Select a sent batch of customer payments for a deposit, or of vendor payments for a withdrawal. The transaction must be exactly the sum of its payments.
-   * **Match Counterpart Account**: For bank fees, interest, internal transfers, or expenses without a vendor bill, choose the appropriate **Counterpart Account** (such as *Bank Charges* or an inter-bank suspense/liquidity account).
+   * **Match Counterpart Account**: For bank fees, interest, internal transfers, or expenses without a vendor bill, choose the appropriate **Counterpart Account** (such as *Bank Charges* or an inter-bank suspense/liquidity account). With Controlling enabled, choose **Dimensions** for this counterpart, or leave it empty to apply an **Analytic Assignment Rule**. When matching a payment or document, clear any dimensions first.
 4. Click **Reconcile** (or **Reconcile All** on the statement header once every line has a valid target).
 5. ERPForAll posts the balanced bank journal entry (for example, `BNK1/2026/00012`), marks the line **RECONCILED**, and updates the statement status automatically.
 

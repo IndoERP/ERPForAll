@@ -46,7 +46,7 @@ You can settle an invoice or vendor bill in one payment or across multiple insta
 1. Open the posted invoice or vendor bill and click **Register Payment**.
 2. Choose the **Journal** (such as *Main Bank* or *Petty Cash Box*), **Payment Method**, **Payment Date**, and **Amount**:
    * **Partial Payment**: Enter an amount lower than the open balance (for example, `$100.00` against `$333.00`). ERPForAll displays the **Payment Difference** (`$233.00`) and defaults to **Keep open** so the remaining balance stays collectible.
-   * **Write-Off Difference**: If the difference is a bank fee, rounding, or agreed early-payment discount, choose **Mark as fully paid** and select the write-off account and label.
+   * **Write-Off Difference**: If the difference is a bank fee, rounding, or agreed early-payment discount, choose **Mark as fully paid** and select the write-off account and label. With Controlling enabled, choose **Dimensions** to assign the difference to the relevant cost center or split it between centers.
 3. Click **Pay**.
 4. For a partial payment, the invoice displays its reduced **Amount Due** and links the payment in the **Payments** smart button. Repeat **Register Payment** for the remaining balance to reconcile the invoice to **PAID** with `$0.00` Amount Due.
 

@@ -1144,6 +1144,9 @@ pub struct AccountBankStatementLine {
         string = "Counterpart Account"
     )]
     pub counterpart_account_id: Option<RecId>,
+    /// Optional dimensions of the direct counterpart. Never assign the bank or settlement leg.
+    #[field(json, copy = false, string = "Analytic Distribution")]
+    pub analytic_distribution: Option<erp_sdk::serde_json::Value>,
     /// Posted entry created by reconciliation or adopted from historical source evidence.
     #[field(
         many2one,
@@ -1437,7 +1440,7 @@ impl AccountBankStatementLine {
                             (l.history_adoption->>'suspense_item')::int8, l.matched_batch_id::int8, \
                             l.matched_payment_id::int8, l.difference_account_id::int8, \
                             ARRAY(SELECT r.move_id::int8 FROM account_bank_statement_line_move_rel r \
-                                  WHERE r.line_id = l.id ORDER BY r.move_id) \
+                                  WHERE r.line_id = l.id ORDER BY r.move_id), l.analytic_distribution \
                      FROM account_bank_statement_line l \
                      JOIN account_journal j ON j.id = l.journal_id \
                      JOIN res_company c ON c.id = j.company_id \
@@ -1542,6 +1545,13 @@ impl AccountBankStatementLine {
                     "Choose an invoice/bill, a payment, a sent payment batch or a counterpart account before reconciling.",
                 ));
             };
+            let distribution: Option<erp_sdk::serde_json::Value> = row.try_get(19).map_err(db)?;
+            let assigned = !erp_addon_analytic::dimensions::parse_distribution(distribution.as_ref(), None)?.is_empty();
+            if assigned && (deposit.is_some() || !documents.is_empty()) {
+                return Err(Error::validation(
+                    "Clear Dimensions before matching a payment or document. Dimensions apply to a direct counterpart account.",
+                ));
+            }
             let first = &offsets[0];
             let counterpart_account = offsets
                 .iter()
@@ -1609,6 +1619,10 @@ impl AccountBankStatementLine {
                     entry.insert("partner_id".into(), Cell::Id(partner));
                 }
                 items.push(entry);
+            }
+            if assigned && let Some(distribution) = distribution {
+                // Direct counterparts have exactly two entries, bank first.
+                items[1].insert("analytic_distribution".into(), Cell::Json(distribution.into()));
             }
             let unchecked_lines = crate::moves::unchecked(&env.records("account.move.line")?);
             let entries = unchecked_lines.create(tx, items).await?;

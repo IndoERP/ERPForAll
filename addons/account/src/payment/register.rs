@@ -205,6 +205,9 @@ pub struct AccountPaymentRegister {
         string = "Post Difference In"
     )]
     pub writeoff_account_id: Option<RecId>,
+    /// Optional dimensions of the amount written off, separate from the receivable or payable.
+    #[field(json, copy = false, string = "Analytic Distribution")]
+    pub analytic_distribution: Option<erp_sdk::serde_json::Value>,
     /// Label of the write-off journal item.
     #[field(char, default = "Write-Off", string = "Label")]
     pub writeoff_label: Option<Arc<str>>,
@@ -1091,6 +1094,10 @@ impl AccountPaymentRegister {
             let mut l2 = RawVals::new();
             l2.insert("move_id".into(), Cell::Id(wo_move_id));
             l2.insert("account_id".into(), Cell::Id(wo_account));
+            let distribution = wizard.as_records().cell(tx, "analytic_distribution").await?;
+            if !distribution.is_null() {
+                l2.insert("analytic_distribution".into(), distribution);
+            }
             l2.insert("name".into(), Cell::Str(Arc::clone(&writeoff_label)));
             l2.insert("currency_id".into(), Cell::Id(doc_currency));
             l2.insert("amount_currency".into(), Cell::Decimal(writeoff_cur));
