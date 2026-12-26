@@ -3,6 +3,7 @@
 //! (`account.consolidation.adjustment`), and Posting-Level Lines (`account.consolidation.line`):
 //! 4-stage Multi-Rate Translation + CTA, IC Eliminations, Manual Adjustments, and NCI Carve-Out.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable};
@@ -2068,6 +2069,144 @@ impl AccountConsolidationRun {
         .await
     }
 
+    /// Copies the posted adjustments of the last locked run before this one as drafts, so that they
+    /// are reviewed and posted here. The profit and loss of an earlier period is part of retained
+    /// earnings by now. Adjustments that this run already has from there are left out.
+    #[method]
+    #[rpc(effect = write)]
+    pub async fn action_carry_adjustments(
+        this: &RecordSet<AccountConsolidationRun>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        crate::require_feature(tx, crate::CONSOLIDATION_GROUP).await?;
+        let run = this.ensure_one()?;
+        run.as_records().check_access(tx, Operation::Write).await?;
+        tx.flush().await?;
+        let id = run.as_records().ids()[0];
+        // The lock keeps a second click from copying the same adjustments.
+        let rows = tx
+            .query(
+                "SELECT group_id::int8, state::text, date_from, date_to \
+                 FROM account_consolidation_run WHERE id = $1 FOR UPDATE",
+                &[&id],
+            )
+            .await?;
+        let Some(row) = rows.first() else {
+            return Err(Error::missing("Consolidation run does not exist."));
+        };
+        let group_id: i64 = row.try_get(0).map_err(db)?;
+        let state: String = row.try_get(1).map_err(db)?;
+        let date_from: Date = row.try_get(2).map_err(db)?;
+        let date_to: Date = row.try_get(3).map_err(db)?;
+        ensure_group_company_access(tx, run.env(), group_id).await?;
+        if state == "locked" {
+            return Err(Error::user(
+                "Cannot add consolidation adjustments to a locked run.",
+            ));
+        }
+        // An earlier run that began before this period and ends in it mixes both periods.
+        let rows = tx
+            .query(
+                "SELECT id::int8, name::text, date_to < $3 FROM account_consolidation_run \
+                 WHERE group_id = $1 AND state = 'locked' AND id <> $2 AND date_to <= $4 \
+                   AND (date_to < $3 OR date_from >= $3) \
+                 ORDER BY date_to DESC, date_from, id DESC LIMIT 1",
+                &[&group_id, &id, &date_from, &date_to],
+            )
+            .await?;
+        let Some(row) = rows.first() else {
+            return Err(Error::user(
+                "This group has no locked run before this one. Lock the run of the earlier period first; its adjustments can then be carried forward.",
+            ));
+        };
+        let source: i64 = row.try_get(0).map_err(db)?;
+        let source_name: String = row.try_get(1).map_err(db)?;
+        let earlier: bool = row.try_get(2).map_err(db)?;
+        let rows = tx
+            .query(
+                "SELECT id::int8 FROM account_consolidation_account \
+                 WHERE group_id = $1 AND section = 'equity_retained' \
+                 ORDER BY sequence, code, id LIMIT 1",
+                &[&group_id],
+            )
+            .await?;
+        let retained: i64 = rows
+            .first()
+            .ok_or_else(|| Error::validation("Group FS Chart requires an equity_retained item."))?
+            .try_get(0)
+            .map_err(db)?;
+        let rows = tx
+            .query(
+                "SELECT a.id::int8, a.name::text, a.memo::text, \
+                        x.item::int8, x.company_id::int8, x.name::text, x.amount \
+                 FROM account_consolidation_adjustment a \
+                 JOIN LATERAL ( \
+                     SELECT CASE WHEN $3 AND f.section IN ('income', 'cogs', 'expense', 'nci_profit') \
+                                 THEN $4::int8 ELSE f.id END AS item, \
+                            l.company_id, string_agg(DISTINCT l.name, ', ') AS name, \
+                            SUM(l.amount) AS amount \
+                     FROM account_consolidation_adjustment_line l \
+                     JOIN account_consolidation_account f ON f.id = l.consolidation_account_id \
+                     WHERE l.adjustment_id = a.id \
+                     GROUP BY 1, 2 HAVING SUM(l.amount) <> 0 \
+                 ) x ON TRUE \
+                 WHERE a.run_id = $1 AND a.state = 'posted' AND NOT EXISTS ( \
+                     SELECT 1 FROM account_consolidation_adjustment c \
+                     WHERE c.run_id = $2 AND c.carried_from_id = a.id) \
+                 ORDER BY a.id, x.item, x.company_id",
+                &[&source, &id, &earlier, &retained],
+            )
+            .await?;
+        let mut copies = BTreeMap::<i64, (RawVals, Vec<Command>)>::new();
+        for row in rows {
+            let adjustment: i64 = row.try_get(0).map_err(db)?;
+            if let Entry::Vacant(entry) = copies.entry(adjustment) {
+                let name: String = row.try_get(1).map_err(db)?;
+                let memo: Option<String> = row.try_get(2).map_err(db)?;
+                let mut copy = RawVals::new()
+                    .set_cell("name", Cell::Str(name.into()))
+                    .set_cell("run_id", Cell::Id(id))
+                    .set_cell("date", Cell::Date(date_to))
+                    .set_cell("carried_from_id", Cell::Id(adjustment));
+                if let Some(memo) = memo {
+                    copy.insert("memo".into(), Cell::Str(memo.into()));
+                }
+                entry.insert((copy, Vec::new()));
+            }
+            let company: Option<i64> = row.try_get(4).map_err(db)?;
+            let name: Option<String> = row.try_get(5).map_err(db)?;
+            let line = RawVals::new()
+                .set_cell(
+                    "consolidation_account_id",
+                    Cell::Id(row.try_get(3).map_err(db)?),
+                )
+                .set_cell("company_id", company.map_or(Cell::Null, Cell::Id))
+                .set_cell(
+                    "name",
+                    name.map_or(Cell::Null, |name| Cell::Str(name.into())),
+                )
+                .set_cell("amount", Cell::Decimal(row.try_get(6).map_err(db)?));
+            if let Some((_, lines)) = copies.get_mut(&adjustment) {
+                lines.push(Command::create(line));
+            }
+        }
+        if copies.is_empty() {
+            return Err(Error::user(format!(
+                "{source_name} has no posted adjustments left to carry forward to this run."
+            )));
+        }
+        let copies: Vec<RawVals> = copies
+            .into_values()
+            .map(|(copy, lines)| copy.set_commands("line_ids", lines))
+            .collect();
+        strip_default_context(run.env())
+            .records("account.consolidation.adjustment")?
+            .create(tx, copies)
+            .await?;
+        tx.invalidate_records(run.as_records(), Some(&["adjustment_ids"]))
+            .await
+    }
+
     /// Locks an executed consolidation run after verifying exact double-entry balance (`diff == 0.00`).
     #[method]
     #[rpc(effect = write)]
@@ -2181,6 +2320,17 @@ pub struct AccountConsolidationAdjustment {
         string = "Status"
     )]
     pub state: Option<Arc<str>>,
+    /// The adjustment of an earlier run that this one repeats.
+    #[field(
+        many2one,
+        comodel = "account.consolidation.adjustment",
+        readonly = true,
+        copy = false,
+        ondelete = "set null",
+        index = "btree_not_null",
+        string = "Carried Forward From"
+    )]
+    pub carried_from_id: Option<RecId>,
     /// Balanced adjustment lines.
     #[field(
         one2many,
