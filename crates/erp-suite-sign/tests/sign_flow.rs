@@ -32,7 +32,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -196,6 +196,7 @@ fn run_scenario(bridge: bool) {
                 Box::pin(office::refusals_come_before_the_last_signature(&office)).await;
                 Box::pin(office::mail_leaves_for_the_second_company(&office)).await;
                 Box::pin(office::sealing_ends_or_goes_on(&office)).await;
+                Box::pin(office::a_busy_mail_server_is_asked_less_often(&office)).await;
             } else {
                 Box::pin(office::filing_waits_for_its_folder(&office)).await;
             }
@@ -240,6 +241,9 @@ struct Outside {
     /// What sealing answers instead of a sealed PDF.
     seal_failure: Mutex<Option<fn() -> Error>>,
     seals: AtomicUsize,
+    /// The mail server asks to try again later.
+    busy: AtomicBool,
+    mails: AtomicUsize,
 }
 
 struct FixtureSealer {
@@ -335,6 +339,10 @@ struct Spool(Arc<Outside>);
 impl PreparedSender for Spool {
     fn send(self: Box<Self>, email: Envelope) -> BoxFuture<'static, Delivery> {
         Box::pin(async move {
+            self.0.mails.fetch_add(1, Ordering::Relaxed);
+            if self.0.busy.load(Ordering::Relaxed) {
+                return Delivery::Temporary("too many logins");
+            }
             self.0.mailbox.lock().unwrap().push(email);
             Delivery::Accepted
         })
