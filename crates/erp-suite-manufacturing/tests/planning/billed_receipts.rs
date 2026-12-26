@@ -582,6 +582,14 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
         )
         .await;
 
+        let hint = b
+            .clearing_of(&mut tx, &bill)
+            .await
+            .call::<_, Value>(&mut tx, "action_review_difference", ())
+            .await
+            .unwrap_err();
+        assert!(hint.to_string().contains("landed cost"), "{hint}");
+
         // Four units go back, then the rest with the service.
         for (units, services, stock, goods_tax, service_cost) in
             [(4, 0, 600_000, 66_000, 111_000), (6, 1, 0, 0, 0)]

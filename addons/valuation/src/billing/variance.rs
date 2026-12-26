@@ -286,9 +286,14 @@ impl BillClearing {
                     "Previous review superseded · purchase line is settled",
                 ));
             }
-            return Err(Error::user(
-                "The purchase line has no unsettled price difference.",
-            ));
+            let expensed_tax = tx.query("SELECT 1 FROM stock_cost_bill_clearing b JOIN account_move_line t ON t.move_id=b.bill_id AND t.display_type='tax' JOIN account_account a ON a.id=t.account_id AND a.account_type LIKE 'expense%' WHERE b.company_id=$1 AND b.purchase_line_id=$2 LIMIT 1",&[&company,&po]).await?;
+            return Err(Error::user(if expensed_tax.is_empty() {
+                "The purchase line has no unsettled price difference."
+            } else {
+                "The purchase line has no unsettled price difference. Tax that you cannot reclaim is in the \
+                 expenses. To add it to the cost of the goods, create a landed cost for the receipt and \
+                 select that expense account on the cost line."
+            }));
         }
         let amounts = prorate(&quantities, delta, rounding)?;
         for ((receipt, site), amount) in ids.into_iter().zip(amounts) {
