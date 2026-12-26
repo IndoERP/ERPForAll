@@ -263,10 +263,14 @@ struct Numbers {
 
 impl Numbers {
     async fn read(env: &Env, tx: &mut Transaction) -> Result<Self> {
-        let lang = env.lang().unwrap_or("en_US");
+        // The formats of English stay usable when a company has switched the language off.
+        let lang = env
+            .lang()
+            .filter(|code| !code.is_empty())
+            .unwrap_or("en_US");
         let rows = tx
             .query(
-                "SELECT decimal_point, COALESCE(thousands_sep, ''), grouping FROM res_lang WHERE code = $1 AND active",
+                "SELECT decimal_point, COALESCE(thousands_sep, ''), grouping FROM res_lang WHERE code = $1",
                 &[&lang],
             )
             .await?;

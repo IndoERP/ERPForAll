@@ -391,6 +391,20 @@ async fn screen_context() {
         let refused = export(position, &shown, "xlsx", &context);
         assert_eq!(refused.status, status, "{context}: {}", refused.text());
     }
+
+    // a company that works without English still gets a file for a request that names no language
+    let english = xid("base", "lang_en").await;
+    call(
+        "res.lang/write",
+        json!({"ids":[english],"vals":{"active":false}}),
+    );
+    let file = export(
+        position,
+        &shown,
+        "xlsx",
+        &json!({"allowed_company_ids":[branch],"tz":zone}),
+    );
+    assert_eq!(file.status, 200, "{}", file.text());
     fixture.cleanup().await;
 }
 
