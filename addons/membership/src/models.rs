@@ -156,9 +156,11 @@ pub struct Entry {
     pub scope: Option<Arc<str>>,
     #[field(char, string = "Receipt / Reference", required = true)]
     pub name: Option<Arc<str>>,
+    // A return is recorded also after the store left the program.
     #[field(
         many2one,
         string = "Program",
+        check_company = false,
         comodel = "membership.program",
         ondelete = "restrict",
         required = true,
@@ -539,6 +541,7 @@ pub struct Settlement {
     #[field(
         many2one,
         string = "Program",
+        check_company = false,
         comodel = "membership.program",
         ondelete = "restrict",
         required = true,
