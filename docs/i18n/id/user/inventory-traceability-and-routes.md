@@ -8,7 +8,7 @@ kind: "task"
 module: "stock"
 version: "next"
 lang: "id"
-source_hash: "72d8cb45976b7cea6a01e2c6929167078f7d3ddc79c1a465fdfa1431f48af70e"
+source_hash: "994a91f63b754de4de42ce1b7b89da470d78da5a9983b0d947a27ea0b89bf4c4"
 models: []
 rpc: []
 spec_ids: []
@@ -79,6 +79,8 @@ Jika Inventory Accounting aktif, biaya hanya dibagi di antara produk dengan pela
 Jika Anda menggunakan pencatatan persediaan perpetual, buka **Accounting → Configuration → Taxes** sebelum membuat pesanan. Untuk pajak pembelian yang seluruhnya tidak dapat dikreditkan, centang **Include in Inventory Cost** pada tab **Definition**. Pada distribusi tagihan dan nota kredit, kosongkan akun pajak atau pilih akun beban. Baris pajak harus dikecualikan dari penutupan pajak. Biarkan opsi ini nonaktif untuk pajak yang dapat dikreditkan.
 
 Misalnya, delapan unit seharga Rp100.000 per unit ditambah pajak 11% masuk ke persediaan senilai Rp888.000. Tagihan pemasok menutup saldo penerimaan sebesar itu. Setelah empat unit dikembalikan dan nota kredit dicatat dengan harga yang sama, nilai persediaan tersisa Rp444.000. Jika harga pada tagihan berbeda, **Review price difference** ikut memperhitungkan pajaknya. Pajak atas jasa pada tagihan yang sama tetap dicatat sebagai beban.
+
+Jika pembelian tadi juga dikenai pajak yang dapat dikreditkan sebesar 5% dari harga bersih Rp800.000, gunakan definisi pajak tersendiri dan biarkan **Include in Inventory Cost** nonaktif untuk pajak itu. Total tagihan menjadi Rp928.000. Persediaan tetap bernilai Rp888.000 dan Rp40.000 masuk ke akun pajak masukan. Jika kedua pajak dicatat terpisah pada tagihan lama, alokasikan hanya beban pajak Rp88.000 yang tidak dapat dikreditkan sebagai Landed Cost, itu pun jika nilai penerimaan belum mencakupnya.
 
 **Jangan mencatat pajak yang sama lagi sebagai Landed Cost.** Secara bawaan opsi ini nonaktif. Pesanan dan saldo yang sudah ada tetap mengikuti perlakuan semula. Untuk mengubah pengaturan pajak yang sudah digunakan, duplikasikan pajak tersebut untuk pesanan berikutnya. Jika tagihan lama mencatat pajak sebagai beban dan Anda ingin memasukkannya ke biaya persediaan, buat Landed Cost untuk penerimaan tersebut dengan akun beban yang sama.
 

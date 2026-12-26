@@ -79,6 +79,8 @@ With perpetual inventory posting, open **Accounting → Configuration → Taxes*
 
 For example, eight units at Rp100,000 each plus 11% tax enter inventory at Rp888,000. The vendor bill clears that amount against the receipt. Returning four units and crediting them at the same price leaves Rp444,000 in inventory. **Review price difference** includes the tax if the vendor bills a different price. A service on the same bill keeps its own tax in expense.
 
+If the same purchase also carries a recoverable tax of 5% on the Rp800,000 net price, use a separate tax definition and leave **Include in Inventory Cost** off for that tax. The bill totals Rp928,000. Inventory still receives Rp888,000 and the remaining Rp40,000 goes to the input tax account. If both taxes were recorded separately on a previous bill, allocate only the Rp88,000 non-recoverable expense as a landed cost and only if the receipt still excludes it.
+
 **Do not enter the same tax as a landed cost.** The option is off by default. Existing orders and balances keep their original treatment. To change the setting of a tax already in use, duplicate it for future orders. If a previous bill expensed the tax and you need to include it in stock, create a landed cost for the receipt using that expense account.
 
 <a id="troubleshooting"></a>
