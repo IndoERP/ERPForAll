@@ -871,3 +871,113 @@ fn a_sales_manager_builds_a_team_and_hands_over_a_quotation_by_name() {
         db.cleanup().await.unwrap();
     });
 }
+
+/// Orders and bookings in another currency kept six digits of the exchange rate, which reads
+/// 0.000061 for 16,300 to one. The upgrade completes the rates it still finds.
+#[test]
+fn an_upgrade_values_foreign_orders_at_their_whole_exchange_rate() {
+    run(async {
+        let (_db, system, _) = cloned_sale_system().await;
+        let install = Box::pin(system.button_immediate_install(
+            &system.system_env(Context::new()),
+            &[ModuleName::new("crm").unwrap()],
+        ))
+        .await
+        .unwrap();
+        let orm = install.orm;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let tx = &mut tx;
+        let world = world(tx).await;
+        admin(tx).await;
+        let seller = user(tx, "crm-abroad", "group_sale_salesman").await;
+        let team = team(tx, "CRM abroad", seller).await;
+        let day = erp_fields::Date::from_ymd(2026, 1, 1).unwrap();
+        let (_, foreign) = prices::foreign_rates(tx, &world, day, "0.00006134969325").await;
+        let env = tx.env().with_company(world.company).unwrap();
+        let create = async |tx: &mut Transaction, model: &str, vals: RawVals| {
+            let model = env.records(model).unwrap();
+            model.create(tx, vec![vals]).await.unwrap()
+        };
+        let abroad = RawVals::new()
+            .set_cell("name", Cell::Str("Abroad".into()))
+            .set_cell("currency_id", Cell::Id(foreign));
+        let abroad = create(tx, "product.pricelist", abroad).await.ids()[0];
+        let lead = RawVals::new()
+            .set_cell("name", Cell::Str("Export".into()))
+            .set_cell("kind", Cell::Str("opportunity".into()))
+            .set_cell("user_id", Cell::Id(seller))
+            .set_cell("team_id", Cell::Id(team))
+            .set_cell("partner_id", Cell::Id(world.customer));
+        let lead = create(tx, "crm.lead", lead).await;
+        let press = prices::product(tx, "Press", "1", &[]).await;
+        let decimal = |value: &str| Cell::Decimal(prices::dec(value));
+        let mut orders = Vec::new();
+        for _ in 0..2 {
+            let action: Value = lead.call(tx, "action_create_quotation", ()).await.unwrap();
+            let order = returned_form(&action, "sale.order");
+            let order = env.records("sale.order").unwrap().browse([order]).unwrap();
+            write(
+                tx,
+                &order,
+                RawVals::new().set_cell("pricelist_id", Cell::Id(abroad)),
+            )
+            .await
+            .unwrap();
+            let line = prices::add_line(
+                tx,
+                &order,
+                RawVals::new()
+                    .set_cell("product_id", Cell::Id(press))
+                    .set_cell("price_unit", decimal("10000"))
+                    .set_cell("purchase_price", decimal("4000")),
+            )
+            .await;
+            act(tx, &order, "action_confirm").await.unwrap();
+            orders.push((order, line));
+        }
+        let stored = async |tx: &mut Transaction| {
+            tx.invalidate_all().await.unwrap();
+            let mut stored = Vec::new();
+            for (order, line) in &orders {
+                stored.push([
+                    order.cell(tx, "currency_rate").await.unwrap(),
+                    order.cell(tx, "crm_booking_amount").await.unwrap(),
+                    line.cell(tx, "purchase_price").await.unwrap(),
+                ]);
+            }
+            stored
+        };
+        let whole = ["0.000061349693", "163000000.67", "4000"].map(decimal);
+        assert_eq!(stored(tx).await, [whole.clone(), whole.clone()]);
+
+        // as an earlier version stored them; the second rate is no longer in the table
+        for ((order, _), (rate, booked)) in orders
+            .iter()
+            .zip([("0.000061", "163934426.23"), ("0.000058", "172413793.10")])
+        {
+            tx.execute(
+                "UPDATE sale_order SET currency_rate = $1, crm_booking_amount = $2 WHERE id = $3",
+                &[&prices::dec(rate), &prices::dec(booked), &order.ids()[0]],
+            )
+            .await
+            .unwrap();
+        }
+        let from = erp_modules::migrations::parse_migration_folder_version("1.0.1").unwrap();
+        for _ in 0..2 {
+            for (addon, name) in [
+                ("sale", "complete_order_rates"),
+                ("sale_crm", "value_foreign_bookings"),
+            ] {
+                let step = erp_modules::MIGRATIONS
+                    .iter()
+                    .find(|step| step.addon() == addon && step.name() == name)
+                    .unwrap();
+                (step.run())(tx, &from).await.unwrap();
+            }
+            let recorded = ["0.000058", "172413793.10", "4000"].map(decimal);
+            assert_eq!(stored(tx).await, [whole.clone(), recorded]);
+        }
+    });
+}

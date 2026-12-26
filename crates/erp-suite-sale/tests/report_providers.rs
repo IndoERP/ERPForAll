@@ -795,6 +795,82 @@ fn sales_and_purchase_convert_foreign_orders_at_their_recorded_rates() {
     });
 }
 
+/// A company currency of small value, such as the rupiah, has rates with many digits: the report
+/// converts an order at the whole rate.
+#[test]
+fn an_order_is_reported_at_every_digit_of_its_exchange_rate() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let foreign = tx
+            .query(
+                "SELECT c.id::int8 FROM res_currency c, res_company k \
+                 WHERE k.id = $1 AND c.id <> k.currency_id ORDER BY c.id LIMIT 1",
+                &[&f.company],
+            )
+            .await
+            .unwrap();
+        let foreign: i64 = foreign.first().expect("a second currency").get(0);
+        // 16,300 to one
+        create(
+            &mut tx,
+            f.company,
+            "res.currency.rate",
+            RawVals::new()
+                .set_cell(
+                    "name",
+                    Cell::Date(erp_fields::Date::from_ymd(2026, 3, 9).unwrap()),
+                )
+                .set_cell("company_id", Cell::Id(f.company))
+                .set_cell("currency_id", Cell::Id(foreign))
+                .set_cell("rate", Cell::Decimal(dec("0.00006134969325"))),
+        )
+        .await;
+        tx.execute(
+            "UPDATE sale_order SET currency_id = $1 WHERE id = $2",
+            &[&foreign, &f.o_own],
+        )
+        .await
+        .unwrap();
+        let env = tx.env().with_company(f.company).unwrap();
+        let orders = env.records("sale.order").unwrap();
+        let order = orders.browse([f.o_own]).unwrap();
+        order
+            .modified_external(&mut tx, &["currency_id"])
+            .await
+            .unwrap();
+        assert_eq!(
+            order.cell(&mut tx, "currency_rate").await.unwrap(),
+            Cell::Decimal(dec("0.000061349693"))
+        );
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let (mut tx, env) = as_user(&f, f.seller).await;
+        let opts = options(&f, &env, &mut tx, f.sales).await;
+        let top = lines(&runtime::report_lines(&env, &mut tx, &opts).await.unwrap());
+        let customer = ends_with(&top, &partner_suffix(f.azure)).unwrap();
+        let detail = lines(
+            &runtime::report_expand(&env, &mut tx, &opts, customer["id"].as_str().unwrap(), 0)
+                .await
+                .unwrap(),
+        );
+        let row = ends_with(&detail, &order_suffix("sale.order", f.o_own)).unwrap();
+        let untaxed = orm_sum(&mut tx, "sale.order", &[f.o_own], "amount_untaxed").await;
+        let reported = amount(&row, column(&opts, "untaxed"));
+        // less than one unit of the company currency away in 16,300,000
+        let exact = untaxed * dec("16300");
+        assert!(exact >= dec("1630000"), "{exact}");
+        assert!(
+            (reported - exact).abs() < Decimal::ONE,
+            "{reported} {exact}"
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+        f.db.cleanup().await.unwrap();
+    });
+}
+
 /// Unknown options, malformed or foreign line ids, unknown caret items and cells are refused.
 #[test]
 fn unknown_options_lines_and_targets_are_refused() {
