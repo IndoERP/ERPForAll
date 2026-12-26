@@ -363,19 +363,41 @@ pub(crate) async fn join_meeting_lines(
     if joined.is_empty() {
         return Ok(joined);
     }
-    let lines = records.env().records("stock.move.line")?;
-    lines.browse(joined.iter().copied())?.unlink(tx).await?;
-    for (line, total) in totals {
-        lines
-            .browse([line])?
-            .write(
-                tx,
-                RawVals::new().set_cell("quantity", Cell::Decimal(total)),
-            )
-            .await?;
-    }
     for ids in grouped.values_mut() {
         ids.retain(|id| !joined.contains(id));
+    }
+    let keepers: Vec<i64> = totals.keys().copied().collect();
+    let gone: Vec<i64> = joined.iter().copied().collect();
+    let deferred = tx.extension::<DeferSettle>().active;
+    let mut nets = HashMap::new();
+    if !deferred {
+        reservation_changes(tx, &keepers, Decimal::NEGATIVE_ONE, &mut nets).await?;
+        reservation_changes(tx, &gone, Decimal::NEGATIVE_ONE, &mut nets).await?;
+    }
+    let lines = records.env().records("stock.move.line")?;
+    tx.extension::<DeferSettle>().active = true;
+    let result: Result<()> = async {
+        lines.browse(gone)?.unlink(tx).await?;
+        for (line, total) in totals {
+            lines
+                .browse([line])?
+                .write(
+                    tx,
+                    RawVals::new().set_cell("quantity", Cell::Decimal(total)),
+                )
+                .await?;
+        }
+        tx.flush().await
+    }
+    .await;
+    tx.extension::<DeferSettle>().active = deferred;
+    result?;
+    if !deferred {
+        // the stock stays reserved: the nets are zero, so no balance is locked out of key order
+        reservation_changes(tx, &keepers, Decimal::ONE, &mut nets).await?;
+        let moves = line_moves(tx, &keepers).await?;
+        let roots = lock_move_roots(tx, &moves, &[]).await?;
+        settle(&lines.browse(keepers)?, tx, &moves, &roots, nets, false).await?;
     }
     Ok(joined)
 }

@@ -288,29 +288,57 @@ async fn split_lines_that_meet_at_the_new_place_become_one_line() {
     assert_eq!((row.0, row.1), (dec("100"), dec("100")));
     f.validate(&mut tx, picking).await.unwrap();
     assert_eq!(balance(&mut tx, f.p, hall).await.0, dec("100"));
+    tx.commit().await.unwrap();
+    drop(tx);
 
-    // goods reserved in the warehouse stay reserved once
-    f.stock(&mut tx, f.p, "10").await;
+    // inside the warehouse the joined goods stay reserved once, also while others are reserved anew
+    let mut tx = f.h.begin().await.unwrap();
+    let rack = below(&mut tx, f.l, "Rack", "internal").await;
+    let front = below(&mut tx, rack, "Front", "internal").await;
+    let back = below(&mut tx, rack, "Back", "internal").await;
     let old = location(&mut tx, "Old store", "internal").await;
     let shelf = below(&mut tx, old, "Shelf", "internal").await;
+    for (place, quantity) in [(f.l, "5"), (front, "10"), (back, "5")] {
+        put(&f, &mut tx, place, quantity).await;
+    }
     let transfer = f.picking(&mut tx, f.delivery_type, f.l, old).await;
     let inner = f
-        .move_in(&mut tx, Some(transfer), f.p, f.l, old, "10")
+        .move_in(&mut tx, Some(transfer), f.p, f.l, old, "15")
         .await;
     f.add_lines(
         &mut tx,
         vec![
-            line(inner, "4"),
-            line(inner, "6").set_cell("location_dest_id", Cell::Id(shelf)),
+            line(inner, "4").set_cell("location_id", Cell::Id(front)),
+            line(inner, "6")
+                .set_cell("location_id", Cell::Id(front))
+                .set_cell("location_dest_id", Cell::Id(shelf)),
+            line(inner, "5"),
         ],
     )
     .await
     .unwrap();
-    header(&f, &mut tx, transfer, "location_dest_id", Cell::Id(hall))
-        .await
-        .unwrap();
-    assert_eq!(routes(&mut tx, inner).await, vec![(dec("10"), f.l, hall)]);
-    assert_eq!(balance(&mut tx, f.p, f.l).await, (dec("10"), dec("10")));
+    tx.commit().await.unwrap();
+    drop(tx);
+    let mut tx = f.h.begin().await.unwrap();
+    f.write_as(
+        &mut tx,
+        "stock.picking",
+        &[transfer],
+        RawVals::new()
+            .set_cell("location_id", Cell::Id(rack))
+            .set_cell("location_dest_id", Cell::Id(hall)),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        routes(&mut tx, inner).await,
+        vec![(dec("10"), front, hall), (dec("5"), back, hall)]
+    );
+    assert_eq!(balance(&mut tx, f.p, f.l).await, (dec("5"), Decimal::ZERO));
+    assert_eq!(balance(&mut tx, f.p, front).await, (dec("10"), dec("10")));
+    assert_eq!(balance(&mut tx, f.p, back).await, (dec("5"), dec("5")));
+    assert_eq!(move_row(&mut tx, inner).await.2, "assigned");
 }
 
 #[tokio::test]
@@ -560,6 +588,9 @@ async fn linked_and_continued_transfers_keep_the_place_other_work_counts_on() {
         routes(&mut tx, outbound).await,
         vec![(dec("5"), bin, f.customer)]
     );
+    tx.commit().await.unwrap();
+    drop(tx);
+    let mut tx = f.h.begin().await.unwrap();
 
     // the rest of a short receipt continues the first one
     f.write_as(
