@@ -370,10 +370,13 @@ pub(super) async fn payments(
     let totals = employee_totals(tx, run, only).await?;
     let mut destinations = frozen(tx, run, only).await?;
     let mut names = BTreeMap::new();
+    // Somebody who moved to another company since is still paid by this batch.
     for row in run
         .env()
         .records("hr.employee")?
         .browse(totals.keys().copied())?
+        .filtered_access(tx, Operation::Read)
+        .await?
         .read_with(tx, &["id", "name"], Load::Raw)
         .await?
     {
@@ -382,7 +385,12 @@ pub(super) async fn payments(
     let mut payments = Vec::new();
     let mut left_out = Vec::new();
     for (employee, amount) in totals {
-        let name = names.get(&employee).map_or("", String::as_str);
+        let destination = destinations.remove(&employee);
+        let name = names
+            .remove(&employee)
+            .or_else(|| destination.as_ref().map(|frozen| frozen.name.clone()))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("employee {employee}"));
         if amount.is_sign_negative() {
             left_out.push(format!(
                 "{name}: {} (to recover from the employee)",
@@ -390,7 +398,7 @@ pub(super) async fn payments(
             ));
             continue;
         }
-        let destination = destinations.remove(&employee).ok_or_else(|| {
+        let destination = destination.ok_or_else(|| {
             Error::validation(format!(
                 "Confirm the missing beneficiary for {name} in this payroll batch."
             ))

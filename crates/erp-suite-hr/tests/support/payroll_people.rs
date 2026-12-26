@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Who a batch pays, and how much, in a rupiah company with ordinary wage and input rules.
-use super::{Records, create, named};
-use erp_fields::{Cell, Date, Decimal, Value};
-use erp_orm::{Context, Orm, RawVals, SUPERUSER_ID, Transaction};
+use super::{Records, create, named, payroll_views};
+use erp_fields::{Cell, Date, Decimal, RecId, Value};
+use erp_orm::{Command, Context, Orm, RawVals, SUPERUSER_ID, Transaction};
 use erp_sdk::prelude::Domain;
+use erp_testkit::TestDb;
 
 fn day(month: u32, day: u32) -> Date {
     Date::from_ymd(2026, month, day).unwrap()
 }
 
-/// The company of the scenarios and its salary structure.
+/// The company of the scenarios, its salary structure and its payroll accountant, and another
+/// company where the accountant does not work.
 struct Office {
     company: i64,
     structure: i64,
+    accountant: i64,
+    sister: i64,
 }
 
 impl Office {
@@ -52,7 +56,14 @@ impl Office {
         .await
     }
 
-    async fn input(&self, tx: &mut Transaction, batch: &Records, person: &Records, amount: i64) {
+    async fn input(
+        &self,
+        tx: &mut Transaction,
+        batch: &Records,
+        person: &Records,
+        code: &str,
+        amount: impl Into<Decimal>,
+    ) {
         create(
             tx,
             "hr.payslip.input",
@@ -60,8 +71,8 @@ impl Office {
                 .set_cell("company_id", Cell::Id(self.company))
                 .set_cell("run_id", Cell::Id(batch.int().unwrap()))
                 .set_cell("employee_id", Cell::Id(person.int().unwrap()))
-                .set_cell("code", Cell::Str("CORRECTION".into()))
-                .set_cell("amount", Cell::Decimal(Decimal::from(amount))),
+                .set_cell("code", Cell::Str(code.into()))
+                .set_cell("amount", Cell::Decimal(amount.into())),
         )
         .await;
     }
@@ -119,7 +130,7 @@ async fn rule(
     code: &str,
     kind: &str,
     more: RawVals,
-) {
+) -> Records {
     create(
         tx,
         "hr.salary.rule",
@@ -129,22 +140,19 @@ async fn rule(
             .set_cell("code", Cell::Str(code.into()))
             .set_cell("kind", Cell::Str(kind.into())),
     )
-    .await;
+    .await
 }
 
-/// The bank file dialog for `batch`, not yet generated.
+/// The bank file dialog that the user of `batch` opens for it, not yet generated.
 async fn bank_file(tx: &mut Transaction, batch: &Records, channel: &str) -> Records {
-    create(
-        tx,
-        "hr.payroll.bank.export",
-        RawVals::new()
-            .set_cell("run_id", Cell::Id(batch.int().unwrap()))
-            .set_cell("channel", Cell::Str(channel.into()))
-            .set_cell("file_id", Cell::Str("QATEST".into()))
-            .set_cell("debit_account", Cell::Str("1234567890".into()))
-            .set_cell("payment_date", Cell::Date(day(12, 28))),
-    )
-    .await
+    let vals = RawVals::new()
+        .set_cell("run_id", Cell::Id(batch.int().unwrap()))
+        .set_cell("channel", Cell::Str(channel.into()))
+        .set_cell("file_id", Cell::Str("QATEST".into()))
+        .set_cell("debit_account", Cell::Str("1234567890".into()))
+        .set_cell("payment_date", Cell::Date(day(12, 28)));
+    let dialogs = batch.env().records("hr.payroll.bank.export").unwrap();
+    dialogs.create(tx, vec![vals]).await.unwrap()
 }
 
 /// Generate the file: the number of payments, the total and the text.
@@ -164,14 +172,40 @@ async fn generate(tx: &mut Transaction, dialog: &Records) -> (Cell, Cell, String
 }
 
 /// Everything here happens in a company of its own and is rolled back.
-pub async fn check(orm: &Orm, currency: i64) {
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
-    let company = create(
+pub async fn check(db: &TestDb, orm: &Orm, currency: i64) {
+    let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let mut companies = Vec::new();
+    for name in ["Payroll office", "Sister office"] {
+        let vals = RawVals::new()
+            .set_cell("name", Cell::Str(name.into()))
+            .set_cell("currency_id", Cell::Id(currency));
+        companies.push(create(&mut tx, "res.company", vals).await.int().unwrap());
+    }
+    let (company, sister) = (companies[0], companies[1]);
+    let finance: i64 = tx
+        .query(
+            "SELECT res_id::int8 FROM ir_model_data \
+             WHERE module = 'hr_payroll_account' AND name = 'group_payroll_finance'",
+            &[],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    let accountant = create(
         &mut tx,
-        "res.company",
-        RawVals::new()
-            .set_cell("name", Cell::Str("Payroll office".into()))
-            .set_cell("currency_id", Cell::Id(currency)),
+        "res.users",
+        named("Office accountant", company)
+            .set_cell("login", Cell::Str("office-accountant".into()))
+            .set_commands(
+                "company_ids",
+                [Command::Set(vec![RecId::from_real(company).unwrap()])],
+            )
+            .set_commands(
+                "group_ids",
+                [Command::Set(vec![RecId::from_real(finance).unwrap()])],
+            ),
     )
     .await
     .int()
@@ -179,6 +213,7 @@ pub async fn check(orm: &Orm, currency: i64) {
     tx.commit().await.unwrap();
     drop(tx);
 
+    let orm = payroll_views::secured(db, orm).await;
     let mut tx = orm
         .begin_with(SUPERUSER_ID, Context::new().with_company_id(company))
         .await
@@ -191,7 +226,12 @@ pub async fn check(orm: &Orm, currency: i64) {
     for (code, kind) in [("BASIC", "wage"), ("CORRECTION", "input")] {
         rule(tx, company, structure, code, kind, RawVals::new()).await;
     }
-    let office = Office { company, structure };
+    let office = Office {
+        company,
+        structure,
+        accountant,
+        sister,
+    };
     let leaver = office.person(tx, "June leaver").await;
     let colleague = office.person(tx, "Colleague").await;
     for person in [&leaver, &colleague] {
@@ -202,6 +242,7 @@ pub async fn check(orm: &Orm, currency: i64) {
     an_adjustment_pays_only_its_inputs(tx, &office, &leaver, &colleague).await;
     departed_employees_are_paid_until_the_last_day(tx, &office, &leaver, &colleague).await;
     a_new_contract_stays_on_the_payroll(tx, &office).await;
+    a_line_outside_net_pay_keeps_its_fraction(tx, &office, &colleague).await;
     a_partial_month_is_paid_in_whole_rupiah(tx, &office).await;
     the_bank_file_names_everybody_it_leaves_out(tx, &office).await;
     tx.rollback().await.unwrap();
@@ -246,17 +287,7 @@ async fn an_adjustment_pays_only_its_inputs(
     let error = refused(tx, &regular).await;
     assert!(error.contains("OVERTIME"), "{error}");
     for person in [first, second] {
-        create(
-            tx,
-            "hr.payslip.input",
-            RawVals::new()
-                .set_cell("company_id", Cell::Id(office.company))
-                .set_cell("run_id", Cell::Id(regular.int().unwrap()))
-                .set_cell("employee_id", Cell::Id(person.int().unwrap()))
-                .set_cell("code", Cell::Str("OVERTIME".into()))
-                .set_cell("amount", Cell::Decimal(Decimal::ZERO)),
-        )
-        .await;
+        office.input(tx, &regular, person, "OVERTIME", 0).await;
     }
     compute(tx, &regular).await;
     for person in [first, second] {
@@ -282,7 +313,9 @@ async fn an_adjustment_pays_only_its_inputs(
     let correction = office.batch(tx, "adjustment", day(4, 1), day(4, 30)).await;
     let error = refused(tx, &correction).await;
     assert!(error.contains("Add a payroll input"), "{error}");
-    office.input(tx, &correction, second, 500_000).await;
+    office
+        .input(tx, &correction, second, "CORRECTION", 500_000)
+        .await;
     compute(tx, &correction).await;
     assert!(paid(tx, &correction, first).await.is_empty());
     assert_eq!(
@@ -369,10 +402,13 @@ async fn a_new_contract_stays_on_the_payroll(tx: &mut Transaction, office: &Offi
         )
         .await
         .unwrap();
-    // a contractor who never was on the payroll does not stop it
+    // a contractor who left the payroll months ago does not stop it
     let contractor = office.person(tx, "Contractor").await;
+    office
+        .contract(tx, &contractor, day(1, 1), Some(day(3, 31)), 1_000_000)
+        .await;
     let outside = office
-        .contract(tx, &contractor, day(1, 1), None, 1_000_000)
+        .contract(tx, &contractor, day(5, 1), None, 1_000_000)
         .await;
     outside
         .write(
@@ -400,6 +436,55 @@ async fn a_new_contract_stays_on_the_payroll(tx: &mut Transaction, office: &Offi
         [Decimal::from(5_000_000), Decimal::from(6_000_000)]
     );
     assert!(paid(tx, &september, &contractor).await.is_empty());
+}
+
+/// Only what goes into net pay is rounded to whole rupiah. An entry of 2.5 hours stays 2.5 for the
+/// rules after it and pays 125,000 at 50,000 an hour. Test formula rounds in the same way.
+async fn a_line_outside_net_pay_keeps_its_fraction(
+    tx: &mut Transaction,
+    office: &Office,
+    person: &Records,
+) {
+    let october = |vals: RawVals| {
+        vals.set_cell("effective_from", Cell::Date(day(10, 1)))
+            .set_cell("effective_to", Cell::Date(day(10, 31)))
+    };
+    let (company, structure) = (office.company, office.structure);
+    let outside = RawVals::new().set_cell("affects_net", Cell::Bool(false));
+    let hours = october(outside.clone());
+    rule(tx, company, structure, "HOURS", "input", hours).await;
+    let formula = Cell::Str(r#"return money.mul(results.HOURS, "50000")"#.into());
+    let pay = october(RawVals::new().set_cell("formula", formula));
+    let pay = rule(tx, company, structure, "HOURS_PAY", "luau", pay).await;
+
+    let batch = office.batch(tx, "regular", day(10, 1), day(10, 31)).await;
+    office
+        .input(tx, &batch, person, "HOURS", Decimal::new(25, 1))
+        .await;
+    compute(tx, &batch).await;
+    assert_eq!(paid(tx, &batch, person).await, [Decimal::from(9_125_000)]);
+
+    for expected in [Decimal::ONE, Decimal::new(65, 2)] {
+        let preview = create(
+            tx,
+            "hr.payroll.formula.preview",
+            RawVals::new()
+                .set_cell("rule_id", Cell::Id(pay.int().unwrap()))
+                .set_cell(
+                    "sample",
+                    Cell::Str(r#"{"results":{"HOURS":"0.000013"}}"#.into()),
+                ),
+        )
+        .await;
+        let answer = preview
+            .call::<_, Value>(tx, "action_simulate", ())
+            .await
+            .unwrap();
+        let answer = erp_fields::convert::value_to_json(&answer).unwrap();
+        let shown = answer["params"]["message"].as_str().unwrap();
+        assert_eq!(Decimal::from_str_exact(shown).unwrap(), expected);
+        pay.write(tx, outside.clone()).await.unwrap();
+    }
 }
 
 /// 17 of 30 days of 10,000,000 is 5,666,666.67: the slip pays 5,666,667, and the bank file pays
@@ -474,8 +559,9 @@ async fn a_partial_month_is_paid_in_whole_rupiah(tx: &mut Transaction, office: &
 }
 
 /// One employee to recover money from and one without a bank channel do not stop the file of the
-/// others: the dialog names both with their amounts. Finance completes the missing channel once,
-/// and can then pay only that employee.
+/// others: the dialog names both with their amounts. Neither does an employee whom the accountant
+/// cannot read any more. Finance completes the missing channel once, and can then pay only that
+/// employee.
 async fn the_bank_file_names_everybody_it_leaves_out(tx: &mut Transaction, office: &Office) {
     let account = |vals: RawVals, number: &str| {
         vals.set_cell("bank_account_number", Cell::Str(number.into()))
@@ -499,7 +585,9 @@ async fn the_bank_file_names_everybody_it_leaves_out(tx: &mut Transaction, offic
         office
             .contract(tx, &person, day(1, 1), None, 1_000_000)
             .await;
-        office.input(tx, &batch, &person, amount).await;
+        office
+            .input(tx, &batch, &person, "CORRECTION", amount)
+            .await;
         people.push(person);
     }
     compute(tx, &batch).await;
@@ -517,6 +605,35 @@ async fn the_bank_file_names_everybody_it_leaves_out(tx: &mut Transaction, offic
                 .into()
         )
     );
+
+    // All three move to another company. The accountant, who does not work there, still pays this
+    // batch; the frozen payment data names who is left out.
+    let move_to = async |tx: &mut Transaction, company: i64| {
+        for person in &people {
+            person
+                .write(tx, RawVals::new().set_cell("company_id", Cell::Id(company)))
+                .await
+                .unwrap();
+        }
+    };
+    move_to(tx, office.sister).await;
+    let own = batch.with_env(batch.env().with_user(office.accountant));
+    let own = bank_file(tx, &own, "mandiri").await;
+    let (recipients, total, same) = generate(tx, &own).await;
+    assert_eq!(recipients, Cell::Int(1));
+    assert_eq!(total, Cell::Decimal(Decimal::from(300_000)));
+    assert_eq!(same, content);
+    assert_eq!(
+        own.cell(tx, "left_out").await.unwrap(),
+        Cell::Str(
+            format!(
+                "Overpaid: -500000 (to recover from the employee)\nemployee {}: 200000 (no bank channel)",
+                people[2].int().unwrap()
+            )
+            .into()
+        )
+    );
+    move_to(tx, office.company).await;
 
     let new_hire = Cell::Id(people[2].int().unwrap());
     let details = |number: &str| {

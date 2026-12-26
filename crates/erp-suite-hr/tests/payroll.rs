@@ -421,7 +421,7 @@ async fn check() {
     tx.commit().await.unwrap();
     drop(tx);
     drop(client);
-    payroll_people::check(&orm, idr).await;
+    payroll_people::check(&db, &orm, idr).await;
     if sealed {
         payroll_vault::check(&db, &orm, company).await;
     }
