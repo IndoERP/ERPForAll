@@ -193,7 +193,8 @@
               <field name="suffix" placeholder="Optional suffix"/>
               <field name="padding"/>
               <field name="number_increment" readonly="implementation == 'standard'"/>
-              <field name="number_next" invisible="implementation == 'standard'"/>
+              <field name="number_next" invisible="implementation == 'standard' or use_date_range"/>
+              <field name="number_next" string="First number of a new period" invisible="implementation == 'standard' or not use_date_range"/>
               <field name="preview" readonly="1"/>
             </group>
           </group>
