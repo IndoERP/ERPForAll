@@ -1471,6 +1471,7 @@ impl AccountMoveLine {
             super::post::hold_draft_entries(tx, &env, &move_ids, Operation::Write, &what, scope)
                 .await?;
         }
+        let redated = closed.is_empty() && vals.contains("date_maturity");
         if !vals.contains("account_id")
             && let Some(product) = id_cell(vals.get("product_id"), "product_id")?
         {
@@ -1490,8 +1491,7 @@ impl AccountMoveLine {
                 vals.insert("account_id".into(), Cell::Id(account));
             }
         }
-        if closed.is_empty()
-            && vals.contains("date_maturity")
+        if redated
             && !tx.query("SELECT 1 FROM account_move_line l JOIN account_move m ON m.id=l.move_id
                  WHERE l.id=ANY($1) AND l.display_type='payment_term' AND m.issued_installments IS NOT NULL LIMIT 1",
                     &[&this.ids()]).await?.is_empty()
