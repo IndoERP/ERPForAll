@@ -134,8 +134,8 @@ export class SearchModel {
       const field = this.fields.get(filter.fieldName)!;
       const format = (y: number, m: number): string => {
         const date = new Date(y, m, 1);
-        const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-01`;
-        return field.kind === "datetime" ? day + " 00:00:00" : day;
+        // For a datetime field the server reads a plain day as midnight in the user's time zone.
+        return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-01`;
       };
       filter.dateOptions.forEach((option, index) => {
         const b = bounds[index]!;
