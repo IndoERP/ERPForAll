@@ -585,3 +585,75 @@ fn prices_and_options_of_a_saved_quotation_follow_its_date_and_pricelist() {
         assert_eq!(totals(tx, &quotation).await, sums(["400", "0", "400"]));
     });
 }
+
+#[test]
+fn a_copied_quotation_keeps_special_prices_and_added_options() {
+    run(async {
+        let (_db, orm) = cloned_sale().await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let tx = &mut tx;
+        let world = world(tx).await;
+        let chair = product(tx, "Chair", "100", &[]).await;
+        let desk = product(tx, "Desk", "100", &[]).await;
+        let quotation = new_order(tx, &world).await;
+        let special = RawVals::new().set_cell("price_unit", cell("90"));
+        let agreed = add_line(tx, &quotation, of(chair)).await;
+        write(tx, &agreed, special.clone()).await.unwrap();
+        let option = of(chair).set_cell("order_id", Cell::Id(quotation.ids()[0]));
+        add_line(tx, &quotation, of(desk)).await;
+        // an option at a special price of its own, added to the order
+        let option = create(
+            tx,
+            "sale.order.option",
+            option
+                .set_cell("product_id", Cell::Id(desk))
+                .set_cell("price_unit", cell("70")),
+        )
+        .await;
+        let _: Value = option.call(tx, "button_add_to_order", ()).await.unwrap();
+
+        let products = tx.env().records("product.product").unwrap();
+        write(
+            tx,
+            &products.browse([desk]).unwrap(),
+            RawVals::new().set_cell("list_price", cell("120")),
+        )
+        .await
+        .unwrap();
+        let copied = quotation.copy(tx, None).await.unwrap();
+        assert_eq!(totals(tx, &copied).await, sums(["260", "0", "260"]));
+        let lines = copied.related(tx, "order_line").await.unwrap();
+        let mut prices = Vec::new();
+        for line in lines.iter() {
+            let before = price(tx, &line).await;
+            write(tx, &line, quantity("5")).await.unwrap();
+            prices.push([before, price(tx, &line).await]);
+        }
+        // only the price that came from the list follows it
+        assert_eq!(
+            prices,
+            [["90", "90"], ["100", "120"], ["70", "70"]].map(|pair| pair.map(dec))
+        );
+
+        // the copy has the line of the option too
+        let add = "action_add_optional_products";
+        let done = "There are no pending optional products left to add.";
+        for order in [&quotation, &copied] {
+            let order = order.clone();
+            let again = tx
+                .savepoint(async move |tx| order.call::<(), Value>(tx, add, ()).await)
+                .await;
+            refused(again.map(|_| ()), ErrorKind::UserError, done);
+        }
+        // until every line of the product is deleted
+        for line in lines.iter().skip(1) {
+            let options = copied.related(tx, "sale_order_option_ids").await.unwrap();
+            assert!(flag(tx, &options, "is_present").await);
+            line.unlink(tx).await.unwrap();
+        }
+        let _: Value = copied.call(tx, add, ()).await.unwrap();
+        let lines = copied.related(tx, "order_line").await.unwrap();
+        assert_eq!(lines.ids().len(), 2);
+        assert_eq!(totals(tx, &copied).await, sums(["520", "0", "520"]));
+    });
+}
