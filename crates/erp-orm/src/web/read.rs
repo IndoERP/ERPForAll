@@ -340,6 +340,9 @@ async fn expand_x2many(
     // Originless children are omitted in both raw and expanded web-read formats.
     drop_originless(level.sink_mut(pos)?, len)?;
     let mut co = all.browse_ids(all.rec_ids().iter().copied().filter(has_identity));
+    if let (Some(field), Some(sub)) = (present.spec().field(name), &item.fields) {
+        co = co.with_env(crate::relational::lines_env(co.env(), field, sub));
+    }
     if let Some(order) = &item.order {
         let ids: Vec<i64> = co.ids();
         let sorted = co
@@ -558,6 +561,7 @@ async fn prefetch_comodels(
             continue;
         }
         let mut co = present.related(tx, name).await?;
+        co = co.with_env(crate::relational::lines_env(co.env(), field, &inner));
         if let Some(ctx) = &item.context {
             co = co.with_context(ctx.iter().cloned());
         }

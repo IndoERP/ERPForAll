@@ -1288,6 +1288,38 @@ impl Transaction {
     }
 }
 
+/// The environment that reads `wanted` of the lines of x2many `field`. A `bypass_search_access`
+/// field links records the caller may not read, and shows their names as a many2one shows the
+/// name of its target. Any other value of a line is read with the caller's own rights.
+pub(crate) fn lines_env(env: &Env, field: &FieldSpec, wanted: &crate::web::Spec) -> Env {
+    let names_only = wanted
+        .names()
+        .all(|name| matches!(name, "id" | "display_name"));
+    if field.bypass_search_access && names_only {
+        env.engine_sudo().with_label_reader(env)
+    } else {
+        env.clone()
+    }
+}
+
+/// Whether a condition on the targets of `field` looks past the caller's access to them. A
+/// delegate link always does: its target is a part of the record. Another `bypass_search_access`
+/// link does so for what it shows, the ids and names of its targets. A condition on anything else
+/// would answer about values the caller may not read.
+pub(crate) fn condition_bypasses(field: &FieldSpec, comodel: &ModelSpec, sub: &Domain) -> bool {
+    let named = comodel.rec_name.map(|f| comodel.field_by_id(f).name);
+    field.delegate
+        || (field.bypass_search_access
+            && sub
+                .iter_conditions()
+                .filter_map(Domain::as_condition)
+                .all(|condition| {
+                    let expr = condition.field_expr();
+                    (matches!(expr, "id" | "display_name") || Some(expr) == named)
+                        && !matches!(condition.value(), DValue::Domain(_))
+                }))
+}
+
 impl Records {
     /// The records reached through a relational field (`records.partner_id`, `records.line_ids`):
     /// for several records the union of their values, without duplicates, in first-seen order,

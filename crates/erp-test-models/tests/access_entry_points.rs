@@ -2143,6 +2143,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "the field's own domain= on x2many values",
     ),
     (
+        "erp-orm/relational.rs::lines_env",
+        1,
+        "reads the names, and only the names, of the lines a `bypass_search_access` x2many field shows to a caller who read their record; any other value of a line keeps the caller's environment",
+    ),
+    (
         "erp-orm/relational.rs::x2many_visible",
         1,
         "x2many visibility filter (SEC-014)",

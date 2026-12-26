@@ -285,7 +285,8 @@ static default as the column's database default; see
 `depends = [...]`, `reads = [...]`, `depends_context = [...]`, `precompute`, `compute_sudo`,
 `groups`. Kind parameters: `size` (char), `digits` (float), `currency_field` (monetary), `selection`,
 `selection_method`, `selection_add`, `ondelete` (selection: policies for added values at module uninstall; see [Extending other addons](cross-addon-extension.md#adding-selection-values-and-ondelete-policies)), `comodel`, `ondelete` (many2one, many2many), `delegate`,
-`bypass_search_access` (many2one), `inverse_name` (one2many), `relation`, `column1`, `column2`,
+`bypass_search_access` (relational fields; see
+[Links to records the reader may not read](#links-to-records-the-reader-may-not-read)), `inverse_name` (one2many), `relation`, `column1`, `column2`,
 `ondelete` (many2many), `domain = [("name", "ilike", "a")]`, `context = {...}`, `check_company`
 (relational fields).
 
@@ -972,8 +973,8 @@ let by_id = books.sorted_by_key(|b| b.ids(), false);
   (NULLs, `0`/`''` treated as "not set", negations): `search(D)` and
   `search([]).filtered_domain(D)` agree. It also works on non-stored computed fields and
   `display_name`, and follows relational conditions (`any`, paths, x2many `in`, `child_of`): the
-  targets are filtered in memory on the comodel, once for all records; `any!` and
-  `bypass_search_access` fields look at the targets as superuser. Text
+  targets are filtered in memory on the comodel, once for all records; `any!`, delegate links and
+  conditions on the names behind a `bypass_search_access` field look at the targets as superuser. Text
   follows the `C` collation of ERPForAll databases: code-point order, and `ilike` folds ASCII
   letters only (`É` does not match `é` unless `OrmConfig::unaccent` is on).
 - `sorted` takes the same order syntax as `search` and places NULLs the same way (last ascending,
@@ -1840,6 +1841,18 @@ let books: RecordSet<Book> = shelf.related(&mut tx, Shelf::BOOK_IDS).await?;
   "book_ids")` returns a `Records`, `records.assign(&mut tx, "shelf_id", &shelf)` writes one, and
   `read` returns many2one values as `[id, display_name]` (`read_with(.., Load::Raw)` gives the
   bare id); a written many2one list must be exactly `[id, name or False]`.
+
+<a id="links-to-records-the-reader-may-not-read"></a>
+### Links to records the reader may not read
+
+A many2one shows the name of its target to whoever may read the record. A one2many or many2many
+leaves out the targets that the reader may not read, and refuses to link them. That is wrong where
+the name is part of the record: the assignees of a task are users, and only administrators read users.
+
+Declare such a field with `bypass_search_access`. Whoever reads the record then sees every link and
+the name behind it, may search by that name, and may link a record without the right to read it. A
+copy keeps the links. Any other value of a target, in a read, a line of a form, an export or a
+condition such as `user_ids.login`, still follows the rights of the caller.
 
 <a id="relational-command-protocol"></a>
 ### Relational command protocol

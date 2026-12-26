@@ -651,3 +651,173 @@ fn a_sales_manager_uses_the_team_directory_for_quotas_under_private_account_rule
         tx.rollback().await.unwrap();
     });
 }
+
+/// A sales manager builds a team from colleagues, sets its target and hands a quotation over. The
+/// form shows every member by name; the accounts stay closed, and a salesperson changes no team.
+#[test]
+fn a_sales_manager_builds_a_team_and_hands_over_a_quotation_by_name() {
+    use erp_sdk::serde_json::json;
+
+    run(async {
+        let (db, _, orm) = cloned_sale_system().await;
+        let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let world = world(&mut setup).await;
+        admin(&mut setup).await;
+        let manager = user(&mut setup, "team-manager", "group_sale_manager").await;
+        let seller = user(&mut setup, "team-seller", "group_sale_salesman").await;
+        let second = user(&mut setup, "team-second", "group_sale_salesman").await;
+        let sale_team = team(&mut setup, "Field team", seller).await;
+        let quotation = new_order(&mut setup, &world).await.ids()[0];
+        setup.commit().await.unwrap();
+        let policy = policy_orm(&db, &orm).await;
+        let web = async |tx: &mut Transaction, records: Records, method: &str, args| {
+            let answer = records
+                .web_call(tx, method, &erp_orm::ir_default::json_to_value(&args))
+                .await?;
+            erp_fields::convert::value_to_json(&answer)
+        };
+        let begin = async |uid: i64| {
+            policy
+                .begin_with(
+                    erp_orm::UserId::new(uid).unwrap(),
+                    Context::new().with_company_id(world.company),
+                )
+                .await
+                .unwrap()
+        };
+        let form = json!({
+            "name": {},
+            "user_id": {"fields": {"display_name": {}}},
+            "invoiced_target": {},
+            "member_ids": {"fields": {"display_name": {}}},
+        });
+        let person = |id: i64, name: &str| json!({"id": id, "display_name": name});
+
+        let mut tx = begin(manager).await;
+        let users = tx.env().records("res.users").unwrap();
+        let offered = web(
+            &mut tx,
+            users,
+            "web_name_search",
+            json!({"name": "team-se", "specification": {"display_name": {}}}),
+        )
+        .await
+        .unwrap();
+        let mut names: Vec<&str> = offered
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["display_name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["team-second", "team-seller"]);
+
+        // the form opens with its member, and saves a target, a leader and a second member
+        let teams = tx.env().records("crm.team").unwrap();
+        let field_team = teams.browse([sale_team]).unwrap();
+        let opened = web(
+            &mut tx,
+            field_team.clone(),
+            "web_read",
+            json!({"specification": form}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            opened[0]["member_ids"],
+            json!([person(seller, "team-seller")])
+        );
+        let saved = web(
+            &mut tx,
+            field_team.clone(),
+            "web_save",
+            json!({
+                "vals": {
+                    "invoiced_target": 5000,
+                    "user_id": manager,
+                    "member_ids": [[4, second]],
+                },
+                "specification": form,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved[0]["user_id"], person(manager, "team-manager"));
+        assert_eq!(saved[0]["invoiced_target"].as_f64(), Some(5000.0));
+        let mut members: Vec<i64> = saved[0]["member_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_i64().unwrap())
+            .collect();
+        members.sort_unstable();
+        assert_eq!(members, [seller, second]);
+
+        // the quotation goes to the colleague and takes the colleague's team
+        let order = tx
+            .env()
+            .records("sale.order")
+            .unwrap()
+            .browse([quotation])
+            .unwrap();
+        write(
+            &mut tx,
+            &order,
+            RawVals::new().set_cell("user_id", Cell::Id(second)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(many2one(&mut tx, &order, "user_id").await, Some(second));
+        assert_eq!(many2one(&mut tx, &order, "team_id").await, Some(sale_team));
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // both memberships are real and current
+        let mut check = orm.begin(SUPERUSER_ID).await.unwrap();
+        let rows = check
+            .query(
+                "SELECT user_id::int8 FROM crm_team_member WHERE crm_team_id = $1 AND active \
+                 ORDER BY user_id",
+                &[&sale_team],
+            )
+            .await
+            .unwrap();
+        let current: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
+        assert_eq!(current, [seller, second]);
+        check.rollback().await.unwrap();
+        drop(check);
+
+        // a salesperson reads the team, colleagues by name included, and changes nothing
+        let mut tx = begin(seller).await;
+        let field_team = tx
+            .env()
+            .records("crm.team")
+            .unwrap()
+            .browse([sale_team])
+            .unwrap();
+        let opened = web(
+            &mut tx,
+            field_team.clone(),
+            "web_read",
+            json!({"specification": form}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(opened[0]["member_ids"].as_array().unwrap().len(), 2);
+        refused(
+            write(
+                &mut tx,
+                &field_team,
+                RawVals::new().set_commands("member_ids", [Command::unlink(id(second))]),
+            )
+            .await,
+            ErrorKind::Access,
+            "",
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+        db.cleanup().await.unwrap();
+    });
+}

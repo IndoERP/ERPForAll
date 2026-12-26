@@ -726,7 +726,8 @@ pub struct FieldDecl {
     pub context: Option<&'static str>,
     /// `check_company` (REL §4.12).
     pub check_company: Option<bool>,
-    /// `bypass_search_access` (REL §4.2).
+    /// `bypass_search_access` (REL §4.2): the field shows its links and the names behind them
+    /// whatever the reader may read of the targets, and accepts them on write.
     pub bypass_search_access: Option<bool>,
     /// `delegate` of a many2one (REL §4.4.7).
     pub delegate: Option<bool>,

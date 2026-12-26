@@ -79,13 +79,15 @@ pub struct ProjectTask {
         string = "Stage"
     )]
     pub stage_id: Option<RecId>,
-    /// The people working on the task.
+    /// The people working on the task. Whoever reads the task sees their names, although only
+    /// administrators read user accounts.
     #[field(
         many2many,
         comodel = "res.users",
         relation = "project_task_user_rel",
         column1 = "task_id",
         column2 = "user_id",
+        bypass_search_access,
         tracking = true,
         string = "Assignees"
     )]

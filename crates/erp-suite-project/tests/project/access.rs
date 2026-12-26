@@ -10,6 +10,7 @@
 use erp_fields::{Cell, ErrorKind, Value};
 use erp_orm::{Command, Orm, RawVals, SUPERUSER_ID, Transaction, UserId};
 use erp_sdk::{BeginOptions, Domain, OperationIdentity, Operator};
+use serde_json::json;
 
 use crate::support::{
     cell, cloned_installed, create, ids, kickoff_context, load_args, loaded_id, named,
@@ -1151,6 +1152,167 @@ fn a_role_that_creates_projects_but_cannot_edit_them_adds_the_first_task_inline(
             projects_named(&client, "Shared Project").await,
             [seed.shared_project]
         );
+
+        drop(orm);
+        drop(installed);
+        drop(client);
+        db.cleanup().await.unwrap();
+    });
+}
+
+/// A project manager hands a task to a colleague and everybody on the project sees who works on it:
+/// in the form, the search, a copy, a saved form with changed tags and an exported list. The
+/// colleague's account stays closed.
+#[test]
+fn a_manager_assigns_a_colleague_and_the_team_sees_the_name() {
+    run(|| async {
+        let (db, installed) = cloned_installed().await;
+        let client = db.client().await.unwrap();
+        let seed = seed(&client, &installed).await;
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let export = xid(&client, "base", "group_allow_export").await;
+        records(&setup, "res.users", seed.manager)
+            .write(
+                &mut setup,
+                RawVals::new().set_commands("group_ids", [Command::link(real(export))]),
+            )
+            .await
+            .unwrap();
+        setup.commit().await.unwrap();
+        drop(setup);
+        let orm = policy_orm(&db, &installed).await;
+        let web = async |tx: &mut Transaction, records: erp_orm::Records, method: &str, args| {
+            let answer = records
+                .web_call(tx, method, &erp_orm::ir_default::json_to_value(&args))
+                .await?;
+            erp_fields::convert::value_to_json(&answer)
+        };
+        let task = seed.own_task;
+        let assignee = json!([{"id": seed.project_user, "display_name": "project-user"}]);
+        let shown = json!({"name": {}, "user_ids": {"fields": {"display_name": {}}}});
+
+        // the picker offers the colleague and nobody of the other company
+        let mut tx = begin(&orm, seed.manager).await;
+        let users = tx.env().records("res.users").unwrap();
+        for (typed, expected) in [
+            ("project-user", assignee.clone()),
+            ("project-foreign", json!([])),
+        ] {
+            let ask = json!({"name": typed, "specification": {"display_name": {}}});
+            assert_eq!(
+                web(&mut tx, users.clone(), "web_name_search", ask)
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+
+        // the chosen tag is saved, and the answer shows the name
+        let own = records(&tx, "project.task", task);
+        let saved = web(
+            &mut tx,
+            own.clone(),
+            "web_save",
+            json!({"vals": {"user_ids": [[4, seed.project_user]]}, "specification": shown}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved[0]["user_ids"], assignee);
+        tx.flush().await.unwrap();
+        // the form goes on with the assignee in it
+        let changed = web(
+            &mut tx,
+            own.clone(),
+            "onchange",
+            json!({
+                "values": {"project_id": seed.shared_project, "user_ids": []},
+                "field_names": ["project_id"],
+                "fields_spec": {"user_ids": {"fields": {"display_name": {}}}, "stage_id": {}},
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(changed["value"]["stage_id"].is_i64(), "{changed}");
+        // the search bar finds the task by the assignee's name, a copy keeps the assignee
+        for (domain, found) in [
+            (json!([["user_ids", "ilike", "project-user"]]), vec![task]),
+            (json!([["user_ids", "in", [seed.project_user]]]), vec![task]),
+            // the login is not told by the way round the tasks
+            (json!([["user_ids.login", "=", "project-user"]]), vec![]),
+        ] {
+            let tasks = tx.env().records("project.task").unwrap();
+            let domain = Domain::from_json(&domain).unwrap();
+            assert_eq!(tasks.search(&mut tx, &domain).await.unwrap().ids(), found);
+        }
+        let copy = own.copy(&mut tx, None).await.unwrap().ids()[0];
+        assert_eq!(
+            ids(&cell(&mut tx, "project.task", copy, "user_ids").await),
+            [seed.project_user]
+        );
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // a user of another company cannot be put on the company's task, whatever the caller sends
+        let outcome = attempt(&orm, seed.manager, async |tx: &mut Transaction| {
+            let vals =
+                RawVals::new().set_commands("user_ids", [Command::link(real(seed.foreign_user))]);
+            records(tx, "project.task", task).write(tx, vals).await
+        })
+        .await;
+        assert!(outcome.is_err(), "a foreign user was assigned");
+
+        // an exported list carries the name, and no other column of the account
+        let export = async |tx: &mut Transaction, columns: &[&str]| {
+            let own = records(tx, "project.task", task);
+            let columns = Value::list(columns.iter().map(|column| Value::str(*column)));
+            let args = erp_sdk::ValueMap::from_iter([("fields_to_export".into(), columns)]);
+            rpc_on(tx, own, "export_data", args).await
+        };
+        let sheet = attempt(&orm, seed.manager, async |tx: &mut Transaction| {
+            export(tx, &["name", "user_ids"]).await
+        })
+        .await
+        .unwrap();
+        assert_eq!(sheet["datas"], json!([["Own Task", "project-user"]]));
+        let sheet = attempt(&orm, seed.manager, async |tx: &mut Transaction| {
+            export(tx, &["name", "user_ids/login"]).await
+        })
+        .await;
+        refused(sheet, "exporting a colleague's login");
+
+        // the assignee, who reads no other account either, sees the own name and may hand it back
+        let mut tx = begin(&orm, seed.project_user).await;
+        let own = records(&tx, "project.task", task);
+        let saved = web(
+            &mut tx,
+            own,
+            "web_save",
+            json!({
+                "vals": {"user_ids": [[3, seed.project_user], [4, seed.manager]]},
+                "specification": shown,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            saved[0]["user_ids"],
+            json!([{"id": seed.manager, "display_name": "project-manager"}])
+        );
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // the link opens nothing else of the account
+        for field in ["email", "login", "phone"] {
+            let outcome = attempt(&orm, seed.project_user, async |tx: &mut Transaction| {
+                let own = records(tx, "project.task", task);
+                let fields = json!({"specification": {"user_ids": {"fields": {field: {}}}}});
+                web(tx, own, "web_read", fields).await
+            })
+            .await;
+            refused(outcome, "reading a colleague's account through a task");
+        }
 
         drop(orm);
         drop(installed);
