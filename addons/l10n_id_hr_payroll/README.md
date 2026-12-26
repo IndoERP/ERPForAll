@@ -28,6 +28,15 @@ The dates of the contract decide what a batch pays, so a batch stops and names t
 | `ID_MTD_GROSS`, `ID_MTD_DEDUCTION`, `ID_MTD_WITHHELD` | The same amounts of pay earlier in the month of the batch. |
 | `ID_PAY_DAYS` | Number of days covered by a non-monthly temporary worker's payment for daily TER or progressive withholding. Not needed for a worker who gets nothing in the batch. |
 
+### Your own salary rules
+
+You can add rules to the Indonesian structure, for example an allowance that a Luau formula calculates. When such a rule counts in the net pay, set its **PPh 21 treatment**; without it no batch of that structure can be computed.
+
+- **Taxable income**: the amount enters the taxable gross, and so the withholding, the yearly settlement and the declarations. Give the rule a sequence before `ID_TAX_GROSS`. A negative amount, such as pay withheld for absence, lowers the gross.
+- **Not taxable**: tax-free pay, loan repayments and other deductions that leave the taxable income as it is.
+
+The amount counts neither for the BPJS wage nor for the holiday allowance: use the fixed allowance on the contract or `ID_BPJS_WAGE` for those.
+
 Employer JKN, JKK and JKM enter the employee's taxable gross. Employee JHT, JP and eligible religious contributions enter the annual deductions. JKP is informational and financed by government funding and recomposition. When mapping payroll accounts, distinguish employee withholding, employer expense, and informational totals.
 
 ## Withholding and effective periods

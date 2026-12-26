@@ -15,10 +15,16 @@ use std::collections::{BTreeMap, BTreeSet};
 type Row = BTreeMap<String, Value>;
 erp_sdk::model_ref!(Run = "hr.payslip.run");
 erp_sdk::model_ref!(Structure = "hr.payroll.structure");
+erp_sdk::model_ref!(SalaryRule = "hr.salary.rule");
 #[extend(Run, addon = "l10n_id_hr_payroll")]
 pub struct IndonesiaRun {}
 #[extend(Structure, addon = "l10n_id_hr_payroll")]
 pub struct IndonesiaStructure {}
+#[extend(SalaryRule, addon = "l10n_id_hr_payroll")]
+pub struct IndonesiaSalaryRule {
+    #[field(selection, selection=[("taxable","Taxable income"),("not_taxable","Not taxable: tax-free pay, loans and other deductions")], string="PPh 21 treatment")]
+    pub id_tax_treatment: Option<Arc<str>>,
+}
 
 const RULES: &[(&str, &str, bool)] = &[
     ("ID_BASIC", "Gaji pokok", true),
@@ -211,6 +217,7 @@ const PROFILE_FIELDS: &[&str] = &[
     "id_jkk_risk",
     "date_start",
     "date_end",
+    "payroll_structure_id",
 ];
 /// Start and end of the contracts of an employee that count for payroll.
 type Terms = Vec<(Date, Option<Date>)>;
@@ -663,21 +670,34 @@ impl CalcRow<'_> {
                 let v = valid(statute::contribution(wage, 0, cap, rate))?;
                 if negative { -v } else { v }
             }
-            "ID_TAX_GROSS" => [
-                "ID_BASIC",
-                "ID_FIXED",
-                "ID_VARIABLE",
-                "ID_THR",
-                "ID_PKWT",
-                "ID_OVERTIME",
-                "ID_JKN_ER",
-                "ID_JKK",
-                "ID_JKM",
-            ]
-            .iter()
-            .try_fold(0_i64, |sum, k| add(sum, self.prior_line(k)?))?
-            .checked_sub(self.prior_line("ID_SEVERANCE_BASE")?)
-            .ok_or_else(|| Error::validation("Taxable gross overflow."))?,
+            "ID_TAX_GROSS" => {
+                let own = match self.ctx.get("indonesian_taxable_rules") {
+                    Some(Value::List(codes)) => codes
+                        .iter()
+                        .map(|code| text_of(Some(code)))
+                        .collect::<Result<Vec<_>>>()?,
+                    _ => return Err(Error::validation("Missing payroll calculation context.")),
+                };
+                if !own.is_empty() {
+                    audit.text("own_taxable_rules", &own.join(", "));
+                }
+                [
+                    "ID_BASIC",
+                    "ID_FIXED",
+                    "ID_VARIABLE",
+                    "ID_THR",
+                    "ID_PKWT",
+                    "ID_OVERTIME",
+                    "ID_JKN_ER",
+                    "ID_JKK",
+                    "ID_JKM",
+                ]
+                .into_iter()
+                .chain(own)
+                .try_fold(0_i64, |sum, k| add(sum, self.prior_line(k)?))?
+                .checked_sub(self.prior_line("ID_SEVERANCE_BASE")?)
+                .ok_or_else(|| Error::validation("Taxable gross overflow."))?
+            }
             "ID_TAX_DEDUCTION" => ["ID_JHT_EE", "ID_JP_EE", "ID_ZAKAT"]
                 .iter()
                 .try_fold(0, |s, k| add(s, -self.prior_line(k)?))?,
@@ -1021,6 +1041,102 @@ impl IndonesiaRun {
     }
 }
 
+/// The codes of the company's own rules that belong to the taxable gross, for each structure with
+/// the Indonesian tax rules. Stops when an own rule would be paid without a decision about its tax.
+async fn taxable_rules(
+    tx: &mut Transaction,
+    env: &Env,
+    structures: BTreeSet<i64>,
+    at: Date,
+) -> Result<BTreeMap<i64, Value>> {
+    let mut rules = env
+        .records("hr.salary.rule")?
+        .search(
+            tx,
+            &Domain::and([
+                Domain::condition(
+                    "structure_id",
+                    Operator::In,
+                    structures.into_iter().collect::<Vec<_>>(),
+                )?,
+                Domain::or([
+                    Domain::condition("effective_from", Operator::Eq, false)?,
+                    Domain::condition("effective_from", Operator::Le, at.to_string())?,
+                ]),
+                Domain::or([
+                    Domain::condition("effective_to", Operator::Eq, false)?,
+                    Domain::condition("effective_to", Operator::Ge, at.to_string())?,
+                ]),
+            ]),
+        )
+        .await?
+        .read_with(
+            tx,
+            &[
+                "id",
+                "structure_id",
+                "sequence",
+                "code",
+                "affects_net",
+                "id_tax_treatment",
+            ],
+            Load::Raw,
+        )
+        .await?;
+    // the order in which the batch computes them
+    rules.sort_by_key(|rule| (id(rule.get("sequence")).ok(), id(rule.get("id")).ok()));
+    let mut undecided = BTreeSet::new();
+    let mut late = BTreeSet::new();
+    let mut gross = BTreeSet::new();
+    let mut taxable = BTreeMap::<i64, Vec<Value>>::new();
+    for rule in &rules {
+        if text_of(rule.get("code"))? == "ID_TAX_GROSS" {
+            taxable.insert(id(rule.get("structure_id"))?, Vec::new());
+        }
+    }
+    for rule in &rules {
+        let structure = id(rule.get("structure_id"))?;
+        let Some(codes) = taxable.get_mut(&structure) else {
+            continue;
+        };
+        let code = text_of(rule.get("code"))?;
+        if code == "ID_TAX_GROSS" {
+            gross.insert(structure);
+        }
+        if RULES.iter().any(|known| known.0 == code) {
+            continue;
+        }
+        match text_of(rule.get("id_tax_treatment")) {
+            Ok("taxable") if gross.contains(&structure) => {
+                late.insert(code);
+            }
+            Ok("taxable") => codes.push(Value::str(code)),
+            Ok(_) => {}
+            Err(_) if flag(rule.get("affects_net")) => {
+                undecided.insert(code);
+            }
+            Err(_) => {}
+        }
+    }
+    let list = |codes: BTreeSet<&str>| codes.into_iter().collect::<Vec<_>>().join(", ");
+    if !undecided.is_empty() {
+        return Err(Error::validation(format!(
+            "Choose the PPh 21 treatment of these salary rules: {}. They count in the net pay, and the Indonesian income tax has to include or leave out each of them.",
+            list(undecided)
+        )));
+    }
+    if !late.is_empty() {
+        return Err(Error::validation(format!(
+            "These taxable salary rules run after ID_TAX_GROSS: {}. Give them a lower sequence, so that the income tax includes them.",
+            list(late)
+        )));
+    }
+    Ok(taxable
+        .into_iter()
+        .map(|(structure, codes)| (structure, Value::list(codes)))
+        .collect())
+}
+
 async fn contract_terms(
     tx: &mut Transaction,
     env: &Env,
@@ -1149,6 +1265,11 @@ async fn prepare_rows(
             profile.insert("id_employment_end".into(), Value::Date(*day));
         }
     }
+    let structures = profiles
+        .values()
+        .map(|profile| id(profile.get("payroll_structure_id")))
+        .collect::<Result<_>>()?;
+    let taxable = taxable_rules(tx, this.env(), structures, period).await?;
     let header = Value::Map(Arc::new(header.into_iter().collect()));
     let profiles = profiles
         .into_iter()
@@ -1174,6 +1295,10 @@ async fn prepare_rows(
             .ok_or_else(|| Error::validation("Contract payroll profile is inaccessible."))?;
         fields.insert("indonesian_payroll_profile".into(), profile.clone());
         fields.insert("indonesian_payroll_header".into(), header.clone());
+        let structure = id(map(Some(profile))?.get("payroll_structure_id"))?;
+        if let Some(codes) = taxable.get(&structure) {
+            fields.insert("indonesian_taxable_rules".into(), codes.clone());
+        }
         let employee = id(fields.get("employee_id"))?;
         let calc = CalcRow {
             ctx: fields,

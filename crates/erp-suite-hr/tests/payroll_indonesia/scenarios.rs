@@ -549,14 +549,66 @@ async fn pay_on_another_structure_is_entered_once(mut office: Office) {
     assert!(error.contains("Freelancer: Remove ID_YTD_GROSS"), "{error}");
 }
 
+/// A company's own bonus of 10,000,000 stops the batch until its rule says whether it is taxable:
+/// then 9% of 20,000,000 is withheld, or 2% of the salary alone. A rule outside the net pay needs
+/// no answer, and a taxable rule after the gross is refused.
+async fn own_rules_need_a_tax_treatment(mut office: Office) {
+    let mut rules = Vec::new();
+    for (code, net) in [("PROJECT_BONUS", true), ("COST_CENTER", false)] {
+        let rule = named(code, office.company)
+            .set_cell("structure_id", Cell::Id(office.structure))
+            .set_cell("code", Cell::Str(code.into()))
+            .set_cell("sequence", Cell::Int(35))
+            .set_cell("affects_net", Cell::Bool(net))
+            .set_cell("amount", rupiah(10_000_000));
+        rules.push(create(&mut office.tx, "hr.salary.rule", rule).await);
+    }
+    let bonus = rules.remove(0);
+    let person = office.employee("Project lead").await;
+    office
+        .contract(person, day(2026, 1, 1), RawVals::new())
+        .await;
+    let march = office.month(3, &[]).await;
+    let error = office.refused(&march).await;
+    assert!(
+        error.contains("PPh 21 treatment of these salary rules: PROJECT_BONUS."),
+        "{error}"
+    );
+    for (treatment, gross, tax) in [
+        ("taxable", 20_000_000, -1_800_000),
+        ("not_taxable", 10_000_000, -200_000),
+    ] {
+        let treatment = RawVals::new().set_cell("id_tax_treatment", Cell::Str(treatment.into()));
+        bonus.write(&mut office.tx, treatment).await.unwrap();
+        office.compute(&march).await;
+        for (code, amount) in [("ID_TAX_GROSS", gross), ("ID_PPH21", tax)] {
+            assert_eq!(office.amounts(&march, person, code).await, [amount]);
+        }
+        march
+            .call::<_, ()>(&mut office.tx, "action_reset", ())
+            .await
+            .unwrap();
+    }
+    let late = RawVals::new()
+        .set_cell("id_tax_treatment", Cell::Str("taxable".into()))
+        .set_cell("sequence", Cell::Int(500));
+    bonus.write(&mut office.tx, late).await.unwrap();
+    let error = office.refused(&march).await;
+    assert!(
+        error.contains("run after ID_TAX_GROSS: PROJECT_BONUS."),
+        "{error}"
+    );
+}
+
 async fn yearly_tax() {
-    let (_db, orm, companies) = companies(4).await;
+    let (_db, orm, companies) = companies(5).await;
     let mut open = companies.into_iter();
     let mut office = async || Office::open(&orm, open.next().unwrap()).await;
     approvals_of_the_month_count_whatever_their_dates(office().await).await;
     each_recipient_type_is_settled_on_its_own(office().await).await;
     december_needs_the_pay_of_the_whole_year(office().await).await;
     pay_on_another_structure_is_entered_once(office().await).await;
+    own_rules_need_a_tax_treatment(office().await).await;
 }
 #[test]
 fn income_tax_is_settled_on_the_whole_month_and_year() {
