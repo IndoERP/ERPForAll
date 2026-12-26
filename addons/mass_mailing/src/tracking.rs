@@ -70,7 +70,7 @@ pub(crate) async fn issue(
     let unsubscribe = random_code()?;
     let uid = tx.env().uid();
     let rows=tx.query("INSERT INTO mailing_trace(mailing_id,contact_id,open_code,click_code,unsubscribe_hash,open_count,click_count,create_uid,write_uid,create_date,write_date)
-        SELECT m.id,c.id,$4,$5,encode(sha256(convert_to($6,'UTF8')),'hex'),0,0,$7,$7,now(),now()
+        SELECT m.id,c.id,$4,$5,encode(sha256(convert_to($6,'UTF8')),'hex'),0,0,$7,$7,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC'
         FROM mailing_mailing m JOIN mailing_contact c ON c.list_id=m.list_id
         WHERE m.id=$1 AND c.id=$2 AND c.email=$3 AND c.consent AND NOT EXISTS
         (SELECT 1 FROM mailing_blacklist b WHERE b.company_id=m.company_id AND b.email=c.email)
@@ -220,7 +220,7 @@ impl Trace {
     }
     #[method]
     async fn _outgoing_email_accepted(this: &RecordSet<Trace>, tx: &mut Transaction) -> Result<()> {
-        let rows=tx.query("UPDATE mailing_trace SET sent_at=now() WHERE id=$1 AND sent_at IS NULL RETURNING mailing_id::bigint",&[&this.as_records().int()?]).await?;
+        let rows=tx.query("UPDATE mailing_trace SET sent_at=now() AT TIME ZONE 'UTC' WHERE id=$1 AND sent_at IS NULL RETURNING mailing_id::bigint",&[&this.as_records().int()?]).await?;
         first_event(tx, &rows, "sent").await
     }
 }
@@ -254,14 +254,14 @@ pub async fn unsubscribe(tx: &mut Transaction, token: &str) -> Result<()> {
     }
     // The consent is withdrawn every time, the event counts once.
     let rows=tx.query("WITH target AS (SELECT id,contact_id FROM mailing_trace WHERE unsubscribe_hash=encode(sha256(convert_to($1,'UTF8')),'hex')),
-        withdrawn AS (UPDATE mailing_contact c SET consent=false,unsubscribed_at=now(),write_date=now() FROM target t WHERE c.id=t.contact_id AND c.consent RETURNING c.id)
-        UPDATE mailing_trace t SET unsubscribed_at=now() FROM target,withdrawn WHERE t.id=target.id AND withdrawn.id=target.contact_id AND t.unsubscribed_at IS NULL RETURNING t.mailing_id::bigint",&[&token]).await?;
+        withdrawn AS (UPDATE mailing_contact c SET consent=false,unsubscribed_at=now() AT TIME ZONE 'UTC',write_date=now() AT TIME ZONE 'UTC' FROM target t WHERE c.id=t.contact_id AND c.consent RETURNING c.id)
+        UPDATE mailing_trace t SET unsubscribed_at=now() AT TIME ZONE 'UTC' FROM target,withdrawn WHERE t.id=target.id AND withdrawn.id=target.contact_id AND t.unsubscribed_at IS NULL RETURNING t.mailing_id::bigint",&[&token]).await?;
     first_event(tx, &rows, "unsubscribed").await
 }
 pub async fn opened(tx: &mut Transaction, token: &str) -> Result<()> {
     if token_valid(token) {
         let rows=tx.query("WITH old AS (SELECT id,opened_at FROM mailing_trace WHERE open_code=$1 FOR UPDATE),
-            hit AS (UPDATE mailing_trace t SET open_count=COALESCE(t.open_count,0)+1,opened_at=COALESCE(t.opened_at,now()) FROM old WHERE t.id=old.id
+            hit AS (UPDATE mailing_trace t SET open_count=COALESCE(t.open_count,0)+1,opened_at=COALESCE(t.opened_at,now() AT TIME ZONE 'UTC') FROM old WHERE t.id=old.id
             RETURNING t.mailing_id::bigint,old.opened_at) SELECT mailing_id FROM hit WHERE opened_at IS NULL",&[&token]).await?;
         first_event(tx, &rows, "opened").await?;
     }
@@ -286,7 +286,7 @@ pub async fn clicked(tx: &mut Transaction, token: &str) -> Result<Option<String>
     if dest.is_some() {
         let id: i64 = row.try_get(0).map_err(|_| invalid())?;
         let rows=tx.query("WITH old AS (SELECT id,clicked_at FROM mailing_trace WHERE id=$1 FOR UPDATE),
-            hit AS (UPDATE mailing_trace t SET click_count=COALESCE(t.click_count,0)+1,clicked_at=COALESCE(t.clicked_at,now()) FROM old WHERE t.id=old.id
+            hit AS (UPDATE mailing_trace t SET click_count=COALESCE(t.click_count,0)+1,clicked_at=COALESCE(t.clicked_at,now() AT TIME ZONE 'UTC') FROM old WHERE t.id=old.id
             RETURNING t.mailing_id::bigint,old.clicked_at) SELECT mailing_id FROM hit WHERE clicked_at IS NULL",&[&id]).await?;
         first_event(tx, &rows, "clicked").await?;
     }

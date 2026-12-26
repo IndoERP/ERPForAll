@@ -11,7 +11,9 @@ async fn one_delivery_per_subscription_and_aggregates_reveal_no_contact_identity
         .await
         .unwrap();
     let mut tx = h.begin().await.unwrap();
-    tx.batch("CREATE TEMP TABLE mailing_list(id bigint primary key);
+    // The times of a delivery are kept in UTC, whatever the time zone of the database server is.
+    tx.batch("SET LOCAL TIME ZONE 'Asia/Jakarta';
+      CREATE TEMP TABLE mailing_list(id bigint primary key);
       CREATE TEMP TABLE mailing_mailing(id bigint primary key,name text,list_id bigint,company_id bigint,tracked_link_id bigint,source_id bigint,medium_id bigint,campaign_id bigint,team_id bigint,state text);
       CREATE TEMP TABLE res_company(id bigint primary key,tz text);
       CREATE TEMP TABLE mailing_contact(id bigint primary key,name text,list_id bigint,email text,consent boolean,subscribed_at timestamp,unsubscribed_at timestamp,write_date timestamp);
@@ -118,7 +120,9 @@ async fn one_delivery_per_subscription_and_aggregates_reveal_no_contact_identity
     }
     let events = tx
         .query(
-            "SELECT open_count,click_count FROM mailing_trace WHERE id=$1",
+            "SELECT t.open_count,t.click_count FROM mailing_trace t JOIN mailing_contact c ON c.id=t.contact_id
+             WHERE t.id=$1 AND now() AT TIME ZONE 'UTC'
+              =ALL(ARRAY[t.create_date,t.opened_at,t.clicked_at,t.unsubscribed_at,c.unsubscribed_at])",
             &[&issued.id],
         )
         .await
