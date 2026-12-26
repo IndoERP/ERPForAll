@@ -23,8 +23,8 @@ The **Inventory** application gives warehouse operators real-time visibility int
 <a id="before-starting"></a>
 ## Prerequisites and Roles
 
-* **Inventory User**: Processes receipts, deliveries, stock counts, scrap orders, and views stock reports.
-* **Inventory Administrator**: Configures Inventory Settings, Operation Types, Locations, Routes, Rules, Putaway Rules, Storage Categories, Package Types, Quality Control Points, and Landed Costs.
+* **Inventory User**: Processes receipts, deliveries, and scrap orders, enters counted quantities in Physical Inventory, and views stock reports.
+* **Inventory Administrator**: Reviews and applies stock counts, records counts directly, and configures Inventory Settings, Operation Types, Locations, Routes, Rules, Putaway Rules, Storage Categories, Package Types, Quality Control Points, and Landed Costs.
 * **Replenishment (Buy Route)**: Generating draft RFQs from reordering rules requires the **Purchase Stock** addon and Purchase User access. The hourly run needs no user.
 
 <a id="choose-transfer-and-track-lots"></a>
@@ -55,11 +55,15 @@ In a warehouse that receives or ships in two or three steps, the next transfer c
 
 <a id="physical-stock-count"></a>
 ### Recording a Physical Stock Count
-1. Open **Inventory → Operations → Record Stock Count** (guided cycle-count wizard) to adjust stock quantities:
+One person counts and another posts the correction: an **Inventory User** enters the counted quantity, and only an **Inventory Administrator** can apply it.
+
+1. An Inventory User opens **Inventory → Operations → Physical Inventory**, opens the row of the product and location, enters the **Counted Quantity** (updating **Difference** live), and saves. For a location that was found empty, leave the quantity at zero and tick **Counted**.
+2. An Inventory Administrator opens the same list with the **Counted** filter, reviews the difference, and clicks **Apply Count** on the row. If goods moved in or out after the count was entered, Apply Count refuses it: click **Clear Count** and count again.
+3. An Inventory Administrator can also record a count in one step with **Inventory → Operations → Record Stock Count**, for example for a product that has no row in the location yet:
    * Select the **Location**, **Product**, optional **Lot/Serial Number**, and **Counted Quantity**.
    * Enter a descriptive **Adjustment Note** (for example, `Monthly Cycle Count`) and apply the count.
    * With packages or consignment stock, a count covers one package and one owner. If the location holds other packed or consigned goods of the product, the count is refused. Select the package and owner that you counted, or tick **Count Only the Selected Package and Owner** when you left the other goods out.
-2. Alternatively, open **Inventory → Operations → Physical Inventory**, open any quant row, enter the **Counted Quantity** (updating **Difference** live), and click **Apply Count** directly. Inspect updated **On Hand**, **Reserved**, and **Available** quantities per location and lot.
+4. Inspect the updated **On Hand**, **Reserved**, and **Available** quantities per location and lot in **Physical Inventory**.
 
 ![Physical Inventory displays live On Hand, Reserved, and Available quantities per product, warehouse location, and lot.](../assets/user-manual/inventory/physical-inventory.webp)
 

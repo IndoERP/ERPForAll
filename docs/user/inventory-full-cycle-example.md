@@ -84,7 +84,7 @@ When receiving inspection spots minor carton moisture on the lot:
 ## Step 5: Perform a Cycle Count (`10 → 12`) and Scrap a Damaged Unit (`12 → 11`)
 
 1. **Physical Cycle Count (`Record Stock Count`)**:
-   * Open **Inventory → Operations → Record Stock Count**.
+   * As an **Inventory Administrator**, open **Inventory → Operations → Record Stock Count**.
    * Select **Location**: `Main/Stock`, the product, **Lot/Serial**: `LOT-UM-QA-01`, enter **Counted Quantity**: `12` (suppose 2 bonus/over-shipped units were found during binning), add an **Adjustment Note**, and apply.
    * Open **Inventory → Operations → Physical Inventory** to verify **On Hand = `12`** for `LOT-UM-QA-01`.
 2. **Scrap Damaged Unit**:
