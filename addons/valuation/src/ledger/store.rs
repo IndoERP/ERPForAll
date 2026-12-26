@@ -20,6 +20,18 @@ pub(super) struct Balance {
     pub asset: Option<i64>,
 }
 
+impl Balance {
+    /// What the units on hand cost. A late period close can leave a negative difference with a
+    /// periodic average until the next close takes it up; the goods leave at no cost until then.
+    pub fn cost(self) -> Decimal {
+        self.value.max(Decimal::ZERO)
+    }
+
+    fn is_empty(self) -> bool {
+        self.qty.is_zero() && self.value.is_zero()
+    }
+}
+
 impl Unit {
     pub fn new(company: i64, product: i64, site: Option<i64>, p: &PostingProfile) -> Result<Self> {
         if p.per_site && site.is_none() {
@@ -53,16 +65,17 @@ impl Unit {
             ));
         }
         let old: String = r.try_get(3).map_err(decode)?;
-        if old != method && !qty.is_zero() {
+        let balance = Balance {
+            qty,
+            value: r.try_get(1).map_err(decode)?,
+            asset: r.try_get(4).map_err(decode)?,
+        };
+        if old != method && !balance.is_empty() {
             return Err(Error::validation(
                 "A valuation unit with opening stock must be reconciled before changing its cost method.",
             ));
         }
-        Ok(Balance {
-            qty,
-            value: r.try_get(1).map_err(decode)?,
-            asset: r.try_get(4).map_err(decode)?,
-        })
+        Ok(balance)
     }
     /// Page through live receipts only until the requested quantity can be priced.
     pub async fn layers(
@@ -197,7 +210,7 @@ impl Posting<'_> {
     pub async fn append(&self, tx: &mut Transaction, prior: Balance) -> Result<i64> {
         let u = self.unit;
         let s = self.source;
-        if prior.qty > Decimal::ZERO && prior.asset != Some(self.asset) {
+        if !prior.is_empty() && prior.asset != Some(self.asset) {
             return Err(Error::validation(
                 "This valuation unit already holds stock in a different control account. Reclassify or clear its balance before changing the mapping.",
             ));
@@ -207,7 +220,10 @@ impl Posting<'_> {
             .checked_add(self.quantity)
             .ok_or_else(arithmetic)?;
         let value = prior.value.checked_add(self.value).ok_or_else(arithmetic)?;
-        if qty < Decimal::ZERO || value < Decimal::ZERO || (qty.is_zero() && !value.is_zero()) {
+        // The difference of a late close waits in a periodic average for the next close.
+        let covered = self.method == "periodic_average"
+            || (value >= Decimal::ZERO && (!qty.is_zero() || value.is_zero()));
+        if qty < Decimal::ZERO || !covered {
             return Err(Error::validation(
                 "The valuation would leave a negative or unallocated stock balance. Reconcile the opening stock and cost layers.",
             ));
