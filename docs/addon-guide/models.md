@@ -283,7 +283,7 @@ static default as the column's database default; see
 [Database default of a fail-closed flag](#database-default-of-a-fail-closed-flag)), `compute`,
 `inverse`, `related`,
 `depends = [...]`, `reads = [...]`, `depends_context = [...]`, `precompute`, `compute_sudo`,
-`groups`. Kind parameters: `size` (char), `digits` (float), `currency_field` (monetary), `selection`,
+`groups`. Kind parameters: `aggregator = "avg"` (integer, float, monetary), `size` (char), `digits` (float), `currency_field` (monetary), `selection`,
 `selection_method`, `selection_add`, `ondelete` (selection: policies for added values at module uninstall; see [Extending other addons](cross-addon-extension.md#adding-selection-values-and-ondelete-policies)), `comodel`, `ondelete` (many2one, many2many), `delegate`,
 `bypass_search_access` (relational fields; see
 [Links to records the reader may not read](#links-to-records-the-reader-may-not-read)), `inverse_name` (one2many), `relation`, `column1`, `column2`,
@@ -2196,7 +2196,9 @@ let result: Value = books.as_records().web_call(&mut tx, "web_read", &kwargs).aw
 - `web_unlink` raises a `UserError` with Odoo's `UnlinkBlockedError` context (`Error::context()`)
   when a `restrict` reference blocks the deletion, directly or through a cascade; nothing is
   deleted and no table or constraint name reaches the client.
-- Ordering grouped lists by a numeric field orders by its sum (Odoo's default `aggregator`).
+- Grouped lists total a stored number with its `aggregator`: `"sum"` by default, `"avg"` for a value
+  that does not add up, such as `#[field(float, aggregator = "avg")]` on a percentage. Ordering the
+  groups by the field uses the same total. Graph and pivot measures need a field that adds up.
 - `search_panel_select_range` and `search_panel_select_multi_range` compute range and filter categories/tags for the web search panel, supporting hierarchical categories, counter badges via grouped counts, and custom domains.
   Omit `limit`, or send `false` or `0`, for an unlimited display range. A positive limit reaching
   the display boundary returns `{"error_msg": "Too many items to display."}`; counters remain complete.
@@ -2214,7 +2216,7 @@ let result: Value = books.as_records().web_call(&mut tx, "web_read", &kwargs).aw
   The returned `values` use `Value::Rows` internally, with a shared column layout, while JSON callers
   still receive an array of choice objects. Relational choices are filtered through comodel
   `search_with` and read with `read_rows`, preserving comodel visibility and display labels.
-- Not yet: `group_expand` and `fill_temporal` (M4), other field `aggregator`s (M4), pending
+- Not yet: `group_expand` and `fill_temporal` (M4), the `aggregator`s `min` and `max` (M4), pending
   attachments in `web_save` (M3).
 
 <a id="onchange-methods"></a>
