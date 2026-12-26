@@ -244,9 +244,10 @@ company, editable), and `amount_untaxed`, `amount_tax`, `amount_total`.
 - **Derived fields.** `amount_*`, `currency_id` and `currency_rate` of the order, and
   `price_subtotal`, `price_tax`, `price_total`, `technical_price_unit` and `currency_id` of a line,
   are refused on `create` and `write`, also as `default_<field>` context keys and inside `order_line`
-  commands; `technical_price_unit` is accepted on a line `create` only, where it tells an untouched
-  price from a typed one (an untouched price is replaced by the computed one, a typed price keeps it,
-  so the line counts as priced by hand).
+  commands; `technical_price_unit` is accepted with the fields a line form changes together
+  (`price_unit`, product, unit, quantity), where it tells a price the form proposed from a typed one:
+  a `price_unit` equal to it is replaced by the computed price, a different one is kept with it, so
+  the line counts as priced by hand.
 
 <a id="screens"></a>
 ## Screens, menus and the Sales application

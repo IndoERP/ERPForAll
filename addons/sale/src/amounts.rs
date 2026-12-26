@@ -34,10 +34,18 @@ pub(crate) const LINE_DERIVED: [&str; 5] = [
     "currency_id",
 ];
 
-/// [`LINE_DERIVED`] of a new line: the line form sends `technical_price_unit` with its untouched
-/// default price, which tells that price from a typed one ([`fill_line`]).
-pub(crate) const LINE_DERIVED_ON_CREATE: [&str; 4] =
+/// [`LINE_DERIVED`] of a new line and of a change of [`LINE_PRICED`]: the line form sends
+/// `technical_price_unit` with them, which tells its own price from a typed one ([`price_given`]).
+pub(crate) const LINE_DERIVED_BUT_TECHNICAL: [&str; 4] =
     ["price_subtotal", "price_tax", "price_total", "currency_id"];
+
+/// Fields of a line whose change may bring a new price with it.
+pub(crate) const LINE_PRICED: [&str; 4] = [
+    "price_unit",
+    "product_id",
+    "product_uom_id",
+    "product_uom_qty",
+];
 
 /// Fields of an order only this module and its computes write.
 pub(crate) const ORDER_DERIVED: [&str; 5] = [
@@ -374,6 +382,20 @@ pub(crate) async fn taxes_of(
     taxes.into_iter().map(rec).collect()
 }
 
+/// Whether `vals` give a typed unit price. A line form sends the price it proposed together with an
+/// equal technical price: the server works that price out itself. A price alone is the caller's.
+pub(crate) fn price_given(vals: &RawVals) -> Result<bool> {
+    Ok(
+        match (vals.get("price_unit"), vals.get("technical_price_unit")) {
+            (None, _) => false,
+            (Some(price), Some(last)) => {
+                number(price, "price_unit")? != number(last, "technical_price_unit")?
+            }
+            (Some(_), None) => true,
+        },
+    )
+}
+
 /// Price and taxes of a new line when not given; the given price counts as the last price the line
 /// was priced at. A section or note line takes neither.
 pub(crate) async fn fill_line(
@@ -391,18 +413,8 @@ pub(crate) async fn fill_line(
         let taxes = taxes_of(tx, env, head, product).await?;
         vals.insert_commands("tax_ids".into(), vec![Command::Set(taxes)]);
     }
-    // a price is typed unless it equals the technical price sent with it: the line form sends
-    // its untouched default price with the technical default 0;
-    // a price given without it is the caller's
-    let typed = match (vals.get("price_unit"), vals.get("technical_price_unit")) {
-        (None, _) => false,
-        (Some(price), Some(last)) => {
-            number(price, "price_unit")? != number(last, "technical_price_unit")?
-        }
-        (Some(_), None) => true,
-    };
     if let Some(product) = product
-        && !typed
+        && !price_given(vals)?
     {
         let unit = match vals.get("product_uom_id") {
             Some(cell) => id_of(cell, "product_uom_id")?,
