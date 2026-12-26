@@ -14,6 +14,7 @@ async fn state(entry: &Records, tx: &mut Transaction) -> (Cell, Decimal) {
 async fn partial_credits_add_up_to_the_original_to_the_cent() {
     let h = harness().await;
     let mut tx = h.begin().await.unwrap();
+    posting_groups::seed(&mut tx, false).await;
     let b = books(&mut tx, "Credits").await;
     let other = account(&mut tx, b.company, "253000", "liability_current").await;
     let mut taxes = Vec::new();
@@ -117,6 +118,7 @@ async fn partial_credits_add_up_to_the_original_to_the_cent() {
 async fn a_document_without_a_total_is_paid_once_it_is_posted() {
     let h = harness().await;
     let mut tx = h.begin().await.unwrap();
+    posting_groups::seed(&mut tx, false).await;
     let b = books(&mut tx, "Samples").await;
     tx.execute(
         "UPDATE res_company SET allow_posted_reset = true WHERE id = $1",
