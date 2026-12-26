@@ -26,7 +26,7 @@
       <form>
         <header>
           <button name="action_post" type="object" string="Post" data-hotkey="q" class="oe_highlight" invisible="state != 'draft'"/>
-          <button name="action_reverse" type="object" string="Reverse Entry" invisible="state != 'posted'"/>
+          <button name="action_open_reversal_wizard" type="object" string="Reverse Entry" invisible="state != 'posted' or reversal_id"/>
           <button name="button_draft" type="object" string="Reset to Draft" invisible="reset_blocked"/>
           <button name="button_cancel" type="object" string="Cancel" data-hotkey="x" invisible="state != 'draft'"/>
           <field name="state" widget="statusbar" statusbar_visible="draft,posted"/>
@@ -49,6 +49,8 @@
               <field name="date" readonly="state != 'draft'"/>
               <field name="journal_id" readonly="state != 'draft'"/>
               <field name="ref"/>
+              <field name="full_reversal_of_id" string="Reversal of" readonly="1" invisible="not full_reversal_of_id"/>
+              <field name="reversal_id" readonly="1" invisible="not reversal_id"/>
             </group>
             <group>
               <field name="partner_id" readonly="state != 'draft'"/>

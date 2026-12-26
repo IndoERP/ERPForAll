@@ -1038,7 +1038,7 @@ pub async fn cancel_moves(tx: &mut Transaction, moves: &Records) -> Result<()> {
         refuse_consequences(tx, &ids, "cancel").await?;
         let pairs: Vec<(i64, Date)> = states.iter().map(|(id, _, date)| (*id, *date)).collect();
         set_state(tx, &pairs, "cancel").await?;
-        tx.invalidate_model("account.move", Some(&["reset_blocked"])).await?;
+        tx.invalidate_model("account.move", Some(&["reset_blocked", "reversal_id"])).await?;
         tx.track_external(
             moves,
             "state",
@@ -1271,8 +1271,8 @@ async fn consequences(
                         EXISTS (SELECT 1 FROM account_move_line o \
                                 JOIN account_move_line r ON r.analytic_reversal_line_id=o.id \
                                 JOIN account_move c ON c.id=r.move_id \
-                                WHERE o.move_id=m.id AND o.display_type='product' AND r.display_type='product' \
-                                  AND m.move_type<>'entry' AND c.state IN ('posted','draft')) \
+                                WHERE o.move_id=m.id AND c.state IN ('posted','draft') \
+                                  AND (m.move_type='entry' OR (o.display_type='product' AND r.display_type='product'))) \
                  FROM account_move m LEFT JOIN account_payment p ON p.id = m.origin_payment_id \
                  WHERE m.id = ANY($1::int8[]) \
                  ORDER BY m.id"
@@ -1706,6 +1706,9 @@ pub(super) async fn reverse_with_method(
             "in_refund" => "in_invoice",
             _ => "entry",
         };
+        if rev_type == "entry" {
+            super::reversal::refuse_second(tx, source_id).await?;
+        }
         let correction = method == "price";
         if correction && !crate::invoice::is_refund(rev_type) {
             return Err(Error::user("A price-only credit requires an invoice, bill or receipt."));
@@ -1821,7 +1824,8 @@ pub(super) async fn reverse_with_method(
                                        WHERE r.account_move_line_id = l.id ORDER BY r.account_tax_id), '{}'), \
                         l.analytic_account_id::int8, l.trading_partner_company_id::int8, \
                         CASE WHEN a.asset_type = 'cip' AND a.state IN ('draft', 'cip') THEN l.asset_id::int8 ELSE NULL END, l.analytic_distribution, l.bill_dimension_allocation, l.sequence, \
-                        l.service_start_date, l.service_end_date \
+                        l.service_start_date, l.service_end_date, \
+                        l.tax_repartition_line_id::int8, l.date_maturity \
                  FROM account_move_line l \
                  LEFT JOIN account_asset a ON a.id = l.asset_id \
                  WHERE l.move_id = $1 ORDER BY l.sequence, l.id",
@@ -1916,6 +1920,13 @@ pub(super) async fn reverse_with_method(
                 if storno {
                     lvals.insert("is_storno".into(), Cell::Bool(true));
                 }
+                // no sync builds the tax and due items of an entry: keep what they report
+                if let Some(share) = lrow.try_get::<_, Option<i64>>(22).map_err(db)? {
+                    lvals.insert("tax_repartition_line_id".into(), Cell::Id(share));
+                }
+                if let Some(day) = lrow.try_get::<_, Option<Date>>(23).map_err(db)? {
+                    lvals.insert("date_maturity".into(), Cell::Date(day));
+                }
             } else {
                 if let Some(pid) = product_id {
                     lvals.insert("product_id".into(), Cell::Id(pid));
@@ -1932,14 +1943,11 @@ pub(super) async fn reverse_with_method(
                         lvals.insert(field.into(), Cell::Date(day));
                     }
                 }
-                if !tax_ids.is_empty() {
-                    let rec_ids: Vec<RecId> =
-                        tax_ids.into_iter().filter_map(RecId::from_real).collect();
-                    lvals.insert_commands(
-                        "tax_ids".into(),
-                        vec![erp_sdk::Command::Set(rec_ids)],
-                    );
-                }
+            }
+            if !tax_ids.is_empty() {
+                let rec_ids: Vec<RecId> =
+                    tax_ids.into_iter().filter_map(RecId::from_real).collect();
+                lvals.insert_commands("tax_ids".into(), vec![erp_sdk::Command::Set(rec_ids)]);
             }
             src_line_ids.push(src_line_id);
             new_lines.push(lvals);
@@ -1959,6 +1967,7 @@ pub(super) async fn reverse_with_method(
         } else {
             super::refresh_entry_totals(tx, &[rev_id]).await?;
             super::check_balanced(tx, &[rev_id]).await?;
+            tx.invalidate_records(moves, Some(&["reset_blocked", "reversal_id"])).await?;
         }
         let rev_move = env.records("account.move")?.browse([rev_id])?;
         let _: () = rev_move

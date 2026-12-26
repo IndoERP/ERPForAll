@@ -39,7 +39,7 @@ This worked walkthrough demonstrates a full **Record-to-Report** accounting cycl
    * Debit `511000 Purchased Supplies` **`$100.00`**
    * Credit `101200 Petty Cash` **`$100.00`**
 4. Click **Save** and **Post** (`GEN/2026/11/0003`).
-5. Click **Reverse Entry** to generate and post linked reversal **`GEN/2026/11/0004`** (Dr `101200 Petty Cash` `$100.00` / Cr `511000 Purchased Supplies` `$100.00`), leaving net impact `$0.00` with complete audit traceability.
+5. Click **Reverse Entry**, check the date and click **Reverse** to generate and post linked reversal **`GEN/2026/11/0004`** (Dr `101200 Petty Cash` `$100.00` / Cr `511000 Purchased Supplies` `$100.00`), leaving net impact `$0.00` with complete audit traceability.
 
 ![Posted manual journal entry GEN/2026/11/0003 with balanced debit/credit items and Reverse Entry action.](../assets/user-manual/accounting/posted-journal-entry.webp)
 

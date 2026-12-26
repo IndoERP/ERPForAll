@@ -146,6 +146,11 @@ superuser mode) and write access to every entry, and is atomic: a refusal leaves
   posting policy is reversal-only (ADR 0146) until the opt-in policy exists; a posted entry is corrected by a
   reversal (not available yet).
 - `button_cancel` ([`cancel_moves`]) cancels draft entries; a posted one is refused for the same reason.
+- A posted plain entry is reversed once, in full. The form opens the dialog `account.move.reversal`, which posts the
+  reversal and matches its open items with those of the original, per account, partner and currency.
+  `action_reverse` prepares the same reversal as a draft for services. While a reversal is a draft or posted, the
+  original shows it in `reversal_id`, a second one is refused by name, and the original stays posted. A cancelled
+  reversal makes room for another one. The reversal keeps the taxes, tax items and due dates of the original's items.
 
 An entry with a line that carries taxes, or with a tax line, reaches the tax report: the tax lock date binds it at
 posting and re-dates it like the other lock dates.

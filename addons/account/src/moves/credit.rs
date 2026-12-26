@@ -13,7 +13,7 @@ fn decode(error: impl std::fmt::Display) -> Error {
 
 // Change the row version even under repeatable read. A second writer working from
 // an older snapshot must retry instead of approving the same balance a second time.
-async fn hold(tx: &mut Transaction, sources: &[i64]) -> Result<()> {
+pub(super) async fn hold(tx: &mut Transaction, sources: &[i64]) -> Result<()> {
     let held = tx.execute(
         "WITH locked AS (SELECT id FROM account_move WHERE id=ANY($1::bigint[]) AND state='posted'
                          ORDER BY id FOR NO KEY UPDATE)
@@ -23,37 +23,48 @@ async fn hold(tx: &mut Transaction, sources: &[i64]) -> Result<()> {
     ).await?;
     if held != sources.len() as u64 {
         return Err(Error::user(
-            "A credit note requires a posted original document.",
+            "A credit note or reversal requires a posted original document.",
         ));
     }
     Ok(())
 }
 
-/// A cancelled credit can be restored only while its original stays posted.
+/// A cancelled credit or reversal can be restored only while its original stays posted, and the
+/// reversal of a journal entry only while no other one replaced it.
 pub(super) async fn check_restore(tx: &mut Transaction, ids: &[i64]) -> Result<()> {
     let rows = tx
         .query(
-            "SELECT DISTINCT o.move_id FROM account_move m
-         JOIN account_move_line l ON l.move_id=m.id AND l.display_type='product'
+            "SELECT DISTINCT o.move_id, m.id, m.move_type='entry' FROM account_move m
+         JOIN account_move_line l ON l.move_id=m.id
          JOIN account_move_line o ON o.id=l.analytic_reversal_line_id
-         WHERE m.id=ANY($1::bigint[]) AND m.state='cancel' AND m.move_type<>'entry'",
+         WHERE m.id=ANY($1::bigint[]) AND m.state='cancel' AND (m.move_type='entry' OR l.display_type='product')",
             &[&ids],
         )
         .await?;
     if rows.is_empty() {
         return Ok(());
     }
-    let sources = rows
-        .iter()
-        .map(|row| row.try_get(0).map_err(decode))
-        .collect::<Result<Vec<i64>>>()?;
+    let (mut sources, mut entries, mut twice) = (BTreeSet::<i64>::new(), Vec::new(), false);
+    for row in &rows {
+        let source = row.try_get(0).map_err(decode)?;
+        sources.insert(source);
+        if row.try_get(2).map_err(decode)? {
+            twice |= entries.contains(&source);
+            entries.push(source);
+        }
+    }
     if sources.iter().any(|id| ids.binary_search(id).is_ok()) {
         return Err(Error::user(
             "A credit and its original cannot be reset together.",
         ));
     }
-    hold(tx, &sources).await?;
-    tx.invalidate_model("account.move", Some(&["reset_blocked"]))
+    hold(tx, &sources.into_iter().collect::<Vec<_>>()).await?;
+    if twice || !super::reversal::reversals(tx, &entries).await?.is_empty() {
+        return Err(Error::user(
+            "Another entry already reverses the original of this cancelled reversal. Cancel or reverse that one first.",
+        ));
+    }
+    tx.invalidate_model("account.move", Some(&["reset_blocked", "reversal_id"]))
         .await
 }
 
