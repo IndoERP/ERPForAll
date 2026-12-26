@@ -130,6 +130,13 @@ it.each([
     : { start_at: "2027-01-04 17:00:00", end_at: "2027-01-05 16:59:59" });
   ui.dispose();
 });
+it("shows an all-day meeting on a day that starts at one o'clock", async () => {
+  // Clocks in Santiago go from midnight to 01:00 on 6 September 2026.
+  const { ui } = setup({ tz: "America/Santiago", meetings: [{ ...guest, all_day: true, start: "2026-09-05 17:00:00", end: "2026-09-06 17:00:00" }] });
+  const { records } = await ui.read(period);
+  expect(records[0]).toMatchObject({ start_at: "2026-09-06 04:00:00", end_at: "2026-09-07 02:59:59" });
+  ui.dispose();
+});
 it("answers a whole series and lets an administrator cancel for an organizer who left", async () => {
   const { ui, rpc, reload } = setup();
   await ui.open({ meeting: { ...guest, frequency: "weekly" } });

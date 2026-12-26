@@ -14,6 +14,7 @@ import {
 import { field, meetingEditor, select, type CalendarForm } from "./editor.js";
 import {
   dateAt,
+  dayStart,
   defaultSlotRange,
   instant,
   shiftDay,
@@ -364,8 +365,8 @@ export function meetingCalendar(
             Number(duration.value) === minutes &&
             Array.from(who.selectedOptions, (o) => Number(o.value)).join(",") === users.join(",");
           const bounds = {
-            start: utc(dateAt(day, 0, zone)),
-            end: utc(dateAt(shiftDay(day, 1), 0, zone)),
+            start: utc(dayStart(day, zone)),
+            end: utc(dayStart(shiftDay(day, 1), zone)),
           };
           const busy = (await call("availability", { ...bounds, users })) as {
             start: string;

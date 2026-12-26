@@ -1,6 +1,6 @@
 /*! SPDX-License-Identifier: MIT OR Apache-2.0 */
 import { ClientError, t } from "@erpforall/client";
-import { civil, dateAt, instant, shiftDay, utc, type Agenda } from "./time.js";
+import { civil, dayStart, instant, shiftDay, utc, type Agenda } from "./time.js";
 
 type Row = Record<string, unknown>;
 type Predicate = (row: Row) => boolean;
@@ -115,8 +115,8 @@ export function calendarRecords(data: Agenda, domain: unknown[], viewer: string)
     // Whole days belong to the zone they were entered in: every viewer sees the same dates.
     if (allDay && zone && zone !== viewer) {
       const until = shiftDay(civil(last, zone).slice(0, 10), 1);
-      first = dateAt(civil(first, zone).slice(0, 10), 0, viewer);
-      last = new Date(dateAt(until, 0, viewer).getTime() - 1000);
+      first = dayStart(civil(first, zone).slice(0, 10), viewer);
+      last = new Date(dayStart(until, viewer).getTime() - 1000);
     }
     return {
       id: ++sequence,
