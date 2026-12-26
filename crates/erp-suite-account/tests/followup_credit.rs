@@ -547,7 +547,9 @@ async fn schedule_body() {
 
     assert_eq!(erp_addon_account::followup::job_kinds().len(), 1);
     let (db, orm) = install("account").await;
-    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let company = xml_id(&mut tx, "base", "main_company").await;
     let group = xml_id(&mut tx, "account", "group_account_user").await;
     let owner = user(&mut tx, company, group, "Schedule owner").await;
