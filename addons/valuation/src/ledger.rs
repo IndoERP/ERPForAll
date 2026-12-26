@@ -9,6 +9,7 @@ mod models;
 mod movements;
 pub(crate) mod sales;
 mod store;
+pub(crate) use store::{changed_account, changed_method};
 
 pub(crate) use movements::complete;
 
