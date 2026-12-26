@@ -765,6 +765,19 @@ async fn scenario() {
         .parse::<Decimal>()
         .unwrap();
     assert!(total > Decimal::ZERO);
+    // A guest's printed bill lists parts that add up to what the guest pays.
+    for bill in preview["bills"].as_array().unwrap() {
+        let amount = |value: &Json| value.as_str().unwrap().parse::<Decimal>().unwrap();
+        let lines = bill["lines"].as_object().unwrap();
+        assert_eq!(lines.len(), bill["items"].as_object().unwrap().len());
+        assert_eq!(
+            lines
+                .values()
+                .map(|part| amount(&part["total"]))
+                .sum::<Decimal>(),
+            amount(&bill["total"])
+        );
+    }
     let options = json!({
         "payments": [{"method_id": cash, "amount": total.to_string()}],
         "expected_total": total.to_string()

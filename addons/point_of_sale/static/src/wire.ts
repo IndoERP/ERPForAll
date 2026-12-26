@@ -1130,8 +1130,18 @@ export function decodeRestaurantSendCourseResponse(raw: unknown): RestaurantSend
   };
 }
 
+/** One guest's part of a receipt line. */
+export interface RestaurantBillLine {
+  readonly qty: string;
+  readonly total: string;
+  readonly tax: string;
+  readonly discount: string;
+}
+
 export interface RestaurantBillShare {
   readonly items: Readonly<Record<string, string>>;
+  /** Empty when the bill is split by amount. */
+  readonly lines: Readonly<Record<string, RestaurantBillLine>>;
   readonly total: string;
   readonly tax: string;
   readonly net: string;
@@ -1147,14 +1157,26 @@ export interface RestaurantQuoteBillsResponse {
 export function decodeRestaurantQuoteBillsResponse(raw: unknown): RestaurantQuoteBillsResponse {
   const o = asObject(raw, "quote_bills_v1", ["revision", "quote", "bills"]);
   const bills = asArray(o["bills"], "quote_bills_v1.bills", 100).map((b, i) => {
-    const row = asObject(b, `quote_bills_v1.bills[${i}]`, ["items", "total", "tax", "net", "discount"]);
+    const row = asObject(b, `quote_bills_v1.bills[${i}]`, ["items", "lines", "total", "tax", "net", "discount"]);
     const rawItems = asObject(row["items"], `quote_bills_v1.bills[${i}].items`);
     const items: Record<string, string> = {};
     for (const [k, v] of Object.entries(rawItems)) {
       items[k] = asDecimalString(v, `quote_bills_v1.bills[${i}].items.${k}`);
     }
+    const lines: Record<string, RestaurantBillLine> = {};
+    for (const [k, v] of Object.entries(asObject(row["lines"], `quote_bills_v1.bills[${i}].lines`))) {
+      const label = `quote_bills_v1.bills[${i}].lines.${k}`;
+      const line = asObject(v, label, ["qty", "total", "tax", "discount"]);
+      lines[k] = {
+        qty: asDecimalString(line["qty"], `${label}.qty`),
+        total: asDecimalString(line["total"], `${label}.total`),
+        tax: asDecimalString(line["tax"], `${label}.tax`),
+        discount: asDecimalString(line["discount"], `${label}.discount`),
+      };
+    }
     return {
       items,
+      lines,
       total: asDecimalString(row["total"], `quote_bills_v1.bills[${i}].total`),
       tax: asDecimalString(row["tax"], `quote_bills_v1.bills[${i}].tax`),
       net: asDecimalString(row["net"], `quote_bills_v1.bills[${i}].net`),
