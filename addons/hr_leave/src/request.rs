@@ -226,12 +226,7 @@ async fn can_decide(
     }
 }
 /// Leave that has started was taken, so only HR may give its time back, and never their own.
-async fn can_cancel(
-    tx: &mut Transaction,
-    rec: &Records,
-    state: &str,
-    who: &Actor,
-) -> Result<bool> {
+async fn can_cancel(tx: &mut Transaction, rec: &Records, state: &str, who: &Actor) -> Result<bool> {
     Ok(match state {
         "draft" | "submitted" | "hr" => who.owns || who.hr,
         "approved" if who.owns || who.hr => {
