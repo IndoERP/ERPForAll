@@ -3227,7 +3227,8 @@ fn a_package_price_that_does_not_divide_evenly_is_billed_to_the_cent() {
                     let rows = tx
                         .query(
                             "SELECT m.picking_id FROM stock_move m
-                               JOIN sale_stock_delivery_move_link l ON l.move_id=m.id
+                               JOIN sale_stock_delivery_move_link l
+                                 ON l.move_id=COALESCE(m.backorder_root_move_id, m.id)
                               WHERE l.sale_line_id=$1 AND m.state NOT IN ('done','cancel')",
                             &[&line.ids()[0]],
                         )
