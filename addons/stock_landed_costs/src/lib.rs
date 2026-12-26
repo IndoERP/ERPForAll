@@ -700,7 +700,7 @@ async fn recompute_adjustments(
     tx.flush().await?;
     let header_rows = tx
         .query(
-            "SELECT state, company_id::int8, currency_id::int8 \
+            "SELECT state, company_id::int8, currency_id::int8, date \
              FROM stock_landed_cost WHERE id = $1 FOR UPDATE",
             &[&cost_id],
         )
@@ -716,6 +716,7 @@ async fn recompute_adjustments(
     }
     let company_id: i64 = header.try_get(1).map_err(db_err)?;
     let currency_id: Option<i64> = header.try_get(2).map_err(db_err)?;
+    let date: Date = header.try_get(3).map_err(db_err)?;
     let increment = currency_increment(tx, currency_id).await?;
     let scale = increment.scale();
 
@@ -750,6 +751,17 @@ async fn recompute_adjustments(
         ));
     }
 
+    // A posting book values tracked goods only, so nothing else on the transfer can carry the cost.
+    let booked = env.registry().model("stock.posting.book").is_some()
+        && !tx
+            .query(
+                "SELECT 1 FROM stock_posting_book WHERE company_id = $1 AND purpose = 'primary' \
+                   AND published AND effective_from <= $2 \
+                   AND (effective_to IS NULL OR effective_to >= $2) LIMIT 1",
+                &[&company_id, &date],
+            )
+            .await?
+            .is_empty();
     let move_rows = tx
         .query(
             "SELECT m.id::int8, m.product_id::int8, m.quantity_product_uom, COALESCE(m.price_unit, 0), \
@@ -759,14 +771,18 @@ async fn recompute_adjustments(
              JOIN product_template pt ON pt.id = pp.product_tmpl_id \
              WHERE m.picking_id = ANY($1) AND m.company_id = $2 \
                AND m.state = 'done' AND m.quantity_product_uom > 0 \
+               AND (pt.is_storable OR NOT $3) \
              ORDER BY m.id",
-            &[&picking_ids, &company_id],
+            &[&picking_ids, &company_id, &booked],
         )
         .await?;
     if move_rows.is_empty() {
-        return Err(Error::user(
-            "The selected transfers have no completed stock moves with positive quantity.",
-        ));
+        return Err(Error::user(if booked {
+            "The selected transfers have no completed moves of goods that track inventory. Select a \
+             receipt of such goods, or book this cost as an expense on the vendor bill."
+        } else {
+            "The selected transfers have no completed stock moves with positive quantity."
+        }));
     }
 
     // Fall back to the product's standard_price when a move has price_unit == 0.

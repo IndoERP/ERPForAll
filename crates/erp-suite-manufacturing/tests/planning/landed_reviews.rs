@@ -1015,6 +1015,17 @@ fn a_partly_approved_landed_cost_can_be_withdrawn_resubmitted_and_completed_late
         let manager = staff(&mut tx, company, managers, "container-reviewer").await;
         let first = product(&mut tx, "First component", true).await;
         let second = product(&mut tx, "Second component", true).await;
+        let wrapping = create(
+            &mut tx,
+            "product.product",
+            RawVals::new()
+                .set_cell("name", text("Wrapping"))
+                .set_cell("type", text("consu"))
+                .set_cell("is_storable", Cell::Bool(false)),
+        )
+        .await
+        .int()
+        .unwrap();
         let freight = product(&mut tx, "Container freight", false).await;
         tx.commit().await.unwrap();
         drop(tx);
@@ -1047,7 +1058,7 @@ fn a_partly_approved_landed_cost_can_be_withdrawn_resubmitted_and_completed_late
         )
         .await;
         let mut receipts = Vec::new();
-        for goods in [[first, second]] {
+        for goods in [&[first, second, wrapping][..], &[wrapping]] {
             let order = create(
                 &mut tx,
                 "purchase.order",
@@ -1105,11 +1116,18 @@ fn a_partly_approved_landed_cost_can_be_withdrawn_resubmitted_and_completed_late
                 )
         };
         let mut tx = orm.begin(UserId::new(clerk).unwrap()).await.unwrap();
+        let untracked = create(&mut tx, "stock.landed.cost", charge(&receipts[1])).await;
+        let refused = tx
+            .savepoint(async |tx| untracked.call::<_, ()>(tx, "compute_landed_cost", ()).await)
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("track inventory"), "{refused}");
         let doc = create(&mut tx, "stock.landed.cost", charge(&receipts[0])).await;
         let id = doc.int().unwrap();
         doc.call::<_, ()>(&mut tx, "button_validate", ())
             .await
             .unwrap();
+        // The wrapping carries nothing, so the tracked goods share the whole charge.
         let mut requests = Vec::new();
         for item in [first, second] {
             let rows = tx
