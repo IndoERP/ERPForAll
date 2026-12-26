@@ -22,7 +22,7 @@ When your organization operates a holding company and one or more subsidiaries�
 ## Prerequisites
 
 1. Ensure **Group Consolidation** is enabled under **Accounting → More → Configuration → Settings** (see [Controlling, Budgets & Fixed Assets](accounting-controlling-budgets-assets.md#enable-enterprise-finance)).
-2. Verify that all participating subsidiaries are created under **Settings → Users & Companies → Companies** and that your user account has access to the holding and subsidiary companies.
+2. Verify that all participating subsidiaries are created under **Settings → Users & Companies → Companies** and that your user account has access to the holding and subsidiary companies. Only a user who has every company of a group active in the company switcher sees its runs, adjustments and consolidated reports.
 3. Maintain up-to-date closing and average currency exchange rates under **Settings → Reference Data → Currencies** for any foreign-currency subsidiary.
 
 <a id="configure-consolidation-group"></a>

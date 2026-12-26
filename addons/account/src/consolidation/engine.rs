@@ -2134,7 +2134,7 @@ impl AccountConsolidationAdjustment {
     inherit = [crate::feature_gates::AccountingFeatureMixin],
     description = "Consolidation Adjustment Line",
     order = "id",
-    company_access = unrestricted(reason = "Adjustment lines inherit scope from their parent consolidation run.")
+    company_access = unrestricted(reason = "Access row consolidation_adjustment_line_scope limits lines to adjustments that the user may read.")
 )]
 pub struct AccountConsolidationAdjustmentLine {
     /// Parent adjustment.
@@ -2335,7 +2335,7 @@ impl AccountConsolidationAdjustmentLine {
     inherit = [crate::feature_gates::AccountingFeatureMixin],
     description = "Consolidation Ledger Line",
     order = "consolidation_account_id, posting_level, id",
-    company_access = unrestricted(reason = "Consolidation lines are generated from authorized unit reads inside a consolidation run."),
+    company_access = unrestricted(reason = "Access row consolidation_line_scope limits lines to runs that the user may read."),
     indexes = [
         ("_run_level", "(run_id, posting_level)"),
         ("_run_account", "(run_id, consolidation_account_id)"),
