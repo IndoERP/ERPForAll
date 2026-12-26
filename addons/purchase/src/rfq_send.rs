@@ -359,34 +359,8 @@ impl PurchaseAlternativeWizard {
                 let alt_id = alt.ensure_one()?.int()?;
 
                 if copy_products {
-                    let rows = tx
-                        .query(
-                            "SELECT product_id::int8, product_qty, uom_id::int8 \
-                             FROM purchase_order_line WHERE order_id = $1 AND product_id IS NOT NULL ORDER BY sequence, id",
-                            &[&origin_id],
-                        )
-                        .await?;
-                    let mut new_lines = Vec::with_capacity(rows.len());
-                    for row in rows {
-                        let pid: i64 = row.try_get(0).map_err(db)?;
-                        let qty: Decimal = row.try_get(1).map_err(db)?;
-                        let uom: Option<i64> = row.try_get(2).map_err(db)?;
-                        let mut lv = RawVals::new();
-                        lv.insert("order_id".into(), Cell::Id(alt_id));
-                        lv.insert("product_id".into(), Cell::Id(pid));
-                        lv.insert("product_qty".into(), Cell::Decimal(qty));
-                        if let Some(u) = uom {
-                            lv.insert("uom_id".into(), Cell::Id(u));
-                        }
-                        new_lines.push(lv);
-                    }
-                    if !new_lines.is_empty() {
-                        env.records("purchase.order.line")?
-                            .create(tx, new_lines)
-                            .await?;
-                    }
+                    copy_items(tx, &origin, &alt).await?;
                 }
-
                 wizard.as_records().unlink(tx).await?;
                 Ok(alt_id)
             })
@@ -400,6 +374,32 @@ impl PurchaseAlternativeWizard {
             "target": "current",
         }))))
     }
+}
+
+/// Keep the requested product and its cost allocation, while the new supplier proposes prices.
+async fn copy_items(tx: &mut Transaction, origin: &Records, alternative: &Records) -> Result<()> {
+    let items = origin.related(tx, "order_line").await?
+        .filtered_domain(tx, &Domain::field("product_id")?.ne(false))
+        .await?;
+    if items.is_empty() {
+        return Ok(());
+    }
+    let mut vals = vec![RawVals::new().set_cell("order_id", Cell::Id(alternative.int()?)); items.len()];
+    for field in ["product_id", "product_qty", "uom_id", "name", "analytic_account_id", "analytic_distribution", "asset_id"] {
+        for (line, value) in vals.iter_mut().zip(items.cells(tx, field).await?) {
+            if !value.is_null() {
+                line.insert(field.into(), value);
+            }
+        }
+    }
+    let sources = items.cells(tx, "request_line_id").await?;
+    let copies = alternative.env().records("purchase.order.line")?.create(tx, vals).await?;
+    for (line, source) in copies.iter().zip(sources) {
+        if let Cell::Id(id) = source {
+            crate::request_rfq::link_source(tx, &line, id).await?;
+        }
+    }
+    Ok(())
 }
 
 #[methods(PurchaseOrder, addon = "purchase")]

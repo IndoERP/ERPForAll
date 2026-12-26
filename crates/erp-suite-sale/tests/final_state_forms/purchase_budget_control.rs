@@ -896,3 +896,31 @@ fn approving_a_budget_counts_the_orders_and_requests_that_came_first() {
         db.cleanup().await.unwrap();
     });
 }
+
+#[test]
+fn an_alternative_quotation_uses_the_same_demand_and_cost_center() {
+    run(async {
+        let (_db, orm, _) = installed().await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let shop = shop(&mut tx).await;
+        let env = shop.env(&tx);
+        let wanted = request(&mut tx, &shop, shop.consulting, (3, 100), Some(shop.centers[0]), env.context_today().unwrap(), None).await;
+        approve(&mut tx, &wanted).await.unwrap();
+        let first = quote(&mut tx, &wanted).await;
+        let vendor = create(&mut tx, &env, "res.partner", RawVals::new().set_cell("name", text("Other vendor"))).await;
+        let buyer = env.with_user(shop.buyer);
+        let wizard = create(&mut tx, &buyer, "purchase.alternative.wizard", RawVals::new()
+            .set_cell("origin_po_id", Cell::Id(first.ids()[0]))
+            .set_cell("partner_id", Cell::Id(vendor.ids()[0]))).await;
+        let other = document(&mut tx, &wizard, "action_create_alternative", "purchase.order").await;
+        let copy = other.related(&mut tx, "order_line").await.unwrap();
+        let source = wanted.related(&mut tx, "line_ids").await.unwrap();
+        assert_eq!(copy.cell(&mut tx, "request_line_id").await.unwrap(), Cell::Id(source.ids()[0]));
+        assert_eq!(copy.cell(&mut tx, "analytic_account_id").await.unwrap(), Cell::Id(shop.centers[0]));
+        copy.write(&mut tx, RawVals::new().set_cell("price_unit", number(90))).await.unwrap();
+        call(&mut tx, &other, "button_confirm").await.unwrap();
+        assert_eq!(source.cell(&mut tx, "remaining_qty").await.unwrap(), number(0));
+        let error = call(&mut tx, &first, "button_confirm").await.unwrap_err();
+        assert!(error.message().contains("exceed the approved purchase request"), "{error}");
+    });
+}
