@@ -9,7 +9,11 @@ use erp_addon_approvals::{
 use erp_addon_purchase::{
     MANAGER_GROUP, line::in_company_currency, order::PurchaseOrder, settings::OrderPolicy,
 };
-use erp_sdk::{Operation, UserId, prelude::*, serde_json::json};
+use erp_sdk::{
+    Operation, UserId,
+    prelude::*,
+    serde_json::{Value as Json, json},
+};
 
 use crate::db;
 
@@ -88,6 +92,39 @@ impl OrderReview {
             }
         }
         sup.call(tx, orders, (approve, wait)).await
+    }
+
+    /// A signed amount is not a licence for a higher one: when the workflow would review the
+    /// order as it is now, the change is refused and the order stays as it was approved.
+    #[method(override)]
+    async fn _check_raise(
+        this: &RecordSet<PurchaseOrder>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        sup.call(tx, this.as_records(), ()).await?;
+        for order in this.iter() {
+            let (company, _, facts) = order_facts(tx, &order).await?;
+            if !routing::reviews(tx, order.as_records(), CONFIRM, company, &facts).await? {
+                continue;
+            }
+            let number = order
+                .get(tx, PurchaseOrder::NAME)
+                .await?
+                .unwrap_or_default();
+            return Err(Error::user(
+                if order.get(tx, PurchaseOrder::STATE).await?.as_deref() == Some("purchase") {
+                    format!(
+                        "Purchase order {number} is confirmed, and its higher total needs another review. Order the extra amount on a new request for quotation."
+                    )
+                } else {
+                    format!(
+                        "Purchase order {number} waits for its approval, and this change needs the review workflow. Cancel the order, set it to draft, change it and confirm it again."
+                    )
+                },
+            ));
+        }
+        Ok(())
     }
 
     #[method(override)]
@@ -285,22 +322,24 @@ async fn reject_open_review(tx: &mut Transaction, orders: &Records) -> Result<()
     Ok(())
 }
 
-async fn route(
+fn missing_basis() -> Error {
+    Error::invariant("The purchase order is missing its company or currency.")
+}
+
+/// The company of an order, its total in the currency of that company, and what the conditions of
+/// a workflow read of it.
+async fn order_facts(
     tx: &mut Transaction,
     order: &RecordSet<PurchaseOrder>,
-    needs_manager: bool,
-    denial: Option<i64>,
-) -> Result<Outcome> {
-    let source = order.as_records();
-    let missing = || Error::invariant("The purchase order is missing its company or currency.");
+) -> Result<(i64, Decimal, Json)> {
     let company = order
         .get(tx, PurchaseOrder::COMPANY_ID)
         .await?
-        .ok_or_else(missing)?;
+        .ok_or_else(missing_basis)?;
     let currency = order
         .get(tx, PurchaseOrder::CURRENCY_ID)
         .await?
-        .ok_or_else(missing)?;
+        .ok_or_else(missing_basis)?;
     let total = order.get(tx, PurchaseOrder::AMOUNT_TOTAL).await?;
     let deadline = order.get(tx, PurchaseOrder::DATE_ORDER).await?;
     let converted = in_company_currency(
@@ -312,14 +351,26 @@ async fn route(
         deadline,
     )
     .await?;
-    let mut facts = json!({
+    let facts = json!({
         "amount_total": total.abs().to_string(),
         "company_amount": converted.abs().to_string(),
         "currency_id": currency.get(),
-        "partner_id": source.related(tx,"partner_id").await?.int()?,
+        "partner_id": order.as_records().related(tx, "partner_id").await?.int()?,
     });
+    Ok((company.get(), converted, facts))
+}
+
+async fn route(
+    tx: &mut Transaction,
+    order: &RecordSet<PurchaseOrder>,
+    needs_manager: bool,
+    denial: Option<i64>,
+) -> Result<Outcome> {
+    let source = order.as_records();
+    let (company, converted, mut facts) = order_facts(tx, order).await?;
+    let total = order.get(tx, PurchaseOrder::AMOUNT_TOTAL).await?;
     if needs_manager {
-        if OrderPolicy::read(tx, company.get())
+        if OrderPolicy::read(tx, company)
             .await?
             .approves(converted, false)
         {
@@ -343,14 +394,14 @@ async fn route(
          FROM purchase_order o JOIN res_currency c ON c.id=o.currency_id WHERE o.id=$1",
         &[&source.int()?, &facts],
     ).await?;
-    let row = rows.first().ok_or_else(missing)?;
+    let row = rows.first().ok_or_else(missing_basis)?;
     let number: &str = row.try_get(0).map_err(db)?;
     let code: &str = row.try_get(1).map_err(db)?;
     let fingerprint: &str = row.try_get(2).map_err(db)?;
     let title = format!("Purchase order {number} · {total} {code}");
     let review = Review {
         method: CONFIRM,
-        company: company.get(),
+        company,
         title: &title,
         facts: &facts,
         fingerprint,
