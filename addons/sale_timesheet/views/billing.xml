@@ -11,8 +11,8 @@
   <field name="priority" eval="90"/>
   <field name="arch" type="xml">
     <xpath expr="//filter[@name='billable']" position="replace">
-      <filter name="to_release" string="To release" domain="[('release_ids','=',False)]"/>
-      <filter name="released" string="Released" domain="[('release_ids','!=',False)]"/>
+      <filter name="to_release" string="To release" groups="sales_team.group_sale_salesman" domain="[('release_ids','=',False)]"/>
+      <filter name="released" string="Released" groups="sales_team.group_sale_salesman" domain="[('release_ids','!=',False)]"/>
     </xpath>
   </field>
 </record>
