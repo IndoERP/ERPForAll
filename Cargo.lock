@@ -1761,6 +1761,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "erp-addon-documents-mail"
+version = "1.2.1"
+dependencies = [
+ "erp-addon-documents",
+ "erp-addon-mail",
+ "erp-sdk",
+]
+
+[[package]]
 name = "erp-addon-documents-sign"
 version = "1.2.1"
 dependencies = [
@@ -2745,6 +2754,7 @@ dependencies = [
  "erp-addon-documents-business",
  "erp-addon-documents-expense",
  "erp-addon-documents-hr",
+ "erp-addon-documents-mail",
  "erp-addon-documents-sign",
  "erp-addon-erx",
  "erp-addon-helpdesk",
@@ -3378,6 +3388,7 @@ dependencies = [
  "erp-addon-documents-approvals",
  "erp-addon-documents-business",
  "erp-addon-documents-hr",
+ "erp-addon-documents-mail",
  "erp-addon-documents-sign",
  "erp-addon-hr",
  "erp-addon-mail",

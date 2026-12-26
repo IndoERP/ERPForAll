@@ -462,6 +462,12 @@ pub fn coverage(addon: &str) -> Coverage {
             "Choose a test invoice and configure access to its supporting document folder.",
             "Link a supporting document to the invoice and verify the document reference on the invoice.",
         ),
+        "documents_mail" => (
+            "File request collaboration",
+            "documents.request",
+            "Give the pilot users the Documents user right and a contact for their notifications.",
+            "Assign a test file request to a colleague and verify their to-do, then submit the file and verify that the to-do is gone.",
+        ),
         "documents_hr" => (
             "Employee documents",
             "hr.employee",

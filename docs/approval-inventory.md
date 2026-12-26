@@ -264,6 +264,7 @@ The addon link opens the reviewed implementation or manifest. **Test** links ide
 | [documents_business](../addons/documents_business/src/lib.rs) | Attach business documents | Business record links | Preserve source access | None | [#296][296] | Source |
 | [documents_account](../addons/documents_account/manifest.toml) | Link accounting files | Attachment rules | Keep accounting decisions on the source | None | [#296][296] | Source |
 | [documents_hr](../addons/documents_hr/src/lib.rs) | Link employee files | Employee access | Preserve employee document restrictions | None | [#296][296] | Source |
+| [documents_mail](../addons/documents_mail/src/lib.rs) | Assign a file request | To-do for the assignee | Documents owns assignment, submission and cancellation | None | [#296][296] | [Test](../crates/erp-suite-documents/tests/bridges.rs) |
 | [documents_project](../addons/documents_project/manifest.toml) | Link project files | Attachment rules | Use project access | None | [#296][296] | Source |
 | [documents_purchase](../addons/documents_purchase/manifest.toml) | Link purchase files | Attachment rules | Keep reviews on Purchase | None | [#296][296] | Source |
 | [documents_sale](../addons/documents_sale/manifest.toml) | Link sales files | Attachment rules | Keep reviews on Sales | None | [#296][296] | Source |

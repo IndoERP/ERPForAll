@@ -134,6 +134,7 @@ For example, choose **CRM** and **Period Grid** to compare sales quotas. With bo
 | Documents for Account | [`documents_account`](documents_account/manifest.toml) | — | `documents_business`, `account` | Yes |
 | Receipt Recognition | [`documents_expense`](documents_expense/manifest.toml) | — | `hr_expense`, `documents` | Yes |
 | Documents for Hr | [`documents_hr`](documents_hr/manifest.toml) | — | `documents_business`, `hr` | Yes |
+| Documents Mail Bridge | [`documents_mail`](documents_mail/manifest.toml) | — | `documents`, `mail` | Yes |
 | Documents for Project | [`documents_project`](documents_project/manifest.toml) | — | `documents_business`, `project` | Yes |
 | Documents for Purchase | [`documents_purchase`](documents_purchase/manifest.toml) | — | `documents_business`, `purchase` | Yes |
 | Documents for Sale | [`documents_sale`](documents_sale/manifest.toml) | — | `documents_business`, `sale` | Yes |
