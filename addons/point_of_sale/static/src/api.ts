@@ -394,6 +394,13 @@ export class PosApi {
     });
   }
 
+  /** What the drawer of an open shift must hold. ERP answers a Retail Manager only. */
+  async expectedCash(sessionId: number, companyId: number): Promise<string> {
+    return numStr(await this.rpc.call(
+      "pos.session", "expected_cash_v1", { ids: [sessionId], context: this.ctx(companyId) },
+    ));
+  }
+
   async closeSession(
     sessionId: number,
     companyId: number,

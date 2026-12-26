@@ -309,6 +309,134 @@ async fn form_fields(tx: &mut Transaction, model: &str) -> Json {
 }
 
 #[test]
+fn a_manager_sees_the_cash_difference_before_approving_it() {
+    use erp_orm::{RawVals, UserId};
+    run(async {
+        let (db, orm) = support::demo().await;
+        let config = support::xid(&db, "point_of_sale", "demo_register").await;
+        let product = support::xid(&db, "point_of_sale", "demo_service").await;
+        let cash = support::xid(&db, "point_of_sale", "demo_cash").await;
+        let uid = support::xid(&db, "point_of_sale", "demo_cashier").await;
+        let shift = support::schedule(&orm, config, 100_000).await;
+        let application = support::application(&db, &orm).await;
+        let user = UserId::new(uid).unwrap();
+
+        role(&db, &orm, uid, "group_cashier").await;
+        let mut tx = application.begin(user).await.unwrap();
+        let s = tx
+            .env()
+            .records("pos.session")
+            .unwrap()
+            .browse([shift])
+            .unwrap();
+        s.call::<_, ()>(
+            &mut tx,
+            "open_v1",
+            ("100000".to_owned(), "Float from the safe".to_owned()),
+        )
+        .await
+        .unwrap();
+        let mut cart = json!({"key":"sale","lines":[{"key":"service","product_id":product,"qty":"1"}],"payments":[]});
+        let total: Decimal = call(&s, &mut tx, "quote_v1", &cart).await["total"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let handed = total + Decimal::from(40_000);
+        cart["payments"] = json!([{"method_id":cash,"amount":handed.to_string()}]);
+        call(&s, &mut tx, "submit_v1", &cart).await;
+        s.call::<_, i64>(
+            &mut tx,
+            "cash_movement_v1",
+            ("Parking".to_owned(), "-20000".to_owned()),
+        )
+        .await
+        .unwrap();
+        let expected = total + Decimal::from(80_000);
+        let short = expected - Decimal::from(10_000);
+
+        // The cashier counts without the figure and gets no hint of it.
+        let hidden = s
+            .call::<_, String>(&mut tx, "expected_cash_v1", ())
+            .await
+            .unwrap_err();
+        assert_eq!(hidden.kind(), erp_fields::ErrorKind::Access);
+        let refused = s
+            .call::<_, ()>(&mut tx, "close_v1", (short.to_string(), String::new()))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kind(), erp_fields::ErrorKind::Access);
+        assert!(refused.message().contains("Count again"), "{refused}");
+        assert!(
+            !refused.message().contains(|c: char| c.is_ascii_digit()),
+            "{refused}"
+        );
+        let fields = form_fields(&mut tx, "pos.close.wizard").await;
+        assert!(!fields["counted"].is_null());
+        for name in ["expected", "difference"] {
+            assert!(fields[name].is_null(), "{name}");
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        role(&db, &orm, uid, "group_manager").await;
+        let mut tx = application.begin(user).await.unwrap();
+        let env = tx.env();
+        let s = env.records("pos.session").unwrap().browse([shift]).unwrap();
+        let answer: String = s.call(&mut tx, "expected_cash_v1", ()).await.unwrap();
+        assert_eq!(answer.parse::<Decimal>().unwrap(), expected);
+        let fields = form_fields(&mut tx, "pos.close.wizard").await;
+        for name in ["expected", "difference"] {
+            assert!(!fields[name].is_null(), "{name}");
+        }
+        let dialog = env
+            .records("pos.close.wizard")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("session_id", Cell::Id(shift))
+                        .set_cell("counted", Cell::Decimal(short)),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(decimal(&dialog, &mut tx, "expected").await, expected);
+        assert_eq!(
+            decimal(&dialog, &mut tx, "difference").await,
+            Decimal::from(-10_000)
+        );
+        let refused = dialog
+            .call::<_, Value>(&mut tx, "action_confirm", ())
+            .await
+            .unwrap_err();
+        for figure in [expected, short, Decimal::from(-10_000)] {
+            assert!(
+                refused.message().contains(&figure.normalize().to_string()),
+                "{refused}"
+            );
+        }
+        dialog
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("note", Cell::Str("Wrong change given".into())),
+            )
+            .await
+            .unwrap();
+        dialog
+            .call::<_, Value>(&mut tx, "action_confirm", ())
+            .await
+            .unwrap();
+        assert_eq!(decimal(&s, &mut tx, "expected_cash").await, expected);
+        assert_eq!(decimal(&s, &mut tx, "counted_cash").await, short);
+        tx.rollback().await.unwrap();
+        drop(tx);
+        db.cleanup().await.unwrap();
+    });
+}
+
+#[test]
 fn opening_a_shift_compares_the_drawer_with_the_last_count() {
     use erp_orm::{RawVals, UserId};
     run(async {

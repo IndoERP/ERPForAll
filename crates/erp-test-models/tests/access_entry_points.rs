@@ -1454,8 +1454,8 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     ),
     (
         "point_of_sale/finance.rs::close",
-        3,
-        "Requires the cashier's assigned shift or a manager, locks the open shift and validates cash rounding and differences. Reads its receipt clearing accounts and posts the shift's configured journal/reconciliation before marking it closed.",
+        4,
+        "Requires the cashier's assigned shift or a manager, locks the open shift and validates cash rounding and differences. Adds up the cash of all its receipts, reads its receipt clearing accounts and posts the shift's configured journal/reconciliation before marking it closed.",
     ),
     (
         "point_of_sale/finance.rs::invoice",
@@ -1481,6 +1481,16 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "point_of_sale/operations.rs::last_count",
         1,
         "Reads one amount, the cash counted when the register's previous shift closed, for a caller who can read that register or a shift on it. That shift may belong to another cashier; nothing else of it is returned.",
+    ),
+    (
+        "point_of_sale/operations.rs::expected_cash_v1",
+        1,
+        "Requires a manager who can read the open shift in its company, then adds up its cash from all its receipts and movements. Only the sum is returned.",
+    ),
+    (
+        "point_of_sale/wizards.rs::_expected",
+        1,
+        "Runs only for a manager who can read the shift in its company, then adds up its cash from all its receipts and movements for the closing dialog. Only the sum is returned.",
     ),
     (
         "point_of_sale/operations.rs::action_cancel",

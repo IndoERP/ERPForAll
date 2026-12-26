@@ -242,6 +242,31 @@ async fn receivable(env: &Env, tx: &mut Transaction, invoice: i64) -> Result<Rec
         )
         .await
 }
+/// What the drawer must hold: the opening float, the cash kept from receipts and the cash movements.
+/// Pass the shift with full access, because a receipt that the caller may not see counts as well.
+pub(crate) async fn expected_cash(shift: &Records, tx: &mut Transaction) -> Result<Decimal> {
+    let id = shift.int()?;
+    let mut expected = amount(shift.cell(tx, "opening_cash").await?)?;
+    for (model, field, domain) in [
+        (
+            "pos.payment",
+            "net_amount",
+            Domain::field("order_id.settlement_session_id")?.eq(id)
+                & Domain::field("method_id.kind")?.eq("cash"),
+        ),
+        (
+            "pos.cash.event",
+            "amount",
+            Domain::field("session_id")?.eq(id),
+        ),
+    ] {
+        let rows = shift.env().records(model)?.search(tx, &domain).await?;
+        for value in rows.cells(tx, field).await? {
+            expected = add(expected, amount(value)?)?;
+        }
+    }
+    Ok(expected)
+}
 pub(crate) async fn close(
     s: &Records,
     tx: &mut Transaction,
@@ -271,7 +296,7 @@ pub(crate) async fn close(
     }
     let mut totals = Balances::new();
     let mut taxes = TaxAmounts::new();
-    let mut expected = amount(s.cell(tx, "opening_cash").await?)?;
+    let expected = expected_cash(&s.sudo(true), tx).await?;
     let receipts = svc
         .records("pos.order")?
         .search(
@@ -285,22 +310,13 @@ pub(crate) async fn close(
         let payment = r.related(tx, "payment_ids").await?;
         for p in payment.iter() {
             let m = p.related(tx, "method_id").await?;
-            let n = amount(p.cell(tx, "amount").await?)?;
             book(
                 &mut totals,
                 relation(m.cell(tx, "account_id").await?)?,
                 None,
                 None,
-                n,
+                amount(p.cell(tx, "net_amount").await?)?,
             )?;
-            if m.cell(tx, "kind").await? == Cell::Str("cash".into()) {
-                expected = add(expected, n)?;
-            }
-        }
-        let change = amount(r.cell(tx, "change").await?)?;
-        if !change.is_zero() {
-            book(&mut totals, cash_acc, None, None, -change)?;
-            expected = add(expected, -change)?;
         }
         if !r.cell(tx, "voucher_id").await?.is_null() {
             book(
@@ -356,7 +372,6 @@ pub(crate) async fn close(
     }
     for ev in s.related(tx, "cash_events").await?.iter() {
         let n = amount(ev.cell(tx, "amount").await?)?;
-        expected = add(expected, n)?;
         book(&mut totals, cash_acc, None, None, n)?;
         book(
             &mut totals,
@@ -372,13 +387,16 @@ pub(crate) async fn close(
     if diff.abs() > amount(cfg.cell(tx, "cash_tolerance").await?)? {
         if !env.su() && !tx.has_group(&env, "point_of_sale.group_manager").await? {
             return Err(Error::access(
-                "A supervisor must approve this cash difference.",
+                "The count differs from the expected cash by more than the register allows. Count again, or ask a Retail Manager to close the shift.",
             ));
         }
         if note.trim().is_empty() {
-            return Err(invalid(
-                "Enter the reason for approving this cash difference.",
-            ));
+            return Err(invalid(format!(
+                "Counted {}, expected {}: a difference of {}. Count again, or enter the reason for this difference as the closing note.",
+                counted.normalize(),
+                expected.normalize(),
+                diff.normalize()
+            )));
         }
     }
     book(&mut totals, cash_acc, None, None, diff)?;

@@ -125,6 +125,7 @@ async function openTestShift(options: {
       return options.cashMovement(new Headers(init?.headers).get("idempotency-key"));
     }
     if (path.endsWith("/pos.cash.event/search_read")) return ok([]);
+    if (path.endsWith("/pos.session/expected_cash_v1")) return ok("300000");
     if (path.endsWith("/pos.session/close_v1")) {
       expect(body["counted"]).toBe("290000");
       sessionState = "closed";
@@ -542,6 +543,26 @@ test("a float that differs from the last count opens only with the cashier's rea
     await shift.flush();
     expect(sent()).toMatchObject([{ ids: [31], counted: "200000", reason: "Taken to the bank" }]);
   } finally {
+    shift.handle.dispose();
+  }
+});
+
+test("only a manager sees the expected cash and the variance while counting", async () => {
+  for (const manager of [true, false]) {
+    const shift = await openTestShift({ alreadyOpen: true, manager });
+    shift.findBtn("Cash & Close").click();
+    await shift.flush();
+    const tiles = () => shift.host.querySelector(".pos-stat-tiles")!.textContent!;
+    const counted = shift.host.querySelector<HTMLInputElement>('input[placeholder="Counted cash"]')!;
+    counted.value = "290000";
+    counted.dispatchEvent(new Event("input"));
+    if (manager) {
+      expect(tiles()).toContain("Expected cashRp300,000");
+      expect(tiles()).toContain("Variance-Rp10,000");
+    } else {
+      expect(tiles()).not.toMatch(/Expected cash|Variance/);
+      expect(shift.fetcher.mock.calls.some(([url]) => String(url).endsWith("/pos.session/expected_cash_v1"))).toBe(false);
+    }
     shift.handle.dispose();
   }
 });
