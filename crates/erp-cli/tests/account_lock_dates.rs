@@ -6,7 +6,7 @@
 //! tax lock date binds taxed entries only; matched items and reconciliation rows cannot be changed
 //! through the ORM; unmatching is subject to the lock dates an administrator can lower (not the hard
 //! lock) and refuses a date without a fiscal period; the Reset to Draft flag of an entry; the count
-//! of documents still open in the closed months.
+//! of documents still open in the closed months; a new fiscal year end on existing periods.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -18,13 +18,14 @@
 mod accounting;
 
 use accounting::*;
+use erp_addon_account::fiscal::ensure_periods;
 use erp_addon_account::fiscal::status::{
     LockOutcome, PeriodSet, hard_lock_begin, hard_lock_complete, sync_lock_dates,
 };
 use erp_addon_account::locking::{LockField, LockPatch, change_lock_dates};
 use erp_data::impex::ImpexExt;
 use erp_sdk::prelude::*;
-use erp_sdk::{Command, ErrorKind, SUPERUSER_ID};
+use erp_sdk::{BeginOptions, Command, ErrorKind, SUPERUSER_ID};
 
 async fn try_write(record: &Records, tx: &mut Transaction, vals: RawVals) -> Result<()> {
     let record = record.clone();
@@ -1220,4 +1221,120 @@ async fn open_items_body() {
     );
     line.unlink(&mut tx).await.unwrap();
     change_lock_dates(&mut tx, company, &hard).await.unwrap();
+}
+
+/// The regular periods of the companies: company, first day, fiscal year, number, name, id and
+/// status.
+async fn period_rows(
+    tx: &mut Transaction,
+    companies: &[i64],
+) -> Vec<(i64, Date, i32, i32, String, i64, String)> {
+    tx.query(
+        "SELECT company_id::int8, date_from, fiscal_year, number, name, id::int8, status \
+         FROM account_fiscal_period WHERE company_id = ANY($1::int8[]) \
+         ORDER BY company_id, date_from",
+        &[&companies],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| {
+        (
+            r.get(0),
+            r.get(1),
+            r.get(2),
+            r.get(3),
+            r.get(4),
+            r.get(5),
+            r.get(6),
+        )
+    })
+    .collect()
+}
+
+#[test]
+fn a_new_fiscal_year_end_renumbers_the_existing_periods_or_is_refused() {
+    big_stack(year_end_body);
+}
+
+async fn year_end_body() {
+    let (_db, orm) = install().await;
+    let caller = || BeginOptions::new(SUPERUSER_ID);
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let company = main_company(&mut tx).await;
+    let branch = branch(&mut tx, company).await;
+    let unrelated = other_company(&mut tx, company).await;
+    // nothing to renumber yet: any year end is accepted
+    fiscal_year_end(&mut tx, company, 15, 6).await.unwrap();
+    fiscal_year_end(&mut tx, company, 31, 3).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    for id in [company, unrelated] {
+        ensure_periods(&orm, caller(), id, d(2024, 4, 1), d(2024, 12, 31))
+            .await
+            .unwrap();
+    }
+    let tree = [company, branch];
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    set_lock(
+        &mut tx,
+        company,
+        "fiscalyear_lock_date",
+        Some(d(2024, 4, 30)),
+    )
+    .await;
+    sync_lock_dates(&mut tx, company).await.unwrap();
+    let before = period_rows(&mut tx, &tree).await;
+    let others = period_rows(&mut tx, &[unrelated]).await;
+    assert_eq!(before.len(), 18);
+    assert_eq!(
+        (before[0].2, before[0].3, before[0].4.as_str()),
+        (2025, 1, "2024-25/01")
+    );
+    assert_eq!(before[0].6, "closed");
+
+    // the setting of a branch is not used, so it changes nothing
+    fiscal_year_end(&mut tx, branch, 31, 5).await.unwrap();
+    assert_eq!(period_rows(&mut tx, &tree).await, before);
+
+    fiscal_year_end(&mut tx, company, 31, 12).await.unwrap();
+    let after = period_rows(&mut tx, &tree).await;
+    assert_eq!(after.len(), before.len());
+    for (old, new) in before.iter().zip(&after) {
+        let month = i32::try_from(new.1.ymd().1).unwrap();
+        assert_eq!(
+            (new.2, new.3, new.4.clone()),
+            (2024, month, format!("2024/{month:02}"))
+        );
+        assert_eq!((old.0, old.1, old.5, &old.6), (new.0, new.1, new.5, &new.6));
+    }
+    assert_eq!(period_rows(&mut tx, &[unrelated]).await, others);
+
+    // a year end that would move the periods is refused and leaves the setting alone
+    let error = tx
+        .savepoint(async move |tx| fiscal_year_end(tx, company, 15, 12).await)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Validation);
+    assert!(
+        error.message().contains("2024-04-01") && error.message().contains("2024-12-31"),
+        "{}",
+        error.message()
+    );
+    assert_eq!(period_rows(&mut tx, &tree).await, after);
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    // with the old numbers, these months would find their places taken
+    ensure_periods(&orm, caller(), company, d(2024, 1, 1), d(2025, 9, 30))
+        .await
+        .unwrap();
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let rows = period_rows(&mut tx, &[company]).await;
+    let keys: Vec<_> = rows.iter().map(|r| (r.2, r.3)).collect();
+    let expected: Vec<_> = (1..=12)
+        .map(|n| (2024, n))
+        .chain((1..=9).map(|n| (2025, n)))
+        .collect();
+    assert_eq!(keys, expected);
 }

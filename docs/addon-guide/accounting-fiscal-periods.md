@@ -77,8 +77,10 @@ Company settings, block "Fiscal periods" of the Accounting settings page, read f
 | `account.fiscal_period_horizon_months` | 12 | 1 to 120 |
 
 Periods are one month long (ADR 0048 D3 R2). A fiscal year ending on the 15th has periods from the 16th to the 15th;
-a February end of 28 or 29 means the month end. Changing the fiscal year end after periods exist makes the next
-`ensure_periods` that would overlap them fail loudly.
+a February end of 28 or 29 means the month end. Changing the fiscal year end after periods exist gives them the fiscal
+years, numbers and names of the new calendar, in the root company and every branch; their ids, dates and statuses stay.
+The change is refused when an existing period would start or end on another day, so a company with calendar months can
+change to 31 March but not to the 15th, nor to 30 June, whose periods end on the 30th of each month.
 
 The day and the month are checked together on every settings write (the setting group `account.fiscal_year_end`):
 setting February while the day stays 31 is refused, naming both keys. A branch shows the block too but its values are

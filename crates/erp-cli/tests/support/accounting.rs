@@ -272,6 +272,46 @@ pub async fn periods(orm: &Orm, company: i64) {
     .unwrap();
 }
 
+/// Set the fiscal year end of `company` through the settings.
+pub async fn fiscal_year_end(
+    tx: &mut Transaction,
+    company: i64,
+    day: i64,
+    month: u32,
+) -> Result<()> {
+    use erp_addon_account::fiscal::settings::{LAST_DAY_SETTING, LAST_MONTH_SETTING};
+    use erp_addon_base::ir_config_setting::{read_values, write_values};
+    use erp_sdk::views::wire::{SettingsScope, WireId};
+
+    let env = tx.env().with_company(company).unwrap();
+    let scope = SettingsScope::Company {
+        company_id: WireId::try_from(u64::try_from(company).unwrap()).unwrap(),
+    };
+    let read = read_values(
+        &env,
+        tx,
+        scope.clone(),
+        vec![LAST_DAY_SETTING.into(), LAST_MONTH_SETTING.into()],
+    )
+    .await?;
+    let revision = erp_sdk::serde_json::to_value(read).unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    write_values(
+        &env,
+        tx,
+        scope,
+        revision,
+        vec![
+            (LAST_DAY_SETTING.into(), Value::Int(day)),
+            (LAST_MONTH_SETTING.into(), Value::str(month.to_string())),
+        ],
+    )
+    .await
+    .map(drop)
+}
+
 /// A journal with monthly numbers of four digits, written directly so its numbering is fixed.
 pub async fn journal(
     tx: &mut Transaction,

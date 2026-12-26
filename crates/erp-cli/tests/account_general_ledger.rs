@@ -50,7 +50,7 @@ async fn setup_with_calendar(june_close: bool) -> Fixture {
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
     let company = main_company(&mut tx).await;
     if june_close {
-        june_year_end(&mut tx, company).await;
+        fiscal_year_end(&mut tx, company, 30, 6).await.unwrap();
     }
     tx.commit().await.unwrap();
     if june_close {
@@ -540,41 +540,6 @@ async fn ledger_options(tx: &mut Transaction, f: &Fixture) -> Json {
         .await
         .unwrap()["options"]
         .clone()
-}
-
-async fn june_year_end(tx: &mut Transaction, company: i64) {
-    use erp_addon_account::fiscal::settings::{LAST_DAY_SETTING, LAST_MONTH_SETTING};
-    use erp_addon_base::ir_config_setting::{read_values, write_values};
-    use erp_sdk::views::wire::{SettingsScope, WireId};
-
-    let env = tx.env().with_company(company).unwrap();
-    let scope = SettingsScope::Company {
-        company_id: WireId::try_from(u64::try_from(company).unwrap()).unwrap(),
-    };
-    let read = read_values(
-        &env,
-        tx,
-        scope.clone(),
-        vec![LAST_DAY_SETTING.into(), LAST_MONTH_SETTING.into()],
-    )
-    .await
-    .unwrap();
-    let revision = serde_json::to_value(read).unwrap()["revision"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    write_values(
-        &env,
-        tx,
-        scope,
-        revision,
-        vec![
-            (LAST_DAY_SETTING.into(), Value::Int(30)),
-            (LAST_MONTH_SETTING.into(), Value::Str("6".into())),
-        ],
-    )
-    .await
-    .unwrap();
 }
 
 #[test]

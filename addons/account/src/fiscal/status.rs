@@ -239,6 +239,70 @@ async fn bump_serial(tx: &mut Transaction, root: i64) -> Result<()> {
         .await
 }
 
+/// Give the fiscal periods of a company tree the fiscal years, numbers and names of a new fiscal
+/// year end. Their ids, dates and statuses stay, so every existing period must be a period of the
+/// new calendar too.
+///
+/// # Errors
+///
+/// `Validation` when an existing period starts or ends on another day than in the new calendar.
+pub(crate) async fn renumber(
+    tx: &mut Transaction,
+    root: i64,
+    tree: &[i64],
+    year_end: super::calendar::FiscalYearEnd,
+) -> Result<()> {
+    // a period created at the same time waits for this row, or this write is retried and sees it
+    bump_serial(tx, root).await?;
+    let rows = tx
+        .query(
+            "SELECT DISTINCT date_from, date_to FROM account_fiscal_period \
+             WHERE company_id = ANY($1::int8[]) ORDER BY date_from, date_to",
+            &[&tree],
+        )
+        .await?;
+    let ranges = rows
+        .iter()
+        .map(|row| Ok((row.try_get(0).map_err(db)?, row.try_get(1).map_err(db)?)))
+        .collect::<Result<Vec<(Date, Date)>>>()?;
+    let (Some((first, _)), Some((_, last))) = (ranges.first(), ranges.last()) else {
+        return Ok(());
+    };
+    let (mut froms, mut years, mut numbers, mut names) = (vec![], vec![], vec![], vec![]);
+    for (from, to) in &ranges {
+        let period = year_end.period_of(*from)?;
+        if (period.date_from, period.date_to) != (*from, *to) {
+            return Err(Error::validation(format!(
+                "Fiscal periods from {first} to {last} already exist, and a fiscal year that ends \
+                 on day {} of month {} would start and end them on other days. Choose a fiscal \
+                 year end that keeps the periods as they are.",
+                year_end.day(),
+                year_end.month()
+            )));
+        }
+        froms.push(*from);
+        years.push(period.year());
+        numbers.push(period.number as i32); // 1..=12, exact
+        names.push(period.name());
+    }
+    // the unique key is checked row by row, so all rows leave the used years first
+    tx.execute(
+        "UPDATE account_fiscal_period SET fiscal_year = fiscal_year + 100000 \
+         WHERE company_id = ANY($1::int8[])",
+        &[&tree],
+    )
+    .await?;
+    tx.execute(
+        "UPDATE account_fiscal_period p SET fiscal_year = n.year, number = n.number, name = n.name \
+         FROM unnest($2::date[], $3::int4[], $4::int4[], $5::text[]) \
+           AS n(date_from, year, number, name) \
+         WHERE p.company_id = ANY($1::int8[]) AND p.date_from = n.date_from",
+        &[&tree, &froms, &years, &numbers, &names],
+    )
+    .await?;
+    tx.invalidate_model(super::PERIOD_MODEL, None).await
+}
+
 /// What [`sync_lock_dates`] changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncedPeriods {
