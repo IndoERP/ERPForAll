@@ -230,6 +230,55 @@ fn follower_projects_follow_the_current_partner_without_opening_other_threads() 
                 }
             }
         }
+        // A subtask stays open to the user when its parent is not: choosing a project proposes the
+        // customer of the project and does not fail on the parent.
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let hidden = create(&mut setup, "res.partner", named("Customer of the parent")).await;
+        let customer = create(&mut setup, "res.partner", named("Customer of the project")).await;
+        let subtask = create(
+            &mut setup,
+            "project.task",
+            named("Open subtask").set_cell("parent_id", Cell::Id(task)),
+        )
+        .await;
+        for (model, id, field, value) in [
+            ("project.task", subtask, "project_id", Cell::Null),
+            ("project.task", task, "partner_id", Cell::Id(hidden)),
+            (
+                "project.project",
+                seed.shared_project,
+                "partner_id",
+                Cell::Id(customer),
+            ),
+        ] {
+            records(&setup, model, id)
+                .write(&mut setup, RawVals::new().set_cell(field, value))
+                .await
+                .unwrap();
+        }
+        setup.commit().await.unwrap();
+        drop(setup);
+        let mut tx = begin(&orm, seed.project_user).await;
+        let proposed = records(&tx, "project.task", subtask)
+            .web_call(
+                &mut tx,
+                "onchange",
+                &erp_orm::ir_default::json_to_value(&json!({
+                    "values": {"project_id": seed.shared_project},
+                    "field_names": ["project_id"],
+                    "fields_spec": {"partner_id": {}},
+                })),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            erp_fields::convert::value_to_json(&proposed).unwrap()["value"]["partner_id"],
+            json!(customer)
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
         let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
         let tf = create(
             &mut setup,
