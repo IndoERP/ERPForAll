@@ -156,8 +156,15 @@ impl Office<'_> {
     }
 
     /// Add another PDF to a request or a template of the signing company.
-    pub async fn add_pdf(&self, user: i64, model: &str, owner: i64, name: &str) -> i64 {
-        let upload = stage_pdf(self.orm, self.company, user, ORIGINAL_PDF).await;
+    pub async fn add_pdf(
+        &self,
+        user: i64,
+        model: &str,
+        owner: i64,
+        name: &str,
+        bytes: &[u8],
+    ) -> i64 {
+        let upload = stage_pdf(self.orm, self.company, user, bytes).await;
         let mut tx = self.begin(user, &[self.company]).await;
         let records = tx.env().records(model).unwrap();
         let document = records
@@ -855,8 +862,15 @@ pub(super) async fn a_request_starts_again_as_a_copy(office: &Office<'_>) {
     let company = [office.company];
     let people = ["hana@example.invalid", "indra@example.invalid"];
     let request = office.draft("Supply contract", &people).await;
+    // An archive file cannot take a field, but it may go along to be read.
     office
-        .add_pdf(office.sender, "sign.request", request, "Price list.pdf")
+        .add_pdf(
+            office.sender,
+            "sign.request",
+            request,
+            "Price list.pdf",
+            ARCHIVE_PDF,
+        )
         .await;
     office
         .press(office.sender, &company, request, "action_send")
