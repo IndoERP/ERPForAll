@@ -308,6 +308,34 @@ impl Plant {
         tx.env().records("mrp.cost.charge")?.browse([id])
     }
 
+    /// One of the finished goods breaks.
+    async fn scrap(&self, tx: &mut Transaction, order: &Order) {
+        let bin: i64 = tx
+            .query(
+                "SELECT lot_stock_id FROM stock_warehouse WHERE id=$1",
+                &[&self.warehouse],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let broken = self.f.purpose(tx, "Broken goods").await;
+        let scrap = create(
+            tx,
+            "stock.scrap",
+            RawVals::new()
+                .set_cell("company_id", Cell::Id(self.f.company))
+                .set_cell("product_id", Cell::Id(order.product))
+                .set_cell("location_id", Cell::Id(bin))
+                .set_cell("scrap_location_id", Cell::Id(broken))
+                .set_cell("scrap_qty", Cell::Decimal(Decimal::ONE)),
+        )
+        .await;
+        scrap
+            .call::<_, ()>(tx, "action_validate", ())
+            .await
+            .unwrap();
+    }
+
     async fn wip_balance(&self, tx: &mut Transaction) -> Decimal {
         tx.flush().await.unwrap();
         tx.query(
@@ -445,6 +473,48 @@ fn a_second_manager_settles_a_short_order_and_the_order_closes() {
             .unwrap();
         assert_eq!(p.settle(&mut tx, &order).await, [200_000.into()]);
         assert_eq!(order.stock_value(&mut tx).await, 1_000_000.into());
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        order.close(&mut tx).await;
+    });
+}
+
+#[test]
+fn a_settlement_is_approved_after_the_finished_goods_moved_on() {
+    run(|| async {
+        let (_db, p, mut tx) = plant().await;
+        p.material(&mut tx, 20).await;
+        let order = p.order(&mut tx, "manual", 10).await;
+        order.consume(&mut tx, 20).await;
+        order.produce(&mut tx, 8).await;
+        order
+            .record
+            .call::<_, ()>(
+                &mut tx,
+                "action_close_short",
+                ("Two pumps failed the pressure test".to_owned(),),
+            )
+            .await
+            .unwrap();
+        let accountant = order.record.with_user(p.preparer);
+        step(&mut tx, &accountant, "action_mrp_settle").await;
+        step(&mut tx, &accountant, "action_submit_settlement").await;
+        let day = timezone(&mut tx, p.f.company, "Pacific/Kiritimati").await;
+        p.scrap(&mut tx, &order).await;
+        step(
+            &mut tx,
+            &order.record.with_user(p.manager),
+            "action_approve_settlement",
+        )
+        .await;
+        let settled = order
+            .documents(&mut tx, "production_settlement", "posted")
+            .await;
+        assert_eq!(
+            settled.cell(&mut tx, "date").await.unwrap(),
+            Cell::Date(day)
+        );
+        // Eight pumps cost 125,000 each, and one of them is gone.
+        assert_eq!(order.stock_value(&mut tx).await, 875_000.into());
         assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
         order.close(&mut tx).await;
     });
@@ -764,34 +834,9 @@ fn a_partly_posted_charge_is_finished_later_and_a_closed_order_takes_a_late_one(
         )
         .await;
 
-        // A pump breaks on the next day, so the second half can no longer post on its own date.
+        // A pump breaks on the next day, and the second half needs another amount and date.
         let day = timezone(&mut tx, p.f.company, "Pacific/Kiritimati").await;
-        let bin: i64 = tx
-            .query(
-                "SELECT lot_stock_id FROM stock_warehouse WHERE id=$1",
-                &[&p.warehouse],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
-        let broken = p.f.purpose(&mut tx, "Broken goods").await;
-        let scrap = create(
-            &mut tx,
-            "stock.scrap",
-            RawVals::new()
-                .set_cell("company_id", Cell::Id(p.f.company))
-                .set_cell("product_id", Cell::Id(order.product))
-                .set_cell("location_id", Cell::Id(bin))
-                .set_cell("scrap_location_id", Cell::Id(broken))
-                .set_cell("scrap_qty", Cell::Decimal(Decimal::ONE)),
-        )
-        .await;
-        scrap
-            .call::<_, ()>(&mut tx, "action_validate", ())
-            .await
-            .unwrap();
-        let late = refusal(&mut tx, &approver, "action_approve_allocations").await;
-        assert!(late.contains("Later inventory postings"), "{late}");
+        p.scrap(&mut tx, &order).await;
         let early = refusal(&mut tx, &charge, "action_reset").await;
         assert!(early.contains("Withdraw"), "{early}");
         step(&mut tx, &charge, "action_withdraw_allocations").await;
@@ -837,8 +882,12 @@ fn a_partly_posted_charge_is_finished_later_and_a_closed_order_takes_a_late_one(
         assert!(p.settle(&mut tx, &order).await.is_empty());
         order.close(&mut tx).await;
 
-        let bill = p.debit_wip(&mut tx, 300_000, day).await;
-        let charge = p.charge(&mut tx, &order, bill, 300_000, day).await.unwrap();
+        // The bill belongs to the day before. The goods moved since, so its approval day counts.
+        let bill = p.debit_wip(&mut tx, 300_000, p.f.today).await;
+        let charge = p
+            .charge(&mut tx, &order, bill, 300_000, p.f.today)
+            .await
+            .unwrap();
         for (user, action) in [
             (p.preparer, "action_allocate"),
             (p.preparer, "action_submit_allocations"),
@@ -846,6 +895,18 @@ fn a_partly_posted_charge_is_finished_later_and_a_closed_order_takes_a_late_one(
         ] {
             step(&mut tx, &charge.with_user(user), action).await;
         }
+        let shares = tx
+            .query(
+                "SELECT DISTINCT a.date,m.date FROM stock_cost_adjustment a
+                 JOIN account_move m ON m.id=a.account_move_id
+                 WHERE a.mrp_charge_id=$1 AND a.state='posted'",
+                &[&charge.int().unwrap()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(shares.len(), 1);
+        assert_eq!(shares[0].get::<_, Date>(0), day);
+        assert_eq!(shares[0].get::<_, Date>(1), day);
         assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
         assert_eq!(order.stock_value(&mut tx).await, 2_070_000.into());
         assert_eq!(
