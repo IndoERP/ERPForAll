@@ -1168,7 +1168,10 @@ async fn unavailable_match() {
     .await;
     let orm = policy_orm(&db, &installed).await;
     let mut tx = begin(&orm, b.accountant).await;
-    let bill = tx.env().records("account.move").unwrap()
+    let bill = tx
+        .env()
+        .records("account.move")
+        .unwrap()
         .create(&mut tx, vec![document(&b, "in_invoice", 100)])
         .await
         .unwrap();

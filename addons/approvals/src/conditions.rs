@@ -65,7 +65,9 @@ fn compare(model: &str, term: &Json, facts: Option<&Json>) -> Result<bool> {
                 Some("review") => Ok("review"),
                 Some("unavailable") => Ok("unavailable"),
                 Some("not_applicable") => Ok("not_applicable"),
-                _ => Err(Error::validation("Select a supported purchase match status.")),
+                _ => Err(Error::validation(
+                    "Select a supported purchase match status.",
+                )),
             };
             status(actual)?.cmp(status(value)?)
         }

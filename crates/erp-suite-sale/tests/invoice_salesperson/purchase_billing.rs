@@ -311,15 +311,26 @@ fn posting_routes_unmatched_purchases_to_one_review_and_posts_matched_bills_dire
         drop(seed);
 
         let orm = policy_orm(&f.db, &f.installed).await;
-        let mut tx = erp_testkit::begin_audited_fixture(&orm, UserId::new(f.clerk).unwrap()).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, UserId::new(f.clerk).unwrap())
+            .await
+            .unwrap();
         let bills = env_of(&tx, f.company).records("account.move").unwrap();
         let matched = bills.browse([normal]).unwrap();
         assert_eq!(
-            matched.cell(&mut tx, "purchase_match_status").await.unwrap(),
+            matched
+                .cell(&mut tx, "purchase_match_status")
+                .await
+                .unwrap(),
             text("Matched")
         );
-        matched.call::<_, ()>(&mut tx, "action_post", ()).await.unwrap();
-        assert_eq!(matched.cell(&mut tx, "state").await.unwrap(), text("posted"));
+        matched
+            .call::<_, ()>(&mut tx, "action_post", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            matched.cell(&mut tx, "state").await.unwrap(),
+            text("posted")
+        );
 
         let bill = bills.browse([exception]).unwrap();
         bill.related(&mut tx, "invoice_line_ids")
@@ -336,29 +347,46 @@ fn posting_routes_unmatched_purchases_to_one_review_and_posts_matched_bills_dire
             text("Review purchase items")
         );
         for _ in 0..2 {
-            bill.call::<_, ()>(&mut tx, "action_post", ()).await.unwrap();
+            bill.call::<_, ()>(&mut tx, "action_post", ())
+                .await
+                .unwrap();
             assert_eq!(bill.cell(&mut tx, "state").await.unwrap(), text("draft"));
         }
-        let requests = tx.query(
-            "SELECT document_id,state FROM ir_approval_request
+        let requests = tx
+            .query(
+                "SELECT document_id,state FROM ir_approval_request
              WHERE target_model='account.move' AND document_id IN ($1,$2)",
-            &[&normal, &exception],
-        ).await.unwrap();
+                &[&normal, &exception],
+            )
+            .await
+            .unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].get::<_, i64>(0), exception);
         assert_eq!(requests[0].get::<_, &str>(1), "pending");
         tx.commit().await.unwrap();
         drop(tx);
 
-        let mut tx = erp_testkit::begin_audited_fixture(&orm, UserId::new(manager).unwrap()).await.unwrap();
-        let doc = env_of(&tx, f.company).records("account.move").unwrap().browse([exception]).unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, UserId::new(manager).unwrap())
+            .await
+            .unwrap();
+        let doc = env_of(&tx, f.company)
+            .records("account.move")
+            .unwrap()
+            .browse([exception])
+            .unwrap();
         erp_addon_approvals::documents::decide(&mut tx, &doc, true, "Verified with the vendor")
             .await
             .unwrap();
         tx.commit().await.unwrap();
         drop(tx);
-        let mut tx = erp_testkit::begin_audited_fixture(&orm, UserId::new(f.clerk).unwrap()).await.unwrap();
-        let doc = env_of(&tx, f.company).records("account.move").unwrap().browse([exception]).unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, UserId::new(f.clerk).unwrap())
+            .await
+            .unwrap();
+        let doc = env_of(&tx, f.company)
+            .records("account.move")
+            .unwrap()
+            .browse([exception])
+            .unwrap();
         doc.call::<_, ()>(&mut tx, "action_post", ()).await.unwrap();
         assert_eq!(doc.cell(&mut tx, "state").await.unwrap(), text("posted"));
         tx.commit().await.unwrap();

@@ -1279,8 +1279,8 @@ fn a_supplier_return_after_put_away_takes_stock_from_storage() {
         let (db, orm, buyer) = installed().await;
         let fx = fixture(&orm).await;
         two_steps(&orm, &fx).await;
-        let scope=Context::new().with_company_id(fx.company);
-        let mut tx=orm.begin_with(buyer,scope.clone()).await.unwrap();
+        let scope = Context::new().with_company_id(fx.company);
+        let mut tx = orm.begin_with(buyer, scope.clone()).await.unwrap();
         let (line, receipt) = confirm_order(&mut tx, &fx, 10).await;
         receive(&mut tx, &receipt, 10).await;
         let put_away: i64 = tx
@@ -1291,22 +1291,37 @@ fn a_supplier_return_after_put_away_takes_stock_from_storage() {
             .await
             .unwrap()[0]
             .get(0);
-        let receipt_id=receipt.int().unwrap();
-        let line_id=line.int().unwrap();
+        let receipt_id = receipt.int().unwrap();
+        let line_id = line.int().unwrap();
         tx.commit().await.unwrap();
         drop(tx);
 
         // Receiving, putting away and returning are distinct stock operations.
-        let mut tx=orm.begin_with(buyer,scope.clone()).await.unwrap();
-        let stored = tx.env().records("stock.picking").unwrap().browse([put_away]).unwrap();
+        let mut tx = orm.begin_with(buyer, scope.clone()).await.unwrap();
+        let stored = tx
+            .env()
+            .records("stock.picking")
+            .unwrap()
+            .browse([put_away])
+            .unwrap();
         finish(&mut tx, &stored).await;
-        let location=stored.cell(&mut tx, "location_dest_id").await.unwrap();
+        let location = stored.cell(&mut tx, "location_dest_id").await.unwrap();
         tx.commit().await.unwrap();
         drop(tx);
 
-        let mut tx=orm.begin_with(buyer,scope).await.unwrap();
-        let receipt=tx.env().records("stock.picking").unwrap().browse([receipt_id]).unwrap();
-        let line=tx.env().records("purchase.order.line").unwrap().browse([line_id]).unwrap();
+        let mut tx = orm.begin_with(buyer, scope).await.unwrap();
+        let receipt = tx
+            .env()
+            .records("stock.picking")
+            .unwrap()
+            .browse([receipt_id])
+            .unwrap();
+        let line = tx
+            .env()
+            .records("purchase.order.line")
+            .unwrap()
+            .browse([line_id])
+            .unwrap();
         let (returned, moves) = reverse(&mut tx, &receipt, "action_return").await;
         assert_eq!(
             returned.cell(&mut tx, "location_id").await.unwrap(),

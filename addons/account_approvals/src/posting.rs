@@ -217,7 +217,10 @@ async fn review(
     {
         // The receipt or another bill may change between submission and
         // posting, even when the journal items themselves stay the same.
-        let status = match source.call::<(), Option<bool>>(tx, "_purchase_match_for_approval", ()).await? {
+        let status = match source
+            .call::<(), Option<bool>>(tx, "_purchase_match_for_approval", ())
+            .await?
+        {
             Some(true) => "matched",
             Some(false) => "review",
             None => "unavailable",

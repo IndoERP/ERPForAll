@@ -595,14 +595,23 @@ fn prepare_period_closes_only_for_missing_periodic_pools() {
         assert!(fiscal_close(&mut tx, b.f.company, end).await.is_err());
         // Simulate month-end for the preparation action only. Posting checks
         // the complete company calendar against its configured fiscal year.
-        let row=tx.query(
-            "SELECT id,date_to FROM account_fiscal_period
+        let row = tx
+            .query(
+                "SELECT id,date_to FROM account_fiscal_period
              WHERE company_id=$1 AND kind='regular' AND $2 BETWEEN date_from AND date_to",
-            &[&b.f.company,&end],
-        ).await.unwrap().remove(0);
-        let period:i64=row.get(0);
-        let month_end:Date=row.get(1);
-        tx.execute("UPDATE account_fiscal_period SET date_to=$2 WHERE id=$1",&[&period,&end]).await.unwrap();
+                &[&b.f.company, &end],
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        let period: i64 = row.get(0);
+        let month_end: Date = row.get(1);
+        tx.execute(
+            "UPDATE account_fiscal_period SET date_to=$2 WHERE id=$1",
+            &[&period, &end],
+        )
+        .await
+        .unwrap();
         tx.invalidate_all().await.unwrap();
         for _ in 0..2 {
             selected(
@@ -613,22 +622,32 @@ fn prepare_period_closes_only_for_missing_periodic_pools() {
             )
             .await;
         }
-        tx.execute("UPDATE account_fiscal_period SET date_to=$2 WHERE id=$1",&[&period,&month_end]).await.unwrap();
+        tx.execute(
+            "UPDATE account_fiscal_period SET date_to=$2 WHERE id=$1",
+            &[&period, &month_end],
+        )
+        .await
+        .unwrap();
         tx.invalidate_all().await.unwrap();
         let drafts=tx.query("SELECT id,product_id FROM stock_cost_adjustment WHERE kind='period_close' AND date=$1 AND state='draft' ORDER BY product_id",&[&end]).await.unwrap();
         assert_eq!(drafts.len(), 2);
         assert_eq!(drafts[0].get::<_, i64>(1), products[0]);
         assert_eq!(drafts[1].get::<_, i64>(1), products[1]);
         let ids = [drafts[0].get(0), drafts[1].get(0)];
-        for action in ["action_submit_inventory","action_approve_inventory"] {
-            if action=="action_approve_inventory" {
-                b.hand_over(&mut tx,b.reviewer).await;
+        for action in ["action_submit_inventory", "action_approve_inventory"] {
+            if action == "action_approve_inventory" {
+                b.hand_over(&mut tx, b.reviewer).await;
             }
-            let Value::Json(result)=selected(&mut tx,action,"stock.cost.adjustment",&ids).await else {
+            let Value::Json(result) =
+                selected(&mut tx, action, "stock.cost.adjustment", &ids).await
+            else {
                 panic!("Expected an inventory review summary")
             };
-            let message=result["params"]["message"].as_str().unwrap();
-            assert!(message.contains("Processed 2. Failed 0."),"{action}: {message}");
+            let message = result["params"]["message"].as_str().unwrap();
+            assert!(
+                message.contains("Processed 2. Failed 0."),
+                "{action}: {message}"
+            );
         }
         fiscal_close(&mut tx, b.f.company, end).await.unwrap();
     });
