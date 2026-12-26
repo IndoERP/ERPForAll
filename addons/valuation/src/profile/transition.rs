@@ -304,7 +304,7 @@ struct Carry {
     account: i64,
     currency: i64,
 }
-pub(super) fn supported_pair(from: &str, to: &str) -> bool {
+pub(crate) fn supported_pair(from: &str, to: &str) -> bool {
     matches!(
         (from, to),
         ("average", "periodic_average") | ("periodic_average", "average")

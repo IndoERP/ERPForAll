@@ -20,6 +20,52 @@ pub(super) struct Balance {
     pub asset: Option<i64>,
 }
 
+const KEEP: &str = "Restore its category, or ask an accounting manager for a posting rule of the product that keeps the present account and method.";
+
+/// The stock on hand has another cost method than the configuration of its product.
+pub(crate) async fn changed_method(
+    tx: &mut Transaction,
+    product: i64,
+    held: &str,
+    now: &str,
+) -> Result<Error> {
+    let rows = tx.query("SELECT t.name->>'en_US' FROM product_product p JOIN product_template t ON t.id=p.product_tmpl_id WHERE p.id=$1",&[&product]).await?;
+    let name: &str = rows
+        .first()
+        .ok_or_else(|| Error::missing("This product no longer exists."))?
+        .try_get(0)
+        .map_err(decode)?;
+    let next = if crate::profile::supported_pair(held, now) {
+        "Carry its balance over in Cost Method Transitions first."
+    } else {
+        KEEP
+    };
+    let [held, now] = [held, now].map(|method| method.replace('_', " "));
+    Ok(Error::validation(format!(
+        "The stock on hand of {name} is valued with the {held} method, but its category or posting rule now sets the {now} method. {next}"
+    )))
+}
+
+/// The stock on hand is kept on another account than the configuration of its product names.
+pub(crate) async fn changed_account(
+    tx: &mut Transaction,
+    product: i64,
+    held: Option<i64>,
+    now: i64,
+) -> Result<Error> {
+    let rows = tx.query("SELECT t.name->>'en_US',held.name->>'en_US',present.name->>'en_US' FROM product_product p JOIN product_template t ON t.id=p.product_tmpl_id JOIN account_account held ON held.id=$2 JOIN account_account present ON present.id=$3 WHERE p.id=$1",&[&product,&held,&now]).await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| Error::missing("The product or its stock account no longer exists."))?;
+    let name = |index: usize| row.try_get::<_, &str>(index).map_err(decode);
+    Ok(Error::validation(format!(
+        "The stock on hand of {} is kept on account {}, but its category or posting rule now sets account {}. {KEEP}",
+        name(0)?,
+        name(1)?,
+        name(2)?
+    )))
+}
+
 impl Balance {
     /// What the units on hand cost. A late period close can leave a negative difference with a
     /// periodic average until the next close takes it up; the goods leave at no cost until then.
@@ -71,9 +117,7 @@ impl Unit {
             asset: r.try_get(4).map_err(decode)?,
         };
         if old != method && !balance.is_empty() {
-            return Err(Error::validation(
-                "A valuation unit with opening stock must be reconciled before changing its cost method.",
-            ));
+            return Err(changed_method(tx, self.product, &old, method).await?);
         }
         Ok(balance)
     }
@@ -211,9 +255,7 @@ impl Posting<'_> {
         let u = self.unit;
         let s = self.source;
         if !prior.is_empty() && prior.asset != Some(self.asset) {
-            return Err(Error::validation(
-                "This valuation unit already holds stock in a different control account. Reclassify or clear its balance before changing the mapping.",
-            ));
+            return Err(changed_account(tx, u.product, prior.asset, self.asset).await?);
         }
         let qty = prior
             .qty

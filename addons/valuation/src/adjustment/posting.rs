@@ -234,13 +234,15 @@ pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<(
             }
             let qty: Decimal = r.try_get(0).map_err(db)?;
             let value: Decimal = r.try_get(1).map_err(db)?;
-            if !(qty.is_zero() && value.is_zero())
-                && (r.try_get::<_, &str>(3).map_err(db)? != p.method
-                    || r.try_get::<_, Option<i64>>(4).map_err(db)? != Some(p.asset_id))
-            {
-                return Err(Error::validation(
-                    "Reconcile the existing inventory method and control account before approving a cost adjustment.",
-                ));
+            if !(qty.is_zero() && value.is_zero()) {
+                let method: &str = r.try_get(3).map_err(db)?;
+                let asset: Option<i64> = r.try_get(4).map_err(db)?;
+                if method != p.method {
+                    return Err(ledger::changed_method(tx, d.product, method, &p.method).await?);
+                }
+                if asset != Some(p.asset_id) {
+                    return Err(ledger::changed_account(tx, d.product, asset, p.asset_id).await?);
+                }
             }
             (qty, value)
         }
