@@ -8,7 +8,7 @@ kind: "tutorial"
 module: "sale"
 version: "next"
 lang: "id"
-source_hash: "8268a1d72fbf26d9b35da713a63a29704c1a9d06070da2b8b3fc2e373b4a2a31"
+source_hash: "1ed5166185f8b723f19154d3f1554e2c29a2aed5f8aab1930837d6d446698147"
 models: []
 rpc: []
 spec_ids: []
@@ -104,6 +104,8 @@ Misalkan pelanggan mengembalikan `1` meja (`$427.50`) setelah pengiriman dan pel
    * Buka faktur terposting `INV/2026/00026` lalu klik **Credit Note**.
    * Pilih pengembalian sebagian, masukkan alasan retur, sesuaikan kuantitas Nota Kredit menjadi **`1`** unit (`$427.50`), lalu klik **Confirm** untuk memposting **`RINV/2026/00004`**.
    * Catat pembayaran pengembalian dana (atau simpan sebagai kredit untuk memotong faktur pelanggan berikutnya).
+
+Status pesanan tetap **Fully Invoiced**. Jika penagihan mengikuti jumlah yang dipesan, retur fisik saja tidak menerbitkan nota kredit. Setelah nota kredit untuk unit yang dikembalikan diterbitkan, unit tersebut tidak ikut ditagih pada faktur berikutnya. Unit itu baru dapat ditagih kembali setelah barang pengganti dikirim.
 
 <a id="full-cycle-audit-table"></a>
 ## Ringkasan Rantai Dokumen dan Dampak Stok/Keuangan
