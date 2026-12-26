@@ -763,6 +763,15 @@ async fn another_unit_brings_its_own_price() {
         .await
         .unwrap()[0]
         .get(0);
+    tx.execute(
+        "UPDATE uom_uom
+            SET parent_path = CASE WHEN id = $3 THEN $1::int8::text || '/' ELSE '' END
+                              || id::text || '/'
+          WHERE id IN ($1, $2, $3)",
+        &[&bottle, &kilogram, &carton],
+    )
+    .await
+    .unwrap();
     let (_, water) = variant(&mut tx, drinks).await;
     let (_, unpriced) = variant(&mut tx, drinks).await;
     tx.execute(
