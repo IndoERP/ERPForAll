@@ -392,3 +392,114 @@ async fn more_goods_than_one_bin_holds_are_planned_first_and_split_at_the_door()
         .collect();
     assert_eq!(done, vec![(dec("20"), bins[2]), (dec("30"), bins[3])]);
 }
+
+/// Return everything of the done transfer `picking`: the new transfer and its only move.
+async fn returned(f: &Fixture, tx: &mut Transaction, picking: i64) -> (i64, i64) {
+    let source = f
+        .env(tx)
+        .records("stock.picking")
+        .unwrap()
+        .browse([picking])
+        .unwrap();
+    source
+        .call::<(), Value>(tx, "action_return", ())
+        .await
+        .unwrap();
+    tx.flush().await.unwrap();
+    let row = tx
+        .query(
+            "SELECT p.id, m.id FROM stock_picking p JOIN stock_move m ON m.picking_id = p.id \
+             WHERE p.return_id = $1",
+            &[&picking],
+        )
+        .await
+        .unwrap()
+        .remove(0);
+    let back = row.get(0);
+    f.call(tx, back, "action_return_all").await.unwrap();
+    (back, row.get(1))
+}
+
+#[tokio::test]
+async fn returned_goods_go_back_to_the_owner_they_left() {
+    let f = fixture().await;
+    let mut tx = f.h.begin().await.unwrap();
+    let mut owners = Vec::new();
+    for name in ["Consignor X", "Consignor Y"] {
+        owners.push(
+            create(
+                &mut tx,
+                "res.partner",
+                RawVals::new().set_cell("name", text(name)),
+            )
+            .await,
+        );
+    }
+    let [x, y] = owners[..] else { unreachable!() };
+    let stock = async |tx: &mut Transaction, product: i64, owner: i64, qty: &str| {
+        let key = QuantKey::new(f.company, product, f.l).owner_id(Some(owner));
+        apply_quant_changes(tx, &[QuantChange::new(key, dec(qty), Decimal::ZERO)])
+            .await
+            .unwrap();
+    };
+
+    // the delivery names no owner and takes consigned goods; a draft and a confirmed return
+    stock(&mut tx, f.p, x, "10").await;
+    for steps in [
+        vec!["button_validate"],
+        vec!["action_confirm", "action_assign", "button_validate"],
+    ] {
+        let (delivery, _) = f.ready_delivery(&mut tx, f.p, "4").await;
+        f.validate(&mut tx, delivery).await.unwrap();
+        assert_eq!(on_hand(&mut tx, f.p, f.l, Some(x)).await, dec("6"));
+        let (back, _) = returned(&f, &mut tx, delivery).await;
+        for step in steps {
+            f.call(&mut tx, back, step).await.unwrap();
+        }
+        assert_eq!(on_hand(&mut tx, f.p, f.l, Some(x)).await, dec("10"));
+        assert_eq!(on_hand(&mut tx, f.p, f.l, None).await, Decimal::ZERO);
+    }
+
+    // goods of two owners: only a person knows whose pieces came back
+    let mixed = product(&mut tx, f.company, "Mixed", true).await;
+    stock(&mut tx, mixed, x, "2").await;
+    stock(&mut tx, mixed, y, "2").await;
+    let (delivery, _) = f.ready_delivery(&mut tx, mixed, "4").await;
+    f.validate(&mut tx, delivery).await.unwrap();
+    let (back, movement) = returned(&f, &mut tx, delivery).await;
+    let error = f.validate(&mut tx, back).await.unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("The owners of the returned Mixed do not match the original transfer."),
+        "{error}"
+    );
+    f.confirm_and_assign(&mut tx, back).await;
+    let open = tx
+        .query(
+            "SELECT id FROM stock_move_line WHERE move_id = $1",
+            &[&movement],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect::<Vec<i64>>();
+    f.unlink_as(&mut tx, "stock.move.line", &open)
+        .await
+        .unwrap();
+    f.add_lines(
+        &mut tx,
+        vec![
+            line(movement, "2").set_cell("owner_id", Cell::Id(x)),
+            line(movement, "2").set_cell("owner_id", Cell::Id(y)),
+        ],
+    )
+    .await
+    .unwrap();
+    f.validate(&mut tx, back).await.unwrap();
+    for (owner, quantity) in [(Some(x), "2"), (Some(y), "2"), (None, "0")] {
+        assert_eq!(on_hand(&mut tx, mixed, f.l, owner).await, dec(quantity));
+    }
+    tx.rollback().await.unwrap();
+}

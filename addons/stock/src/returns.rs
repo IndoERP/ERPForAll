@@ -423,15 +423,17 @@ pub(crate) async fn guard_completion(
     let exceeded = tx
         .query(
             "WITH proposed AS (
-             SELECT m.origin_returned_move_id AS origin, l.lot_id, SUM(l.quantity_product_uom) AS qty,
-                    GROUPING(l.lot_id) AS all_lots
+             SELECT m.origin_returned_move_id AS origin, l.lot_id, l.owner_id,
+                    SUM(l.quantity_product_uom) AS qty,
+                    GROUPING(l.lot_id) AS all_lots, GROUPING(l.owner_id) AS all_owners
                FROM stock_move_line l JOIN stock_move m ON m.id=l.move_id
                JOIN stock_picking p ON p.id=m.picking_id
               WHERE l.id=ANY($1) AND p.return_id IS NOT NULL AND m.origin_returned_move_id IS NOT NULL
                 AND m.is_scrap IS NOT TRUE
-              GROUP BY GROUPING SETS ((m.origin_returned_move_id), (m.origin_returned_move_id, l.lot_id))
+              GROUP BY GROUPING SETS ((m.origin_returned_move_id), (m.origin_returned_move_id, l.lot_id),
+                                      (m.origin_returned_move_id, l.lot_id, l.owner_id))
          )
-         SELECT pr.all_lots FROM proposed pr JOIN stock_move src ON src.id=pr.origin
+         SELECT pr.all_lots, pr.all_owners, src.product_id FROM proposed pr JOIN stock_move src ON src.id=pr.origin
           WHERE pr.qty + COALESCE((
                 SELECT SUM(l.quantity_product_uom) FROM stock_move m
                   JOIN stock_picking p ON p.id=m.picking_id AND p.return_id=src.picking_id
@@ -439,17 +441,34 @@ pub(crate) async fn guard_completion(
                  WHERE m.origin_returned_move_id=src.id AND m.company_id=src.company_id
                    AND m.product_id=src.product_id AND m.state='done' AND m.is_scrap IS NOT TRUE
                    AND (pr.all_lots=1 OR l.lot_id IS NOT DISTINCT FROM pr.lot_id)
+                   AND (pr.all_owners=1 OR l.owner_id IS NOT DISTINCT FROM pr.owner_id)
           ),0) > COALESCE((
                 SELECT SUM(l.quantity_product_uom) FROM stock_move_line l
                  WHERE l.move_id=src.id AND l.membership='done'
                    AND (pr.all_lots=1 OR l.lot_id IS NOT DISTINCT FROM pr.lot_id)
+                   AND (pr.all_owners=1 OR l.owner_id IS NOT DISTINCT FROM pr.owner_id)
           ),0)
-          ORDER BY pr.all_lots DESC LIMIT 1",
+          ORDER BY pr.all_lots DESC, pr.all_owners DESC LIMIT 1",
             &[&lines],
         )
         .await?;
     if let Some(row) = exceeded.first() {
         let all_lots: i32 = row.try_get(0).map_err(decode)?;
+        let all_owners: i32 = row.try_get(1).map_err(decode)?;
+        if all_owners == 0 {
+            let product = records
+                .env()
+                .records("product.product")?
+                .browse([row.try_get::<_, i64>(2).map_err(decode)?])?
+                .cell(tx, "display_name")
+                .await?;
+            let Cell::Str(product) = product else {
+                return Err(Error::internal("A returned product has no display name."));
+            };
+            return Err(Error::validation(format!(
+                "The owners of the returned {product} do not match the original transfer. Confirm the return if it is still a draft. Then enter one line for each owner in Detailed Operations, and leave From Owner empty for your own goods."
+            )));
+        }
         return Err(Error::validation(if all_lots == 1 {
             EXCESS
         } else {

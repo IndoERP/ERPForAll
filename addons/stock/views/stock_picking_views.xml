@@ -209,6 +209,7 @@
         <field name="lot_name" groups="stock.group_production_lot" feature_group="stock.group_production_lot"/>
         <field name="package_id" groups="stock.group_tracking_lot" feature_group="stock.group_tracking_lot"/>
         <field name="result_package_id" groups="stock.group_tracking_lot" feature_group="stock.group_tracking_lot"/>
+        <field name="owner_id" groups="stock.group_tracking_owner" feature_group="stock.group_tracking_owner"/>
         <field name="quantity"/>
         <field name="uom_id" string="Unit"/>
       </list>
@@ -238,6 +239,7 @@
               <field name="location_dest_id"/>
               <field name="package_id" groups="stock.group_tracking_lot" feature_group="stock.group_tracking_lot"/>
               <field name="result_package_id" groups="stock.group_tracking_lot" feature_group="stock.group_tracking_lot"/>
+              <field name="owner_id" groups="stock.group_tracking_owner" feature_group="stock.group_tracking_owner"/>
             </group>
           </group>
         </sheet>
