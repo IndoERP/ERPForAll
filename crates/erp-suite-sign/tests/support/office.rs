@@ -632,6 +632,142 @@ pub(super) async fn a_busy_mail_server_is_asked_less_often(office: &Office<'_>) 
     );
 }
 
+/// A PDF that was added by mistake can be taken out again, with its file and its fields.
+pub(super) async fn a_wrong_pdf_leaves_a_draft_and_a_template(office: &Office<'_>) {
+    let address = "gani@example.invalid";
+    let request = office.draft("Wrong attachment", &[address]).await;
+    let other = office.draft("Other request", &[address]).await;
+    let kept: i64 = row!(
+        office,
+        "SELECT id::bigint FROM sign_document WHERE request_id=$1",
+        request
+    )
+    .get(0);
+    let wrong = office
+        .add_pdf(
+            office.sender,
+            "sign.request",
+            request,
+            "Internal margin.pdf",
+        )
+        .await;
+    let file: i64 = row!(
+        office,
+        "SELECT source_attachment_id::bigint FROM sign_document WHERE id=$1",
+        wrong
+    )
+    .get(0);
+    let remove = async |model: &str, user: i64, owner: i64, document: i64| {
+        let mut tx = office.begin(user, &[office.company]).await;
+        let records = tx.env().records(model).unwrap().browse([owner]).unwrap();
+        let done: Result<()> = records
+            .call(&mut tx, "erp_remove_document", (document,))
+            .await;
+        match done {
+            Ok(()) => tx.commit().await,
+            Err(error) => {
+                tx.rollback().await.unwrap();
+                Err(error)
+            }
+        }
+    };
+    for (user, owner, kind) in [
+        (office.sender, other, ErrorKind::Access),
+        (office.clerk, request, ErrorKind::Access),
+    ] {
+        let error = remove("sign.request", user, owner, wrong)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), kind);
+    }
+    remove("sign.request", office.sender, request, wrong)
+        .await
+        .unwrap();
+    let left = row!(
+        office,
+        "SELECT (SELECT array_agg(id::bigint) FROM sign_document WHERE request_id=$1),
+                (SELECT count(*) FROM ir_attachment WHERE id=$2)",
+        request,
+        file
+    );
+    assert_eq!(left.get::<_, Vec<i64>>(0), [kept]);
+    assert_eq!(left.get::<_, i64>(1), 0);
+    let error = remove("sign.request", office.sender, request, kept)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Add the right one first"));
+    let second = office
+        .add_pdf(office.sender, "sign.request", request, "Appendix.pdf")
+        .await;
+    office
+        .press(office.sender, &[office.company], request, "action_send")
+        .await
+        .unwrap();
+    let error = remove("sign.request", office.sender, request, second)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Validation);
+
+    // A template changes for the requests that are made from it later.
+    let mut tx = office.begin(office.admin, &[office.company]).await;
+    let template = tx
+        .env()
+        .records("sign.template")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", Cell::Str("Standard contract".into()))
+                    .set_cell("company_id", Cell::Id(office.company)),
+            ],
+        )
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let contract = office
+        .add_pdf(office.admin, "sign.template", template, "Contract.pdf")
+        .await;
+    let old = office
+        .add_pdf(office.admin, "sign.template", template, "Terms 2025.pdf")
+        .await;
+    let mut tx = office.begin(office.admin, &[office.company]).await;
+    let records = tx.env().records("sign.template").unwrap();
+    let records = records.browse([template]).unwrap();
+    let _: () = records
+        .call(&mut tx, "erp_set_fields", (contract, fields(1)))
+        .await
+        .unwrap();
+    let prepared: Cellular = records.call(&mut tx, "action_prepare", ()).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let Cellular::Json(prepared) = prepared else {
+        panic!("expected the request form")
+    };
+    remove("sign.template", office.admin, template, old)
+        .await
+        .unwrap();
+    let copy = office
+        .duplicate(office.admin, "sign.template", template)
+        .await
+        .unwrap();
+    let files = row!(
+        office,
+        "SELECT (SELECT count(*) FROM sign_document WHERE template_id=$1),
+                (SELECT count(*) FROM sign_document WHERE request_id=$2),
+                (SELECT array_agg(name::text) FROM sign_document
+                 WHERE template_id=$3 AND jsonb_array_length(fields::jsonb)=2)",
+        template,
+        prepared["res_id"].as_i64().unwrap(),
+        copy
+    );
+    assert_eq!((files.get::<_, i64>(0), files.get::<_, i64>(1)), (1, 2));
+    assert_eq!(files.get::<_, Vec<String>>(2), ["Contract.pdf"]);
+}
+
 /// Duplicate gives a draft with the same files, fields and recipients, new secrets and no history.
 pub(super) async fn a_request_starts_again_as_a_copy(office: &Office<'_>) {
     let company = [office.company];

@@ -719,7 +719,7 @@ async fn send_request(tx: &mut Transaction, req: &Request, actor: i64) -> Result
         let file = attachments::describe(tx, doc.attachment_id).await?;
         if file.sha256 != doc.source_sha256 || file.mimetype != "application/pdf" {
             return Err(Error::validation(
-                "An original attachment changed after it was added. Replace the PDF before sending.",
+                "An original attachment changed after it was added. Remove the PDF and add it again before sending.",
             ));
         }
         size = size.saturating_add(file.size);
@@ -916,6 +916,26 @@ impl SignRequest {
         record
             .as_records()
             .check_access(tx, Operation::Write)
+    #[method]
+    #[rpc(effect = write)]
+    pub async fn erp_remove_document(
+        this: &RecordSet<SignRequest>,
+        tx: &mut Transaction,
+        document_id: i64,
+    ) -> Result<()> {
+        let record = this.ensure_one()?;
+        record
+            .as_records()
+            .check_access(tx, Operation::Write)
+            .await?;
+        let req = lock_draft(
+            tx,
+            record.as_records().id()?.ok_or_else(inconsistent)?.get(),
+        )
+        .await?;
+        remove_document(tx, req.id, false, document_id).await
+    }
+
             .await?;
         let req = lock_draft(
             tx,
@@ -1113,6 +1133,23 @@ impl SignTemplate {
         this: &RecordSet<SignTemplate>,
         tx: &mut Transaction,
         requests: Vec<BatchInput>,
+    #[method]
+    #[rpc(effect = write)]
+    pub async fn erp_remove_document(
+        this: &RecordSet<SignTemplate>,
+        tx: &mut Transaction,
+        document_id: i64,
+    ) -> Result<()> {
+        let record = this.ensure_one()?;
+        record
+            .as_records()
+            .check_access(tx, Operation::Write)
+            .await?;
+        record.as_records().lock_for_update(tx, true).await?;
+        let id = record.as_records().id()?.ok_or_else(inconsistent)?.get();
+        remove_document(tx, id, true, document_id).await
+    }
+
         send: bool,
     ) -> Result<Value> {
         if requests.is_empty() || requests.len() > 25 {
