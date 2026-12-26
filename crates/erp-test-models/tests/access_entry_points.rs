@@ -2868,6 +2868,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "After the Payroll Accountant check, read access and a row lock on the batch, the reversal is created and posted under the caller's own rights; the elevation only writes `reversal_id` on that batch's posting row, with the entry accounting returned.",
     ),
     (
+        "l10n_id_hr_payroll_bank/beneficiary.rs::confirm",
+        1,
+        "After the Payroll Accountant check on a locked approved batch, replaces the frozen row of one readable, payable employee, and only while that row has no bank channel, by the validated destination; the row keeps who did it and when.",
+    ),
+    (
         "l10n_id_hr_payroll_bank/beneficiary.rs::capture_at_approval",
         1,
         "Runs only inside the `_approve_computed` override, when the base approval (payroll manager, locked `computed` batch) has just succeeded; reads the name, company and bank destination fields of the employees paid by that batch's approved slips, checks the company, and passes them only to the frozen beneficiary rows. Nothing is returned to the approver.",
