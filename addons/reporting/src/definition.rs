@@ -99,11 +99,28 @@ enum Engine {
 }
 
 impl Engine {
-    fn drill_source(&self) -> Option<(&Agg, Option<&str>)> {
+    fn drill_source<'a>(&'a self, line: &'a LineDef) -> Option<(&'a Agg, Option<&'a str>)> {
         match self {
             Self::Aggregate(agg) => Some((agg, None)),
             Self::Native { function, agg } => Some((agg, Some(function.as_str()))),
-            Self::Formula { .. } => None,
+            Self::Formula { term, .. } => {
+                // Flipping the sign of one aggregate changes the presentation only.
+                // Sums, ratios and references to other lines have no single local domain.
+                let source = match term {
+                    Term::Neg(value) => value,
+                    Term::Bin(b'-', left, right) if matches!(left.as_ref(), Term::Num(n) if n.is_zero()) => right,
+                    _ => return None,
+                };
+                let Term::Ref(reference) = source.as_ref() else { return None };
+                if reference.code.as_ref().is_some_and(|code| code != &line.code) {
+                    return None;
+                }
+                let expr = line.exprs.iter().find(|expr| expr.label == reference.label)?;
+                match &expr.engine {
+                    Self::Aggregate(agg) => Some((agg, None)),
+                    _ => None,
+                }
+            }
         }
     }
 }
@@ -1389,7 +1406,7 @@ fn cells(
             line.is_some_and(|line| {
                 line.exprs
                     .iter()
-                    .any(|expr| expr.label == column.label && expr.engine.drill_source().is_some())
+                    .any(|expr| expr.label == column.label && expr.engine.drill_source(line).is_some())
             })
         })
         .collect();
@@ -2043,7 +2060,7 @@ async fn drill(
                         line.code
                     ))
                 })?;
-            let Some((agg, native_function)) = expr.engine.drill_source() else {
+            let Some((agg, native_function)) = expr.engine.drill_source(line) else {
                 return Err(bad(format!(
                     "The {label} cell of line {} is a formula; no records are behind it.",
                     line.code

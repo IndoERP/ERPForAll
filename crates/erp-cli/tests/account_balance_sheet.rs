@@ -142,6 +142,13 @@ async fn statement() {
             .collect();
         assert_eq!(from_all, details.iter().collect::<Vec<_>>());
 
+        let capital_row = expanded.iter().find(|row| row["name"] == "Retained Earnings & Capital").unwrap();
+        assert_eq!(capital_row["cells"][0]["drillable"], true);
+        let drill = runtime::report_drill(&tx.env(), &mut tx, &all,
+            capital_row["id"].as_str().unwrap(), &json!({"cell":0})).await.unwrap();
+        let items = tx.env().records("account.move.line").unwrap().search(&mut tx,
+            &erp_sdk::Domain::from_json(&drill["domain"]).unwrap()).await.unwrap();
+        assert_eq!(items.len(), if date == "2024-02-29" { 1 } else { 3 });
         let amount = |name: &str| {
             let row = output["lines"]
                 .as_array()

@@ -59,7 +59,7 @@ Use the top filter bar to refine any report:
 
 1. **Expand / Collapse**: Click the chevron beside any section or account (or press **Right** / **Left** arrow keys) to unfold subordinate lines.
 2. **Load Additional Rows**: In long accounts, click **Show more** to load additional pages; loaded rows stay intact when exporting or returning via breadcrumbs.
-3. **Drill Down to Transactions**: Click any numeric amount—or open the row action menu and choose **Records behind**—to jump straight to the exact posted Journal Items backing that figure.
+3. **Drill Down to Transactions**: Click a linked amount or choose **Records behind** to review its source journal items. Income and equity can appear with the opposite sign from their posted balances. For a total or ratio based on several lines, open the contributing amounts separately.
 4. **Return Without Losing State**: Click the breadcrumb trail at the top left to return to the report with your active filters, comparisons, and unfolded sections preserved.
 
 ![Unfolding an account in General Ledger reveals every posted journal item and allows one-click drill-down.](../assets/user-manual/accounting/general-ledger.webp)
