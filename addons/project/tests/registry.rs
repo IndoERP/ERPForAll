@@ -112,6 +112,7 @@ fn the_four_models_link_with_their_fields() {
                 "parent_id",
                 "child_ids",
                 "depend_on_ids",
+                "dependency_state",
                 "company_id",
                 "date_last_stage_update",
                 "message_ids",

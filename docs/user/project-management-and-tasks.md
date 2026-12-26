@@ -60,6 +60,7 @@ Clicking **Project** in the app switcher opens **Project Overview** (`Project â†
 
 4. Open any task form (for example, *Draw the page wireframes*) to edit full details and manage **Subtasks**:
    * Set **Priority** (star icon for important tasks), **Assignees**, **Customer**, **Deadline**, **Tags**, **Stage**, **Status**, and **Description**.
+   * Open the **Blocked By** tab to list the tasks that must finish first. While one of them is open, the card, the list and the form show a red **Blocked** mark, and the **Blocked** filter finds the task. The mark only informs: you can still move or finish the task.
    * Open the **Subtasks** tab to add child tasks. A new subtask without an explicit project automatically inherits its parent task's project and company, starts in that project's first unfolded stage, and inherits its customer from the parent task or project. Circular parent-child chains are blocked automatically.
 
 ![A task form combines stage, status, assignees, deadline, tags, chatter, and a dedicated Subtasks tab for breaking down deliverables.](../assets/user-manual/project/project-task-form.webp)
