@@ -3764,18 +3764,32 @@ async fn scrap_validate_moves_exact_stock_to_scrap_location() {
             .set_cell("company_id", Cell::Id(f.company)),
     )
     .await;
-    let scraps = env.records("stock.scrap").unwrap();
+    let scraps = env.sudo(false).records("stock.scrap").unwrap();
+    let vals = || {
+        RawVals::new()
+            .set_cell("product_id", Cell::Id(f.p))
+            .set_cell("scrap_qty", Cell::Decimal(dec("2.5")))
+            .set_cell("location_id", Cell::Id(f.l))
+            .set_cell("company_id", Cell::Id(f.company))
+    };
+    // only Validate finishes a scrap order
+    let born_done = scraps.with_context([("default_state", Value::str("done"))]);
+    for (records, vals) in [
+        (&scraps, vals().set_cell("state", text("done"))),
+        (
+            &scraps,
+            vals().set_cell("date_done", Cell::DateTime(DateTime::now())),
+        ),
+        (&born_done, vals()),
+    ] {
+        let error = tx
+            .savepoint(async |tx| records.create(tx, vec![vals]).await)
+            .await
+            .unwrap_err();
+        assert!(error.message().contains("is a draft"), "{error}");
+    }
     let created = scraps
-        .create(
-            &mut tx,
-            vec![
-                RawVals::new()
-                    .set_cell("product_id", Cell::Id(f.p))
-                    .set_cell("scrap_qty", Cell::Decimal(dec("2.5")))
-                    .set_cell("location_id", Cell::Id(f.l))
-                    .set_cell("company_id", Cell::Id(f.company)),
-            ],
-        )
+        .create(&mut tx, vec![vals().set_cell("state", text("draft"))])
         .await
         .unwrap();
     created
