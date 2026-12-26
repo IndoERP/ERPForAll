@@ -845,6 +845,7 @@ async fn deferred_bill() {
         .unwrap()
         .browse([original])
         .unwrap();
+    assert_eq!(journal.cell(&mut tx, "state").await.unwrap(), text("draft"));
     submit(&mut tx, &journal).await.unwrap();
     assert_eq!(request(&mut tx, original).await.1, "pending");
     tx.commit().await.unwrap();

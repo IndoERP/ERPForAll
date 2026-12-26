@@ -610,6 +610,11 @@ async fn post_authorized(
                     )));
                 }
                 if !allow_pending {
+                    if headers.iter().any(|h| h.issued_recognition || h.historical_depreciation) {
+                        return Err(Error::user(
+                            "This original entry requires approval. Submit it separately from its draft before posting.",
+                        ));
+                    }
                     return Err(Error::user(REVIEWED_ENTRY));
                 }
                 if pairs.len() != 1 {
