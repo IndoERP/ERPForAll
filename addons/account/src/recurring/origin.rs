@@ -4,7 +4,7 @@
 //! (`res.company.deferral_from_lines`), the line gets a schedule that moves its amount to the
 //! company's deferral account on the document's date and brings it back over the service period.
 //! A credit note copies the service period of the line it corrects, so its schedule offsets the
-//! original one period by period.
+//! original one period by period, also when the company has changed its policy since.
 
 use std::collections::BTreeMap;
 
@@ -145,8 +145,10 @@ pub(super) async fn deferred_parts(
 
 /// Makes the deferral schedules of the product lines of the just posted invoices and bills
 /// `move_ids` that carry a service period, in companies that opted in, and starts them unless
-/// the company starts its deferrals by hand. A line whose service ends within the fiscal
-/// period of its document defers nothing and gets no schedule.
+/// the company starts its deferrals by hand. A line that credits a line with a started schedule
+/// gets one whatever the company's policy is now, with the accounts, journal and method of that
+/// schedule, and it starts at once. A line whose service ends within the fiscal period of its
+/// document defers nothing and gets no schedule.
 ///
 /// # Errors
 ///
@@ -171,17 +173,24 @@ pub(crate) async fn generate_for_moves(
                     l.bill_dimension_allocation IS NOT NULL \
                       AND l.bill_dimension_allocation <> 'null'::jsonb, \
                     co.id::int8, co.name::text, \
-                    COALESCE(co.deferral_start, 'automatic') = 'automatic', \
-                    COALESCE(co.deferral_method, 'daily')::text, \
+                    o.id IS NOT NULL OR COALESCE(co.deferral_start, 'automatic') = 'automatic', \
+                    COALESCE(o.allocation_method, co.deferral_method, 'daily')::text, \
                     co.revenue_accrual_account_id::int8, co.expense_accrual_account_id::int8, \
-                    co.automatic_entry_default_journal_id::int8 \
+                    COALESCE(o.journal_id, co.automatic_entry_default_journal_id)::int8, \
+                    source.id::int8, o.total_amount, \
+                    CASE WHEN o.debit_account_id = source.account_id THEN o.credit_account_id \
+                         ELSE o.debit_account_id END::int8, \
+                    (SELECT MAX(p.date) FROM account_recurring_period p WHERE p.entry_id = o.id) \
              FROM account_move_line l \
              JOIN account_move m ON m.id = l.move_id \
              JOIN res_company co ON co.id = m.company_id \
              LEFT JOIN account_account a ON a.id = l.account_id \
+             LEFT JOIN account_recurring_entry o \
+               ON o.origin_line_id = l.analytic_reversal_line_id AND o.state <> 'draft' \
+             LEFT JOIN account_move_line source ON source.id = o.origin_line_id \
              WHERE l.move_id = ANY($1::int8[]) AND l.display_type = 'product' \
                AND (l.service_start_date IS NOT NULL OR l.service_end_date IS NOT NULL) \
-               AND co.deferral_from_lines \
+               AND (co.deferral_from_lines OR o.id IS NOT NULL) \
              ORDER BY l.id",
             &[&move_ids],
         )
@@ -228,10 +237,20 @@ pub(crate) async fn generate_for_moves(
         };
         let company: i64 = row.try_get(12).map_err(db)?;
         let year_end = year_end_of(tx, &mut year_ends, company).await?;
-        if to <= year_end.period_of(document_date)?.date_to {
+        // a schedule that was stopped has recognized everything before the service ends
+        let last: Option<Date> = row.try_get(22).map_err(db)?;
+        if last.unwrap_or(to) <= year_end.period_of(document_date)?.date_to {
             continue;
         }
-        let balance = sum(&booked_parts(tx, line).await?)?;
+        let mut parts = booked_parts(tx, line).await?;
+        if let (Some(source), Some(total)) = (
+            row.try_get::<_, Option<i64>>(19).map_err(db)?,
+            row.try_get::<_, Option<Decimal>>(20).map_err(db)?,
+        ) && deferred_parts(tx, source, total).await?.len() == 1
+        {
+            parts.truncate(1);
+        }
+        let balance = sum(&parts)?;
         if balance.is_zero() {
             continue;
         }
@@ -244,15 +263,18 @@ pub(crate) async fn generate_for_moves(
             ))
         };
         let sale = crate::invoice::is_sale(&move_type);
-        let deferral_account: i64 = if sale {
-            row.try_get::<_, Option<i64>>(16)
-                .map_err(db)?
-                .ok_or_else(|| unset("deferred revenue account"))?
-        } else {
-            row.try_get::<_, Option<i64>>(17)
-                .map_err(db)?
-                .ok_or_else(|| unset("deferred expense account"))?
-        };
+        let deferral_account: i64 =
+            if let Some(account) = row.try_get::<_, Option<i64>>(21).map_err(db)? {
+                account
+            } else if sale {
+                row.try_get::<_, Option<i64>>(16)
+                    .map_err(db)?
+                    .ok_or_else(|| unset("deferred revenue account"))?
+            } else {
+                row.try_get::<_, Option<i64>>(17)
+                    .map_err(db)?
+                    .ok_or_else(|| unset("deferred expense account"))?
+            };
         let journal: i64 = row
             .try_get::<_, Option<i64>>(18)
             .map_err(db)?
