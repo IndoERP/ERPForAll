@@ -653,10 +653,12 @@ impl SaleOrder {
     ) -> Result<()> {
         // The writable computed address can still be dirty when the constraint runs.
         // The SQL comparison must see the proposed address, not the previous customer.
-        let orders=this.as_records();
-        let address=orders.spec().field_id("partner_invoice_id")
-            .ok_or_else(||Error::programming("Sales invoicing requires an invoice address."))?;
-        tx.flush_fields(orders.model_id(),&[address]).await?;
+        let orders = this.as_records();
+        let address = orders
+            .spec()
+            .field_id("partner_invoice_id")
+            .ok_or_else(|| Error::programming("Sales invoicing requires an invoice address."))?;
+        tx.flush_fields(orders.model_id(), &[address]).await?;
         check_links(tx, this.ids(), "o.id").await
     }
 }
