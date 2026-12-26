@@ -221,9 +221,8 @@ impl World {
         std::mem::take(&mut *self.relay.sent.lock().unwrap())
     }
 
-    /// Work through everything that is queued.
-    async fn work(&self) {
-        let runner = JobRunner::builder(
+    fn runner(&self) -> JobRunner {
+        JobRunner::builder(
             self.orm.clone(),
             erp_security::jobs::SecurityJobPrincipalResolver,
         )
@@ -233,7 +232,12 @@ impl World {
         ])
         .unwrap()
         .build()
-        .unwrap();
+        .unwrap()
+    }
+
+    /// Work through everything that is queued.
+    async fn work(&self) {
+        let runner = self.runner();
         loop {
             let jobs = runner.claim(32).await.unwrap();
             if jobs.is_empty() {
@@ -248,6 +252,11 @@ impl World {
     /// The first chunk of the sending job, as the queue runs it before a worker stops.
     async fn first_chunk(&self, user: i64, campaign: i64) {
         let mut tx = self.begin(user).await;
+        self.chunk(&mut tx, campaign).await;
+        tx.commit().await.unwrap();
+    }
+
+    async fn chunk(&self, tx: &mut Transaction, campaign: i64) {
         let args = StepArgs {
             payload: json!({"id": campaign}),
             progress: None,
@@ -257,11 +266,20 @@ impl World {
             .env()
             .records("mailing.mailing")
             .unwrap()
-            .call(&mut tx, "_send_chunk", (args,))
+            .call(tx, "_send_chunk", (args,))
             .await
             .unwrap();
         assert!(!done.finished);
-        tx.commit().await.unwrap();
+    }
+
+    /// Until another connection waits for a lock, at most ten seconds.
+    async fn blocked(&self) {
+        for _ in 0..200 {
+            if self.count(WAITING, 0).await > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
 
     /// Status, sending stopped and failed deliveries, as the operator reads them on the form.
@@ -286,6 +304,7 @@ impl World {
 }
 
 const JOBS: &str = "SELECT count(*) FROM erp_job WHERE dedup_key='mailing:'||$1::bigint";
+const WAITING: &str = "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'";
 const TRACES: &str = "SELECT count(*) FROM mailing_trace WHERE mailing_id=$1::bigint";
 
 /// `sql` uses its parameter or not; the condition keeps the statement's one parameter typed.
@@ -551,27 +570,78 @@ fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
         }
         tx.commit().await.unwrap();
         drop(tx);
-        let [stopped, resumed, _] = copies[..] else {
+        let [stopped, resumed, corrected] = copies[..] else {
             panic!("three copies")
         };
 
-        // Stopped after the first 40 recipients: it is final, and no waiting email leaves.
+        // Stopped while the job writes one chunk after the other: Cancel waits for the chunk at
+        // work. The first one queued 40 recipients that the waiting call cannot see, so the call
+        // repeats, as the call service does. It is final, and no waiting email leaves.
         world
             .press(author, stopped, "action_schedule")
             .await
             .unwrap();
-        world.first_chunk(author, stopped).await;
-        world
-            .press(colleague, stopped, "action_cancel")
-            .await
-            .unwrap();
+        let runner = world.runner();
+        let claimed = runner.claim(32).await.unwrap();
+        assert_eq!(claimed.len(), 1);
+        let mut presses = 0;
+        let outcome = loop {
+            presses += 1;
+            let mut chunk = world.begin(author).await;
+            chunk
+                .execute(
+                    "UPDATE erp_job SET items_done=items_done+1 WHERE dedup_key='mailing:'||$1::bigint",
+                    &[&stopped],
+                )
+                .await
+                .unwrap();
+            world.chunk(&mut chunk, stopped).await;
+            let (outcome, ()) =
+                tokio::join!(world.press(colleague, stopped, "action_cancel"), async {
+                    world.blocked().await;
+                    chunk.commit().await.unwrap();
+                });
+            match outcome {
+                Err(error) if error.retries_transaction() && presses < 2 => {}
+                outcome => break outcome,
+            }
+        };
+        outcome.unwrap();
+        assert_eq!(presses, 2, "the first deliveries make the call repeat once");
+        for job in claimed {
+            runner.run_claimed(job).await.unwrap();
+        }
         world.work().await;
         assert!(world.sent().is_empty());
+        assert_eq!(world.count(JOBS, stopped).await, 0);
         assert_eq!(world.count(TRACES, stopped).await, 40);
         assert_eq!(world.shown(stopped).await, ("cancelled".into(), false, 40));
         for button in ["action_schedule", "action_cancel", "action_retry_failed"] {
             assert!(world.press(author, stopped, button).await.is_err());
         }
+
+        // Stopped when a worker already has the job but nobody was queued: a draft again, and the
+        // job ends by itself.
+        world
+            .press(author, corrected, "action_schedule")
+            .await
+            .unwrap();
+        let claimed = runner.claim(32).await.unwrap();
+        assert_eq!(claimed.len(), 1);
+        world
+            .press(colleague, corrected, "action_cancel")
+            .await
+            .unwrap();
+        assert_eq!(world.shown(corrected).await, ("draft".into(), false, 0));
+        refused(
+            world.press(author, corrected, "action_schedule").await,
+            "still stopping",
+        );
+        for job in claimed {
+            runner.run_claimed(job).await.unwrap();
+        }
+        assert_eq!(world.count(JOBS, corrected).await, 0);
+        assert_eq!(world.count(TRACES, corrected).await, 0);
 
         // A job that disappeared halfway: the campaign says so, and goes on where it stopped.
         world

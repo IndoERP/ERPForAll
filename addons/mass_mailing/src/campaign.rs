@@ -100,10 +100,15 @@ fn job_key(campaign: i64) -> Result<JobKey> {
     JobKey::new(&format!("mailing:{campaign}"))
 }
 
-/// Lock the campaign for one of its actions and return its present state.
+/// Lock the campaign for one of its actions and return its present state. The sending job holds it
+/// almost without a pause, so an action has to wait for the end of the chunk.
 async fn locked(tx: &mut Transaction, campaign: &Records) -> Result<String> {
     campaign.check_access(tx, Operation::Write).await?;
-    campaign.lock_for_update(tx, true).await?;
+    tx.query(
+        "SELECT FROM mailing_mailing WHERE id=$1 FOR NO KEY UPDATE",
+        &[&campaign.int()?],
+    )
+    .await?;
     tx.invalidate_records(campaign, None).await?;
     text(tx, campaign, "state").await
 }
@@ -239,6 +244,10 @@ impl Mailing {
                 "This campaign was already queued or cancelled. Duplicate it to send it again.",
             ));
         }
+        // A job that still runs reaches everybody; it must not be waited for under this lock.
+        if !draft && campaign.cell(tx, "stalled").await? != Cell::Bool(true) {
+            return Ok(());
+        }
         can_send(tx, this.env(), campaign).await?;
         let id = campaign.int()?;
         if draft {
@@ -290,24 +299,19 @@ impl Mailing {
         }
         let id = campaign.int()?;
         let key = job_key(id)?;
-        // The colleague who queued it may have left, so the job of any user is cancelled.
-        if tx
-            .job_cancel_by_key(&this.env().sudo(true), KIND, &key)
-            .await?
-            == 0
-            && !tx
-                .query(
-                    "SELECT FROM erp_job WHERE kind=$1 AND dedup_key=$2 AND state<>'dead'",
-                    &[&KIND, &key.as_str()],
-                )
-                .await?
-                .is_empty()
-        {
-            return Err(Error::new(
-                ErrorKind::Concurrency,
-                "could not serialize access: the campaign job is held by a claim in flight",
+        // A running job is left alone: it holds its own row while it waits for this campaign, and
+        // its next chunk reads the new status and ends. The colleague who queued a waiting job may
+        // have left, so the job of any user is cancelled.
+        if !tx
+            .query(
+                "SELECT FROM erp_job WHERE kind=$1 AND dedup_key=$2 AND state IN ('ready','held')",
+                &[&KIND, &key.as_str()],
             )
-            .with_sqlstate(Some("40001".to_owned())));
+            .await?
+            .is_empty()
+        {
+            tx.job_cancel_by_key(&this.env().sudo(true), KIND, &key)
+                .await?;
         }
         tx.execute("UPDATE mailing_mailing SET state=CASE WHEN EXISTS (SELECT FROM mailing_trace WHERE mailing_id=$1) THEN 'cancelled' ELSE 'draft' END WHERE id=$1",&[&id]).await?;
         tx.invalidate_records(campaign, None).await
@@ -337,7 +341,7 @@ impl Mailing {
         let id = args.payload["id"].as_i64().ok_or_else(invalid)?;
         let campaign = this.as_records().browse([id])?;
         campaign.check_access(tx, Operation::Write).await?;
-        let rows=tx.query("SELECT list_id, audience_tag::text, frozen_subject::text, frozen_body::text,tracked_link_id FROM mailing_mailing WHERE id=$1 AND company_id=$2 AND state='scheduled' FOR UPDATE",&[&id,&company(this.env())?]).await?;
+        let rows=tx.query("SELECT list_id, audience_tag::text, frozen_subject::text, frozen_body::text,tracked_link_id,EXISTS (SELECT FROM mailing_trace WHERE mailing_id=$1) FROM mailing_mailing WHERE id=$1 AND company_id=$2 AND state='scheduled' FOR UPDATE",&[&id,&company(this.env())?]).await?;
         let Some(config) = rows.first() else {
             return Ok(StepOutcome::done(json!({}), 0));
         };
@@ -346,6 +350,7 @@ impl Mailing {
         let subject: String = config.try_get(2).map_err(|_| invalid())?;
         let body: String = config.try_get(3).map_err(|_| invalid())?;
         let link: Option<i64> = config.try_get(4).map_err(|_| invalid())?;
+        let mut started: bool = config.try_get(5).map_err(|_| invalid())?;
         let cursor = args
             .progress
             .as_ref()
@@ -379,6 +384,16 @@ impl Mailing {
             else {
                 continue;
             };
+            // A cancel that waits for this chunk cannot see its deliveries and would return the
+            // campaign to draft. After the first delivery it must start again.
+            if !started {
+                tx.execute(
+                    "UPDATE mailing_mailing SET write_date=now() WHERE id=$1",
+                    &[&id],
+                )
+                .await?;
+                started = true;
+            }
             // One contact's name must not stop the others: a subject is one line of 998 bytes.
             let mut title = subject.replace("{name}", &name.replace(char::is_control, " "));
             title.truncate(title.floor_char_boundary(998));
