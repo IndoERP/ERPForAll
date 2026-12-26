@@ -598,6 +598,76 @@ fn a_rejected_application_can_be_reopened() {
     });
 }
 
+/// The form fills the company and the recruiter from the position, and a copied position starts
+/// closed.
+#[test]
+fn a_position_fills_the_application_and_its_copy_starts_closed() {
+    run(|| async {
+        let (db, orm) = installed("erp-suite-hr:recruitment:v3", "hr_recruitment").await;
+        let company = xid(&db, "base", "main_company").await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let group = xid(&db, "base", "group_system").await;
+        let admin = recruitment_user(&mut tx, "Recruitment administrator", company, group).await;
+        let group = xid(&db, "hr", "group_hr_user").await;
+        let recruiter = recruitment_user(&mut tx, "Recruiter", company, group).await;
+        let job = create(
+            &mut tx,
+            JOB,
+            named("Planner")
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("recruiter_id", Cell::Id(recruiter))
+                .set_cell("recruitment_open", Cell::Bool(true)),
+        )
+        .await;
+        let published = records(&tx, JOB, job);
+        published
+            .call::<(), ()>(&mut tx, "action_publish", ())
+            .await
+            .unwrap();
+        let copy = published.copy(&mut tx, None).await.unwrap();
+        for (field, original) in [("recruitment_open", true), ("is_published", true)] {
+            assert_eq!(
+                copy.cell(&mut tx, field).await.unwrap(),
+                Cell::Bool(false),
+                "{field}"
+            );
+            assert_eq!(
+                published.cell(&mut tx, field).await.unwrap(),
+                Cell::Bool(original),
+                "{field}"
+            );
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = orm
+            .begin(erp_orm::UserId::new(admin).unwrap())
+            .await
+            .unwrap();
+        let spec = erp_orm::Spec::new()
+            .field("job_id")
+            .field("company_id")
+            .field("recruiter_id");
+        let values = erp_sdk::ValueMap::from([
+            ("job_id".into(), Value::Int(job)),
+            ("company_id".into(), Value::False),
+            ("recruiter_id".into(), Value::Int(admin)),
+        ]);
+        let changed = tx
+            .env()
+            .records(APP)
+            .unwrap()
+            .onchange(&mut tx, values, vec!["job_id".into()], spec)
+            .await
+            .unwrap();
+        let value = key(&changed, "value");
+        assert_eq!(int(key(value, "company_id")), company);
+        assert_eq!(int(key(value, "recruiter_id")), recruiter);
+        tx.rollback().await.unwrap();
+    });
+}
+
 /// The person who gets an onboarding task sees it and completes it, and nothing else of it.
 #[test]
 fn an_assignee_completes_the_own_onboarding_task() {
