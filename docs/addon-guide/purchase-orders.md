@@ -109,9 +109,16 @@ product upgrade fills older rows); a tax without a sequence and a product withou
 instead of being read as 0 or another currency.
 
 A later change of quantity, unit or product prices the line again, unless someone set its price by hand; a new
-product also takes the unit, vendor taxes and description of the new product, and a new vendor on the order prices
-its lines again the same way. The stored company and vendor of a line and its technical price are never written
-through the line. Subtotal, tax
+product also takes the unit, vendor taxes and description of the new product. The stored company and vendor of a
+line and its technical price are never written through the line.
+
+A new vendor, currency or deadline on the order prices its lines again too, before the line changes of the same
+write. The onchange of the form uses the same function, so a save stores what the form showed. A price set by hand
+stays, its discount until the vendor changes. A new vendor or deadline moves the planned date of every line. A new
+vendor also replaces the taxes of a line when they are a proposal: the product's vendor taxes, as they are or as a
+fiscal position of the company maps them. Any other set was chosen by hand and stays.
+
+Subtotal, tax
 and total come from `erp_addon_account::tax::compute` and are written after every create, write and delete of a
 line, with the order's untaxed amount, taxes, total, total in the company currency and earliest planned date. A
 client never writes these amounts, the selected vendor price row or the received quantity (that one comes with

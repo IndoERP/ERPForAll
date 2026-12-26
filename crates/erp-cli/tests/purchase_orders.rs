@@ -37,6 +37,8 @@ mod bill_snapshot;
 #[path = "purchase_orders/billing.rs"]
 mod billing;
 
+#[path = "purchase_orders/pricing.rs"]
+mod pricing;
 #[path = "purchase_orders/replenish.rs"]
 mod replenish;
 #[path = "purchase_orders/returns.rs"]

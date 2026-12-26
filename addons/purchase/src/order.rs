@@ -15,7 +15,7 @@ use erp_sdk::{CompanyId, Operation, ValueMap};
 
 use crate::MANAGER_GROUP;
 use crate::line::{
-    amount, in_company_currency, orders_without_product, reprice_orders, resync_orders,
+    HeadChange, amount, in_company_currency, orders_without_product, reprice_orders, resync_orders,
 };
 use crate::settings::OrderPolicy;
 
@@ -91,6 +91,9 @@ const AMOUNT_FIELDS: [&str; 7] = [
 /// A change of these fields on an order prices its lines' amounts again; the company too, so the
 /// total in the company currency follows the new company.
 const RESYNC_FIELDS: [&str; 3] = ["currency_id", "date_order", "company_id"];
+
+/// A change of these fields prices the lines of an order again.
+const PRICING_FIELDS: [&str; 3] = ["partner_id", "currency_id", "date_order"];
 
 /// `purchase.order`: vendor, company, currency, deadline, buyer and the lifecycle state.
 #[model(
@@ -454,14 +457,39 @@ impl PurchaseOrder {
         crate::line::onchange_order_totals(tx, this.as_records()).await
     }
 
-    /// Live `onchange` when vendor, currency or order deadline changes on a draft RFQ: reprices
-    /// lines whose unit price has not been edited by hand and refreshes order totals before Save.
-    #[onchange("partner_id", "currency_id", "date_order")]
+    /// Proposes the new vendor's prices, discounts, taxes and arrival dates before Save.
+    #[onchange("partner_id")]
+    async fn _onchange_order_vendor(
+        this: &RecordSet<PurchaseOrder>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        let change = HeadChange {
+            vendor: true,
+            ..HeadChange::default()
+        };
+        crate::line::onchange_order_pricing(tx, this.as_records(), change).await
+    }
+
+    /// Proposes the line prices in the new currency before Save.
+    #[onchange("currency_id")]
     async fn _onchange_order_pricing(
         this: &RecordSet<PurchaseOrder>,
         tx: &mut Transaction,
     ) -> Result<OnchangeResult> {
-        crate::line::onchange_order_pricing(tx, this.as_records()).await
+        crate::line::onchange_order_pricing(tx, this.as_records(), HeadChange::default()).await
+    }
+
+    /// Proposes the prices and arrival dates of the new deadline before Save.
+    #[onchange("date_order")]
+    async fn _onchange_order_deadline(
+        this: &RecordSet<PurchaseOrder>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        let change = HeadChange {
+            deadline: true,
+            ..HeadChange::default()
+        };
+        crate::line::onchange_order_pricing(tx, this.as_records(), change).await
     }
 
     /// The values a new order form starts with: the active company, its currency, the user as
@@ -539,12 +567,13 @@ impl PurchaseOrder {
     }
 
     /// Refuses the operation fields and the number, then the frozen fields of confirmed,
-    /// cancelled and locked orders, naming the orders.
+    /// cancelled and locked orders, naming the orders. A new vendor, currency or deadline prices
+    /// the lines again, before the line changes of the same write, so what those give stays.
     #[method(override)]
     async fn write(
         this: &RecordSet<PurchaseOrder>,
         tx: &mut Transaction,
-        vals: RawVals,
+        mut vals: RawVals,
         sup: Super,
     ) -> Result<()> {
         // the write right first: what follows reads numbers and states of the caller's ids
@@ -575,12 +604,31 @@ impl PurchaseOrder {
                     .await?;
             }
         }
-        sup.call(tx, this.as_records(), (vals,)).await?;
         let env = this.env().clone();
         let orders: BTreeSet<i64> = this.ids().into_iter().collect();
-        // a new vendor prices the lines again, as the reference's price computation reads it
-        if written.iter().any(|f| f.as_str() == "partner_id") && !orders.is_empty() {
-            reprice_orders(tx, &env, &orders).await?;
+        if PRICING_FIELDS.iter().any(|f| vals.contains(f)) && !orders.is_empty() {
+            let lines = vals.remove_commands("order_line");
+            let before = pricing_cells(tx, this.as_records()).await?;
+            sup.call(tx, this.as_records(), (vals,)).await?;
+            let after = pricing_cells(tx, this.as_records()).await?;
+            let mut changed = BTreeMap::new();
+            for (id, [partner, currency, deadline]) in &after {
+                let [was_partner, was_currency, was_deadline] = &before[id];
+                let change = HeadChange {
+                    vendor: partner != was_partner,
+                    deadline: deadline != was_deadline,
+                };
+                if change.vendor || change.deadline || currency != was_currency {
+                    changed.insert(*id, change);
+                }
+            }
+            reprice_orders(tx, &env, &changed).await?;
+            if let Some(lines) = lines {
+                let vals = RawVals::new().set_commands("order_line", lines);
+                this.as_records().write_base(tx, vals).await?;
+            }
+        } else {
+            sup.call(tx, this.as_records(), (vals,)).await?;
         }
         if resync && !orders.is_empty() {
             resync_orders(tx, &env, &orders).await?;
@@ -1239,6 +1287,21 @@ async fn protect_billed_identity(
         ));
     }
     Ok(())
+}
+
+/// The [`PRICING_FIELDS`] of each order.
+async fn pricing_cells(tx: &mut Transaction, orders: &Records) -> Result<BTreeMap<i64, [Cell; 3]>> {
+    let mut cells = BTreeMap::new();
+    for order in orders.iter() {
+        let [partner, currency, deadline] = PRICING_FIELDS;
+        let row = [
+            order.cell(tx, partner).await?,
+            order.cell(tx, currency).await?,
+            order.cell(tx, deadline).await?,
+        ];
+        cells.insert(order.int()?, row);
+    }
+    Ok(cells)
 }
 
 /// Refuses a move to another company while the order has lines: their taxes and prices belong to

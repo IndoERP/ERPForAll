@@ -2405,7 +2405,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "purchase/line.rs::reprice_orders",
         1,
-        "after the base write of orders the caller wrote (write access checked) with a new vendor, finds the ids of all lines of those orders and, with the same elevated environment, reads their order, unit price and last price to tell the lines no one priced by hand; those lines are priced again and the others lose their vendor price row and discount, both with `write_base` on caller-environment records; only ids leave the search and nothing is returned",
+        "after the base write of orders the caller wrote (write access checked) with a new vendor, currency or deadline, finds the ids of all lines of those orders and, with the same elevated environment, reads their order; each line is priced again from what the caller may read and written with `write_base` on caller-environment records; only ids leave the search and nothing is returned",
     ),
     (
         "purchase/line.rs::orders_without_product",

@@ -859,11 +859,6 @@ async fn write_lines(
         .map(str::to_owned)
         .collect();
     let reprice = !written.contains("price_unit") && REPRICE.iter().any(|f| written.contains(*f));
-    let manual = if reprice {
-        manual_prices(tx, lines).await?
-    } else {
-        BTreeSet::new()
-    };
     let before = approved_totals(tx, &env, &heads).await?;
     sup.call(tx, lines, (vals,)).await?;
     if written.contains("product_id") {
@@ -878,9 +873,9 @@ async fn write_lines(
     }
     if reprice {
         for id in lines.ids() {
-            if !manual.contains(&id) {
-                reprice_line(tx, &env, &heads[&orders[&id]], id).await?;
-            }
+            let line = env.records("purchase.order.line")?.browse([id])?;
+            let head = heads[&orders[&id]].pricing();
+            reprice_line(tx, &line, &head, HeadChange::default()).await?;
         }
     }
     sync_lines(tx, &env, lines).await?;
@@ -980,14 +975,22 @@ async fn refill_for_product(
     line.write_base(tx, set).await
 }
 
-/// The lines of `orders` priced again from their vendor (the order's vendor changed), unless a
-/// person set the price; then the amounts and totals follow.
+/// What changed on an order beside its currency. A new vendor replaces the former one's discount,
+/// price row and taxes; a new vendor or deadline moves the expected arrival.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HeadChange {
+    pub(crate) vendor: bool,
+    pub(crate) deadline: bool,
+}
+
+/// The lines of `orders` priced again under their changed vendor, currency or deadline; then the
+/// amounts and totals follow.
 pub(crate) async fn reprice_orders(
     tx: &mut Transaction,
     env: &Env,
-    orders: &BTreeSet<i64>,
+    orders: &BTreeMap<i64, HeadChange>,
 ) -> Result<()> {
-    let ids: Vec<i64> = orders.iter().copied().collect();
+    let ids: Vec<i64> = orders.keys().copied().collect();
     let lines = env
         .sudo(true)
         .records("purchase.order.line")?
@@ -997,23 +1000,11 @@ pub(crate) async fn reprice_orders(
         return Ok(());
     }
     let owners = line_orders(tx, &lines).await?;
-    let heads = order_heads(tx, env, orders).await?;
-    let manual = manual_prices(tx, &lines).await?;
+    let heads = order_heads(tx, env, &orders.keys().copied().collect()).await?;
     for id in lines.ids() {
-        if manual.contains(&id) {
-            // a hand-priced line keeps its price, not the former vendor's row and discount
-            env.records("purchase.order.line")?
-                .browse([id])?
-                .write_base(
-                    tx,
-                    RawVals::new()
-                        .set_cell("selected_seller_id", Cell::Null)
-                        .set_cell("discount", Cell::Decimal(Decimal::ZERO)),
-                )
-                .await?;
-        } else {
-            reprice_line(tx, env, &heads[&owners[&id]], id).await?;
-        }
+        let order = owners[&id];
+        let line = env.records("purchase.order.line")?.browse([id])?;
+        reprice_line(tx, &line, &heads[&order].pricing(), orders[&order]).await?;
     }
     sync_lines(tx, env, &lines).await
 }
@@ -1027,6 +1018,17 @@ struct OrderHead {
     currency: i64,
     partner: i64,
     date_order: DateTime,
+}
+
+impl OrderHead {
+    fn pricing(&self) -> OnchangeHead {
+        OnchangeHead {
+            company: self.company,
+            currency: self.currency,
+            partner: Some(self.partner),
+            date_order: self.date_order,
+        }
+    }
 }
 
 fn id_of(cell: Option<&Cell>, field: &str) -> Result<Option<i64>> {
@@ -1232,19 +1234,11 @@ async fn line_orders(tx: &mut Transaction, lines: &Records) -> Result<BTreeMap<i
     Ok(orders)
 }
 
-/// The lines whose unit price differs from the price they were last given: set by a person.
-async fn manual_prices(tx: &mut Transaction, lines: &Records) -> Result<BTreeSet<i64>> {
-    let prices = lines.cells(tx, "price_unit").await?;
-    let technical = lines.cells(tx, "technical_price_unit").await?;
-    let mut manual = BTreeSet::new();
-    for (i, id) in lines.ids().into_iter().enumerate() {
-        let get = |cells: &[Cell]| cells.get(i).cloned().unwrap_or(Cell::Null);
-        if amount(&get(&prices), "price_unit")? != amount(&get(&technical), "technical_price_unit")?
-        {
-            manual.insert(id);
-        }
-    }
-    Ok(manual)
+/// Whether the unit price of `line` differs from the price it was last given: set by a person.
+async fn hand_priced(tx: &mut Transaction, line: &Records) -> Result<bool> {
+    let price = amount(&line.cell(tx, "price_unit").await?, "price_unit")?;
+    let last = line.cell(tx, "technical_price_unit").await?;
+    Ok(price != amount(&last, "technical_price_unit")?)
 }
 
 /// The vendor price of `product` for the order's vendor, quantity and unit at the deadline's
@@ -1277,23 +1271,6 @@ async fn seller_for(
 /// vendor price when one applies, else the product cost; converted to `unit` and the order's
 /// currency at the deadline's date.
 async fn price_of(
-    tx: &mut Transaction,
-    env: &Env,
-    head: &OrderHead,
-    product: i64,
-    quantity: Decimal,
-    unit: i64,
-) -> Result<(Decimal, Decimal, Option<i64>, i64)> {
-    let pricing_head = OnchangeHead {
-        company: head.company,
-        currency: head.currency,
-        partner: Some(head.partner),
-        date_order: head.date_order,
-    };
-    price_of_head(tx, env, &pricing_head, product, quantity, unit).await
-}
-
-async fn price_of_head(
     tx: &mut Transaction,
     env: &Env,
     head: &OnchangeHead,
@@ -1382,14 +1359,6 @@ async fn price_of_head(
     Ok((in_currency, discount, row, delay))
 }
 
-/// The deadline moved by `days` days.
-fn planned(head: &OrderHead, days: i64) -> Result<DateTime> {
-    days.checked_mul(MICROS_PER_DAY)
-        .and_then(|delta| head.date_order.micros().checked_add(delta))
-        .map(DateTime::from_micros)
-        .ok_or_else(|| Error::validation(format!("A lead time of {days} days is out of range.")))
-}
-
 /// Unit, description, taxes, price, discount, vendor price row and planned date of a new line,
 /// each only when not given.
 async fn fill_line(
@@ -1446,7 +1415,7 @@ async fn fill_line(
             None => Decimal::ONE,
         };
         let (price, discount, row, delay) =
-            price_of(tx, env, head, product, quantity, unit).await?;
+            price_of(tx, env, &head.pricing(), product, quantity, unit).await?;
         if !priced {
             vals.insert("price_unit".into(), Cell::Decimal(price));
             vals.insert("technical_price_unit".into(), Cell::Decimal(price));
@@ -1459,7 +1428,7 @@ async fn fill_line(
             let total_delay = delay.saturating_add(i64::from(lead_days));
             vals.insert(
                 "date_planned".into(),
-                Cell::DateTime(planned(head, total_delay)?),
+                Cell::DateTime(planned_at(head.date_order, total_delay)?),
             );
         }
         vals.insert(
@@ -1485,26 +1454,98 @@ async fn description(tx: &mut Transaction, product: &Records) -> Result<Option<A
     })
 }
 
-/// Prices line `id` again from its current product, quantity and unit.
-async fn reprice_line(tx: &mut Transaction, env: &Env, head: &OrderHead, id: i64) -> Result<()> {
-    let line = env.records("purchase.order.line")?.browse([id])?;
-    let Some(product) = id_of(Some(&line.cell(tx, "product_id").await?), "product_id")? else {
+/// Prices `line`, saved or still in a form, again from its product, quantity and unit after
+/// `change` of its order. A price set by hand stays with its discount, which a new vendor resets.
+async fn reprice_line(
+    tx: &mut Transaction,
+    line: &Records,
+    head: &OnchangeHead,
+    change: HeadChange,
+) -> Result<()> {
+    let by_hand = hand_priced(tx, line).await?;
+    if by_hand && !change.vendor && !change.deadline {
+        return Ok(());
+    }
+    let (Some(product), Some(unit)) = (
+        id_of(Some(&line.cell(tx, "product_id").await?), "product_id")?,
+        id_of(Some(&line.cell(tx, "uom_id").await?), "uom_id")?,
+    ) else {
         return Ok(());
     };
-    let Some(unit) = id_of(Some(&line.cell(tx, "uom_id").await?), "uom_id")? else {
-        return Ok(());
-    };
+    let env = line.env().clone();
     let quantity = amount(&line.cell(tx, "product_qty").await?, "product_qty")?;
-    let (price, discount, row, _) = price_of(tx, env, head, product, quantity, unit).await?;
-    line.write_base(
-        tx,
-        RawVals::new()
-            .set_cell("price_unit", Cell::Decimal(price))
-            .set_cell("technical_price_unit", Cell::Decimal(price))
-            .set_cell("discount", Cell::Decimal(discount))
-            .set_cell("selected_seller_id", row.map_or(Cell::Null, Cell::Id)),
-    )
-    .await
+    let (price, discount, row, delay) = price_of(tx, &env, head, product, quantity, unit).await?;
+    let mut vals = RawVals::new();
+    if by_hand {
+        // the row and discount of the former vendor do not belong to a price set by hand
+        if change.vendor {
+            vals.insert("selected_seller_id".into(), Cell::Null);
+            vals.insert("discount".into(), Cell::Decimal(Decimal::ZERO));
+        }
+    } else {
+        vals.insert("discount".into(), Cell::Decimal(discount));
+        vals.insert("price_unit".into(), Cell::Decimal(price));
+        vals.insert("technical_price_unit".into(), Cell::Decimal(price));
+        vals.insert(
+            "selected_seller_id".into(),
+            row.map_or(Cell::Null, Cell::Id),
+        );
+    }
+    if change.vendor || change.deadline {
+        let lead_days = crate::settings::days_to_purchase(tx, head.company).await?;
+        let days = delay.saturating_add(i64::from(lead_days));
+        vals.insert(
+            "date_planned".into(),
+            Cell::DateTime(planned_at(head.date_order, days)?),
+        );
+    }
+    if change.vendor {
+        let record = env
+            .with_company(head.company)?
+            .records("product.product")?
+            .browse([product])?;
+        let current = ids_of(&line.cell(tx, "tax_ids").await?);
+        if proposed_taxes(tx, &record, head.company, current).await? {
+            let taxes =
+                erp_addon_account::fpos::product_taxes(tx, &record, false, head.partner).await?;
+            vals.insert_commands("tax_ids".into(), vec![Command::Set(taxes)]);
+        }
+    }
+    line.write_base(tx, vals).await
+}
+
+/// Whether `taxes` are a proposal for some vendor: the product's own vendor taxes, or those as a
+/// fiscal position of `company` maps them. Any other set was chosen by hand.
+async fn proposed_taxes(
+    tx: &mut Transaction,
+    product: &Records,
+    company: i64,
+    taxes: Vec<i64>,
+) -> Result<bool> {
+    let taxes: BTreeSet<i64> = taxes.into_iter().collect();
+    let own: Vec<i64> = erp_addon_account::fpos::product_taxes(tx, product, false, None)
+        .await?
+        .into_iter()
+        .map(|tax| tax.get())
+        .collect();
+    if own.iter().copied().collect::<BTreeSet<_>>() == taxes {
+        return Ok(true);
+    }
+    let positions = product
+        .env()
+        .records("account.fiscal.position")?
+        .search(
+            tx,
+            &Domain::condition("company_id", Operator::ParentOf, company)?,
+        )
+        .await?;
+    for position in positions.iter() {
+        let mapped: Vec<i64> = position.call(tx, "map_tax", (own.clone(),)).await?;
+        if mapped.into_iter().collect::<BTreeSet<_>>() == taxes {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The taxes of `ids` as the tax computation takes them. A group of taxes and a tax with
@@ -2066,7 +2107,7 @@ async fn onchange_line_product(tx: &mut Transaction, line: &Records) -> Result<O
     assign.insert_commands("tax_ids".into(), vec![Command::Set(taxes)]);
     let quantity = amount(&line.cell(tx, "product_qty").await?, "product_qty")?;
     let (price, discount, row, delay) =
-        price_of_head(tx, line.env(), &head, product, quantity, unit).await?;
+        price_of(tx, line.env(), &head, product, quantity, unit).await?;
     let lead_days = crate::settings::days_to_purchase(tx, head.company).await?;
     let total_delay = delay.saturating_add(i64::from(lead_days));
     assign.insert("price_unit".into(), Cell::Decimal(price));
@@ -2090,30 +2131,7 @@ async fn onchange_line_qty_uom(tx: &mut Transaction, line: &Records) -> Result<O
     let Some(head) = head_for_onchange(tx, line.env(), &order).await? else {
         return Ok(OnchangeResult::none());
     };
-    let price_unit = amount(&line.cell(tx, "price_unit").await?, "price_unit")?;
-    let technical = amount(
-        &line.cell(tx, "technical_price_unit").await?,
-        "technical_price_unit",
-    )?;
-    if price_unit == technical
-        && let (Some(product), Some(unit)) = (
-            id_of(Some(&line.cell(tx, "product_id").await?), "product_id")?,
-            id_of(Some(&line.cell(tx, "uom_id").await?), "uom_id")?,
-        )
-    {
-        let quantity = amount(&line.cell(tx, "product_qty").await?, "product_qty")?;
-        let (price, discount, row, _) =
-            price_of_head(tx, line.env(), &head, product, quantity, unit).await?;
-        line.write_base(
-            tx,
-            RawVals::new()
-                .set_cell("price_unit", Cell::Decimal(price))
-                .set_cell("technical_price_unit", Cell::Decimal(price))
-                .set_cell("discount", Cell::Decimal(discount))
-                .set_cell("selected_seller_id", row.map_or(Cell::Null, Cell::Id)),
-        )
-        .await?;
-    }
+    reprice_line(tx, line, &head, HeadChange::default()).await?;
     preview_line_amounts(tx, line, &head).await?;
     Ok(OnchangeResult::none())
 }
@@ -2177,53 +2195,23 @@ pub(crate) async fn onchange_order_totals(
     Ok(OnchangeResult::none())
 }
 
-/// Live `onchange` when vendor, currency or order deadline changes on a draft RFQ: reprices lines
-/// whose price has not been edited by hand and refreshes order totals before Save.
+/// Live `onchange` when the vendor, currency or deadline of an order changes: prices its lines
+/// again as the save does, then refreshes the order totals.
 pub(crate) async fn onchange_order_pricing(
     tx: &mut Transaction,
     order: &Records,
+    change: HeadChange,
 ) -> Result<OnchangeResult> {
     let Some(head) = head_for_onchange(tx, order.env(), order).await? else {
         return Ok(OnchangeResult::none());
     };
-    let editable = match order.cell(tx, "state").await? {
-        Cell::Str(state) => matches!(state.as_ref(), "draft" | "sent"),
-        Cell::Null | Cell::Bool(false) => true,
-        _ => false,
-    };
-    if editable {
-        let lead_days = crate::settings::days_to_purchase(tx, head.company).await?;
-        let lines = order.related(tx, "order_line").await?;
-        for line in lines.iter() {
-            let price_unit = amount(&line.cell(tx, "price_unit").await?, "price_unit")?;
-            let technical = amount(
-                &line.cell(tx, "technical_price_unit").await?,
-                "technical_price_unit",
-            )?;
-            if price_unit == technical
-                && let (Some(product), Some(unit)) = (
-                    id_of(Some(&line.cell(tx, "product_id").await?), "product_id")?,
-                    id_of(Some(&line.cell(tx, "uom_id").await?), "uom_id")?,
-                )
-            {
-                let quantity = amount(&line.cell(tx, "product_qty").await?, "product_qty")?;
-                let (price, discount, row, delay) =
-                    price_of_head(tx, order.env(), &head, product, quantity, unit).await?;
-                let total_delay = delay.saturating_add(i64::from(lead_days));
-                line.write_base(
-                    tx,
-                    RawVals::new()
-                        .set_cell("price_unit", Cell::Decimal(price))
-                        .set_cell("technical_price_unit", Cell::Decimal(price))
-                        .set_cell("discount", Cell::Decimal(discount))
-                        .set_cell("selected_seller_id", row.map_or(Cell::Null, Cell::Id))
-                        .set_cell(
-                            "date_planned",
-                            Cell::DateTime(planned_at(head.date_order, total_delay)?),
-                        ),
-                )
-                .await?;
-            }
+    let closed = matches!(
+        order.cell(tx, "state").await?,
+        Cell::Str(state) if matches!(state.as_ref(), "purchase" | "cancel")
+    );
+    if !closed {
+        for line in order.related(tx, "order_line").await?.iter() {
+            reprice_line(tx, &line, &head, change).await?;
         }
     }
     onchange_order_totals(tx, order).await
