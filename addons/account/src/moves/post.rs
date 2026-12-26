@@ -774,17 +774,15 @@ async fn stamp_trading_partners_for_moves(tx: &mut Transaction, move_ids: &[i64]
     }
     let updated = tx
         .execute(
-            "UPDATE account_move_line l \
-             SET trading_partner_company_id = COALESCE(p.trading_partner_company_id, c.id) \
-             FROM res_partner p \
-             LEFT JOIN LATERAL ( \
-                 SELECT rc.id FROM res_company rc WHERE rc.partner_id = p.id ORDER BY rc.id LIMIT 1 \
-             ) c ON TRUE \
-             WHERE l.move_id = ANY($1::int8[]) \
-               AND l.partner_id = p.id \
-               AND l.trading_partner_company_id IS NULL \
-               AND COALESCE(p.trading_partner_company_id, c.id) IS NOT NULL \
-               AND COALESCE(p.trading_partner_company_id, c.id) <> l.company_id",
+            &format!(
+                "UPDATE account_move_line l SET trading_partner_company_id = t.company_id \
+                 FROM (SELECT x.partner_id, {} AS company_id \
+                       FROM (SELECT DISTINCT partner_id FROM account_move_line \
+                             WHERE move_id = ANY($1::int8[]) AND partner_id IS NOT NULL) x) t \
+                 WHERE l.move_id = ANY($1::int8[]) AND l.partner_id = t.partner_id \
+                   AND l.trading_partner_company_id IS NULL AND t.company_id <> l.company_id",
+                crate::consolidation::partner_company_sql("x.partner_id")
+            ),
             &[&move_ids],
         )
         .await?;

@@ -41,7 +41,8 @@ When your organization operates a holding company and one or more subsidiariesâ€
    * **Parent Entity**: Tick it on the holding company. A group of several companies has exactly one; if the companies have no holding, tick the leading company.
    * **Investment in Subsidiary Account**: The account on which this entity carries what it paid for other companies of the group. Use the company that was bought as the partner of the investment entry, so its share capital is eliminated and the difference becomes goodwill. A subsidiary that the group owns completely can hold companies too; for a holder that the group owns only partly, post an adjustment.
    * **Ownership Percentage**: Used automatically to calculate **Non-Controlling Interest (NCI)** when ownership is below 100%.
-4. Click **Bootstrap Group FS Chart** to generate a standard group-level financial statement structure (Assets, Liabilities, Equity, Revenue, Expenses, CTA, and NCI lines) and map each entity's local accounts to the corresponding group FS lines.
+4. Transactions between the companies are found by their partner. Entries with the own contact of a group company, or with a contact person or address below it, count as intercompany. For another contact that stands for a group company, set **Trading Partner Company** on the **Invoicing** tab of the contact.
+5. Click **Bootstrap Group FS Chart** to generate a standard group-level financial statement structure (Assets, Liabilities, Equity, Revenue, Expenses, CTA, and NCI lines) and map each entity's local accounts to the corresponding group FS lines.
 
 <a id="run-consolidation"></a>
 ## Executing a Period Consolidation Run
