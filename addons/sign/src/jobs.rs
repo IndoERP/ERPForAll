@@ -456,7 +456,15 @@ impl JobHandler for Deliver {
                 Delivery::Temporary(_) if attempt < MAIL_ATTEMPTS => {
                     return Ok(wait_after(attempt));
                 }
-                Delivery::Permanent(_) | Delivery::Temporary(_) => "email_failed",
+                Delivery::Permanent(_) | Delivery::Temporary(_) if recipient.is_some() => {
+                    "email_failed"
+                }
+                Delivery::Permanent(_) | Delivery::Temporary(_) => {
+                    return Err(JobError::permanent(
+                        "sign_mail_refused",
+                        "The mail server refused the message to the sender of a signing request.",
+                    ));
+                }
             };
             record(ctx, recipient, event, ChunkResult::done(attempt, 1)).await?;
             Ok(RunOutcome::Done)
