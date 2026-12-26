@@ -290,6 +290,86 @@ async fn batch_body() {
 }
 
 #[test]
+fn a_company_the_scheduler_cannot_serve_does_not_hold_the_others_back() {
+    big_stack(unserved_body);
+}
+
+async fn unserved_body() {
+    let (db, orm) = install().await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let main = xml_id(&mut tx, "base", "main_company").await;
+    let worker = xml_id(&mut tx, "account_deferral_scheduler", "user_scheduler").await;
+    let mut companies = Vec::new();
+    for name in ["First", "Archived", "Not allowed", "Last"] {
+        companies.push(company(&mut tx, main, name).await);
+    }
+    tx.commit().await.unwrap();
+    for company in &companies {
+        periods(&orm, *company).await;
+    }
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut schedules = Vec::new();
+    for company in &companies {
+        auto_post(&mut tx, *company, true).await;
+        let b = books(&mut tx, *company).await;
+        let start = Date::from_ymd(2024, 1, 31).unwrap();
+        schedules.push(running(&mut tx, &b, b.journal, start).await);
+    }
+    tx.env()
+        .records("res.company")
+        .unwrap()
+        .browse([companies[1]])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("active", Cell::Bool(false)),
+        )
+        .await
+        .unwrap();
+    // an administrator took the third company off the scheduler's user
+    tx.env()
+        .records("res.users")
+        .unwrap()
+        .browse([worker])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_commands(
+                "company_ids",
+                [erp_sdk::Command::unlink(installed::rec(companies[2]))],
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(!member(&mut tx, worker, companies[2]).await);
+    tx.install_audit_schema().await.unwrap();
+    tx.commit().await.unwrap();
+
+    let mut job = as_worker(&db, &orm, worker).await;
+    let outcome = step(&mut job, None).await;
+    assert!(outcome.finished);
+    assert_eq!(counts(&outcome), (7, Some(6), Some(1)));
+    for served in [0, 3] {
+        assert_eq!(
+            progress(&mut job, &schedules[served]).await,
+            ("done".to_owned(), 3, None)
+        );
+    }
+    assert_eq!(
+        progress(&mut job, &schedules[1]).await,
+        ("running".to_owned(), 0, None)
+    );
+    let (state, posted, reason) = progress(&mut job, &schedules[2]).await;
+    assert_eq!((state.as_str(), posted), ("running", 0));
+    let reason = reason.unwrap();
+    assert!(
+        reason.contains("Not allowed") && reason.contains("Add the company to that user"),
+        "{reason}"
+    );
+    job.rollback().await.unwrap();
+}
+
+#[test]
 fn a_corrected_or_stopped_schedule_no_longer_counts_as_refused() {
     big_stack(corrected_body);
 }
