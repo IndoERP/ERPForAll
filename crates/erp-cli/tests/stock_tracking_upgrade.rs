@@ -706,12 +706,14 @@ fn upgrade_takes_reservations_from_the_open_lines() {
     run(async {
         let db = TestDb::create().await.unwrap();
         let system = builder(&db).build().unwrap();
-        system.initialize(InitOptions::new()).await.unwrap();
-        let orm = system
+        let initialized = system.initialize(InitOptions::new()).await.unwrap();
+        assert!(initialized.post_commit.is_clean());
+        let installed = system
             .button_immediate_install(&system.system_env(Context::new()), &stock())
             .await
-            .unwrap()
-            .orm;
+            .unwrap();
+        assert!(installed.post_commit.is_clean());
+        let orm = installed.orm;
         let mut tx = orm.begin(erp_orm::SUPERUSER_ID).await.unwrap();
         let places = delivery_places(&mut tx).await;
         let [company, shelf, ..] = places;
@@ -815,12 +817,14 @@ fn upgrade_gives_packages_the_company_of_their_goods() {
     run(async {
         let db = TestDb::create().await.unwrap();
         let system = builder(&db).build().unwrap();
-        system.initialize(InitOptions::new()).await.unwrap();
-        let orm = system
+        let initialized = system.initialize(InitOptions::new()).await.unwrap();
+        assert!(initialized.post_commit.is_clean());
+        let installed = system
             .button_immediate_install(&system.system_env(Context::new()), &stock())
             .await
-            .unwrap()
-            .orm;
+            .unwrap();
+        assert!(installed.post_commit.is_clean());
+        let orm = installed.orm;
         let mut tx = orm.begin(erp_orm::SUPERUSER_ID).await.unwrap();
         let places = delivery_places(&mut tx).await;
         let [first, shelf, ..] = places;
