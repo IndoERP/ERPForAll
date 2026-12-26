@@ -45,6 +45,24 @@ fn refuse_derived(tx: &Transaction, vals: &RawVals) -> Result<()> {
     }
 }
 
+/// The order lines of [`erp_addon_account::tax::drop_replaced`]. The name puts it before the step
+/// that calculates discount lines again.
+#[erp_sdk::migration(addon = "sale", version = "1.24", stage = post, name = "a_drop_replaced_taxes")]
+pub async fn drop_replaced_taxes(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    erp_addon_account::tax::drop_replaced(
+        tx,
+        "account_tax_sale_order_line_rel",
+        "sale_order_line_id",
+        "SELECT i.id, i.price_subtotal, i.price_tax, c.rounding, false
+         FROM sale_order_line i JOIN sale_order o ON o.id=i.order_id
+         JOIN res_currency c ON c.id=o.currency_id",
+    )
+    .await
+}
+
 /// Refuse a change to the lines of a cancelled order, and, when `locked_too`, of a locked one
 /// (V13). `action` completes "its lines cannot be ...".
 fn refuse_closed(orders: &[Header], action: &str, locked_too: bool) -> Result<()> {

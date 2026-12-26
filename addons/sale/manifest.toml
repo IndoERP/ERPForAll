@@ -7,6 +7,7 @@ version = "1.24.0"
 required_migrations = [
     "migrations/1.13/post-backfill-line-order-date.sql",
     "migrations/1.17.1/post-reconcile_invoiced_quantities.sql",
+    "migrations/1.24/post-a_drop_replaced_taxes.sql",
     "migrations/1.24/post-bill_discounts_with_goods.sql",
 ]
 depends = ["base", "web", "reporting", "sales_team", "product", "mail", "account"]

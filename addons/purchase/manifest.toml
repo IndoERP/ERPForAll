@@ -4,7 +4,10 @@ category = "Supply Chain/Purchase"
 author = "ERPForAll"
 license = "MIT OR Apache-2.0"
 version = "1.23.0"
-required_migrations = ["migrations/1.22/post-name_advance_sources.sql"]
+required_migrations = [
+    "migrations/1.22/post-name_advance_sources.sql",
+    "migrations/1.23/post-drop_replaced_taxes.sql",
+]
 depends = ["base", "web", "reporting", "account"]
 application = true
 exact_only = true

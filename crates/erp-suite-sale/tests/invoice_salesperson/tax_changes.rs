@@ -223,3 +223,152 @@ fn a_tax_in_use_keeps_its_calculation_and_is_not_deleted() {
         f.db.cleanup().await.unwrap();
     });
 }
+
+/// The taxes of the items of `record`, the smallest id first.
+async fn linked(tx: &mut Transaction, record: &Records) -> Vec<i64> {
+    let (links, column, parent) = match record.model_name() {
+        "sale.order" => (
+            "account_tax_sale_order_line_rel",
+            "sale_order_line_id",
+            "sale_order_line l ON l.order_id",
+        ),
+        "purchase.order" => (
+            "account_tax_purchase_order_line_rel",
+            "purchase_order_line_id",
+            "purchase_order_line l ON l.order_id",
+        ),
+        _ => (
+            "account_move_line_account_tax_rel",
+            "account_move_line_id",
+            "account_move_line l ON l.display_type='product' AND l.move_id",
+        ),
+    };
+    tx.query(
+        &format!(
+            "SELECT r.account_tax_id::int8 FROM {links} r JOIN {parent}=$1
+             WHERE r.{column}=l.id ORDER BY 1"
+        ),
+        &[&record.ids()[0]],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| row.get(0))
+    .collect()
+}
+
+/// Add an archived tax beside the taxes of the items, as the lines kept it before the upgrade.
+async fn hide(tx: &mut Transaction, record: &Records, tax: i64) {
+    let sql = match record.model_name() {
+        "sale.order" => {
+            "INSERT INTO account_tax_sale_order_line_rel (sale_order_line_id, account_tax_id)
+             SELECT id, $2 FROM sale_order_line WHERE order_id=$1"
+        }
+        "purchase.order" => {
+            "INSERT INTO account_tax_purchase_order_line_rel (purchase_order_line_id, account_tax_id)
+             SELECT id, $2 FROM purchase_order_line WHERE order_id=$1"
+        }
+        _ => {
+            "INSERT INTO account_move_line_account_tax_rel (account_move_line_id, account_tax_id)
+             SELECT id, $2 FROM account_move_line WHERE move_id=$1 AND display_type='product'"
+        }
+    };
+    tx.execute(sql, &[&record.ids()[0], &tax]).await.unwrap();
+}
+
+#[test]
+fn the_upgrade_drops_an_archived_tax_that_was_replaced() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let account = tax_account(&f, &mut tx, "ISPREP").await;
+        let mut expected = Vec::new();
+        let mut replaced = Vec::new();
+        let mut open = Vec::new();
+        for (sale, item) in [(true, f.desk), (false, f.service)] {
+            let old = vat(&mut tx, f.company, sale, account).await;
+            let new = tax_record(&f, &tx, old).copy(&mut tx, None).await.unwrap();
+            let rate = RawVals::new().set_cell("amount", Cell::Decimal(Decimal::from(12)));
+            write(&mut tx, &new, rate).await.unwrap();
+            let new = new.ids()[0];
+            let mut documents = Vec::new();
+            for tax in [Some(new), Some(old), None] {
+                let lines = [(item, 1, 1000, tax)];
+                let order = order_of(&f, &mut tx, sale, RawVals::new(), &lines).await;
+                let document = regular(&f, &mut tx, &order, sale, None).await.unwrap();
+                documents.push((order, document));
+            }
+            let archive = RawVals::new().set_cell("active", Cell::Bool(false));
+            tax_record(&f, &tx, old)
+                .write(&mut tx, archive)
+                .await
+                .unwrap();
+            let [(order, document), (kept, draft), (plain, untaxed)] = &documents[..] else {
+                panic!("three orders")
+            };
+            post(&mut tx, document).await;
+            post(&mut tx, untaxed).await;
+            tx.flush().await.unwrap();
+            for record in [order, document, plain, untaxed] {
+                hide(&mut tx, record, old).await;
+            }
+            // the amounts of `plain` do not tell whether somebody removed the tax on purpose
+            for (record, taxes) in [
+                (order, vec![new]),
+                (document, vec![new]),
+                (kept, vec![old]),
+                (draft, vec![old]),
+                (plain, vec![old]),
+                (untaxed, vec![]),
+            ] {
+                expected.push((record.clone(), taxes));
+            }
+            replaced.push((document.clone(), 1120));
+            replaced.push((untaxed.clone(), 1000));
+            let units = if sale {
+                "product_uom_qty"
+            } else {
+                "product_qty"
+            };
+            open.push((kept.clone(), units, draft.clone(), new));
+        }
+        let from = erp_sdk::migrations::SemverVersion::new(1, 0, 0);
+        // a second run changes nothing
+        for _ in 0..2 {
+            erp_addon_account::tax::drop_replaced_taxes(&mut tx, &from)
+                .await
+                .unwrap();
+            erp_addon_sale::line::drop_replaced_taxes(&mut tx, &from)
+                .await
+                .unwrap();
+            erp_addon_purchase::line::drop_replaced_taxes(&mut tx, &from)
+                .await
+                .unwrap();
+            for (record, taxes) in &expected {
+                assert_eq!(&linked(&mut tx, record).await, taxes, "{record:?}");
+            }
+        }
+        tx.invalidate_all().await.unwrap();
+        for (document, total) in replaced {
+            let action = wizard(&mut tx, &document, "cancel").await.unwrap();
+            let credit = opened(&env_of(&tx, f.company), action, "account.move");
+            amount(&mut tx, &credit, "amount_total", total).await;
+        }
+        for (order, units, draft, new) in open {
+            // the archived tax follows a new quantity, and a tax chosen instead takes its place
+            let lines = order.related(&mut tx, "order_line").await.unwrap();
+            let more = RawVals::new().set_cell(units, Cell::Decimal(Decimal::TWO));
+            lines.write(&mut tx, more).await.unwrap();
+            amount(&mut tx, &order, "amount_total", 2200).await;
+            let item = goods(&mut tx, &draft, true).await.ids()[0];
+            let other = RawVals::new().set_commands("tax_ids", [Command::set([id(new)])]);
+            change(&mut tx, &draft, [Command::update(id(item), other)]).await;
+            tx.flush().await.unwrap();
+            assert_eq!(linked(&mut tx, &draft).await, [new]);
+            amount(&mut tx, &draft, "amount_total", 1120).await;
+        }
+        tx.rollback().await.unwrap();
+        drop(tx);
+        f.db.cleanup().await.unwrap();
+    });
+}

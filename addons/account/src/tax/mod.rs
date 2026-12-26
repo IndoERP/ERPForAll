@@ -515,6 +515,65 @@ pub async fn used_by(taxes: &Records, tx: &mut Transaction, condition: &str) -> 
     Ok(ids.iter().map(|id| used.contains(id)).collect())
 }
 
+/// Before 1.51 a line did not show its archived taxes, and a tax that somebody chose instead was
+/// added beside the hidden one. Such a line would now calculate both. This removes the archived
+/// link where the stored amounts prove that they were made without it; other lines keep theirs.
+///
+/// `links` is the relation table, `column` its line, and `lines` selects the id, untaxed amount,
+/// tax amount and rounding of each line, and whether its amounts are final.
+///
+/// # Errors
+///
+/// The errors of the statement.
+pub async fn drop_replaced(
+    tx: &mut Transaction,
+    links: &str,
+    column: &str,
+    lines: &str,
+) -> Result<()> {
+    tx.execute(
+        &format!(
+            "WITH stale AS (
+                 SELECT l.id FROM ({lines}) l(id, net, tax, step, booked)
+                 JOIN {links} r ON r.{column}=l.id JOIN account_tax t ON t.id=r.account_tax_id
+                 WHERE l.id IN (SELECT a.{column} FROM {links} a
+                                JOIN account_tax h ON h.id=a.account_tax_id AND NOT h.active)
+                 GROUP BY l.id, l.net, l.tax, l.step, l.booked
+                 HAVING (l.booked OR bool_or(t.active))
+                    AND bool_and(t.amount_type='percent' AND 100=(
+                        SELECT SUM(d.factor_percent) FROM account_tax_repartition_line d
+                        WHERE d.tax_id=t.id AND d.document_type='invoice' AND d.repartition_type='tax'))
+                    AND abs(l.tax-l.net*COALESCE(SUM(t.amount) FILTER (WHERE t.active),0)/100)<=2*l.step
+                    AND abs(l.tax-l.net*SUM(t.amount)/100)>2*l.step
+             )
+             DELETE FROM {links} r USING stale, account_tax t
+             WHERE r.{column}=stale.id AND t.id=r.account_tax_id AND NOT t.active AND t.amount<>0"
+        ),
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
+/// The journal items of [`drop_replaced`]. A posted item without any tax amount was booked without
+/// its archived tax, also when nobody chose another one, and its credit note has to repeat that.
+#[erp_sdk::migration(addon = "account", version = "1.51", stage = post)]
+pub async fn drop_replaced_taxes(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    drop_replaced(
+        tx,
+        "account_move_line_account_tax_rel",
+        "account_move_line_id",
+        "SELECT i.id, i.price_subtotal, i.price_total-i.price_subtotal, c.rounding, m.state='posted'
+         FROM account_move_line i JOIN account_move m ON m.id=i.move_id
+         JOIN res_currency c ON c.id=m.currency_id
+         WHERE i.display_type='product' AND m.move_type<>'entry'",
+    )
+    .await
+}
+
 fn reject_internal(vals: &RawVals) -> Result<()> {
     if vals.contains("root_company_id") || vals.contains("repartition_serial") {
         return Err(Error::validation(

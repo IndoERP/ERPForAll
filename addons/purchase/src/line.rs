@@ -19,6 +19,23 @@ use erp_sdk::prelude::*;
 
 use crate::order::refuse_context_defaults;
 
+/// The order lines of [`erp_addon_account::tax::drop_replaced`].
+#[erp_sdk::migration(addon = "purchase", version = "1.23", stage = post)]
+pub async fn drop_replaced_taxes(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    erp_addon_account::tax::drop_replaced(
+        tx,
+        "account_tax_purchase_order_line_rel",
+        "purchase_order_line_id",
+        "SELECT i.id, i.price_subtotal, i.price_tax, c.rounding, false
+         FROM purchase_order_line i JOIN purchase_order o ON o.id=i.order_id
+         JOIN res_currency c ON c.id=o.currency_id",
+    )
+    .await
+}
+
 /// Fields only this module writes: the amounts, the quantity in the product unit, the vendor
 /// price the line was priced from, and the billed quantities with their private bill links.
 pub(crate) const COMPUTED: [&str; 8] = [
