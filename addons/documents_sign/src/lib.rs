@@ -107,15 +107,21 @@ impl SignedDocument {
             _ => return sup.call(tx, documents, (vals,)).await,
         };
         documents.check_access(tx, Operation::Write).await?;
+        // A caller without access to the destination must not learn its confidentiality
+        // from a different validation error on documents awaiting a signature.
+        let target = this.env().records("documents.folder")?.browse([folder])?;
+        target.check_access(tx, Operation::Read).await?;
+        if target.cell(tx, "confidential").await? != Cell::Bool(true) {
+            return sup.call(tx, documents, (vals,)).await;
+        }
         let open = tx
             .query(
                 "SELECT FROM documents_sign_link l JOIN sign_request r ON r.id=l.request_id
                  JOIN documents_document d ON d.id=l.document_id
                  JOIN documents_folder origin ON origin.id=d.folder_id
-                 JOIN documents_folder target ON target.id=$2
                  WHERE d.id=ANY($1::int8[]) AND r.state IN ('draft','sent','sealing')
-                   AND target.confidential AND origin.confidential IS NOT TRUE LIMIT 1",
-                &[&documents.ids(), &folder],
+                   AND origin.confidential IS NOT TRUE LIMIT 1",
+                &[&documents.ids()],
             )
             .await?;
         if !open.is_empty() {
