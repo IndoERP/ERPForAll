@@ -210,7 +210,10 @@ Automatic routing of replies checks the reference to an outgoing notification an
 against the current reporter, also after the ticket moved to another team, and requires an aligned DMARC pass in the first
 Authentication-Results header from the configured trusted receiving MTA. Leave trusted_authserv_id
 unset when that boundary cannot be verified. Those replies go to the manager's review queue.
-After checking an ambiguous message, use **Review and Route** to publish it to a ticket.
+After checking an ambiguous message, use **Review and Route** to publish it to a ticket, or to a new
+one made in the same dialog. The files that came with the message are published with it; the reason
+names them. A message takes up to four files and 384 KiB together. The reason also names every file
+that was left out; fetch those from the source mailbox.
 Unsupported MIME, oversized messages and ambiguous replies
 are retained in the source mailbox for review. A message that Helpdesk cannot turn into a ticket also
 waits there, with the cause as its reason, and the import continues with the next one. The mailbox form shows connection status and

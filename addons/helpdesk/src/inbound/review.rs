@@ -27,6 +27,15 @@ pub struct Review {
     pub ticket_id: Option<RecId>,
     #[field(text, required = true, string = "Verified customer message")]
     pub body: Option<Arc<str>>,
+    /// The team and subject of the message, for a ticket made from this dialog.
+    #[field(
+        many2one,
+        comodel = "helpdesk.team",
+        related = "incoming_id.mailbox_id.team_id"
+    )]
+    pub team_id: Option<RecId>,
+    #[field(char, related = "incoming_id.name")]
+    pub subject: Option<Arc<str>>,
 }
 
 #[methods(Incoming, addon = "helpdesk")]
@@ -73,7 +82,7 @@ impl Review {
             .await?;
         let rows = tx
             .query(
-                "SELECT i.disposition::text,t.company_id::bigint,i.sender::text FROM helpdesk_incoming i
+                "SELECT i.disposition::text,t.company_id::bigint,i.sender::text,i.files FROM helpdesk_incoming i
             JOIN helpdesk_mailbox b ON b.id=i.mailbox_id JOIN helpdesk_team t ON t.id=b.team_id
             WHERE i.id=$1 FOR UPDATE OF i,b",
                 &[&receipt.int()?],
@@ -110,10 +119,16 @@ impl Review {
             let vals = RawVals::new().set_cell("email_from", Cell::Str(sender.into()));
             crate::workflow::managed_write(tx, &ticket, vals).await?;
         }
-        crate::portal::append_public(tx, &ticket, "customer", &body, None).await?;
+        let update = crate::portal::append_public(tx, &ticket, "customer", &body, None).await?;
+        let files: Option<Json> = row.try_get(3).map_err(|_| bad())?;
+        for file in files.iter().filter_map(Json::as_array).flatten() {
+            let text = |key: &str| file[key].as_str().ok_or_else(bad);
+            let content = text("content")?.to_owned();
+            crate::portal::attach_public(tx, &ticket, update, text("filename")?, content).await?;
+        }
         crate::workflow::public_reply(tx, &ticket, false).await?;
         tx.execute(
-            "UPDATE helpdesk_incoming SET disposition='reviewed',ticket_id=$1 WHERE id=$2",
+            "UPDATE helpdesk_incoming SET disposition='reviewed',ticket_id=$1,files=NULL WHERE id=$2",
             &[&ticket.int()?, &receipt.int()?],
         )
         .await?;
