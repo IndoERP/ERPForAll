@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Projects under construction: which cost they collect, and how it leaves them.
 use super::*;
+use erp_sdk::{ValueMap, web::Spec};
 
 /// The status, the cost and the open cost of a project.
 async fn cost(tx: &mut Transaction, project: &Records) -> (String, Decimal, Decimal) {
@@ -315,6 +316,75 @@ async fn dated_settlement() {
     let done = ("settled".to_owned(), num("110"), Decimal::ZERO);
     assert_eq!(cost(&mut tx, &hall).await, done);
     assert_eq!(on_account(&mut tx, d(2024, 4, 30)).await, Decimal::ZERO);
+    tx.rollback().await.unwrap();
+}
+
+#[test]
+fn the_lines_of_bills_and_entries_name_their_project() {
+    big_stack(project_field);
+}
+
+async fn project_field() {
+    let fx = installed().await;
+    let company = fx.company;
+    for enabled in [false, true] {
+        let mut tx = erp_testkit::begin_audited_fixture(&fx.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let env = tx.env();
+        let group = erp_addon_account::ASSET_CIP_GROUP;
+        erp_addon_base::ir_config_setting::toggle_group(&env, &mut tx, group, enabled)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+        for (name, kind) in [
+            ("view_invoice_line_list", "list"),
+            ("view_invoice_line_form", "form"),
+            ("view_move_line_lines", "list"),
+            ("view_move_line_form", "form"),
+        ] {
+            let view = xml_id(&mut tx, "account", name).await;
+            let views = vec![Value::list([Value::Int(view), Value::str(kind)])];
+            let Value::Json(compiled) = model(&tx, company, "account.move.line")
+                .call::<_, Value>(&mut tx, "get_views", (views, 1_u64, None::<ValueMap>))
+                .await
+                .unwrap()
+            else {
+                panic!("{name} is compiled");
+            };
+            let nodes = compiled["views"][0]["nodes"].as_array().unwrap();
+            let shown = nodes
+                .iter()
+                .any(|node| node["kind"] == "field" && node["field"]["name"] == "asset_id");
+            assert_eq!(shown, enabled, "{name}");
+        }
+        tx.rollback().await.unwrap();
+    }
+
+    // choosing the project fills its account
+    let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+    let l = ledger_accounts(&mut tx, company).await;
+    let building = category(&mut tx, company, &l, "CLS-BLDG", "normal").await;
+    let (hall, _) = project(&mut tx, company, &l, "New hall", building).await;
+    let answer = model(&tx, company, "account.move.line")
+        .onchange(
+            &mut tx,
+            ValueMap::from([
+                ("asset_id".into(), Value::Int(hall.int().unwrap())),
+                ("account_id".into(), Value::Int(l.bank)),
+            ]),
+            vec!["asset_id".into()],
+            Spec::new().field("asset_id").field("account_id"),
+        )
+        .await
+        .unwrap();
+    let proposed = answer.dict().unwrap().get("value").unwrap();
+    assert_eq!(
+        proposed.dict().unwrap().get("account_id").unwrap(),
+        Value::Int(l.cip)
+    );
     tx.rollback().await.unwrap();
 }
 

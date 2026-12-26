@@ -39,6 +39,7 @@
         <field name="bill_dimension_clear_only" invisible="1"/>
         <field name="product_id"/>
         <field name="name"/>
+        <field name="asset_id" domain="[('asset_type', '=', 'cip')]" feature_group="account.group_asset_cip"/>
         <field name="account_id"/>
         <field name="analytic_account_id" invisible="bill_dimension_eligible or bill_dimension_clear_only" feature_group="account.group_cost_center_controlling"/>
         <field name="analytic_distribution" widget="analytic_distribution" string="Analytic Distribution" invisible="bill_dimension_eligible or bill_dimension_clear_only" feature_group="account.group_cost_center_controlling"/>
@@ -76,6 +77,7 @@
               <field name="delivery_lot_details" readonly="1" invisible="not delivery_lot_details"/>
               <field name="delivery_lot_choice" invisible="parent_state != 'draft' or (not delivery_lot_details and not delivery_lot_choice)"/>
               <field name="hide_delivery_lots" invisible="not delivery_lot_details" readonly="parent_state != 'draft'"/>
+              <field name="asset_id" domain="[('asset_type', '=', 'cip')]" feature_group="account.group_asset_cip" readonly="parent_state in ('posted', 'cancel')"/>
               <field name="account_id" readonly="parent_state in ('posted', 'cancel')"/>
               <field name="analytic_account_id" invisible="bill_dimension_eligible or bill_dimension_clear_only" feature_group="account.group_cost_center_controlling" readonly="parent_state in ('posted', 'cancel')"/>
               <field name="bill_dimension_allocation" string="Bill Dimensions" widget="account.bill_dimension_allocation" invisible="not bill_dimension_eligible and not bill_dimension_clear_only" readonly="parent_state in ('posted', 'cancel')"/>
