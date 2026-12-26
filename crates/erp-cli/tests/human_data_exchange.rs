@@ -453,7 +453,7 @@ async fn wait_for_imports(fixture: &NativeFixture) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn uploads_and_batches_read_numbers_with_the_separator_of_the_file() {
+async fn uploads_and_batches_read_numbers_and_names_as_the_file_means_them() {
     const RATE: &str = "res.currency.rate";
     let fixture = NativeFixture::start().await;
     let page = native_http::request(
@@ -553,8 +553,48 @@ async fn uploads_and_batches_read_numbers_with_the_separator_of_the_file() {
             "source":"upload","profile":name,"name":"rates.csv","retry":false}});
         json_ok(&browser.upload("import", &options, &file(&[(day, "85.500")])));
     }
+    // Two tags have the name that the second file gives as a parent.
+    let twins = json!([{"name":"Contoh kembar"},{"name":"Contoh kembar"},{"name":"Contoh induk"}]);
+    let tags = rpc(&format!("{TAG}/create"), json!({"vals_list":twins}));
+    let profile = json!({"model":TAG,"name":"Tags","fields":["name","parent_id"],
+        "header":["tag","parent"],"separator":",","decimal":".","sheet":null});
+    rpc("web.import.batch/save_profile", profile);
+    for (name, parents) in [
+        ("clear.csv", ["Contoh induk", "Contoh induk"]),
+        ("twins.csv", ["Contoh induk", "Contoh kembar"]),
+    ] {
+        let options = json!({"model":TAG,"format":"csv","batch":{
+            "source":"upload","profile":"Tags","name":name,"retry":false}});
+        let [first, second] = parents;
+        let text = format!("tag,parent\n{name} 1,{first}\n{name} 2,{second}\n");
+        json_ok(&browser.upload("import", &options, text.as_bytes()));
+    }
     let worker = fixture.peer_with_config("jobs_run_in_app=true");
     wait_for_imports(&fixture).await;
+    let monitor = rpc("web.import.batch/monitor", json!({"model":TAG}));
+    assert!(!monitor.to_string().contains("Contoh"), "{monitor}");
+    for item in monitor["files"].as_array().unwrap() {
+        assert_eq!(item["state"], "successful", "{item}");
+        assert_eq!(item["count"], 2);
+        let attempt = &item["attempts"][0];
+        if item["name"] == "clear.csv" {
+            assert_eq!(attempt["error"], Value::Null);
+        } else {
+            assert_eq!(attempt["row"], 3);
+            assert_eq!(attempt["field"], "parent_id");
+            let text = attempt["error"].as_str().unwrap();
+            assert!(text.starts_with("1 record refers to a name"), "{text}");
+        }
+    }
+    let twin = fixture
+        .client
+        .query_one(
+            "SELECT parent_id::bigint FROM res_partner_category WHERE name::text LIKE '%twins.csv 2%'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(Some(twin.get::<_, i64>(0)), tags[0].as_i64());
     let monitor = rpc("web.import.batch/monitor", json!({"model":RATE}));
     for item in monitor["files"].as_array().unwrap() {
         let attempt = &item["attempts"][0];
