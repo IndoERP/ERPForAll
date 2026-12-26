@@ -166,16 +166,18 @@ impl InventoryBill {
             ""
         };
         // A stock item expensed on an unlinked bill would leave a second acquisition cost.
-        let unresolved=tx.query(&format!("SELECT l.id FROM account_move_line l JOIN account_move m ON m.id=l.move_id
+        let unresolved=tx.query(&format!("SELECT m.move_type='in_refund' FROM account_move_line l JOIN account_move m ON m.id=l.move_id
             JOIN product_product v ON v.id=l.product_id JOIN product_template t ON t.id=v.product_tmpl_id
             WHERE m.id=ANY($1) AND m.state='draft' AND m.move_type IN ('in_invoice','in_refund','in_receipt') AND t.is_storable
             AND l.display_type='product' AND l.analytic_reversal_line_id IS NULL {unlinked} AND EXISTS
             (SELECT 1 FROM stock_posting_book b WHERE b.company_id=m.company_id AND b.purpose='primary' AND b.published
              AND $2::date <@ daterange(b.effective_from,b.effective_to,'[]')) LIMIT 1"),&[&bills.ids(),&date]).await?;
-        if !unresolved.is_empty() {
-            return Err(Error::validation(
-                "Create this inventory bill from its purchase order so the stock receipt and payable can be reconciled. Use an expense or service item for a direct expense.",
-            ));
+        if let Some(row) = unresolved.first() {
+            return Err(Error::validation(if row.try_get(0).map_err(db)? {
+                "Create this inventory credit from its vendor bill, so the returned stock and the payable can be reconciled: open the posted bill and choose Credit Note. Use an expense or service item for a direct credit."
+            } else {
+                "Create this inventory bill from its purchase order so the stock receipt and payable can be reconciled. Use an expense or service item for a direct expense."
+            }));
         }
         if !has_purchase {
             return Ok(());
