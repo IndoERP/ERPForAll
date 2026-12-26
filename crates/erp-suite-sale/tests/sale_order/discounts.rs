@@ -1011,6 +1011,52 @@ fn a_minimum_quantity_counts_products_in_their_own_unit() {
     });
 }
 
+#[test]
+fn a_promotion_never_claims_to_apply_by_itself() {
+    run(async {
+        let (_db, orm) = cloned_sale().await;
+        let mut tx = audited(&orm).await;
+        let company = xmlid(&mut tx, "base", "main_company").await;
+        let program = |trigger: &str| {
+            RawVals::new()
+                .set_cell("name", Cell::Str("Weekend".into()))
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("trigger", Cell::Str(trigger.into()))
+        };
+        let kept = create(&mut tx, "loyalty.program", program("with_code")).await;
+        let automatic = "Automatic promotions are not available for sales orders.";
+        let vals = program("auto");
+        let made = tx
+            .savepoint(async |tx| {
+                let programs = tx.env().records("loyalty.program")?;
+                programs.create(tx, vec![vals.clone()]).await.map(|_| ())
+            })
+            .await;
+        refused(made, ErrorKind::Validation, automatic);
+        let auto = RawVals::new().set_cell("trigger", Cell::Str("auto".into()));
+        refused(
+            write(&mut tx, &kept, auto).await,
+            ErrorKind::Validation,
+            automatic,
+        );
+        assert_eq!(text(&mut tx, &kept, "trigger").await, "with_code");
+
+        // a program stored by an earlier version stays editable, and so does its copy
+        tx.execute(
+            "UPDATE loyalty_program SET trigger = 'auto' WHERE id = $1",
+            &[&kept.ids()[0]],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+        let named = RawVals::new().set_cell("name", Cell::Str("Weekend 10%".into()));
+        write(&mut tx, &kept, named).await.unwrap();
+        let copy = kept.copy(&mut tx, None).await.unwrap();
+        assert_eq!(text(&mut tx, &copy, "trigger").await, "with_code");
+        tx.rollback().await.unwrap();
+    });
+}
+
 /// What the form of `order` shows after choosing `pricelist`: the new price of `line`, if it
 /// changes, and the total. `prices` are the unit and technical price the form had for the line.
 async fn preview(
