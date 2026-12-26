@@ -281,7 +281,7 @@ async fn preview(
     inc: Decimal,
 ) -> Result<Option<Replay>> {
     use costing::Method;
-    let rows = tx.query("SELECT company_id,book_id,product_id,cost_site_id,quantity,method FROM stock_cost_distribution WHERE id=$1 AND event=$2", &[&src, &event]).await?;
+    let rows = tx.query("SELECT company_id,book_id,product_id,cost_site_id,quantity,method FROM stock_cost_distribution WHERE id=$1 AND (event=$2 OR ($2='receipt' AND event='opening' AND method IN ('fifo','average')))", &[&src, &event]).await?;
     let r = rows
         .first()
         .ok_or_else(|| Error::validation("Expected a receipt for this cost correction."))?;

@@ -24,6 +24,8 @@ If an earlier version accepted such a change, every receipt and delivery of the 
 
 The opening stock of a product can be entered after its first standard price and still have the first day of the book as its date. The stock is valued at the standard price, and the difference to the opening amount goes to the cost variance account. An opening that is imported from the general ledger keeps the amount of the ledger: post **New standard cost** again to move its difference. A product with an opening or a movement in the book takes no further opening.
 
+To correct a posted **Opening inventory** amount under moving average or FIFO, create a **Receipt cost correction** in the same book. Select the opening distribution as **Original Receipt**. Enter the signed difference in total cost and give the reason. A second manager approves it. The entry uses the original opening clearing account and divides the correction between stock still held and goods already issued. It leaves quantities unchanged. Imported opening debits require reconciliation with their original general ledger entries.
+
 You can prepare a cost adjustment before its accounting date, but you can only submit and approve it from that day on. A posting on a later day would stop every movement of the product until then. If an earlier version posted such an adjustment, the product moves again on its date.
 
 ## Closing a month after the next one started

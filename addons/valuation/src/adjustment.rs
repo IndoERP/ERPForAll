@@ -90,7 +90,8 @@ pub(crate) struct Adjustment {
         comodel = "stock.cost.distribution",
         ondelete = "restrict",
         check_company = true,
-        string = "Original Receipt"
+        string = "Original Receipt",
+        help = "For a signed cost correction, select the original receipt or a posted opening in a moving average or FIFO book."
     )]
     receipt_id: Option<RecId>,
     #[field(

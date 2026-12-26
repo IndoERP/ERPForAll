@@ -409,10 +409,10 @@ async fn late_cost(
         .ok_or_else(|| Error::validation("Choose the original receipt distribution."))?;
     let r=tx.query("SELECT d.quantity,d.asset_account_id::bigint,d.recognition_date,
         d.source_value+COALESCE((SELECT SUM(a.amount) FROM stock_cost_adjustment a WHERE a.receipt_id=d.id AND a.state='posted' AND a.kind IN ('landed_cost','downstream_cost','conversion_cost','production_settlement')),0),
-        d.counterpart_account_id FROM stock_cost_distribution d
+        d.counterpart_account_id,d.event,d.method FROM stock_cost_distribution d
         WHERE d.id=$1 AND d.company_id=$2 AND d.book_id=$3 AND d.product_id=$4 AND d.cost_site_id IS NOT DISTINCT FROM $5 AND d.quantity>0
           AND (($6='downstream_cost' AND d.event IN ('transfer_in','production_receipt'))
-            OR ($6='landed_cost' AND d.event='receipt')
+            OR ($6='landed_cost' AND d.event IN ('receipt','opening'))
             OR ($6 IN ('conversion_cost','production_settlement') AND d.event='production_receipt'))",
         &[&receipt,&u.company,&u.book,&u.product,&u.site,&d.kind]).await?;
     let row = r.first().ok_or_else(|| {
@@ -499,7 +499,24 @@ async fn late_cost(
     } else {
         None
     };
-    let offset = ap_account
+    // An opening has no supplier or freight bill. Correct the money against
+    // its original clearing account without changing the physical quantity.
+    let opening = if row.try_get::<_, &str>(5).map_err(db)? == "opening" {
+        let original = Method::parse(row.try_get::<_, &str>(6).map_err(db)?)?;
+        if !matches!(mode, Method::MovingAverage | Method::Fifo)
+            || original != mode || d.landed_line.is_some() || ap_account.is_some()
+        {
+            return Err(Error::validation(
+                "Correct an opening directly on the original moving average or FIFO book.",
+            ));
+        }
+        Some(row.try_get::<_, Option<i64>>(4).map_err(db)?.or(p.opening_id)
+            .ok_or_else(|| Error::validation("Configure the opening inventory clearing account."))?)
+    } else {
+        None
+    };
+    let offset = opening
+        .or(ap_account)
         .or(conversion_account)
         .or(d.linked_offset)
         .or(charge_account)
