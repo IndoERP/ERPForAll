@@ -329,6 +329,8 @@ delivered (without returns) and what is on an open transfer, gets a transfer:
   the same for goods whose transfer was cancelled or closed short.
 - Setting a cancelled order back to a quotation detaches its lines from the cancelled transfers, and
   the next confirmation creates a new transfer. The cancelled ones stay listed on the order.
+- A new delivery address or promised date is written to the open transfers of the order. An address
+  with another customer location is refused while a transfer to the old location is open.
 
 A follow-up transfer is a first-class delivery of the order: each has its own
 `sale.stock.delivery.link` row, and its moves name the first move of the line as

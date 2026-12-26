@@ -784,6 +784,127 @@ pub(super) async fn follow(
     .await
 }
 
+/// The confirmed orders of `ids`: company, delivery address and promised date.
+async fn promises(
+    tx: &mut Transaction,
+    ids: &[i64],
+) -> Result<BTreeMap<i64, (i64, Option<i64>, Option<DateTime>)>> {
+    tx.query(
+        "SELECT id,company_id,partner_shipping_id,commitment_date FROM sale_order
+         WHERE id=ANY($1) AND state='sale'",
+        &[&ids],
+    )
+    .await?
+    .iter()
+    .map(|row| {
+        Ok((
+            row.try_get(0).map_err(decode)?,
+            (
+                row.try_get(1).map_err(decode)?,
+                row.try_get(2).map_err(decode)?,
+                row.try_get(3).map_err(decode)?,
+            ),
+        ))
+    })
+    .collect()
+}
+
+/// Give the open transfers of `order` its new delivery address and promised date. Finished
+/// transfers keep the ones they were sent with.
+async fn redirect(
+    tx: &mut Transaction,
+    caller: &Env,
+    order: i64,
+    company: i64,
+    address: Option<(i64, Option<i64>)>,
+    scheduled: Option<DateTime>,
+) -> Result<()> {
+    let open = tx
+        .query(
+            &format!(
+                "SELECT p.id FROM ({}) l(order_id,picking_id) JOIN stock_picking p ON p.id=l.picking_id
+                 WHERE p.company_id=$2 AND p.state IS DISTINCT FROM 'done' AND p.state IS DISTINCT FROM 'cancel'
+                 ORDER BY p.id",
+                super::delivery_buttons::ORDER_PICKINGS
+            ),
+            &[&[order].as_slice(), &company],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get(0).map_err(decode))
+        .collect::<Result<Vec<i64>>>()?;
+    if open.is_empty() {
+        return Ok(());
+    }
+    let env = delivery_env(caller, company);
+    let mut common = RawVals::new();
+    if let Some((shipping, was)) = address {
+        let place = env
+            .records("res.partner")?
+            .browse([shipping])?
+            .cell(tx, "property_stock_customer")
+            .await?;
+        let before = match was {
+            Some(was) => {
+                env.records("res.partner")?
+                    .browse([was])?
+                    .cell(tx, "property_stock_customer")
+                    .await?
+            }
+            None => Cell::Null,
+        };
+        let place = match place {
+            Cell::Id(place) => Some(place),
+            _ => None,
+        };
+        if place
+            != match before {
+                Cell::Id(before) => Some(before),
+                _ => None,
+            }
+        {
+            let elsewhere = tx
+                .query(
+                    "SELECT p.name FROM stock_picking p JOIN stock_picking_type t ON t.id=p.picking_type_id
+                     WHERE p.id=ANY($1) AND t.code='outgoing'
+                       AND p.location_dest_id IS DISTINCT FROM COALESCE($2,t.default_location_dest_id) ORDER BY p.id LIMIT 1",
+                    &[&open, &place],
+                )
+                .await?;
+            if let Some(row) = elsewhere.first() {
+                let name: Option<String> = row.try_get(0).map_err(decode)?;
+                return Err(Error::user(format!(
+                    "The new delivery address uses another customer location than the open transfer {}. Cancel that transfer in Inventory, change the address, then use Create Delivery.",
+                    name.unwrap_or_default()
+                )));
+            }
+        }
+        common = common.set_cell("partner_id", Cell::Id(shipping));
+    }
+    let moves = tx
+        .query(
+            "SELECT id FROM stock_move WHERE picking_id=ANY($1) AND state NOT IN ('done','cancel') ORDER BY id",
+            &[&open],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get(0).map_err(decode))
+        .collect::<Result<Vec<i64>>>()?;
+    let (mut transfer, mut movement) = (common.clone(), common);
+    if let Some(scheduled) = scheduled {
+        transfer = transfer.set_cell("scheduled_date", Cell::DateTime(scheduled));
+        movement = movement.set_cell("date", Cell::DateTime(scheduled));
+    }
+    env.records("stock.picking")?
+        .browse(open)?
+        .write(tx, transfer)
+        .await?;
+    env.records("stock.move")?
+        .browse(moves)?
+        .write(tx, movement)
+        .await
+}
+
 #[methods(SaleOrder, addon = "sale_stock")]
 impl DirectSalesOrder {
     #[compute(depends = ["state", "company_id"], depends_context = ["uid", "allowed_company_ids"])]
@@ -829,24 +950,41 @@ impl DirectSalesOrder {
                 ));
             }
         }
-        if orders.is_empty() || vals.commands("order_line").is_none() {
+        let lines = vals.commands("order_line").is_some();
+        let promise = vals.contains("partner_shipping_id") || vals.contains("commitment_date");
+        if orders.is_empty() || !(lines || promise) {
             return sup.call(tx, orders, (vals,)).await;
         }
         orders.check_access(tx, Operation::Write).await?;
         tx.flush().await?;
-        let known = order_lines(tx, &orders.ids()).await?;
-        let before = ordered(tx, &known).await?;
+        let before = promises(tx, &orders.ids()).await?;
         if before.is_empty() {
             return sup.call(tx, orders, (vals,)).await;
         }
+        let ids: Vec<i64> = before.keys().copied().collect();
         tx.savepoint(async |tx| {
+            let known = order_lines(tx, &ids).await?;
+            let asked = ordered(tx, &known).await?;
             let nested = std::mem::replace(&mut tx.extension::<SavingLines>().0, true);
             let saved: Result<()> = sup.call(tx, orders, (vals,)).await;
             tx.extension::<SavingLines>().0 = nested;
             saved?;
             tx.flush().await?;
-            let known = order_lines(tx, &orders.ids()).await?;
-            follow(tx, orders.env(), &known, &before).await
+            for (order, (company, shipping, promised)) in promises(tx, &ids).await? {
+                let (_, was, promised_before) = before[&order];
+                let address = shipping
+                    .filter(|_| shipping != was)
+                    .map(|shipping| (shipping, was));
+                let scheduled = promised.filter(|_| promised != promised_before);
+                if address.is_some() || scheduled.is_some() {
+                    redirect(tx, orders.env(), order, company, address, scheduled).await?;
+                }
+            }
+            if lines {
+                let known = order_lines(tx, &ids).await?;
+                follow(tx, orders.env(), &known, &asked).await?;
+            }
+            Ok(())
         })
         .await
     }

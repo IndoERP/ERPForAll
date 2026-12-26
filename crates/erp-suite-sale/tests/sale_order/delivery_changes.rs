@@ -591,3 +591,116 @@ fn a_changed_quantity_reaches_every_step_of_a_staged_delivery() {
         sale.finish().await;
     });
 }
+
+#[test]
+fn a_new_address_and_date_reach_the_open_transfers_only() {
+    run(async {
+        let sale = Sale::confirmed("ship_only").await;
+        let mut tx = sale.inventory().await;
+        let address = async |tx: &mut Transaction, name: &str, place: Option<i64>| {
+            let mut vals = RawVals::new()
+                .set_cell("name", Cell::Str(name.into()))
+                .set_cell("parent_id", Cell::Id(sale.customer))
+                .set_cell("type", Cell::Str("delivery".into()));
+            if let Some(place) = place {
+                vals = vals.set_cell("property_stock_customer", Cell::Id(place));
+            }
+            partner(tx, vals).await
+        };
+        let north = address(&mut tx, "North depot", None).await;
+        let south = address(&mut tx, "South depot", None).await;
+        let bay = tx
+            .env()
+            .records("stock.location")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("name", Cell::Str("Separate customer stock".into()))
+                        .set_cell("usage", Cell::Str("customer".into()))
+                        .set_cell("company_id", Cell::Id(sale.company)),
+                ],
+            )
+            .await
+            .unwrap()
+            .ids()[0];
+        let elsewhere = address(&mut tx, "Consignment depot", Some(bay)).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let redirect = async |shipping: i64, promised: &str| {
+            let mut tx = sale.sales().await;
+            let order = sale.record(&tx, "sale.order", sale.order);
+            let written = write(
+                &mut tx,
+                &order,
+                RawVals::new()
+                    .set_cell("partner_shipping_id", Cell::Id(shipping))
+                    .set_cell(
+                        "commitment_date",
+                        Cell::DateTime(DateTime::parse_odoo(promised).unwrap()),
+                    ),
+            )
+            .await;
+            if written.is_ok() {
+                tx.commit().await.unwrap();
+            }
+            written
+        };
+        // Address and date of each transfer and of its moves, oldest first.
+        let sent = async || -> Vec<(String, i64, DateTime, i64, DateTime)> {
+            let mut tx = sale.inventory().await;
+            tx.query(
+                "SELECT p.state,p.partner_id,p.scheduled_date,m.partner_id,m.date
+                 FROM sale_stock_delivery_move_link l
+                 JOIN stock_move m ON m.id=l.move_id OR m.backorder_root_move_id=l.move_id
+                 JOIN stock_picking p ON p.id=m.picking_id WHERE l.sale_line_id=$1 ORDER BY m.id",
+                &[&sale.line],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4)))
+            .collect()
+        };
+
+        redirect(north, "2030-01-10 08:00:00").await.unwrap();
+        let january = DateTime::parse_odoo("2030-01-10 08:00:00").unwrap();
+        let moves = sent().await;
+        assert_eq!(moves.len(), 1);
+        assert_eq!(
+            (moves[0].1, moves[0].2, moves[0].3, moves[0].4),
+            (north, january, north, january)
+        );
+
+        // One unit leaves for the first address; the backorder follows the next change alone.
+        let first = sale.deliveries().await[0];
+        sale.stock(sale.goods, 1).await;
+        sale.ship(first).await;
+        redirect(south, "2030-02-20 08:00:00").await.unwrap();
+        let february = DateTime::parse_odoo("2030-02-20 08:00:00").unwrap();
+        let moves = sent().await;
+        assert_eq!(moves.len(), 2);
+        assert_eq!((moves[0].0.as_str(), moves[0].1), ("done", north));
+        assert_eq!(
+            (moves[1].1, moves[1].2, moves[1].3, moves[1].4),
+            (south, february, south, february)
+        );
+
+        // Another customer location needs a transfer of its own; the order keeps its address.
+        refused(
+            redirect(elsewhere, "2030-02-20 08:00:00").await,
+            ErrorKind::UserError,
+            "Cancel that transfer in Inventory, change the address, then use Create Delivery.",
+        );
+        let mut tx = sale.sales().await;
+        let order = sale.record(&tx, "sale.order", sale.order);
+        assert_eq!(
+            many2one(&mut tx, &order, "partner_shipping_id").await,
+            Some(south)
+        );
+        drop(tx);
+        sale.finish().await;
+    });
+}

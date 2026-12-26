@@ -87,7 +87,7 @@ The **Sales** application manages the complete **Order-to-Cash** cycle: building
 ## Troubleshooting Sales Orders
 
 * **Inline Product Search Error (`Missing required field 'Name'`)**: When adding a line, always select a product from the dropdown suggestions rather than pressing **Enter** on blank text.
-* **Changing a Confirmed Sales Order**: Raise a quantity or add a goods line on the order and save. The open **Delivery** takes the extra units; if it is already done, ERPForAll creates another one for what is missing. A locked order must be unlocked first.
+* **Changing a Confirmed Sales Order**: Raise a quantity or add a goods line on the order and save. The open **Delivery** takes the extra units; if it is already done, ERPForAll creates another one for what is missing. A new delivery address or promised date also reaches the open deliveries. A locked order must be unlocked first.
 * **Cancelling a Confirmed Sales Order**: Cancel any open outgoing **Delivery** transfer first before cancelling the Sales Order. If the customer comes back, click **Set to Quotation** and **Confirm**: the order gets a new delivery.
 * **Delivery Cancelled by Mistake**: Click **Create Delivery** on the confirmed order to send the goods that are neither delivered nor on an open delivery.
 
