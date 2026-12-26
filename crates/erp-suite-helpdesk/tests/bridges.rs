@@ -170,6 +170,60 @@ fn customer_sees_only_their_own_released_followups_and_retries_reopen_the_same_d
                 .any(|event| event["body"] == "Replacement shipped")
         );
 
+        // A return that was deleted or cancelled makes room for a new one, and so does a quotation.
+        ticket
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("followup_delivery_id", Cell::Id(exchange)),
+            )
+            .await
+            .unwrap();
+        let pickings = env.records("stock.picking").unwrap();
+        let deleted = action(&mut tx, &ticket, "action_helpdesk_return").await;
+        let row = pickings.browse([deleted]).unwrap();
+        row.unlink(&mut tx).await.unwrap();
+        let cancelled = action(&mut tx, &ticket, "action_helpdesk_return").await;
+        assert_ne!(cancelled, deleted);
+        let row = pickings.browse([cancelled]).unwrap();
+        row.call::<(), ()>(&mut tx, "action_cancel", ())
+            .await
+            .unwrap();
+        let refused = ticket
+            .call::<(), Value>(&mut tx, "action_helpdesk_exchange", ())
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message().contains("Create the ticket's return"),
+            "{refused}"
+        );
+        let fresh = action(&mut tx, &ticket, "action_helpdesk_return").await;
+        assert_ne!(fresh, cancelled);
+        assert_eq!(
+            fresh,
+            action(&mut tx, &ticket, "action_helpdesk_return").await
+        );
+        order
+            .call::<(), ()>(&mut tx, "action_cancel", ())
+            .await
+            .unwrap();
+        let second = action(&mut tx, &ticket, "action_helpdesk_quotation").await;
+        assert_ne!(second, quotation);
+        let row = env.records("sale.order").unwrap().browse([second]).unwrap();
+        row.unlink(&mut tx).await.unwrap();
+        let third = action(&mut tx, &ticket, "action_helpdesk_quotation").await;
+        assert_ne!(third, second);
+        // An order that the agent selects opens, also a cancelled one.
+        let select = |order: Cell| RawVals::new().set_cell("followup_order_id", order);
+        ticket
+            .write(&mut tx, select(Cell::Id(quotation)))
+            .await
+            .unwrap();
+        assert_eq!(
+            action(&mut tx, &ticket, "action_helpdesk_quotation").await,
+            quotation
+        );
+        ticket.write(&mut tx, select(Cell::Null)).await.unwrap();
+
         let project = env
             .records("project.project")
             .unwrap()

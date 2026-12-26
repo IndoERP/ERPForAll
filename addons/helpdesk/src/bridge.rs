@@ -187,13 +187,33 @@ impl Followup {
             &[&id],
         )
         .await?;
-        let rows = tx.query("SELECT target_model, document_id FROM helpdesk_followup WHERE ticket_id=$1 AND kind=$2 AND source_key=$3",&[&id,&kind,&source_key]).await?;
+        let rows = tx.query("SELECT target_model, document_id, id FROM helpdesk_followup WHERE ticket_id=$1 AND kind=$2 AND source_key=$3",&[&id,&kind,&source_key]).await?;
         let Some(row) = rows.first() else {
             return Ok(None);
         };
         let model: &str = row.try_get(0).map_err(db)?;
         let document: i64 = row.try_get(1).map_err(db)?;
+        let link: i64 = row.try_get(2).map_err(db)?;
         let doc = ticket.env().records(model)?.browse([document])?;
+        if doc.exists(tx).await?.is_empty() {
+            tx.execute("DELETE FROM helpdesk_followup WHERE id=$1", &[&link])
+                .await?;
+            return Ok(None);
+        }
+        doc.check_access(tx, Operation::Read).await?;
+        // A cancelled document, or one that went to another customer, makes room for a new one. Its
+        // link stays, under the key of a document that the agent selects, with what was published.
+        let state = doc.cell(tx, "state").await?;
+        let closed = matches!(&state, Cell::Str(s) if matches!(s.as_ref(), "cancel" | "cancelled"));
+        let moved = document_scope(tx, &doc).await? != ticket_scope(tx, ticket).await?;
+        if source_key != document && (closed || moved) {
+            tx.execute(
+                "UPDATE helpdesk_followup SET source_key=document_id WHERE id=$1",
+                &[&link],
+            )
+            .await?;
+            return Ok(None);
+        }
         validate(tx, ticket, &doc, Operation::Read).await?;
         Ok(Some(open(&doc)?))
     }
