@@ -4,6 +4,8 @@
 mod billed_receipts;
 #[path = "interim_sales.rs"]
 mod interim_sales;
+#[path = "production_cost.rs"]
+mod production_cost;
 use super::*;
 use erp_fields::Decimal;
 use erp_orm::Context;
@@ -39,12 +41,17 @@ struct Config {
 
 impl Config {
     async fn setup(tx: &mut Transaction) -> Self {
+        Self::starting(tx, -5).await
+    }
+
+    /// The book starts this many days from the company's date.
+    async fn starting(tx: &mut Transaction, days: i32) -> Self {
         let company = xid(tx, "base", "main_company").await;
         ensure_admin(tx, company).await;
         let today = erp_addon_base::company_calendar::business_date(tx, company)
             .await
             .unwrap();
-        book(tx, company, Date::from_days(today.days() - 5), "average").await;
+        book(tx, company, Date::from_days(today.days() + days), "average").await;
         let book = tx
             .query(
                 "SELECT id FROM stock_posting_book WHERE company_id=$1 AND published AND purpose='primary'",
@@ -335,6 +342,16 @@ fn dated_changes_preserve_prior_accounts_and_immutable_history_under_real_permis
 
 impl Config {
     async fn purchase(&self, tx: &mut Transaction, details: RawVals) -> (Records, Records) {
+        self.buy(tx, 8, 15, details).await
+    }
+
+    async fn buy(
+        &self,
+        tx: &mut Transaction,
+        quantity: i64,
+        price: i64,
+        details: RawVals,
+    ) -> (Records, Records) {
         let supplier = create(
             tx,
             "res.partner",
@@ -352,8 +369,8 @@ impl Config {
                     [Command::Create(
                         RawVals::new()
                             .set_cell("product_id", Cell::Id(self.item))
-                            .set_cell("product_qty", Cell::Decimal(8.into()))
-                            .set_cell("price_unit", Cell::Decimal(15.into())),
+                            .set_cell("product_qty", Cell::Decimal(quantity.into()))
+                            .set_cell("price_unit", Cell::Decimal(price.into())),
                     )],
                 ),
         )
@@ -431,8 +448,19 @@ async fn stock_fixture() -> (erp_testkit::TestDb, Config, Transaction) {
         .await
         .unwrap();
     let f = Config::setup(&mut tx).await;
+    let tx = operate(&db, &initial, tx, f.company).await;
+    (db, f, tx)
+}
+
+/// Commit the fixture and go on as a user of the warehouse.
+async fn operate(
+    db: &erp_testkit::TestDb,
+    initial: &erp_orm::Orm,
+    mut tx: Transaction,
+    company: i64,
+) -> Transaction {
     let system = xid(&mut tx, "base", "group_system").await;
-    let operator = staff(&mut tx, f.company, system, "inventory-operator").await;
+    let operator = staff(&mut tx, company, system, "inventory-operator").await;
     let internal = xid(&mut tx, "base", "group_user").await;
     let locations = xid(&mut tx, "stock", "group_stock_multi_locations").await;
     tx.env()
@@ -451,15 +479,13 @@ async fn stock_fixture() -> (erp_testkit::TestDb, Config, Transaction) {
         .unwrap();
     tx.commit().await.unwrap();
     drop(tx);
-    let orm = policy_orm(&db, &initial).await;
-    let tx = orm
-        .begin_with(
-            UserId::new(operator).unwrap(),
-            Context::new().with_company_id(f.company),
-        )
-        .await
-        .unwrap();
-    (db, f, tx)
+    let orm = policy_orm(db, initial).await;
+    orm.begin_with(
+        UserId::new(operator).unwrap(),
+        Context::new().with_company_id(company),
+    )
+    .await
+    .unwrap()
 }
 
 #[test]

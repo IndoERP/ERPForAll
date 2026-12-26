@@ -219,6 +219,7 @@ pub(crate) async fn post_adjustment(
             | "period_reopen"
             | "landed_cost"
             | "conversion_cost"
+            | "production_settlement"
             | "downstream_cost"
     ) || (opening && qty <= Decimal::ZERO)
         || (!opening && !qty.is_zero())

@@ -329,6 +329,16 @@ impl CostOrder {
     }
 }
 
+/// Cost postings follow the company's calendar. The user's day may lag behind the last movement.
+async fn today(tx: &mut Transaction, company: i64) -> Result<Date> {
+    tx.query("SELECT (now() AT TIME ZONE COALESCE(NULLIF(tz,''),'UTC'))::date FROM res_company WHERE id=$1",&[&company])
+        .await?
+        .first()
+        .ok_or_else(|| Error::missing("The company of this order no longer exists."))?
+        .try_get(0)
+        .map_err(db)
+}
+
 async fn move_ids(r: &Records, tx: &mut Transaction) -> Result<Vec<i64>> {
     tx.query(
         "SELECT move_id FROM mrp_event WHERE production_id=$1 AND move_id IS NOT NULL ORDER BY id",
@@ -452,7 +462,10 @@ async fn settlement(r: &Records, tx: &mut Transaction, prepare: bool) -> Result<
                 "reason",
                 Cell::Str("Allocate the final order cost to the goods actually received.".into()),
             )
-            .set_cell("date", Cell::Date(r.env().context_today()?))
+            .set_cell(
+                "date",
+                Cell::Date(today(tx, row.try_get(2).map_err(db)?).await?),
+            )
             .set_cell("amount", Cell::Decimal(amount))
             .set_cell("receipt_id", Cell::Id(receipt));
         for (index, field) in [

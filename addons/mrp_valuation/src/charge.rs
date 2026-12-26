@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Allocate posted WIP debits to the actual finished receipts. A posted GL source cannot be
 //! consumed twice: the valuation engine reserves the debit atomically at independent approval.
-use super::{Output, Production, arithmetic, budgets, db, share};
+use super::{Output, Production, arithmetic, budgets, db, share, today};
 use erp_sdk::{Operation, prelude::*, serde_json::json};
 
 erp_sdk::model_ref!(Adjustment = "stock.cost.adjustment");
@@ -383,8 +383,10 @@ impl ChargeOrder {
             .records("mrp.cost.charge")?
             .check_access(tx, Operation::Create)
             .await?;
+        let company = r.related(tx, "company_id").await?.int()?;
+        let date = today(tx, company).await?.to_string();
         Ok(Value::Json(Arc::new(
-            json!({"type":"ir.actions.act_window","name":"Production conversion charge","res_model":"mrp.cost.charge","views":[[false,"form"]],"context":{"default_production_id":r.int()?,"default_date":r.env().context_today()?.to_string()},"target":"current"}),
+            json!({"type":"ir.actions.act_window","name":"Production conversion charge","res_model":"mrp.cost.charge","views":[[false,"form"]],"context":{"default_production_id":r.int()?,"default_date":date},"target":"current"}),
         )))
     }
 }
