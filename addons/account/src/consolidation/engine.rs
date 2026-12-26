@@ -1020,6 +1020,8 @@ impl AccountConsolidationRun {
         // STAGE 1 (Posting Level 00): Local Extraction, Multi-Rate Translation & CTA
         // =====================================================================
         let mut notes: Vec<String> = Vec::new();
+        // Debts to group companies outside the intercompany items: (debtor, creditor, account)
+        let mut other_debts = BTreeMap::<(i64, i64, i64), Decimal>::new();
         for unit in &units {
             if unit.method == "equity" {
                 // Equity method associates do not consolidate line-by-line (handled via manual or investment).
@@ -1184,6 +1186,17 @@ impl AccountConsolidationRun {
                     let (grp_amt, eff_rate) = translate(part_local, rate.as_ref(), group_inc)?;
 
                     unit_translated_sum += grp_amt;
+
+                    if let Some(tp) = tp_co
+                        && fs_item.section.starts_with("liability_")
+                        && fs_item.ic_role == "none"
+                        && partner_share == Decimal::ONE
+                        && !consolidated_share[&tp].is_zero()
+                    {
+                        *other_debts
+                            .entry((unit.company_id, tp, acc_id))
+                            .or_default() -= grp_amt;
+                    }
 
                     // Track P&L vs Equity components for NCI & Investment Elimination.
                     if matches!(fs_item.section.as_str(), "income" | "cogs" | "expense") {
@@ -1386,6 +1399,37 @@ impl AccountConsolidationRun {
                 "Share capital is eliminated against the investment and retained earnings are not, so companies with several equity accounts need a choice. On the Entity Account Mappings tab of the group, map each of these accounts to Share Capital or to Retained Earnings & Reserves: {}.",
                 unmapped_equity.join("; ")
             )));
+        }
+
+        // Loans, dividends and advances can be on any account, so only the accountant can tell which
+        // accounts are intercompany. The tax on an invoice names the customer, not the creditor.
+        let accounts: Vec<i64> = other_debts.keys().map(|(_, _, account)| *account).collect();
+        let tax_accounts = tx
+            .query(
+                "SELECT DISTINCT account_id::int8 FROM account_tax_repartition_line \
+                 WHERE account_id = ANY($1::int8[])",
+                &[&accounts],
+            )
+            .await?
+            .iter()
+            .map(|row| row.try_get(0).map_err(db))
+            .collect::<Result<BTreeSet<i64>>>()?;
+        let mut debts = BTreeMap::<(i64, i64), (Decimal, Vec<i64>)>::new();
+        for ((debtor, creditor, account), amount) in other_debts {
+            if amount > Decimal::ZERO && !tax_accounts.contains(&account) {
+                let (total, accounts) = debts.entry((debtor, creditor)).or_default();
+                *total += amount;
+                accounts.push(account);
+            }
+        }
+        for ((debtor, creditor), (amount, accounts)) in debts {
+            notes.push(format!(
+                "{0} owes {1} {2} on {3}, which is not eliminated. For a loan, a dividend or an advance, map this account of {0} to Intercompany Payables and the account of {1} to Intercompany Receivables on the Entity Account Mappings tab of the group. Then execute the run again.",
+                company_name[&debtor],
+                company_name[&creditor],
+                amount.normalize(),
+                account_names(run.env(), tx, debtor, accounts).await?
+            ));
         }
 
         // =====================================================================
