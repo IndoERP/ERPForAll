@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Approved current-year values from native slips and verified migrated payroll history.
 use super::{Row, id, money, month_end, text_of};
-use erp_sdk::{Load, prelude::*};
+use erp_sdk::{
+    Load,
+    prelude::*,
+    serde_json::{self, Value as Json},
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default, Clone)]
@@ -9,20 +13,30 @@ pub(crate) struct Totals {
     pub gross: i64,
     pub deducted: i64,
     pub withheld: i64,
-    pub months: BTreeSet<u32>,
 }
 impl Totals {
-    pub(crate) fn add(
-        &mut self,
-        gross: i64,
-        deducted: i64,
-        withheld: i64,
-        month: u32,
-    ) -> Result<()> {
+    fn add(&mut self, [gross, deducted, withheld]: [i64; 3]) -> Result<()> {
         self.gross = self.gross.checked_add(gross).ok_or_else(overflow)?;
         self.deducted = self.deducted.checked_add(deducted).ok_or_else(overflow)?;
         self.withheld = self.withheld.checked_add(withheld).ok_or_else(overflow)?;
-        self.months.insert(month);
+        Ok(())
+    }
+}
+/// What a person was paid as one PPh 21 recipient type.
+#[derive(Default, Clone)]
+pub(crate) struct Paid {
+    pub annual: Totals,
+    pub monthly: Totals,
+    /// The months with a regular payslip.
+    months: BTreeSet<u32>,
+}
+impl Paid {
+    /// Add gross, deductions and withheld tax of a payslip.
+    pub(crate) fn add(&mut self, amounts: [i64; 3], this_month: bool) -> Result<()> {
+        self.annual.add(amounts)?;
+        if this_month {
+            self.monthly.add(amounts)?;
+        }
         Ok(())
     }
 }
@@ -31,10 +45,44 @@ fn overflow() -> Error {
 }
 #[derive(Default, Clone)]
 pub(crate) struct Prior {
-    pub annual: Totals,
-    pub monthly: Totals,
+    /// Each recipient type is taxed and filed on its own.
+    by_recipient: BTreeMap<String, Paid>,
     pub unverified_year: bool,
     pub unverified_month: bool,
+}
+impl Prior {
+    pub(crate) fn paid(&self, recipient: &str) -> Paid {
+        self.by_recipient
+            .get(recipient)
+            .cloned()
+            .unwrap_or_default()
+    }
+    pub(crate) fn paid_mut(&mut self, recipient: &str) -> &mut Paid {
+        self.by_recipient.entry(recipient.to_owned()).or_default()
+    }
+    /// The first month of this year as `recipient`, when service counts from `first`: the months
+    /// before a change of the recipient type were filed under the other type.
+    pub(crate) fn first_month(&self, recipient: &str, first: u32, month: u32) -> u32 {
+        let own = self.paid(recipient).months;
+        self.by_recipient
+            .iter()
+            .filter(|(other, _)| *other != recipient)
+            .flat_map(|(_, paid)| &paid.months)
+            .filter(|paid| **paid < month && !own.contains(paid))
+            .max()
+            .map_or(first, |last| first.max(last + 1))
+    }
+}
+/// What a localized rule kept in the calculation of an approved payslip line.
+pub(crate) fn localized(line: &Row) -> Result<serde_json::Map<String, Json>> {
+    let mut calculation = serde_json::from_str::<Json>(text_of(line.get("calculation"))?)
+        .map_err(|_| Error::validation("Invalid approved statutory calculation."))?;
+    match calculation.get_mut("localized").map(Json::take) {
+        Some(Json::Object(kept)) => Ok(kept),
+        _ => Err(Error::validation(
+            "Missing frozen Indonesian statutory profile on the approved slip.",
+        )),
+    }
 }
 
 pub(crate) enum BasisAt<'a> {
@@ -177,11 +225,12 @@ pub(crate) async fn load(
                 .checked_add(money(row.get("religious_deduction"))?)
                 .ok_or_else(overflow)?;
             let withheld = money(row.get("tax_withheld"))?;
-            entry
-                .annual
-                .add(gross, deductions, withheld, hist_date.ymd().1)?;
-            if same {
-                entry.monthly.add(gross, deductions, withheld, month)?;
+            // An imported payslip does not name its recipient type. It counts for the two types
+            // whose tax depends on earlier pay.
+            for recipient in ["employee", "monthly_temp"] {
+                let paid = entry.paid_mut(recipient);
+                paid.add([gross, deductions, withheld], same)?;
+                paid.months.insert(hist_date.ymd().1);
             }
         }
     }
@@ -205,6 +254,7 @@ pub(crate) async fn load(
                 "employee_id",
                 "date_to",
                 "run_id",
+                "pay_kind",
                 "prior_payroll_revision",
             ],
             Load::Raw,
@@ -225,41 +275,60 @@ pub(crate) async fn load(
             (
                 id(r.get("employee_id"))?,
                 record_date(r.get("date_to"))?.ymd().1,
+                text_of(r.get("pay_kind"))? == "regular",
             ),
         );
     }
-    let lines = env
-        .records("hr.payslip.line")?
-        .search(
-            tx,
-            &Domain::and([
-                Domain::condition(
-                    "slip_id",
-                    Operator::In,
-                    ownership.keys().copied().collect::<Vec<_>>(),
-                )?,
-                Domain::condition(
-                    "code",
-                    Operator::In,
-                    vec!["ID_TAX_GROSS", "ID_TAX_DEDUCTION", "ID_PPH21"],
-                )?,
-            ]),
-        )
-        .await?
-        .read_with(tx, &["slip_id", "code", "amount"], Load::Raw)
-        .await?;
+    let slip_ids: Vec<i64> = ownership.keys().copied().collect();
     let mut summarized = BTreeMap::<i64, BTreeMap<String, i64>>::new();
-    for r in lines {
-        let by_code = summarized.entry(id(r.get("slip_id"))?).or_default();
-        by_code.insert(text_of(r.get("code"))?.to_string(), money(r.get("amount"))?);
+    let mut recipients = BTreeMap::new();
+    // Only the tax line needs its calculation, the largest value of a line.
+    for (codes, fields) in [
+        (
+            vec!["ID_TAX_GROSS", "ID_TAX_DEDUCTION"],
+            &["slip_id", "code", "amount"][..],
+        ),
+        (
+            vec!["ID_PPH21"],
+            &["slip_id", "code", "amount", "calculation"][..],
+        ),
+    ] {
+        for r in env
+            .records("hr.payslip.line")?
+            .search(
+                tx,
+                &Domain::and([
+                    Domain::condition("slip_id", Operator::In, slip_ids.clone())?,
+                    Domain::condition("code", Operator::In, codes)?,
+                ]),
+            )
+            .await?
+            .read_with(tx, fields, Load::Raw)
+            .await?
+        {
+            let slip = id(r.get("slip_id"))?;
+            // A tax line that another kind of rule computed has no recipient type: its payslip
+            // counts as pay without the Indonesian rules.
+            if r.contains_key("calculation")
+                && let Ok(kept) = localized(&r)
+                && let Some(Json::String(recipient)) = kept.get("recipient")
+            {
+                recipients.insert(slip, recipient.clone());
+            }
+            summarized
+                .entry(slip)
+                .or_default()
+                .insert(text_of(r.get("code"))?.to_string(), money(r.get("amount"))?);
+        }
     }
-    for (slip, (employee, m)) in ownership {
+    for (slip, (employee, m, regular)) in ownership {
         let p = priors.entry(employee).or_default();
-        let Some((gross, deduction, tax)) = summarized.get(&slip).and_then(|s| {
+        let Some((gross, deduction, tax, recipient)) = summarized.get(&slip).and_then(|s| {
             Some((
                 *s.get("ID_TAX_GROSS")?,
                 *s.get("ID_TAX_DEDUCTION")?,
                 *s.get("ID_PPH21")?,
+                recipients.get(&slip)?,
             ))
         }) else {
             p.unverified_year = true;
@@ -267,9 +336,10 @@ pub(crate) async fn load(
             continue;
         };
         let tax = tax.checked_neg().ok_or_else(overflow)?;
-        p.annual.add(gross, deduction, tax, m)?;
-        if month == m {
-            p.monthly.add(gross, deduction, tax, m)?;
+        let paid = p.paid_mut(recipient);
+        paid.add([gross, deduction, tax], m == month)?;
+        if regular {
+            paid.months.insert(m);
         }
     }
     Ok(priors)
