@@ -812,6 +812,29 @@ async fn multicompany_cost_center_isolation_locks_and_skf_allocation() {
     assert_eq!(bal_it_rev, dec("-2000.00"));
     assert_eq!(bal_prod_rev, Decimal::ZERO);
 
+    // Two accountants have drafts for the same cycle and period. Both start before the
+    // first execution commits. A retry of the second one can now see the posted run.
+    let first = copy.int().unwrap();
+    let second = run.copy(&mut tx, None).await.unwrap().int().unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let draft = |tx: &Transaction, id| co_env(tx, co_a)
+        .records("account.cost.allocation.run").unwrap().browse([id]).unwrap();
+    let mut stale = h.begin().await.unwrap();
+    let other = draft(&stale, second);
+    assert_eq!(other.cell(&mut stale, "state").await.unwrap(), Cell::Str("draft".into()));
+    let mut tx = h.begin().await.unwrap();
+    draft(&tx, first).call::<(), ()>(&mut tx, "action_execute_allocation", ()).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let refused = other.call::<(), ()>(&mut stale, "action_execute_allocation", ()).await.unwrap_err();
+    assert_eq!(refused.sqlstate(), Some("40001"), "{refused}");
+    stale.rollback().await.unwrap();
+    drop(stale);
+    let mut tx = h.begin().await.unwrap();
+    let refused = draft(&tx, second).call::<(), ()>(&mut tx, "action_execute_allocation", ()).await.unwrap_err();
+    assert!(refused.message().contains("already covers this cycle"), "{refused}");
+    assert!(draft(&tx, second).related(&mut tx, "line_ids").await.unwrap().is_empty());
     tx.rollback().await.unwrap();
     drop(tx);
     h.cleanup().await.unwrap();

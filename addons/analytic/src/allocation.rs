@@ -510,11 +510,12 @@ async fn execute_run(
         .ok_or_else(|| Error::validation("Select an allocation cycle."))?
         .get();
 
-    // Lock cycle first, then run, to serialize concurrent executions on the same cycle.
+    // A new cycle row version forces a concurrent repeatable-read snapshot to retry. A lock
+    // alone would let a second draft miss the first posting in the overlap check below.
     let cyc_rows = tx
         .query(
-            "SELECT allocation_method::text, tracing_basis::text, skf_id::int8, company_id::int8 \
-                 FROM account_cost_allocation_cycle WHERE id = $1 FOR UPDATE",
+            "UPDATE account_cost_allocation_cycle SET write_date=write_date WHERE id = $1 \
+             RETURNING allocation_method::text, tracing_basis::text, skf_id::int8, company_id::int8",
             &[&cycle_id],
         )
         .await?;
