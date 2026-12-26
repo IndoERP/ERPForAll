@@ -566,10 +566,10 @@ async fn schedule_body() {
         (owner, "manual", None, 1),
         (owner, "stop", None, 0),
     ] {
-        let mut tx = policy
-            .begin(erp_orm::UserId::new(uid).unwrap())
-            .await
-            .unwrap();
+        let mut tx =
+            erp_testkit::begin_audited_fixture(&policy, erp_orm::UserId::new(uid).unwrap())
+                .await
+                .unwrap();
         let wizard = tx
             .env()
             .with_company(company)
