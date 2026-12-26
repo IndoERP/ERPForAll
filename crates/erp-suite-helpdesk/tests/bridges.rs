@@ -202,13 +202,26 @@ fn customer_sees_only_their_own_released_followups_and_retries_reopen_the_same_d
             fresh,
             action(&mut tx, &ticket, "action_helpdesk_return").await
         );
-        order
-            .call::<(), ()>(&mut tx, "action_cancel", ())
-            .await
-            .unwrap();
+        for step in ["action_confirm", "action_cancel"] {
+            order.call::<(), ()>(&mut tx, step, ()).await.unwrap();
+        }
         let second = action(&mut tx, &ticket, "action_helpdesk_quotation").await;
         assert_ne!(second, quotation);
         let row = env.records("sale.order").unwrap().browse([second]).unwrap();
+        // The customer learns that their order was cancelled. They never saw the second one.
+        row.call::<(), ()>(&mut tx, "action_cancel", ())
+            .await
+            .unwrap();
+        let trail = milestones(&mut tx, &ticket).await;
+        let sales: Vec<_> = trail
+            .iter()
+            .filter(|event| event["kind"] == "sale_order")
+            .map(|event| event["body"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            sales,
+            ["Quotation sent", "Order confirmed", "Order cancelled"]
+        );
         row.unlink(&mut tx).await.unwrap();
         let third = action(&mut tx, &ticket, "action_helpdesk_quotation").await;
         assert_ne!(third, second);
