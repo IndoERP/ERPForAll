@@ -240,12 +240,20 @@ impl StockMove {
             .iter()
             .filter_map(|vals| vals.get("picking_id").and_then(cell_id))
             .collect();
-        if let Some(Value::Int(id)) = records.env().context().get("default_picking_id") {
-            roots.push(id);
-        }
+        let default_root = match records.env().context().get("default_picking_id") {
+            Some(Value::Int(id)) => Some(id),
+            _ => None,
+        };
+        roots.extend(default_root);
         if !roots.is_empty() {
             lock_pickings(tx, &roots).await?;
-            crate::trade_steps::guard_new_demand(tx, &roots).await?;
+            // scrapped goods leave the transfer; they ask nothing of its other stages
+            let demanded: Vec<i64> = vals_list
+                .iter()
+                .filter(|vals| !matches!(vals.get("is_scrap"), Some(Cell::Bool(true))))
+                .filter_map(|vals| vals.get("picking_id").map_or(default_root, cell_id))
+                .collect();
+            crate::trade_steps::guard_new_demand(tx, &demanded).await?;
         }
         fill_from_pickings(records, tx, &mut vals_list).await?;
         fill_create(records, tx, &mut vals_list).await?;

@@ -501,7 +501,8 @@ impl StockScrap {
                     &[&ids],
                 )
                 .await?;
-            let env = records.env();
+            // the scrap form opens with the defaults of its transfer; the values below decide
+            let env = records.env().without_default_overrides();
             let uid = env.uid();
             let move_model = env.records("stock.move")?;
             let line_model = env.records("stock.move.line")?;

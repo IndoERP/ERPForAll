@@ -487,7 +487,7 @@ fn pick_pack_ship_short_pick_limits_native_downstream_transfers_and_delivery_qua
             .unwrap();
         let salesperson = user(&mut tx, "pick-pack-ship", "group_sale_salesman").await;
         let goods = product(&mut tx, "Staged product", "consu").await;
-        tx.execute("INSERT INTO stock_quant (company_id,product_id,location_id,quantity,reserved_quantity,in_date) VALUES ($1,$2,$3,2,0,now())",&[&world.company,&goods,&loc]).await.unwrap();
+        tx.execute("INSERT INTO stock_quant (company_id,product_id,location_id,quantity,reserved_quantity,in_date) VALUES ($1,$2,$3,3,0,now())",&[&world.company,&goods,&loc]).await.unwrap();
         let (order_id, line_id, _) = order_with_product(
             &mut tx,
             &world,
@@ -545,6 +545,9 @@ fn pick_pack_ship_short_pick_limits_native_downstream_transfers_and_delivery_qua
                 .unwrap();
             tx.commit().await.unwrap();
             drop(tx);
+            if stage == 0 {
+                scrap_from(&orm, world.company, *id, goods).await;
+            }
 
             // Retain the ascending balance-lock guard: reservations and
             // physical movements in later stages must not reuse earlier locks.
@@ -573,4 +576,42 @@ fn pick_pack_ship_short_pick_limits_native_downstream_transfers_and_delivery_qua
         drop(orm);
         db.cleanup().await.unwrap();
     });
+}
+
+/// Scrap one piece of `goods` through the Scrap button of the open transfer `picking`.
+async fn scrap_from(orm: &Orm, company: i64, picking: i64, goods: i64) {
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = tx.env().with_company(company).unwrap();
+    let transfer = env
+        .records("stock.picking")
+        .unwrap()
+        .browse([picking])
+        .unwrap();
+    let action: Value = transfer.call(&mut tx, "action_scrap", ()).await.unwrap();
+    let Value::Map(action) = action else {
+        panic!("the button opens a window")
+    };
+    let Value::Map(defaults) = &action["context"] else {
+        panic!("the window has defaults")
+    };
+    let scrap = env
+        .with_context(defaults.iter().map(|(k, v)| (k.to_string(), v.clone())))
+        .records("stock.scrap")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("product_id", Cell::Id(goods))
+                    .set_cell("scrap_qty", Cell::Decimal(Decimal::ONE)),
+            ],
+        )
+        .await
+        .unwrap();
+    scrap
+        .call::<(), ()>(&mut tx, "action_validate", ())
+        .await
+        .unwrap();
+    assert_eq!(text(&mut tx, &scrap, "state").await, "done");
+    tx.commit().await.unwrap();
 }

@@ -3823,6 +3823,79 @@ async fn scrap_validate_moves_exact_stock_to_scrap_location() {
     tx.rollback().await.unwrap();
 }
 
+/// The Scrap button of a transfer opens the form with that transfer as a default, and the browser
+/// sends the default along with Validate.
+#[tokio::test]
+async fn goods_of_a_done_receipt_can_be_scrapped_from_its_form() {
+    let f = fixture().await;
+    let mut tx = f.h.begin().await.unwrap();
+    create(
+        &mut tx,
+        "ir.sequence",
+        RawVals::new()
+            .set_cell("name", text("Scrap"))
+            .set_cell("code", text("stock.scrap"))
+            .set_cell("prefix", text("SP/"))
+            .set_cell("padding", Cell::Int(5))
+            .set_cell("company_id", Cell::Id(f.company)),
+    )
+    .await;
+    let (receipt, _) = f.ready_receipt(&mut tx, "10").await;
+    f.validate(&mut tx, receipt).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let mut tx = f.h.begin().await.unwrap();
+    let transfer = f
+        .env(&tx)
+        .records("stock.picking")
+        .unwrap()
+        .browse([receipt])
+        .unwrap();
+    let action: Value = transfer.call(&mut tx, "action_scrap", ()).await.unwrap();
+    let Value::Map(action) = action else {
+        panic!("the button opens a window")
+    };
+    let Value::Map(defaults) = &action["context"] else {
+        panic!("the window has defaults")
+    };
+    let env = f
+        .env(&tx)
+        .with_context(defaults.iter().map(|(k, v)| (k.to_string(), v.clone())));
+    let scrap = env
+        .records("stock.scrap")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("product_id", Cell::Id(f.p))
+                    .set_cell("scrap_qty", Cell::Decimal(dec("3"))),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        scrap.cell(&mut tx, "picking_id").await.unwrap(),
+        Cell::Id(receipt)
+    );
+    scrap
+        .call::<(), ()>(&mut tx, "action_validate", ())
+        .await
+        .unwrap();
+    assert_eq!(scrap.cell(&mut tx, "state").await.unwrap(), text("done"));
+    assert_eq!(f.quant(&mut tx, f.p).await, Some((dec("7"), Decimal::ZERO)));
+    // the done receipt itself keeps its one product
+    let moves: i64 = tx
+        .query(
+            "SELECT count(*) FROM stock_move WHERE picking_id = $1",
+            &[&receipt],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(moves, 1);
+}
+
 #[tokio::test]
 async fn physical_inventory_apply_adjusts_quant_and_schedules_annual_count_date() {
     let f = fixture().await;
