@@ -274,12 +274,6 @@ async fn buckets() {
         }
         history.push((report, partner, item.int().unwrap()));
     }
-    tx.execute(
-        "UPDATE account_reconcile_coverage SET safe_from='2024-02-01' WHERE name='partial_matches'",
-        &[],
-    )
-    .await
-    .unwrap();
     let first_items = items_on(&mut tx, &[&first], f.books.receivable).await.ids();
     let gl = xml_id(&mut tx, "account_reporting", "report_general_ledger").await;
     tx.commit().await.unwrap();
@@ -449,6 +443,22 @@ async fn buckets() {
                 .unwrap();
         assert_eq!(drilled(&mut tx, &action).await, (Decimal::ZERO, vec![item]));
     }
+    // Simulate a company that upgraded on February 1. The fresh installation's
+    // coverage marker is immutable, so keep this fixture local to the reader.
+    tx.execute(
+        "CREATE TEMP TABLE account_reconcile_coverage
+         (LIKE public.account_reconcile_coverage INCLUDING ALL) ON COMMIT DROP",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "INSERT INTO account_reconcile_coverage (name, safe_from)
+         VALUES ('partial_matches', '2024-02-01')",
+        &[],
+    )
+    .await
+    .unwrap();
     // A date earlier than certified history must still be refused.
     let early = options(
         &mut tx,
