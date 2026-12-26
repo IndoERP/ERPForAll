@@ -66,7 +66,7 @@ Membership Managers configure loyalty governance under **Membership → Configur
 
 * **Programs** and **Member Types**: Define loyalty programs, point earning rules, tiers, and member categories.
 * **Program Accounting**: Map point liability, voucher clearing, and redemption expense accounts so loyalty activity reconciles cleanly with Accounting.
-* **Network Settlements** (**Membership → Settlements** or **Point of Sale → Membership → Network Settlements**): When member cards or vouchers are earned in one store/entity and redeemed in another, run settlement checks against the program operator to clear inter-store balances accurately.
+* **Network Settlements** (**Membership → Settlements** or **Point of Sale → Membership → Network Settlements**): When member cards or vouchers are earned in one store/entity and redeemed in another, run settlement checks against the program operator to clear inter-store balances accurately. Every member receipt adds a settlement. **Membership → Post Settlements** posts all open ones of a company up to a date, 200 at a time; it needs **Membership Manager** and accounting manager rights.
 
 <a id="troubleshooting"></a>
 ## Troubleshooting Promotions and Membership
