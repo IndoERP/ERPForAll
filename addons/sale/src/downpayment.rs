@@ -215,7 +215,7 @@ impl SaleAdvancePaymentInv {
             .await?;
         let clean_env = strip_default_context(wizard.env());
         let order_raw = clean_env.records("sale.order")?.browse([order_id])?;
-        crate::create_invoice::authorize_billing(tx,&order_raw).await?;
+        crate::create_invoice::authorize_billing(tx, &order_raw).await?;
 
         if method.as_ref() == "delivered" {
             let requested = if wizard
@@ -436,7 +436,7 @@ impl SaleOrder {
         tx: &mut Transaction,
     ) -> Result<Value> {
         let rec = this.ensure_one()?;
-        crate::create_invoice::authorize_billing(tx,rec.as_records()).await?;
+        crate::create_invoice::authorize_billing(tx, rec.as_records()).await?;
         let oid = rec.as_records().ids()[0];
         Ok(Value::Json(Arc::new(json!({
             "type": "ir.actions.act_window",

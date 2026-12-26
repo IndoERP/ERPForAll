@@ -46,17 +46,23 @@ impl SaleOrder {
     ) -> Result<Value> {
         let order = this.as_records();
         let order_id = order.ensure_one()?.int()?;
-        authorize_billing(tx,order).await?;
+        authorize_billing(tx, order).await?;
         tx.savepoint(async |tx| create_draft(tx, order, order_id, None).await)
             .await
     }
 }
 
 /// Issuing an invoice requires accounting authority and access to the confirmed terms.
-pub(super) async fn authorize_billing(tx:&mut Transaction, orders:&Records)->Result<()> {
-    orders.check_access(tx,Operation::Read).await?;
-    if !orders.env().su() && !tx.has_group(orders.env(),"account.group_account_user").await? {
-        return Err(Error::access("An Accounting User is required to invoice a sales order."));
+pub(super) async fn authorize_billing(tx: &mut Transaction, orders: &Records) -> Result<()> {
+    orders.check_access(tx, Operation::Read).await?;
+    if !orders.env().su()
+        && !tx
+            .has_group(orders.env(), "account.group_account_user")
+            .await?
+    {
+        return Err(Error::access(
+            "An Accounting User is required to invoice a sales order.",
+        ));
     }
     Ok(())
 }

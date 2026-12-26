@@ -1673,6 +1673,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "creates a private channel and its memberships for the internal caller and active internal peers in the current company after checking partner read access; clears caller defaults and requires current membership to reuse an existing direct channel",
     ),
     (
+        "sale/downpayment.rs::action_create_invoices",
+        1,
+        "after checking billing rights on the selected order, records only zero-quantity down-payment lines and temporarily unlocks that order in the same savepoint, with defaults cleared. Invoice creation retains the caller's access",
+    ),
+    (
         "sale/invoice_lineage.rs::assign_sources",
         1,
         "stores only the private source link of an invoice item after checking the caller's write access on the old and new sale lines and read access to the order and matching fields; validates document compatibility within the same savepoint",
