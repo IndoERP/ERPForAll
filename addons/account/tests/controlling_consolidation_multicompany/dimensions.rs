@@ -442,6 +442,9 @@ async fn verify_secondary_slices(
         )
         .await
         .unwrap();
+    // The project closed after the original posting, before period-end allocation.
+    let ended = env.records("account.analytic.account").unwrap().browse([project]).unwrap();
+    ended.write(tx, RawVals::new().set_cell("valid_to", Cell::Date(d(2026, 6, 16)))).await.unwrap();
     run.call::<_, ()>(tx, "action_execute_allocation", ())
         .await
         .unwrap();
@@ -453,6 +456,7 @@ async fn verify_secondary_slices(
     run.call::<_, ()>(tx, "action_reverse_allocation", ())
         .await
         .unwrap();
+    ended.write(tx, RawVals::new().set_cell("valid_to", Cell::Null)).await.unwrap();
     let rows=tx.query("SELECT r.dimension_key,o.dimension_key,r.amount+o.amount FROM account_analytic_line r JOIN account_analytic_line o ON o.id=r.reversal_of_id WHERE r.allocation_run_id=$1",&[&id]).await.unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(

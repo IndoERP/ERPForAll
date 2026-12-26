@@ -828,17 +828,14 @@ async fn execute_run(
                     let mut members = other.clone();
                     members.push(account);
                     members.sort_unstable();
-                    let share = crate::dimensions::Share {
-                        accounts: members.clone(),
-                        percentage: Decimal::from(100),
-                    };
-                    crate::dimensions::validate_distribution(
+                    crate::dimensions::check_combinations(
                         tx,
                         run.env(),
                         run_company_id,
                         posting_date,
-                        &[share],
+                        &[members.as_slice()],
                         crate::dimensions::Usage::Secondary,
+                        Some(account),
                     )
                     .await?;
                     let value = RawVals::new()
