@@ -1688,6 +1688,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "reads, on the invoice's own company, the account code chosen for receivable or payable accounts (one company-scope settings key) when several accounts of that type exist; the framework reads its own configuration, the caller needs no settings group, and only the code is returned to the invoice code",
     ),
     (
+        "account/invoice/sync.rs::load_lines",
+        1,
+        "reads the tax ids of the items of the documents being rebuilt, because the tax read rule would leave a tax out of the list without a word; the caller's rights on the documents and their items were checked before, the tax loader refuses every tax the caller may not read, and only the ids are used",
+    ),
+    (
         "account/invoice/sync.rs::sync",
         1,
         "corrects a generated tax item of the draft document being rebuilt when that tax has, or just lost, an exchange rate of its own, because the item write refuses the rate fields from every other caller; each way into the sync checked the caller's write right on the document before (writing its header, adding or writing its items, posting, the two journal previews); amounts, rate, base, currency and partner are calculated by the server from the document and the stored rates, and nothing is returned",
