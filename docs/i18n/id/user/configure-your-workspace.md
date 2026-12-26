@@ -8,7 +8,7 @@ kind: "task"
 module: "base"
 version: "next"
 lang: "id"
-source_hash: "9f08296d8397a858f272a037c810d8332a9ee9651d75133b19d6264ffbce93d0"
+source_hash: "0a6025777fd62a16678e3a3ffc6d958246a92525c7851cae658f4e596aef23d8"
 models: []
 rpc: []
 spec_ids: []
@@ -48,7 +48,7 @@ Anda dapat membuka pengaturan dari aplikasi **Settings** atau langsung lewat **C
 
 Dari menu atas **Settings**, buka **Users & Companies**:
 
-1. **Users** (**Settings → Users & Companies → Users**): Membuat akun pengguna internal, menetapkan perusahaan yang diizinkan, perusahaan bawaan, serta peran akses per aplikasi (misalnya Accounting Read-Only vs Accountant, Purchase User vs Administrator, HR User vs Officer).
+1. **Users** (**Settings → Users & Companies → Users**): Membuat akun pengguna internal, menetapkan perusahaan yang diizinkan, perusahaan bawaan, serta peran akses per aplikasi (misalnya Accounting Read-Only vs Accountant, Purchase User vs Administrator, HR User vs Officer). Setiap pengguna baru juga mendapat kontak dengan nama dan alamat emailnya, yang tampil sebagai penulis pesannya.
 2. **Companies** (**Settings → Users & Companies → Companies**): Mengelola nama hukum, mata uang utama, alamat, NPWP/Tax ID, logo, dan hierarki induk/anak untuk struktur multi-perusahaan.
 3. **Groups** (**Settings → Users & Companies → Groups**): Meninjau grup fitur seperti Pelacakan Lot & Nomor Seri, Budgeting & AVC, atau Konsolidasi Grup.
 4. **Preferensi Pribadi, Konfirmasi Identitas & Ubah Kata Sandi**:

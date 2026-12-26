@@ -964,6 +964,181 @@ async fn spec_sec_032_new_users_get_the_default_groups() {
     h.cleanup().await.unwrap();
 }
 
+/// What a user's contact holds; `None` for a user without one.
+#[derive(Debug, PartialEq)]
+struct Contact {
+    id: i64,
+    name: String,
+    email: Option<String>,
+    company: Option<i64>,
+    parent: Option<i64>,
+    share: bool,
+}
+
+async fn contact(tx: &mut Transaction, user: i64) -> Option<Contact> {
+    tx.flush().await.unwrap();
+    let rows = tx
+        .query(
+            "SELECT p.id, p.name, p.email, p.company_id, p.parent_id, p.partner_share \
+             FROM res_users u JOIN res_partner p ON p.id = u.partner_id WHERE u.id = $1",
+            &[&user],
+        )
+        .await
+        .unwrap();
+    rows.first().map(|row| Contact {
+        id: row.get(0),
+        name: row.get(1),
+        email: row.get(2),
+        company: row.get(3),
+        parent: row.get(4),
+        share: row.get(5),
+    })
+}
+
+async fn contact_count(tx: &mut Transaction) -> i64 {
+    tx.flush().await.unwrap();
+    tx.query("SELECT count(*) FROM res_partner", &[])
+        .await
+        .unwrap()[0]
+        .get(0)
+}
+
+#[tokio::test]
+async fn new_users_get_a_contact_unless_the_caller_gives_one() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = base(&mut tx).await;
+    let given = create(&mut tx, "res.partner", &[("name", s("Given"))]).await;
+    let default = create(&mut tx, "res.partner", &[("name", s("Default"))]).await;
+    let before = contact_count(&mut tx).await;
+    let users = tx
+        .env()
+        .records("res.users")
+        .unwrap()
+        // a default of the screen on which the users are made is not meant for their contacts
+        .with_context([("default_parent_id", int(default))])
+        .create_values(
+            &mut tx,
+            &[
+                map(&[
+                    ("name", s("Ann")),
+                    ("login", s("ann")),
+                    ("email", s("ann@example.test")),
+                    ("group_ids", set_cmd(&[b.internal])),
+                ]),
+                map(&[
+                    ("name", s("Bob")),
+                    ("login", s("bob")),
+                    ("partner_id", int(given)),
+                ]),
+                // a portal user, and a name that a contact would refuse
+                map(&[
+                    ("name", s(" ")),
+                    ("login", s("cid")),
+                    ("group_ids", set_cmd(&[b.portal])),
+                ]),
+            ],
+        )
+        .await
+        .unwrap()
+        .ids();
+    let ann = contact(&mut tx, users[0]).await.unwrap();
+    let cid = contact(&mut tx, users[2]).await.unwrap();
+    assert_eq!(
+        ann,
+        Contact {
+            id: ann.id,
+            name: "Ann".to_owned(),
+            email: Some("ann@example.test".to_owned()),
+            company: None,
+            parent: None,
+            share: false,
+        }
+    );
+    assert_eq!(
+        cid,
+        Contact {
+            id: cid.id,
+            name: "cid".to_owned(),
+            email: None,
+            company: None,
+            parent: None,
+            share: true,
+        }
+    );
+    assert_eq!(contact(&mut tx, users[1]).await.unwrap().id, given);
+    let dan = tx
+        .env()
+        .records("res.users")
+        .unwrap()
+        .with_context([("default_partner_id", int(default))])
+        .create_values(&mut tx, &[map(&[("name", s("Dan")), ("login", s("dan"))])])
+        .await
+        .unwrap()
+        .ids()[0];
+    assert_eq!(contact(&mut tx, dan).await.unwrap().id, default);
+    assert_eq!(contact_count(&mut tx).await, before + 2);
+    // a duplicate is somebody else
+    let copy = records(&tx, "res.users", &[users[0]])
+        .copy(&mut tx, Some(vmap(&[("login", s("ann2"))])))
+        .await
+        .unwrap()
+        .ids()[0];
+    assert_ne!(contact(&mut tx, copy).await.unwrap().id, ann.id);
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
+/// The step of base 1.39 for the users from before, run again as a second upgrade would.
+#[tokio::test]
+async fn users_from_before_get_a_contact_with_the_upgrade_or_when_reactivated() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = base(&mut tx).await;
+    let ann = user(&mut tx, "ann", &[b.internal]).await;
+    let bob = user(&mut tx, "bob", &[b.portal]).await;
+    let left = user(&mut tx, "left", &[b.internal]).await;
+    archive(&mut tx, left).await.unwrap();
+    let admin = create(&mut tx, "res.partner", &[("name", s("Admin"))]).await;
+    tx.flush().await.unwrap();
+    tx.execute(
+        "UPDATE res_users SET partner_id = CASE WHEN id = $1 THEN $2::int8 END",
+        &[&b.admin, &admin],
+    )
+    .await
+    .unwrap();
+    tx.invalidate_all().await.unwrap();
+    let before = contact_count(&mut tx).await;
+
+    let step = erp_data::migration::MIGRATIONS
+        .iter()
+        .find(|m| m.addon() == "base" && m.version() == "1.39")
+        .expect("the step is linked");
+    // the other addons add columns to a contact, and those are there at the end only
+    assert_eq!(step.stage().as_str(), "end");
+    let from = erp_sdk::migrations::SemverVersion::new(1, 38, 0);
+    for _ in 0..2 {
+        (step.run())(&mut tx, &from).await.unwrap();
+        assert_eq!(contact_count(&mut tx).await, before + 2);
+        assert_eq!(contact(&mut tx, ann).await.unwrap().name, "ann");
+        assert_eq!(contact(&mut tx, bob).await.unwrap().name, "bob");
+        assert_eq!(contact(&mut tx, b.admin).await.unwrap().id, admin);
+        // somebody who left and the superuser write nothing
+        assert_eq!(contact(&mut tx, left).await, None);
+        assert_eq!(contact(&mut tx, erp_sdk::SUPERUSER_ID.get()).await, None);
+    }
+    for _ in 0..2 {
+        records(&tx, "res.users", &[ann, left])
+            .write_values(&mut tx, &map(&[("active", Value::Bool(true))]))
+            .await
+            .unwrap();
+        assert_eq!(contact(&mut tx, left).await.unwrap().name, "left");
+        assert_eq!(contact_count(&mut tx).await, before + 3);
+    }
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
 /// onchange is the next test)
 #[tokio::test]
 async fn spec_sec_032_roles_from_groups_and_search() {

@@ -43,7 +43,7 @@
 //!
 //! Missing groups: the rules do not switch themselves off.
 //!
-//! The bootstrap partner link lives in `res_users_partner`; `res.partner.partner_share` follows
+//! A user's contact lives in `res_users_partner`; `res.partner.partner_share` follows
 //! the users' `share` and `active`, delegated partner fields remain in the
 //! broader partner slice.
 
@@ -785,6 +785,7 @@ impl ResUsersAccess {
                 .await?;
         }
         membership.finish(tx, &created.ids()).await?;
+        crate::res_users_partner::give_contacts(&created, tx).await?;
         Ok(created)
     }
 
@@ -857,6 +858,7 @@ impl ResUsersAccess {
         if active {
             check_user_types(this.as_records(), tx).await?;
             ensure_an_administrator(tx).await?;
+            crate::res_users_partner::give_contacts(this.as_records(), tx).await?;
         }
         if let Some(edit) = membership {
             edit.finish(tx, &this.as_records().ids()).await?;

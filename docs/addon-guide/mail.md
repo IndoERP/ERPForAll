@@ -461,9 +461,10 @@ What happens:
 - Access: the record must allow the operation that the method `_mail_post_access` returns: write by
   default, read on `res.partner`. Override it on your model to change it, as Odoo's
   `_mail_post_access` attribute. `_mail_flat_thread` (default true) is overridable the same way.
-- The author is the current user's partner. A user without a partner cannot post (an invariant
-  error). The superuser created with the database has no partner yet; its link to
-  `base.partner_root` is not available yet, and its error says so. The message reaches
+- The author is the current user's partner. `base` gives every active user one; a user who lost it
+  gets a `UserError` that sends them to an administrator, who sets `partner_id` again or archives and
+  unarchives the user. The superuser created with the database has none, as its link to
+  `base.partner_root` is not available yet: posting as it is an invariant error. The message reaches
   the active partners that follow the record with the message's subtype (an internal subtype reaches
   internal partners only), plus the active explicit and mentioned partners, never the author.
   `Posted.notified_partner_ids` lists them; the message keeps them in `notified_partner_ids`. Inbox

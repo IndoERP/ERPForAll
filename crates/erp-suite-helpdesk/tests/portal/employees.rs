@@ -17,31 +17,24 @@ struct World {
     support: i64,
     /// A company of the colleague without any team for employees.
     branch: i64,
-    /// Made as in Settings: without a contact.
     writer: i64,
     colleague: (i64, i64),
     agent: (i64, i64),
     customer: (i64, i64),
 }
 
-async fn employee(
-    tx: &mut Transaction,
-    login: &str,
-    companies: &[i64],
-    group: i64,
-    contact: Cell,
-) -> i64 {
+/// A user made as in Settings, and the contact they got.
+async fn employee(tx: &mut Transaction, login: &str, companies: &[i64], group: i64) -> (i64, i64) {
     let members = companies
         .iter()
         .map(|id| RecId::from_real(*id).unwrap())
         .collect();
-    create(
+    let user = create(
         tx,
         "res.users",
         RawVals::new()
             .set_cell("login", Cell::Str(login.into()))
             .set_cell("name", Cell::Str(login.into()))
-            .set_cell("partner_id", contact)
             .set_cell("company_id", Cell::Id(companies[0]))
             .set_commands("company_ids", [Command::Set(members)])
             .set_commands(
@@ -49,16 +42,13 @@ async fn employee(
                 [Command::Set(vec![RecId::from_real(group).unwrap()])],
             ),
     )
-    .await
-}
-
-async fn contact(tx: &mut Transaction, name: &str) -> i64 {
-    create(
-        tx,
-        "res.partner",
-        RawVals::new().set_cell("name", Cell::Str(name.into())),
-    )
-    .await
+    .await;
+    tx.flush().await.unwrap();
+    let contact = tx
+        .query("SELECT partner_id FROM res_users WHERE id=$1", &[&user])
+        .await
+        .unwrap();
+    (user, contact[0].get(0))
 }
 
 async fn world() -> World {
@@ -90,19 +80,15 @@ async fn world() -> World {
             .set_cell("currency_id", Cell::Id(currency)),
     )
     .await;
-    let writer = employee(&mut tx, "writer", &[company], internal, Cell::Null).await;
-    let known = contact(&mut tx, "colleague").await;
-    let both = [company, branch];
-    let colleague = (
-        employee(&mut tx, "colleague", &both, internal, Cell::Id(known)).await,
-        known,
-    );
-    let known = contact(&mut tx, "agent").await;
-    let agent = (
-        employee(&mut tx, "agent", &[company], agents, Cell::Id(known)).await,
-        known,
-    );
-    let org = contact(&mut tx, "Customer").await;
+    let (writer, _) = employee(&mut tx, "writer", &[company], internal).await;
+    let colleague = employee(&mut tx, "colleague", &[company, branch], internal).await;
+    let agent = employee(&mut tx, "agent", &[company], agents).await;
+    let org = create(
+        &mut tx,
+        "res.partner",
+        RawVals::new().set_cell("name", Cell::Str("Customer".into())),
+    )
+    .await;
     let customer = user(&mut tx, "customer", company, org, portal).await;
     tx.commit().await.unwrap();
     drop(tx);
@@ -236,7 +222,7 @@ fn an_employee_submits_a_ticket_and_reaches_only_their_own() {
             let refused = submit(&mut tx, closed).await.unwrap_err();
             assert_eq!(refused.kind(), ErrorKind::Validation);
         }
-        // The first ticket gives the writer a contact, which reports the later ones too.
+        // The writer's contact reports their tickets.
         let ticket = w.ticket().await;
         let own = BTreeSet::from([ticket, w.ticket().await]);
         let id = ("ticket_id", Value::Int(ticket));
@@ -344,6 +330,14 @@ fn an_employee_submits_a_ticket_and_reaches_only_their_own() {
         let mut tx = start(&w.orm, w.colleague.0).await;
         let refused = submit(&mut tx, w.desk).await.unwrap_err().to_string();
         assert!(refused.contains("clear the contact's company"), "{refused}");
+        drop(tx);
+        // Nor can a user from whom an administrator took the contact.
+        w.set("res.users", w.colleague.0, "partner_id", Cell::Null)
+            .await;
+        let mut tx = start(&w.orm, w.colleague.0).await;
+        let refused = submit(&mut tx, w.desk).await.unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::UserError, "{refused}");
+        assert!(refused.to_string().contains("no contact"), "{refused}");
         drop(tx);
 
         // Closing the team stops new tickets; the reporter keeps the one they have.

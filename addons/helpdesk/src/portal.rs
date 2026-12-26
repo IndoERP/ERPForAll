@@ -119,8 +119,7 @@ impl Permissions {
 /// The person at the reporter's screen: a portal contact or an employee.
 struct Customer {
     company: i64,
-    /// Only an employee can be without a contact, until their first ticket.
-    partner: Option<i64>,
+    partner: i64,
     name: String,
     employee: bool,
     env: Env,
@@ -149,43 +148,18 @@ impl Customer {
             .await?;
         let row = rows.first().ok_or_else(denied)?;
         let partner: Option<i64> = row.try_get(0).map_err(|_| invalid_row())?;
-        if partner.is_none() && !employee {
-            return Err(invalid_row());
-        }
         Ok(Self {
             company,
-            partner,
+            partner: partner.ok_or_else(|| {
+                Error::user(
+                    "Your user has no contact, and a ticket needs one as its reporter. Ask an \
+                     administrator to give your user one.",
+                )
+            })?,
             name: row.try_get(1).map_err(|_| invalid_row())?,
             employee,
             env: public_env(env, company)?,
         })
-    }
-
-    /// The contact that reports their tickets. A user made in Settings has none, so the first
-    /// ticket makes it. Two first tickets at once both write the user: the later call runs again
-    /// and finds the contact.
-    async fn reporter(&self, tx: &mut Transaction) -> Result<i64> {
-        if let Some(id) = self.partner {
-            return Ok(id);
-        }
-        let user = self.env.records("res.users")?.browse([self.env.uid()])?;
-        let email = user.cell(tx, "email").await?;
-        let contact = self
-            .env
-            .records("res.partner")?
-            .create(
-                tx,
-                vec![
-                    RawVals::new()
-                        .set_cell("name", Cell::Str(self.name.as_str().into()))
-                        .set_cell("email", email),
-                ],
-            )
-            .await?
-            .int()?;
-        user.write(tx, RawVals::new().set_cell("partner_id", Cell::Id(contact)))
-            .await?;
-        Ok(contact)
     }
 
     async fn visible(&self, tx: &mut Transaction, before: i64, id: i64) -> Result<Vec<Json>> {
@@ -527,10 +501,9 @@ impl Ticket {
         if rows.is_empty() {
             return Err(Error::validation("Choose an available support team."));
         }
-        let reporter = customer.reporter(tx).await?;
         let values = RawVals::new()
             .set_cell("team_id", Cell::Id(team_id))
-            .set_cell("partner_id", Cell::Id(reporter))
+            .set_cell("partner_id", Cell::Id(customer.partner))
             .set_cell("company_id", Cell::Id(customer.company))
             .set_cell("name", Cell::Str(subject.trim().into()))
             .set_cell("description", Cell::Str(body.trim().into()));

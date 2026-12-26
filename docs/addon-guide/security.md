@@ -328,7 +328,7 @@ Commands on these models run as the request's user in **both** directions: a com
 `res.users` or `res.groups` always runs as the transaction's original user, so an administrator's request
 that works `with_user(portal_user)` runs those commands as the administrator again (Odoo does the same).
 
-Not yet: `res.partner` links (`partner_id`, `partner_share`), passwords and login (planned).
+A user's contact (`partner_id`) comes with the user: see [the bootstrap identities](bootstrap-identities.md).
 
 <a id="adding-a-preference-to-my-preferences"></a>
 ### Adding a preference to My Preferences

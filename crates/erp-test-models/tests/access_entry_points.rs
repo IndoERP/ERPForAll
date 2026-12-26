@@ -1878,6 +1878,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "reads the name of an offending user for the user-type constraint error (the reference ERP reads it as the superuser inside the constraint)",
     ),
     (
+        "base/res_users_partner.rs::give_contacts",
+        1,
+        "makes the contact of a user that was just created or reactivated, after that call's own access check, or in the upgrade: whoever may do that need not hold rights on contacts; the values are the user's stored name and email address, and only an empty partner_id is filled",
+    ),
+    (
         "base/res_users_auth.rs::renamed",
         1,
         "reads the logins a write renames, whatever the writer may read, so their sessions end with the rename (security review round 2 N3)",
