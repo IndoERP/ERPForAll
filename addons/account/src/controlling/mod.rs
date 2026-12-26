@@ -66,16 +66,13 @@ const HAS_COST_AMOUNT: &str = "(l.balance<>0 OR (l.amount_currency<>0 AND l.disp
         WHERE bill.id=l.move_id AND co.native_bill_dimensions AND bill.move_type IN ('in_invoice','in_refund','in_receipt')
     )))";
 
-/// SQL: the default cost center rule `m` applies to the item `l` of the company `comp`, whose
-/// account has the code `cm`. A rule for the contact that a document names applies to its items,
-/// which carry the firm of that contact.
+/// A default belongs to one company, even when a branch shares its chart of accounts.
+/// A partner alone describes income and expenses. Coding a balance sheet account requires
+/// an explicit prefix or a rule for the product on the line.
 const DEFAULT_RULE: &str = "COALESCE(m.active, true) = true \
-    AND (m.company_id = l.company_id \
-         OR (comp.parent_path IS NOT NULL \
-             AND EXISTS (SELECT 1 FROM res_company mc \
-                         WHERE mc.id = m.company_id \
-                           AND mc.parent_path IS NOT NULL \
-                           AND starts_with(comp.parent_path, mc.parent_path)))) \
+    AND m.company_id = l.company_id \
+    AND (a.internal_group IN ('income', 'expense') OR m.product_id IS NOT NULL \
+         OR COALESCE(m.account_prefix, '') <> '') \
     AND (m.partner_id IS NULL OR m.partner_id = l.partner_id \
          OR EXISTS (SELECT 1 FROM account_move doc JOIN res_partner contact ON contact.id = doc.partner_id \
                     WHERE doc.id = l.move_id AND contact.id = m.partner_id \
@@ -113,7 +110,6 @@ pub async fn apply_default_cost_centers(tx: &mut Transaction, move_ids: &[i64]) 
                  AND {HAS_COST_AMOUNT} \
                  AND COALESCE(a.cost_center_policy, 'optional') <> 'forbidden' \
                ORDER BY l.id, \
-                 (CASE WHEN m.company_id = l.company_id THEN 1 ELSE 0 END) DESC, \
                  (CASE WHEN m.product_id IS NOT NULL THEN 4 ELSE 0 END \
                 + CASE WHEN m.partner_id IS NOT NULL THEN 2 ELSE 0 END \
                 + CASE WHEN m.account_prefix IS NOT NULL AND m.account_prefix <> '' THEN 1 ELSE 0 END) DESC, \

@@ -37,7 +37,7 @@ ERPForAll includes built-in management accounting and asset lifecycle modules di
 1. **Analytic Dimensions & Cost Centers**:
    * Configure dimensions under **Accounting → More → Configuration → Analytic Dimensions** (for example, *Departments* and *Projects*).
    * Create organizational units under **Configuration → Cost & Profit Centers** (specifying code, **Category** such as *Cost Center*, *Profit Center*, or *Service / Shared*, parent hierarchy, and analytic plan).
-   * Set **Analytic Assignment Rules** so postings to selected accounts or products automatically derive the right cost center.
+   * Set **Analytic Assignment Rules** in each company or branch. A partner rule without a product or account prefix applies to income and expense accounts. Use an account prefix to include a balance sheet account. After upgrading, check existing analytic items for unintended assignments on receivables, payables, bank and tax accounts. Earlier postings keep their original values.
 2. **Statistical Key Figures (SKF) & Cost Allocation Cycles**:
    * Define allocation drivers (such as headcount, square meters, or server units) under **Configuration → Statistical Key Figures**.
    * Define overhead distribution rules under **Configuration → Cost Allocation Cycles** (sender cost center, receiver cost centers, SKF driver or fixed percentages).
