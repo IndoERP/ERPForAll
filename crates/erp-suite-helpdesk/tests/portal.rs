@@ -11,6 +11,8 @@ mod company_routes;
 mod correspondence;
 #[path = "portal/employees.rs"]
 mod employees;
+#[path = "portal/handling.rs"]
+mod handling;
 #[path = "portal/open_history.rs"]
 mod open_history;
 #[path = "portal/original_files.rs"]

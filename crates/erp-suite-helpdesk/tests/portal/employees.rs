@@ -9,23 +9,28 @@ use std::collections::BTreeSet;
 
 const NOTE: &str = "Suspected misuse, do not tell the reporter.";
 
-struct World {
+pub(super) struct World {
     _db: TestDb,
-    orm: Orm,
+    pub(super) orm: Orm,
     /// Accepts employees only.
-    desk: i64,
+    pub(super) desk: i64,
     /// Accepts portal accounts only.
     support: i64,
     /// A company of the colleague without any team for employees.
     branch: i64,
-    writer: i64,
+    pub(super) writer: i64,
     colleague: (i64, i64),
-    agent: (i64, i64),
+    pub(super) agent: (i64, i64),
     customer: (i64, i64),
 }
 
 /// A user made as in Settings, and the contact they got.
-async fn employee(tx: &mut Transaction, login: &str, companies: &[i64], group: i64) -> (i64, i64) {
+pub(super) async fn employee(
+    tx: &mut Transaction,
+    login: &str,
+    companies: &[i64],
+    group: i64,
+) -> (i64, i64) {
     let members = companies
         .iter()
         .map(|id| RecId::from_real(*id).unwrap())
@@ -52,7 +57,7 @@ async fn employee(tx: &mut Transaction, login: &str, companies: &[i64], group: i
     (user, contact[0].get(0))
 }
 
-async fn world() -> World {
+pub(super) async fn world() -> World {
     let (db, installed) = common::installed(&["helpdesk"], false).await;
     let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
         .await
@@ -109,7 +114,7 @@ async fn world() -> World {
 
 impl World {
     /// Submit one ticket to the employees' team as the writer.
-    async fn ticket(&self) -> i64 {
+    pub(super) async fn ticket(&self) -> i64 {
         let mut tx = start(&self.orm, self.writer).await;
         let created = submit(&mut tx, self.desk).await.unwrap();
         tx.commit().await.unwrap();
@@ -117,7 +122,7 @@ impl World {
     }
 
     /// Change one record as the superuser.
-    async fn set(&self, model: &str, id: i64, field: &'static str, value: Cell) {
+    pub(super) async fn set(&self, model: &str, id: i64, field: &'static str, value: Cell) {
         let mut tx = erp_testkit::begin_audited_fixture(&self.orm, SUPERUSER_ID)
             .await
             .unwrap();
@@ -139,7 +144,7 @@ async fn unseen(orm: &Orm, uid: i64, ticket: i64) {
     assert_eq!(refused.kind(), ErrorKind::Access);
 }
 
-fn browse(tx: &Transaction, model: &str, id: i64) -> Records {
+pub(super) fn browse(tx: &Transaction, model: &str, id: i64) -> Records {
     tx.env().records(model).unwrap().browse([id]).unwrap()
 }
 
@@ -175,7 +180,7 @@ async fn submit(tx: &mut Transaction, team: i64) -> erp_fields::Result<Json> {
     .await
 }
 
-async fn reply(
+pub(super) async fn reply(
     tx: &mut Transaction,
     method: &str,
     ticket: i64,
@@ -482,7 +487,7 @@ fn only_members_and_managers_read_the_tickets_of_a_private_team() {
 }
 
 /// The ids of every record of `model` that the caller's rules show.
-async fn found(tx: &mut Transaction, model: &str) -> Vec<i64> {
+pub(super) async fn found(tx: &mut Transaction, model: &str) -> Vec<i64> {
     let records = tx.env().records(model).unwrap();
     records.search(tx, &Domain::TRUE).await.unwrap().ids()
 }
