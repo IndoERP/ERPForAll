@@ -476,3 +476,29 @@ fn a_price_difference_waiting_for_approval_follows_the_goods_that_moved_on() {
         assert_eq!(posted(&mut tx, b.stock).await, whole(1_110_000));
     });
 }
+
+#[test]
+fn a_price_changed_between_two_receipts_applies_to_the_goods_that_still_arrive() {
+    run(|| async {
+        let (_db, b, mut tx) = Buyer::setup().await;
+        for (first, price, second) in [(5, 120_000, 5), (6, 50_000, 4), (9, 80_000, 1)] {
+            let (order, receipt) = b.order(&mut tx, first + second).await;
+            let rest = b.receive(&mut tx, &receipt, first).await;
+            assert_eq!(
+                b.last_receipt(&mut tx).await,
+                whole(first * UNIT_PRICE),
+                "the first receipt at the ordered price"
+            );
+            b.bill(&mut tx, &order, UNIT_PRICE).await;
+            b.reprice(&mut tx, &order, price).await;
+            rest.call::<_, ()>(&mut tx, "button_validate", ())
+                .await
+                .unwrap();
+            assert_eq!(b.last_receipt(&mut tx).await, whole(second * price));
+            let bill = b.bill(&mut tx, &order, price).await;
+            assert_eq!(posted(&mut tx, b.clearing).await, Decimal::ZERO);
+            b.settled(&mut tx, &bill).await;
+        }
+        assert_eq!(posted(&mut tx, b.expense).await, Decimal::ZERO);
+    });
+}

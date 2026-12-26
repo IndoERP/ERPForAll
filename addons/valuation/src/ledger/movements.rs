@@ -575,20 +575,18 @@ async fn purchase_amount(
     }
     let document_currency: i64 = r.try_get(5).map_err(decode)?;
     let rounding: Decimal = r.try_get(6).map_err(decode)?;
-    let prior=tx.query("SELECT coalesce(sum(quantity),0),coalesce(sum(source_value),0),MIN(grni_account_id),MAX(grni_account_id),coalesce(sum(transaction_amount),0),bool_and(transaction_currency_id=$4 AND exchange_rate=$5 AND transaction_rounding=$6) FROM stock_cost_distribution WHERE company_id=$1 AND purchase_line_id=$2 AND book_id=$3 AND event IN ('receipt','vendor_return')",&[&m.company,&po,&p.book_id,&document_currency,&rate,&rounding]).await?;
+    let prior=tx.query("SELECT coalesce(sum(quantity),0),MIN(grni_account_id),MAX(grni_account_id),bool_and(transaction_currency_id=$4 AND exchange_rate=$5 AND transaction_rounding=$6) FROM stock_cost_distribution WHERE company_id=$1 AND purchase_line_id=$2 AND book_id=$3 AND event IN ('receipt','vendor_return')",&[&m.company,&po,&p.book_id,&document_currency,&rate,&rounding]).await?;
     let r = prior
         .first()
         .ok_or_else(|| Error::invariant("Missing receipt aggregate."))?;
     let received: Decimal = r.try_get(0).map_err(decode)?;
-    let paid: Decimal = r.try_get(1).map_err(decode)?;
-    let prior_document: Decimal = r.try_get(4).map_err(decode)?;
-    if r.try_get::<_, Option<bool>>(5).map_err(decode)? == Some(false) {
+    if r.try_get::<_, Option<bool>>(3).map_err(decode)? == Some(false) {
         return Err(Error::validation(
             "Split the purchase line before changing the frozen receipt currency, rate or monetary precision.",
         ));
     }
-    let minimum: Option<i64> = r.try_get(2).map_err(decode)?;
-    let maximum: Option<i64> = r.try_get(3).map_err(decode)?;
+    let minimum: Option<i64> = r.try_get(1).map_err(decode)?;
+    let maximum: Option<i64> = r.try_get(2).map_err(decode)?;
     if minimum != maximum {
         return Err(Error::validation(
             "Split purchase receipts that use different GRNI accounts.",
@@ -604,16 +602,8 @@ async fn purchase_amount(
             historical_grni=Some(account);
         }
     }
-    let cumulative = received.checked_add(m.qty).ok_or_else(arithmetic)?;
-    let actual = receipt_share(subtotal, rate, cumulative, qty, paid, inc)?;
-    let amount = receipt_share(
-        subtotal,
-        Decimal::ONE,
-        cumulative,
-        qty,
-        prior_document,
-        rounding,
-    )?;
+    let actual = receipt_share(subtotal, rate, received, m.qty, qty, inc)?;
+    let amount = receipt_share(subtotal, Decimal::ONE, received, m.qty, qty, rounding)?;
     Ok((
         po,
         actual,
@@ -627,26 +617,27 @@ async fn purchase_amount(
     ))
 }
 
-/// Allocate the rounded cumulative amount to avoid overaccrual when the unit price is
-/// less than the currency increment. Net returns release their originally accrued share.
+/// Value the arriving units at the present unit price, whatever the earlier receipts of the line cost.
+/// The difference of two rounded cumulative amounts avoids overaccrual when the unit price is less
+/// than the currency increment.
 fn receipt_share(
     net: Decimal,
     rate: Decimal,
-    cumulative: Decimal,
+    received: Decimal,
+    arriving: Decimal,
     ordered: Decimal,
-    prior: Decimal,
     inc: Decimal,
 ) -> Result<Decimal> {
-    let target = ExactRatio::quotient(net, rate)?
-        .checked_mul(&ExactRatio::quotient(cumulative, ordered)?)?
-        .quantize(&Increment::new(inc)?, RoundingMode::HalfAwayFromZero)?;
-    let delta = target.checked_sub(prior).ok_or_else(arithmetic)?;
-    if delta < Decimal::ZERO {
-        return Err(Error::validation(
-            "The new price would reduce prior purchase accruals. Post an approved cost correction or split the purchase line.",
-        ));
-    }
-    Ok(delta)
+    let total = ExactRatio::quotient(net, rate)?;
+    let increment = Increment::new(inc)?;
+    let through = |quantity: Decimal| -> Result<Decimal> {
+        Ok(total
+            .checked_mul(&ExactRatio::quotient(quantity, ordered)?)?
+            .quantize(&increment, RoundingMode::HalfAwayFromZero)?)
+    };
+    through(received.checked_add(arriving).ok_or_else(arithmetic)?)?
+        .checked_sub(through(received)?)
+        .ok_or_else(arithmetic)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -788,19 +779,16 @@ mod tests {
     use super::*;
     #[test]
     fn partial_receipts_at_subcent_fx_absorb_only_their_cumulative_share() -> Result<()> {
-        let mut paid = Decimal::ZERO;
         let mut amounts = Vec::new();
-        for q in 1..=4 {
-            let portion = receipt_share(
+        for received in 0..4 {
+            amounts.push(receipt_share(
                 Decimal::from(4),
                 Decimal::from(2),
-                Decimal::from(q),
-                Decimal::from(4),
-                paid,
+                Decimal::from(received),
                 Decimal::ONE,
-            )?;
-            paid += portion;
-            amounts.push(portion);
+                Decimal::from(4),
+                Decimal::ONE,
+            )?);
         }
         assert_eq!(
             amounts,
