@@ -51,7 +51,8 @@ name too, also with sudo, so a create or a copy cannot go around the refusal. On
 
 `purchase_stock` implements receipt generation as an `_approve` extension, so both the automatic
 approval from confirmation and the separate approval button reach it. The addon uses the incoming
-operation of the company's one active warehouse and its configured source and destination. The vendor
+operation of the order's receiving warehouse (`warehouse_id`), or of the company's only active warehouse
+when the order names none, with its configured source, destination and receiving steps. The vendor
 can supply its company-specific supplier location. Quantities move in the purchase line's unit and
 stock performs the conversion to the product unit. Service lines and zero quantities need no move.
 Missing unit falls back through the stock move's product unit and a missing line schedule uses the

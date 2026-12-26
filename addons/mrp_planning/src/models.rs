@@ -243,7 +243,7 @@ pub struct MrpSupplyProposal {
         many2one,
         comodel = "mrp.production",
         index = true,
-        ondelete = "restrict",
+        ondelete = "cascade",
         check_company = true
     )]
     pub production_id: Option<RecId>,
