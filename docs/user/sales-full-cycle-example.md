@@ -82,7 +82,7 @@ This worked walkthrough follows a single real-world customer order across **Sale
 ## Step 5: Register Customer Payment (`PBNK1/2026/00031`)
 
 1. On posted invoice **`INV/2026/00026`**, click **Register Payment**.
-2. Select **Journal**: `Main Bank`, verify **Amount**: `$1,282.50`, and click **Create Payment**.
+2. Select **Journal**: `Main Bank`, verify **Amount**: `$1,282.50`, and click **Pay**.
 3. Verify the settled invoice:
    * Status badge updates to **PAID** with **Amount Due = `$0.00`**.
    * Smart buttons link directly to **`1 Sales Orders`** (`S00021`) and **`1 Payments`** (`PBNK1/2026/00031`).

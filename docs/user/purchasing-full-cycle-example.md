@@ -89,7 +89,7 @@ Suppose only `6` of the `10` monitors arrive on the first truck:
 ## Step 5: Pay the Vendor Bill (`PBNK1/2026/00032`)
 
 1. On posted bill **`BILL/2026/11/0022`**, click **Register Payment**.
-2. Choose **Journal**: `Main Bank`, verify **Amount**: `$500.00`, and click **Create Payment**.
+2. Choose **Journal**: `Main Bank`, verify **Amount**: `$500.00`, and click **Pay**.
 3. Verify the settled bill:
    * Status badge shows **PAID** with **Amount Due = `$0.00`**, linked to **`PBNK1/2026/00032`**.
    * Accounting posts **Debit Accounts Payable `$500.00`** / **Credit Main Bank `$500.00`**.

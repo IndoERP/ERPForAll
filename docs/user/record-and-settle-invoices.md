@@ -47,7 +47,7 @@ You can settle an invoice or vendor bill in one payment or across multiple insta
 2. Choose the **Journal** (such as *Main Bank* or *Petty Cash Box*), **Payment Method**, **Payment Date**, and **Amount**:
    * **Partial Payment**: Enter an amount lower than the open balance (for example, `$100.00` against `$333.00`). ERPForAll displays the **Payment Difference** (`$233.00`) and defaults to **Keep open** so the remaining balance stays collectible.
    * **Write-Off Difference**: If the difference is a bank fee, rounding, or agreed early-payment discount, choose **Mark as fully paid** and select the write-off account and label.
-3. Click **Create Payment**.
+3. Click **Pay**.
 4. For a partial payment, the invoice displays its reduced **Amount Due** and links the payment in the **Payments** smart button. Repeat **Register Payment** for the remaining balance to reconcile the invoice to **PAID** with `$0.00` Amount Due.
 
 **Documents in another currency** are settled in that currency. An invoice of USD 1,000 is **PAID** by a payment of USD 1,000, whatever the exchange rate of that day is. When the rate changed since the invoice, ERPForAll posts the difference in company currency to the **Exchange gain account** or the **Exchange loss account**, in the **Exchange difference journal**. An accounting manager sets all three once under **Settings → Accounting → Company accounting**. If you unmatch the payment, this entry is reversed.

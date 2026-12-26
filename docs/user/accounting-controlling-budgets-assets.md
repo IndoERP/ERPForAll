@@ -23,7 +23,7 @@ ERPForAll includes built-in management accounting and asset lifecycle modules di
 
 1. Open **Accounting → More → Configuration → Settings** (check both **Current company** and **Global settings** scopes as needed).
 2. Enable the modules your organization uses:
-   * **Controlling** — *Cost Center & Profit Center Controlling* (unlocks Analytic Plans, Cost & Profit Centers, Default Cost Center Rules, Statistical Key Figures, Cost Allocation Cycles/Runs, and Cost Center Performance).
+   * **Controlling** — *Cost Center & Profit Center Controlling* (unlocks Analytic Dimensions, Cost & Profit Centers, Analytic Assignment Rules, Statistical Key Figures, Cost Allocation Cycles/Runs, and Cost Center Performance).
    * **Budgeting & AVC** — *Advanced Budgeting & Availability Control (AVC)* (unlocks Budget Control Profiles, Budgets, Budget Amendments, Budget Commitments, and Budget Availability Control report).
    * **Fixed Assets & CIP** — *Fixed Assets & Construction in Progress (CIP)* (unlocks Asset Classes, Assets & CIP, CIP Settlements, and Depreciation Runs).
    * **Group Consolidation** — *Group Financial Statement Consolidation* (covered in [Multi-Company Consolidation](accounting-consolidation.md)).
@@ -34,20 +34,20 @@ ERPForAll includes built-in management accounting and asset lifecycle modules di
 <a id="controlling-and-skf"></a>
 ## Cost & Profit Center Controlling and SKF Allocations
 
-1. **Analytic Plans & Cost Centers**:
-   * Configure dimensions under **Accounting → More → Configuration → Analytic Plans** (for example, *Departments* and *Projects*).
+1. **Analytic Dimensions & Cost Centers**:
+   * Configure dimensions under **Accounting → More → Configuration → Analytic Dimensions** (for example, *Departments* and *Projects*).
    * Create organizational units under **Configuration → Cost & Profit Centers** (specifying code, **Category** such as *Cost Center*, *Profit Center*, or *Service / Shared*, parent hierarchy, and analytic plan).
-   * Set **Default Cost Center Rules** so postings to selected accounts or products automatically derive the right cost center.
+   * Set **Analytic Assignment Rules** so postings to selected accounts or products automatically derive the right cost center.
 2. **Statistical Key Figures (SKF) & Cost Allocation Cycles**:
    * Define allocation drivers (such as headcount, square meters, or server units) under **Configuration → Statistical Key Figures**.
    * Define overhead distribution rules under **Configuration → Cost Allocation Cycles** (sender cost center, receiver cost centers, SKF driver or fixed percentages).
    * Execute periodic overhead allocations under **Accounting → More → Accounting → Cost Allocation Runs** and post the allocation entries.
 3. **Analytic & Cost Center Reporting**:
-   * Open **Reporting → Analytic Report** or **Reporting → Cost Center Performance** to compare actual costs, revenues, and allocated overhead by cost center and plan.
+   * Open **Reporting → Primary Assignment Report** or **Reporting → Cost Center Performance** to compare actual costs, revenues, and allocated overhead by cost center and plan.
 
 ![Cost & Profit Centers organize internal departments and profit units for management accounting.](../assets/user-manual/accounting/cost-centers.webp)
 
-![The Analytic Report aggregates posted revenues and expenses across cost centers and analytic plans.](../assets/user-manual/accounting/analytic-report.webp)
+![The Primary Assignment Report aggregates posted revenues and expenses across cost centers and analytic plans.](../assets/user-manual/accounting/analytic-report.webp)
 
 <a id="budgets-and-avc"></a>
 ## Budgets and Real-Time Availability Control (AVC)

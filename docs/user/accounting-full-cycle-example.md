@@ -47,8 +47,8 @@ This worked walkthrough demonstrates a full **Record-to-Report** accounting cycl
 ## Step 2: Issue Customer Invoice, Register Partial & Final Payments, and Credit Note
 
 1. Open **Accounting → Customers → Invoices → New**, pick `PT Sinar Abadi Elektronik`, add `2` units @ `$150.00` with `VAT 11% (Sales)` (`$33.00` tax → **`$333.00`** total), click **Save**, and **Confirm** (`INV/2026/00025`).
-2. **Partial Payment (`$100.00`)**: Click **Register Payment**, choose `Main Bank`, set **Amount** to **`$100.00`** (leaving Payment Difference **`$233.00`** set to **Keep open**), and click **Create Payment** (`PBNK1/2026/00028`). Verify **Amount Due = `$233.00`**.
-3. **Final Payment (`$233.00`)**: Click **Register Payment** again, confirm **`$233.00`**, and click **Create Payment** (`PBNK1/2026/00029`). Invoice **`INV/2026/00025`** transitions to **PAID** (`Amount Due = $0.00`, `2 Payments`).
+2. **Partial Payment (`$100.00`)**: Click **Register Payment**, choose `Main Bank`, set **Amount** to **`$100.00`** (leaving Payment Difference **`$233.00`** set to **Keep open**), and click **Pay** (`PBNK1/2026/00028`). Verify **Amount Due = `$233.00`**.
+3. **Final Payment (`$233.00`)**: Click **Register Payment** again, confirm **`$233.00`**, and click **Pay** (`PBNK1/2026/00029`). Invoice **`INV/2026/00025`** transitions to **PAID** (`Amount Due = $0.00`, `2 Payments`).
 4. **Credit Note (`RINV/2026/00003`)**: Click **Credit Note**, enter the reversal reason, and confirm to post **`RINV/2026/00003`** (`$333.00`).
 
 ![Posted Customer Invoice INV/2026/00025 showing $300.00 untaxed, $33.00 VAT 11%, and $333.00 total.](../assets/user-manual/accounting/customer-invoice-posted.webp)

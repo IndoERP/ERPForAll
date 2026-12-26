@@ -90,7 +90,7 @@ This reference catalogs **every menu, ledger tool, configuration table, and fina
 
 | Report | Feature Toggle | What It Shows |
 | --- | --- | --- |
-| **Analytic Report** | Controlling | Revenues and costs grouped by Analytic Plan and Cost/Profit Center |
+| **Primary Assignment Report** | Controlling | Revenues and costs grouped by analytic dimension and Cost/Profit Center |
 | **Cost Center Performance** | Controlling + Budgets | Compares **Primary/Total Actual**, **Committed**, **Budget Released**, and **Available** per Cost Center |
 | **Asset & CIP History Sheet** | Fixed Assets & CIP | Rollforward schedule of acquisition cost, CIP additions/settlements, accumulated depreciation, and net book value with full unfold and export |
 | **Budget Availability Control** | Budgeting & AVC | Live company-wide budget table showing **Original**, **Revisions**, **Released**, **Committed**, **Actual**, **Available**, and **Utilization %** |
@@ -120,7 +120,7 @@ Available when **Group Consolidation** is enabled in Accounting Settings:
 | **Account Tags** | Tag accounts for Cash Flow classification, tax grids, or custom dynamic report expressions |
 | **Journals** | Configure Sales, Purchase, Bank, Cash, and Miscellaneous journals with default accounts and sequences |
 | **Fiscal Periods** | Review the accounting periods of each fiscal year and whether the lock dates closed them |
-| **Ledgers** | Configure statutory and parallel management reporting ledgers (for example, `Management Reporting`) |
+| **Ledgers** | Configure statutory and parallel management reporting ledgers (for example, `Management Reporting`). Choose the ledger of a journal before its first entry: a journal with posted entries stays in its ledger |
 | **Taxes** & **Tax groups** | Maintain percentage/fixed VAT, withholding, and sales/purchase tax rules and invoice display groupings |
 | **Tax Exchange Rates** | Enter the exchange rates that the tax authority publishes, for taxes calculated at the tax rate |
 | **Fiscal Positions** | Map domestic taxes and accounts to export, tax-exempt, or regional equivalents |
@@ -129,10 +129,10 @@ Available when **Group Consolidation** is enabled in Accounting Settings:
 | **Cash Roundings** | Define invoice/cash rounding precision, strategy, and rounding profit/loss accounts |
 | **Incoterms** | Standard international trade delivery terms (`EXW`, `FCA`, `FOB`, `CIF`, `DDP`, etc.) shown on invoices and orders |
 | **Asset Classes** | Define Fixed Asset / CIP categories with default asset, accumulated depreciation, and expense accounts plus depreciation method |
-| **Analytic Plans** | Define multi-dimensional analytic axes (for example, `Departments`, `Projects`) |
+| **Analytic Dimensions** | Define multi-dimensional analytic axes (for example, `Departments`, `Projects`) |
 | **Budget Control Profiles** | Define AVC warning and hard-stop percentage rules (for example, `80% Warn / 100% Block`) |
 | **Cost & Profit Centers** | Maintain departmental cost centers and revenue-bearing profit centers |
-| **Default Cost Center Rules** | Automatically derive default analytic/cost center splits by account prefix, partner, or product |
+| **Analytic Assignment Rules** | Automatically derive default analytic/cost center splits by account prefix, partner, or product |
 | **Statistical Key Figures** | Maintain non-financial allocation drivers (for example, `Employee Headcount (FTE)` or floor area) |
 | **Cost Allocation Cycles** | Define recurring overhead assessment/distribution cycles mapping sender cost centers to receivers via SKF or fixed shares |
 
