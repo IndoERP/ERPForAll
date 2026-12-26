@@ -754,6 +754,13 @@ pub struct StockInventoryAdjustmentNew {
         string = "Counted Quantity"
     )]
     pub counted_quantity: Decimal,
+    /// Confirms that goods in a package or of another owner were left out of the count.
+    #[field(
+        boolean,
+        default = false,
+        string = "Count Only the Selected Package and Owner"
+    )]
+    pub exact_scope: bool,
     #[field(char, string = "Adjustment Note")]
     pub note: Option<Arc<str>>,
 }
@@ -811,7 +818,7 @@ impl StockInventoryAdjustmentNew {
                 .query(
                     "SELECT company_id::int8, product_id::int8, location_id::int8, \
                             lot_id::int8, package_id::int8, owner_id::int8, \
-                            counted_quantity, note \
+                            counted_quantity, note, COALESCE(exact_scope, false) \
                      FROM stock_inventory_adjustment_new WHERE id = $1",
                     &[&id],
                 )
@@ -827,6 +834,7 @@ impl StockInventoryAdjustmentNew {
             let owner_id: Option<i64> = row.try_get(5).map_err(db_err)?;
             let counted: Decimal = row.try_get(6).map_err(db_err)?;
             let note: Option<String> = row.try_get(7).map_err(db_err)?;
+            let exact_scope: bool = row.try_get(8).map_err(db_err)?;
 
             for (dimension, group, label) in [
                 (lot_id, crate::features::LOTS, "Company-wide lot tracking"),
@@ -835,6 +843,44 @@ impl StockInventoryAdjustmentNew {
             ] {
                 if dimension.is_some() {
                     crate::features::require(records.env(), tx, group, label).await?;
+                }
+            }
+
+            if !exact_scope {
+                let left_out = tx
+                    .query(
+                        "SELECT COALESCE(bool_or(package_id IS NOT NULL AND $5::int8 IS NULL), false), \
+                                COALESCE(bool_or(owner_id IS NOT NULL AND $6::int8 IS NULL), false) \
+                         FROM stock_quant \
+                         WHERE company_id = $1 AND product_id = $2 AND location_id = $3 \
+                           AND lot_id IS NOT DISTINCT FROM $4 AND quantity <> 0 \
+                           AND ($5 IS NULL OR package_id = $5) \
+                           AND ($6 IS NULL OR owner_id = $6)",
+                        &[
+                            &company_id,
+                            &product_id,
+                            &location_id,
+                            &lot_id,
+                            &package_id,
+                            &owner_id,
+                        ],
+                    )
+                    .await?;
+                let left_out = left_out
+                    .first()
+                    .ok_or_else(|| Error::internal("Count scope check returned no row."))?;
+                let packed: bool = left_out.try_get(0).map_err(db_err)?;
+                let consigned: bool = left_out.try_get(1).map_err(db_err)?;
+                if packed || consigned {
+                    let row = row_label(records.env(), tx, product_id, location_id).await?;
+                    let (what, choose) = match (packed, consigned) {
+                        (true, true) => ("goods in packages and goods of other owners", "package and the owner"),
+                        (true, false) => ("goods in packages", "package"),
+                        _ => ("goods of other owners", "owner"),
+                    };
+                    return Err(Error::user(format!(
+                        "{row} also has {what}. Select the {choose} that you counted. If you left those goods out of the count, tick Count Only the Selected Package and Owner."
+                    )));
                 }
             }
 
