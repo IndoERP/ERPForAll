@@ -640,7 +640,7 @@ async fn posted_sides(
     partner: Option<i64>,
     amount: &str,
     date: Date,
-    side: &dyn Fn(Decimal) -> RawVals,
+    side: &(dyn Fn(Decimal) -> RawVals + Sync),
 ) -> Records {
     let amount = num(amount);
     let mut first = side(amount).set_cell("account_id", Cell::Id(account));
