@@ -500,6 +500,106 @@ async fn automatic_actions() {
     }
 }
 
+/// The reviewer of a vendor bill approves the bank account it is paid to, not only which record
+/// holds it.
+#[test]
+fn an_approved_vendor_bill_waits_when_its_bank_account_changes() {
+    big_stack(changed_bank_account);
+}
+
+async fn changed_bank_account() {
+    let (db, installed) = install("account_approvals").await;
+    let b = setup(&installed, false).await;
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
+    tx.execute(
+        "UPDATE ir_approval_policy SET applies_when=$2 WHERE company_id=$1",
+        &[&b.company, &r#"[["move_type","=","in_invoice"]]"#],
+    )
+    .await
+    .unwrap();
+    let bank = tx
+        .env()
+        .records("res.partner.bank")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("partner_id", Cell::Id(b.partner))
+                    .set_cell("account_number", text("1234567890")),
+            ],
+        )
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let orm = policy_orm(&db, &installed).await;
+    let mut tx = begin(&orm, b.accountant).await;
+    let bill = tx
+        .env()
+        .records("account.move")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![document(&b, "in_invoice", 100).set_cell("partner_bank_id", Cell::Id(bank))],
+        )
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    let bill_of = |tx: &Transaction| {
+        tx.env()
+            .records("account.move")
+            .unwrap()
+            .browse([bill])
+            .unwrap()
+    };
+    let doc = bill_of(&tx);
+    submit(&mut tx, &doc).await.unwrap();
+    assert_eq!(request(&mut tx, bill).await.1, "pending");
+    tx.commit().await.unwrap();
+    drop(tx);
+    decide(&orm, b.manager, bill, true).await;
+
+    for (number, posts) in [("9999999999", false), ("1234567890", true)] {
+        let mut tx = begin(&orm, b.accountant).await;
+        tx.env()
+            .records("res.partner.bank")
+            .unwrap()
+            .browse([bank])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("account_number", text(number)),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = begin(&orm, b.accountant).await;
+        let doc = bill_of(&tx);
+        let posted = submit(&mut tx, &doc).await;
+        if posts {
+            posted.unwrap();
+            assert_eq!(doc.cell(&mut tx, "state").await.unwrap(), text("posted"));
+            tx.commit().await.unwrap();
+        } else {
+            let error = posted.unwrap_err();
+            assert!(error.message().contains("changed"), "{}", error.message());
+            tx.rollback().await.unwrap();
+            drop(tx);
+            let mut tx = begin(&orm, b.accountant).await;
+            let doc = bill_of(&tx);
+            assert_eq!(doc.cell(&mut tx, "state").await.unwrap(), text("draft"));
+            tx.rollback().await.unwrap();
+        }
+    }
+}
+
 #[test]
 fn budget_review_is_company_scoped_and_survives_deactivation() {
     big_stack(budgets);

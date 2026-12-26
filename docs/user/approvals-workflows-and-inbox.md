@@ -103,7 +103,7 @@ Switching off an optional fixed route changes new submissions only. A pending na
 1. Submit or confirm on the source. Look under **My requests** for the stage and history. Use **To review** for work assigned to you and **Reviewed** for your past decisions.
 2. Open the source to check its company, amount and evidence. Approve or deny the current stage. Give a reason when returning a document. Refresh after another reviewer acts.
 3. For a configurable document workflow, the requester repeats the protected action after the final signature unless automatic execution is enabled. For a technical operation, keep the original dialog open and use **Check approval**. Fixed routes apply the decision to the source directly.
-4. Withdraw a stale submission and submit again after correcting the document. Changed amounts, lines, eligibility or approval authority can invalidate a decision. Old signatures remain attached to their original cycle.
+4. Withdraw a stale submission and submit again after correcting the document. Changed amounts, lines, eligibility or approval authority can invalidate a decision. On vendor bills, purchase receipts and customer credit notes, so can a change of the recipient bank account: another account number, holder, bank or BIC. Old signatures remain attached to their original cycle.
 
 The activity clock counts stages you can decide. A stage drops off when another reviewer signs, the request is withdrawn or your access changes. The clock shows recent assignments and decisions. It notifies you of changes while the application is open. Click an entry to open its receipt.
 
