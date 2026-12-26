@@ -728,6 +728,32 @@ fn a_replaced_vendor_return_is_not_received_a_second_time() {
     run(async {
         let (db, orm, buyer) = installed().await;
         let fx = fixture(&orm).await;
+        let mut setup = orm.begin(SUPERUSER_ID).await.unwrap();
+        let dozen: i64 = setup
+            .query(
+                "SELECT res_id FROM ir_model_data WHERE module='uom' AND name='product_uom_dozen'",
+                &[],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        setup
+            .env()
+            .records("product.product")
+            .unwrap()
+            .browse([fx.bolt])
+            .unwrap()
+            .write(
+                &mut setup,
+                RawVals::new().set_commands(
+                    "extra_uom_ids",
+                    [Command::link(RecId::from_real(dozen).unwrap())],
+                ),
+            )
+            .await
+            .unwrap();
+        setup.commit().await.unwrap();
+        drop(setup);
         let mut tx = orm
             .begin_with(buyer, Context::new().with_company_id(fx.company))
             .await
@@ -791,14 +817,6 @@ fn a_replaced_vendor_return_is_not_received_a_second_time() {
         assert_eq!(open(&line_moves(&mut tx, &ten).await), [Decimal::from(2)]);
 
         // Everything went back and was replaced, then the order counts in dozens.
-        let dozen: i64 = tx
-            .query(
-                "SELECT res_id FROM ir_model_data WHERE module='uom' AND name='product_uom_dozen'",
-                &[],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
         let (line, receipt) = confirm_order(&mut tx, &fx, 12).await;
         finish(&mut tx, &receipt).await;
         let (returned, moves) = reverse(&mut tx, &receipt, "action_return").await;
