@@ -102,6 +102,12 @@ pub(super) async fn keep(
         .sudo(true)
         .records("hr.payroll.bank.file")?;
     tx.flush().await?;
+    // A row lock alone cannot make a repeatable-read snapshot see another dialog's new file.
+    // Publish a version of the locked batch so the stale export retries before issuing a file.
+    tx.execute(
+        "UPDATE hr_payslip_run SET write_date=write_date WHERE id=$1",
+        &[&run.int()?],
+    ).await?;
     let earlier: Option<i64> = tx
         .query(
             "SELECT max(f.id) FROM hr_payroll_bank_file f \

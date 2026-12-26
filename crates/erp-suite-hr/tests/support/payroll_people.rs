@@ -178,7 +178,7 @@ async fn generate_again(tx: &mut Transaction, dialog: &Records) -> (Cell, Cell, 
     generate(tx, dialog).await
 }
 
-/// Everything here happens in a company of its own and is rolled back.
+/// Run the payroll scenarios in a company of their own.
 pub async fn check(db: &TestDb, orm: &Orm, currency: i64) {
     let mut tx = erp_testkit::begin_audited_fixture(orm, SUPERUSER_ID)
         .await
@@ -221,11 +221,11 @@ pub async fn check(db: &TestDb, orm: &Orm, currency: i64) {
     drop(tx);
 
     let orm = payroll_views::secured(db, orm).await;
-    let mut tx = orm
+    let mut work = orm
         .begin_with(SUPERUSER_ID, Context::new().with_company_id(company))
         .await
         .unwrap();
-    let tx = &mut tx;
+    let tx = &mut work;
     let structure = create(tx, "hr.payroll.structure", named("Monthly", company))
         .await
         .int()
@@ -239,6 +239,7 @@ pub async fn check(db: &TestDb, orm: &Orm, currency: i64) {
         accountant,
         sister,
     };
+    tx.commit().await.unwrap();
     let leaver = office.person(tx, "June leaver").await;
     let colleague = office.person(tx, "Colleague").await;
     for person in [&leaver, &colleague] {
@@ -256,6 +257,55 @@ pub async fn check(db: &TestDb, orm: &Orm, currency: i64) {
     a_partial_month_is_paid_in_whole_rupiah(tx, &office).await;
     the_bank_file_names_everybody_it_leaves_out(tx, &office).await;
     tx.rollback().await.unwrap();
+    drop(work);
+    concurrent_bank_exports(&orm, &office).await;
+}
+
+/// Two dialogs opened before the first export must not both issue a file without a warning.
+async fn concurrent_bank_exports(orm: &Orm, office: &Office) {
+    let context = Context::new().with_company_id(office.company);
+    let mut setup = orm.begin_with(SUPERUSER_ID, context.clone()).await.unwrap();
+    let employee = create(
+        &mut setup,
+        "hr.employee",
+        named("Export recipient", office.company)
+            .set_cell("bank_account_number", Cell::Str("001111111111".into()))
+            .set_cell("payroll_bank_channel", Cell::Str("bsi".into()))
+            .set_cell("payroll_bank_code", Cell::Str("451".into())),
+    ).await;
+    office.contract(&mut setup, &employee, day(1, 1), None, 1_000_000).await;
+    let batch = office.batch(&mut setup, "regular", day(1, 1), day(1, 31)).await;
+    compute(&mut setup, &batch).await;
+    batch.call::<_, ()>(&mut setup, "action_approve", ()).await.unwrap();
+    let first = bank_file(&mut setup, &batch, "bsi").await.int().unwrap();
+    let second = bank_file(&mut setup, &batch, "bsi").await.int().unwrap();
+    setup.commit().await.unwrap();
+    drop(setup);
+
+    let dialog = |tx: &Transaction, id: i64| {
+        tx.env().records("hr.payroll.bank.export").unwrap().browse([id]).unwrap()
+    };
+    let mut stale = orm.begin_with(SUPERUSER_ID, context.clone()).await.unwrap();
+    let other = dialog(&stale, second);
+    other.cell(&mut stale, "run_id").await.unwrap();
+    let mut winner = orm.begin_with(SUPERUSER_ID, context.clone()).await.unwrap();
+    let export = dialog(&winner, first);
+    generate(&mut winner, &export).await;
+    winner.commit().await.unwrap();
+    drop(winner);
+
+    let conflict = other.call::<_, Value>(&mut stale, "action_generate", ()).await.unwrap_err();
+    assert_eq!(conflict.sqlstate(), Some("40001"), "{conflict}");
+    stale.rollback().await.unwrap();
+    drop(stale);
+    let mut retry = orm.begin_with(SUPERUSER_ID, context).await.unwrap();
+    let other = dialog(&retry, second);
+    let refused = other.call::<_, Value>(&mut retry, "action_generate", ()).await.unwrap_err();
+    assert!(refused.message().contains("already prepared"));
+    let files = retry.env().records("hr.payroll.bank.file").unwrap();
+    let domain = Domain::field("run_id").unwrap().eq(batch.int().unwrap());
+    assert_eq!(files.search(&mut retry, &domain).await.unwrap().len(), 1);
+    retry.rollback().await.unwrap();
 }
 
 /// After the regular month an adjustment pays its input to the one employee that has it: not the
