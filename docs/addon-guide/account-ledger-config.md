@@ -234,7 +234,7 @@ savepoint or transaction rollback, as other ORM writes do.
 These fields are ordinary company columns, independent of the typed company-dependent account mappings.
 
 Company fields also store bank, cash and transfer account-code prefixes (empty or up to 64 ASCII letters,
-digits, dots and dashes), tax rounding (`round_globally` by default or `round_per_line`), Anglo-Saxon accounting
+digits, dots and dashes), tax rounding (`round_per_line` by default; `round_globally` is stored but not applied), Anglo-Saxon accounting
 (false by default), and whether a chart is expected (true). Prefix and option writes configure future consumers;
 they do not create or rename accounts or post entries. The chart identifier (`chart_template`) is read-only; only
 chart activation sets it.
