@@ -10,6 +10,7 @@ required_migrations = [
     "migrations/1.24/post-a_drop_replaced_taxes.sql",
     "migrations/1.24/post-bill_discounts_with_goods.sql",
     "migrations/1.24/post-correct_sales_by_product.sql",
+    "migrations/1.24/post-complete_order_rates.sql",
 ]
 depends = ["base", "web", "reporting", "sales_team", "product", "mail", "account"]
 exact_only = true

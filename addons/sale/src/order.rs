@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
 
 use erp_addon_base::ResPartner;
+use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RateBook};
 use erp_addon_mail::{MailActivityMixin, MailThread};
+use erp_sdk::money::{Increment, RateDateRule};
 use erp_sdk::prelude::*;
 use erp_sdk::{Inherits, Model, Operation, ValueMap};
 
@@ -45,6 +47,105 @@ const PRICING_FIELDS: [&str; 6] = [
 ];
 /// The fields of `OPERATION_FIELDS` a create refuses.
 const CREATE_REFUSED: &[&str] = OPERATION_FIELDS.split_at(7).0;
+
+/// The rates of `currencies` in `company` for an order of `day`.
+async fn day_rates(
+    env: &Env,
+    tx: &mut Transaction,
+    company: RecId,
+    day: Date,
+    currencies: [RecId; 2],
+) -> Result<RateBook> {
+    let rule = RateDateRule::StrictlyBefore;
+    RateBook::load(env, tx, company, day, rule, &currencies).await
+}
+
+/// Orders kept six digits of their exchange rate before 1.24, up to one percent off where a unit of
+/// the company currency is worth little. The missing digits are added where the rate table still
+/// gives the recorded rate; another rate stays as recorded. In SQL, because the ORM would compute
+/// the costs on the lines again, also typed ones.
+#[erp_sdk::migration(addon = "sale", version = "1.24", stage = post)]
+async fn complete_order_rates(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    let decode =
+        |error| Error::db("Reading the exchange rates of sales orders failed.").with_source(error);
+    let id =
+        |id: i64| RecId::from_real(id).ok_or_else(|| Error::invariant(format!("record id {id}")));
+    tx.flush().await?;
+    let rows = tx
+        .query(
+            "SELECT o.id::int8, o.company_id::int8, c.currency_id::int8, o.currency_id::int8,
+                    o.date_order, o.currency_rate, p.tz::text
+             FROM sale_order o JOIN res_company c ON c.id = o.company_id
+             LEFT JOIN res_users u ON u.id = COALESCE(o.user_id, o.create_uid)
+             LEFT JOIN res_partner p ON p.id = u.partner_id
+             WHERE o.currency_id <> c.currency_id AND o.currency_rate IS NOT NULL",
+            &[],
+        )
+        .await?;
+    let (short, long) = (Increment::from_places(6)?, Increment::from_places(12)?);
+    let mut known = BTreeMap::new();
+    let mut found: BTreeMap<Decimal, Vec<i64>> = BTreeMap::new();
+    for row in rows {
+        let order: i64 = row.try_get(0).map_err(decode)?;
+        let company = id(row.try_get(1).map_err(decode)?)?;
+        let currencies = [
+            id(row.try_get(2).map_err(decode)?)?,
+            id(row.try_get(3).map_err(decode)?)?,
+        ];
+        let at: DateTime = row.try_get(4).map_err(decode)?;
+        let recorded: Decimal = row.try_get(5).map_err(decode)?;
+        let zone: Option<String> = row.try_get(6).map_err(decode)?;
+        // the day of the salesperson, else of a colleague further east or west
+        let day = zone
+            .and_then(|zone| Date::context_today_at(&zone, at).ok())
+            .unwrap_or(at.date())
+            .days();
+        for day in [day, day + 1, day - 1] {
+            let key = (company, currencies, day);
+            let rate = match known.get(&key) {
+                Some(rate) => *rate,
+                None => {
+                    let env = tx.env().with_company(company.get())?;
+                    let day = Date::from_days(day);
+                    let book = day_rates(&env, tx, company, day, currencies).await?;
+                    // a currency without any rate left has no digits to add
+                    let rate = match book.snapshot(currencies[0], currencies[1]) {
+                        Ok(rate) => Some(rate.factor()?),
+                        Err(_) => None,
+                    };
+                    let rate = rate
+                        .map(|rate| {
+                            Ok::<_, Error>((
+                                rate.quantize(&short, CURRENCY_ROUNDING_MODE)?,
+                                rate.quantize(&long, CURRENCY_ROUNDING_MODE)?,
+                            ))
+                        })
+                        .transpose()?;
+                    known.insert(key, rate);
+                    rate
+                }
+            };
+            if let Some((short, long)) = rate
+                && short == recorded
+            {
+                found.entry(long).or_default().push(order);
+                break;
+            }
+        }
+    }
+    for (rate, orders) in found {
+        tx.execute(
+            "UPDATE sale_order SET currency_rate = $1 WHERE id = ANY($2)",
+            &[&rate, &orders],
+        )
+        .await?;
+    }
+    tx.invalidate_model("sale.order", Some(&["currency_rate"]))
+        .await
+}
 
 /// Returns a copy of `env` with `default_*` keys removed while preserving `tz`, `lang`,
 /// `company_id`, `allowed_company_ids`, and all other caller context entries.
@@ -298,7 +399,7 @@ pub struct SaleOrder {
     /// Units of the order currency for one unit of the company currency on the order day.
     #[field(
         float,
-        digits = (12, 6),
+        digits = (28, 12),
         compute = "_compute_currency_rate",
         store = true,
         string = "Currency Rate"
@@ -949,13 +1050,11 @@ impl SaleOrder {
         tx: &mut Transaction,
         out: &mut Assign<'_, SaleOrder>,
     ) -> Result<()> {
-        use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RateBook};
-        use erp_sdk::money::{Increment, RateDateRule};
         let currencies = this.mapped(tx, SaleOrder::CURRENCY_ID).await?;
         let companies = this.mapped(tx, SaleOrder::COMPANY_ID).await?;
         let dates = this.mapped(tx, SaleOrder::DATE_ORDER).await?;
         let env = this.env().clone();
-        let places = Increment::from_places(6)?;
+        let places = Increment::from_places(12)?;
         for (index, ((currency, company), date)) in
             currencies.iter().zip(&companies).zip(&dates).enumerate()
         {
@@ -978,16 +1077,8 @@ impl SaleOrder {
                 }
             };
             let day = crate::amounts::order_day(&env, *date)?;
-            let book = RateBook::load(
-                &env,
-                tx,
-                *company,
-                day,
-                RateDateRule::StrictlyBefore,
-                &[company_currency, *currency],
-            )
-            .await?;
-            let rate = book
+            let rate = day_rates(&env, tx, *company, day, [company_currency, *currency])
+                .await?
                 .snapshot(company_currency, *currency)?
                 .factor()?
                 .quantize(&places, CURRENCY_ROUNDING_MODE)?;
