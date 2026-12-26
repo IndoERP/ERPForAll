@@ -742,17 +742,27 @@ fn a_replaced_vendor_return_is_not_received_a_second_time() {
         let dozen = external("uom", "product_uom_dozen").await;
         let internal = external("base", "group_user").await;
         let several_units = external("uom", "group_uom").await;
+        let link = |id: i64| [Command::link(RecId::from_real(id).unwrap())];
         // The bolt is also bought by the dozen.
-        for (model, id, field, linked) in [
-            ("res.groups", internal, "implied_ids", several_units),
-            ("product.product", fx.bolt, "extra_uom_ids", dozen),
+        for (model, id, vals) in [
+            (
+                "res.groups",
+                internal,
+                RawVals::new().set_commands("implied_ids", link(several_units)),
+            ),
+            (
+                "uom.uom",
+                dozen,
+                RawVals::new().set_cell("active", Cell::Bool(true)),
+            ),
+            (
+                "product.product",
+                fx.bolt,
+                RawVals::new().set_commands("extra_uom_ids", link(dozen)),
+            ),
         ] {
-            let linked = Command::link(RecId::from_real(linked).unwrap());
             let record = setup.env().records(model).unwrap().browse([id]).unwrap();
-            record
-                .write(&mut setup, RawVals::new().set_commands(field, [linked]))
-                .await
-                .unwrap();
+            record.write(&mut setup, vals).await.unwrap();
         }
         setup.commit().await.unwrap();
         drop(setup);
