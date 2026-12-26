@@ -1120,7 +1120,12 @@ impl StockPickingBatch {
                     // The savepoint restored this transfer. Keep the earlier
                     // results and start this one with fresh locks next time.
                     // Never defer a failure on the first transfer indefinitely.
-                    Err(error) if !results.is_empty() && crate::quant_engine::is_lock_order_error(&error) => break,
+                    Err(error)
+                        if !results.is_empty()
+                            && crate::quant_engine::is_lock_order_error(&error) =>
+                    {
+                        break;
+                    }
                     Err(error) => return Err(error),
                 }
             };

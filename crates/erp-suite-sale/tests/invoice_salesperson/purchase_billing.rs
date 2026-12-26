@@ -228,8 +228,14 @@ fn a_combined_vendor_bill_checks_terms_advances_and_its_other_orders_before_canc
             .savepoint(async |tx| wrong.call::<_, Value>(tx, "action_apply", ()).await)
             .await
             .unwrap_err();
-        assert!(mismatch.message().contains("different payment terms"), "{mismatch}");
-        assert_eq!(bill.cell(&mut tx, "amount_total").await.unwrap(), Cell::Decimal(120.into()));
+        assert!(
+            mismatch.message().contains("different payment terms"),
+            "{mismatch}"
+        );
+        assert_eq!(
+            bill.cell(&mut tx, "amount_total").await.unwrap(),
+            Cell::Decimal(120.into())
+        );
         bill.write(
             &mut tx,
             RawVals::new().set_cell("invoice_payment_term_id", Cell::Null),
