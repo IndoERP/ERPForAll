@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Physical counts: what a counted row posts, and which counts are refused.
 use super::*;
+use erp_sdk::ValueMap;
 
 /// The groups the count date settings and the apply right name; the schema-only fixture loads no
 /// XML records.
