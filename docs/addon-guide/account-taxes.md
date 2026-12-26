@@ -23,6 +23,11 @@ Tax amount and repartition percentages use exact decimal values. Send decimal st
 
 Creating a tax without distributions generates one base and one tax row for each document kind. Supply both invoice and refund changes in one parent operation: each side needs exactly one base row, at least one tax row, matching ordered types and percentages, and the required positive/negative totals. Direct child operations must leave the owning definitions valid too. A repartition row always has an owning tax, and its company follows that owner.
 
+The **Include in Inventory Cost** flag (`capitalize_stock_tax`) defaults to false. It applies only to
+fully non-recoverable purchase taxes with a non-negative rate. Both distributions must exclude tax closing
+and negative shares. A tax item needs either no account or an expense account available to the tax's company.
+Once `_is_used` reports a reference, including a purchase order, duplicate the tax for a different setting.
+
 The database-wide System Parameter `account.tax_repartition_lines_max` defaults to 16 lines per tax and document kind, including the base row. Its floor is 2 and hard bound 64. An administrator can change it in Technical > System Parameters. Account 1.10 carries an existing global Taxes setting into that parameter during upgrade.
 
 Company fiscal country and the price-inclusion default are fields on the company. The address-country fallback follows `company.partner_id.country_id`, because the current base model stores the address country on its company contact. A tax may override price inclusion.

@@ -31,6 +31,7 @@ note), `in_invoice` (vendor bill) or `in_refund` (vendor credit note). Code: `er
 | `account.move` | `amount_residual`, `payment_state` | the total and `not_paid` until payments are available |
 | `account.move.line` | `product_id`, `product_uom_id`, `quantity`, `price_unit`, `discount`, `tax_ids` | what the user edits on a product line |
 | `account.move.line` | `tax_repartition_line_id`, `tax_line_id` | on a tax line: the repartition line it was made from, and its tax |
+| `account.move.line` | `stock_tax_base_line_id` | source product line of a vendor tax included in inventory cost, set by the synchronizer |
 | `account.move.line` | `price_subtotal`, `price_total` | the line amount without and with taxes |
 
 `display_type` gained `tax` and `payment_term` (the receivable or payable line).
@@ -58,6 +59,11 @@ that changes its lines, partner, currency, type, journal, company or dates. For 
    ([Payment terms](account-payment-terms.md)). Its account is chosen as described under
    [The receivable or payable account](#the-receivable-or-payable-account);
 4. writes the header totals, the amount due and the payment state when one of them changed.
+
+On vendor bills and credits, the sync keeps tax items of an opted-in `capitalize_stock_tax` tax separate
+by source product line, even when goods and a service share an expense account. Inventory Accounting moves
+only the items of a cleared stock line to its receipt clearing account. The signed balances of these items
+enter the same clearing record as the product. Other lines keep their ordinary posting accounts.
 
 The header keeps the contact that the document is addressed to. Every item carries the commercial partner of that
 contact, as the items of a payment do, so the ledger shows one balance for a customer or vendor.
