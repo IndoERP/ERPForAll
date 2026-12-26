@@ -2020,3 +2020,117 @@ fn a_cancelled_scan_session_gives_the_transfer_back() {
         tx.commit().await.unwrap();
     });
 }
+
+#[test]
+fn a_validated_delivery_logs_its_customer_texts_and_never_calls_them_sent() {
+    common::run(|| async {
+        use erp_addon_base::ir_config_setting::{read_values, write_values};
+        use erp_sdk::views::wire::{SettingsScope, WireId};
+        let (db, bootstrap) = installed(&["stock_sms"], false).await;
+        let mut setup = erp_testkit::begin_audited_fixture(&bootstrap, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut setup, "base", "main_company").await;
+        let user = warehouse_user(&mut setup, company).await;
+        let parcel = product(&mut setup, "Parcel", "PARCEL").await;
+        let customers = xid(&mut setup, "stock", "stock_location_customers").await;
+        let env = setup.env().with_company(company).unwrap();
+        let scope = || SettingsScope::Company {
+            company_id: WireId::try_from(u64::try_from(company).unwrap()).unwrap(),
+        };
+        let keys = [
+            "stock.stock_move_email_validation",
+            "stock.stock_text_confirmation",
+        ];
+        let current = read_values(&env, &mut setup, scope(), vec![keys[0].into()])
+            .await
+            .unwrap();
+        let revision = erp_sdk::serde_json::json!(current)["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        write_values(
+            &env,
+            &mut setup,
+            scope(),
+            revision,
+            keys.map(|key| (key.into(), Value::Bool(true))).to_vec(),
+        )
+        .await
+        .unwrap();
+        let mut partners = Vec::new();
+        for (name, contact) in [("Buyer", true), ("Walk-in", false)] {
+            let mut vals = RawVals::new().set_cell("name", Cell::Str(name.into()));
+            if contact {
+                vals = vals
+                    .set_cell("email", Cell::Str("buyer@example.com".into()))
+                    .set_cell("phone", Cell::Str("+62 812 0000 0000".into()));
+            }
+            partners.push(create(&mut setup, "res.partner", vals).await.int().unwrap());
+        }
+        setup.commit().await.unwrap();
+        let orm = policy_orm(&db, &bootstrap).await;
+        let mut tx = orm.begin(user).await.unwrap();
+        for view in ["list", "form"] {
+            let env = tx.env();
+            erp_addon_web::metadata_test_support::test_get_views(
+                &env,
+                &mut tx,
+                "stock.delivery.notification",
+                vec![Value::list([Value::False, Value::str(view)])],
+                32 * 1024 * 1024,
+            )
+            .await
+            .unwrap();
+        }
+        let receipt = confirmed_receipt(&mut tx, company, parcel, 10).await;
+        validate(&mut tx, &receipt).await;
+        for partner in partners {
+            let delivery =
+                reserved_transfer(&mut tx, company, parcel, 5, "outgoing", customers, None).await;
+            delivery
+                .write(
+                    &mut tx,
+                    RawVals::new().set_cell("partner_id", Cell::Id(partner)),
+                )
+                .await
+                .unwrap();
+            validate(&mut tx, &delivery).await;
+        }
+        let mut manager = orm.begin(SUPERUSER_ID).await.unwrap();
+        let rows = |rows: Vec<erp_sdk::Row>| -> Vec<(String, String, String)> {
+            rows.iter()
+                .map(|row| (row.get(0), row.get(1), row.get(2)))
+                .collect()
+        };
+        const LOG: &str =
+            "SELECT channel, recipient, state FROM stock_delivery_notification ORDER BY id";
+        let expected = [
+            ("email", "buyer@example.com", "logged"),
+            ("sms", "+62 812 0000 0000", "logged"),
+            ("email", "(no contact address)", "skipped"),
+            ("sms", "(no contact address)", "skipped"),
+        ]
+        .map(|(channel, to, state)| (channel.to_owned(), to.to_owned(), state.to_owned()));
+        assert_eq!(rows(manager.query(LOG, &[]).await.unwrap()), expected);
+
+        // The upgrade corrects the rows that an earlier version called sent.
+        manager
+            .execute(
+                "UPDATE stock_delivery_notification SET state='sent' WHERE state='logged'",
+                &[],
+            )
+            .await
+            .unwrap();
+        manager
+            .execute(
+                include_str!(
+                    "../../../addons/stock_sms/migrations/1.3/post-logged-notifications.sql"
+                ),
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows(manager.query(LOG, &[]).await.unwrap()), expected);
+    });
+}

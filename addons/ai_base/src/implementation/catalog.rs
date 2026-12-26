@@ -387,8 +387,8 @@ pub fn coverage(addon: &str) -> Coverage {
         "stock_sms" => (
             "Delivery notifications",
             "stock.picking",
-            "Configure transfer notification channels, recipients and templates.",
-            "Validate a test transfer to an approved recipient and verify the notification outcome.",
+            "Choose the channels for which each validated delivery logs a customer text. Nothing is sent.",
+            "Validate a test delivery and check the logged text and address. Tell the customer another way.",
         ),
         "web_map" => (
             "Contact maps",
