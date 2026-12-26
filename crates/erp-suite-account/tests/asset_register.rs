@@ -745,7 +745,9 @@ fn an_accounting_user_changes_assets_through_their_actions_only() {
 async fn accounting_user() {
     let fx = installed().await;
     let company = fx.company;
-    let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&fx.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
     let l = ledger_accounts(&mut tx, company).await;
     let result = account(&mut tx, company, "690000", "expense").await;
     let building = category(&mut tx, company, &l, "CLS-BLDG", "normal").await;
@@ -755,7 +757,9 @@ async fn accounting_user() {
     drop(tx);
 
     let clerk = erp_sdk::UserId::new(clerk).unwrap();
-    let mut tx = fx.secured.begin(clerk).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&fx.secured, clerk)
+        .await
+        .unwrap();
     let env = tx.env().with_company(company).unwrap();
     let model = |name: &str| env.records(name).unwrap();
     let assets = model("account.asset");
