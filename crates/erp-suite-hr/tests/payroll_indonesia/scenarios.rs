@@ -77,6 +77,24 @@ impl Office {
         create(&mut self.tx, "hr.employee.version", contract).await
     }
 
+    /// Another salary structure, without the Indonesian rules.
+    async fn plain_structure(&mut self, name: &str) -> i64 {
+        let plain = create(
+            &mut self.tx,
+            "hr.payroll.structure",
+            named(name, self.company),
+        )
+        .await
+        .int()
+        .unwrap();
+        let allowance = named("Allowance", self.company)
+            .set_cell("structure_id", Cell::Id(plain))
+            .set_cell("code", Cell::Str("ALLOWANCE".into()))
+            .set_cell("kind", Cell::Str("wage".into()));
+        create(&mut self.tx, "hr.salary.rule", allowance).await;
+        plain
+    }
+
     /// A draft batch with the inputs of its employees.
     async fn batch(
         &mut self,
@@ -467,23 +485,7 @@ async fn december_needs_the_pay_of_the_whole_year(mut office: Office) {
 /// Pay on a structure without the Indonesian rules, until 15 November, is entered once: for the
 /// month of the change with its own inputs, for the months before with the settlement.
 async fn pay_on_another_structure_is_entered_once(mut office: Office) {
-    let plain = create(
-        &mut office.tx,
-        "hr.payroll.structure",
-        named("Trainees", office.company),
-    )
-    .await
-    .int()
-    .unwrap();
-    create(
-        &mut office.tx,
-        "hr.salary.rule",
-        named("Allowance", office.company)
-            .set_cell("structure_id", Cell::Id(plain))
-            .set_cell("code", Cell::Str("ALLOWANCE".into()))
-            .set_cell("kind", Cell::Str("wage".into())),
-    )
-    .await;
+    let plain = office.plain_structure("Trainees").await;
     let person = office.employee("Trainee until November").await;
     let trainee = RawVals::new()
         .set_cell("payroll_structure_id", Cell::Id(plain))
@@ -600,8 +602,70 @@ async fn own_rules_need_a_tax_treatment(mut office: Office) {
     );
 }
 
+/// One batch pays an employee, a director on another structure and a freelancer without a PTKP.
+/// The files hold who belongs in them; what is missing names the person, and an entry on the
+/// contract repairs the approved batch.
+async fn a_mixed_batch_can_be_declared(mut office: Office) {
+    let text = |value: &str| Cell::Str(value.into());
+    let plain = office.plain_structure("Directors").await;
+    let person = office.employee("Insured employee").await;
+    let insured = RawVals::new().set_cell("id_jht", Cell::Bool(true));
+    let insured = office.contract(person, day(2026, 1, 1), insured).await;
+    let director = office.employee("Director").await;
+    let other = RawVals::new().set_cell("payroll_structure_id", Cell::Id(plain));
+    office.contract(director, day(2026, 1, 1), other).await;
+    let freelancer = office.employee("Freelancer").await;
+    let fees = RawVals::new()
+        .set_cell("id_tax_recipient", text("professional"))
+        .set_cell("id_ptkp", Cell::Null);
+    let fees = office.contract(freelancer, day(2026, 1, 1), fees).await;
+    let march = office.month(3, &[]).await;
+    let everybody = RawVals::new().set_cell("structure_id", Cell::Null);
+    march.write(&mut office.tx, everybody).await.unwrap();
+    office.approve(&march).await;
+
+    let extra = json!({
+        person.to_string(): { "Position": "Staff" },
+        freelancer.to_string(): {
+            "TaxObjectCode": "21-100-07", "Rate": "5", "Document": "Other",
+            "DocumentNumber": "FEE/03", "DocumentDate": "2026-03-31",
+            "IDPlaceOfBusinessActivityOfIncomeRecipient": "0000000000000001000000"
+        }
+    });
+    let salaries = office.export(&march, "bpmp", extra.clone()).await.unwrap();
+    assert_eq!(salaries.matches("<MmPayroll>").count(), 1, "{salaries}");
+    for (channel, message, contract, field, value, expected) in [
+        (
+            "bp21",
+            "Freelancer: Enter the PTKP status",
+            &fees,
+            "id_ptkp",
+            "TK/0",
+            "<StatusTaxExemption>TK/0</StatusTaxExemption>",
+        ),
+        (
+            "sipp",
+            "Insured employee: Enter the participant registration number",
+            &insured,
+            "id_payroll_kpj",
+            "00000123456",
+            "\"00000123456\",2026-03,10000000",
+        ),
+    ] {
+        let error = office.export(&march, channel, extra.clone()).await;
+        let error = error.unwrap_err();
+        assert!(error.contains(message), "{error}");
+        contract
+            .write(&mut office.tx, RawVals::new().set_cell(field, text(value)))
+            .await
+            .unwrap();
+        let file = office.export(&march, channel, extra.clone()).await.unwrap();
+        assert!(file.contains(expected), "{file}");
+    }
+}
+
 async fn yearly_tax() {
-    let (_db, orm, companies) = companies(5).await;
+    let (_db, orm, companies) = companies(6).await;
     let mut open = companies.into_iter();
     let mut office = async || Office::open(&orm, open.next().unwrap()).await;
     approvals_of_the_month_count_whatever_their_dates(office().await).await;
@@ -609,6 +673,7 @@ async fn yearly_tax() {
     december_needs_the_pay_of_the_whole_year(office().await).await;
     pay_on_another_structure_is_entered_once(office().await).await;
     own_rules_need_a_tax_treatment(office().await).await;
+    a_mixed_batch_can_be_declared(office().await).await;
 }
 #[test]
 fn income_tax_is_settled_on_the_whole_month_and_year() {

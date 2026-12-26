@@ -152,8 +152,11 @@ impl Filing<'_> {
                 "Reconcile historical tax amounts before exporting.",
             ));
         }
-        let tin = digits(text_of(prof.get("id_payroll_tin"))?, 16, "Employee TIN")?;
-        let ptkp = text_of(prof.get("id_ptkp"))?;
+        let tin = text_of(prof.get("id_payroll_tin"))
+            .map_err(|_| Error::validation("Enter the employee TIN on the contract."))?;
+        let tin = digits(tin, 16, "Employee TIN")?;
+        let ptkp = text_of(prof.get("id_ptkp"))
+            .map_err(|_| Error::validation("Enter the PTKP status on the contract."))?;
         let mut row = Vec::new();
         match channel {
             "bpmp" => {
@@ -547,7 +550,11 @@ impl Declaration {
                             .and_then(Json::as_str)
                             .filter(|s| !s.is_empty())
                             .map_or(Value::False, Value::str);
-                        profile.insert(key.to_owned(), value);
+                        // The tax of these recipients did not need the PTKP; the file does, so an
+                        // entry made on the contract after the approval counts.
+                        if key != "id_ptkp" || value != Value::False {
+                            profile.insert(key.to_owned(), value);
+                        }
                     }
                 } else {
                     for key in ["id_jkn", "id_jht", "id_jp", "id_jkm", "id_jkp"] {
@@ -572,15 +579,9 @@ impl Declaration {
                 .or_default();
             *sum = add(*sum, money(line.get("amount"))?)?;
         }
-        let emp_ids: Vec<i64> = revisions.keys().copied().collect();
-        if !emp_ids
-            .iter()
-            .all(|e| sums.keys().any(|(paid, _)| paid == e))
-        {
-            return Err(Error::validation(
-                "Missing approved Indonesian salary rules.",
-            ));
-        }
+        // Employees on a structure without the Indonesian rules have no row in these files.
+        let paid: BTreeSet<i64> = sums.keys().map(|(employee, _)| *employee).collect();
+        let emp_ids: Vec<i64> = paid.into_iter().collect();
         let history = if draft {
             BTreeMap::new()
         } else {
@@ -613,7 +614,17 @@ impl Declaration {
         } else {
             "KODE_BU,NOMOR_KARTU,PERIODE,UPAH\r\n"
         });
+        let employer = text_of(form.get("bpjs_employer")).unwrap_or_default();
+        if draft && employer.trim().is_empty() {
+            return Err(Error::validation("Enter the BPJS employer registration."));
+        }
+        let business = if draft {
+            ""
+        } else {
+            digits(text_of(form.get("business_id"))?, 22, "Employer NITKU")?
+        };
         let mut count = 0;
+        let mut problems = Problems::new();
         for (row, values) in &sums {
             let (employee, recipient) = row;
             let profile = &profiles[&contracts[row].1];
@@ -622,78 +633,81 @@ impl Declaration {
                     Error::validation(format!("Missing mandatory declaration line {k}."))
                 })
             };
-            if draft {
-                let enrolled = if channel == "edabu" {
-                    flag(profile.get("id_jkn"))
-                } else {
-                    ["id_jht", "id_jp", "id_jkm", "id_jkp"]
-                        .iter()
-                        .any(|k| flag(profile.get(*k)))
-                        || matches!(profile.get("id_jkk_risk"),Some(Value::Str(s)) if s.as_ref()!="none")
-                };
-                if !enrolled {
-                    continue;
-                }
-                let number = text_of(profile.get(if channel == "sipp" {
-                    "id_payroll_kpj"
-                } else {
-                    "id_payroll_jkn_number"
-                }))?;
-                let employer = text_of(form.get("bpjs_employer"))?;
-                if !number.bytes().all(|b| b.is_ascii_digit())
-                    || number.is_empty()
-                    || employer.trim().is_empty()
-                {
-                    return Err(Error::validation(
-                        "Provide the employer and participant registration numbers for this program.",
-                    ));
-                }
-                csv.push_str(&format!(
-                    "{},{},{},{}\r\n",
-                    csv_cell(employer)?,
-                    csv_cell(number)?,
-                    &period.to_string()[..7],
-                    component("ID_BPJS_BASE")?
-                ));
-                count += 1;
-            } else {
-                let f = extra.get(&employee.to_string()).and_then(Json::as_object);
-                let position = match profile.get("job_id") {
-                    Some(Value::Int(i)) => positions.get(i).map(String::as_str),
-                    _ => None,
-                }
-                .or_else(|| f.and_then(|f| f.get("Position")).and_then(Json::as_str))
-                .unwrap_or("");
-                let prior = history
-                    .get(employee)
-                    .ok_or_else(|| Error::validation("Missing approved tax totals."))?;
-                let business = digits(text_of(form.get("business_id"))?, 22, "Employer NITKU")?;
-                if let Some(fields) = (Filing {
-                    employee: *employee,
-                    profile,
-                    unverified: (prior.unverified_year, prior.unverified_month),
-                    totals: prior.paid(recipient),
-                    period,
-                    date,
-                    business,
-                    extra: f,
-                    position,
-                })
-                .make(
-                    channel,
-                    component("ID_TAX_GROSS")?,
-                    -component("ID_PPH21")?,
-                )? {
-                    if channel != "bp21" && position.is_empty() {
+            let mut declare = || -> Result<()> {
+                if draft {
+                    let enrolled = if channel == "edabu" {
+                        flag(profile.get("id_jkn"))
+                    } else {
+                        ["id_jht", "id_jp", "id_jkm", "id_jkp"]
+                            .iter()
+                            .any(|k| flag(profile.get(*k)))
+                            || matches!(profile.get("id_jkk_risk"),Some(Value::Str(s)) if s.as_ref()!="none")
+                    };
+                    if !enrolled {
+                        return Ok(());
+                    }
+                    let number = text_of(profile.get(if channel == "sipp" {
+                        "id_payroll_kpj"
+                    } else {
+                        "id_payroll_jkn_number"
+                    }))
+                    .unwrap_or_default();
+                    if !number.bytes().all(|b| b.is_ascii_digit()) || number.is_empty() {
                         return Err(Error::validation(
-                            "Set the employee job position or provide Position in additional fields.",
+                            "Enter the participant registration number of this program on the contract.",
                         ));
                     }
-                    xml_rows.push(fields);
+                    csv.push_str(&format!(
+                        "{},{},{},{}\r\n",
+                        csv_cell(employer)?,
+                        csv_cell(number)?,
+                        &period.to_string()[..7],
+                        component("ID_BPJS_BASE")?
+                    ));
                     count += 1;
+                } else {
+                    let f = extra.get(&employee.to_string()).and_then(Json::as_object);
+                    let position = match profile.get("job_id") {
+                        Some(Value::Int(i)) => positions.get(i).map(String::as_str),
+                        _ => None,
+                    }
+                    .or_else(|| f.and_then(|f| f.get("Position")).and_then(Json::as_str))
+                    .unwrap_or("");
+                    let prior = history
+                        .get(employee)
+                        .ok_or_else(|| Error::validation("Missing approved tax totals."))?;
+                    if let Some(fields) = (Filing {
+                        employee: *employee,
+                        profile,
+                        unverified: (prior.unverified_year, prior.unverified_month),
+                        totals: prior.paid(recipient),
+                        period,
+                        date,
+                        business,
+                        extra: f,
+                        position,
+                    })
+                    .make(
+                        channel,
+                        component("ID_TAX_GROSS")?,
+                        -component("ID_PPH21")?,
+                    )? {
+                        if channel != "bp21" && position.is_empty() {
+                            return Err(Error::validation(
+                                "Set the employee job position or provide Position in additional fields.",
+                            ));
+                        }
+                        xml_rows.push(fields);
+                        count += 1;
+                    }
                 }
+                Ok(())
+            };
+            if let Err(error) = declare() {
+                note(&mut problems, *employee, error)?;
             }
         }
+        refuse(tx, this.env(), problems).await?;
         if count == 0 {
             return Err(Error::validation(
                 "No eligible recipients in this payroll batch for the selected declaration.",
