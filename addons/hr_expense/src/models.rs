@@ -81,6 +81,14 @@ pub struct Expense {
     #[field(boolean, compute = "_review_roles", string = "May review")]
     pub may_review: bool,
     #[field(
+        text,
+        compute = "_duplicate_warning",
+        compute_sudo = false,
+        readonly,
+        string = "Possible duplicate"
+    )]
+    pub duplicate_warning: Option<Arc<str>>,
+    #[field(
         monetary,
         currency_field = "company_currency_id",
         compute = "_outstanding",
