@@ -29,6 +29,382 @@ fn a_bank_line_settles_a_dollar_invoice_and_books_the_exchange_difference() {
     accounting::big_stack(match_dollar_invoices);
 }
 
+#[test]
+fn a_statement_keeps_its_transactions_in_its_account_and_continues_the_previous_one() {
+    accounting::big_stack(keep_statements_apart);
+}
+
+/// A bank journal of `company` whose payments wait on the clearing account, if there is one.
+async fn bank(
+    tx: &mut Transaction,
+    company: i64,
+    code: &str,
+    currency: Option<i64>,
+    clearing: Option<i64>,
+) -> (i64, i64) {
+    use accounting::{account, text};
+    let cash = account(tx, company, &format!("10{code}"), "asset_cash").await;
+    let env = tx.env().with_company(company).unwrap();
+    let mut vals = RawVals::new()
+        .set_cell("name", text(code))
+        .set_cell("code", text(code))
+        .set_cell("type", text("bank"))
+        .set_cell("company_id", Cell::Id(company))
+        .set_cell("default_account_id", Cell::Id(cash));
+    if let Some(currency) = currency {
+        vals.insert("currency_id".into(), Cell::Id(currency));
+    }
+    let journal = create(tx, &env, "account.journal", vals).await;
+    if let Some(clearing) = clearing {
+        tx.execute(
+            "UPDATE account_payment_method_line SET payment_account_id = $2 WHERE journal_id = $1",
+            &[&journal, &clearing],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+    }
+    (journal, cash)
+}
+
+fn row(day: Date, label: &str, amount: &str) -> RawVals {
+    RawVals::new()
+        .set_cell("date", Cell::Date(day))
+        .set_cell("payment_ref", accounting::text(label))
+        .set_cell("amount", Cell::Decimal(accounting::num(amount)))
+}
+
+async fn write(record: &Records, tx: &mut Transaction, vals: RawVals) -> Result<()> {
+    let record = record.clone();
+    tx.savepoint(async move |tx| record.write(tx, vals).await)
+        .await
+}
+
+async fn refusal(record: &Records, tx: &mut Transaction, vals: RawVals) -> String {
+    let record = record.clone();
+    tx.savepoint(async move |tx| record.create(tx, vec![vals]).await)
+        .await
+        .unwrap_err()
+        .message()
+        .to_owned()
+}
+
+async fn keep_statements_apart() {
+    use accounting::*;
+    let (db, orm) = install().await;
+    let (mut tx, r) = rupiah_books(&orm, &[(d(2024, 1, 1), "16000")]).await;
+    let company = r.books.company;
+    let (first, _) = bank(&mut tx, company, "BCA", None, None).await;
+    let (second, cash) = bank(&mut tx, company, "MDR", None, None).await;
+    let system = xml_id(&mut tx, "base", "group_system").await;
+    user(&mut tx, "statement-admin", company, &[system]).await;
+    let accounting = xml_id(&mut tx, "account", "group_account_user").await;
+    let accountant = user(&mut tx, "statement-accountant", company, &[accounting]).await;
+    tx.commit().await.unwrap();
+    let policy = policy_orm(&db, &orm).await;
+    let mut tx = policy
+        .begin(erp_orm::UserId::new(accountant).unwrap())
+        .await
+        .unwrap();
+    let env = tx.env().with_company(company).unwrap();
+    let statements = env.records("account.bank.statement").unwrap();
+    let lines = env.records("account.bank.statement.line").unwrap();
+    let header = |journal: i64, day: Date, closing: &str| {
+        RawVals::new()
+            .set_cell("journal_id", Cell::Id(journal))
+            .set_cell("date", Cell::Date(day))
+            .set_cell("balance_end_real", Cell::Decimal(num(closing)))
+    };
+
+    // The rows typed on a statement of the second bank belong to the second bank.
+    let february = d(2024, 2, 5);
+    let statement = statements
+        .create(
+            &mut tx,
+            vec![
+                header(second, february, "100000")
+                    .set_cell("name", text("MDR/1"))
+                    .set_commands(
+                        "line_ids",
+                        vec![
+                            Command::create(row(february, "Capital", "60000")),
+                            Command::create(row(february, "Loan", "50000")),
+                        ],
+                    ),
+            ],
+        )
+        .await
+        .unwrap();
+    let own = statement.related(&mut tx, "line_ids").await.unwrap();
+    assert_eq!(
+        own.cells(&mut tx, "journal_id").await.unwrap(),
+        vec![Cell::Id(second); 2]
+    );
+    let defaults: erp_sdk::ValueMap = lines
+        .with_context([("default_statement_id", Value::Int(statement.ids()[0]))])
+        .call(
+            &mut tx,
+            "default_get",
+            (vec!["statement_id".to_owned(), "journal_id".to_owned()],),
+        )
+        .await
+        .unwrap();
+    assert_eq!(defaults["journal_id"], Value::Int(second));
+    let mixed = refusal(
+        &lines,
+        &mut tx,
+        row(february, "Other bank", "1")
+            .set_cell("statement_id", Cell::Id(statement.ids()[0]))
+            .set_cell("journal_id", Cell::Id(first)),
+    )
+    .await;
+    assert!(mixed.contains("BCA") && mixed.contains("MDR"), "{mixed}");
+
+    // Correcting a row corrects the totals at once.
+    assert_eq!(
+        decimal(&statement, &mut tx, "balance_end").await,
+        num("110000")
+    );
+    let loan = own.browse([own.ids()[1]]).unwrap();
+    write(
+        &loan,
+        &mut tx,
+        RawVals::new().set_cell("amount", Cell::Decimal(num("40000"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        decimal(&statement, &mut tx, "balance_end").await,
+        num("100000")
+    );
+    assert_eq!(
+        statement.cell(&mut tx, "is_complete").await.unwrap(),
+        Cell::Bool(true)
+    );
+    assert_eq!(
+        statement.cell(&mut tx, "unreconciled_count").await.unwrap(),
+        Cell::Int(2)
+    );
+
+    // Another journal on the header takes its rows along, until one of them is booked.
+    for journal in [first, second] {
+        let moved = RawVals::new().set_cell("journal_id", Cell::Id(journal));
+        write(&statement, &mut tx, moved).await.unwrap();
+        assert_eq!(
+            own.cells(&mut tx, "journal_id").await.unwrap(),
+            vec![Cell::Id(journal); 2]
+        );
+    }
+    let counterpart = RawVals::new().set_cell("counterpart_account_id", Cell::Id(r.books.income));
+    write(&own, &mut tx, counterpart).await.unwrap();
+    statement
+        .call::<_, ()>(&mut tx, "action_reconcile_all", ())
+        .await
+        .unwrap();
+    assert_eq!(string(&statement, &mut tx, "state").await, "posted");
+    assert_eq!(account_balance(&mut tx, cash).await, num("100000"));
+    let born_posted = refusal(
+        &statements.with_context([("default_state", Value::from("posted"))]),
+        &mut tx,
+        header(second, february, "0"),
+    )
+    .await;
+    assert!(born_posted.contains("Open status"), "{born_posted}");
+    let loose = lines
+        .create(
+            &mut tx,
+            vec![row(february, "Loose", "7").set_cell("journal_id", Cell::Id(second))],
+        )
+        .await
+        .unwrap();
+    let into_posted = RawVals::new().set_cell("statement_id", Cell::Id(statement.ids()[0]));
+    let error = write(&loose, &mut tx, into_posted).await.unwrap_err();
+    assert!(
+        error.message().contains("posted bank statement"),
+        "{}",
+        error.message()
+    );
+    let managed = refusal(
+        &lines.with_context([("default_is_reconciled", Value::Bool(true))]),
+        &mut tx,
+        row(february, "Shortcut", "7").set_cell("journal_id", Cell::Id(second)),
+    )
+    .await;
+    assert!(managed.contains("Reconcile action"), "{managed}");
+    for lock in ["action_reopen", "action_post_statement"] {
+        statement.call::<_, ()>(&mut tx, lock, ()).await.unwrap();
+        let moved = RawVals::new().set_cell("journal_id", Cell::Id(first));
+        assert!(write(&statement, &mut tx, moved).await.is_err(), "{lock}");
+    }
+
+    // The next statement starts where this one closed. With another start it waits for a person.
+    let proposed: erp_sdk::ValueMap = statements
+        .with_context([("default_journal_id", Value::Int(second))])
+        .call(
+            &mut tx,
+            "default_get",
+            (["journal_id", "date", "balance_start"]
+                .map(str::to_owned)
+                .to_vec(),),
+        )
+        .await
+        .unwrap();
+    assert_eq!(proposed["balance_start"], Value::Decimal(num("100000")));
+    for (journal, start) in [(second, "100000"), (first, "0")] {
+        let changed = statements
+            .web_call(
+                &mut tx,
+                "onchange",
+                &erp_orm::ir_default::json_to_value(&erp_sdk::serde_json::json!({
+                    "values": {"journal_id": journal, "date": "2024-02-06", "balance_start": 5},
+                    "field_names": ["journal_id"],
+                    "fields_spec": {"journal_id": {}, "balance_start": {}, "start_warning": {}},
+                })),
+            )
+            .await
+            .unwrap();
+        let Value::Map(answer) = &changed else {
+            panic!("{changed:?}");
+        };
+        let Value::Map(values) = &answer["value"] else {
+            panic!("{changed:?}");
+        };
+        assert_eq!(
+            values["balance_start"],
+            Value::Decimal(num(start)),
+            "{changed:?}"
+        );
+    }
+    let next = statements
+        .create(&mut tx, vec![header(second, d(2024, 2, 6), "80000")])
+        .await
+        .unwrap();
+    assert_eq!(
+        decimal(&next, &mut tx, "balance_start").await,
+        num("100000")
+    );
+    assert_eq!(string(&next, &mut tx, "start_warning").await, "");
+    for (target, total) in [(Cell::Id(next.ids()[0]), "100007"), (Cell::Null, "100000")] {
+        let moved = RawVals::new().set_cell("statement_id", target);
+        write(&loose, &mut tx, moved).await.unwrap();
+        assert_eq!(decimal(&next, &mut tx, "balance_end").await, num(total));
+    }
+    let gap = RawVals::new().set_cell("balance_start", Cell::Decimal(num("90000")));
+    write(&next, &mut tx, gap).await.unwrap();
+    let warning = string(&next, &mut tx, "start_warning").await;
+    assert!(warning.contains("MDR/1"), "{warning}");
+    let fee = lines
+        .create(
+            &mut tx,
+            vec![
+                row(d(2024, 2, 6), "Fee", "-10000")
+                    .set_cell("statement_id", Cell::Id(next.ids()[0]))
+                    .set_cell("counterpart_account_id", Cell::Id(r.books.expense)),
+            ],
+        )
+        .await
+        .unwrap();
+    fee.call::<_, ()>(&mut tx, "action_reconcile_line", ())
+        .await
+        .unwrap();
+    assert_eq!(string(&next, &mut tx, "state").await, "open");
+    next.call::<_, ()>(&mut tx, "action_post_statement", ())
+        .await
+        .unwrap();
+    assert_eq!(string(&next, &mut tx, "state").await, "posted");
+
+    // One bank export is imported once.
+    let csv = "2024-02-07,Transfer,500,T-1\n2024-02-07,Card,20\n2024-02-07,Card,20\n";
+    let import = async |tx: &mut Transaction, name: &str| {
+        let vals = header(second, d(2024, 2, 7), "80540")
+            .set_cell("name", text(name))
+            .set_cell("csv_import_data", text(csv));
+        let statement = statements.create(tx, vec![vals]).await.unwrap();
+        let imported = try_call(&statement, tx, "action_import_csv").await;
+        (statement, imported)
+    };
+    let (exported, imported) = import(&mut tx, "MDR/3").await;
+    imported.unwrap();
+    assert_eq!(
+        decimal(&exported, &mut tx, "balance_end").await,
+        num("80540")
+    );
+    let (again, repeated) = import(&mut tx, "MDR/4").await;
+    let repeated = repeated.unwrap_err();
+    assert!(
+        repeated.message().contains("3 of the 3") && repeated.message().contains("MDR/3"),
+        "{}",
+        repeated.message()
+    );
+    let allow = RawVals::new().set_cell("csv_import_repeated", Cell::Bool(true));
+    write(&again, &mut tx, allow).await.unwrap();
+    try_call(&again, &mut tx, "action_import_csv")
+        .await
+        .unwrap();
+    assert_eq!(again.related(&mut tx, "line_ids").await.unwrap().len(), 3);
+    assert_eq!(
+        again.cell(&mut tx, "csv_import_repeated").await.unwrap(),
+        Cell::Bool(false)
+    );
+
+    // The upgrade repairs what earlier versions let through and leaves booked rows alone.
+    let own_ids = own.ids();
+    let imported = exported.related(&mut tx, "line_ids").await.unwrap().ids();
+    for (sql, id) in [
+        (
+            "UPDATE account_bank_statement_line SET journal_id=$2 WHERE id=$1",
+            imported[0],
+        ),
+        (
+            "UPDATE account_bank_statement_line SET journal_id=$2 WHERE id=$1",
+            own_ids[0],
+        ),
+    ] {
+        tx.execute(sql, &[&id, &first]).await.unwrap();
+    }
+    tx.execute(
+        "UPDATE account_bank_statement_line SET statement_id=$2 WHERE id=$1",
+        &[&loose.ids()[0], &statement.ids()[0]],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE account_bank_statement SET balance_end=1, is_complete=true WHERE id=$1",
+        &[&exported.ids()[0]],
+    )
+    .await
+    .unwrap();
+    erp_addon_account::bank::align_statement_lines(
+        &mut tx,
+        &erp_sdk::migrations::SemverVersion::new(1, 50, 0),
+    )
+    .await
+    .unwrap();
+    tx.invalidate_all().await.unwrap();
+    let line = |id: i64| lines.browse([id]).unwrap();
+    assert_eq!(
+        line(imported[0]).cell(&mut tx, "journal_id").await.unwrap(),
+        Cell::Id(second)
+    );
+    assert_eq!(
+        line(own_ids[0]).cell(&mut tx, "journal_id").await.unwrap(),
+        Cell::Id(first),
+        "its entry is in that journal"
+    );
+    assert_eq!(
+        loose.cell(&mut tx, "statement_id").await.unwrap(),
+        Cell::Null
+    );
+    assert_eq!(
+        decimal(&exported, &mut tx, "balance_end").await,
+        num("80540")
+    );
+    tx.rollback().await.unwrap();
+    drop(policy);
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
 async fn match_dollar_invoices() {
     use accounting::*;
     let (db, orm) = install().await;
@@ -531,21 +907,23 @@ async fn match_combined_deposit(foreign: bool) {
             .set_cell("default_account_id", Cell::Id(accounts[0])),
     )
     .await;
-    deposit
-        .write(
+    let elsewhere = env
+        .records("account.bank.statement.line")
+        .unwrap()
+        .create(
             &mut tx,
-            RawVals::new().set_cell("journal_id", Cell::Id(other)),
+            vec![
+                RawVals::new()
+                    .set_cell("journal_id", Cell::Id(other))
+                    .set_cell("date", Cell::Date(date))
+                    .set_cell("payment_ref", Cell::Str("Other bank".into()))
+                    .set_cell("amount", Cell::Decimal(dec("100")))
+                    .set_cell("matched_batch_id", Cell::Id(batch.int().unwrap())),
+            ],
         )
         .await
         .unwrap();
-    assert!(deposit.call::<_, ()>(&mut tx, actions, ()).await.is_err());
-    deposit
-        .write(
-            &mut tx,
-            RawVals::new().set_cell("journal_id", Cell::Id(journal)),
-        )
-        .await
-        .unwrap();
+    assert!(elsewhere.call::<_, ()>(&mut tx, actions, ()).await.is_err());
     assert_eq!(
         since_sent,
         tx.query("SELECT count(*) FROM account_move", &[])

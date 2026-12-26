@@ -34,11 +34,15 @@ Bank reconciliation verifies that every deposit and withdrawal on your bank stat
    * **Reference**: A clear period or statement identifier (for example, `Main Bank Nov 2026`).
    * **Journal**: Select the matching Bank or Cash journal.
    * **Date**: Statement closing date.
-   * **Starting Balance** and **Ending Balance**: Enter the opening and closing balances from your bank statement to check against **Computed Balance**.
+   * **Starting Balance** and **Ending Balance**: Enter the opening and closing balances from your bank statement to check against **Computed Balance**. The starting balance is proposed from the ending balance of the previous statement of the same journal. If you enter another one, **Starting Balance Check** names the previous statement and both amounts. Such a statement is not posted automatically after its last line is reconciled. Click **Post Statement** when the difference is right.
 4. Under **Transactions**, click **Add a line** for each bank movement:
    * Enter **Date**, **Label** (bank description), optional **Partner**, and **Amount** (positive for deposits/receipts, negative for withdrawals/payments).
    * Optionally assign a **Counterpart Account** (such as bank charges or interest income) or select an open invoice/bill to match.
 5. Click **Save** and confirm that **Computed Balance** matches your bank's ending balance.
+
+Every line of a statement uses the journal of the statement. If you change the journal of the statement, its lines follow. A statement with a reconciled line keeps its journal, and a posted statement takes no more lines until you reopen it.
+
+To import rows, paste them under **CSV Import** and click **Import CSV Lines**. Rows with the same date, label, amount and reference as a line that the journal has already are refused, with the name of the statement that has them. If the bank really shows the same transaction again, tick **Import Repeated Rows** and import once more. Equal rows inside one import are accepted.
 
 ![A saved Bank Statement displays starting, computed, and ending balances alongside every imported or manually entered transaction line.](../assets/user-manual/accounting/bank-statement.webp)
 
@@ -69,4 +73,5 @@ After completing reconciliation:
 * **"No open receivable/payable items left to reconcile"**: This occurs if a statement line points to an invoice or bill that was already paid and reconciled in full via **Register Payment**. Either clear **Match Invoice/Bill** and point the line to the outstanding payments/receipts clearing account (or counterpart liquidity account), or match only invoices with a positive open balance.
 * **Ending Balance Mismatch**: Check whether any bank line has an inverted sign (withdrawals must be negative, deposits positive) or whether **Starting Balance** differs from the previous statement's closing balance.
 * **A cash count shows a difference**: Add a line with the difference to the cash statement, negative for missing cash, and choose the account for cash differences as its **Counterpart Account**.
+* **Entries on the wrong bank account**: Before version 1.51 of Accounting, a line typed on the statement of a second bank could be booked on the first bank. The update moves such lines to the bank of their statement if they are not reconciled. Booked entries are not changed. To find them, open **Bank Reconciliation**, remove the **To Reconcile** filter, group by **Statement** and then by **Journal**. Correct an entry with a journal entry between the two bank accounts.
 * **Foreign Currency Bank Lines**: When a bank movement settles a foreign-currency invoice at another exchange rate, ERPForAll posts the realized gain or loss. The same happens when the bank books a batch deposit at another rate than its payments. For this the company needs an **Exchange difference journal**, an **Exchange gain account** and an **Exchange loss account** under **Settings → Accounting → Company accounting**. If one is missing, the match is refused with a message that names it.

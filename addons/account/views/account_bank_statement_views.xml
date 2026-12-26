@@ -32,18 +32,18 @@
           <field name="company_id" invisible="1"/>
           <group>
             <group>
-              <field name="date" readonly="is_reconciled or (move_id and matched_batch_id)"/>
-              <field name="payment_ref" readonly="is_reconciled or (move_id and matched_batch_id)"/>
-              <field name="ref" readonly="is_reconciled or (move_id and matched_batch_id)"/>
-              <field name="amount" readonly="is_reconciled or (move_id and matched_batch_id)"/>
+              <field name="date" readonly="is_reconciled or move_id"/>
+              <field name="payment_ref" readonly="is_reconciled or move_id"/>
+              <field name="ref" readonly="is_reconciled or move_id"/>
+              <field name="amount" readonly="is_reconciled or move_id"/>
               <field name="currency_id" readonly="1"/>
             </group>
             <group>
-              <field name="journal_id" readonly="is_reconciled or (move_id and matched_batch_id)"/>
-              <field name="partner_id" readonly="is_reconciled or (move_id and matched_batch_id)"/>
-              <field name="matched_move_id" widget="account.bank_document_match" readonly="is_reconciled or (move_id and matched_batch_id)" invisible="matched_batch_id"/>
+              <field name="journal_id" readonly="1"/>
+              <field name="partner_id" readonly="is_reconciled or move_id"/>
+              <field name="matched_move_id" widget="account.bank_document_match" readonly="is_reconciled or move_id" invisible="matched_batch_id"/>
               <field name="matched_batch_id" readonly="move_id or is_reconciled" invisible="matched_move_id or amount &lt;= 0" domain="[('state','=','sent'),('batch_type','=','inbound'),('journal_id','=',journal_id)]"/>
-              <field name="counterpart_account_id" readonly="is_reconciled or (move_id and matched_batch_id)" invisible="matched_batch_id or (matched_move_id and not is_reconciled)"/>
+              <field name="counterpart_account_id" readonly="is_reconciled or move_id" invisible="matched_batch_id or (matched_move_id and not is_reconciled)"/>
               <field name="move_id" readonly="1"/>
               <field name="is_reconciled" readonly="1"/>
             </group>
@@ -65,22 +65,22 @@
         <sheet>
           <widget name="web_ribbon" title="Reconciled" bg_color="bg-success" invisible="not is_reconciled"/>
           <div class="oe_title">
-            <h1><field name="payment_ref" readonly="is_reconciled or (move_id and matched_batch_id)"/></h1>
+            <h1><field name="payment_ref" readonly="is_reconciled or move_id"/></h1>
           </div>
           <group>
             <group>
-              <field name="statement_id" readonly="is_reconciled or (move_id and matched_batch_id)"/>
-              <field name="journal_id" readonly="is_reconciled or (move_id and matched_batch_id)"/>
-              <field name="date" readonly="is_reconciled or (move_id and matched_batch_id)"/>
-              <field name="ref" readonly="is_reconciled or (move_id and matched_batch_id)"/>
-              <field name="amount" readonly="is_reconciled or (move_id and matched_batch_id)"/>
+              <field name="statement_id" readonly="is_reconciled or move_id" domain="[('state','=','open'),('journal_id','=',journal_id)]"/>
+              <field name="journal_id" readonly="is_reconciled or move_id or statement_id"/>
+              <field name="date" readonly="is_reconciled or move_id"/>
+              <field name="ref" readonly="is_reconciled or move_id"/>
+              <field name="amount" readonly="is_reconciled or move_id"/>
               <field name="currency_id" readonly="1"/>
             </group>
             <group>
-              <field name="partner_id" readonly="is_reconciled or (move_id and matched_batch_id)"/>
-              <field name="matched_move_id" widget="account.bank_document_match" readonly="is_reconciled or (move_id and matched_batch_id)" invisible="matched_batch_id"/>
+              <field name="partner_id" readonly="is_reconciled or move_id"/>
+              <field name="matched_move_id" widget="account.bank_document_match" readonly="is_reconciled or move_id" invisible="matched_batch_id"/>
               <field name="matched_batch_id" readonly="move_id or is_reconciled" invisible="matched_move_id or amount &lt;= 0" domain="[('state','=','sent'),('batch_type','=','inbound'),('journal_id','=',journal_id)]"/>
-              <field name="counterpart_account_id" readonly="is_reconciled or (move_id and matched_batch_id)" invisible="matched_batch_id or (matched_move_id and not is_reconciled)"/>
+              <field name="counterpart_account_id" readonly="is_reconciled or move_id" invisible="matched_batch_id or (matched_move_id and not is_reconciled)"/>
               <field name="move_id" readonly="1" invisible="not move_id"/>
               <field name="is_reconciled" readonly="1"/>
               <field name="company_id" readonly="1"/>
@@ -155,6 +155,7 @@
             </group>
             <group>
               <field name="balance_start" readonly="state != 'open'"/>
+              <field name="start_warning" readonly="1" invisible="not start_warning"/>
               <field name="balance_end_real" readonly="state != 'open'"/>
               <field name="balance_end" readonly="1"/>
               <field name="is_complete" readonly="1"/>
@@ -164,11 +165,12 @@
           <notebook>
             <page string="Transactions" name="transactions">
               <field name="line_ids" readonly="state != 'open'"
-                     context="{'list_view_ref': 'account.view_bank_statement_line_list', 'form_view_ref': 'account.view_bank_statement_line_inline_form'}"/>
+                     context="{'list_view_ref': 'account.view_bank_statement_line_list', 'form_view_ref': 'account.view_bank_statement_line_inline_form', 'default_journal_id': journal_id}"/>
             </page>
             <page string="CSV Import" name="csv_import">
               <group>
                 <field name="csv_import_data" readonly="state != 'open'" placeholder="date,label,amount,ref&#10;2026-11-25,Customer Wire,250.00,WIRE-01&#10;2026-11-25,Bank Fee,-10.00,FEE-01"/>
+                <field name="csv_import_repeated" readonly="state != 'open'"/>
               </group>
             </page>
           </notebook>

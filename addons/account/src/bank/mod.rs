@@ -148,6 +148,13 @@ fn db(err: impl std::fmt::Display) -> Error {
     Error::db(format!("Bank statement query failed: {err}"))
 }
 
+async fn display_name(tx: &mut Transaction, record: &Records) -> Result<String> {
+    match record.cell(tx, "display_name").await? {
+        Cell::Str(name) => Ok(name.to_string()),
+        other => Err(Error::invariant(format!("A record name is {other:?}."))),
+    }
+}
+
 /// `account.bank.statement`: periodic bank or cash statement grouping statement lines.
 #[model(
     name = "account.bank.statement",
@@ -251,6 +258,53 @@ pub struct AccountBankStatement {
     /// Optional pasted CSV rows (`YYYY-MM-DD,Label,Amount[,Reference]`) imported via button.
     #[field(text, string = "Import CSV (date,label,amount,ref)")]
     pub csv_import_data: Option<Arc<str>>,
+    /// Lets the next import add rows that the journal has already.
+    #[field(boolean, copy = false, string = "Import Repeated Rows")]
+    pub csv_import_repeated: bool,
+    /// Says that the starting balance does not continue the previous statement of the journal.
+    #[field(
+        char,
+        compute = "_compute_start_warning",
+        string = "Starting Balance Check"
+    )]
+    pub start_warning: Option<Arc<str>>,
+}
+
+/// The last statement of the journal before a statement of `date`, among those `env` may read;
+/// `own` is that statement itself once it is saved.
+async fn previous_statement(
+    tx: &mut Transaction,
+    env: &Env,
+    journal: i64,
+    date: Date,
+    own: Option<i64>,
+) -> Result<Option<(String, Decimal)>> {
+    let day = Domain::field("date")?;
+    let before = match own {
+        Some(id) => Domain::or([
+            day.lt(date.to_string()),
+            Domain::and([day.eq(date.to_string()), Domain::field("id")?.lt(id)]),
+        ]),
+        None => day.le(date.to_string()),
+    };
+    let found = env
+        .records("account.bank.statement")?
+        .search_with(
+            tx,
+            &Domain::and([Domain::field("journal_id")?.eq(journal), before]),
+            &erp_sdk::SearchOptions::new().limit(1),
+        )
+        .await?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let (Cell::Str(name), Cell::Decimal(closing)) = (
+        found.cell(tx, "name").await?,
+        found.cell(tx, "balance_end_real").await?,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some((name.to_string(), closing)))
 }
 
 #[methods(AccountBankStatement, addon = "account")]
@@ -286,7 +340,69 @@ impl AccountBankStatement {
                 values.insert("journal_id".to_owned(), Value::Int(jid));
             }
         }
+        if names.iter().any(|n| n == "balance_start")
+            && !values.contains_key("balance_start")
+            && let (Some(Value::Int(journal)), Some(Value::Date(date))) =
+                (values.get("journal_id"), values.get("date"))
+            && let Some((_, closing)) = previous_statement(tx, env, *journal, *date, None).await?
+        {
+            values.insert("balance_start".to_owned(), Value::Decimal(closing));
+        }
         Ok(values)
+    }
+
+    /// Another journal has another previous statement.
+    #[onchange("journal_id")]
+    async fn _onchange_journal_id(
+        this: &RecordSet<AccountBankStatement>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        let (Some(journal), Some(date)) = (
+            this.get(tx, AccountBankStatement::JOURNAL_ID).await?,
+            this.get(tx, AccountBankStatement::DATE).await?,
+        ) else {
+            return Ok(OnchangeResult::none());
+        };
+        let own = own_id(this);
+        let closing = previous_statement(tx, this.env(), journal.get(), date, own)
+            .await?
+            .map_or(Decimal::ZERO, |(_, closing)| closing);
+        this.as_records()
+            .write_base(
+                tx,
+                RawVals::new().set_cell("balance_start", Cell::Decimal(closing)),
+            )
+            .await?;
+        Ok(OnchangeResult::none())
+    }
+
+    #[compute(depends = ["journal_id", "date", "balance_start"])]
+    async fn _compute_start_warning(
+        this: &RecordSet<AccountBankStatement>,
+        tx: &mut Transaction,
+        out: &mut Assign<'_, AccountBankStatement>,
+    ) -> Result<()> {
+        for (i, statement) in this.iter().enumerate() {
+            let start = statement
+                .get(tx, AccountBankStatement::BALANCE_START)
+                .await?;
+            let mut warning = None;
+            if let (Some(journal), Some(date)) = (
+                statement.get(tx, AccountBankStatement::JOURNAL_ID).await?,
+                statement.get(tx, AccountBankStatement::DATE).await?,
+            ) && let Some((name, closing)) =
+                previous_statement(tx, this.env(), journal.get(), date, own_id(&statement)).await?
+                && closing != start
+            {
+                warning = Some(Arc::from(format!(
+                    "The previous statement {name} closed at {closing}, but this one starts at \
+                     {start}. Check for a missing statement. This statement is not posted \
+                     automatically."
+                )));
+            }
+            out.set(i, AccountBankStatement::START_WARNING, warning)?;
+        }
+        Ok(())
     }
 
     #[compute(candidate, depends = ["journal_id"])]
@@ -329,37 +445,32 @@ impl AccountBankStatement {
         tx: &mut Transaction,
         out: &mut Assign<'_, AccountBankStatement>,
     ) -> Result<()> {
-        let starts = this.mapped(tx, AccountBankStatement::BALANCE_START).await?;
-        let reals = this
-            .mapped(tx, AccountBankStatement::BALANCE_END_REAL)
-            .await?;
-        let rec_ids = this.as_records().rec_ids();
-        for (i, ((rec_id, start), real_end)) in rec_ids.iter().zip(starts).zip(reals).enumerate() {
-            let (line_sum, unrec_count) = if let Some(real) = rec_id.as_real() {
-                let rows = tx
-                    .query(
-                        "SELECT COALESCE(SUM(amount), 0), \
-                                count(*) FILTER (WHERE NOT COALESCE(is_reconciled, false))::int4 \
-                         FROM account_bank_statement_line WHERE statement_id = $1",
-                        &[&real.get()],
-                    )
-                    .await?;
-                if let Some(row) = rows.first() {
-                    (
-                        row.try_get::<_, Decimal>(0).map_err(db)?,
-                        row.try_get::<_, i32>(1).map_err(db)?,
-                    )
-                } else {
-                    (Decimal::ZERO, 0)
+        for (i, statement) in this.iter().enumerate() {
+            let lines = statement.as_records().related(tx, "line_ids").await?;
+            let mut end = statement
+                .get(tx, AccountBankStatement::BALANCE_START)
+                .await?;
+            for amount in lines.cells(tx, "amount").await? {
+                if let Cell::Decimal(amount) = amount {
+                    end += amount;
                 }
-            } else {
-                (Decimal::ZERO, 0)
-            };
-            let computed_end = start + line_sum;
-            let matches = computed_end == real_end;
-            out.set(i, AccountBankStatement::BALANCE_END, computed_end)?;
-            out.set(i, AccountBankStatement::IS_COMPLETE, matches)?;
-            out.set(i, AccountBankStatement::UNRECONCILED_COUNT, unrec_count)?;
+            }
+            let open = lines
+                .cells(tx, "is_reconciled")
+                .await?
+                .iter()
+                .filter(|cell| **cell != Cell::Bool(true))
+                .count();
+            let closing = statement
+                .get(tx, AccountBankStatement::BALANCE_END_REAL)
+                .await?;
+            out.set(i, AccountBankStatement::BALANCE_END, end)?;
+            out.set(i, AccountBankStatement::IS_COMPLETE, end == closing)?;
+            out.set(
+                i,
+                AccountBankStatement::UNRECONCILED_COUNT,
+                i32::try_from(open).map_err(db)?,
+            )?;
         }
         Ok(())
     }
@@ -374,8 +485,8 @@ impl AccountBankStatement {
         let mut today_cache: Option<Date> = None;
         for vals in &mut vals_list {
             if !this.env().su()
-                && let Some(Cell::Str(st)) = vals.get("state")
-                && st.as_ref() != "open"
+                && (this.env().context().contains("default_state")
+                    || matches!(vals.get("state"), Some(Cell::Str(st)) if st.as_ref() != "open"))
             {
                 return Err(Error::validation(
                     "Bank statements must start in Open status.",
@@ -419,6 +530,14 @@ impl AccountBankStatement {
                     Cell::Str(format!("BNKST/{year}/{next:05}").into()),
                 );
             }
+            if !vals.contains("balance_start")
+                && let (Some(Cell::Id(journal)), Some(Cell::Date(date))) =
+                    (vals.get("journal_id"), vals.get("date"))
+                && let Some((_, closing)) =
+                    previous_statement(tx, this.env(), *journal, *date, None).await?
+            {
+                vals.insert("balance_start".into(), Cell::Decimal(closing));
+            }
         }
         sup.call(tx, this.as_records(), (vals_list,)).await
     }
@@ -453,7 +572,15 @@ impl AccountBankStatement {
                 }
             }
         }
-        sup.call(tx, this.as_records(), (vals,)).await
+        let journal = match vals.get("journal_id") {
+            Some(Cell::Id(journal)) => Some(*journal),
+            _ => None,
+        };
+        sup.call(tx, this.as_records(), (vals,)).await?;
+        match journal {
+            Some(journal) => move_lines_to_journal(tx, this.as_records(), journal).await,
+            None => Ok(()),
+        }
     }
 
     #[method(override)]
@@ -472,7 +599,8 @@ impl AccountBankStatement {
                          WHERE s.id = ANY($1::int8[]) \
                            AND (s.state = 'posted' OR EXISTS ( \
                                 SELECT 1 FROM account_bank_statement_line l \
-                                WHERE l.statement_id = s.id AND COALESCE(l.is_reconciled, false) = true \
+                                WHERE l.statement_id = s.id \
+                                  AND (COALESCE(l.is_reconciled, false) OR l.move_id IS NOT NULL) \
                            )) \
                          LIMIT 1",
                         &[&ids],
@@ -501,7 +629,8 @@ impl AccountBankStatement {
         let sid = stmt.as_records().ids()[0];
         let srows = tx
             .query(
-                "SELECT state::text, journal_id::int8, COALESCE(csv_import_data, '')::text \
+                "SELECT state::text, journal_id::int8, COALESCE(csv_import_data, '')::text, \
+                        COALESCE(csv_import_repeated, false) \
                  FROM account_bank_statement WHERE id = $1 FOR UPDATE",
                 &[&sid],
             )
@@ -520,6 +649,9 @@ impl AccountBankStatement {
             .ok_or_else(|| Error::validation("Choose a journal for this bank statement."))?;
         let raw: String = srow.try_get(2).map_err(db)?;
         let parsed = parse_bank_statement_csv(&raw)?;
+        if !srow.try_get::<_, bool>(3).map_err(db)? {
+            refuse_recorded_rows(tx, journal_id, &parsed).await?;
+        }
         let mut line_vals = Vec::with_capacity(parsed.len());
         for row in parsed {
             let mut v = RawVals::new();
@@ -539,7 +671,7 @@ impl AccountBankStatement {
             .await?;
         let uid = stmt.env().uid();
         tx.execute(
-            "UPDATE account_bank_statement SET csv_import_data = NULL, \
+            "UPDATE account_bank_statement SET csv_import_data = NULL, csv_import_repeated = false, \
              write_uid = $2, write_date = now() AT TIME ZONE 'UTC' WHERE id = $1",
             &[&sid, &uid],
         )
@@ -549,6 +681,7 @@ impl AccountBankStatement {
             stmt.as_records(),
             Some(&[
                 "csv_import_data",
+                "csv_import_repeated",
                 "line_ids",
                 "balance_end",
                 "is_complete",
@@ -746,6 +879,133 @@ impl AccountBankStatement {
     }
 }
 
+/// The id of a saved record.
+fn own_id(statement: &RecordSet<AccountBankStatement>) -> Option<i64> {
+    statement.origin().as_records().ids().first().copied()
+}
+
+/// The transactions of a statement follow its new journal. One that has an entry stays where it
+/// was booked, and so does the statement.
+async fn move_lines_to_journal(
+    tx: &mut Transaction,
+    statements: &Records,
+    journal: i64,
+) -> Result<()> {
+    tx.flush().await?;
+    let rows = tx
+        .query(
+            "SELECT l.id::int8, COALESCE(l.is_reconciled, false) OR l.move_id IS NOT NULL \
+             FROM account_bank_statement_line l \
+             WHERE l.statement_id = ANY($1::int8[]) AND l.journal_id <> $2 ORDER BY l.id",
+            &[&statements.ids(), &journal],
+        )
+        .await?;
+    let mut lines = Vec::with_capacity(rows.len());
+    for row in &rows {
+        if row.try_get::<_, bool>(1).map_err(db)? {
+            return Err(Error::user(
+                "This statement has reconciled transactions, so its journal cannot change. \
+                 Create a statement in the other journal for the transactions of that bank.",
+            ));
+        }
+        lines.push(row.try_get::<_, i64>(0).map_err(db)?);
+    }
+    if lines.is_empty() {
+        return Ok(());
+    }
+    statements
+        .env()
+        .records("account.bank.statement.line")?
+        .browse(lines)?
+        .write(tx, RawVals::new().set_cell("journal_id", Cell::Id(journal)))
+        .await
+}
+
+/// Refuses rows that the journal has already, so that one bank export is not booked twice.
+async fn refuse_recorded_rows(
+    tx: &mut Transaction,
+    journal: i64,
+    rows: &[CsvStatementRow],
+) -> Result<()> {
+    let dates: Vec<Date> = rows.iter().map(|r| r.date).collect();
+    let amounts: Vec<Decimal> = rows.iter().map(|r| r.amount).collect();
+    let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+    let references: Vec<&str> = rows
+        .iter()
+        .map(|r| r.reference.as_deref().unwrap_or_default())
+        .collect();
+    let known = tx
+        .query(
+            "SELECT r.n::int8, min(s.name::text) \
+             FROM unnest($2::date[], $3::numeric[], $4::text[], $5::text[]) \
+                  WITH ORDINALITY AS r(date, amount, label, ref, n) \
+             JOIN account_bank_statement_line l ON l.journal_id = $1 AND l.date = r.date \
+                  AND l.amount = r.amount AND l.payment_ref = r.label AND COALESCE(l.ref, '') = r.ref \
+             LEFT JOIN account_bank_statement s ON s.id = l.statement_id \
+             GROUP BY r.n ORDER BY r.n",
+            &[&journal, &dates, &amounts, &labels, &references],
+        )
+        .await?;
+    let Some(first) = known.first() else {
+        return Ok(());
+    };
+    let position: i64 = first.try_get(0).map_err(db)?;
+    let row = usize::try_from(position - 1)
+        .ok()
+        .and_then(|index| rows.get(index))
+        .ok_or_else(|| Error::invariant("A repeated CSV row is not in the import."))?;
+    let place = first
+        .try_get::<_, Option<String>>(1)
+        .map_err(db)?
+        .map_or_else(
+            || "Bank Reconciliation".to_owned(),
+            |name| format!("statement {name}"),
+        );
+    Err(Error::user(format!(
+        "{} of the {} CSV rows are recorded in this journal already, the first one ({}, {}, {}) in \
+         {place}. Remove them from the CSV, or tick Import Repeated Rows if the bank really shows \
+         these transactions again.",
+        known.len(),
+        rows.len(),
+        row.date,
+        row.label,
+        row.amount
+    )))
+}
+
+/// Before 1.51 a transaction could keep the journal of another bank than its statement, a posted
+/// statement could receive one more open transaction, and the totals missed a corrected amount.
+/// Transactions that are booked already keep their entry and journal.
+#[erp_sdk::migration(addon = "account", version = "1.51", stage = post)]
+pub async fn align_statement_lines(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    for sql in [
+        "UPDATE account_bank_statement_line l SET statement_id = NULL \
+         FROM account_bank_statement s WHERE s.id = l.statement_id AND s.state = 'posted' \
+           AND NOT COALESCE(l.is_reconciled, false) AND l.move_id IS NULL \
+           AND l.history_adoption IS NULL",
+        "UPDATE account_bank_statement_line l SET journal_id = s.journal_id, \
+             company_id = s.company_id, currency_id = s.currency_id \
+         FROM account_bank_statement s WHERE s.id = l.statement_id \
+           AND l.journal_id <> s.journal_id AND NOT COALESCE(l.is_reconciled, false) \
+           AND l.move_id IS NULL AND l.history_adoption IS NULL",
+        "UPDATE account_bank_statement s SET balance_end = t.total, \
+             is_complete = (t.total = COALESCE(s.balance_end_real, 0)), unreconciled_count = t.open \
+         FROM (SELECT p.id, COALESCE(p.balance_start, 0) + COALESCE(SUM(l.amount), 0) AS total, \
+                      count(l.id) FILTER (WHERE NOT COALESCE(l.is_reconciled, false))::int4 AS open \
+               FROM account_bank_statement p \
+               LEFT JOIN account_bank_statement_line l ON l.statement_id = p.id GROUP BY p.id) t \
+         WHERE t.id = s.id AND (s.balance_end IS DISTINCT FROM t.total \
+            OR s.is_complete IS DISTINCT FROM (t.total = COALESCE(s.balance_end_real, 0)) \
+            OR s.unreconciled_count IS DISTINCT FROM t.open)",
+    ] {
+        tx.execute(sql, &[]).await?;
+    }
+    Ok(())
+}
+
 /// `account.bank.statement.line`: a single bank transaction that can be matched against an
 /// open invoice/bill or booked to a counterpart account in one click.
 #[model(
@@ -880,6 +1140,40 @@ pub struct AccountBankStatementLine {
 static BANK_DOCUMENT_MATCH: erp_sdk::views::WidgetDecl =
     erp_sdk::views::WidgetDecl::new("account.bank_document_match", &["many2one"]);
 
+/// What only reconciling and adoption set.
+const MANAGED_FIELDS: [&str; 3] = ["is_reconciled", "move_id", "history_adoption"];
+
+/// The journal of a statement the caller may read, with changes that are not stored yet.
+async fn statement_journal(tx: &mut Transaction, env: &Env, statement: i64) -> Result<i64> {
+    match env
+        .records("account.bank.statement")?
+        .browse([statement])?
+        .cell(tx, "journal_id")
+        .await?
+    {
+        Cell::Id(journal) => Ok(journal),
+        other => Err(Error::invariant(format!(
+            "The journal of a bank statement is {other:?}."
+        ))),
+    }
+}
+
+/// Whether one of the transactions has an entry or is on a posted statement.
+async fn booked(tx: &mut Transaction, lines: &[i64]) -> Result<bool> {
+    let found = tx
+        .query(
+            "SELECT 1 FROM account_bank_statement_line l \
+             LEFT JOIN account_bank_statement s ON s.id = l.statement_id \
+             WHERE l.id = ANY($1::int8[]) \
+               AND (COALESCE(l.is_reconciled, false) OR l.move_id IS NOT NULL \
+                    OR l.history_adoption IS NOT NULL OR s.state = 'posted') \
+             LIMIT 1",
+            &[&lines],
+        )
+        .await?;
+    Ok(!found.is_empty())
+}
+
 #[methods(AccountBankStatementLine, addon = "account")]
 impl AccountBankStatementLine {
     #[method(override)]
@@ -895,6 +1189,12 @@ impl AccountBankStatementLine {
         if names.iter().any(|n| n == "date") && !values.contains_key("date") {
             let today = resolve_default_today(tx, env).await?;
             values.insert("date".to_owned(), Value::Date(today));
+        }
+        if let Some(Value::Int(statement)) = values.get("statement_id")
+            && names.iter().any(|n| n == "journal_id")
+        {
+            let journal = statement_journal(tx, env, *statement).await?;
+            values.insert("journal_id".to_owned(), Value::Int(journal));
         }
         if let Some(cid) = env.company_id()?
             && names.iter().any(|n| n == "journal_id")
@@ -953,13 +1253,13 @@ impl AccountBankStatementLine {
         mut vals_list: Vec<RawVals>,
         sup: Super,
     ) -> Result<Records> {
-        let mut stmt_ids = Vec::new();
+        let env = this.env();
         let mut today_cache: Option<Date> = None;
         for vals in &mut vals_list {
-            if !this.env().su()
-                && (vals.contains("is_reconciled")
-                    || vals.contains("move_id")
-                    || vals.contains("history_adoption"))
+            if !env.su()
+                && MANAGED_FIELDS.iter().any(|field| {
+                    vals.contains(field) || env.context().contains(&format!("default_{field}"))
+                })
             {
                 return Err(Error::validation(
                     "Bank statement line reconciliation state is managed by the Reconcile action.",
@@ -969,42 +1269,60 @@ impl AccountBankStatementLine {
                 let d = match today_cache {
                     Some(d) => d,
                     None => {
-                        let d = resolve_default_today(tx, this.env()).await?;
+                        let d = resolve_default_today(tx, env).await?;
                         today_cache = Some(d);
                         d
                     }
                 };
                 vals.insert("date".into(), Cell::Date(d));
             }
-            if let Some(Cell::Id(sid)) = vals.get("statement_id") {
-                stmt_ids.push(*sid);
-                let rows = tx
-                    .query(
-                        "SELECT journal_id::int8, state::text FROM account_bank_statement WHERE id = $1",
-                        &[sid],
-                    )
-                    .await?;
-                if let Some(row) = rows.first() {
-                    let jid: i64 = row.try_get(0).map_err(db)?;
-                    let st: String = row.try_get(1).map_err(db)?;
-                    if !this.env().su() && st == "posted" {
-                        return Err(Error::user(
-                            "Cannot add transactions to a posted bank statement.",
-                        ));
-                    }
-                    if !vals.contains("journal_id") {
-                        vals.insert("journal_id".into(), Cell::Id(jid));
-                    }
-                }
+            if !vals.contains("journal_id")
+                && let Some(Cell::Id(statement)) = vals.get("statement_id")
+            {
+                let journal = statement_journal(tx, env, *statement).await?;
+                vals.insert("journal_id".into(), Cell::Id(journal));
             }
         }
-        let created = sup.call(tx, this.as_records(), (vals_list,)).await?;
-        stmt_ids.sort_unstable();
-        stmt_ids.dedup();
-        for sid in stmt_ids {
-            refresh_statement_totals(tx, sid).await?;
+        sup.call(tx, this.as_records(), (vals_list,)).await
+    }
+
+    /// A transaction belongs to the bank account of its statement, and a posted statement
+    /// receives no more transactions.
+    #[constrains("statement_id", "journal_id")]
+    async fn _check_statement(
+        this: &RecordSet<AccountBankStatementLine>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        // constraints run elevated; the superuser stays one
+        let env = this.env().sudo(false);
+        tx.flush().await?;
+        let rows = tx
+            .query(
+                "SELECT s.journal_id::int8, l.journal_id::int8, s.state::text \
+                 FROM account_bank_statement_line l \
+                 JOIN account_bank_statement s ON s.id = l.statement_id \
+                 WHERE l.id = ANY($1::int8[]) \
+                   AND (s.journal_id <> l.journal_id OR (s.state = 'posted' AND NOT $2)) \
+                 ORDER BY s.journal_id = l.journal_id, l.id LIMIT 1",
+                &[&this.as_records().ids(), &env.su()],
+            )
+            .await?;
+        let Some(row) = rows.first() else {
+            return Ok(());
+        };
+        let theirs: i64 = row.try_get(0).map_err(db)?;
+        let own: i64 = row.try_get(1).map_err(db)?;
+        if theirs == own {
+            return Err(Error::user(
+                "Cannot add transactions to a posted bank statement. Reopen the statement first.",
+            ));
         }
-        Ok(created)
+        let journals = env.records("account.journal")?;
+        let theirs = display_name(tx, &journals.browse([theirs])?).await?;
+        let own = display_name(tx, &journals.browse([own])?).await?;
+        Err(Error::validation(format!(
+            "The statement belongs to {theirs}, but the transaction to {own}. Use a statement of the same bank account."
+        )))
     }
 
     #[method(override)]
@@ -1015,10 +1333,7 @@ impl AccountBankStatementLine {
         sup: Super,
     ) -> Result<()> {
         if !this.env().su() {
-            if vals.contains("is_reconciled")
-                || vals.contains("move_id")
-                || vals.contains("history_adoption")
-            {
+            if MANAGED_FIELDS.iter().any(|field| vals.contains(field)) {
                 return Err(Error::validation(
                     "Bank statement line reconciliation state is managed by the Reconcile action.",
                 ));
@@ -1026,17 +1341,7 @@ impl AccountBankStatementLine {
             let ids: Vec<i64> = this.as_records().ids().to_vec();
             if !ids.is_empty() {
                 tx.flush().await?;
-                let blocked = tx
-                    .query(
-                        "SELECT l.id::int8 FROM account_bank_statement_line l \
-                         LEFT JOIN account_bank_statement s ON s.id = l.statement_id \
-                         WHERE l.id = ANY($1::int8[]) \
-                           AND (COALESCE(l.is_reconciled, false) = true OR l.history_adoption IS NOT NULL OR (l.matched_batch_id IS NOT NULL AND l.move_id IS NOT NULL) OR COALESCE(s.state, 'open') = 'posted') \
-                         LIMIT 1",
-                        &[&ids],
-                    )
-                    .await?;
-                if !blocked.is_empty() {
+                if booked(tx, &ids).await? {
                     return Err(Error::user(
                         "Cannot modify an adopted or reconciled bank transaction, or a line on a posted statement.",
                     ));
@@ -1056,17 +1361,7 @@ impl AccountBankStatementLine {
             let ids: Vec<i64> = this.as_records().ids().to_vec();
             if !ids.is_empty() {
                 tx.flush().await?;
-                let blocked = tx
-                    .query(
-                        "SELECT l.id::int8 FROM account_bank_statement_line l \
-                         LEFT JOIN account_bank_statement s ON s.id = l.statement_id \
-                         WHERE l.id = ANY($1::int8[]) \
-                           AND (COALESCE(l.is_reconciled, false) = true OR l.history_adoption IS NOT NULL OR (l.matched_batch_id IS NOT NULL AND l.move_id IS NOT NULL) OR COALESCE(s.state, 'open') = 'posted') \
-                         LIMIT 1",
-                        &[&ids],
-                    )
-                    .await?;
-                if !blocked.is_empty() {
+                if booked(tx, &ids).await? {
                     return Err(Error::user(
                         "Cannot delete an adopted or reconciled bank transaction, or a line on a posted statement.",
                     ));
@@ -1371,7 +1666,13 @@ async fn refresh_after_reconciliation(
             let complete: bool = srow.try_get(1).map_err(db)?;
             let unrec: i32 = srow.try_get(2).map_err(db)?;
             let line_count: i64 = srow.try_get(3).map_err(db)?;
-            if sstate == "open" && complete && unrec == 0 && line_count > 0 {
+            let statement = env.records("account.bank.statement")?.browse([sid])?;
+            if sstate == "open"
+                && complete
+                && unrec == 0
+                && line_count > 0
+                && statement.cell(tx, "start_warning").await? == Cell::Null
+            {
                 tx.execute(
                     "UPDATE account_bank_statement SET state = 'posted', \
                              write_uid = $2, write_date = now() AT TIME ZONE 'UTC' \
@@ -1381,9 +1682,8 @@ async fn refresh_after_reconciliation(
                 .await?;
             }
         }
-        let st_rec = env.records("account.bank.statement")?.browse([sid])?;
         tx.invalidate_records(
-            &st_rec,
+            &env.records("account.bank.statement")?.browse([sid])?,
             Some(&["state", "is_complete", "unreconciled_count", "balance_end"]),
         )
         .await?;

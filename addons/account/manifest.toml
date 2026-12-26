@@ -12,6 +12,7 @@ required_migrations = [
     "migrations/1.42/post-backfill_recognition_plan.sql",
     "migrations/1.51/post-drop_replaced_taxes.sql",
     "migrations/1.51/post-settle_zero_documents.sql",
+    "migrations/1.51/post-align_statement_lines.sql",
 ]
 depends = ["base", "web", "product", "analytic"]
 application = true
