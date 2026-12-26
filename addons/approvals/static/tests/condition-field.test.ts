@@ -22,7 +22,8 @@ test.each([
   document.body.append(editor.node);
   try {
     await vi.waitFor(() => expect((editor.node as HTMLElement).dataset["state"]).toBe("supported"));
-    expect(editor.node.textContent).toContain(label);
+    const choice = editor.node.querySelector<HTMLSelectElement>("select[data-tree-value]");
+    expect(choice ? choice.selectedOptions[0]?.textContent : editor.node.textContent).toContain(label);
     expect(change).not.toHaveBeenCalled();
     expect(report).not.toHaveBeenCalled();
   } finally {
