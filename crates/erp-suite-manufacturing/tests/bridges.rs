@@ -1755,7 +1755,7 @@ fn a_scanned_count_is_refused_when_the_stock_moved_after_the_scan() {
         assert!(
             error
                 .message()
-                .contains("The stock of Steel washer changed after it was scanned."),
+                .contains("The stock of [WASHER] Steel washer changed after it was scanned."),
             "{error}"
         );
         assert_eq!(on_hand(&mut tx, washer).await, Decimal::from(2));
@@ -1776,29 +1776,13 @@ fn a_scanned_count_is_refused_when_the_stock_moved_after_the_scan() {
 #[test]
 fn one_scan_session_counts_a_pallet_and_confirmed_loose_units() {
     common::run(|| async {
-        let (_db, orm) = installed(&["stock_barcode"], false).await;
+        let (db, orm) = installed(&["stock_barcode"], false).await;
         let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
             .await
             .unwrap();
         let company = xid(&mut tx, "base", "main_company").await;
-        let internal = xid(&mut tx, "base", "group_user").await;
-        let packages = xid(&mut tx, "stock", "group_tracking_lot").await;
-        tx.env()
-            .records("res.groups")
-            .unwrap()
-            .browse([internal])
-            .unwrap()
-            .write(
-                &mut tx,
-                RawVals::new().set_commands(
-                    "implied_ids",
-                    [erp_orm::Command::link(
-                        erp_fields::RecId::from_real(packages).unwrap(),
-                    )],
-                ),
-            )
-            .await
-            .unwrap();
+        enable(&mut tx, "group_tracking_lot").await;
+        let user = warehouse_user(&mut tx, company).await;
         let bin: i64 = tx
             .query(
                 "SELECT lot_stock_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
@@ -1828,7 +1812,8 @@ fn one_scan_session_counts_a_pallet_and_confirmed_loose_units() {
         .unwrap();
         tx.commit().await.unwrap();
 
-        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let orm = policy_orm(&db, &orm).await;
+        let mut tx = orm.begin(user).await.unwrap();
         let count = create(
             &mut tx,
             "stock.barcode.session",
