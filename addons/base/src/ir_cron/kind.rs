@@ -348,16 +348,19 @@ async fn settle(
     if let Some(warning) = update.warning {
         let message = match warning {
             Warning::Deactivated => format!(
-                "Cron job '{name}' ({cron_id}) has been deactivated after failing {MIN_FAILURE_COUNT_BEFORE_DEACTIVATION} times. More information can be found in the server logs around {}.",
-                now / 1_000_000
+                "The scheduled action '{name}' was switched off: it failed at least \
+                 {MIN_FAILURE_COUNT_BEFORE_DEACTIVATION} times in more than a week. The server log \
+                 has its errors."
             ),
             Warning::WillBeDeactivated => format!(
-                "Cron job '{name}' ({cron_id}) is failing and will be deactivated if you don't take action. More information can be found in the server logs around {}.",
-                now / 1_000_000
+                "The scheduled action '{name}' keeps failing and will be switched off if nobody \
+                 corrects it. The server log has its errors."
             ),
         };
-        let records = tx.env().sudo(true).records("ir.cron")?;
-        records
+        tx.env()
+            .sudo(true)
+            .records("ir.cron")?
+            .browse([cron_id])?
             .call::<(String,), ()>(tx, "_notify_admin", (message,))
             .await?;
     }

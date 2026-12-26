@@ -1820,7 +1820,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "base/ir_cron/kind.rs::settle",
         1,
-        "the settle chunk of a cron run reaches the admin-notification hook as the system so the warning does not depend on the cron user's rights; it passes only the fixed warning text and reads no record (a later release)",
+        "the settle chunk of a cron run reaches the admin-notification hook as the system so the warning does not depend on the cron user's rights; it passes only the fixed warning text and the action it is about, and Discuss then notifies the administrators as the system",
     ),
     (
         "base/ir_cron/mod.rs::method_direct_trigger",

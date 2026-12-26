@@ -41,7 +41,8 @@ demo scheduled action was loaded by the system, so that is where its script is c
 
 Scheduled actions run on the background job queue, so at least one server needs the job runner
 (`jobs_run_in_app = true`, see [Deployment](deployment.md#dedicating-a-server-job-runner)). After five failures
-spread over a week or more, a scheduled action switches itself off.
+spread over a week or more, a scheduled action switches itself off. With Discuss installed, every administrator
+gets a notification when an action keeps failing and when it was switched off.
 
 A scheduled action has no selected records: `record` is `nil` and `records` is empty. The script searches for
 what it works on.

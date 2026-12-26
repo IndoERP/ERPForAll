@@ -9,6 +9,7 @@
 )]
 
 mod support;
+mod users_support;
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -895,6 +896,82 @@ async fn the_schedule_of_an_archived_user_says_so_and_can_be_taken_over() {
     assert_eq!(notices().await, [false, false, false]);
     runner().tick().await.unwrap();
     assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+}
+
+/// The server log alone told nobody that a schedule was about to stop.
+#[tokio::test]
+async fn administrators_are_notified_of_a_cron_that_keeps_failing() {
+    let _serial = SERIAL.lock().await;
+    let h = Harness::builder([
+        &erp_addon_base::ADDON,
+        &erp_data::model_data::ADDON,
+        &PROBE_ADDON,
+        &erp_addon_mail::ADDON,
+    ])
+    .with_decls([
+        erp_data::ir_model_data_decl(),
+        ModelDecl::extension("test_ext_cron", "ir.actions.server", &["ir.actions.server"])
+            .fields(STATE),
+    ])
+    .policy(StaticPolicy::AllowAll)
+    .precommit_hook(erp_addon_mail::notification::DELIVERY_HOOK)
+    .build()
+    .await
+    .expect("harness");
+    let mut tx = h.begin().await.unwrap();
+    let groups = users_support::user_types_and_admin(&mut tx).await;
+    let both = [groups.internal, groups.system];
+    let owner = users_support::user(&mut tx, "owner", &both).await;
+    let left = users_support::user(&mut tx, "left", &both).await;
+    users_support::user(&mut tx, "clerk", &[groups.internal]).await;
+    tx.commit().await.unwrap();
+    exec(
+        &h,
+        &format!("UPDATE res_users SET active = false WHERE id = {left}"),
+    )
+    .await;
+    let a = action(&h).await;
+    let id = cron(&h, a, owner, &[]).await.unwrap();
+    // failing at the sixth time after four days, then once more after a week
+    for (count, days, said) in [
+        (
+            5,
+            4,
+            "The scheduled action 'Probe' keeps failing and will be switched off",
+        ),
+        (4, 8, "The scheduled action 'Probe' was switched off"),
+    ] {
+        script(&[Step {
+            fail: true,
+            ..Step::default()
+        }]);
+        make_due(&h, id).await;
+        exec(
+            &h,
+            &format!(
+                "DELETE FROM mail_delivery_request; DELETE FROM mail_message; \
+                 UPDATE ir_cron SET failure_count = {count}, first_failure_date = \
+                 (clock_timestamp() AT TIME ZONE 'UTC') - interval '{days} days' WHERE id = {id}"
+            ),
+        )
+        .await;
+        assert_eq!(run_due(&h).await, 1);
+        let message = cell(
+            &h,
+            &format!(
+                "SELECT string_agg(concat_ws('|', m.message_type, author_id IS NULL, \
+                 m.model = 'ir.cron' AND m.res_id = {id}, message_id LIKE '<%>', \
+                 (SELECT count(*) FROM mail_delivery_request r WHERE r.message_id = m.id), \
+                 (SELECT string_agg(u.login, ',' ORDER BY u.login) FROM mail_message_notified_rel n \
+                    JOIN res_users u ON u.partner_id = n.partner_id WHERE n.message_id = m.id), \
+                 subject), ';') FROM mail_message m"
+            ),
+        )
+        .await;
+        let expected = format!("user_notification|t|t|t|1|admin,owner|{said}");
+        assert!(message.starts_with(&expected), "{message}");
+    }
+    assert_eq!(job(&h, id, "state").await, "held");
 }
 
 /// A4 and.2: a user keeps the job row of its own cron without switching to

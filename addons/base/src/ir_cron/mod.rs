@@ -449,11 +449,11 @@ impl IrCron {
     /// overrides it to send a message.
     #[method(sealed)]
     async fn _notify_admin(
-        _this: &RecordSet<IrCron>,
+        this: &RecordSet<IrCron>,
         _tx: &mut Transaction,
         message: String,
     ) -> Result<()> {
-        tracing::warn!(target: "erp::cron", "{message}");
+        tracing::warn!(target: "erp::cron", cron_ids = ?this.as_records().ids(), "{message}");
         Ok(())
     }
 }
