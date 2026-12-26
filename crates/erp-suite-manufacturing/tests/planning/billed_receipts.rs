@@ -782,33 +782,17 @@ fn a_batch_validates_receipts_of_different_products() {
 #[test]
 fn goods_moved_before_the_book_started_return_at_their_present_cost() {
     run(|| async {
-        let (db, initial) = installed(&["valuation", "purchase_stock"], false).await;
-        let mut tx = erp_testkit::begin_audited_fixture(&initial, SUPERUSER_ID)
-            .await
-            .unwrap();
-        let f = Config::setup(&mut tx).await;
-        let system = xid(&mut tx, "base", "group_system").await;
-        let operator = staff(&mut tx, f.company, system, "opening-operator").await;
+        let (_db, mut b, mut tx) = Buyer::setup().await;
         // The book starts on the later of two local dates and keeps separate layers.
-        let opening = account(&mut tx, f.company, "INV3000", "equity").await;
-        let mut b = Buyer::open(&mut tx, f).await;
+        let opening = account(&mut tx, b.f.company, "INV3000", "equity").await;
         b.f.today = b.travel(&mut tx, "Pacific/Kiritimati").await;
         tx.execute(
             "UPDATE stock_posting_book SET effective_from=$2,method='fifo',opening_id=$3 WHERE id=$1",
-            &[&f.book, &b.f.today, &opening],
+            &[&b.f.book, &b.f.today, &opening],
         )
         .await
         .unwrap();
-        tx.commit().await.unwrap();
-        drop(tx);
-        let orm = policy_orm(&db, &initial).await;
-        let mut tx = orm
-            .begin_with(
-                UserId::new(operator).unwrap(),
-                Context::new().with_company_id(f.company),
-            )
-            .await
-            .unwrap();
+        tx.invalidate_all().await.unwrap();
         let before = b.travel(&mut tx, "Pacific/Pago_Pago").await;
         assert!(before < b.f.today);
         let (order, billed) = b.order(&mut tx, 10).await;
@@ -842,8 +826,8 @@ fn goods_moved_before_the_book_started_return_at_their_present_cost() {
             "stock.cost.adjustment",
             RawVals::new()
                 .set_cell("name", text("Opening"))
-                .set_cell("company_id", Cell::Id(f.company))
-                .set_cell("product_id", Cell::Id(f.item))
+                .set_cell("company_id", Cell::Id(b.f.company))
+                .set_cell("product_id", Cell::Id(b.f.item))
                 .set_cell("date", Cell::Date(b.f.today))
                 .set_cell("kind", text("opening"))
                 .set_cell("quantity", Cell::Decimal(whole(13)))
@@ -881,7 +865,7 @@ fn goods_moved_before_the_book_started_return_at_their_present_cost() {
                 "SELECT p.quantity,p.value,(SELECT sum(l.quantity) FROM stock_cost_open_layer l
                                             WHERE l.book_id=p.book_id AND l.product_id=p.product_id)
                  FROM stock_cost_pool p WHERE p.book_id=$1 AND p.product_id=$2",
-                &[&f.book, &f.item],
+                &[&b.f.book, &b.f.item],
             )
             .await
             .unwrap()
