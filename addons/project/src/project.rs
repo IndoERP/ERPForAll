@@ -525,17 +525,7 @@ impl ProjectProject {
             fence(tx, &ids).await?;
             // Integrity, not access: a task, milestone or update of a project has the project's
             // company, also records a record rule hides from the caller, who was authorized above.
-            let tasks = env
-                .sudo(true)
-                .records("project.task")?
-                .with_context([("active_test", Value::Bool(false))])
-                .search(tx, &Domain::field("project_id")?.in_(ids.clone()))
-                .await?;
-            if !tasks.is_empty() {
-                tasks
-                    .write(tx, RawVals::new().set_cell("company_id", company.clone()))
-                    .await?;
-            }
+            // The milestones come first: a task and its milestone have the same company.
             for child_model in ["project.milestone", "project.update"] {
                 let children = env
                     .sudo(true)
@@ -549,6 +539,17 @@ impl ProjectProject {
                 }
             }
             Ok(())
+            let tasks = env
+                .sudo(true)
+                .records("project.task")?
+                .with_context([("active_test", Value::Bool(false))])
+                .search(tx, &Domain::field("project_id")?.in_(ids.clone()))
+                .await?;
+            if !tasks.is_empty() {
+                tasks
+                    .write(tx, RawVals::new().set_cell("company_id", company))
+                    .await?;
+            }
         })
         .await
     }

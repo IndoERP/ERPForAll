@@ -168,16 +168,23 @@ async fn a_projects_new_company_passes_to_all_its_tasks() {
     let south = company(&mut tx, "South").await;
     let project = project_of(&mut tx, "Moving", Some(north)).await;
     let other = project_of(&mut tx, "Staying", Some(north)).await;
-    let active = task(
+    let milestone = create(
         &mut tx,
-        task_vals("Active").set_cell("project_id", Cell::Id(project)),
+        "project.milestone",
+        RawVals::new()
+            .set_cell("name", text("Launch"))
+            .set_cell("project_id", Cell::Id(project)),
     )
-    .await;
-    let archived = task(
-        &mut tx,
-        task_vals("Archived").set_cell("project_id", Cell::Id(project)),
-    )
-    .await;
+    .await
+    .unwrap()
+    .ids()[0];
+    let planned = |name: &str| {
+        task_vals(name)
+            .set_cell("project_id", Cell::Id(project))
+            .set_cell("milestone_id", Cell::Id(milestone))
+    };
+    let active = task(&mut tx, planned("Active")).await;
+    let archived = task(&mut tx, planned("Archived")).await;
     try_write(
         &mut tx,
         "project.task",
@@ -200,8 +207,14 @@ async fn a_projects_new_company_passes_to_all_its_tasks() {
     )
     .await
     .unwrap();
-    for id in [active, archived] {
-        assert_eq!(task_company(&mut tx, id).await, Cell::Id(south), "{id}");
+    for (model, id) in [
+        ("project.project", project),
+        ("project.milestone", milestone),
+        ("project.task", active),
+        ("project.task", archived),
+    ] {
+        let company = cell(&mut tx, model, id, "company_id").await;
+        assert_eq!(company, Cell::Id(south), "{model} {id}");
     }
     assert_eq!(task_company(&mut tx, untouched).await, Cell::Id(north));
 
@@ -213,9 +226,18 @@ async fn a_projects_new_company_passes_to_all_its_tasks() {
     )
     .await
     .unwrap();
-    for id in [active, archived] {
-        assert_eq!(task_company(&mut tx, id).await, Cell::Null, "{id}");
+    for (model, id) in [
+        ("project.milestone", milestone),
+        ("project.task", active),
+        ("project.task", archived),
+    ] {
+        let company = cell(&mut tx, model, id, "company_id").await;
+        assert_eq!(company, Cell::Null, "{model} {id}");
     }
+    assert_eq!(
+        cell(&mut tx, "project.task", active, "milestone_id").await,
+        Cell::Id(milestone)
+    );
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }
@@ -310,28 +332,6 @@ async fn the_form_proposes_the_company_of_the_project() {
         assert_eq!(defaults.get("company_id"), Some(&expected), "{project:?}");
     }
 
-    // choosing a project proposes its company
-    let spec =
-        obj(["name", "project_id", "stage_id", "partner_id", "company_id"].map(|f| (f, obj([]))));
-    for (chosen, expected) in [(project, Value::Int(north)), (shared, Value::False)] {
-        let result = tasks(&tx)
-            .web_call(
-                &mut tx,
-                "onchange",
-                &obj([
-                    (
-                        "values",
-                        obj([
-                            ("name", Value::str("New")),
-                            ("project_id", Value::Int(chosen)),
-                            ("company_id", Value::Int(south)),
-                        ]),
-                    ),
-                    ("field_names", Value::list([Value::str("project_id")])),
-                    ("fields_spec", spec.clone()),
-                ]),
-            )
-            .await
     // a line added on the Subtasks page of a task, or on the Tasks page of a milestone, starts
     // with the project of the form; the form saves the line with the values it started with
     for (file, list) in [
@@ -403,6 +403,28 @@ async fn the_form_proposes_the_company_of_the_project() {
         }
     }
 
+    // choosing a project proposes its company
+    let spec =
+        obj(["name", "project_id", "stage_id", "partner_id", "company_id"].map(|f| (f, obj([]))));
+    for (chosen, expected) in [(project, Value::Int(north)), (shared, Value::False)] {
+        let result = tasks(&tx)
+            .web_call(
+                &mut tx,
+                "onchange",
+                &obj([
+                    (
+                        "values",
+                        obj([
+                            ("name", Value::str("New")),
+                            ("project_id", Value::Int(chosen)),
+                            ("company_id", Value::Int(south)),
+                        ]),
+                    ),
+                    ("field_names", Value::list([Value::str("project_id")])),
+                    ("fields_spec", spec.clone()),
+                ]),
+            )
+            .await
             .unwrap();
         let Ok(Value::Map(value)) = result.dict().unwrap().get("value") else {
             panic!("onchange value is not a map: {result:?}");
