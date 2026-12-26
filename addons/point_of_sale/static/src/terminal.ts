@@ -84,10 +84,13 @@ import {
 } from "./storage.js";
 import {
   encodeCartPayload,
+  encodeRefundPayload,
   type CartPayloadInput,
   type BundleSelection,
   type CatalogProduct,
   type QuoteResponse,
+  type RefundLineInput,
+  type RefundPayloadInput,
   type RegisterEventItem,
   type TenderInput,
 } from "./wire.js";
@@ -107,6 +110,19 @@ const CASH_MOVEMENT_RETRY_MS = 60 * 60 * 1000;
 function cashRetryExpired(movement: CashMovementIntent): boolean {
   const age = Date.now() - movement.startedAt;
   return age < 0 || age >= CASH_MOVEMENT_RETRY_MS;
+}
+
+interface RefundIntent {
+  readonly orderId: number;
+  readonly receipt: string;
+  readonly key: string;
+  readonly payload: RefundPayloadInput;
+}
+
+/** The server answered and changed nothing, so the request may be forgotten. */
+function isRefusal(err: unknown): boolean {
+  return err instanceof ClientError && err.status >= 400 && err.status !== 409 &&
+    (err.kind === "validation" || err.kind === "permission");
 }
 
 /** A paid receipt of this device that the ERP has not accepted or refused yet. */
@@ -290,6 +306,9 @@ export async function terminal(
   let returnMode: "method" | "voucher" = "method";
   let returnMethodId: number | null = null;
   let returnLookupQuery = "";
+  let pendingRefund: RefundIntent | null = null;
+  let refunding = false;
+  let redeeming = false;
 
   // Cash & Close state
   let cashEvents: PosCashEventRecord[] = [];
@@ -514,6 +533,24 @@ export async function terminal(
     quoteUpdating = false;
     render();
     return null;
+  }
+
+  /**
+   * Send a request that changes money or points. When its answer is lost it may have been saved, so it stays
+   * on the device and the next attempt repeats it unchanged: the server then answers with the first result.
+   */
+  async function sendOnce<T, R>(name: string, proposed: T, send: (request: T) => Promise<R>): Promise<R> {
+    const partition = currentPartitionKey()!;
+    const request = await storage.updateMeta<T>(partition, name, current => current ?? proposed) ?? proposed;
+    const forget = () => storage.updateMeta<T>(partition, name, () => null);
+    try {
+      const answer = await send(request);
+      await forget();
+      return answer;
+    } catch (err) {
+      if (isRefusal(err)) await forget();
+      throw err;
+    }
   }
 
   function mutateDraft(updater: (draft: StoredDraft) => StoredDraft, requote = true): void {
@@ -794,6 +831,7 @@ export async function terminal(
     cashMoveAmount = "";
     cashMoveReason = "";
     pendingMovement = null;
+    pendingRefund = await storage.getMeta<RefundIntent>(pk, "refund");
 
     const sym = online ? await api.readCurrencySymbol(reg.currency_id[0], reg.company_id[0])
       : { symbol: reg.currency_id[1], position: "before" as const };
@@ -1088,6 +1126,8 @@ export async function terminal(
     tab = "returns";
     clearAlert();
     try {
+      const partition = currentPartitionKey();
+      if (partition && !refunding) pendingRefund = await storage.getMeta<RefundIntent>(partition, "refund");
       recentOrders = await api.listOrders(activeRegister.company_id[0], { state: "paid", query: returnLookupQuery, limit: 25 });
       if (returnMethodId === null) {
         returnMethodId = activeCatalog?.payment_methods.find(m => m.kind === "cash")?.id ?? null;
@@ -1098,6 +1138,126 @@ export async function terminal(
     render();
   }
 
+  async function loadReturn(ord: PosOrderSummary): Promise<void> {
+    if (!activeRegister) return;
+    const request = ++returnRequest;
+    const company = activeRegister.company_id[0];
+    const [records, receipt] = await Promise.all([
+      api.listOrderLines(ord.id, company),
+      api.readReceipt(ord.id, company),
+    ]);
+    if (disposed || request !== returnRequest || activeRegister?.company_id[0] !== company) return;
+    returnLines = returnItems(records, receipt.lines);
+    returnOrder = ord;
+    returnQtys = new Map(returnLines.map(l => [l.id, l.remaining.toString()]));
+    render();
+  }
+
+  function newRefund(order: PosOrderSummary, register: PosRegisterRecord, session: PosSessionRecord): RefundIntent {
+    const lines: RefundLineInput[] = [];
+    for (const l of returnLines) {
+      const val = parseUserDecimal(returnQtys.get(l.id) ?? "0", locale);
+      if (!val || val.isNegative() || val.gt(l.remaining)) throw new Error(t("Enter a return quantity within the remaining balance."));
+      if (l.wholeSets && val.normalize().scale !== 0) throw new Error(t("Return this bundle in complete sets."));
+      if (val.isPositive()) {
+        for (const line of l.lines) lines.push({ line_id: line.id, qty: val.mul(line.units).normalize().toString() });
+      }
+    }
+    if (lines.length === 0) throw new Error("Select at least one line with positive return quantity.");
+    const payload: RefundPayloadInput = {
+      key: `ret-${generateCartKey(register.code)}`,
+      session_id: session.id,
+      reason: returnReason.trim(),
+      lines,
+      payments: [],
+      ...(returnMode === "voucher" ? { issue_voucher: true } : { refund_method_id: returnMethodId }),
+    };
+    // Check the form before the request is kept on the device: only the server can release it from there.
+    encodeRefundPayload(payload);
+    return { orderId: order.id, receipt: order.name, key: newRequestId(), payload };
+  }
+
+  async function processRefund(): Promise<void> {
+    const partition = currentPartitionKey();
+    if (refunding || !partition || !activeRegister || !activeSession) return;
+    const register = activeRegister;
+    const session = activeSession;
+    const company = register.company_id[0];
+    let refund: RefundIntent;
+    try {
+      if (!pendingRefund && !returnOrder) return;
+      refund = pendingRefund ?? newRefund(returnOrder!, register, session);
+    } catch (err) {
+      setError(err);
+      return;
+    }
+    refunding = true;
+    clearAlert();
+    render();
+    try {
+      const { res, official } = await sendOnce("refund", refund, async request => {
+        refund = request;
+        const res = await api.submitRefund(request.orderId, company, request.payload, request.key).catch(async err => {
+          // The saved answer or the approval of this request key has expired. The key of the receipt still finds the
+          // first refund. Keep the new request key: a new approval belongs to it.
+          if (!(err instanceof ClientError && err.status === 409)) throw err;
+          const key = newRequestId();
+          await storage.updateMeta<RefundIntent>(partition, "refund", current => current && { ...current, key });
+          return api.submitRefund(request.orderId, company, request.payload, key);
+        });
+        return { res, official: await api.readReceipt(res.order_id, company) };
+      });
+      pendingRefund = null;
+      activeReceiptOrderId = res.order_id;
+      activeReceiptQueueId = null;
+      activeReceiptDoc = buildReceiptDocument({
+        decorate,
+        storeName: register.name,
+        registerCode: register.code,
+        cashierName: session.cashier_id[1],
+        referenceKey: res.receipt,
+        receipt: official,
+        paymentMethods: activeCatalog?.payment_methods ?? [],
+        currencySymbol,
+        currencyPosition,
+        locale,
+        originalReceipt: refund.receipt,
+        ...(res.issued_voucher ? { issuedVoucherCode: res.issued_voucher.code } : {}),
+      });
+      returnReason = "";
+      returnOrder = null;
+      tab = "receipt";
+    } catch (err) {
+      setError(err);
+      pendingRefund = await storage.getMeta<RefundIntent>(partition, "refund");
+      // Show what is left to return now; without it the cashier has to pick the receipt again.
+      if (returnOrder) await loadReturn(returnOrder).catch(() => { returnOrder = null; });
+    } finally {
+      refunding = false;
+      render();
+    }
+  }
+
+  async function redeemReward(card: MemberCardRecord, reward: MembershipRewardRecord): Promise<void> {
+    if (redeeming || !activeRegister) return;
+    const company = activeRegister.company_id[0];
+    redeeming = true;
+    try {
+      await sendOnce(`redeem:${card.id}:reward:${reward.id}`, `POS-RWD-${newRequestId().slice(0, 8)}`,
+        reference => api.redeemReward(card.id, company, reference, reward.id, 1));
+      env.notice(`Redeemed ${reward.name}.`);
+      await refreshCardBalance(card, company);
+    } finally {
+      redeeming = false;
+      render();
+    }
+  }
+
+  async function refreshCardBalance(card: MemberCardRecord, company: number): Promise<void> {
+    const balance = await api.refreshMemberBalance(card.id, company);
+    if (activeMemberCard?.id === card.id) activeMemberCard = { ...activeMemberCard, balance };
+  }
+
   async function closeShift(counted: string, note: string): Promise<void> {
     const partition = currentPartitionKey();
     if (closingShift || !partition || !activeSession || !activeRegister) return;
@@ -1106,6 +1266,9 @@ export async function terminal(
     try {
       const parsed = parseUserDecimal(counted, locale);
       if (!parsed || parsed.isNegative()) throw new Error("Enter a nonnegative counted cash amount.");
+      if (pendingRefund) {
+        throw new Error(t("Open Returns and send the refund of {receipt} again before you close the shift.", { receipt: pendingRefund.receipt }));
+      }
       // After closing, the server refuses a receipt that is still on its way.
       await queueCoordinator?.drainOnce(true);
       const waiting = (await storage.getQueue(partition)).filter(isWaiting).length;
@@ -1255,7 +1418,7 @@ export async function terminal(
 
   async function leaveRegister(destination: "registers" | "overview"): Promise<void> {
     if (leavingRegister) return;
-    if (submittingPayment || recordingMovement || closingShift || tenders.length > 0) {
+    if (submittingPayment || recordingMovement || refunding || redeeming || closingShift || tenders.length > 0) {
       setError(new Error(t("Finish the payment or cash movement, or remove its tenders before leaving.")));
       return;
     }
@@ -2030,14 +2193,7 @@ export async function terminal(
         const rr = el("div", undefined, "pos-row-between");
         rr.append(
           el("span", `${rew.name} (${rew.points_cost} pts)`),
-          button(t("Redeem"), () => env.run(async () => {
-            const ref = `POS-RWD-${newRequestId().slice(0, 8)}`;
-            await api.redeemReward(activeMemberCard!.id, activeRegister!.company_id[0], ref, rew.id, 1);
-            const bal = await api.refreshMemberBalance(activeMemberCard!.id, activeRegister!.company_id[0]);
-            activeMemberCard = { ...activeMemberCard!, balance: bal };
-            env.notice(`Redeemed ${rew.name}.`);
-            render();
-          }), "pos-btn pos-btn-sm"),
+          button(t("Redeem"), () => env.run(() => redeemReward(activeMemberCard!, rew)), "pos-btn pos-btn-sm"),
         );
         redeemDetails.append(rr);
       }
@@ -2469,20 +2625,7 @@ export async function terminal(
 
     const ordList = el("div", undefined, "pos-tender-list");
     for (const ord of recentOrders) {
-      const pick = button(`${ord.name} · ${money(ord.total)}`, () => env.run(async () => {
-        if (!activeRegister) return;
-        const request = ++returnRequest;
-        const company = activeRegister.company_id[0];
-        const [records, receipt] = await Promise.all([
-          api.listOrderLines(ord.id, company),
-          api.readReceipt(ord.id, company),
-        ]);
-        if (disposed || request !== returnRequest || activeRegister?.company_id[0] !== company) return;
-        returnLines = returnItems(records, receipt.lines);
-        returnOrder = ord;
-        returnQtys = new Map(returnLines.map(l => [l.id, l.remaining.toString()]));
-        render();
-      }), returnOrder?.id === ord.id ? "pos-btn pos-btn-active pos-btn-block" : "pos-btn pos-btn-block");
+      const pick = button(`${ord.name} · ${money(ord.total)}`, () => env.run(() => loadReturn(ord)), returnOrder?.id === ord.id ? "pos-btn pos-btn-active pos-btn-block" : "pos-btn pos-btn-block");
       ordList.append(pick);
     }
     lookupCard.append(ordList);
@@ -2492,7 +2635,14 @@ export async function terminal(
     const retHead = el("div", undefined, "pos-card-header");
     retHead.append(el("h2", t("Return Items"), "pos-title"));
     retCard.append(retHead);
-    if (!returnOrder) {
+    if (pendingRefund) {
+      const again = button(t("Send Refund Again"), () => env.run(processRefund), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
+      again.disabled = !online || refunding;
+      retCard.append(
+        el("div", t("The refund of {receipt} is not confirmed yet. Send it again to finish it. ERP records it only once.", { receipt: pendingRefund.receipt }), "pos-alert pos-alert-warn"),
+        again,
+      );
+    } else if (!returnOrder) {
       const empty = el("div", undefined, "pos-empty-state");
       empty.append(icon("undo-2"), el("p", t("Select a paid receipt to return items."), "pos-subtitle"));
       retCard.append(empty);
@@ -2556,49 +2706,8 @@ export async function terminal(
         retCard.append(sel);
       }
 
-      const procBtn = button(t("Process Refund"), () => env.run(async () => {
-        if (!activeRegister || !activeSession || !returnOrder) return;
-        const lines: { line_id: number; qty: string }[] = [];
-        for (const l of returnLines) {
-          const val = parseUserDecimal(returnQtys.get(l.id) ?? "0", locale);
-          if (!val || val.isNegative() || val.gt(l.remaining)) throw new Error(t("Enter a return quantity within the remaining balance."));
-          if (l.wholeSets && val.normalize().scale !== 0) throw new Error(t("Return this bundle in complete sets."));
-          if (val.isPositive()) {
-            for (const line of l.lines) lines.push({ line_id: line.id, qty: val.mul(line.units).normalize().toString() });
-          }
-        }
-        if (lines.length === 0) throw new Error("Select at least one line with positive return quantity.");
-        const res = await api.submitRefund(returnOrder.id, activeRegister.company_id[0], {
-          key: `ret-${generateCartKey(activeRegister.code)}`,
-          session_id: activeSession.id,
-          reason: returnReason.trim(),
-          lines,
-          payments: [],
-          ...(returnMode === "voucher" ? { issue_voucher: true } : { refund_method_id: returnMethodId }),
-        });
-        const official = await api.readReceipt(res.order_id, activeRegister.company_id[0]);
-        activeReceiptOrderId = res.order_id;
-        activeReceiptQueueId = null;
-        activeReceiptDoc = buildReceiptDocument({
-          decorate,
-          storeName: activeRegister.name,
-          registerCode: activeRegister.code,
-          cashierName: activeSession.cashier_id[1],
-          referenceKey: res.receipt,
-          receipt: official,
-          paymentMethods: activeCatalog?.payment_methods ?? [],
-          currencySymbol,
-          currencyPosition,
-          locale,
-          originalReceipt: returnOrder.name,
-          ...(res.issued_voucher ? { issuedVoucherCode: res.issued_voucher.code } : {}),
-        });
-        returnReason = "";
-        returnOrder = null;
-        tab = "receipt";
-        render();
-      }), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
-      procBtn.disabled = !online;
+      const procBtn = button(t("Process Refund"), () => env.run(processRefund), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
+      procBtn.disabled = !online || refunding;
       retCard.append(procBtn);
     }
 

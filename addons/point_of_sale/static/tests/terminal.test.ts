@@ -613,6 +613,87 @@ const type = (shift: Shift, placeholder: string, value: string) => {
 };
 const lines = (shift: Shift) => [...shift.host.querySelectorAll(".pos-cart-row")].map(row => row.textContent);
 
+test("a refund whose answer was lost is sent again as the same request and counts once", async () => {
+  const sent: { payload: string; key: string | null }[] = [];
+  const answers: (() => Response)[] = [];
+  const shift = await openTestShift({
+    alreadyOpen: true,
+    rpc: (path, body, init) => {
+      if (path.endsWith("/pos.order/search_read")) {
+        return Response.json([{
+          id: 81, name: "POS/10/31/reg-jkt-6c425ac0", key: "k", session_id: [31, "Shift"], partner_id: null, member_id: null,
+          state: "paid", business_date: "2026-11-29", total: "90000", tax: "0", discount: "10000", change: "0",
+          original_id: null, settlement_session_id: null,
+        }]);
+      }
+      if (path.endsWith("/pos.order.line/search_read")) {
+        return Response.json([{
+          id: 11, key: "line-1", name: "Kelas Seduh Kopi", product_id: [47, "Kelas Seduh Kopi"], qty: "2", returned_qty: "0",
+          unit_price: "50000", total: "90000", is_gift: false,
+        }]);
+      }
+      if (path.endsWith("/pos.order/refund_v1")) {
+        sent.push({ payload: String(body["payload"]), key: new Headers(init?.headers).get("idempotency-key") });
+        return answers.shift()!();
+      }
+      return undefined;
+    },
+  });
+  const refunded = () => Response.json({ order_id: 82, receipt: "POS/10/31/ret-1", state: "refund", total: "-45000", change: "0" });
+  const begin = async () => {
+    await press(shift, "Returns");
+    await press(shift, "POS/10/31/reg-jkt-6c425ac0");
+    shift.host.querySelector<HTMLInputElement>(".pos-table .pos-qty-input")!.value = "1";
+    shift.host.querySelector<HTMLInputElement>(".pos-table .pos-qty-input")!.dispatchEvent(new Event("input"));
+  };
+  try {
+    // A form without a reason is not kept as a request.
+    await begin();
+    await press(shift, "Process Refund");
+    expect(sent).toHaveLength(0);
+    expect(await shift.storage.getMeta(partition, "refund")).toBeNull();
+
+    type(shift, "Refund reason", "Berubah pikiran");
+    answers.push(() => Response.json({}, { status: 503 }));
+    const process = shift.findBtn("Process Refund");
+    process.click();
+    process.click();
+    await shift.flush();
+    expect(sent).toHaveLength(1);
+    expect(shift.host.textContent).toContain("The refund of POS/10/31/reg-jkt-6c425ac0 is not confirmed yet.");
+
+    // The shift stays open while money may have left the drawer without a known receipt.
+    await press(shift, "Cash & Close");
+    type(shift, "Counted cash", "290000");
+    [...shift.host.querySelectorAll("button")].filter(b => b.textContent?.trim() === "Close Shift").at(-1)!.click();
+    await shift.flush();
+    expect(shift.closeCalled).toBe(false);
+
+    // The saved answer has expired meanwhile: a new request key, the same receipt key.
+    answers.push(() => Response.json({ name: "erp.idempotency_result_expired", message: "expired" }, { status: 409 }), refunded);
+    await press(shift, "Returns");
+    await press(shift, "Send Refund Again");
+    expect(sent).toHaveLength(3);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(sent[2]!.payload).toBe(sent[0]!.payload);
+    expect(sent[2]!.key).not.toBe(sent[0]!.key);
+    expect(JSON.parse(sent[0]!.payload).lines).toEqual([{ line_id: 11, qty: "1" }]);
+    expect(shift.host.querySelector(".pos-receipt-paper")).not.toBeNull();
+    expect(await shift.storage.getMeta(partition, "refund")).toBeNull();
+
+    // A clear refusal releases the request: the next one is new.
+    await begin();
+    type(shift, "Refund reason", "Rusak");
+    answers.push(() => Response.json({ message: "Enter a refund reason." }, { status: 422 }));
+    await press(shift, "Process Refund");
+    expect(await shift.storage.getMeta(partition, "refund")).toBeNull();
+    expect(shift.findBtn("Process Refund").disabled).toBe(false);
+    expect(JSON.parse(sent[3]!.payload).key).not.toBe(JSON.parse(sent[0]!.payload).key);
+  } finally {
+    shift.handle.dispose();
+  }
+});
+
 test("the shift closes only after its paid receipts arrived in ERP", async () => {
   let answer = () => Response.json({}, { status: 503 });
   const shift = await openTestShift({
