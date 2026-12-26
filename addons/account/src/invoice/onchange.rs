@@ -563,8 +563,8 @@ async fn recompute_move_totals(
 
 #[methods(AccountMove, addon = "account")]
 impl AccountMove {
-    /// Live `onchange` when `partner_id` changes on a draft invoice: proposes the partner's
-    /// company-scoped payment term and refreshes totals and due date before Save.
+    /// Live `onchange` when `partner_id` changes on a draft invoice: takes the partner's
+    /// company-scoped payment terms, or none, and refreshes totals and due date before Save.
     #[onchange("partner_id")]
     async fn _onchange_partner_payment_term(
         this: &RecordSet<AccountMove>,
@@ -579,18 +579,48 @@ impl AccountMove {
         if let Some(head) = move_head_for_onchange(tx, this.env(), entry).await?
             && let Some(move_type) = head.move_type.as_deref().filter(|k| is_invoice(k))
             && let Some(partner) = id_of(&entry.cell(tx, "partner_id").await?, "partner_id")?
-            && let Some(term) =
+        {
+            let term =
                 super::partner_terms(tx, this.env(), head.company, is_sale(move_type), partner)
-                    .await?
+                    .await?;
+            // a new form with terms of its own opens with this method too
+            let given = this
+                .env()
+                .context()
+                .contains("default_invoice_payment_term_id");
+            if term.is_some() || !given {
+                let term = term.map_or(Cell::Null, Cell::Id);
+                entry
+                    .write_base(tx, RawVals::new().set_cell("invoice_payment_term_id", term))
+                    .await?;
+            }
+        }
+        recompute_move_totals(tx, this.env(), entry).await
+    }
+
+    /// Live `onchange` when `invoice_payment_term_id` is emptied on a draft invoice: the due date
+    /// of the former terms goes back to the invoice date. No other change touches a due date that
+    /// was typed without terms, so this stays out of the totals.
+    #[onchange("invoice_payment_term_id")]
+    async fn _onchange_payment_terms_removed(
+        this: &RecordSet<AccountMove>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        let entry = this.as_records();
+        if let Some(head) = move_head_for_onchange(tx, this.env(), entry).await?
+            && head.move_type.as_deref().is_some_and(is_invoice)
+            && head.term.is_none()
+            && !this.env().context().contains("default_invoice_date_due")
+            && let Some(start) = head.invoice_date.or(head.date)
         {
             entry
                 .write_base(
                     tx,
-                    RawVals::new().set_cell("invoice_payment_term_id", Cell::Id(term)),
+                    RawVals::new().set_cell("invoice_date_due", Cell::Date(start)),
                 )
                 .await?;
         }
-        recompute_move_totals(tx, this.env(), entry).await
+        Ok(OnchangeResult::none())
     }
 
     /// Live `onchange` when `journal_id` or `company_id` changes on a draft entry/invoice:
@@ -640,6 +670,7 @@ impl AccountMove {
 
     /// Live `onchange` when `invoice_date` changes on an invoice: the accounting date follows it, as
     /// on create and write. The form sends both dates, so the server no longer derives this one.
+    /// Without payment terms the due date moves along while it still is the former date.
     #[onchange("invoice_date")]
     async fn _onchange_invoice_date(
         this: &RecordSet<AccountMove>,
@@ -650,9 +681,11 @@ impl AccountMove {
             && head.move_type.as_deref().is_some_and(is_invoice)
             && let Some(date) = head.invoice_date
         {
-            entry
-                .write_base(tx, RawVals::new().set_cell("date", Cell::Date(date)))
-                .await?;
+            let mut vals = RawVals::new().set_cell("date", Cell::Date(date));
+            if head.term.is_none() && head.due.is_some() && head.due == head.date {
+                vals.insert("invoice_date_due".into(), Cell::Date(date));
+            }
+            entry.write_base(tx, vals).await?;
         }
         Ok(OnchangeResult::none())
     }
