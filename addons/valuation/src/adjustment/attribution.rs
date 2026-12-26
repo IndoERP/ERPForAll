@@ -407,7 +407,9 @@ pub(super) async fn propagate(
         if part.value.is_zero() {
             continue;
         }
-        let current=tx.query("SELECT abs(d.value)+coalesce((SELECT SUM(s.amount) FROM stock_cost_issue_restatement s WHERE s.distribution_id=d.id),0)-coalesce((SELECT SUM(a.value) FROM stock_cost_allocation a WHERE a.source_id=d.id AND a.kind='return'),0) FROM stock_cost_distribution d WHERE d.id=$1",&[&id]).await?;
+        // shortcut: goods that came back to another warehouse keep the cost they returned at, and the
+        // correction of these units stays with the issue. Carry it on like a transfer when needed.
+        let current=tx.query("SELECT abs(d.value)+coalesce((SELECT SUM(s.amount) FROM stock_cost_issue_restatement s WHERE s.distribution_id=d.id),0)-coalesce((SELECT SUM(a.value) FROM stock_cost_allocation a JOIN stock_cost_distribution r ON r.id=a.distribution_id AND r.cost_site_id IS NOT DISTINCT FROM d.cost_site_id WHERE a.source_id=d.id AND a.kind='return'),0) FROM stock_cost_distribution d WHERE d.id=$1",&[&id]).await?;
         let base: Decimal = current[0].try_get(0).map_err(db)?;
         if super::posting::add(base, part.value)? < Decimal::ZERO {
             return Err(Error::validation(

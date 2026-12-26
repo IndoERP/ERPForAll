@@ -1003,3 +1003,91 @@ fn goods_moved_before_the_book_started_return_at_their_present_cost() {
         assert_eq!(posted(&mut tx, b.stock).await, whole(10 * 90_000));
     });
 }
+
+#[test]
+fn goods_brought_back_to_another_warehouse_enter_it_at_their_original_cost() {
+    run(|| async {
+        let (_db, b, mut tx) = Buyer::setup().await;
+        // One cost pool for each warehouse, and a stock account of its own for the second one.
+        tx.execute(
+            "UPDATE stock_posting_book SET cost_scope='site' WHERE id=$1",
+            &[&b.f.book],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+        let store = create(
+            &mut tx,
+            "stock.warehouse",
+            RawVals::new()
+                .set_cell("name", text("Second store"))
+                .set_cell("code", text("WH2"))
+                .set_cell("company_id", Cell::Id(b.f.company)),
+        )
+        .await;
+        let second = account(&mut tx, b.f.company, "INV1503", "asset_current").await;
+        b.f.publish(
+            &mut tx,
+            b.f.rule("Second store")
+                .set_cell("site_id", Cell::Id(store.int().unwrap()))
+                .set_cell("asset_id", Cell::Id(second)),
+        )
+        .await;
+        let (order, receipt) = b.order(&mut tx, 10).await;
+        receipt
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        let sold = b.deliver(&mut tx, &receipt).await;
+        let back = document(&mut tx, &sold, "action_return", "stock.picking").await;
+        let shelf = store.cell(&mut tx, "lot_stock_id").await.unwrap();
+        back.write(&mut tx, RawVals::new().set_cell("location_dest_id", shelf))
+            .await
+            .unwrap();
+        back.call::<_, ()>(&mut tx, "action_return_all", ())
+            .await
+            .unwrap();
+        back.call::<_, ()>(&mut tx, "action_assign", ())
+            .await
+            .unwrap();
+        back.call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        b.balances(
+            &mut tx,
+            [
+                ("first store", b.stock, 900_000),
+                ("second store", second, 100_000),
+                ("goods received", b.clearing, -1_000_000),
+                ("cost of sales", b.cost, 0),
+            ],
+        )
+        .await;
+        let held = tx
+            .query(
+                "SELECT quantity,value FROM stock_cost_pool
+                 WHERE book_id=$1 AND product_id=$2 AND cost_site_id=$3",
+                &[&b.f.book, &b.f.item, &store.int().unwrap()],
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(held.get::<_, Decimal>(0), whole(1));
+        assert_eq!(held.get::<_, Decimal>(1), whole(100_000));
+
+        // A lower bill still settles. Its share of the returned unit stays in the cost of sales.
+        let bill = b.bill(&mut tx, &order, 90_000).await;
+        let request = b.review(&mut tx, &bill).await;
+        b.approve(&mut tx, &request).await;
+        b.balances(
+            &mut tx,
+            [
+                ("first store", b.stock, 810_000),
+                ("second store", second, 100_000),
+                ("goods received", b.clearing, 0),
+                ("cost of sales", b.cost, -10_000),
+            ],
+        )
+        .await;
+    });
+}
