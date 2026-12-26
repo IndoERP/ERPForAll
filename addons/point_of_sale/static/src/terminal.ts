@@ -131,6 +131,11 @@ function isWaiting(item: QueuedTransaction): boolean {
   return item.status === "queued" || item.status === "sending" || item.status === "unknown";
 }
 
+/** A receipt that ERP refused after the customer had paid it, so its sale is not recorded anywhere yet. */
+function isUnrecorded(item: QueuedTransaction): boolean {
+  return item.status === "rejected" && !item.cartKept && !item.closedReason;
+}
+
 const PROBE_MIN_MS = 3_000;
 const PROBE_MAX_MS = 60_000;
 
@@ -1108,6 +1113,7 @@ export async function terminal(
       const submittedDraft = activeDraft;
       const draftId = activeDraft.id;
       const partKey = currentPartitionKey()!;
+      const earlier = await storage.getQueueItem(`${partKey}|${cartKey}`);
 
       // Freeze draft and insert into persistent queue atomically BEFORE network call
       const queued = await queueCoordinator.enqueueFromDraft({
@@ -1132,6 +1138,8 @@ export async function terminal(
         activeReceiptQueueId = null;
         tab = "pay";
         await storage.putDraft(submittedDraft);
+        // Correcting a receipt that was paid before does not make it unpaid.
+        if (!earlier || !isUnrecorded(earlier)) await storage.putQueueItem({ ...settled, cartKept: true });
         throw new Error(settled.lastError ?? t("Payment refused by ERP."));
       }
 
@@ -1459,9 +1467,14 @@ export async function terminal(
       }
       // After closing, the server refuses a receipt that is still on its way.
       await queueCoordinator?.drainOnce(true);
-      const waiting = (await storage.getQueue(partition)).filter(isWaiting).length;
+      const queue = await storage.getQueue(partition);
+      const waiting = queue.filter(isWaiting).length;
       if (waiting > 0) {
         throw new Error(t("{count} paid receipt(s) of this shift are not in ERP yet. Open Sync Queue and press Check Status, then close the shift.", { count: waiting }));
+      }
+      const refused = queue.filter(isUnrecorded).length;
+      if (refused > 0) {
+        throw new Error(t("ERP refused {count} receipt(s) that customers already paid. Open Sync Queue and use Reopen as Cart, or let a Retail Manager use Close with Reason, then close the shift.", { count: refused }));
       }
       activeSession = await api.closeSession(activeSession.id, activeRegister.company_id[0], parsed.normalize().toString(), note.trim());
       announce(t("Shift closed."));

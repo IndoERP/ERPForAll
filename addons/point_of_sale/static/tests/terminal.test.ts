@@ -612,6 +612,13 @@ const type = (shift: Shift, placeholder: string, value: string) => {
   input.value = value;
   input.dispatchEvent(new Event("input"));
 };
+const closeShift = async (shift: Shift) => {
+  await press(shift, "Cash & Close");
+  type(shift, "Counted cash", "290000");
+  [...shift.host.querySelectorAll("button")].filter(b => b.textContent?.trim() === "Close Shift").at(-1)!.click();
+  await shift.flush();
+};
+const alertText = (shift: Shift) => shift.host.querySelector('[role="alert"]')?.textContent;
 const lines = (shift: Shift) => [...shift.host.querySelectorAll(".pos-cart-row")].map(row => row.textContent);
 
 test("a refund whose answer was lost is sent again as the same request and counts once", async () => {
@@ -831,12 +838,27 @@ test("a refused offline receipt shows its items and comes back as a cart, or is 
 
     refuse = true;
     await sellOffline("r2");
+    await closeShift(shift);
+    expect(alertText(shift)).toContain("ERP refused 1 receipt(s) that customers already paid.");
+    expect(shift.closeCalled).toBe(false);
+    await press(shift, "Sync Queue");
     await press(shift, "Close with Reason");
     expect(shift.host.querySelector('[role="alert"]')?.textContent).toContain("Enter why this receipt will not be recorded.");
     type(shift, "Why it will not be recorded", "Uang dikembalikan");
     await press(shift, "Close with Reason");
     expect(shift.host.textContent).toContain("Closed: Uang dikembalikan");
     expect([...shift.host.querySelectorAll("button")].some(b => b.textContent === "Reopen as Cart")).toBe(false);
+
+    // A payment that is refused at the till keeps its cart, so it does not hold up the shift.
+    await press(shift, "Sell");
+    await scan(shift, "r3");
+    await press(shift, "Pay Rp90,000");
+    await press(shift, "Add Tender");
+    await press(shift, "Receive Rp90,000");
+    expect(alertText(shift)).toContain("The product is archived.");
+    expect((await shift.storage.getQueue(partition)).at(-1)?.status).toBe("rejected");
+    await closeShift(shift);
+    expect(shift.closeCalled).toBe(true);
   } finally {
     shift.handle.dispose();
   }
@@ -899,20 +921,31 @@ test("the shift closes only after its paid receipts arrived in ERP", async () =>
     submit: () => answer(),
     rpc: path => path.endsWith("/pos.order/search_read") ? Response.json([]) : undefined,
   });
-  const close = async () => {
-    await press(shift, "Cash & Close");
-    type(shift, "Counted cash", "290000");
-    [...shift.host.querySelectorAll("button")].filter(b => b.textContent?.trim() === "Close Shift").at(-1)!.click();
-    await shift.flush();
-  };
   try {
     await tenderJakartaSale(shift);
     await press(shift, "Receive Rp90,000");
-    await close();
+    await closeShift(shift);
     expect(shift.closeCalled).toBe(false);
-    expect(shift.host.querySelector('[role="alert"]')?.textContent).toContain("1 paid receipt(s) of this shift are not in ERP yet.");
+    expect(alertText(shift)).toContain("1 paid receipt(s) of this shift are not in ERP yet.");
+
+    // The answer is a refusal. The customer has left, and a second refusal of the corrected cart changes nothing.
+    answer = () => Response.json({ message: "The product is archived." }, { status: 422 });
+    await closeShift(shift);
+    expect(alertText(shift)).toContain("ERP refused 1 receipt(s) that customers already paid.");
+    await press(shift, "Sync Queue");
+    await press(shift, "Reopen as Cart");
+    await press(shift, "Pay Rp90,000");
+    await press(shift, "Receive Rp90,000");
+    expect(alertText(shift)).toContain("The product is archived.");
+    await closeShift(shift);
+    expect(alertText(shift)).toContain("ERP refused 1 receipt(s) that customers already paid.");
+    expect(shift.closeCalled).toBe(false);
+
     answer = () => Response.json(JAKARTA_SUBMIT_FIXTURE);
-    await close();
+    await press(shift, "Sell");
+    await press(shift, "Pay Rp90,000");
+    await press(shift, "Receive Rp90,000");
+    await closeShift(shift);
     expect((await shift.storage.getQueue(partition))[0]?.status).toBe("acknowledged");
     expect(shift.closeCalled).toBe(true);
   } finally {

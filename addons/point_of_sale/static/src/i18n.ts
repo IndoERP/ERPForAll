@@ -35,6 +35,7 @@ const ID_CATALOG: Readonly<Record<string, string>> = {
   "Why it will not be recorded": "Alasan tidak dicatat",
   "Close with Reason": "Tutup dengan Alasan",
   "Reopen as Cart": "Buka Lagi sebagai Keranjang",
+  "ERP refused {count} receipt(s) that customers already paid. Open Sync Queue and use Reopen as Cart, or let a Retail Manager use Close with Reason, then close the shift.": "ERP menolak {count} struk yang sudah dibayar pelanggan. Buka Antrean Kirim dan pakai Buka Lagi sebagai Keranjang, atau minta Manajer Ritel memakai Tutup dengan Alasan, lalu tutup shift.",
   "Send Refund Again": "Kirim Ulang Refund",
   "The refund of {receipt} is not confirmed yet. Send it again to finish it. ERP records it only once.": "Refund {receipt} belum dikonfirmasi. Kirim ulang untuk menyelesaikannya. ERP hanya mencatatnya satu kali.",
   "Open Returns and send the refund of {receipt} again before you close the shift.": "Buka Retur dan kirim ulang refund {receipt} sebelum menutup shift.",
