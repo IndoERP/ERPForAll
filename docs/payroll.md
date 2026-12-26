@@ -75,7 +75,7 @@ Use **Compute payslips** to run synchronously or select draft batches and use **
 
 ## Accounting and payments
 
-Install `hr_payroll_account`. Choose a general journal for the company and map each payable or employer-cost rule to a debit and a credit account. Mark a rule as memo to explicitly exclude it from posting. Post an approved batch once. Finance can open the journal from a slip, open the source batch from the journal and create a linked reversal from the batch. The original entries and slip amounts remain available for reconciliation.
+Install `hr_payroll_account`. Choose a general journal for the company and map each payable or employer-cost rule to a debit and a credit account. Mark a rule as memo to explicitly exclude it from posting. Post an approved batch once. Finance can open the journal from a slip, open the source batch from the journal and create a linked reversal from the batch. When the accounts of a posted batch were wrong, choose **Reverse Journal**, correct the account mapping and choose **Post Journal** again. The batch lists every posting with its reversal, and a slip opens the entry that counts. The original entries and slip amounts remain available for reconciliation.
 
 Install `l10n_id_hr_payroll` for Indonesia. Open a salary structure and install the Indonesian rules. Complete the contract's tax, insurance and wage-base settings before computing. The localization guide documents the effective periods, source regulations, input codes and Coretax/BPJS profiles. [Indonesian payroll](../addons/l10n_id_hr_payroll/README.md)
 

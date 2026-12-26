@@ -343,6 +343,14 @@ async fn check() {
     )
     .await;
     verify_batch_after_a_hard_lock(&mut tx, &run, company).await;
+    // a database from before 1.1 allows one posting per batch for ever; the upgrade ends that
+    tx.batch(concat!(
+        "ALTER TABLE hr_payroll_posting \
+         ADD CONSTRAINT hr_payroll_posting_run UNIQUE (run_id);\n",
+        include_str!("../../../addons/hr_payroll_account/migrations/1.1/pre-post-again.sql")
+    ))
+    .await
+    .unwrap();
     let first = run
         .call::<_, Value>(&mut tx, "action_post_payroll", ())
         .await
@@ -391,6 +399,7 @@ async fn check() {
             .unwrap(),
         Cell::Str("posted".into())
     );
+    verify_post_after_a_reversal(&mut tx, &run, &rule, &first).await;
     verify_rule_versions(&mut tx, company, &structure, &rule, &employee).await;
     verify_nonbank_approval(&mut tx, company, &structure, &employee).await;
     if sealed {
@@ -458,6 +467,83 @@ async fn verify_batch_after_a_hard_lock(tx: &mut Transaction, run: &Records, com
         undone.to_string().contains("undo the late batch"),
         "{undone}"
     );
+}
+
+/// The batch was posted on the wrong expense account and reversed. With the corrected mapping it
+/// posts once more, and both postings stay in its history.
+async fn verify_post_after_a_reversal(
+    tx: &mut Transaction,
+    run: &Records,
+    rule: &Records,
+    first: &Value,
+) {
+    assert_eq!(
+        run.cell(tx, "payroll_posted").await.unwrap(),
+        Cell::Bool(false)
+    );
+    let salaries = create(
+        tx,
+        "account.account",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Salaries".into()))
+            .set_cell("code", Cell::Str("620099".into()))
+            .set_cell("account_type", Cell::Str("expense".into())),
+    )
+    .await;
+    let domain = Domain::field("rule_id").unwrap().eq(rule.int().unwrap());
+    let maps = tx.env().records("hr.payroll.account.map").unwrap();
+    let map = maps.search(tx, &domain).await.unwrap();
+    let wrong = map.cell(tx, "debit_id").await.unwrap();
+    let debit = |account: Cell| RawVals::new().set_cell("debit_id", account);
+    map.write(tx, debit(Cell::Id(salaries.int().unwrap())))
+        .await
+        .unwrap();
+    let second = run
+        .call::<_, Value>(tx, "action_post_payroll", ())
+        .await
+        .unwrap();
+    assert_ne!(&second, first);
+    assert_eq!(
+        run.call::<_, Value>(tx, "action_post_payroll", ())
+            .await
+            .unwrap(),
+        second
+    );
+    let slips = run.related(tx, "slip_ids").await.unwrap();
+    assert_eq!(
+        slips
+            .iter()
+            .next()
+            .unwrap()
+            .call::<_, Value>(tx, "action_open_payroll_entry", ())
+            .await
+            .unwrap(),
+        second
+    );
+    let postings = run.related(tx, "posting_ids").await.unwrap();
+    assert_eq!(postings.len(), 2);
+    assert_eq!(
+        run.cell(tx, "payroll_posted").await.unwrap(),
+        Cell::Bool(true)
+    );
+    let mut open = Vec::new();
+    for posting in postings.iter() {
+        if posting.cell(tx, "reversal_id").await.unwrap() == Cell::Null {
+            open.push(posting.related(tx, "move_id").await.unwrap());
+        }
+    }
+    assert_eq!(open.len(), 1);
+    assert_eq!(
+        open[0].cell(tx, "state").await.unwrap(),
+        Cell::Str("posted".into())
+    );
+    let mut booked = Vec::new();
+    for line in open[0].related(tx, "line_ids").await.unwrap().iter() {
+        let account = line.related(tx, "account_id").await.unwrap();
+        booked.push(account.int().unwrap());
+    }
+    assert!(booked.contains(&salaries.int().unwrap()), "{booked:?}");
+    map.write(tx, debit(wrong)).await.unwrap();
 }
 
 async fn verify_nonbank_approval(
