@@ -2,7 +2,8 @@
 //! Stock upgrade steps: missing reservation lead times keep their former zero (1.1); the stock unit
 //! policy moves from the Settings store to its declared system parameters (1.5);
 //! every company without a warehouse gets one (1.8); the move flags become two-valued and a done
-//! move has its completion time (1.9); reserved quantities agree with the open lines again (1.22).
+//! move has its completion time (1.9); reserved quantities agree with the open lines again and
+//! packages belong to a company (1.22).
 use erp_sdk::migrations::SemverVersion;
 use erp_sdk::prelude::*;
 
@@ -270,6 +271,44 @@ async fn reservations_follow_open_lines(tx: &mut Transaction, _from: &SemverVers
             SET reserved_quantity = EXCLUDED.reserved_quantity
           WHERE q.reserved_quantity <> EXCLUDED.reserved_quantity",
         &[&usages],
+    )
+    .await?;
+    Ok(())
+}
+
+/// A package takes the company of the goods in it or in the packages it contains. An empty tree of
+/// packages takes the company that moved one of them last, and a pallet that mixes companies stays
+/// shared, so each of them can still take its own packages out.
+#[erp_sdk::migration(addon = "stock", version = "1.22", stage = post)]
+async fn packages_take_the_company_of_their_goods(
+    tx: &mut Transaction,
+    _from: &SemverVersion,
+) -> Result<()> {
+    tx.execute(
+        "WITH content AS (
+           SELECT DISTINCT a.id::int8 AS id, q.company_id
+             FROM stock_quant q JOIN stock_package box ON box.id = q.package_id
+             CROSS JOIN LATERAL unnest(string_to_array(rtrim(box.parent_path, '/'), '/')) AS a(id)
+            WHERE q.quantity <> 0 OR q.reserved_quantity <> 0),
+         held AS (
+           SELECT id, CASE WHEN count(*) = 1 THEN min(company_id) END AS company
+             FROM content GROUP BY id),
+         used AS (
+           SELECT DISTINCT ON (1) split_part(box.parent_path, '/', 1)::int8 AS root, l.company_id
+             FROM stock_move_line l
+             CROSS JOIN LATERAL (VALUES (l.package_id), (l.result_package_id)) AS v(id)
+             JOIN stock_package box ON box.id = v.id
+            ORDER BY 1, l.id DESC)
+         UPDATE stock_package p
+            SET company_id = CASE WHEN own.id IS NOT NULL THEN own.company
+                                  WHEN tree.id IS NOT NULL THEN tree.company
+                                  ELSE used.company_id END
+           FROM stock_package s
+           LEFT JOIN held own ON own.id = s.id
+           LEFT JOIN held tree ON tree.id = split_part(s.parent_path, '/', 1)::int8
+           LEFT JOIN used ON used.root = split_part(s.parent_path, '/', 1)::int8
+          WHERE p.id = s.id AND p.company_id IS NULL",
+        &[],
     )
     .await?;
     Ok(())
