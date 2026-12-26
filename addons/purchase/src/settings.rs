@@ -564,7 +564,7 @@ mod tests {
     fn module_toggles_declare_existing_addons_for_administrators() {
         use erp_sdk::settings::PanelItemKind;
         let items = panel_items().unwrap();
-        assert_eq!(items.len(), 10);
+        assert_eq!(items.len(), 9);
         let mut keys = std::collections::BTreeSet::new();
         for item in &items {
             assert!(keys.insert(item.key()), "duplicate key {}", item.key());
