@@ -491,6 +491,7 @@ fn a_claimant_and_finance_complete_a_claim_with_their_own_rights() {
         customer_project(&team).await;
         company_currency(&team).await;
         same_receipt(&team).await;
+        unsubmitted_drafts(&team).await;
     });
 }
 
@@ -649,4 +650,82 @@ async fn same_receipt(team: &Team) {
     team.act(people.manager, CLAIM, claims[1], "action_withdraw")
         .await;
     assert_eq!(warning(people.accountant).await, "");
+}
+
+/// A draft may go until somebody has decided or posted something on it.
+async fn unsubmitted_drafts(team: &Team) {
+    let (office, people) = (&team.office, &team.office.people);
+    let delete = async |user: i64, model: &str, id: i64| {
+        let mut tx = team.actor(user).await;
+        let result = record(&tx, model, id).unlink(&mut tx).await;
+        if result.is_ok() {
+            tx.commit().await.unwrap();
+        } else {
+            tx.rollback().await.unwrap();
+        }
+        result.map_err(|error| error.to_string())
+    };
+    let vals = office.claim(people.employee, "Typing mistake", 100);
+    let claim = team.draft(people.claimant, CLAIM, vals.clone()).await;
+    let sent = team.draft(people.claimant, CLAIM, vals).await;
+    let mut tx = system(&team.orm, office.company).await;
+    let center = external(&mut tx, "account", "demo_cc_sales").await;
+    create(
+        &mut tx,
+        "hr.expense.split",
+        RawVals::new()
+            .set_cell("expense_id", Cell::Id(claim))
+            .set_cell("center_id", Cell::Id(center))
+            .set_cell("percent", amount(100)),
+    )
+    .await;
+    let bank = external(&mut tx, "account", "account_demo_bank").await;
+    let journal = external(&mut tx, "account", "journal_demo_bank").await;
+    let asset = external(&mut tx, "account", "account_demo_prepaid_rent").await;
+    let paid = office.claim(people.employee, "Paid claim", 40);
+    let paid = office.posted(&mut tx, paid).await.int().unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    assert!(delete(people.accountant, CLAIM, claim).await.is_err());
+    delete(people.claimant, CLAIM, claim).await.unwrap();
+    team.act(people.claimant, CLAIM, sent, "action_submit")
+        .await;
+    let refused = delete(people.claimant, CLAIM, sent).await.unwrap_err();
+    assert!(refused.contains("never submitted"), "{refused}");
+    team.act(people.claimant, CLAIM, sent, "action_withdraw")
+        .await;
+    let refused = delete(people.claimant, CLAIM, sent).await.unwrap_err();
+    assert!(refused.contains("approval history"), "{refused}");
+
+    let advance = RawVals::new()
+        .set_cell("employee_id", Cell::Id(people.employee))
+        .set_cell("name", text("Float"))
+        .set_cell("date", day())
+        .set_cell("amount", amount(20))
+        .set_cell("asset_id", Cell::Id(asset))
+        .set_cell("journal_id", Cell::Id(journal))
+        .set_cell("liquidity_id", Cell::Id(bank));
+    let payment = RawVals::new()
+        .set_cell("company_id", Cell::Id(office.company))
+        .set_cell("expense_id", Cell::Id(paid))
+        .set_cell("name", text("Payment"))
+        .set_cell("date", day())
+        .set_cell("amount", amount(40))
+        .set_cell("journal_id", Cell::Id(journal))
+        .set_cell("liquidity_id", Cell::Id(bank));
+    for (model, vals, action) in [
+        ("hr.expense.advance", advance, "action_issue"),
+        ("hr.expense.settlement", payment, "action_post"),
+    ] {
+        let typo = team.draft(people.accountant, model, vals.clone()).await;
+        delete(people.accountant, model, typo).await.unwrap();
+        let used = team.draft(people.accountant, model, vals).await;
+        let mut tx = team.actor(people.accountant).await;
+        let document = record(&tx, model, used);
+        open(&mut tx, &document, action).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let refused = delete(people.accountant, model, used).await.unwrap_err();
+        assert!(refused.contains("never submitted"), "{model}: {refused}");
+    }
 }
