@@ -14,8 +14,9 @@ pub const PORTAL_ATTACHMENT_READ: &str = "_can_read_portal_attachment";
 #[linkme::distributed_slice]
 pub static PRIVATE_FIELDS: [(&'static str, &'static str)];
 
-/// Parent models that are read by more people than may see their files. Reading a file there
-/// needs write access on the record.
+/// Models that more people read than their files are meant for, such as an employee directory.
+/// Reading a file on such a record takes write access to the record. A field-bound file keeps
+/// the access of its field.
 #[linkme::distributed_slice]
 pub static PRIVATE_FILES: [&'static str];
 

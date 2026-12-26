@@ -72,5 +72,5 @@ The **Employees** application centralizes your company's workforce directory, or
 <a id="troubleshooting"></a>
 ## Troubleshooting Employee Records
 
-* **Private Tabs Not Visible**: Only users in the **HR Officer** or **HR Administrator** group can view **Personal**, **Payroll**, and **End of Collaboration** tabs; standard employees use **Directory** for public work information.
+* **Private Tabs Not Visible**: Only users in the **HR Officer** or **HR Administrator** group can view **Personal**, **Payroll**, and **End of Collaboration** tabs; standard employees use **Directory** for public work information. The history, notes, activities and files of an employee are also shown to HR only. A colleague who is named in a message, or gets an activity, still receives it.
 * **Manager Did Not Populate Automatically**: Check that the selected **Department** has a **Manager** assigned under **Employees → Departments**, or pick the **Manager** manually on the **Work** tab.

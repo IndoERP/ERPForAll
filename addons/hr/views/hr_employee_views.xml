@@ -310,7 +310,7 @@
             </page>
           </notebook>
         </sheet>
-        <chatter/>
+        <chatter groups="hr.group_hr_user"/>
       </form>
     </field>
   </record>

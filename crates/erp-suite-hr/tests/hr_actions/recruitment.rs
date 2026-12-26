@@ -796,7 +796,7 @@ fn an_assignee_completes_the_own_onboarding_task() {
     });
 }
 
-async fn with_cv_store(orm: &Orm) -> Orm {
+pub(super) async fn with_cv_store(orm: &Orm) -> Orm {
     use erp_addon_base::attachments::{StageRequest, Uploader};
     use erp_sdk::blob::{AttachmentLimits, AttachmentRuntime, MemoryStore};
     let registry = orm.registry().clone();

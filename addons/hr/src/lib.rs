@@ -18,6 +18,7 @@ mod counts;
 pub mod department;
 pub mod departure_wizard;
 pub mod employee;
+mod employee_thread;
 pub mod job;
 mod migrations;
 mod overview;
