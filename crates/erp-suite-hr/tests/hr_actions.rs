@@ -606,6 +606,31 @@ fn departure_registers_and_cancels() {
                 "{field}"
             );
         }
+
+        // without the option the contracts stay as they are
+        let dialog = create(
+            &mut tx,
+            "hr.departure.wizard",
+            wizard(Some(leaving)).set_cell("update_contract_end", Cell::Bool(false)),
+        )
+        .await;
+        call(
+            &mut tx,
+            "hr.departure.wizard",
+            dialog,
+            "action_register_departure",
+        )
+        .await
+        .unwrap();
+        for (contract, end) in [
+            (current, Cell::Null),
+            (renewal, Cell::Date(date(2027, 7, 31))),
+        ] {
+            assert_eq!(
+                terms(&mut tx, contract).await,
+                (end, Cell::Str("running".into()))
+            );
+        }
         tx.rollback().await.unwrap();
     });
 }
