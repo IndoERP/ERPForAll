@@ -89,7 +89,7 @@ Override these with `#[method(override)]` and call `sup` once (ADR 0199 D4):
 
 | Method | Result |
 |---|---|
-| `_confirmation_error_message` | `Option<String>`: the first refusal of a confirmation |
+| `_confirmation_error_message` | `Option<String>`: the first refusal of a confirmation; in `sale` the state, then the coupons |
 | `_prepare_confirmation_values` | `Vals<SaleOrder>`: what a confirmation writes; add values through field handles |
 | `_action_confirm` | `()`: the step where satellites act; empty in `sale` |
 | `_should_be_locked` | `Records`: the orders a confirmation locks |
@@ -193,7 +193,8 @@ order whose goods all wait for delivery has nothing to invoice.
 A coupon line (`loyalty_code` is set) gives its points back to its card once: when the last line of that
 coupon is deleted or set to quantity 0, or when its order is cancelled or deleted. Its quantity takes
 no other value, it is not copied with its order, and `action_draft` deletes the lines of a card from a
-cancelled order.
+cancelled order. `_confirmation_error_message` checks the minimum, the customer and the size of the
+discount again.
 
 A customer invoice product line can supply `sale_line_id` when created or edited in draft.
 Sales stores its source in `sale.invoice.item`, unique per invoice item. The link contributes
