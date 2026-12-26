@@ -39,7 +39,7 @@
     <field name="arch" type="xml">
       <!-- An empty unit, description, price and taxes are filled from the product and the vendor when the line is
            saved; the technical price travels with the untouched default price so the server can tell it apart
-           from a price typed here, and the vendor price row tells its discount from a typed one. -->
+           from a price typed here. -->
       <form string="Order Line">
         <sheet>
           <field name="purchase_line_warn_msg" readonly="1" invisible="not purchase_line_warn_msg" groups="purchase.group_warning_purchase" feature_group="purchase.group_warning_purchase"/>
@@ -66,7 +66,6 @@
             <group string="Pricing">
               <field name="price_unit" invisible="display_type"/>
               <field name="technical_price_unit" invisible="1"/>
-              <field name="selected_seller_id" invisible="1" readonly="1"/>
               <field name="discount" invisible="display_type"/>
               <field name="tax_ids" invisible="display_type" widget="many2many_tags" domain="[('type_tax_use', '=', 'purchase')]"/>
               <field name="currency_id" invisible="1" readonly="1"/>
