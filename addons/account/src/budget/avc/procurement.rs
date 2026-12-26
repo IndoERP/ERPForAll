@@ -123,13 +123,19 @@ impl AccountBudgetReservation {
 }
 
 /// Net source balance after all linked posted bills, credits, and reset-to-draft documents.
-/// The amount ordered is the maximum that can be liquidated, including overbilling.
+/// The amount ordered is the maximum that can be liquidated, including overbilling. Nothing stays
+/// open once the whole quantity is billed, also at a lower price or exchange rate.
 pub(super) fn commitment_balance(
     ordered: Decimal,
     net_billed: Decimal,
+    complete: bool,
 ) -> (Decimal, Decimal, &'static str) {
     let billed = net_billed.clamp(Decimal::ZERO, ordered);
-    let open = ordered - billed;
+    let open = if complete {
+        Decimal::ZERO
+    } else {
+        ordered - billed
+    };
     let state = if open.is_zero() {
         "closed"
     } else if billed.is_zero() {
@@ -140,26 +146,33 @@ pub(super) fn commitment_balance(
     (billed, open, state)
 }
 
-pub(super) async fn posted_purchase_amount(
+/// The net amount of the linked posted bills, and whether they cover the ordered quantity.
+pub(super) async fn posted_purchase(
     tx: &mut Transaction,
     po_line: i64,
     posting_moves: &[i64],
-) -> Result<Decimal> {
+) -> Result<(Decimal, bool)> {
     if tx.registry().model("purchase.direct.bill.line").is_none() {
-        return Ok(Decimal::ZERO);
+        return Ok((Decimal::ZERO, false));
     }
-    tx.query(
+    let rows = tx.query(
         "SELECT COALESCE(SUM(CASE WHEN l.bill_commercial_only THEN
             (SELECT SUM(part.balance) FROM account_move_line part WHERE part.bill_source_line_id=l.id)
-            ELSE l.balance END), 0) FROM purchase_direct_bill_line s
+            ELSE l.balance END), 0),
+            COALESCE(SUM(CASE WHEN m.move_type='in_refund' THEN -l.quantity ELSE l.quantity END)
+                     FILTER (WHERE l.display_type='product')
+                     >= (SELECT p.product_qty FROM purchase_order_line p WHERE p.id=$1), false)
+         FROM purchase_direct_bill_line s
          JOIN account_move_line l ON l.id=s.bill_line_id AND l.move_id=s.bill_id AND l.company_id=s.company_id
          JOIN account_move m ON m.id=l.move_id AND m.company_id=s.company_id
          WHERE s.purchase_line_id=$1 AND (m.state='posted' OR m.id=ANY($2::int8[]))",
         &[&po_line, &posting_moves],
     )
-    .await?[0]
-        .try_get(0)
-        .map_err(db)
+    .await?;
+    Ok((
+        rows[0].try_get(0).map_err(db)?,
+        rows[0].try_get(1).map_err(db)?,
+    ))
 }
 
 #[derive(Clone, Copy)]
@@ -185,6 +198,7 @@ struct Change {
     // Retiring a commitment is distinct from fully billing it. A credit must only reopen the latter.
     retire: bool,
     billed: Decimal,
+    complete: bool,
     ordered: Decimal,
     source_open: Decimal,
     basis: Option<Json>,
@@ -212,7 +226,7 @@ impl Change {
                     .set_cell("source_open_amount", Cell::Decimal(Decimal::ZERO))
                     .set_cell("open_amount", Cell::Decimal(Decimal::ZERO));
             }
-            let (billed, _, state) = commitment_balance(self.ordered, self.billed);
+            let (billed, _, state) = commitment_balance(self.ordered, self.billed, self.complete);
             v = v
                 .set_cell("source_model", Cell::Str(src.source_model.as_str().into()))
                 .set_cell(
@@ -454,19 +468,19 @@ pub async fn sync_procurement_exposure(
                 &held,
             )
             .await?;
-            let billed = if matches!(stage, Stage::Order)
+            let (billed, complete) = if matches!(stage, Stage::Order)
                 && src.source_model == "purchase.order.line"
                 && !matches.is_empty()
             {
-                posted_purchase_amount(tx, src.source_id, &[]).await?
+                posted_purchase(tx, src.source_id, &[]).await?
             } else {
-                Decimal::ZERO
+                (Decimal::ZERO, false)
             };
-            let (_, source_open, _) = commitment_balance(src.amount, billed);
+            let (_, source_open, _) = commitment_balance(src.amount, billed, complete);
             for m in matches.into_iter().filter(|m| m.check_commitments) {
                 let ordered = m.basis.amount(src.amount, m.rounding)?;
                 let billed = m.basis.amount(billed, m.rounding)?;
-                let (_, open, _) = commitment_balance(ordered, billed);
+                let (_, open, _) = commitment_balance(ordered, billed, complete);
                 let prior = old.remove(&m.id);
                 let budget_id = prior.as_ref().map_or_else(
                     || moved.get(&m.id).copied().unwrap_or(m.id),
@@ -485,6 +499,7 @@ pub async fn sync_procurement_exposure(
                     ordered,
                     source_open,
                     billed,
+                    complete,
                     open,
                 });
             }
@@ -505,6 +520,7 @@ pub async fn sync_procurement_exposure(
                 ordered: Decimal::ZERO,
                 source_open: Decimal::ZERO,
                 billed: Decimal::ZERO,
+                complete: false,
                 open: Decimal::ZERO,
             });
         }
@@ -562,9 +578,14 @@ mod tests {
             (-1, 0, 48000, "open"),
         ] {
             assert_eq!(
-                commitment_balance(order, Decimal::from(posted)),
+                commitment_balance(order, Decimal::from(posted), false),
                 (Decimal::from(billed), Decimal::from(open), state)
             );
         }
+        // the whole quantity at a lower price leaves nothing to bill
+        assert_eq!(
+            commitment_balance(order, Decimal::from(45600), true),
+            (Decimal::from(45600), Decimal::ZERO, "closed")
+        );
     }
 }
