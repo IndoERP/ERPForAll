@@ -294,6 +294,96 @@ const OPEN_RECEIPTS: &str = "SELECT l.company_id, l.id, m.id, m.product_uom_qty
        AND m.origin_returned_move_id IS NULL
        AND src.usage='supplier' AND dst.usage='internal'";
 
+/// Move the open receipts of `lines` and the warehouse steps behind them to the new expected
+/// arrival. As when they were created, a move is due with its line and a transfer with its
+/// earliest move. Goods that already wait in the warehouse keep their date.
+async fn reschedule(tx: &mut Transaction, env: &erp_sdk::Env, lines: &[i64]) -> Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    tx.flush().await?;
+    let rows = tx
+        .query(
+            &format!(
+                "WITH RECURSIVE incoming(line,id) AS (
+                     SELECT open.line,open.id FROM ({OPEN_RECEIPTS}) open(company,line,id,quantity)
+                     UNION
+                     SELECT i.line,m.id FROM incoming i
+                     JOIN stock_move_move_rel r ON r.move_orig_id=i.id
+                     JOIN stock_move m ON m.id=r.move_dest_id AND m.state NOT IN ('done','cancel')
+                     JOIN stock_warehouse_transfer_stage s ON s.picking_id=m.picking_id
+                     WHERE NOT EXISTS (SELECT 1 FROM stock_move_move_rel o
+                         JOIN stock_move arrived ON arrived.id=o.move_orig_id AND arrived.state='done'
+                         WHERE o.move_dest_id=m.id)
+                 ), due AS (
+                     SELECT i.id,MIN(l.date_planned) AS date FROM incoming i
+                     JOIN purchase_order_line l ON l.id=i.line GROUP BY i.id
+                 )
+                 SELECT EXISTS (SELECT 1 FROM stock_warehouse_transfer_stage s
+                                WHERE s.picking_id=m.picking_id AND s.step>1),
+                        m.picking_id,m.company_id,m.id,COALESCE(due.date,m.date)
+                 FROM stock_move m LEFT JOIN due ON due.id=m.id
+                 WHERE m.picking_id IN (SELECT picking_id FROM stock_move JOIN due USING (id))
+                   AND m.state NOT IN ('done','cancel') AND m.is_scrap IS NOT TRUE
+                 ORDER BY m.id"
+            ),
+            &[&lines],
+        )
+        .await?;
+    // The receipts come first: their write checks the caller before the elevated steps.
+    let mut transfers = BTreeMap::<(bool, i64, i64), BTreeMap<DateTime, Vec<i64>>>::new();
+    for row in rows {
+        transfers
+            .entry((
+                row.try_get(0).map_err(decode)?,
+                row.try_get(1).map_err(decode)?,
+                row.try_get(2).map_err(decode)?,
+            ))
+            .or_default()
+            .entry(row.try_get(4).map_err(decode)?)
+            .or_default()
+            .push(row.try_get(3).map_err(decode)?);
+    }
+    for ((internal, picking, company), due) in transfers {
+        let mut scope = crate::receipt::company_scope(env, company);
+        if internal {
+            scope = scope.sudo(true);
+        }
+        // The open moves of a transfer follow its date, so each gets its own again after that.
+        if let Some(first) = due.keys().next() {
+            scope
+                .records("stock.picking")?
+                .browse([picking])?
+                .write(
+                    tx,
+                    RawVals::new().set_cell("scheduled_date", Cell::DateTime(*first)),
+                )
+                .await?;
+        }
+        for (date, moves) in due {
+            scope
+                .records("stock.move")?
+                .browse(moves)?
+                .write(tx, RawVals::new().set_cell("date", Cell::DateTime(date)))
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// [`reschedule`] those of `lines` whose expected arrival is no longer the one in `planned`.
+async fn follow_dates(tx: &mut Transaction, lines: &Records, planned: &[Cell]) -> Result<()> {
+    let now = lines.cells(tx, "date_planned").await?;
+    let moved: Vec<i64> = lines
+        .ids()
+        .into_iter()
+        .zip(now.iter().zip(planned))
+        .filter(|(_, (now, was))| now != was)
+        .map(|(id, _)| id)
+        .collect();
+    reschedule(tx, lines.env(), &moved).await
+}
+
 /// Set while an order saves its lines: the order then follows all of them together, so that one
 /// save makes at most one new receipt.
 #[derive(Default)]
@@ -470,10 +560,21 @@ impl ReceiptQuantity {
     ) -> Result<()> {
         let lines = this.as_records();
         let refreshes = values.contains("uom_id") || values.contains("product_id");
-        if !refreshes && !values.contains("product_qty") {
+        let demands = refreshes || values.contains("product_qty");
+        let dates = values.contains("date_planned");
+        if !demands && !dates {
             return sup.call(tx, lines, (values,)).await;
         }
         tx.savepoint(async |tx| {
+            let planned = if dates {
+                lines.cells(tx, "date_planned").await?
+            } else {
+                Vec::new()
+            };
+            if !demands {
+                let () = sup.call(tx, lines, (values,)).await?;
+                return follow_dates(tx, lines, &planned).await;
+            }
             // Read under the parent order locks, so a change is measured against the values
             // before this write.
             let before = prior_demand(tx, lines).await?;
@@ -489,7 +590,11 @@ impl ReceiptQuantity {
                 refresh(tx, lines).await?;
                 check_open_receipts(tx, lines).await?;
             }
-            follow(tx, lines.env(), &lines.ids(), &before).await
+            follow(tx, lines.env(), &lines.ids(), &before).await?;
+            if dates {
+                follow_dates(tx, lines, &planned).await?;
+            }
+            Ok(())
         })
         .await
     }

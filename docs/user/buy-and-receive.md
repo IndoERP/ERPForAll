@@ -46,6 +46,8 @@ This chapter covers the end-to-end **Procure-to-Pay** workflow in ERPForAll—fr
 <a id="receive-goods"></a>
 ## Receiving Goods and Handling Partial Backorders
 
+When the vendor agrees on another day, change **Expected Arrival** on the order line. The open receipt moves with it, and the vendor's **On-Time Delivery** rate counts against the new day.
+
 When goods arrive at the receiving dock:
 
 1. Click the **Receipt** smart button on the confirmed Purchase Order (or open **Inventory → Operations → Receipts** and match **Source Document** to your PO number).

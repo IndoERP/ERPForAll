@@ -2443,6 +2443,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "the addon loader or an authorized warehouse creation provisions one generated Buy rule for each eligible warehouse using its own company, receiving operation and locations; a rule already serving the same company or shared destination prevents a duplicate",
     ),
     (
+        "purchase_stock/received_quantity.rs::reschedule",
+        1,
+        "Moves the internal stage transfers behind the open receipts of purchase lines whose expected arrival the caller changed. The receipts are written first with the caller's rights; the stages are the open moves linked to them within the same warehouse operation. Only `scheduled_date` and `date` are written and nothing is returned.",
+    ),
+    (
         "purchase_stock/replenish.rs::warehouse_buy_route",
         1,
         "compares a bounded count of active local and shared rules on this route and destination to the caller-visible count; denies incomplete visibility, then reads and validates the selected rule as the caller",
