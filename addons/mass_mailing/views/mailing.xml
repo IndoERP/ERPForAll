@@ -19,10 +19,10 @@
         <div class="oe_title"><h1><field name="name" readonly="state != 'draft'"/></h1></div>
         <group>
           <group string="Recipients"><field name="company_id" readonly="id"/><field name="list_id" readonly="state != 'draft'"/>
-            <field name="audience_tag" readonly="state != 'draft'"/><field name="scheduled_at" readonly="state != 'draft'"/></group>
+            <field name="audience_tag" readonly="state != 'draft'"/><field name="scheduled_at" readonly="state != 'draft'"/>
+            <field name="stalled" invisible="not stalled"/><field name="failed_count" invisible="state == 'draft'"/></group>
           <group string="Message"><field name="template_id" readonly="state != 'draft'" domain="[('code','=like','mailing.%')]"/>
             <field name="tracked_link_id" readonly="state != 'draft'"/></group>
-          <group string="Delivery" invisible="state == 'draft'"><field name="stalled" invisible="not stalled"/><field name="failed_count"/></group>
         </group>
         <notebook>
           <page string="Attribution"><group><field name="team_id" readonly="state != 'draft'"/><field name="source_id" readonly="state != 'draft'"/><field name="medium_id" readonly="state != 'draft'"/><field name="campaign_id" readonly="state != 'draft'"/></group></page>
