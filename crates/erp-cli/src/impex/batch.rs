@@ -38,6 +38,7 @@ pub(super) async fn enqueue(
         || options.fields.is_some()
         || options.sheet.is_some()
         || options.separator.is_some()
+        || options.decimal.is_some()
         || env.context().contains(STEP_KEY)
         || env.context().contains("_import_limit")
     {
@@ -176,9 +177,14 @@ impl JobHandler for Import {
     }
 }
 
+const REJECTED: &str =
+    "Check required values, types and references. Test the corrected file before retrying.";
+/// Profiles saved before the option existed; a profile cannot be changed.
+const REJECTED_WITHOUT_DECIMAL: &str = "Check required values, types and references. This mapping has no decimal separator: if the file writes numbers such as 1.500, save a new mapping that has one. Test the corrected file before retrying.";
+
 /// Only the loader's physical row and a mapped technical field can enter the receipt.
 /// Free-form messages and even their optional details can contain customer data.
-fn diagnosis(reply: &Json, fields: &[Option<String>]) -> Json {
+fn diagnosis(reply: &Json, fields: &[Option<String>], text: &str) -> Json {
     let message = reply["messages"]
         .as_array()
         .and_then(|messages| messages.iter().find(|m| m["type"] == "error"));
@@ -186,7 +192,7 @@ fn diagnosis(reply: &Json, fields: &[Option<String>]) -> Json {
     let field = message
         .and_then(|m| m["field"].as_str())
         .filter(|f| fields.iter().flatten().any(|v| v == f));
-    json!({"error":"Check required values, types and references. Test the corrected file before retrying.","row":row,"field":field})
+    json!({"error":text,"row":row,"field":field})
 }
 
 async fn process(tx: &mut Transaction, id: i64, job: i64) -> Result<()> {
@@ -216,9 +222,15 @@ async fn process(tx: &mut Transaction, id: i64, job: i64) -> Result<()> {
     let options: ExchangeUpload = serde_json::from_value(json!({
         "model":model, "format":format, "fields":settings["fields"],
         "separator":if format=="csv" { &settings["separator"] } else { &Json::Null },
+        "decimal":if format=="csv" { &settings["decimal"] } else { &Json::Null },
         "sheet":if format=="xlsx" { &settings["sheet"] } else { &Json::Null }
     }))
     .map_err(|_| Error::invariant("Invalid saved import mapping."))?;
+    let rejected = if format == "csv" && options.decimal.is_none() {
+        REJECTED_WITHOUT_DECIMAL
+    } else {
+        REJECTED
+    };
     let fields = options
         .fields
         .clone()
@@ -230,7 +242,7 @@ async fn process(tx: &mut Transaction, id: i64, job: i64) -> Result<()> {
             let data = Bytes::from(row.get::<_, Vec<u8>>(2));
             let reply = upload(tx, ImportMode::Import, options, data, Some(&header)).await?;
             let Some(ids) = reply["ids"].as_array() else {
-                failure = Some(diagnosis(&reply, &fields));
+                failure = Some(diagnosis(&reply, &fields, rejected));
                 return Err(Error::validation("Import rejected."));
             };
             i32::try_from(ids.len()).map_err(|_| Error::invariant("Import count overflow."))

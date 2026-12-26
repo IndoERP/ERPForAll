@@ -5153,6 +5153,7 @@ export class HumanApp {
       ...(editLayout ? { editLayout: () => this.run(editLayout) } : {}),
       rpc: this.rpc, model: description.model, context, dialogs: this.messages.dialogs,
       canImport: canCreate && view.canEdit !== false && !isFalsy(context["edit"]),
+      decimalPoint: this.numericLocale.decimal_point,
       ...(canDelete ? { deleteSelected: removeSelection } : {}),
       wrapRows: { active: resume?.wrap === true, change: active => results.classList.toggle("list-wrap", active) },
       csrf: text(object(this.headerBootstrap["csrf"])["logout"], "session token"),

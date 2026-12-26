@@ -1472,6 +1472,99 @@ async fn load_scalar_coercions() {
     h.cleanup().await.unwrap();
 }
 
+/// `import_decimal`: a file says how it writes decimals, or a number like `15.000` is refused.
+#[tokio::test]
+async fn numbers_of_a_file_follow_its_decimal_separator() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let fields = ["amount", "decimal", "float"];
+    let decimal = |text: &str| Value::Decimal(text.parse().unwrap());
+    let cases: [(&str, [&str; 3], [&str; 2], f64); 3] = [
+        (
+            ",",
+            ["15.000", "1.234,56", "1.500.000"],
+            ["15000", "1234.56"],
+            1_500_000.0,
+        ),
+        (
+            ".",
+            ["15.000", "1,234.56", "1,500,000"],
+            ["15", "1234.56"],
+            1_500_000.0,
+        ),
+        (
+            "unknown",
+            ["1500000", "1234.567", "0.125"],
+            ["1500000", "1234.567"],
+            0.125,
+        ),
+    ];
+    let mut created = 0;
+    for (mark, cells, [amount, number], float) in cases {
+        let records =
+            model(&tx, "export.typed").with_context([("import_decimal", Value::str(mark))]);
+        let result = records
+            .load(&mut tx, &fields, &rows(&[&cells]))
+            .await
+            .unwrap();
+        assert_eq!(result.messages, vec![], "{mark}");
+        let record = records.browse(result.ids.unwrap()).unwrap();
+        let read = record.read(&mut tx, &fields).await.unwrap();
+        assert_eq!(read[0]["amount"], decimal(amount), "{mark}");
+        assert_eq!(read[0]["decimal"], decimal(number), "{mark}");
+        assert_eq!(read[0]["float"], Value::Float(float), "{mark}");
+        created += 1;
+    }
+    let refused = [
+        (
+            ",",
+            "1.23,4",
+            "'1.23,4' does not seem to be a number for field 'Amount'",
+        ),
+        (
+            ".",
+            "1.234,56",
+            "'1.234,56' does not seem to be a number for field 'Amount'",
+        ),
+        (
+            "unknown",
+            "15.000",
+            "'15.000' can mean 15000 or 15 in field 'Amount'. Choose the decimal separator of the file.",
+        ),
+    ];
+    for (mark, cell, text) in refused {
+        let records =
+            model(&tx, "export.typed").with_context([("import_decimal", Value::str(mark))]);
+        let data = rows(&[&["1"], &[cell]]);
+        let result = records.load(&mut tx, &["amount"], &data).await.unwrap();
+        assert_eq!(result.ids, None, "{mark}");
+        assert_eq!(
+            result.messages,
+            vec![msg(text, 1, Some("amount")).with_field_name("Amount")],
+            "{mark}"
+        );
+    }
+    // A whole number may be written in thousands as well. Calls keep the plain notation.
+    let records = model(&tx, "export.integer").with_context([("import_decimal", Value::str(","))]);
+    let result = records
+        .load(&mut tx, &["value"], &rows(&[&["1.500"]]))
+        .await
+        .unwrap();
+    assert_eq!(result.messages, vec![]);
+    assert_eq!(
+        ints(&mut tx, "export.integer", "value").await,
+        vec![Some(1500)]
+    );
+    let result = import(&mut tx, "export.typed", &["amount"], &[&["15.000"]]).await;
+    assert_eq!(result.messages, vec![]);
+    let plain = all(&mut tx, "export.typed").await;
+    assert_eq!(plain.len(), created + 1);
+    let last = plain.browse(result.ids.unwrap()).unwrap();
+    assert_eq!(last.value(&mut tx, "amount").await.unwrap(), decimal("15"));
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
 /// `mode=update` leaves records whose external id is `noupdate`; `init` writes them.
 #[tokio::test]
 async fn load_update_mode_respects_noupdate() {

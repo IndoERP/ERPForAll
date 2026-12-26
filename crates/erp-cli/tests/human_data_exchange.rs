@@ -453,6 +453,127 @@ async fn wait_for_imports(fixture: &NativeFixture) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uploads_and_batches_read_numbers_with_the_separator_of_the_file() {
+    const RATE: &str = "res.currency.rate";
+    let fixture = NativeFixture::start().await;
+    let page = native_http::request(
+        fixture.port,
+        "GET",
+        "/erp",
+        &[("cookie", &fixture.cookies)],
+        "",
+    );
+    let browser = Browser {
+        fixture: &fixture,
+        csrf: native_http::embedded(&page, "erp-bootstrap")["csrf"]["logout"]
+            .as_str()
+            .unwrap()
+            .into(),
+    };
+    let rpc = |path: &str, args: Value| -> Value {
+        let response = native_http::json_post(
+            fixture.port,
+            &fixture.cookies,
+            &format!("/erp/json/2/{path}"),
+            &args.to_string(),
+        );
+        assert_eq!(response.status, 200, "{path}: {}", response.body);
+        serde_json::from_str(&response.body).unwrap()
+    };
+    let rates = || async {
+        fixture
+            .client
+            .query_one(
+                "SELECT COALESCE(array_agg(trim_scale(rate)::text ORDER BY name), '{}') FROM res_currency_rate",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, Vec<String>>(0)
+    };
+    let fields = json!(["currency_id/id", "name", "rate"]);
+    let options = |decimal: Option<&str>| {
+        let mut options = json!({"model":RATE,"format":"csv","separator":";","fields":fields});
+        if let Some(decimal) = decimal {
+            options["decimal"] = json!(decimal);
+        }
+        options
+    };
+    let file = |rows: &[(u32, &str)]| {
+        let mut text = String::from("currency;day;rate\n");
+        for (day, rate) in rows {
+            text.push_str(&format!("base.USD;2026-11-{day:02};{rate}\n"));
+        }
+        text.into_bytes()
+    };
+    // Nobody said how the file writes decimals: 750.000 is not guessed.
+    let thousands = file(&[(1, "12.5"), (2, "750.000")]);
+    for action in ["test", "import"] {
+        let reply = json_ok(&browser.upload(action, &options(None), &thousands));
+        let messages = reply["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1, "{reply}");
+        assert_eq!(messages[0]["file_rows"], json!({"from":3,"to":3}));
+        assert_eq!(messages[0]["field"], "rate");
+        let text = messages[0]["message"].as_str().unwrap();
+        assert!(text.contains("'750.000' can mean 750000 or 750"), "{text}");
+    }
+    assert!(rates().await.is_empty(), "a refused file left rates");
+    for wrong in [
+        json!({"model":RATE,"format":"csv","decimal":"x","fields":["rate"]}),
+        json!({"model":RATE,"format":"xlsx","decimal":",","fields":["rate"]}),
+    ] {
+        assert_eq!(browser.upload("test", &wrong, &thousands).status, 422);
+    }
+    let comma = file(&[(1, "750.000"), (2, "12,5")]);
+    let reply = json_ok(&browser.upload("import", &options(Some(",")), &comma));
+    assert_eq!(reply["ids"].as_array().unwrap().len(), 2, "{reply}");
+    let point = file(&[(3, "750.000")]);
+    json_ok(&browser.upload("import", &options(Some(".")), &point));
+    assert_eq!(rates().await, ["750000", "12.5", "750"]);
+
+    // A saved mapping keeps the separator. One from before the option refuses the number.
+    let header = json!(["currency", "day", "rate"]);
+    let mut profile = json!({"model":RATE,"name":"Comma","fields":fields,"header":header,
+        "separator":";","decimal":",","sheet":null});
+    rpc("web.import.batch/save_profile", profile.clone());
+    profile["name"] = json!("Old");
+    profile.as_object_mut().unwrap().remove("decimal");
+    rpc("web.import.batch/save_profile", profile.clone());
+    profile["name"] = json!("Wrong");
+    profile["decimal"] = json!(";");
+    let refused = native_http::json_post(
+        fixture.port,
+        &fixture.cookies,
+        "/erp/json/2/web.import.batch/save_profile",
+        &profile.to_string(),
+    );
+    assert_eq!(refused.status, 422, "{}", refused.body);
+    for (name, day) in [("Comma", 4), ("Old", 5)] {
+        let options = json!({"model":RATE,"format":"csv","batch":{
+            "source":"upload","profile":name,"name":"rates.csv","retry":false}});
+        json_ok(&browser.upload("import", &options, &file(&[(day, "85.500")])));
+    }
+    let worker = fixture.peer_with_config("jobs_run_in_app=true");
+    wait_for_imports(&fixture).await;
+    let monitor = rpc("web.import.batch/monitor", json!({"model":RATE}));
+    for item in monitor["files"].as_array().unwrap() {
+        let attempt = &item["attempts"][0];
+        if item["profile"] == "Comma" {
+            assert_eq!(item["state"], "successful", "{item}");
+        } else {
+            assert_eq!(item["state"], "failed", "{item}");
+            assert_eq!(attempt["row"], 2);
+            assert_eq!(attempt["field"], "rate");
+            let error = attempt["error"].as_str().unwrap();
+            assert!(error.contains("has no decimal separator"), "{error}");
+        }
+    }
+    assert_eq!(rates().await, ["750000", "12.5", "750", "85500"]);
+    drop(worker);
+    fixture.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn batch_import_recovers_only_failed_files_and_survives_redelivery() {
     let fixture = NativeFixture::start().await;
     let page = native_http::request(
