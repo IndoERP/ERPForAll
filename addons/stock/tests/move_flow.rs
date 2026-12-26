@@ -3751,7 +3751,6 @@ async fn scrap_validate_moves_exact_stock_to_scrap_location() {
     tx.commit().await.unwrap();
 
     let mut tx = f.h.begin().await.unwrap();
-    let env = f.env(&tx);
     // Schema-only harness fixture does not load XML seed data; seed the stock.scrap sequence.
     create(
         &mut tx,
@@ -3764,7 +3763,22 @@ async fn scrap_validate_moves_exact_stock_to_scrap_location() {
             .set_cell("company_id", Cell::Id(f.company)),
     )
     .await;
-    let scraps = env.sudo(false).records("stock.scrap").unwrap();
+    tx.execute(
+        "INSERT INTO res_users (id,name,login,active,company_id) VALUES (7,'Clerk','clerk',true,$1)",
+        &[&f.company],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "INSERT INTO res_company_users_rel (user_id,cid) VALUES (7,$1)",
+        &[&f.company],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let mut tx = f.h.begin_as(7).await.unwrap();
+    let scraps = f.env(&tx).records("stock.scrap").unwrap();
     let vals = || {
         RawVals::new()
             .set_cell("product_id", Cell::Id(f.p))
@@ -3791,6 +3805,16 @@ async fn scrap_validate_moves_exact_stock_to_scrap_location() {
     let created = scraps
         .create(&mut tx, vec![vals().set_cell("state", text("draft"))])
         .await
+        .unwrap();
+    let created = created.ids();
+    tx.commit().await.unwrap();
+
+    let mut tx = f.h.begin().await.unwrap();
+    let created = f
+        .env(&tx)
+        .records("stock.scrap")
+        .unwrap()
+        .browse(created)
         .unwrap();
     created
         .call::<(), ()>(&mut tx, "action_validate", ())
