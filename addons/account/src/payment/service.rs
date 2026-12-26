@@ -176,8 +176,9 @@ pub(super) async fn require_draft_batches(
     Ok(())
 }
 
-/// Refuses changing `batch_payment_id` on reconciled, cancelled or rejected payments, and refuses
-/// attaching to or detaching from a batch payment that has already been sent or reconciled.
+/// Refuses changing `batch_payment_id` on cancelled or rejected payments, on payments the bank
+/// has carried out, and on members of a batch payment that has already been sent or reconciled.
+/// A payment that only settled its invoices still waits for the bank and may join a batch.
 pub(super) async fn refuse_batch_change(
     tx: &mut Transaction,
     env: &Env,
@@ -188,7 +189,9 @@ pub(super) async fn refuse_batch_change(
     let rows = tx
         .query(
             "SELECT COALESCE(p.name, 'Draft Payment'), p.state::text, \
-                    b.name::text, b.state::text, b.id::int8 \
+                    b.name::text, b.state::text, b.id::int8, \
+                    COALESCE(p.is_matched, false), \
+                    EXISTS (SELECT FROM account_bank_batch_item i WHERE i.payment_id = p.id) \
              FROM account_payment p \
              LEFT JOIN account_batch_payment b ON b.id = p.batch_payment_id \
              WHERE p.id = ANY($1::int8[]) \
@@ -200,14 +203,15 @@ pub(super) async fn refuse_batch_change(
     for row in &rows {
         let name: String = row.try_get(0).map_err(db)?;
         let state: String = row.try_get(1).map_err(db)?;
-        if matches!(state.as_str(), "reconciled" | "canceled" | "rejected") {
-            let label = if state == "canceled" {
-                "cancelled"
-            } else {
-                state.as_str()
-            };
+        let label = match state.as_str() {
+            "canceled" => Some("cancelled"),
+            "rejected" => Some("rejected"),
+            "reconciled" if row.try_get(5).map_err(db)? => Some("matched with the bank already"),
+            _ => None,
+        };
+        if let Some(label) = label {
             return Err(Error::user(format!(
-                "Payment {name} is {label}: batch_payment_id cannot be changed."
+                "Payment {name} is {label}: its batch payment cannot be changed."
             )));
         }
         if let Some(id) = row.try_get::<_, Option<i64>>(4).map_err(db)? {
@@ -219,6 +223,11 @@ pub(super) async fn refuse_batch_change(
             let bname = existing_batch_name.as_deref().unwrap_or("Batch");
             return Err(Error::user(format!(
                 "Payment {name} belongs to finalized batch payment {bname} and cannot be reassigned."
+            )));
+        }
+        if row.try_get(6).map_err(db)? {
+            return Err(Error::user(format!(
+                "Payment {name} has its own bank transaction. Reconcile that transaction again instead of adding the payment to a batch."
             )));
         }
     }

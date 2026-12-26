@@ -68,7 +68,8 @@
                      domain="[('journal_id', '=', journal_id), ('payment_type', '=', payment_type)]"
                      context="{'hide_payment_journal_id': 1}"
                      options="{'no_open': True}"/>
-              <field name="batch_payment_id" readonly="state not in ('draft', 'paid')"/>
+              <field name="batch_payment_id" readonly="state in ('canceled', 'rejected') or (state == 'reconciled' and is_matched)"
+                     domain="[('state', '=', 'draft'), ('journal_id', '=', journal_id), ('batch_type', '=', payment_type)]"/>
               <field name="company_id" readonly="1"/>
               <field name="move_id" readonly="1" invisible="not move_id"/>
               <field name="original_payment_evidence" string="Original payment evidence" readonly="1" invisible="not original_payment_evidence"/>

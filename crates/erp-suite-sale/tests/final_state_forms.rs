@@ -290,7 +290,8 @@ fn payment_fixed() -> &'static [&'static str] {
     })
 }
 
-/// Fields of a payment refused once reconciled, cancelled, or rejected (batch membership frozen too).
+/// Fields of a payment refused once the bank carried it out, or once cancelled or rejected (batch
+/// membership frozen too).
 fn payment_final_fixed() -> &'static [&'static str] {
     static FIXED: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     FIXED.get_or_init(|| {
@@ -298,6 +299,25 @@ fn payment_final_fixed() -> &'static [&'static str] {
         fixed.push("batch_payment_id");
         fixed
     })
+}
+
+fn payment_form(matched: bool, reconciled: &'static [&'static str]) -> Guarded {
+    Guarded {
+        model: "account.payment",
+        view: None,
+        status: "state",
+        names: vec![
+            ("move_id", ExprValue::Bool(false)),
+            ("original_payment_evidence", ExprValue::Bool(false)),
+            ("is_matched", ExprValue::Bool(matched)),
+        ],
+        states: vec![
+            ("paid", Rule::Deny(payment_fixed())),
+            ("reconciled", Rule::Deny(reconciled)),
+            ("canceled", Rule::Deny(payment_final_fixed())),
+            ("rejected", Rule::Deny(payment_final_fixed())),
+        ],
+    }
 }
 
 fn guarded() -> Vec<Guarded> {
@@ -376,18 +396,9 @@ fn guarded() -> Vec<Guarded> {
             names: vec![],
             states: vec![("posted", item), ("cancel", item)],
         },
-        Guarded {
-            model: "account.payment",
-            view: None,
-            status: "state",
-            names: vec![("move_id", no()), ("original_payment_evidence", no())],
-            states: vec![
-                ("paid", Rule::Deny(payment_fixed())),
-                ("reconciled", Rule::Deny(payment_final_fixed())),
-                ("canceled", Rule::Deny(payment_final_fixed())),
-                ("rejected", Rule::Deny(payment_final_fixed())),
-            ],
-        },
+        // A payment that settled its invoices can still join a batch until the bank carried it out.
+        payment_form(false, payment_fixed()),
+        payment_form(true, payment_final_fixed()),
     ];
     // Ordinary invoice lines and vendor bill lines with recorded native dimensions use
     // different editors. Both must keep their allocation read-only after posting.

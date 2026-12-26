@@ -37,6 +37,8 @@ outstanding accounts there as on a fresh install (the step fails by name when th
 | Reconciled | its liquidity item is settled, or it is matched with invoices (or bills) that are all paid and its outstanding account is not a bank or cash account; or `action_validate` | unchanged |
 | Cancelled | `action_cancel` on a draft | none |
 
+A reconciled payment can join or leave a draft batch until `is_matched` is true, that is until the bank carried it out.
+
 `state`, `name`, `move_id`, the reconciliation flags, the outstanding account and `is_sent` are written by these
 actions only: a value given to `create` or `write`, or a `default_*` context key, is refused by name (a new payment may
 say `state = "draft"`). `action_post` never books a payment that already has an entry. The reference resets a confirmed
