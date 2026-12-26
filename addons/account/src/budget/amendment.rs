@@ -679,6 +679,13 @@ impl AccountBudgetAmendment {
                         "UPDATE account_budget_reservation SET matched_budget_line_id=COALESCE(matched_budget_line_id,budget_line_id), budget_line_id=$2, write_uid=$3, write_date=now() AT TIME ZONE 'UTC' WHERE budget_line_id=$1 AND open_amount>0",
                         &[&bl_id, &new_bl_id, &uid],
                     ).await?;
+                    for ledger in ["account.budget.commitment", "account.budget.reservation"] {
+                        tx.invalidate_model(
+                            ledger,
+                            Some(&["budget_line_id", "matched_budget_line_id"]),
+                        )
+                        .await?;
+                    }
                     touched.push(new_bl_id);
                 }
                 other => {
