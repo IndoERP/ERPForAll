@@ -488,7 +488,7 @@ impl TaxRates {
             Ok(increment.quantize(exact, erp_addon_base::money::CURRENCY_ROUNDING_MODE)?)
         };
         let mut groups = BTreeMap::<Position, Vec<&mut Amounts>>::new();
-        for ((rep, _, _), item) in &mut document.items {
+        for ((rep, ..), item) in &mut document.items {
             if let Some(position) = self.positions.get(rep) {
                 groups.entry(*position).or_default().push(item);
             }

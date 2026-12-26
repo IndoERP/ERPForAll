@@ -259,3 +259,168 @@ async fn later_costs() {
     assert!(error.message().contains("left to depreciate"), "{error}");
     tx.rollback().await.unwrap();
 }
+
+#[test]
+fn tax_that_nobody_gives_back_is_cost_of_the_project() {
+    big_stack(taxed_bill);
+}
+
+async fn taxed_bill() {
+    let fx = installed().await;
+    let company = fx.company;
+    let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+    let l = ledger_accounts(&mut tx, company).await;
+    let b = books(&mut tx, company).await;
+    let building = category(&mut tx, company, &l, "CLS-BLDG", "normal").await;
+    let input_tax = account(&mut tx, company, "115000", "asset_current").await;
+    let country = xml_id(&mut tx, "base", "fr").await;
+    let group = model(&tx, company, "account.tax.group")
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", text("VAT"))
+                    .set_cell("country_id", Cell::Id(country)),
+            ],
+        )
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    let mut taxes = Vec::new();
+    for (name, on) in [("Not recoverable", None), ("Recoverable", Some(input_tax))] {
+        let tax = model(&tx, company, "account.tax")
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("name", text(name))
+                        .set_cell("type_tax_use", text("purchase"))
+                        .set_cell("amount", Cell::Decimal(num("11")))
+                        .set_cell("country_id", Cell::Id(country))
+                        .set_cell("tax_group_id", Cell::Id(group)),
+                ],
+            )
+            .await
+            .unwrap();
+        if let Some(on) = on {
+            let shares = tax
+                .related(&mut tx, "repartition_line_ids")
+                .await
+                .unwrap()
+                .filtered_domain(
+                    &mut tx,
+                    &Domain::condition("repartition_type", Operator::Eq, "tax").unwrap(),
+                )
+                .await
+                .unwrap();
+            shares
+                .write(&mut tx, RawVals::new().set_cell("account_id", Cell::Id(on)))
+                .await
+                .unwrap();
+        }
+        taxes.push(tax.int().unwrap());
+    }
+    let (hall, _) = project(&mut tx, company, &l, "New hall", building).await;
+    let (yard, _) = project(&mut tx, company, &l, "Yard", building).await;
+    let (hall_id, yard_id) = (hall.int().unwrap(), yard.int().unwrap());
+
+    // both taxes on the first item, the one that stays on the second and on an ordinary expense
+    let item = |project: Option<i64>, taxes: &[i64], price: &str| {
+        Command::create(
+            RawVals::new()
+                .set_cell("name", text("Construction"))
+                .set_cell("quantity", Cell::Decimal(num("1")))
+                .set_cell("price_unit", Cell::Decimal(num(price)))
+                .set_cell("account_id", Cell::Id(project.map_or(b.expense, |_| l.cip)))
+                .set_cell("asset_id", project.map_or(Cell::Null, Cell::Id))
+                .set_commands(
+                    "tax_ids",
+                    vec![Command::Set(taxes.iter().map(|id| rec(*id)).collect())],
+                ),
+        )
+    };
+    let bill = moves(&tx, company)
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("move_type", text("in_invoice"))
+                    .set_cell("partner_id", Cell::Id(b.vendor))
+                    .set_cell("invoice_date", Cell::Date(d(2024, 3, 10)))
+                    .set_cell("date", Cell::Date(d(2024, 3, 10)))
+                    .set_commands(
+                        "invoice_line_ids",
+                        vec![
+                            item(Some(hall_id), &taxes, "100"),
+                            item(None, &taxes[..1], "200"),
+                            item(None, &taxes[..1], "400"),
+                        ],
+                    ),
+            ],
+        )
+        .await
+        .unwrap();
+    // the project of an item can change while the bill is a draft
+    let second = bill
+        .related(&mut tx, "invoice_line_ids")
+        .await
+        .unwrap()
+        .filtered_domain(
+            &mut tx,
+            &Domain::condition("price_unit", Operator::Eq, num("200")).unwrap(),
+        )
+        .await
+        .unwrap();
+    second
+        .write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("account_id", Cell::Id(l.cip))
+                .set_cell("asset_id", Cell::Id(yard_id)),
+        )
+        .await
+        .unwrap();
+    bill.call::<(), ()>(&mut tx, "action_post", ())
+        .await
+        .unwrap();
+
+    let under_construction = |cost: &str| ("cip".to_owned(), num(cost), num(cost));
+    assert_eq!(cost(&mut tx, &hall).await, under_construction("111"));
+    assert_eq!(cost(&mut tx, &yard).await, under_construction("222"));
+    assert_eq!(balance_of(&mut tx, l.cip).await, num("333"));
+    assert_eq!(balance_of(&mut tx, input_tax).await, num("11"));
+    assert_eq!(balance_of(&mut tx, b.expense).await, num("444"));
+
+    // nothing stays behind on the account of the projects
+    settled(&mut tx, company, &hall, d(2024, 4, 1)).await;
+    assert_eq!(balance_of(&mut tx, l.cip).await, num("222"));
+    let asset = created(&mut tx, company, &hall).await;
+    assert_eq!(decimal(&asset, &mut tx, "original_value").await, num("111"));
+
+    // the credit note takes the tax back with the cost
+    let credit = model(&tx, company, "account.move.reversal")
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("move_id", Cell::Id(bill.int().unwrap()))
+                    .set_cell("refund_method", text("cancel"))
+                    .set_cell("date", Cell::Date(d(2024, 4, 5))),
+            ],
+        )
+        .await
+        .unwrap();
+    credit
+        .call::<_, Value>(&mut tx, "reverse_moves", ())
+        .await
+        .unwrap();
+    let zero = Decimal::ZERO;
+    assert_eq!(cost(&mut tx, &yard).await, ("cip".to_owned(), zero, zero));
+    assert_eq!(
+        cost(&mut tx, &hall).await,
+        ("cip".to_owned(), zero, num("-111"))
+    );
+    assert_eq!(balance_of(&mut tx, l.cip).await, num("-111"));
+    tx.rollback().await.unwrap();
+}
