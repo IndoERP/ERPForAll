@@ -517,7 +517,8 @@ impl SaleLoyaltyCouponWizard {
                 let company_id = head.company;
                 let today = env.context_today()?;
 
-                // An active coupon first, then the promo code of a rule.
+                // An active coupon first, then the promo code of a rule. A coupon that this order
+                // used up is found too, so that a second try says what happened.
                 let coupons = tx
                     .query(
                         "SELECT c.program_id::int8, p.date_from, p.date_to, c.id::int8, \
@@ -525,9 +526,11 @@ impl SaleLoyaltyCouponWizard {
                          FROM loyalty_card c \
                          JOIN loyalty_program p ON p.id = c.program_id \
                          WHERE lower(c.code) = lower($1) AND p.active = true \
-                           AND p.company_id = $2 AND c.active = true \
-                         ORDER BY c.id LIMIT 1 FOR UPDATE OF c",
-                        &[&code_owned, &company_id],
+                           AND p.company_id = $2 AND (c.active = true OR EXISTS ( \
+                               SELECT 1 FROM sale_order_line l WHERE l.order_id = $3 \
+                                 AND l.loyalty_card_id = c.id AND l.product_uom_qty <> 0)) \
+                         ORDER BY (c.active IS TRUE) DESC, c.id LIMIT 1 FOR UPDATE OF c",
+                        &[&code_owned, &company_id, &order_id],
                     )
                     .await?;
                 let (found, card) = match coupons.into_iter().next() {
@@ -577,6 +580,20 @@ impl SaleLoyaltyCouponWizard {
                     return Err(Error::user(format!("This promotion ended on {ends}.")));
                 }
                 let card_id = card.map(|(id, _)| id);
+                let applied = tx
+                    .query(
+                        "SELECT 1 FROM sale_order_line WHERE order_id = $1 \
+                           AND loyalty_program_id = $2 \
+                           AND loyalty_card_id IS NOT DISTINCT FROM $3::int8 \
+                           AND product_uom_qty <> 0 LIMIT 1",
+                        &[&order_id, &program_id, &card_id],
+                    )
+                    .await?;
+                if !applied.is_empty() {
+                    return Err(Error::user(
+                        "This promotion is already on the quotation. Delete its discount line to apply it again.",
+                    ));
+                }
                 if let Some(why) =
                     unmet(tx, &env, &head, order_id, program_id, card_id, &code_owned).await?
                 {
@@ -633,7 +650,16 @@ impl SaleLoyaltyCouponWizard {
                         crate::discount::discount_line(order_id, &name, uom_id, *part, taxes)
                     })
                     .collect::<Vec<_>>();
-                env.records("sale.order.line")?.create(tx, lines).await?;
+                let lines = env.records("sale.order.line")?.create(tx, lines).await?;
+                let mut link = RawVals::new()
+                    .set_cell("loyalty_program_id", Cell::Id(program_id))
+                    .set_cell("loyalty_code", Cell::Str(code_owned.as_str().into()));
+                if let Some((cid, _)) = card {
+                    link.insert("loyalty_card_id".into(), Cell::Id(cid));
+                    link.insert("loyalty_points".into(), Cell::Decimal(req_pts));
+                }
+                lines.write_base(tx, link).await?;
+
                 if let Some((cid, pts)) = card {
                     let new_pts = pts
                         .checked_sub(req_pts)
@@ -668,7 +694,8 @@ impl SaleLoyaltyCouponWizard {
 }
 
 /// Why the goods or the customer of `order` do not earn `code`, if so. The minimum is that of the
-/// rule with the promo code, or of any rule of a coupon's program.
+/// rule with the promo code, or of any rule of a coupon's program. Coupon lines do not count: an
+/// order keeps the minimum it had before its coupon.
 async fn unmet(
     tx: &mut Transaction,
     env: &Env,
@@ -703,7 +730,7 @@ async fn unmet(
     let untaxed: Decimal = tx
         .query(
             "SELECT COALESCE(SUM(price_subtotal), 0) FROM sale_order_line \
-             WHERE order_id = $1",
+             WHERE order_id = $1 AND loyalty_code IS NULL",
             &[&order],
         )
         .await?
@@ -748,7 +775,7 @@ async fn unmet(
             )
         } else if untaxed < amount {
             format!(
-                "The minimum purchase for '{code}' is {}; this order has {} before taxes.",
+                "The minimum purchase for '{code}' is {}; this order has {} before taxes and coupons.",
                 amount.normalize(),
                 untaxed.normalize()
             )
@@ -758,6 +785,104 @@ async fn unmet(
         first.get_or_insert(why);
     }
     Ok(first)
+}
+
+/// The lines of `orders` whose discount came from a coupon or card.
+pub(crate) async fn card_lines(tx: &mut Transaction, orders: &Records) -> Result<Records> {
+    orders
+        .env()
+        .records("sale.order.line")?
+        .search(
+            tx,
+            &Domain::and([
+                Domain::condition("order_id", Operator::In, orders.ids())?,
+                Domain::condition("loyalty_card_id", Operator::Ne, false)?,
+            ]),
+        )
+        .await
+}
+
+/// Takes the coupons off cancelled `orders` that are quotations again: the cancellation gave their
+/// points back, and they may be on another order by now. A line on a cancelled invoice cannot be
+/// deleted, so its quantity becomes 0.
+pub(crate) async fn drop_cards(tx: &mut Transaction, orders: &Records) -> Result<()> {
+    let lines = card_lines(tx, orders).await?;
+    let billed = tx
+        .query(
+            "SELECT DISTINCT sale_line_id::int8 FROM sale_invoice_item WHERE sale_line_id = ANY($1)",
+            &[&lines.ids()],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get(0).map_err(db))
+        .collect::<Result<Vec<i64>>>()?;
+    let billed = lines.browse(billed)?;
+    lines.difference(&billed)?.unlink(tx).await?;
+    if billed.is_empty() {
+        return Ok(());
+    }
+    billed
+        .write(
+            tx,
+            RawVals::new().set_cell("product_uom_qty", Cell::Decimal(Decimal::ZERO)),
+        )
+        .await
+}
+
+/// Gives the points that `lines` took back to their cards, once: the discount leaves its order.
+/// Goods with several taxes have several lines for one coupon; the points come back with the last
+/// of them. The caller has checked the right to change the lines.
+pub(crate) async fn release(tx: &mut Transaction, lines: &Records) -> Result<()> {
+    tx.flush().await?;
+    let (env, ids) = (lines.env(), lines.ids());
+    let orders = tx
+        .query(
+            "SELECT DISTINCT order_id::int8 FROM sale_order_line \
+             WHERE id = ANY($1) AND loyalty_points > 0",
+            &[&ids],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get(0).map_err(db))
+        .collect::<Result<Vec<i64>>>()?;
+    if orders.is_empty() {
+        return Ok(());
+    }
+    env.records("sale.order")?
+        .browse(orders)?
+        .lock_for_update(tx, true)
+        .await?;
+    // a card archived by hand, with points left, stays archived
+    let cards = tx
+        .query(
+            "UPDATE loyalty_card c SET points = COALESCE(c.points, 0) + back.points, \
+                    active = COALESCE(c.active, false) OR COALESCE(c.points, 0) = 0, \
+                    write_uid = $2, write_date = now() AT TIME ZONE 'UTC' \
+             FROM (SELECT card, SUM(points) AS points FROM ( \
+                       SELECT l.loyalty_card_id AS card, MAX(l.loyalty_points) AS points \
+                       FROM sale_order_line l \
+                       WHERE l.id = ANY($1) AND l.loyalty_points > 0 AND NOT EXISTS ( \
+                           SELECT 1 FROM sale_order_line o WHERE o.order_id = l.order_id \
+                             AND o.loyalty_card_id = l.loyalty_card_id \
+                             AND o.loyalty_points > 0 AND o.id <> ALL($1)) \
+                       GROUP BY l.order_id, l.loyalty_card_id) coupon GROUP BY card) back \
+             WHERE c.id = back.card RETURNING c.id::int8",
+            &[&ids, &env.uid()],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get(0).map_err(db))
+        .collect::<Result<Vec<i64>>>()?;
+    tx.execute(
+        "UPDATE sale_order_line SET loyalty_points = 0 WHERE id = ANY($1) AND loyalty_points > 0",
+        &[&ids],
+    )
+    .await?;
+    let cards = env.records("loyalty.card")?.browse(cards)?;
+    tx.invalidate_records(&cards, Some(&["points", "active"]))
+        .await?;
+    tx.invalidate_records(lines, Some(&["loyalty_points"]))
+        .await
 }
 
 #[methods(SaleOrder, addon = "sale")]

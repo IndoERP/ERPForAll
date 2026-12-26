@@ -1445,7 +1445,8 @@ impl SaleOrder {
         crate::amounts::resync_orders(tx, this.env(), &ids).await
     }
 
-    /// Only a draft quotation or a cancelled order can be deleted.
+    /// Only a draft quotation or a cancelled order can be deleted. The database deletes its lines
+    /// with it, so their coupons get their points back here.
     #[method(override)]
     async fn unlink(this: &RecordSet<SaleOrder>, tx: &mut Transaction, sup: Super) -> Result<()> {
         let refused: Vec<String> = headers(tx, this.as_records())
@@ -1460,6 +1461,11 @@ impl SaleOrder {
                 refused.join(", ")
             )));
         }
+        this.as_records()
+            .check_access(tx, Operation::Unlink)
+            .await?;
+        let coupons = crate::loyalty::card_lines(tx, this.as_records()).await?;
+        crate::loyalty::release(tx, &coupons).await?;
         sup.call(tx, this.as_records(), ()).await
     }
 }

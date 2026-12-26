@@ -380,7 +380,9 @@ impl SaleOrder {
                 "Only a sent quotation or a cancelled order can be set back to draft: {refused}."
             )));
         }
-        records.write_base(tx, state("draft")).await
+        let cancelled = browse(records, &orders, |order| order.state == "cancel");
+        records.write_base(tx, state("draft")).await?;
+        crate::loyalty::drop_cards(tx, &cancelled).await
     }
 
     /// Locks confirmed orders; Sales administrators only.
@@ -439,6 +441,8 @@ impl SaleOrder {
         })
         .map(|refused| format!("Only a draft or sent quotation can be confirmed: {refused}.")))
     }
+        crate::loyalty::confirmation_refusal(tx, this.as_records()).await
+    }
 
     /// The values a confirmation writes: the state and the confirmation time.
     /// An override adds its own through field handles and keeps
@@ -474,7 +478,8 @@ impl SaleOrder {
     }
 
     /// Posted goods documents prevent cancellation. Advances require a disposition,
-    /// otherwise its draft invoices and credit notes are cancelled and the state becomes `cancel`.
+    /// otherwise its draft invoices and credit notes are cancelled, its coupons get their points
+    /// back and the state becomes `cancel`.
     /// Stricter than the reference, which cancels the order and leaves the posted invoice: what
     /// was invoiced stays recorded on the order. The write right on the orders comes first: the
     /// refusal describes their invoices, and names one only when the caller may read it.
@@ -518,6 +523,8 @@ impl SaleOrder {
                 let order = records.browse([id])?;
                 crate::downpayment::POLICY.cancel(tx, &order).await?;
             }
+            let coupons = crate::loyalty::card_lines(tx, records).await?;
+            crate::loyalty::release(tx, &coupons).await?;
             records.write_base(tx, state("cancel")).await
         })
         .await
