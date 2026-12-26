@@ -49,7 +49,7 @@ ERPForAll provides a built-in **Import / Export** menu on list views so teams ca
 
 1. Map and test a sample file in **Import records**. Open **Batch monitor**, name the mapping and click **Save current mapping**. Choose a new name if the columns, delimiter, decimal separator or worksheet change. A mapping saved without a decimal separator refuses numbers such as `1.500`, which can be read in two ways; save a new mapping for such files.
 2. Select the saved mapping and up to 200 CSV or Excel files (10 MiB each). Choose **Queue files**. Each file runs independently. Refresh to check progress after a connection interruption.
-3. Expand **Attempts** to inspect the history. Correct rejected files without renaming them, select them again and choose **Retry failed files only**. The monitor skips successful files even if you select them again. Use a new name only for genuinely new business data.
+3. Expand **Attempts** to inspect the history. A successful file can carry a note there: when a name in a row belongs to several records, the import uses the first match, and the note gives the number of such records with the row and column of the first. Check them, or map the External ID instead of the name. Correct rejected files without renaming them, select them again and choose **Retry failed files only**. The monitor skips successful files even if you select them again. Use a new name only for genuinely new business data.
 
 The monitor shows your 200 most recent files for the current model and company. A logical file is identified by company, model, source, mapping profile and file name. Successful content cannot be replaced in place. A failed attempt can be replaced explicitly and remains in the history.
 

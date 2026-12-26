@@ -184,15 +184,32 @@ const REJECTED_WITHOUT_DECIMAL: &str = "Check required values, types and referen
 
 /// Only the loader's physical row and a mapped technical field can enter the receipt.
 /// Free-form messages and even their optional details can contain customer data.
-fn diagnosis(reply: &Json, fields: &[Option<String>], text: &str) -> Json {
-    let message = reply["messages"]
-        .as_array()
-        .and_then(|messages| messages.iter().find(|m| m["type"] == "error"));
+fn diagnosis(message: Option<&Json>, fields: &[Option<String>], text: &str) -> Json {
     let row = message.and_then(|m| m["file_rows"]["from"].as_u64());
-    let field = message
-        .and_then(|m| m["field"].as_str())
-        .filter(|f| fields.iter().flatten().any(|v| v == f));
+    // a column `partner_id/id` is reported by its field `partner_id`
+    let field = message.and_then(|m| m["field"].as_str()).filter(|f| {
+        let mut mapped = fields.iter().flatten();
+        mapped.any(|v| v.split('/').next() == Some(*f))
+    });
     json!({"error":text,"row":row,"field":field})
+}
+
+fn messages<'a>(reply: &'a Json, kind: &'a str) -> impl Iterator<Item = &'a Json> {
+    let all = reply["messages"].as_array().into_iter().flatten();
+    all.filter(move |m| m["type"] == kind)
+}
+
+/// The only warning of an import that succeeds: a name that several records have.
+fn repeated_names(reply: &Json, fields: &[Option<String>]) -> Option<Json> {
+    let rows: HashSet<_> = messages(reply, "warning")
+        .map(|m| m["file_rows"]["from"].as_u64())
+        .collect();
+    let text = match rows.len() {
+        0 => return None,
+        1 => "1 record refers to a name that several records have. The first match was used. Check it.".to_owned(),
+        n => format!("{n} records refer to a name that several records have. The first match was used. Check them."),
+    };
+    Some(diagnosis(messages(reply, "warning").next(), fields, &text))
 }
 
 async fn process(tx: &mut Transaction, id: i64, job: i64) -> Result<()> {
@@ -236,20 +253,26 @@ async fn process(tx: &mut Transaction, id: i64, job: i64) -> Result<()> {
         .clone()
         .ok_or_else(|| Error::invariant("Missing saved import mapping."))?;
     let mut failure = None;
+    let mut notice = None;
     let result = tx
         .savepoint(async |tx| {
             authorize(tx, &env, model).await?;
             let data = Bytes::from(row.get::<_, Vec<u8>>(2));
             let reply = upload(tx, ImportMode::Import, options, data, Some(&header)).await?;
             let Some(ids) = reply["ids"].as_array() else {
-                failure = Some(diagnosis(&reply, &fields, rejected));
+                failure = Some(diagnosis(
+                    messages(&reply, "error").next(),
+                    &fields,
+                    rejected,
+                ));
                 return Err(Error::validation("Import rejected."));
             };
+            notice = repeated_names(&reply, &fields);
             i32::try_from(ids.len()).map_err(|_| Error::invariant("Import count overflow."))
         })
         .await;
     let (state, count, detail) = match result {
-        Ok(count) => ("successful", count, json!({})),
+        Ok(count) => ("successful", count, notice.unwrap_or_else(|| json!({}))),
         Err(error) => {
             let hint = match error.kind() {
                 ErrorKind::Access | ErrorKind::AccessDenied => {

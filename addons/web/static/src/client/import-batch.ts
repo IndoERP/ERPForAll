@@ -68,7 +68,7 @@ export function importBatch(options: { rpc: RpcClient; csrf: string; model: stri
       for (const attempt of item.attempts) history.append(el("p", [attempt.state, attempt.started_at, attempt.finished_at,
         attempt.row !== null && "Row " + attempt.row, attempt.field, attempt.error].filter(Boolean).join(" · ")));
       const last = item.attempts.at(-1);
-      if (last?.state === "failed") history.open = true;
+      if (last?.state === "failed" || last?.error) history.open = true;
       row.insertCell().append(history);
     }
     profiles.replaceChildren(...data.profiles.map(profile => new Option(profile.name, profile.name)));
