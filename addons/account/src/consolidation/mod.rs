@@ -16,6 +16,25 @@ pub(crate) fn db(err: impl std::fmt::Display) -> Error {
 
 pub(crate) use crate::moves::post::strip_default_context;
 
+/// SQL for the group company that a contact stands for, or NULL. `partner` is the expression of the
+/// contact's id. The link on the contact comes first, then the company whose own contact it is. A
+/// contact person or address without either stands for the company that it belongs to.
+pub fn partner_company_sql(partner: &str) -> String {
+    let own = |alias: &str| {
+        format!(
+            "{alias}.trading_partner_company_id, \
+             (SELECT c.id FROM res_company c WHERE c.partner_id = {alias}.id ORDER BY c.id LIMIT 1)"
+        )
+    };
+    format!(
+        "(SELECT COALESCE({}, {}) FROM res_partner contact \
+          LEFT JOIN res_partner firm ON firm.id = contact.commercial_partner_id \
+          WHERE contact.id = {partner})",
+        own("contact"),
+        own("firm")
+    )
+}
+
 /// Ensures the caller is authorized for every legal entity (company) in `group_id`.
 pub(crate) async fn ensure_group_company_access(
     tx: &mut Transaction,
