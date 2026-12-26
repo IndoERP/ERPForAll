@@ -128,6 +128,49 @@ fn managed(env: &Env, vals: &RawVals, creating: bool) -> Result<()> {
 }
 #[methods(Employee, addon = "hr_payroll")]
 impl Employee {
+    /// The linked user reads the employee's approved payslips, so linking another user to an
+    /// employee with payslips takes a role that may see pay. HR may always remove the link.
+    #[method(override)]
+    async fn write(
+        this: &RecordSet<Employee>,
+        tx: &mut Transaction,
+        vals: RawVals,
+        sup: Super,
+    ) -> Result<()> {
+        let env = this.env();
+        if let Some(user) = vals.get("user_id")
+            && *user != Cell::Null
+            && !env.su()
+            && !tx
+                .has_groups(
+                    env,
+                    "hr_payroll.group_payroll_user,hr.group_hr_compensation",
+                )
+                .await?
+        {
+            let system = env.sudo(true);
+            let mut relinked = Vec::new();
+            for employee in system.records("hr.employee")?.browse(this.ids())?.iter() {
+                if employee.cell(tx, "user_id").await? != *user {
+                    relinked.push(employee.int()?);
+                }
+            }
+            let paid = system
+                .records("hr.payslip")?
+                .search_count(
+                    tx,
+                    &Domain::condition("employee_id", Operator::In, relinked)?,
+                    Some(1),
+                )
+                .await?;
+            if paid > 0 {
+                return Err(Error::access(
+                    "This employee has payslips, and the linked user can read them. Ask a Payroll Officer or a member of the Compensation group to change the Related User.",
+                ));
+            }
+        }
+        sup.call(tx, this.as_records(), (vals,)).await
+    }
     #[method]
     #[rpc(effect=read)]
     async fn action_open_payslips(

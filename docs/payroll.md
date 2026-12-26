@@ -1,6 +1,6 @@
 # Payroll
 
-Open **Employees → Payroll** to configure a salary structure and assign it to employment contracts. A Payroll Officer prepares batches and inputs. A Payroll Manager maintains rules and approves calculated pay. Assign the separate Payroll Accountant role to the people who map accounts, post payroll journals and prepare bank files. Employees can read their own approved slips under **My Payslips**.
+Open **Employees → Payroll** to configure a salary structure and assign it to employment contracts. A Payroll Officer prepares batches and inputs. A Payroll Manager maintains rules and approves calculated pay. Assign the separate Payroll Accountant role to the people who map accounts, post payroll journals and prepare bank files. Employees can read their own approved slips under **My Payslips**: the slips of the employee record that names them as **Related User**. Once an employee has payslips, only a Payroll Officer or a member of **Compensation** can put another user there. HR can still remove the link, and every change is in the employee's history.
 
 A system administrator has no payroll role unless one is assigned on the user. Before version 1.2 every administrator was a Payroll Manager; the upgrade to 1.2 withdraws that. Give the Payroll Manager role to the people who approve pay before or right after that upgrade, or rules and approvals have nobody to act on them. While access protection is off, an administrator can assign payroll roles to any user, including themself.
 

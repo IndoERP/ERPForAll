@@ -80,6 +80,55 @@ async fn principal(auth: &Auth, login: &str, password: &str) -> erp_orm::Princip
     principal
 }
 
+/// The linked user reads the employee's payslips: a person who may not see pay cannot link
+/// anybody to an employee with payslips. Removing the link needs no payroll role.
+async fn verify_linked_user(
+    service: &RpcService,
+    outsiders: [&erp_orm::Principal; 2],
+    officer: &erp_orm::Principal,
+    employee: i64,
+    owner: i64,
+) {
+    let link = async |who: &erp_orm::Principal, user: Value| {
+        call(
+            service,
+            who,
+            "hr.employee",
+            "write",
+            &json!({"ids":[employee],"vals":{"user_id":user}}),
+        )
+        .await
+    };
+    for person in outsiders {
+        // the same user again is not a change
+        let (status, reply) = link(person, json!(owner)).await;
+        assert_eq!(status, 200, "{reply}");
+        for removed in [false, true] {
+            if removed {
+                let (status, reply) = link(person, json!(false)).await;
+                assert_eq!(status, 200, "{reply}");
+            }
+            let (status, reply) = link(person, json!(person.subject().get())).await;
+            assert_eq!(status, 403, "{reply}");
+            assert!(reply.to_string().contains("Payroll Officer"), "{reply}");
+            for model in ["hr.payslip", "hr.payslip.line"] {
+                let (status, rows) = call(
+                    service,
+                    person,
+                    model,
+                    "search_read",
+                    &json!({"domain":[],"fields":["name"]}),
+                )
+                .await;
+                assert_eq!(status, 200, "{rows}");
+                assert!(rows.as_array().unwrap().is_empty(), "{rows}");
+            }
+        }
+        let (status, reply) = link(officer, json!(owner)).await;
+        assert_eq!(status, 200, "{reply}");
+    }
+}
+
 async fn seed_company(
     tx: &mut Transaction,
     company: i64,
@@ -598,6 +647,8 @@ async fn check() {
         .begin_with(SUPERUSER_ID, Context::new().with_company_id(foreign))
         .await
         .unwrap();
+    // hired after the upgrade, so without the Compensation role
+    user(&mut tx, "new-hr-officer", "hr", "group_hr_user").await;
     // Even a payroll officer cannot read the published results of an unassigned company.
     seed_company(&mut tx, foreign, &first, &[("Foreign employee", None)]).await;
     let run = create(
@@ -773,6 +824,14 @@ async fn check() {
             assert_eq!(status, 403, "{res}");
         }
     }
+    let junior = principal(&auth, "new-hr-officer", &password).await;
+    let paid_employee: i64 = client
+        .query_one("SELECT id FROM hr_employee WHERE user_id=$1", &[&own])
+        .await
+        .unwrap()
+        .get(0);
+    let outsiders = [&administrator, &junior];
+    verify_linked_user(&service, outsiders, &officer, paid_employee, own).await;
     let mut tx = secured
         .begin_opts(erp_orm::BeginOptions::for_principal(officer.clone()))
         .await
@@ -816,6 +875,7 @@ async fn check() {
         .build()
         .unwrap();
     let service = RpcService::new(protected.clone(), Host, RpcConfig::default());
+    verify_linked_user(&service, outsiders, &officer, paid_employee, own).await;
     // Both sides of membership and a change to the group graph share the same guard.
     let manager_id: i64 = client.query_one(
         "SELECT res_id FROM ir_model_data WHERE module='hr_payroll' AND name='group_payroll_manager' AND model='res.groups'",

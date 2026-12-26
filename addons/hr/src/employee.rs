@@ -545,6 +545,7 @@ pub struct HrEmployee {
         comodel = "res.users",
         ondelete = "set null",
         index = true,
+        tracking = true,
         string = "Related User"
     )]
     pub user_id: Option<RecId>,
