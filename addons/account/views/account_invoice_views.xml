@@ -169,7 +169,8 @@
               <field name="partner_id" string="Customer" readonly="state != 'draft'" invisible="move_type not in ('out_invoice', 'out_refund', 'out_receipt')"/>
               <field name="partner_id" string="Vendor" readonly="state != 'draft'" invisible="move_type not in ('in_invoice', 'in_refund', 'in_receipt')"/>
               <field name="price_only_credit" readonly="1" invisible="not price_only_credit"/>
-              <field name="ref"/>
+              <field name="ref" string="Vendor Invoice Number" placeholder="Number printed on the vendor's invoice" invisible="move_type not in ('in_invoice', 'in_receipt')"/>
+              <field name="ref" invisible="move_type in ('in_invoice', 'in_receipt')"/>
               <field name="bank_partner_id" invisible="1"/>
               <field name="partner_bank_id" readonly="state != 'draft'" domain="[('partner_id.commercial_partner_id', '=', bank_partner_id)]"/>
             </group>

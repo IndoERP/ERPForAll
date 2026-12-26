@@ -70,7 +70,7 @@ When goods arrive at the receiving dock:
 
 1. On the confirmed Purchase Order with received quantities, click **Create Bill** (requires both Purchase and Accounting access rights).
 2. ERPForAll opens a draft Vendor Bill populated with the received quantities, agreed PO prices, purchase taxes, an automatic default **Bill Date**, and **Purchase Match** status (showing **Matched** when ordered, received, and billed quantities align under 3-Way Matching).
-3. Verify the vendor's **Bill Date** and invoice reference number, review line amounts against the physical supplier invoice, and click **Confirm** to post the bill (`BILL/...`).
+3. Enter the **Vendor Invoice Number** and the **Bill Date** printed on the vendor's invoice, review line amounts against the physical supplier invoice, and click **Confirm** to post the bill (`BILL/...`).
 4. Click **Register Payment** to settle the bill and move its status to **PAID**. Back on the PO, **Billed Qty** updates and status becomes **Fully Billed**.
 
 ![A Vendor Bill drafted from a Purchase Order verifies ordered, received, and billed quantities with Purchase Match: Matched.](../assets/user-manual/purchasing/vendor-bill-3way-match.webp)

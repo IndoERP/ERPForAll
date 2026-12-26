@@ -115,7 +115,10 @@ The posting service calls `invoice::post::check_postable(tx, env, move_ids)` and
 `invoice::post::before_post(tx, env, move_ids)`; both do nothing for plain journal entries.
 
 - `check_postable` refuses, in one error listing every problem: an invoice without customer or vendor, without a
-  product line, with a negative total, or a vendor document without its bill date.
+  product line, with a negative total, or a vendor document without its bill date. It also refuses a bill whose
+  vendor's invoice number (`ref`) is on another posted bill or purchase receipt of the same company and commercial
+  partner, compared without case and blanks. A cancelled bill or one that is credited in full does not count. The same
+  check runs when `ref` is written on a posted bill.
 - `before_post` gives customer documents without an invoice date today's date (in the user's timezone); vendor
   documents keep the date printed by the vendor.
 

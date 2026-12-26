@@ -240,7 +240,6 @@ pub(super) async fn draft_or_open(
         .set_cell("partner_id", order.cell(tx, "partner_id").await?)
         .set_cell("currency_id", order.cell(tx, "currency_id").await?)
         .set_cell("invoice_date", Cell::Date(bill_date))
-        .set_cell("ref", name.clone())
         .set_cell("invoice_origin", name)
         .set_commands("invoice_line_ids", items);
     if let term @ Cell::Id(_) = order.cell(tx, "payment_term_id").await? {
