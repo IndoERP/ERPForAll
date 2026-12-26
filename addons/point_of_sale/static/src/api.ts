@@ -424,10 +424,9 @@ export class PosApi {
 
   async listOrders(
     companyId: number,
-    options: { sessionId?: number; state?: "paid" | "refund" | "review"; query?: string; limit?: number } = {},
+    options: { state?: "paid" | "refund" | "review"; query?: string; limit?: number } = {},
   ): Promise<PosOrderSummary[]> {
     const domain: unknown[][] = [["company_id", "=", companyId]];
-    if (options.sessionId !== undefined) domain.push(["session_id", "=", options.sessionId]);
     if (options.state !== undefined) domain.push(["state", "=", options.state]);
     if (options.query && options.query.trim()) domain.push(["name", "ilike", options.query.trim()]);
     const raw = await this.rpc.call("pos.order", "search_read", {

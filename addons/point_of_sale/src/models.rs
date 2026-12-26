@@ -248,6 +248,23 @@ pub struct PosSession {
     pub closing_journal_id: Option<RecId>,
     #[field(one2many, comodel = "pos.order", inverse_name = "session_id")]
     pub order_ids: Vec<RecId>,
+    /// The receipts behind the shift's totals and closing entry: a late one counts here and not on
+    /// the shift that sold it.
+    #[field(
+        one2many,
+        comodel = "pos.order",
+        inverse_name = "settlement_session_id",
+        string = "Receipts of this shift"
+    )]
+    pub settled_order_ids: Vec<RecId>,
+    #[field(
+        one2many,
+        comodel = "pos.order",
+        inverse_name = "session_id",
+        domain = [("state", "=", "review")],
+        string = "Late receipts in review"
+    )]
+    pub review_order_ids: Vec<RecId>,
     #[field(one2many, comodel = "pos.cash.event", inverse_name = "session_id")]
     pub cash_events: Vec<RecId>,
     #[field(integer, default = 0)]

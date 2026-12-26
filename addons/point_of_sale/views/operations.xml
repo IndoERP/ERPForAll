@@ -136,7 +136,10 @@
           </group>
           <notebook>
             <page name="receipts" string="Receipts">
-              <field name="order_ids" readonly="1" nolabel="1" />
+              <field name="settled_order_ids" readonly="1" nolabel="1" />
+            </page>
+            <page name="late_receipts" string="Late receipts" invisible="not review_order_ids">
+              <field name="review_order_ids" readonly="1" nolabel="1" />
             </page>
             <page name="cash_movements" string="Cash movements">
               <field name="cash_events" readonly="1" nolabel="1" />
@@ -170,6 +173,7 @@
         <field name="name" />
         <field name="business_date" />
         <field name="session_id" />
+        <field name="settlement_session_id" optional="hide" />
         <field name="partner_id" />
         <field name="state" widget="badge" />
         <field name="total" />

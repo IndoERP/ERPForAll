@@ -6,13 +6,13 @@ pos_payment_method_manager,pos.payment.method manager,model_pos_payment_method,p
 pos_session_cashier,pos.session cashier,model_pos_session,point_of_sale.group_cashier,r,"[('cashier_id', '=', user.id)]"
 pos_session_returns,Customer Service receipt lookup,model_pos_session,point_of_sale.group_returns,r,
 pos_session_manager,pos.session manager,model_pos_session,point_of_sale.group_manager,cr,
-pos_order_cashier,pos.order cashier,model_pos_order,point_of_sale.group_cashier,r,"[('session_id.cashier_id', '=', user.id)]"
+pos_order_cashier,pos.order cashier,model_pos_order,point_of_sale.group_cashier,r,"['|', ('session_id.cashier_id', '=', user.id), ('settlement_session_id.cashier_id', '=', user.id)]"
 pos_order_returns,Customer Service receipt lookup,model_pos_order,point_of_sale.group_returns,r,
 pos_order_manager,pos.order manager,model_pos_order,point_of_sale.group_manager,r,
-pos_order_line_cashier,pos.order.line cashier,model_pos_order_line,point_of_sale.group_cashier,r,"[('order_id.session_id.cashier_id', '=', user.id)]"
+pos_order_line_cashier,pos.order.line cashier,model_pos_order_line,point_of_sale.group_cashier,r,"['|', ('order_id.session_id.cashier_id', '=', user.id), ('order_id.settlement_session_id.cashier_id', '=', user.id)]"
 pos_order_line_returns,Customer Service receipt lookup,model_pos_order_line,point_of_sale.group_returns,r,
 pos_order_line_manager,pos.order.line manager,model_pos_order_line,point_of_sale.group_manager,r,
-pos_payment_cashier,pos.payment cashier,model_pos_payment,point_of_sale.group_cashier,r,"[('order_id.session_id.cashier_id', '=', user.id)]"
+pos_payment_cashier,pos.payment cashier,model_pos_payment,point_of_sale.group_cashier,r,"['|', ('order_id.session_id.cashier_id', '=', user.id), ('order_id.settlement_session_id.cashier_id', '=', user.id)]"
 pos_payment_returns,Customer Service receipt lookup,model_pos_payment,point_of_sale.group_returns,r,
 pos_payment_manager,pos.payment manager,model_pos_payment,point_of_sale.group_manager,r,
 pos_cash_event_cashier,pos.cash.event cashier,model_pos_cash_event,point_of_sale.group_cashier,r,"[('session_id.cashier_id', '=', user.id)]"

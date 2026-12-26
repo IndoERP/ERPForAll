@@ -784,6 +784,14 @@ async fn scenario() {
         .unwrap()
         .browse([late["order_id"].as_i64().unwrap()])
         .unwrap();
+    let waiting = held
+        .related(&mut tx, "session_id")
+        .await
+        .unwrap()
+        .related(&mut tx, "review_order_ids")
+        .await
+        .unwrap();
+    assert_eq!(waiting.ids(), held.ids());
     for _ in 0..2 {
         assert_eq!(
             body(
@@ -804,7 +812,80 @@ async fn scenario() {
         received.cell(&mut tx, "sales").await.unwrap(),
         Cell::Decimal(total)
     );
+    // Each shift lists the receipts behind its own totals, so the late one counts once.
+    let sold_on = held.related(&mut tx, "session_id").await.unwrap();
+    assert!(
+        sold_on
+            .related(&mut tx, "review_order_ids")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for (shift, listed) in [(&sold_on, 2), (&received, 1)] {
+        let receipts = shift.related(&mut tx, "settled_order_ids").await.unwrap();
+        assert_eq!(receipts.len(), listed);
+        let mut net = Decimal::ZERO;
+        for receipt in receipts.iter() {
+            net += decimal(&receipt, &mut tx, "total").await;
+        }
+        assert_eq!(
+            net,
+            decimal(shift, &mut tx, "sales").await - decimal(shift, &mut tx, "refunds").await
+        );
+    }
     tx.commit().await.unwrap();
+    drop(tx);
+    // The cashier who counts the money of the late receipt sees it, not only the one who sold it.
+    let other = support::xid(&db, "point_of_sale", "demo_cashier_partner").await;
+    let cashier = support::xid(&db, "point_of_sale", "demo_cashier").await;
+    let group = support::xid(&db, "point_of_sale", "group_cashier").await;
+    let mut tx = support::membership_setup(&orm).await.unwrap();
+    tx.env()
+        .records("res.users")
+        .unwrap()
+        .browse([cashier])
+        .unwrap()
+        .write(
+            &mut tx,
+            erp_orm::RawVals::new().set_commands(
+                "group_ids",
+                [erp_orm::Command::set([
+                    erp_fields::RecId::from_real(group).unwrap()
+                ])],
+            ),
+        )
+        .await
+        .unwrap();
+    tx.execute(
+        "UPDATE pos_session SET cashier_id=$1 WHERE id=$2",
+        &[&other, &open],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let mut tx = application
+        .begin(erp_orm::UserId::new(cashier).unwrap())
+        .await
+        .unwrap();
+    let mine = tx
+        .env()
+        .records("pos.session")
+        .unwrap()
+        .browse([next])
+        .unwrap()
+        .related(&mut tx, "settled_order_ids")
+        .await
+        .unwrap();
+    assert_eq!(mine.ids(), [held.int().unwrap()]);
+    for part in ["line_ids", "payment_ids"] {
+        assert_eq!(
+            mine.related(&mut tx, part).await.unwrap().len(),
+            1,
+            "{part}"
+        );
+    }
+    tx.rollback().await.unwrap();
     drop(tx);
     let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
     let first = event_page(&mut tx, config, cursor, 2).await;
