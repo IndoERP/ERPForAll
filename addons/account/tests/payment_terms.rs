@@ -11,6 +11,8 @@ use erp_sdk::prelude::*;
 use erp_sdk::{Command, ErrorKind};
 use erp_testkit::Harness;
 
+#[path = "support/external_ids.rs"]
+mod external_ids;
 #[path = "support/onchange.rs"]
 mod onchange;
 #[path = "support/posting_groups.rs"]
@@ -24,6 +26,7 @@ async fn harness() -> Harness {
         &erp_addon_product::ADDON,
         &erp_addon_analytic::ADDON,
         &erp_addon_account::ADDON,
+        &external_ids::ADDON,
     ])
     .require_sql_objects([&erp_addon_account::reconcile::history_guard::MANIFEST])
     .schema_sync_options(erp_testkit::SchemaSyncOptions::inline().lifecycle(true))
@@ -689,6 +692,9 @@ async fn a_moved_item_date_reaches_the_posted_invoice() {
         (plain, "2026-11-30", 0, None, "2026-11-16"),
         (halved, "2026-12-16", 0, Some("2026-11-30"), "2026-12-16"),
         (halved, "2026-12-16", 0, Some("2027-01-04"), "2027-01-04"),
+        (halved, "2027-01-04", 0, None, "2026-12-16"),
+        // With no remaining item dates, a term invoice still has a term deadline.
+        (halved, "2026-12-16", 1, None, "2026-12-16"),
     ] {
         let entry = created.browse([invoice]).unwrap();
         assert_eq!(due(&entry, &mut tx).await, Cell::Date(day(before)));
