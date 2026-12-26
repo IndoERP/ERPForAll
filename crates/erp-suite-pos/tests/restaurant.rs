@@ -267,6 +267,7 @@ async fn second_waiter() {
         .await
         .unwrap();
     assert_eq!(name(&mut tx, &dinner).await, "Meja 02");
+    tx.flush().await.unwrap();
     let next = open(&mut tx, &session, "Meja 01", Some(table_a)).await;
     let current = revision(&mut tx, &dinner).await;
     let _: i64 = next
