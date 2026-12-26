@@ -394,7 +394,8 @@ fn guarded() -> Vec<Guarded> {
             model: "account.move.line",
             view: None,
             status: "parent_state",
-            names: vec![],
+            // A journal item with taxes makes the tax editor visible.
+            names: vec![("tax_ids", ExprValue::list(vec![ExprValue::Int(1)]))],
             states: vec![("posted", item), ("cancel", item)],
         },
         // A payment that settled its invoices can still join a batch until the bank carried it out.
