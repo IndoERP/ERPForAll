@@ -18,6 +18,7 @@ pub(super) async fn prepare(env: &Env, tx: &mut Transaction, id: i64) -> Result<
     if !profile::is_enabled(env, tx, company, date).await? {
         return Ok(false);
     }
+    super::require_due(tx, company, date).await?;
     if !row.try_get::<_, bool>(4).map_err(db)? {
         return Err(Error::validation(
             "The landed cost currency must match the inventory book.",

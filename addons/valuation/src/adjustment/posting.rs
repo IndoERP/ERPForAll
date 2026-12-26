@@ -48,9 +48,8 @@ async fn correction_date(
     receipt: Option<i64>,
     prepared: Date,
 ) -> Result<Date> {
-    let rows=tx.query("SELECT p.book_id,p.product_id,p.cost_site_id,p.last_date,(now() AT TIME ZONE COALESCE(NULLIF(c.tz,''),'UTC'))::date
-        FROM stock_cost_distribution d JOIN res_company c ON c.id=d.company_id
-        JOIN stock_cost_pool p ON p.company_id=d.company_id AND p.book_id=d.book_id AND p.product_id=d.product_id AND p.cost_site_id IS NOT DISTINCT FROM d.cost_site_id
+    let rows=tx.query("SELECT p.book_id,p.product_id,p.cost_site_id,p.last_date
+        FROM stock_cost_distribution d JOIN stock_cost_pool p ON p.company_id=d.company_id AND p.book_id=d.book_id AND p.product_id=d.product_id AND p.cost_site_id IS NOT DISTINCT FROM d.cost_site_id
         WHERE d.id=$1 AND d.company_id=$2",&[&receipt,&company]).await?;
     let Some(pool) = rows.first() else {
         return Ok(prepared);
@@ -73,8 +72,7 @@ async fn correction_date(
     {
         return Ok(prepared);
     }
-    let today: Date = pool.try_get(4).map_err(db)?;
-    Ok(today.max(last).max(prepared))
+    Ok(super::today(tx, company).await?.max(last).max(prepared))
 }
 
 pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<()> {
@@ -105,6 +103,7 @@ pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<(
         }
         _ => prepared,
     };
+    super::require_due(tx, company, date).await?;
     let _: () = env
         .records("account.fiscal.period")?
         .call(tx, "_admit_inventory_cost", (company, date))

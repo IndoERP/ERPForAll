@@ -174,6 +174,18 @@ impl Buyer {
             )
             .await
             .unwrap();
+        // The clock of the user can already be a day ahead of the company.
+        let day = erp_addon_base::company_calendar::business_date(tx, self.f.company)
+            .await
+            .unwrap();
+        bill.write(
+            tx,
+            RawVals::new()
+                .set_cell("date", Cell::Date(day))
+                .set_cell("invoice_date", Cell::Date(day)),
+        )
+        .await
+        .unwrap();
         bill.call::<_, ()>(tx, "action_post", ()).await.unwrap();
         bill
     }
@@ -516,13 +528,6 @@ fn a_price_difference_waiting_for_approval_follows_the_goods_that_moved_on() {
             .unwrap();
         let bill = b.bill(&mut tx, &order, 110_000).await;
         let request = b.review(&mut tx, &bill).await;
-        // The bill is dated in the time zone of its user. Take the business day of the company.
-        tx.execute(
-            "UPDATE stock_cost_adjustment SET date=$2 WHERE id=$1",
-            &[&request.int().unwrap(), &prepared],
-        )
-        .await
-        .unwrap();
         let approval = b.travel(&mut tx, "Pacific/Kiritimati").await;
         assert!(approval > prepared);
         b.deliver(&mut tx, &receipt).await;

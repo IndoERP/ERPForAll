@@ -18,6 +18,8 @@ The first implementation deliberately checks open inventory, allowance and work 
 
 The opening stock of a product can be entered after its first standard price and still have the first day of the book as its date. The stock is valued at the standard price, and the difference to the opening amount goes to the cost variance account. An opening that is imported from the general ledger keeps the amount of the ledger: post **New standard cost** again to move its difference. A product with an opening or a movement in the book takes no further opening.
 
+You can prepare a cost adjustment before its accounting date, but you can only submit and approve it from that day on. A posting on a later day would stop every movement of the product until then. If an earlier version posted such an adjustment, the product moves again on its date.
+
 ## Differences between receipt and vendor bill
 
 A receipt enters stock at the unit price that the purchase line has at that moment. A price changed between two receipts applies to the goods that still arrive. Earlier receipts keep their value. A bill at another price leaves the difference in the receipt clearing account.

@@ -266,6 +266,26 @@ async fn require_active_book(tx: &mut Transaction, records: &Records) -> Result<
     Ok(())
 }
 
+/// The present day of the company, in its own time zone.
+pub(crate) async fn today(tx: &mut Transaction, company: i64) -> Result<Date> {
+    tx.query("SELECT (now() AT TIME ZONE COALESCE(NULLIF(tz,''),'UTC'))::date FROM res_company WHERE id=$1",&[&company])
+        .await?
+        .first()
+        .ok_or_else(|| Error::missing("The company of this adjustment no longer exists."))?
+        .try_get(0)
+        .map_err(db)
+}
+
+/// A posting dated ahead would stop every movement of its product until that day.
+async fn require_due(tx: &mut Transaction, company: i64, date: Date) -> Result<()> {
+    if date <= today(tx, company).await? {
+        return Ok(());
+    }
+    Err(Error::validation(format!(
+        "The accounting date {date} is still ahead. A posting on that day would stop every movement of the product until then. Use an earlier date, or continue on {date}."
+    )))
+}
+
 async fn require_editable_source(tx: &mut Transaction, records: &Records) -> Result<()> {
     for id in records.ids() {
         if crate::billing::variance_account(tx, id).await?.is_some() {
@@ -510,6 +530,18 @@ impl Adjustment {
         lock_editable(tx, &records, Operation::Write).await?;
         refuse_landed_share(tx, &records).await?;
         require_active_book(tx, &records).await?;
+        let scope = tx
+            .query(
+                "SELECT company_id,date FROM stock_cost_adjustment WHERE id=$1",
+                &[&records.ids()[0]],
+            )
+            .await?;
+        require_due(
+            tx,
+            scope[0].try_get(0).map_err(db)?,
+            scope[0].try_get(1).map_err(db)?,
+        )
+        .await?;
         let changed=tx.execute("UPDATE stock_cost_adjustment SET state='submitted', submitted_by=$2,write_uid=$2,write_date=now() AT TIME ZONE 'UTC' WHERE id=$1 AND state='draft' AND btrim(reason)<>'' AND btrim(name)<>''",&[&records.ids()[0],&this.env().uid()]).await?;
         if changed != 1 {
             return Err(Error::validation(

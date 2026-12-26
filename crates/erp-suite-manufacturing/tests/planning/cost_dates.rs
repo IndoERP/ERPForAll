@@ -188,3 +188,47 @@ fn the_opening_stock_is_entered_after_the_standard_price() {
         assert_eq!(b.pool(&mut tx).await, (whole(3), whole(150_000), b.f.today));
     });
 }
+
+#[test]
+fn an_adjustment_waits_for_its_date_and_the_goods_keep_moving() {
+    run(|| async {
+        let (_db, b, mut tx) = standard().await;
+        b.on_hand(&mut tx, 10).await;
+        let opening = b.draft(&mut tx, "opening", b.f.today, 10, 500_000).await;
+        b.submit(&mut tx, &opening).await;
+        b.approve(&mut tx, &opening).await;
+
+        let ahead = Date::from_days(b.f.today.days() + 1);
+        let price = b
+            .draft(&mut tx, "standard_revaluation", ahead, 0, 60_000)
+            .await;
+        let early = tx
+            .savepoint(async |tx| price.call::<_, ()>(tx, "action_submit", ()).await)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            early.contains("still ahead") && early.contains(&ahead.to_string()),
+            "{early}"
+        );
+        // A request that was submitted before the rule waits as well.
+        tx.execute(
+            "UPDATE stock_cost_adjustment SET state='submitted',submitted_by=$2 WHERE id=$1",
+            &[&price.int().unwrap(), &b.operator],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+        let early = b.denied(&mut tx, &price).await;
+        assert!(early.contains("still ahead"), "{early}");
+        b.sell_one(&mut tx).await;
+        assert_eq!(b.pool(&mut tx).await, (whole(9), whole(450_000), b.f.today));
+
+        let arrived = b.travel(&mut tx, "Pacific/Kiritimati").await;
+        assert!(arrived >= ahead);
+        b.approve(&mut tx, &price).await;
+        assert_eq!(b.pool(&mut tx).await, (whole(9), whole(540_000), ahead));
+        b.sell_one(&mut tx).await;
+        assert_eq!(b.pool(&mut tx).await, (whole(8), whole(480_000), arrived));
+    });
+}
