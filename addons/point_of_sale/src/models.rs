@@ -349,6 +349,12 @@ pub struct PosOrder {
     pub refund_clearing_id: Option<RecId>,
     #[field(many2one, comodel = "pos.session", ondelete = "restrict")]
     pub settlement_session_id: Option<RecId>,
+    #[field(
+        selection,
+        related = "settlement_session_id.state",
+        string = "Settlement shift status"
+    )]
+    pub settlement_state: Option<Arc<str>>,
     #[field(one2many, comodel = "pos.order.line", inverse_name = "order_id")]
     pub line_ids: Vec<RecId>,
     #[field(one2many, comodel = "pos.payment", inverse_name = "order_id")]

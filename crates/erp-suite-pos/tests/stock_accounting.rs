@@ -4,7 +4,7 @@
 mod support;
 
 use erp_fields::{Cell, Decimal, Value};
-use erp_orm::{Command, RawVals, Records, SUPERUSER_ID, Transaction};
+use erp_orm::{Command, Context, RawVals, Records, SUPERUSER_ID, Transaction, UserId};
 use erp_sdk::prelude::{Domain, Operator};
 use serde_json::{Value as Json, json};
 
@@ -47,6 +47,11 @@ fn till_tax_reaches_the_report_and_invoices_and_returns_match_the_cash() {
     run(till_tax());
 }
 
+#[test]
+fn a_paid_receipt_gets_its_invoice_while_the_shift_is_open() {
+    run(late_invoice());
+}
+
 fn money(value: &Json) -> Decimal {
     value.as_str().unwrap().parse().unwrap()
 }
@@ -65,7 +70,8 @@ async fn sell(shift: &Records, tx: &mut Transaction, cash: i64, mut cart: Json) 
     cart["payments"] = json!([{"method_id":cash,"amount":quoted["total"]}]);
     let paid = call(shift, tx, "submit_v1", &cart).await;
     assert_eq!(paid["total"], quoted["total"]);
-    tx.env()
+    shift
+        .env()
         .records("pos.order")
         .unwrap()
         .browse([paid["order_id"].as_i64().unwrap()])
@@ -482,4 +488,151 @@ async fn scenario() {
     }
     assert!(balance.is_zero());
     tx.commit().await.unwrap();
+}
+
+/// An invoice request is refused with a message that contains `reason`.
+async fn no_invoice(receipt: &Records, tx: &mut Transaction, partner: i64, reason: &str) {
+    let refusal = tx
+        .savepoint(async |tx| {
+            receipt
+                .call::<_, Value>(tx, "create_invoice_v1", (partner,))
+                .await
+        })
+        .await
+        .unwrap_err();
+    assert!(refusal.to_string().contains(reason), "{refusal}");
+}
+
+async fn late_invoice() {
+    let (db, orm) = support::demo().await;
+    let application = support::application(&db, &orm).await;
+    let store = support::xid(&db, "point_of_sale", "demo_register").await;
+    let coffee = support::xid(&db, "point_of_sale", "demo_coffee").await;
+    let cash = support::xid(&db, "point_of_sale", "demo_cash").await;
+    let cashier = support::xid(&db, "point_of_sale", "demo_cashier").await;
+    let company = support::xid(&db, "membership", "demo_operator").await;
+    let party = support::xid(&db, "membership", "demo_customer").await;
+    let shift_id = support::shift(&orm, store).await;
+    let mut tx = application
+        .begin(UserId::new(cashier).unwrap())
+        .await
+        .unwrap();
+    let env = tx
+        .env()
+        .with_context_replaced(Context::new().with_company_id(company));
+    let shift = env
+        .records("pos.session")
+        .unwrap()
+        .browse([shift_id])
+        .unwrap();
+    let cart = |key: &str, qty: &str| json!({"key":key,"lines":[{"key":"beans","product_id":coffee,"qty":qty}]});
+    let mut drawer = Decimal::ZERO;
+
+    // The customer asks for an invoice after paying.
+    let receipt = sell(&shift, &mut tx, cash, cart("later", "2")).await;
+    drawer += value(&receipt, &mut tx, "total").await;
+    let dialog = receipt
+        .call::<_, Value>(&mut tx, "action_invoice_wizard", ())
+        .await
+        .unwrap();
+    let Value::Json(dialog) = dialog else {
+        panic!("Expected a dialog")
+    };
+    assert_eq!(
+        dialog["context"]["default_order_id"],
+        receipt.int().unwrap()
+    );
+    let wizard = env
+        .records("pos.invoice.wizard")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("order_id", Cell::Id(receipt.int().unwrap()))
+                    .set_cell("partner_id", Cell::Id(party)),
+            ],
+        )
+        .await
+        .unwrap();
+    wizard
+        .call::<_, Value>(&mut tx, "action_confirm", ())
+        .await
+        .unwrap();
+    let invoice = receipt
+        .sudo(true)
+        .related(&mut tx, "invoice_id")
+        .await
+        .unwrap();
+    assert_eq!(
+        invoice.cell(&mut tx, "state").await.unwrap(),
+        Cell::Str("posted".into())
+    );
+    assert_eq!(
+        invoice.cell(&mut tx, "partner_id").await.unwrap(),
+        Cell::Id(party)
+    );
+    assert_eq!(value(&invoice, &mut tx, "amount_total").await, drawer);
+    no_invoice(&receipt, &mut tx, party, "already has").await;
+
+    // A return of it is a credit note for the same customer.
+    let (refund, paid_back) = return_one(&receipt, &mut tx, shift_id, cash, "later-1").await;
+    drawer -= paid_back;
+    let credit = refund
+        .sudo(true)
+        .related(&mut tx, "invoice_id")
+        .await
+        .unwrap();
+    assert_eq!(value(&credit, &mut tx, "amount_total").await, paid_back);
+    assert_eq!(
+        credit.cell(&mut tx, "partner_id").await.unwrap(),
+        Cell::Id(party)
+    );
+
+    let returned = sell(&shift, &mut tx, cash, cart("returned", "2")).await;
+    drawer += value(&returned, &mut tx, "total").await;
+    let (back, paid_back) = return_one(&returned, &mut tx, shift_id, cash, "returned-1").await;
+    drawer -= paid_back;
+    no_invoice(&returned, &mut tx, party, "were returned").await;
+    let plain = sell(&shift, &mut tx, cash, cart("plain", "1")).await;
+    drawer += value(&plain, &mut tx, "total").await;
+
+    shift
+        .call::<_, ()>(&mut tx, "close_v1", (drawer.to_string(), String::new()))
+        .await
+        .unwrap();
+    no_invoice(&plain, &mut tx, party, "closed").await;
+    for document in [invoice, credit] {
+        assert_eq!(
+            value(&document, &mut tx, "amount_residual").await,
+            Decimal::ZERO
+        );
+    }
+    // The closing entry books only the revenue that no invoice booked.
+    let mut revenue = Decimal::ZERO;
+    for receipt in [returned, back, plain] {
+        revenue += value(&receipt, &mut tx, "total").await - value(&receipt, &mut tx, "tax").await;
+    }
+    let service = shift.sudo(true);
+    let closing = service.related(&mut tx, "move_id").await.unwrap();
+    let register = service.related(&mut tx, "config_id").await.unwrap();
+    let income = register
+        .related(&mut tx, "income_account_id")
+        .await
+        .unwrap();
+    let booked = service
+        .env()
+        .records("account.move.line")
+        .unwrap()
+        .search(
+            &mut tx,
+            &(Domain::condition("move_id", Operator::Eq, closing.int().unwrap()).unwrap()
+                & Domain::condition("account_id", Operator::Eq, income.int().unwrap()).unwrap()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(value(&booked, &mut tx, "balance").await, -revenue);
+    tx.rollback().await.unwrap();
+    drop(tx);
+    db.cleanup().await.unwrap();
 }

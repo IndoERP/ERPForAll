@@ -21,6 +21,7 @@ pos_catalog_cashier,pos.catalog cashier,model_pos_catalog,point_of_sale.group_ca
 pos_catalog_manager,pos.catalog manager,model_pos_catalog,point_of_sale.group_manager,r,
 pos_close_wizard_cashier,pos.close.wizard cashier,model_pos_close_wizard,point_of_sale.group_cashier,crud,
 pos_cash_wizard_cashier,pos.cash.wizard cashier,model_pos_cash_wizard,point_of_sale.group_cashier,crud,
+pos_invoice_wizard_cashier,pos.invoice.wizard cashier,model_pos_invoice_wizard,point_of_sale.group_cashier,crud,
 pos_return_wizard_returns,pos.return.wizard returns,model_pos_return_wizard,point_of_sale.group_returns,crud,
 pos_return_wizard_line_returns,pos.return.wizard.line returns,model_pos_return_wizard_line,point_of_sale.group_returns,crud,
 pos_review_wizard_manager,pos.review.wizard manager,model_pos_review_wizard,point_of_sale.group_manager,crud,

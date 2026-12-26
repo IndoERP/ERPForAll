@@ -54,7 +54,7 @@ Clicking **Point of Sale** opens **Point of Sale Dashboard** (`Point of Sale →
 
 1. **Shifts** (**Point of Sale → Operations → Shifts**): Review all scheduled, open, and closed register shifts with cashier assignment, start time, **Sales**, **Refunds**, and **Cash Difference**.
 2. **Cash Movements** (**Point of Sale → Operations → Cash Movements** or the terminal's **Cash & Close** tab): Record explicit cash-in (float top-up) and cash-out (petty drop or safe deposit) entries with a reason so expected drawer balances stay auditable.
-3. **Receipts & Payments** (**Point of Sale → Operations → Receipts** and **Payments**): Inspect finalized receipts, line items, applied promotions, and tendered payment splits.
+3. **Receipts & Payments** (**Point of Sale → Operations → Receipts** and **Payments**): Inspect finalized receipts, line items, applied promotions, and tendered payment splits. When a customer asks for an invoice after paying, open the receipt and click **Create invoice**. This works while the shift of the receipt is open and nothing was returned; later, return the items and sell them again with an invoice.
 4. **Returns & Refunds** (requires **Customer Service Returns** or **Retail Manager**): Use the terminal's **Returns** tab to look up the original receipt, choose returned quantities, and settle the refund cleanly.
 5. **Shift Closing**: In **Cash & Close**, enter the counted closing cash to calculate any **Cash Difference** against expected cash and post the shift's closing journal entry.
 

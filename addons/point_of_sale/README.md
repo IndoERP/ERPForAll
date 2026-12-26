@@ -61,6 +61,7 @@ Use the existing authenticated `POST /json/2/{model}/{method}` route with the ca
 | `pos.session` | `catalog_changes_v1` | `previous_id` from the same shift. Replace changed products by ID, remove `removed_product_ids`, and replace `gift_products`, promotion definitions and payment methods. Gift-only products can be awarded by a promotion. The returned catalog ID identifies the new pricing basis |
 | `pos.session` | `quote_v1`, `submit_v1` | `payload` containing a JSON-encoded cart. A quote accepts empty payments. Submission requires sufficient valid tender |
 | `pos.order` | `receipt_v1` | Receipt ID. Reads the stored items, allocations, totals and tenders for reprinting |
+| `pos.order` | `create_invoice_v1` | `partner_id`. Issues the customer invoice of a receipt that was paid without one, while its shift is open and before any item is returned. The receipt form offers it as **Create invoice** |
 | `pos.order` | `refund_v1` | Customer Service Returns or Retail Manager. `payload` containing a return against this receipt |
 | `pos.order` | `accept_late_v1` | Manager. `session_id` of an open shift on the original register |
 | `pos.session` | `cash_movement_v1`, `close_v1` | Signed decimal string `delta` and `reason` for a movement, or decimal string `counted` and `note` for closing |

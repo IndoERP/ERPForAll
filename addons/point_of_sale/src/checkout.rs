@@ -367,8 +367,73 @@ pub(crate) async fn settle_late(tx: &mut Transaction, r: &Records, to: &Records)
     Ok(())
 }
 
+/// Issue the invoice of a receipt that was paid without one. The shift books its revenue when it
+/// closes, so it has to be open: the closing entry then settles this invoice instead.
+async fn invoice_receipt(r: &Records, tx: &mut Transaction, partner: i64) -> Result<Records> {
+    let env = scope(r, tx, false).await?;
+    let r = r.with_env(env.clone());
+    env.records("res.partner")?
+        .browse([partner])?
+        .check_access(tx, Operation::Read)
+        .await?;
+    if state(&r, tx).await? != "paid" {
+        return Err(invalid("Choose a paid receipt to invoice."));
+    }
+    let s = r.related(tx, "settlement_session_id").await?;
+    session_env(&s, tx, false).await?;
+    advance(&s, tx).await?;
+    advance(&r, tx).await?;
+    if !r.cell(tx, "invoice_id").await?.is_null() {
+        return Err(invalid("This receipt already has a customer invoice."));
+    }
+    if state(&s, tx).await? != "open" {
+        return Err(invalid(
+            "The shift of this receipt is closed and its revenue is booked. Return the items and sell them again with an invoice.",
+        ));
+    }
+    for line in r.related(tx, "line_ids").await?.iter() {
+        if !amount(line.cell(tx, "returned_qty").await?)?.is_zero() {
+            return Err(invalid(
+                "Items of this receipt were returned without a credit note. Return the other items and sell them again with an invoice.",
+            ));
+        }
+    }
+    let customer = r.cell(tx, "partner_id").await?;
+    if !r.cell(tx, "member_id").await?.is_null() && customer != Cell::Id(partner) {
+        return Err(invalid("The member card belongs to another customer."));
+    }
+    let service = r.sudo(true);
+    let q: J = erp_sdk::serde_json::from_str(&text(service.cell(tx, "pricing").await?)?)
+        .map_err(|_| invalid("Invalid stored receipt."))?;
+    service
+        .write(tx, RawVals::new().set_cell("partner_id", Cell::Id(partner)))
+        .await?;
+    let cfg = s.related(tx, "config_id").await?;
+    let invoice = finance::invoice(tx, &cfg, &r, &q, false).await?;
+    service
+        .write(tx, RawVals::new().set_cell("invoice_id", Cell::Id(invoice)))
+        .await?;
+    service.related(tx, "invoice_id").await
+}
+
 #[methods(PosOrder, addon = "point_of_sale")]
 impl PosOrder {
+    #[method]
+    #[rpc(effect=write)]
+    async fn create_invoice_v1(
+        this: &RecordSet<PosOrder>,
+        tx: &mut Transaction,
+        partner_id: i64,
+    ) -> Result<Value> {
+        tx.savepoint(async |tx| {
+            let r = this.ensure_one()?.as_records();
+            let invoice = invoice_receipt(r, tx, partner_id).await?;
+            Ok(response(
+                json!({"order_id":r.int()?,"invoice_id":invoice.int()?,"invoice":text(invoice.cell(tx,"name").await?)?}),
+            ))
+        })
+        .await
+    }
     /// Resolve a reprint from the accepted allocations even after a campaign or product changes.
     #[method]
     #[rpc(effect=read)]
@@ -608,7 +673,12 @@ async fn refund(orig: &Records, tx: &mut Transaction, mut cart: J) -> Result<J> 
         }
     }
     let day = crate::operations::business_date(&s, tx).await?;
-    let q = json!({"business_date":day.to_string(),"partner_id":old["partner_id"],"lines":rows,"total":total.to_string(),"discount":disc.to_string(),"tax":tax.to_string(),"rounding":inc.as_decimal().to_string()});
+    // The receipt names the customer: an invoice issued after the sale can have added one.
+    let partner = match orig.cell(tx, "partner_id").await? {
+        Cell::Null => None,
+        customer => Some(relation(customer)?),
+    };
+    let q = json!({"business_date":day.to_string(),"partner_id":partner,"lines":rows,"total":total.to_string(),"discount":disc.to_string(),"tax":tax.to_string(),"rounding":inc.as_decimal().to_string()});
     let (pay, change) = if issue {
         if !array(&cart["payments"], 16)?.is_empty() {
             return Err(invalid("Select voucher issuance or a refund tender."));

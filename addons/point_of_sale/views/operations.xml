@@ -193,6 +193,7 @@
         <header>
           <button name="action_promotion_usage" string="Promotions" type="object" groups="point_of_sale.group_manager" invisible="state != 'paid'"/>
           <button name="action_member_entries" string="Member transactions" type="object" invisible="not member_id"/>
+          <button name="action_invoice_wizard" type="object" string="Create invoice" invisible="state != 'paid' or invoice_id or settlement_state != 'open'" groups="point_of_sale.group_cashier" />
           <button name="action_return_wizard" type="object" string="Return items" invisible="state != 'paid'" groups="point_of_sale.group_returns" />
           <button name="action_review_wizard" type="object" string="Accept late receipt" invisible="state != 'review' or late_review == 'declined'" groups="point_of_sale.group_manager" />
           <button name="action_resubmit_late" type="object" string="Resubmit for review" invisible="late_review != 'declined'" />
@@ -208,6 +209,7 @@
           <group>
             <group string="Receipt">
               <field name="approval_visible" invisible="1" />
+              <field name="settlement_state" invisible="1" />
               <field name="late_review" invisible="not late_review" />
               <field name="business_date" />
               <field name="session_id" />

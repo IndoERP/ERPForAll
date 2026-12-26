@@ -180,6 +180,33 @@ pub struct ReviewWizard {
     pub session_id: Option<RecId>,
 }
 
+#[model(name="pos.invoice.wizard", description="Invoice a Receipt", kind="transient", company_access=direct(field="company_id",branch="exact",empty="deny",parent="order_id"))]
+pub struct InvoiceWizard {
+    #[field(
+        many2one,
+        comodel = "pos.order",
+        required = true,
+        ondelete = "cascade",
+        string = "Receipt"
+    )]
+    pub order_id: Option<RecId>,
+    #[field(
+        many2one,
+        comodel = "res.company",
+        related = "order_id.company_id",
+        store = true
+    )]
+    pub company_id: Option<RecId>,
+    #[field(
+        many2one,
+        comodel = "res.partner",
+        required = true,
+        ondelete = "cascade",
+        string = "Customer"
+    )]
+    pub partner_id: Option<RecId>,
+}
+
 fn dialog(model: &str, title: &str, context: Json, record: Option<i64>) -> Value {
     let mut action = json!({
         "type": "ir.actions.act_window", "target": "new", "views": [[false, "form"]],
@@ -349,6 +376,32 @@ impl PosOrder {
     }
 
     #[method]
+    #[rpc(effect=read)]
+    async fn action_invoice_wizard(
+        this: &RecordSet<PosOrder>,
+        tx: &mut Transaction,
+    ) -> Result<Value> {
+        let receipt = this.as_records();
+        scope(receipt, tx, false).await?;
+        if state(receipt, tx).await? != "paid" || !receipt.cell(tx, "invoice_id").await?.is_null() {
+            return Err(invalid("Choose a paid receipt without an invoice."));
+        }
+        let mut context = json!({
+            "default_order_id": receipt.int()?,
+            "default_company_id": relation(receipt.cell(tx, "company_id").await?)?,
+        });
+        if let Cell::Id(id) = receipt.cell(tx, "partner_id").await? {
+            context["default_partner_id"] = json!(id);
+        }
+        Ok(dialog(
+            "pos.invoice.wizard",
+            "Create customer invoice",
+            context,
+            None,
+        ))
+    }
+
+    #[method]
     #[rpc(effect=write)]
     async fn action_return_wizard(
         this: &RecordSet<PosOrder>,
@@ -418,6 +471,35 @@ impl PosOrder {
             "Return receipt items",
             json!({}),
             Some(wizard_id),
+        ))
+    }
+}
+
+#[methods(InvoiceWizard, addon = "point_of_sale")]
+impl InvoiceWizard {
+    #[method]
+    #[rpc(effect=write)]
+    async fn action_confirm(
+        this: &RecordSet<InvoiceWizard>,
+        tx: &mut Transaction,
+    ) -> Result<Value> {
+        let w = writable(tx, this.as_records()).await?;
+        let partner = relation(w.cell(tx, "partner_id").await?)?;
+        let issued: Value = w
+            .related(tx, "order_id")
+            .await?
+            .call(tx, "create_invoice_v1", (partner,))
+            .await?;
+        let Value::Json(issued) = issued else {
+            return Err(Error::invariant("Missing issued invoice."));
+        };
+        w.unlink(tx).await?;
+        Ok(done(
+            "Invoice created",
+            &format!(
+                "{} is linked to the receipt. Closing the shift settles it.",
+                issued["invoice"].as_str().unwrap_or("The invoice")
+            ),
         ))
     }
 }

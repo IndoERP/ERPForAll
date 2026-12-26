@@ -1398,6 +1398,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "The manager action or inbox verifies the pending receipt, company and open shift of the original register. Reads only its stored payload and pricing, checks the new quote against the original lines and marks the receipt paid after settlement.",
     ),
     (
+        "point_of_sale/checkout.rs::invoice_receipt",
+        1,
+        "The cashier of the receipt's open shift or a manager names a customer whom the caller may read. Reads the stored quote of the locked, paid receipt and writes only its customer and the invoice posted for it; the caller gets the number and ID of that invoice.",
+    ),
+    (
         "point_of_sale/checkout.rs::receipt_v1",
         1,
         "After cashier-role, readable receipt and company checks, renders the permitted reprint data from the stored quote; internal prices and ledger identifiers are filtered by public_quote.",
@@ -1466,6 +1471,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "point_of_sale/operations.rs::cash_movement_v1",
         1,
         "An authorized cashier or manager on the open shift records its checked cash amount and reason; the shift and operator identity are set by the server.",
+    ),
+    (
+        "point_of_sale/operations.rs::decimals",
+        1,
+        "Reads the number of digits of the named decimal precision, a system-wide setting that the cashier's price and quantity fields already use; nothing else is returned.",
     ),
     (
         "point_of_sale/operations.rs::inactive_register",
