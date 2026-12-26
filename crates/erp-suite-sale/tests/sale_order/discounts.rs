@@ -167,6 +167,52 @@ async fn taxes_of(tx: &mut Transaction, line: &Records) -> Vec<i64> {
     line.related(tx, "tax_ids").await.unwrap().ids()
 }
 
+/// The draft the Create Invoice button opens.
+async fn bill(tx: &mut Transaction, order: &Records) -> Records {
+    let Value::Map(action) = press(tx, order, "action_create_draft_invoice")
+        .await
+        .unwrap()
+    else {
+        panic!("a window action opens the draft")
+    };
+    let Some(Value::Int(document)) = action.get("res_id") else {
+        panic!("{action:?}")
+    };
+    order
+        .env()
+        .records("account.move")
+        .unwrap()
+        .browse([*document])
+        .unwrap()
+}
+
+/// The draft made by the confirmation.
+async fn automatic_bill(tx: &mut Transaction, order: &Records) -> Records {
+    let rows = tx
+        .query(
+            "SELECT DISTINCT i.move_id::int8 FROM sale_invoice_item k
+             JOIN account_move_line i ON i.id = k.invoice_item_id
+             JOIN sale_order_line l ON l.id = k.sale_line_id WHERE l.order_id = $1",
+            &[&order.ids()[0]],
+        )
+        .await
+        .unwrap();
+    let documents = order.env().records("account.move").unwrap();
+    documents
+        .browse(rows.iter().map(|row| row.get::<_, i64>(0)))
+        .unwrap()
+}
+
+async fn nothing_to_bill(tx: &mut Transaction, order: &Records) {
+    refused(
+        press(tx, order, "action_create_draft_invoice")
+            .await
+            .map(|_| ()),
+        ErrorKind::UserError,
+        "no remaining quantities to invoice",
+    );
+}
+
 /// The main company set up to invoice, with discounts on; its environment comes back.
 async fn billing(tx: &mut Transaction, world: &World) -> erp_sdk::Env {
     let env = tx.env().with_company(world.company).unwrap();
@@ -175,6 +221,192 @@ async fn billing(tx: &mut Transaction, world: &World) -> erp_sdk::Env {
     company_country(tx, world.company).await;
     set_setting(tx, DISCOUNTS, Value::Bool(true)).await;
     env
+}
+
+#[test]
+fn every_kind_of_discount_reaches_the_invoice() {
+    run(async {
+        let (_db, orm) = cloned_sale().await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let world = world(&mut tx).await;
+        let env = billing(&mut tx, &world).await;
+        let vat = tax(&mut tx, world.company, "Billing VAT", "11").await;
+        let desk = super::lines::product(&mut tx, "Desk", "consu", "order").await;
+        promotion(&mut tx, "TEN", "percent", "10", "0").await;
+        for (kind, total) in [
+            ("so_discount", "9990000"),
+            // a fixed amount carries no tax
+            ("amount", "10100000"),
+            ("coupon", "9990000"),
+            ("typed", "10100000"),
+        ] {
+            let order = new_order(&mut tx, &world).await.with_env(env.clone());
+            line(&mut tx, &order, 10, "1000000", &[vat], of(desk)).await;
+            match kind {
+                "coupon" => redeem(&mut tx, &order, "TEN").await.unwrap(),
+                "typed" => {
+                    let unit = xmlid(&mut tx, "uom", "product_uom_unit").await;
+                    let words = |name: &str| {
+                        RawVals::new()
+                            .set_cell("name", Cell::Str(name.into()))
+                            .set_cell("product_uom_id", Cell::Id(unit))
+                    };
+                    line(&mut tx, &order, 1, "250000", &[], words("Packing")).await;
+                    line(&mut tx, &order, 1, "-1250000", &[], words("Goodwill")).await;
+                }
+                _ => {
+                    let value = if kind == "amount" { "1000000" } else { "10" };
+                    discount(&mut tx, &order, kind, value).await;
+                }
+            }
+            // the last one is billed by the confirmation itself
+            let automatic = kind == "typed";
+            set_setting(&mut tx, "sale.automatic_invoice", Value::Bool(automatic)).await;
+            act(&mut tx, &order, "action_confirm").await.unwrap();
+            assert_eq!(amount(&mut tx, &order, "amount_total").await, dec(total));
+            let invoice = if automatic {
+                automatic_bill(&mut tx, &order).await
+            } else {
+                assert_eq!(
+                    text(&mut tx, &order, "invoice_status").await,
+                    "to invoice",
+                    "{kind}"
+                );
+                bill(&mut tx, &order).await
+            };
+            assert_eq!(text(&mut tx, &invoice, "move_type").await, "out_invoice");
+            assert_eq!(
+                amount(&mut tx, &invoice, "amount_total").await,
+                dec(total),
+                "{kind}"
+            );
+            for reduction in reductions(&mut tx, &order).await {
+                assert_eq!(
+                    amount(&mut tx, &reduction, "qty_invoiced").await,
+                    Decimal::ONE,
+                    "{kind}"
+                );
+            }
+            assert_eq!(text(&mut tx, &order, "invoice_status").await, "invoiced");
+            nothing_to_bill(&mut tx, &order).await;
+        }
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
+fn a_discount_is_billed_and_credited_with_delivered_goods() {
+    run(async {
+        let (_db, orm) = cloned_sale().await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let world = world(&mut tx).await;
+        let env = billing(&mut tx, &world).await;
+        let desk = super::lines::product(&mut tx, "Desk", "consu", "delivery").await;
+        promotion(&mut tx, "OFF150", "per_order", "150", "0").await;
+        set_setting(&mut tx, "sale.automatic_invoice", Value::Bool(true)).await;
+        let company = env
+            .records("res.company")
+            .unwrap()
+            .browse([world.company])
+            .unwrap();
+        let mut waiting = Vec::new();
+        for policy in ["order", "delivery"] {
+            write(
+                &mut tx,
+                &company,
+                RawVals::new().set_cell("sale_invoice_policy", Cell::Str(policy.into())),
+            )
+            .await
+            .unwrap();
+            let order = new_order(&mut tx, &world).await.with_env(env.clone());
+            let goods = line(&mut tx, &order, 10, "100", &[], of(desk)).await;
+            redeem(&mut tx, &order, "OFF150").await.unwrap();
+            let coupon = reductions(&mut tx, &order).await.remove(0);
+            // neither the confirmation nor the button bills a coupon before the goods
+            act(&mut tx, &order, "action_confirm").await.unwrap();
+            assert_eq!(text(&mut tx, &order, "invoice_status").await, "no");
+            nothing_to_bill(&mut tx, &order).await;
+            waiting.push((order.ids()[0], coupon.ids()[0]));
+
+            let deliver = async |tx: &mut Transaction, quantity: i32| {
+                write(
+                    tx,
+                    &goods,
+                    RawVals::new()
+                        .set_cell("qty_delivered", Cell::Decimal(Decimal::from(quantity))),
+                )
+                .await
+                .unwrap();
+            };
+            // one desk costs less than the coupon takes off: the coupon waits
+            for (delivered, kind, untaxed, billed, status) in [
+                (1, "out_invoice", 100, 0, "no"),
+                (10, "out_invoice", 750, 1, "invoiced"),
+                (7, "out_refund", 300, 1, "no"),
+                (0, "out_refund", 550, 0, "no"),
+                (10, "out_invoice", 850, 1, "invoiced"),
+            ] {
+                deliver(&mut tx, delivered).await;
+                assert_eq!(text(&mut tx, &order, "invoice_status").await, "to invoice");
+                let document = bill(&mut tx, &order).await;
+                assert_eq!(text(&mut tx, &document, "move_type").await, kind);
+                assert_eq!(
+                    amount(&mut tx, &document, "amount_untaxed").await,
+                    Decimal::from(untaxed),
+                    "{policy} {delivered}"
+                );
+                assert_eq!(
+                    amount(&mut tx, &coupon, "qty_invoiced").await,
+                    Decimal::from(billed),
+                    "{policy} {delivered}"
+                );
+                assert_eq!(
+                    text(&mut tx, &order, "invoice_status").await,
+                    status,
+                    "{policy} {delivered}"
+                );
+            }
+        }
+
+        // orders confirmed before the upgrade kept the discount back, or asked to bill it alone
+        let order = new_order(&mut tx, &world).await.with_env(env.clone());
+        line(&mut tx, &order, 10, "100", &[], of(desk)).await;
+        redeem(&mut tx, &order, "OFF150").await.unwrap();
+        act(&mut tx, &order, "action_confirm").await.unwrap();
+        let (order, coupon) = (
+            order.ids()[0],
+            reductions(&mut tx, &order).await[0].ids()[0],
+        );
+        tx.commit().await.unwrap();
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        tx.execute(
+            "UPDATE sale_order_line SET qty_to_invoice = 0, invoice_status = 'no' WHERE id = $1",
+            &[&coupon],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "UPDATE sale_order SET invoice_status = 'to invoice' WHERE id = $1",
+            &[&order],
+        )
+        .await
+        .unwrap();
+        let upgrade = erp_modules::MIGRATIONS
+            .iter()
+            .find(|step| step.addon() == "sale" && step.name() == "bill_discounts_with_goods")
+            .unwrap();
+        let from = erp_modules::migrations::parse_migration_folder_version("1.23.2").unwrap();
+        for _ in 0..2 {
+            (upgrade.run())(&mut tx, &from).await.unwrap();
+            let line = tx.env().records("sale.order.line").unwrap();
+            let line = line.browse([coupon]).unwrap();
+            assert_eq!(amount(&mut tx, &line, "qty_to_invoice").await, Decimal::ONE);
+            let orders = tx.env().records("sale.order").unwrap();
+            let kept = orders.browse([order]).unwrap();
+            assert_eq!(text(&mut tx, &kept, "invoice_status").await, "no");
+        }
+        tx.rollback().await.unwrap();
+    });
 }
 
 #[test]

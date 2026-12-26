@@ -181,7 +181,10 @@ async fn invoice_items(
             "price_unit",
             "product_uom_id",
             "tax_ids",
+            "product_uom_qty",
+            "qty_invoiced",
             "qty_to_invoice",
+            "invoice_status",
             "bundle_snapshot",
             "invoice_policy",
             "is_downpayment",
@@ -202,6 +205,10 @@ async fn invoice_items(
     let kinds = lines.cells(tx, "display_type").await?;
     let advances = lines.cells(tx, "is_downpayment").await?;
     let snapshots = lines.cells(tx, "bundle_snapshot").await?;
+    let ordered = lines.cells(tx, "product_uom_qty").await?;
+    let invoiced = lines.cells(tx, "qty_invoiced").await?;
+    let statuses = lines.cells(tx, "invoice_status").await?;
+    let discounts = crate::line::discount_lines(&RecordSet::try_from(lines.clone())?, tx).await?;
     let package_lines: Vec<_> = lines
         .ids()
         .into_iter()
@@ -219,7 +226,10 @@ async fn invoice_items(
     }
     let digits = erp_addon_base::decimal_precision::precision_get(env, tx, "Product Unit").await?;
     let precision = Increment::from_places(digits).map_err(|e| Error::validation(e.to_string()))?;
+    // Whether goods are billed once this invoice exists, and whether goods stay for a later one.
+    let (mut billed, mut waiting) = (false, false);
     let mut eligible = Vec::new();
+    let mut reductions = BTreeMap::new();
     for (index, id) in lines.ids().into_iter().enumerate() {
         if !matches!(kinds[index], Cell::Null) {
             continue;
@@ -236,18 +246,43 @@ async fn invoice_items(
         let qty = precision
             .quantize(qty, RoundingMode::HalfAwayFromZero)
             .map_err(|e| Error::validation(e.to_string()))?;
-        if qty.is_zero()
-            && !crate::bundle::snapshot(&snapshots[index])?.is_some_and(|s| s.mode == "pick")
-        {
-            continue;
-        }
         if advances[index] == Cell::Bool(true) {
             // A deposit is a monetary balance. A partial application does not
             // consume a whole tracking-line quantity.
             continue;
         }
+        let before = crate::amounts::number(&invoiced[index], "invoiced")?;
+        if discounts[index] {
+            reductions.insert(id, before);
+            eligible.push((id, qty));
+            continue;
+        }
+        let after = before
+            .checked_add(qty)
+            .ok_or_else(|| Error::validation("A sales line quantity is out of range."))?;
+        billed |= !after.is_zero();
+        waiting |= if qty.is_zero() {
+            statuses[index] == Cell::Str("no".into())
+        } else {
+            after < crate::amounts::number(&ordered[index], "ordered")?
+        };
+        if qty.is_zero()
+            && !crate::bundle::snapshot(&snapshots[index])?.is_some_and(|s| s.mode == "pick")
+        {
+            continue;
+        }
         eligible.push((id, qty));
     }
+    // A discount goes on the first invoice with goods, and back when all of them are credited.
+    eligible.retain_mut(|(id, qty)| {
+        let Some(before) = reductions.get(id) else {
+            return true;
+        };
+        if waiting && !billed {
+            *qty = -*before;
+        }
+        !qty.is_zero()
+    });
     if eligible.is_empty() {
         return Err(Error::user(
             "This order has no remaining quantities to invoice.",
@@ -380,18 +415,20 @@ async fn invoice_items(
             return Err(too_many(limit));
         }
     }
+    let mut net = net_value(&rows)?;
+    if waiting && net < Decimal::ZERO {
+        // The goods billed now cannot carry the discount: it waits for a later invoice.
+        rows.retain(|(vals, qty, _)| {
+            *qty < Decimal::ZERO
+                || !matches!(vals.get("sale_line_id"), Some(Cell::Id(id)) if reductions.contains_key(id))
+        });
+        net = net_value(&rows)?;
+    }
     if rows.is_empty() {
         return Err(Error::user(
             "This order has no remaining quantities to invoice.",
         ));
     }
-    let net = rows
-        .iter()
-        .try_fold(Decimal::ZERO, |total, (_, _, value)| {
-            total
-                .checked_add(*value)
-                .ok_or_else(|| Error::validation("Invoice amount exceeds the supported range."))
-        })?;
     let is_refund = net < Decimal::ZERO || rows.iter().all(|(_, qty, _)| *qty < Decimal::ZERO);
     let move_type = if is_refund {
         "out_refund"
@@ -419,6 +456,14 @@ async fn invoice_items(
         )));
     }
     Ok((move_type, commands))
+}
+
+fn net_value(rows: &[(RawVals, Decimal, Decimal)]) -> Result<Decimal> {
+    rows.iter()
+        .try_fold(Decimal::ZERO, |total, (_, _, value)| {
+            total.checked_add(*value)
+        })
+        .ok_or_else(|| Error::validation("Invoice amount exceeds the supported range."))
 }
 
 async fn source_taxes(

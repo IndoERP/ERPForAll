@@ -838,7 +838,6 @@ async fn check_links(tx: &mut Transaction, ids: Vec<i64>, owner: &'static str) -
                 s.display_type NOT IN ('line_section','line_subsection','line_note')
                 OR l.display_type IS DISTINCT FROM s.display_type OR link.bundle_slot IS NOT NULL
             ELSE l.display_type IS DISTINCT FROM 'product'
-                OR (NOT COALESCE(s.is_downpayment, false) AND s.product_id IS NULL)
                 OR CASE WHEN s.bundle_snapshot->>'mode'='pick' THEN part IS NULL OR link.bundle_quantity IS DISTINCT FROM l.quantity OR link.bundle_price IS DISTINCT FROM l.price_unit OR COALESCE(l.discount,0)<>0
                     OR (part->>'product')::bigint IS DISTINCT FROM l.product_id OR (part->>'unit')::bigint IS DISTINCT FROM l.product_uom_id
                     OR ARRAY(SELECT (v #>> '{{}}')::bigint FROM jsonb_array_elements(part->'taxes') v ORDER BY 1)
@@ -980,6 +979,37 @@ async fn reconcile_invoiced_quantities(
                 .await?;
             tx.flush().await?;
         }
+    }
+    Ok(())
+}
+
+/// Discount lines are billed with the goods since 1.24: confirmed orders kept them back as
+/// undelivered, or asked to bill them before any goods.
+#[erp_sdk::migration(addon = "sale", version = "1.24", stage = post)]
+async fn bill_discounts_with_goods(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    tx.flush().await?;
+    let rows = tx
+        .query(
+            "SELECT l.id::int8 FROM sale_order_line l JOIN sale_order o ON o.id=l.order_id
+             WHERE o.state='sale' AND l.display_type IS NULL AND l.product_id IS NULL
+               AND l.price_unit < 0 AND NOT COALESCE(l.is_downpayment, false) ORDER BY l.id",
+            &[],
+        )
+        .await?;
+    let ids: Vec<i64> = rows
+        .iter()
+        .map(|row| row.try_get(0).map_err(decode))
+        .collect::<Result<_>>()?;
+    let lines = tx.env().records("sale.order.line")?;
+    for batch in ids.chunks(512) {
+        lines
+            .browse(batch.iter().copied())?
+            .modified_external(tx, &["price_unit"])
+            .await?;
+        tx.flush().await?;
     }
     Ok(())
 }

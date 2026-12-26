@@ -128,7 +128,7 @@ lead time (create clears them); the lead time is zero or more.
 | `discount`, `tax_ids` | Discount in percent; the taxes (see below). |
 | `price_subtotal`, `price_tax`, `price_total` | Computed amounts in the order currency; never written by a client. |
 | `qty_delivered_method`, `qty_delivered` | `manual` in `sale`: the delivered quantity is entered by hand. |
-| `invoice_policy` | The product's `invoice_policy`, else the company's `sale_invoice_policy`. |
+| `invoice_policy` | The product's `invoice_policy`, else the company's `sale_invoice_policy`; `order` on a discount line (no product and a negative unit price). |
 | `qty_invoiced`, `qty_to_invoice` | Signed quantity from linked draft and posted customer invoices and credit notes; to invoice is the ordered or delivered quantity less the invoiced one, on a confirmed order only. |
 | `invoice_status` | `no`, `to invoice`, `upselling` or `invoiced`. |
 
@@ -160,7 +160,7 @@ Seams of the line (override, call `sup` once):
 | `_get_consu_qty_delivered_method` | `BTreeMap<RecId, String>`: the method of each goods line |
 | `_prepare_qty_delivered` | `BTreeMap<RecId, Decimal>`: the delivered quantity of the non-manual lines |
 | `_prepare_qty_invoiced` | `BTreeMap<RecId, Decimal>`: the invoiced quantity of each line |
-| `_can_be_invoiced_alone` | `Records`: the lines that may be invoiced without the others |
+| `_can_be_invoiced_alone` | `Records`: the lines that may be invoiced without the others; discount lines are not |
 | `_get_protected_fields` | `ProtectedFields<SaleOrderLine>` |
 | `_update_line_quantity` | `()`, with the new quantity |
 | `_check_line_unlink` | `Records`: the lines that may not be deleted |
@@ -181,6 +181,10 @@ from its private `sale.stock.delivery.move.link` and completed direct returns. I
 source to `stock_move`, refuses manual edits on linked lines and notifies dependent stored
 fields in the same transaction. Existing linked transfers are refreshed when upgrading
 `sale_stock` to 1.1. A manual service line retains its normal delivery entry.
+
+Discount lines are billed with the goods: on the first invoice that stays positive with them, and on
+the credit note that returns all goods. An order whose goods all wait for delivery has nothing to
+invoice.
 
 A customer invoice product line can supply `sale_line_id` when created or edited in draft.
 Sales stores its source in `sale.invoice.item`, unique per invoice item. The link contributes

@@ -552,6 +552,27 @@ pub(crate) async fn facts(
     Ok(rows)
 }
 
+/// Whether each line of `this` only lowers the price of its order: no product and a negative
+/// unit price, as the discount and coupon dialogs create and as sellers type by hand.
+pub(crate) async fn discount_lines(
+    this: &RecordSet<SaleOrderLine>,
+    tx: &mut Transaction,
+) -> Result<Vec<bool>> {
+    let kinds = this.mapped(tx, SaleOrderLine::DISPLAY_TYPE).await?;
+    let advances = this.mapped(tx, SaleOrderLine::IS_DOWNPAYMENT).await?;
+    let products = this.mapped(tx, SaleOrderLine::PRODUCT_ID).await?;
+    let prices = this.mapped(tx, SaleOrderLine::PRICE_UNIT).await?;
+    Ok(kinds
+        .iter()
+        .zip(advances)
+        .zip(products)
+        .zip(prices)
+        .map(|(((kind, advance), product), price)| {
+            kind.is_none() && !advance && product.is_none() && price < Decimal::ZERO
+        })
+        .collect())
+}
+
 /// The type, unit and invoicing policy of each product of `products`.
 #[derive(Debug, Clone)]
 pub(crate) struct ProductFacts {
@@ -905,8 +926,9 @@ impl SaleOrderLine {
         Ok(())
     }
 
-    /// The product's policy, else the company's.
-    #[compute(depends = ["product_id", "company_id"])]
+    /// The product's policy, else the company's. A discount line is billed as ordered: nobody
+    /// delivers it, and `create_invoice` keeps it back until goods are billed.
+    #[compute(depends = ["product_id", "company_id", "price_unit", "display_type", "is_downpayment"])]
     async fn _compute_invoice_policy(
         this: &RecordSet<SaleOrderLine>,
         tx: &mut Transaction,
@@ -918,9 +940,11 @@ impl SaleOrderLine {
         let company_policy =
             crate::product::company_policies(tx, this.env(), companies.iter().flatten().copied())
                 .await?;
+        let discounts = discount_lines(this, tx).await?;
         for (index, (product, company)) in products.into_iter().zip(companies).enumerate() {
             let policy = match product.and_then(|product| facts.get(&product)) {
                 Some(facts) => facts.policy.clone(),
+                None if discounts[index] => Some("order".to_owned()),
                 None => company.and_then(|company| company_policy.get(&company).cloned()),
             };
             out.set(
@@ -1168,14 +1192,23 @@ impl SaleOrderLine {
         Ok(amounts)
     }
 
-    /// The lines that may be invoiced without the others: all of
-    /// them in `sale`; the discount, delivery and reward addons take theirs out.
+    /// The lines that may be invoiced without the others: all of them except the discount
+    /// lines, which go on an invoice with goods. Delivery and reward addons take theirs out.
     #[method]
     async fn _can_be_invoiced_alone(
         this: &RecordSet<SaleOrderLine>,
-        _tx: &mut Transaction,
+        tx: &mut Transaction,
     ) -> Result<Records> {
-        Ok(this.as_records().clone())
+        let discounts = discount_lines(this, tx).await?;
+        let records = this.as_records();
+        Ok(records.browse_ids(
+            records
+                .rec_ids()
+                .iter()
+                .zip(discounts)
+                .filter(|(_, discount)| !discount)
+                .map(|(id, _)| *id),
+        ))
     }
 
     /// The line fields a locked order refuses to change (R7): the
