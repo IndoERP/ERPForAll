@@ -300,6 +300,11 @@ impl MrpPlan {
             .micros()
             .max(DateTime::now().micros());
         let through = row.try_get::<_, DateTime>(3).map_err(decode)?.micros();
+        if through <= from {
+            return Err(Error::user(
+                "This plan has ended. Choose a later \"Through\" date, then schedule again.",
+            ));
+        }
         lock_capacity(tx, company).await?;
         let orders=tx.query(ORDERS_IN_HORIZON,&[&company,&warehouse,&DateTime::from_micros(through)]).await?;
         let eligible: Vec<i64> = orders

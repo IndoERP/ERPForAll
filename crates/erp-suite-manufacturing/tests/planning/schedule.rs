@@ -528,6 +528,38 @@ fn a_held_up_operation_leaves_the_schedule_of_the_others_in_place() {
                 ],
             )
             .await;
+
+        // The plan is over, while orders that were due in it have operations dated after it.
+        let ended = Date::today().days() - 2;
+        plan.write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("date_from", Cell::Date(Date::from_days(ended - 3)))
+                .set_cell("date_to", Cell::Date(Date::from_days(ended))),
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "UPDATE mrp_production SET scheduled_date=$1",
+            &[&DateTime::from_micros(i64::from(ended) * 86_400_000_000)],
+        )
+        .await
+        .unwrap();
+        let refused = plan
+            .call::<(), Value>(&mut tx, "action_schedule", ())
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("plan has ended"), "{refused}");
+        floor
+            .assert_slots(
+                &mut tx,
+                &[
+                    (stopped[0], Some((0, 30))),
+                    (stopped[1], Some((30, 40))),
+                    (early[1], Some((0, 30))),
+                ],
+            )
+            .await;
         tx.commit().await.unwrap();
     });
 }
