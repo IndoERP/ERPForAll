@@ -531,7 +531,7 @@ async fn load_contracts(
     // An adjustment leaves out everybody without an input anyway.
     if !chosen.is_empty() && !adjustment {
         let paid = pay.iter().map(|p| p.employee).collect::<BTreeSet<_>>();
-        let missing: Vec<_> = chosen.iter().filter(|id| !paid.contains(id)).collect();
+        let missing: Vec<_> = chosen.iter().filter(|id| !paid.contains(*id)).collect();
         let missing = json!([["id", "in", missing], ["active", "in", [true, false]]]);
         if let Some(names) = employee_names(tx, run.env(), missing).await? {
             return Err(Error::validation(format!(
