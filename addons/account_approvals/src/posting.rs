@@ -6,7 +6,7 @@ use erp_addon_approvals::{
     routing::{self, Outcome, Review},
 };
 use erp_addon_base::money::convert;
-use erp_sdk::{Operation, ValueMap, prelude::*, serde_json::json};
+use erp_sdk::{Operation, prelude::*, serde_json::json};
 
 const MANAGER_GROUP: &str = "account.group_account_manager";
 
@@ -42,10 +42,7 @@ impl PostingReview {
     ) -> Result<()> {
         let source = this.as_records();
         let company = source.related(tx, "company_id").await?.int()?;
-        let Cell::Date(date) = source.cell(tx, "date").await? else {
-            return Err(Error::validation("A draft accounting date is required."));
-        };
-        review(tx, source, company, date, Some(id)).await?;
+        review(tx, source, company, Some(id)).await?;
         Ok(())
     }
 
@@ -76,13 +73,9 @@ impl PostingReview {
         require_closed(tx, this.as_records(), Operation::Write).await
     }
 
-    /// Dates are resolved by the posting service after invoice sync and accounting lock checks.
+    /// Called by the posting service after invoice sync and accounting lock checks.
     #[method]
-    async fn _review_posting(
-        this: &RecordSet<AccountMove>,
-        tx: &mut Transaction,
-        posting_dates: ValueMap,
-    ) -> Result<bool> {
+    async fn _review_posting(this: &RecordSet<AccountMove>, tx: &mut Transaction) -> Result<bool> {
         let records = this.as_records();
         let mut enabled = std::collections::BTreeMap::new();
         for (id, company) in records
@@ -102,12 +95,7 @@ impl PostingReview {
             if !active {
                 continue;
             }
-            let Some(Value::Date(date)) = posting_dates.get(&id.to_string()) else {
-                return Err(Error::invariant(
-                    "Missing final accounting date for review.",
-                ));
-            };
-            if !review(tx, &records.browse([id])?, company, *date, None).await? {
+            if !review(tx, &records.browse([id])?, company, None).await? {
                 return Ok(false);
             }
         }
@@ -177,11 +165,13 @@ fn currency_id(id: i64) -> Result<RecId> {
 
 /// Hash both the source lines and their calculated journal items. Tax relations are separate
 /// rows, so include them even if switching tax codes leaves the totals unchanged.
+///
+/// Bind the review to the date on the draft. Posting moves an entry out of a locked month to a day
+/// that depends on the day it posts, and keeps its company-currency balances.
 async fn review(
     tx: &mut Transaction,
     source: &Records,
     company: i64,
-    date: Date,
     denial: Option<i64>,
 ) -> Result<bool> {
     let id = source.int()?;
@@ -202,6 +192,7 @@ async fn review(
     let digest: &str = row.try_get(7).map_err(db)?;
     // the items of a journal entry hold its amount in company currency at the rates it is posted at
     let booked: Option<Decimal> = row.try_get(8).map_err(db)?;
+    let date: Date = row.try_get(9).map_err(db)?;
     let home_amount = if currency == home {
         amount
     } else if let Some(booked) = booked {

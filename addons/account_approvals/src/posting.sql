@@ -18,7 +18,8 @@ SELECT m.move_type, m.currency_id, c.currency_id, abs(m.amount_total),
               AND m.move_type IN ('in_invoice','in_receipt','out_refund')), '[]'::jsonb)
        )::text,'UTF8')), 'hex'),
        CASE WHEN m.move_type='entry'
-            THEN (SELECT COALESCE(SUM(l.balance) FILTER (WHERE l.balance>0),0) FROM lines l) END
+            THEN (SELECT COALESCE(SUM(l.balance) FILTER (WHERE l.balance>0),0) FROM lines l) END,
+       m.date
 FROM account_move m
 JOIN res_company c ON c.id=m.company_id
 JOIN res_currency cur ON cur.id=m.currency_id
