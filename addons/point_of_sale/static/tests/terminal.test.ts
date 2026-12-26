@@ -617,6 +617,7 @@ const lines = (shift: Shift) => [...shift.host.querySelectorAll(".pos-cart-row")
 test("a refund whose answer was lost is sent again as the same request and counts once", async () => {
   const sent: { payload: string; key: string | null }[] = [];
   const answers: (() => Response)[] = [];
+  let returned = "0";
   const shift = await openTestShift({
     alreadyOpen: true,
     rpc: (path, body, init) => {
@@ -629,7 +630,7 @@ test("a refund whose answer was lost is sent again as the same request and count
       }
       if (path.endsWith("/pos.order.line/search_read")) {
         return Response.json([{
-          id: 11, key: "line-1", name: "Kelas Seduh Kopi", product_id: [47, "Kelas Seduh Kopi"], qty: "2", returned_qty: "0",
+          id: 11, key: "line-1", name: "Kelas Seduh Kopi", product_id: [47, "Kelas Seduh Kopi"], qty: "2", returned_qty: returned,
           unit_price: "50000", total: "90000", is_gift: false,
         }]);
       }
@@ -641,11 +642,13 @@ test("a refund whose answer was lost is sent again as the same request and count
     },
   });
   const refunded = () => Response.json({ order_id: 82, receipt: "POS/10/31/ret-1", state: "refund", total: "-45000", change: "0" });
+  const qty = () => shift.host.querySelector<HTMLInputElement>(".pos-table .pos-qty-input")!;
   const begin = async () => {
     await press(shift, "Returns");
     await press(shift, "POS/10/31/reg-jkt-6c425ac0");
-    shift.host.querySelector<HTMLInputElement>(".pos-table .pos-qty-input")!.value = "1";
-    shift.host.querySelector<HTMLInputElement>(".pos-table .pos-qty-input")!.dispatchEvent(new Event("input"));
+    expect(qty().value).toBe("2");
+    qty().value = "1";
+    qty().dispatchEvent(new Event("input"));
   };
   try {
     // A form without a reason is not kept as a request.
@@ -697,6 +700,15 @@ test("a refund whose answer was lost is sent again as the same request and count
     expect(await shift.storage.getMeta(partition, "refund")).toBeNull();
     expect(shift.findBtn("Process Refund").disabled).toBe(false);
     expect(JSON.parse(sent[4]!.payload).key).not.toBe(JSON.parse(sent[0]!.payload).key);
+
+    // The form keeps the entered quantity: the next click must not return the whole receipt.
+    expect(qty().value).toBe("1");
+    returned = "2";
+    answers.push(() => Response.json({ message: "Nothing is left to return." }, { status: 422 }));
+    await press(shift, "Process Refund");
+    expect(JSON.parse(sent[5]!.payload).lines).toEqual([{ line_id: 11, qty: "1" }]);
+    // Another till returned the rest meanwhile, so nothing can be entered any more.
+    expect(qty().value).toBe("0");
   } finally {
     shift.handle.dispose();
   }

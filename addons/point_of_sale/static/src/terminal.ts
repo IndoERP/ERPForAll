@@ -1272,7 +1272,8 @@ export async function terminal(
     render();
   }
 
-  async function loadReturn(ord: PosOrderSummary): Promise<void> {
+  /** `keep` loads the receipt again after an error, with the quantities that the cashier entered. */
+  async function loadReturn(ord: PosOrderSummary, keep = false): Promise<void> {
     if (!activeRegister) return;
     const request = ++returnRequest;
     const company = activeRegister.company_id[0];
@@ -1283,7 +1284,11 @@ export async function terminal(
     if (disposed || request !== returnRequest || activeRegister?.company_id[0] !== company) return;
     returnLines = returnItems(records, receipt.lines);
     returnOrder = ord;
-    returnQtys = new Map(returnLines.map(l => [l.id, l.remaining.toString()]));
+    const entered = keep ? returnQtys : null;
+    returnQtys = new Map(returnLines.map(l => {
+      const qty = entered?.get(l.id) ?? l.remaining.toString();
+      return [l.id, parseUserDecimal(qty, locale)?.gt(l.remaining) ? l.remaining.toString() : qty];
+    }));
     render();
   }
 
@@ -1365,7 +1370,7 @@ export async function terminal(
       setError(err);
       pendingRefund = await storage.getMeta<RefundIntent>(partition, "refund");
       // Show what is left to return now; without it the cashier has to pick the receipt again.
-      if (returnOrder) await loadReturn(returnOrder).catch(() => { returnOrder = null; });
+      if (returnOrder) await loadReturn(returnOrder, true).catch(() => { returnOrder = null; });
     } finally {
       refunding = false;
       render();
