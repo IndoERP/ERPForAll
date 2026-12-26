@@ -1709,6 +1709,7 @@ async fn dock(setup: &mut Transaction, company: i64) -> i64 {
         .get(0);
     create(
         setup,
+    enable(setup, "group_stock_multi_locations").await;
         "stock.location",
         RawVals::new()
             .set_cell("name", Cell::Str("Dock".into()))
