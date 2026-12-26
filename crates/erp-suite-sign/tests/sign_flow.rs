@@ -198,6 +198,7 @@ fn run_scenario(bridge: bool) {
                 Box::pin(office::mail_leaves_for_the_second_company(&office)).await;
                 Box::pin(office::sealing_ends_or_goes_on(&office)).await;
                 Box::pin(office::a_busy_mail_server_is_asked_less_often(&office)).await;
+                Box::pin(office::a_wrong_pdf_leaves_a_draft_and_a_template(&office)).await;
                 Box::pin(office::a_request_starts_again_as_a_copy(&office)).await;
             } else {
                 Box::pin(office::filing_waits_for_its_folder(&office)).await;

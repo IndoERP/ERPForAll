@@ -1283,6 +1283,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "Applies the internal team membership operation after validation of the team, active internal candidate and salesperson role; the caller does not acquire user administration access.",
     ),
     (
+        "sign/workflow.rs::remove_document",
+        1,
+        "After write access to the draft request or the template is checked and its row is locked, deletes one PDF row that belongs to it, with its file. Nobody has a delete right on these rows.",
+    ),
+    (
         "documents_sign/lib.rs::link",
         1,
         "Inserts only the request/document/version link of a request that Sign made under the caller's rights. Both callers, a new request and its duplicate, first check that the caller may write the document.",
