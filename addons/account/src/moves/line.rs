@@ -1540,7 +1540,6 @@ impl AccountMoveLine {
             .any(|field| vals.contains(field))
                 || vals.commands("tax_ids").is_some());
         if !amounts {
-            let redated = closed.is_empty() && vals.contains("date_maturity");
             sup.call(tx, this.as_records(), (vals,)).await?;
             if redated {
                 show_last_due_date(tx, this.as_records()).await?;
