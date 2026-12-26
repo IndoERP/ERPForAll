@@ -107,10 +107,12 @@ const PROBE: &str = "SELECT g.ord, q.location_id, q.lot_id, q.package_id, q.owne
        q.in_date ASC NULLS LAST, q.id";
 
 /// Unpicked open lines of the moves `$1` that a reservation of the same key increases: matching
-/// unit, destination and lot (never merging serial-tracked lines), no pending `lot_name`, and no
-/// destination package.
+/// unit and lot (never merging serial-tracked lines), no pending `lot_name`, and no destination
+/// package. The last column says whether the line arrives where its move does, or at the bin a
+/// putaway rule chose for it; a bin set by hand is there only for the same bin.
 const INCREASABLE: &str = "SELECT l.id, l.move_id, l.location_id, l.lot_id, l.package_id, l.owner_id, \
-       l.uom_id \
+       l.uom_id, l.location_dest_id, \
+       l.location_dest_id = m.location_dest_id OR l.auto_putaway IS TRUE \
      FROM stock_move_line l \
      JOIN stock_move m ON m.id = l.move_id \
      JOIN product_product pp ON pp.id = m.product_id \
@@ -118,7 +120,7 @@ const INCREASABLE: &str = "SELECT l.id, l.move_id, l.location_id, l.lot_id, l.pa
      WHERE l.move_id = ANY($1) AND l.membership = 'open' AND l.done_at IS NULL AND l.active \
        AND NOT l.picked AND NOT l.child_mode AND l.lot_name IS NULL \
        AND COALESCE(pt.tracking, 'none') <> 'serial' \
-       AND l.result_package_id IS NULL AND l.location_dest_id = m.location_dest_id \
+       AND l.result_package_id IS NULL \
      ORDER BY l.id";
 
 /// The unpicked open lines of the moves `$1` that are not picked, done or cancelled.
@@ -157,6 +159,7 @@ struct Candidate {
     company: i64,
     product: i64,
     location: i64,
+    destination: i64,
     unit: i64,
     /// Demand in the product unit.
     demand: Decimal,
@@ -192,6 +195,8 @@ struct Take {
     /// The line's unit and its quantity in that unit.
     unit: i64,
     quantity: Decimal,
+    /// The same quantity in the product unit.
+    product: Decimal,
 }
 
 /// The probe's answer: the slots of each group in removal order, and the free quantity of each.
@@ -243,6 +248,7 @@ async fn candidates(tx: &mut Transaction, moves: &[i64]) -> Result<Vec<Candidate
             company: row.try_get(1).map_err(decode)?,
             product: row.try_get(2).map_err(decode)?,
             location: row.try_get(3).map_err(decode)?,
+            destination: row.try_get(4).map_err(decode)?,
             unit: row.try_get(5).map_err(decode)?,
             demand: row.try_get(12).map_err(decode)?,
             missing_unit: row.try_get(6).map_err(decode)?,
@@ -458,6 +464,7 @@ pub(crate) async fn assign_moves_from(
                 slot: None,
                 unit: c.unit,
                 quantity: c.missing_unit,
+                product: c.missing,
             });
             continue;
         }
@@ -537,6 +544,7 @@ pub(crate) async fn assign_moves_from(
                 slot: Some(slot.2),
                 unit,
                 quantity,
+                product: part,
             });
         }
     }
@@ -551,6 +559,7 @@ pub(crate) async fn assign_moves_from(
 
     // existing lines of the same key grow; the rest are new lines
     let mut increasable: HashMap<LineKey, i64> = HashMap::new();
+    let mut binned: HashMap<(LineKey, i64), i64> = HashMap::new();
     for row in tx.query(INCREASABLE, &[&reserving]).await? {
         let id: i64 = row.try_get(0).map_err(decode)?;
         let key = (
@@ -561,7 +570,12 @@ pub(crate) async fn assign_moves_from(
             row.try_get(5).map_err(decode)?,
             row.try_get(6).map_err(decode)?,
         );
-        increasable.entry(key).or_insert(id);
+        if row.try_get(8).map_err(decode)? {
+            increasable.entry(key).or_insert(id);
+        } else {
+            let bin = row.try_get(7).map_err(decode)?;
+            binned.entry((key, bin)).or_insert(id);
+        }
     }
     let mut grow: BTreeMap<i64, Decimal> = BTreeMap::new();
     let mut create: BTreeMap<LineKey, Decimal> = BTreeMap::new();
@@ -571,7 +585,15 @@ pub(crate) async fn assign_moves_from(
             Some(s) => (c.id, s.location, s.lot, s.package, s.owner, take.unit),
             None => (c.id, c.location, None, None, None, take.unit),
         };
-        match increasable.get(&key).copied() {
+        let mut line = increasable.get(&key).copied();
+        if line.is_none() && binned.keys().any(|(other, _)| *other == key) {
+            // a new line would get its bin from the putaway rules: a line somebody already sent
+            // to that bin grows instead of getting a twin
+            line = suggested_bin(tx, c, take.product)
+                .await?
+                .and_then(|bin| binned.get(&(key, bin)).copied());
+        }
+        match line {
             Some(line) => *grow.entry(line).or_default() += take.quantity,
             None => *create.entry(key).or_default() += take.quantity,
         }
@@ -655,6 +677,31 @@ pub(crate) async fn assign_in_order(
         }
         other => other,
     }
+}
+
+/// The bin the putaway rules give `quantity` more of the move's product, if any do.
+async fn suggested_bin(
+    tx: &mut Transaction,
+    c: &Candidate,
+    quantity: Decimal,
+) -> Result<Option<i64>> {
+    if crate::putaway::suggesting(tx, &[c.destination])
+        .await?
+        .is_empty()
+    {
+        return Ok(None);
+    }
+    let mut planned = crate::putaway::Planned::new();
+    crate::putaway::suggest(
+        tx,
+        c.company,
+        c.product,
+        c.destination,
+        quantity,
+        None,
+        &mut planned,
+    )
+    .await
 }
 
 async fn notify(

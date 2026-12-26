@@ -162,6 +162,86 @@ async fn automatic_putaway_uses_the_final_rule_and_keeps_the_manual_destination(
     assert_eq!(on_hand(&mut tx, f.p, bins[1], None).await, dec("2"));
 }
 
+/// A bin below `parent`, and the rule that sends P arriving at `parent` to it.
+async fn ruled_bin(f: &Fixture, tx: &mut Transaction, parent: i64) -> i64 {
+    let bin = create(
+        tx,
+        "stock.location",
+        RawVals::new()
+            .set_cell("name", text("Shelf A"))
+            .set_cell("usage", text("internal"))
+            .set_cell("location_id", Cell::Id(parent)),
+    )
+    .await;
+    create(
+        tx,
+        "stock.putaway.rule",
+        RawVals::new()
+            .set_cell("company_id", Cell::Id(f.company))
+            .set_cell("product_id", Cell::Id(f.p))
+            .set_cell("location_in_id", Cell::Id(parent))
+            .set_cell("location_out_id", Cell::Id(bin)),
+    )
+    .await;
+    bin
+}
+
+#[tokio::test]
+async fn a_second_reservation_grows_the_line_in_its_bin() {
+    let f = fixture().await;
+    let mut tx = f.h.begin().await.unwrap();
+    enable_locations(&mut tx).await;
+    let showroom = location(&mut tx, "Showroom", "internal").await;
+    let bin = ruled_bin(&f, &mut tx, showroom).await;
+    f.stock(&mut tx, f.p, "4").await;
+    tx.commit().await.unwrap();
+    let mut tx = f.h.begin().await.unwrap();
+    let picking = f.picking(&mut tx, f.manual_type, f.l, showroom).await;
+    let mv = f
+        .move_in(&mut tx, Some(picking), f.p, f.l, showroom, "10")
+        .await;
+    f.call(&mut tx, picking, "action_assign").await.unwrap();
+    let rows = async |tx: &mut Transaction| -> Vec<(i64, Decimal, i64)> {
+        tx.query(
+            "SELECT id, quantity, location_dest_id FROM stock_move_line WHERE move_id = $1",
+            &[&mv],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect()
+    };
+    let first = rows(&mut tx).await;
+    assert_eq!(first.len(), 1);
+    assert_eq!((first[0].1, first[0].2), (dec("4"), bin));
+    tx.commit().await.unwrap();
+
+    let mut tx = f.h.begin().await.unwrap();
+    f.stock(&mut tx, f.p, "3").await;
+    tx.commit().await.unwrap();
+    let mut tx = f.h.begin().await.unwrap();
+    f.call(&mut tx, picking, "action_assign").await.unwrap();
+    assert_eq!(rows(&mut tx).await, vec![(first[0].0, dec("7"), bin)]);
+    // the same bin set by hand: the rest still joins that line
+    f.write_lines(
+        &mut tx,
+        &[first[0].0],
+        RawVals::new().set_cell("location_dest_id", Cell::Id(bin)),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = f.h.begin().await.unwrap();
+    f.stock(&mut tx, f.p, "3").await;
+    tx.commit().await.unwrap();
+    let mut tx = f.h.begin().await.unwrap();
+    f.call(&mut tx, picking, "action_assign").await.unwrap();
+    assert_eq!(rows(&mut tx).await, vec![(first[0].0, dec("10"), bin)]);
+    assert_eq!(f.quant(&mut tx, f.p).await, Some((dec("10"), dec("10"))));
+    assert_eq!(move_row(&mut tx, mv).await.2, "assigned");
+}
+
 #[tokio::test]
 async fn more_goods_than_one_bin_holds_are_planned_first_and_split_at_the_door() {
     let f = fixture().await;
