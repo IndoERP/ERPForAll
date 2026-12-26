@@ -78,6 +78,27 @@ pub fn pair_ic_balances_inc(
     Ok((matched, variance))
 }
 
+/// The figures of a run that only an execution writes.
+const RUN_RESULTS: [&str; 8] = [
+    "total_assets",
+    "total_liabilities_equity",
+    "balance_check_diff",
+    "total_cta",
+    "total_nci_equity",
+    "total_nci_profit",
+    "group_net_profit",
+    "review_notes",
+];
+
+fn ensure_no_results(vals: &RawVals) -> Result<()> {
+    if RUN_RESULTS.iter().any(|name| vals.contains(name)) {
+        return Err(Error::validation(
+            "The totals of a consolidation run are calculated by Execute Consolidation and cannot be entered.",
+        ));
+    }
+    Ok(())
+}
+
 /// The intercompany differences of an executed run that exceed the tolerance, unless its posted
 /// adjustments against the variance item explain them. Each pair and kind counts by itself: a
 /// missing bill leaves a receivable and a revenue that cancel out on the variance item.
@@ -214,6 +235,7 @@ pub struct AccountConsolidationRun {
         monetary,
         currency_field = "currency_id",
         readonly = true,
+        copy = false,
         string = "Consolidated Assets"
     )]
     pub total_assets: Decimal,
@@ -222,6 +244,7 @@ pub struct AccountConsolidationRun {
         monetary,
         currency_field = "currency_id",
         readonly = true,
+        copy = false,
         string = "Consolidated Liabilities & Equity"
     )]
     pub total_liabilities_equity: Decimal,
@@ -230,6 +253,7 @@ pub struct AccountConsolidationRun {
         monetary,
         currency_field = "currency_id",
         readonly = true,
+        copy = false,
         string = "Balance Check Diff"
     )]
     pub balance_check_diff: Decimal,
@@ -238,6 +262,7 @@ pub struct AccountConsolidationRun {
         monetary,
         currency_field = "currency_id",
         readonly = true,
+        copy = false,
         string = "Total CTA"
     )]
     pub total_cta: Decimal,
@@ -246,6 +271,7 @@ pub struct AccountConsolidationRun {
         monetary,
         currency_field = "currency_id",
         readonly = true,
+        copy = false,
         string = "NCI (Equity)"
     )]
     pub total_nci_equity: Decimal,
@@ -254,6 +280,7 @@ pub struct AccountConsolidationRun {
         monetary,
         currency_field = "currency_id",
         readonly = true,
+        copy = false,
         string = "NCI (Net Profit)"
     )]
     pub total_nci_profit: Decimal,
@@ -262,6 +289,7 @@ pub struct AccountConsolidationRun {
         monetary,
         currency_field = "currency_id",
         readonly = true,
+        copy = false,
         string = "Group Net Profit"
     )]
     pub group_net_profit: Decimal,
@@ -324,6 +352,7 @@ impl AccountConsolidationRun {
     ) -> Result<Records> {
         if !this.env().su() {
             for vals in &vals_list {
+                ensure_no_results(vals)?;
                 if let Some(Cell::Str(st)) = vals.get("state")
                     && st.as_ref() != "draft"
                 {
@@ -343,10 +372,11 @@ impl AccountConsolidationRun {
     async fn write(
         this: &RecordSet<AccountConsolidationRun>,
         tx: &mut Transaction,
-        vals: RawVals,
+        mut vals: RawVals,
         sup: Super,
     ) -> Result<()> {
         if !this.env().su() {
+            ensure_no_results(&vals)?;
             if vals.contains("state") {
                 return Err(Error::validation(
                     "Consolidation run status must be changed through Execute or Lock actions.",
@@ -357,27 +387,45 @@ impl AccountConsolidationRun {
                 tx.flush().await?;
                 let rows = tx
                     .query(
-                        "SELECT id::int8, group_id::int8, state::text \
-                         FROM account_consolidation_run WHERE id = ANY($1::int8[])",
+                        "SELECT r.group_id::int8, r.state::text, \
+                                EXISTS (SELECT 1 FROM account_consolidation_adjustment a \
+                                        WHERE a.run_id = r.id) \
+                         FROM account_consolidation_run r WHERE r.id = ANY($1::int8[]) \
+                         ORDER BY r.id FOR UPDATE",
                         &[&ids],
                     )
                     .await?;
+                let new_gid = match vals.get("group_id") {
+                    Some(Cell::Id(id)) => Some(*id),
+                    _ => None,
+                };
                 let mut gids = BTreeSet::new();
                 for r in rows {
-                    let gid: i64 = r.try_get(1).map_err(db)?;
-                    let st: String = r.try_get(2).map_err(db)?;
+                    let gid: i64 = r.try_get(0).map_err(db)?;
+                    let st: String = r.try_get(1).map_err(db)?;
+                    let adjusted: bool = r.try_get(2).map_err(db)?;
                     gids.insert(gid);
                     if st == "locked" {
                         return Err(Error::user(
                             "A locked consolidation run cannot be modified.",
                         ));
                     }
+                    if adjusted && new_gid.is_some_and(|new| new != gid) {
+                        return Err(Error::user(
+                            "This run has adjustments on the financial statement items of its group. Create a new run for the other group.",
+                        ));
+                    }
                 }
-                if let Some(Cell::Id(new_gid)) = vals.get("group_id") {
-                    gids.insert(*new_gid);
-                }
+                gids.extend(new_gid);
                 for gid in gids {
                     ensure_group_company_access(tx, this.env(), gid).await?;
+                }
+                // The stored figures belong to the old scope: the run has to be executed again.
+                if ["group_id", "date_from", "date_to"]
+                    .iter()
+                    .any(|name| vals.contains(name))
+                {
+                    vals.insert("state".into(), Cell::Str("draft".into()));
                 }
             }
         }
@@ -1795,18 +1843,7 @@ impl AccountConsolidationRun {
         }
         tx.invalidate_records(
             run.as_records(),
-            Some(&[
-                "state",
-                "total_assets",
-                "total_liabilities_equity",
-                "balance_check_diff",
-                "total_cta",
-                "total_nci_equity",
-                "total_nci_profit",
-                "group_net_profit",
-                "review_notes",
-                "line_ids",
-            ]),
+            Some(&[&["state", "line_ids"], &RUN_RESULTS[..]].concat()),
         )
         .await
     }
@@ -2109,6 +2146,7 @@ impl AccountConsolidationAdjustment {
             return Err(Error::missing("Consolidation adjustment does not exist."));
         };
         let state: String = arow.try_get(0).map_err(db)?;
+        let run_id: i64 = arow.try_get(1).map_err(db)?;
         let group_id: i64 = arow.try_get(2).map_err(db)?;
         let run_state: String = arow.try_get(3).map_err(db)?;
         let currency_id: i64 = arow.try_get(4).map_err(db)?;
@@ -2166,7 +2204,24 @@ impl AccountConsolidationAdjustment {
             ));
         }
         tx.invalidate_records(adj.as_records(), Some(&["state"]))
-            .await
+            .await?;
+        // The figures of an executed run do not have this adjustment: it has to be executed again.
+        let reopened = tx
+            .execute(
+                "UPDATE account_consolidation_run \
+                 SET state = 'draft', write_uid = $2, write_date = now() AT TIME ZONE 'UTC' \
+                 WHERE id = $1 AND state = 'executed'",
+                &[&run_id, &uid],
+            )
+            .await?;
+        if reopened > 0 {
+            let run = adj
+                .env()
+                .records("account.consolidation.run")?
+                .browse([run_id])?;
+            tx.invalidate_records(&run, Some(&["state"])).await?;
+        }
+        Ok(())
     }
 }
 

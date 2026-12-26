@@ -52,7 +52,7 @@ When your organization operates a holding company and one or more subsidiariesâ€
 5. Settle what **Check Before Locking** lists. When two companies booked the same deal differently, the run finishes and shows the difference, but it cannot be locked while the difference exceeds the **IC Variance Tolerance**:
    * An invoice or a bill is missing: post it and execute the run again.
    * The buyer put the goods in stock or booked a fixed asset, or a subsidiary paid a dividend to the holding: on the **Top-Side Manual Adjustments** tab, post an adjustment that debits **Intercompany Elimination Variance**. Credit **Cost of Revenue** for goods that were sold on, the asset item for goods in stock and fixed assets, or **Retained Earnings & Reserves** for a dividend. Execute the run again.
-6. Lock the run once it is audited.
+6. Lock the run once it is audited. Posting an adjustment, or changing the group or the period, sets an executed run back to **Draft**, because its figures no longer match: execute it again first.
 
 ![A Consolidation Run summarizes group Assets, Liabilities & Equity, Net Profit, balance verification ($0.00 difference), and consolidation ledger entries.](../assets/user-manual/accounting/consolidation-run.webp)
 

@@ -13,6 +13,7 @@ struct Member {
     payable: i64,
     stock: i64,
     investment: i64,
+    capital: i64,
     revenue: i64,
     cost: i64,
     expense: i64,
@@ -37,6 +38,7 @@ async fn member(tx: &mut Transaction, name: &str, currency: i64) -> Member {
         payable: make_account(tx, id, "Payable", "2110", "liability_payable").await,
         stock: make_account(tx, id, "Inventory", "1310", "asset_current").await,
         investment: make_account(tx, id, "Investment", "1510", "asset_non_current").await,
+        capital: make_account(tx, id, "Capital", "3010", "equity").await,
         revenue: make_account(tx, id, "Revenue", "4010", "income").await,
         cost: make_account(tx, id, "Cost of Goods", "5010", "expense_direct_cost").await,
         expense: make_account(tx, id, "Expense", "5210", "expense").await,
@@ -377,6 +379,95 @@ async fn invoices_to_joint_ventures_and_associates_keep_the_outside_share() {
         ("5900", "0"),
     ];
     assert_items(&mut tx, &run, &expected).await;
+    call(&mut tx, &run, "action_lock_run").await;
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+async fn changed_input_asks_for_a_new_execution_before_the_lock() {
+    let (h, idr) = start().await;
+    let mut tx = h.begin().await.unwrap();
+    let holding = member(&mut tx, "Holding", idr).await;
+    book(
+        &mut tx,
+        &holding,
+        holding.stock,
+        holding.capital,
+        None,
+        "1000",
+    )
+    .await;
+    let (group, run) = group_run(&mut tx, idr, vec![parent(&holding)]).await;
+    call(&mut tx, &run, "action_execute_run").await;
+
+    adjust(&mut tx, (&group, &run), "5100", "1300", "50").await;
+    assert_eq!(text_of(&mut tx, &run, "state").await, "draft");
+    assert!(
+        refused(&mut tx, &run, "action_lock_run")
+            .await
+            .contains("Execute the consolidation run")
+    );
+    call(&mut tx, &run, "action_execute_run").await;
+    assert_eq!(
+        run.cell(&mut tx, "total_assets").await.unwrap(),
+        Cell::Decimal(dec("950"))
+    );
+
+    // The rest is what an accountant may do, over the form or over the API.
+    tx.execute(
+        "INSERT INTO res_users (id, name, login, active, share) \
+         VALUES (447755, 'Accountant', 'accountant', true, false)",
+        &[],
+    )
+    .await
+    .unwrap();
+    let accountant = run.with_user(447755);
+    let other_end = RawVals::new().set_cell("date_to", Cell::Date(d(2026, 7, 31)));
+    accountant.write(&mut tx, other_end).await.unwrap();
+    assert_eq!(text_of(&mut tx, &run, "state").await, "draft");
+    refused(&mut tx, &run, "action_lock_run").await;
+    let copied = tx
+        .query(
+            "SELECT count(*)::int8 FROM account_consolidation_adjustment WHERE run_id = $1",
+            &[&run.ids()[0]],
+        )
+        .await
+        .unwrap()[0]
+        .get::<_, i64>(0);
+    assert_eq!(copied, 1);
+    let (other_group, _) = {
+        let mut unit = parent(&holding);
+        unit.insert("is_parent".into(), Cell::Bool(false));
+        group_run(&mut tx, idr, vec![unit]).await
+    };
+    for (vals, expected) in [
+        (
+            RawVals::new().set_cell("total_assets", Cell::Decimal(dec("5000"))),
+            "calculated by Execute Consolidation",
+        ),
+        (
+            RawVals::new().set_cell("group_id", Cell::Id(other_group.ids()[0])),
+            "has adjustments",
+        ),
+    ] {
+        let message = tx
+            .savepoint(async |tx| accountant.write(tx, vals).await)
+            .await
+            .unwrap_err()
+            .message()
+            .to_owned();
+        assert!(message.contains(expected), "{message}");
+    }
+
+    call(&mut tx, &run, "action_execute_run").await;
+    let copy = accountant.copy(&mut tx, None).await.unwrap();
+    assert_eq!(text_of(&mut tx, &copy, "state").await, "draft");
+    assert_eq!(
+        copy.cell(&mut tx, "total_assets").await.unwrap(),
+        Cell::Decimal(Decimal::ZERO)
+    );
     call(&mut tx, &run, "action_lock_run").await;
     tx.rollback().await.unwrap();
     drop(tx);
