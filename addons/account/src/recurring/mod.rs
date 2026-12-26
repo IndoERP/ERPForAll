@@ -13,11 +13,9 @@ use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable};
 use erp_sdk::Operation;
 use erp_sdk::money::Increment;
 use erp_sdk::prelude::*;
-use erp_sdk::serde_json::Value as Json;
 
 use crate::fiscal::settings::FiscalCalendar;
-use crate::moves::post::post_generated_moves;
-use crate::moves::post::strip_default_context;
+use crate::moves::post::{mark_allocated, post_generated_moves, strip_default_context};
 
 /// Pure exact-decimal period installment allocator conserving `sum == total_amount` across
 /// `1..=total_periods` (last period absorbs rounding remainder).
@@ -99,42 +97,92 @@ struct Journal<'a> {
     amount: Decimal,
 }
 
-/// What the income or expense item of a schedule's journals carries from the invoice or bill
-/// line the schedule was made from, so the analytic view follows the deferral too.
-struct OriginAnalytic {
-    account: i64,
-    analytic_account: Option<i64>,
-    distribution: Option<Json>,
+/// What the income or expense items of a schedule's journals carry, so the analytic view follows
+/// the schedule too: the values of the items of the invoice or bill line it was made from.
+struct Allocation {
+    accounts: Vec<i64>,
+    parts: Vec<origin::Part>,
 }
 
-async fn origin_analytic(tx: &mut Transaction, schedule: i64) -> Result<Option<OriginAnalytic>> {
+impl Allocation {
+    /// The amount of each part in a journal of `amount` that follows `before` of the total. A part
+    /// is rounded on the running total, so the journals of a schedule together give all of it.
+    fn shares(&self, before: Decimal, amount: Decimal, inc: &Increment) -> Result<Vec<Decimal>> {
+        let total = origin::sum(&self.parts)?;
+        let upto = |part: &origin::Part, reached: Decimal| {
+            let share = part
+                .amount
+                .checked_div(total)
+                .and_then(|ratio| ratio.checked_mul(reached))
+                .ok_or_else(|| {
+                    Error::validation("A deferred amount exceeds the range of amounts.")
+                })?;
+            Ok::<_, Error>(inc.quantize(share, CURRENCY_ROUNDING_MODE)?)
+        };
+        let mut shares = vec![amount];
+        for part in self.parts.iter().skip(1) {
+            let share = upto(part, before + amount)? - upto(part, before)?;
+            shares[0] -= share;
+            shares.push(share);
+        }
+        Ok(shares)
+    }
+}
+
+async fn allocation(tx: &mut Transaction, schedule: i64) -> Result<Allocation> {
     let rows = tx
         .query(
-            "SELECT l.account_id::int8, l.analytic_account_id::int8, l.analytic_distribution \
+            "SELECT l.id::int8, l.account_id::int8, COALESCE(e.total_amount, 0) \
              FROM account_recurring_entry e \
-             JOIN account_move_line l ON l.id = e.origin_line_id WHERE e.id = $1",
+             LEFT JOIN account_move_line l ON l.id = e.origin_line_id WHERE e.id = $1",
             &[&schedule],
         )
         .await?;
-    rows.first()
-        .map(|row| {
-            Ok(OriginAnalytic {
-                account: row.try_get(0).map_err(db)?,
-                analytic_account: row.try_get(1).map_err(db)?,
-                distribution: row.try_get(2).map_err(db)?,
-            })
-        })
-        .transpose()
+    let row = rows
+        .first()
+        .ok_or_else(|| Error::missing("Recurring schedule not found."))?;
+    let total: Decimal = row.try_get(2).map_err(db)?;
+    let line: Option<i64> = row.try_get(0).map_err(db)?;
+    if let Some(line) = line {
+        let mut parts: Vec<origin::Part> = Vec::new();
+        for part in origin::deferred_parts(tx, line, total).await? {
+            match parts.iter_mut().find(|known| {
+                known.analytic_account == part.analytic_account
+                    && known.distribution == part.distribution
+            }) {
+                Some(known) => known.amount += part.amount,
+                None => parts.push(part),
+            }
+        }
+        return Ok(Allocation {
+            accounts: vec![row.try_get(1).map_err(db)?],
+            parts,
+        });
+    }
+    Ok(Allocation {
+        accounts: Vec::new(),
+        parts: Vec::new(),
+    })
 }
 
-/// Creates and posts a two-item journal of a schedule, and returns it.
+/// Creates and posts a journal of a schedule whose earlier ones moved `before`, and returns it. It
+/// has one item on each account, and one for each part of the allocation on its accounts.
 async fn post_journal(
     tx: &mut Transaction,
     env: &Env,
     journal: Journal<'_>,
-    origin: Option<&OriginAnalytic>,
+    allocation: &Allocation,
+    before: Decimal,
 ) -> Result<i64> {
     let env = strip_default_context(env).with_company(journal.company)?;
+    let shares = if allocation.parts.len() > 1 {
+        let currency = RecId::from_real(journal.currency)
+            .ok_or_else(|| Error::invariant("Invalid schedule currency id."))?;
+        let rounding = RoundingTable::load(&env, tx, &[currency]).await?;
+        allocation.shares(before, journal.amount, rounding.get(currency)?.increment())?
+    } else {
+        vec![journal.amount]
+    };
     let mut mvals = RawVals::new();
     mvals.insert("move_type".into(), Cell::Str("entry".into()));
     mvals.insert("journal_id".into(), Cell::Id(journal.journal));
@@ -148,7 +196,7 @@ async fn post_journal(
     let unchecked_moves = crate::moves::unchecked(&env.records("account.move")?);
     let move_id = unchecked_moves.create(tx, vec![mvals]).await?.ids()[0];
 
-    let item = |account: i64, balance: Decimal| {
+    let item = |account: i64, balance: Decimal, part: Option<&origin::Part>| {
         let mut line = RawVals::new();
         line.insert("move_id".into(), Cell::Id(move_id));
         line.insert("account_id".into(), Cell::Id(account));
@@ -159,11 +207,11 @@ async fn post_journal(
         if let Some(pid) = journal.partner {
             line.insert("partner_id".into(), Cell::Id(pid));
         }
-        if let Some(origin) = origin.filter(|origin| origin.account == account) {
-            if let Some(analytic) = origin.analytic_account {
+        if let Some(part) = part {
+            if let Some(analytic) = part.analytic_account {
                 line.insert("analytic_account_id".into(), Cell::Id(analytic));
             }
-            if let Some(distribution) = &origin.distribution {
+            if let Some(distribution) = &part.distribution {
                 line.insert(
                     "analytic_distribution".into(),
                     Cell::Json(Arc::new(distribution.clone())),
@@ -172,13 +220,31 @@ async fn post_journal(
         }
         line
     };
-    let items = vec![
-        item(journal.debit, journal.amount),
-        item(journal.credit, -journal.amount),
-    ];
+    let mut items = Vec::new();
+    for (account, sign) in [
+        (journal.debit, Decimal::ONE),
+        (journal.credit, Decimal::NEGATIVE_ONE),
+    ] {
+        if !allocation.accounts.contains(&account) {
+            items.push(item(account, sign * journal.amount, None));
+            continue;
+        }
+        for (part, share) in allocation.parts.iter().zip(&shares) {
+            if !share.is_zero() {
+                items.push(item(account, sign * share, Some(part)));
+            }
+        }
+    }
     crate::moves::unchecked(&env.records("account.move.line")?)
         .create(tx, items)
         .await?;
+    if allocation
+        .parts
+        .iter()
+        .any(|part| part.analytic_account.is_some() || part.distribution.is_some())
+    {
+        mark_allocated(tx, move_id);
+    }
     post_generated_moves(tx, &env.records("account.move")?.browse([move_id])?).await?;
     Ok(move_id)
 }
@@ -675,7 +741,6 @@ impl AccountRecurringEntry {
             }
             let name: String = row.try_get(15).map_err(db)?;
             let label = format!("Deferral: {name}");
-            let origin = origin_analytic(tx, rid).await?;
             let journal = Journal {
                 company,
                 currency: currency_id,
@@ -688,7 +753,8 @@ impl AccountRecurringEntry {
                 credit: row.try_get(12).map_err(db)?,
                 amount: total,
             };
-            opening = Some(post_journal(tx, rec.env(), journal, origin.as_ref()).await?);
+            let allocation = allocation(tx, rid).await?;
+            opening = Some(post_journal(tx, rec.env(), journal, &allocation, Decimal::ZERO).await?);
         }
         let first = planned
             .first()
@@ -785,8 +851,12 @@ impl AccountRecurringEntry {
         let partner_id: Option<i64> = row.try_get(9).map_err(db)?;
         let planned = tx
             .query(
-                "SELECT date, amount FROM account_recurring_period \
-                 WHERE entry_id = $1 AND sequence = $2 AND state = 'planned' AND move_id IS NULL",
+                "SELECT p.date, p.amount, \
+                        (SELECT COALESCE(SUM(b.amount), 0) FROM account_recurring_period b \
+                         WHERE b.entry_id = p.entry_id AND b.sequence < p.sequence) \
+                 FROM account_recurring_period p \
+                 WHERE p.entry_id = $1 AND p.sequence = $2 AND p.state = 'planned' \
+                   AND p.move_id IS NULL",
                 &[&rid, &next_idx],
             )
             .await?;
@@ -797,9 +867,10 @@ impl AccountRecurringEntry {
         };
         let post_date: Date = period.try_get(0).map_err(db)?;
         let amount: Decimal = period.try_get(1).map_err(db)?;
+        let before: Decimal = period.try_get(2).map_err(db)?;
 
         let label = format!("{name} ({next_idx}/{total_periods})");
-        let origin = origin_analytic(tx, rid).await?;
+        let allocation = allocation(tx, rid).await?;
         let move_id = post_journal(
             tx,
             rec.env(),
@@ -814,7 +885,8 @@ impl AccountRecurringEntry {
                 credit: credit_acc,
                 amount,
             },
-            origin.as_ref(),
+            &allocation,
+            before,
         )
         .await?;
 

@@ -415,7 +415,8 @@ struct LineFacts {
 }
 
 // Do not silently drop a supplied accounting dimension when posting an existing draft or import.
-// Native bill allocations and exact historical analytic / trading-partner reversals are exempt.
+// Native bill allocations, the journals of schedules ([`AllocatedEntry`]) and exact historical
+// analytic / trading-partner reversals are exempt.
 fn require_posting_features(
     lines: &LineFacts,
     controlling: bool,
@@ -462,6 +463,15 @@ fn mark_generated(tx: &mut Transaction, moves: &Records) {
     for id in moves.ids() {
         tx.mark_scoped_id::<GeneratedEntry>(id);
     }
+}
+
+/// Marks the entry of a schedule with analytic values. They come from a posted document, or were
+/// checked when the schedule started, and nobody can take them off a running schedule. So the entry
+/// posts them also when cost centers are turned off, like the vendor bill that posts its dimensions.
+struct AllocatedEntry;
+
+pub(crate) fn mark_allocated(tx: &mut Transaction, id: i64) {
+    tx.mark_scoped_id::<AllocatedEntry>(id);
 }
 
 /// [`post_moves`] for generated entries: a hard lock re-dates them.
@@ -617,8 +627,10 @@ async fn post_authorized(
         let budgeting = !disabled.contains(&Feature::Group(crate::BUDGET_AVC_GROUP));
         let assets = !disabled.contains(&Feature::Group(crate::ASSET_CIP_GROUP));
         let consolidation = !disabled.contains(&Feature::Group(crate::CONSOLIDATION_GROUP));
-        for lines in facts.values() {
-            require_posting_features(lines, controlling, assets, consolidation)?;
+        let allocated = tx.scoped_ids::<AllocatedEntry>();
+        let carries = |id: &i64| controlling || allocated.binary_search(id).is_ok();
+        for (id, lines) in &facts {
+            require_posting_features(lines, carries(id), assets, consolidation)?;
         }
         if controlling {
             crate::controlling::apply_default_cost_centers(tx, ids).await?;
@@ -680,7 +692,8 @@ async fn post_authorized(
         )?;
         number(tx, moves, &headers, &dates).await?;
         if inputs.analytic {
-            create_analytic_lines_for_moves(tx, moves.env(), ids, controlling).await?;
+            // schedules post their entries one by one
+            create_analytic_lines_for_moves(tx, moves.env(), ids, ids.iter().all(carries)).await?;
         }
         if assets && inputs.asset {
             crate::asset::cip::record_cip_lines_for_moves(tx, moves.env(), ids).await?;
