@@ -700,7 +700,7 @@ fn an_order_reset_before_the_upgrade_can_be_confirmed_again() {
         .await
         .unwrap();
         tx.batch(include_str!(
-            "../../../../addons/sale_stock/migrations/1.5/pre-follow-up-deliveries.sql"
+            "../../../../addons/sale_stock/migrations/1.5/post-follow-up-deliveries.sql"
         ))
         .await
         .unwrap();
