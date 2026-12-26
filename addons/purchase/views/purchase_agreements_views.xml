@@ -28,6 +28,7 @@
       <list string="Vendor Pricelists">
         <field name="partner_id"/>
         <field name="product_tmpl_id"/>
+        <field name="product_id"/>
         <field name="product_code"/>
         <field name="min_qty"/>
         <field name="uom_id"/>
