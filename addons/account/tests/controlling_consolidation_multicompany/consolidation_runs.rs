@@ -1108,3 +1108,117 @@ async fn a_loan_between_companies_is_reported_until_its_accounts_are_mapped() {
     drop(tx);
     h.cleanup().await.unwrap();
 }
+
+#[tokio::test]
+async fn adjustments_of_a_locked_run_are_carried_into_the_next_one() {
+    let (h, idr) = start().await;
+    let mut tx = h.begin().await.unwrap();
+    let holding = member(&mut tx, "Holding", idr).await;
+    let plant = member(&mut tx, "Plant", idr).await;
+    // Holding pays 900 for a company with 500 capital and 300 earlier profit, that earned 60 before.
+    let (debit, credit) = (holding.investment, holding.capital);
+    book(&mut tx, &holding, debit, credit, Some(&plant), "900").await;
+    let day = d(2025, 6, 1);
+    let sold = (plant.cash, plant.revenue);
+    let paid = (plant.cash, plant.capital);
+    book_on(&mut tx, day, &plant, paid, None, "500").await;
+    book_on(&mut tx, day, &plant, sold, None, "300").await;
+    book(&mut tx, &plant, sold.0, sold.1, None, "60").await;
+    let units = vec![parent(&holding), unit(&plant, "full", "100")];
+    let (group, run) = group_run(&mut tx, idr, units).await;
+    call(&mut tx, &run, "action_execute_run").await;
+    assert_items(&mut tx, &run, &[("1600", "400"), ("3200", "-300")]).await;
+
+    let mut lines = Vec::new();
+    for (code, amount) in [("3200", "300"), ("4100", "60"), ("1600", "-360")] {
+        let item = fs_item(&mut tx, &group, code).await;
+        let line = RawVals::new()
+            .set_cell("consolidation_account_id", Cell::Id(item))
+            .set_cell("company_id", Cell::Id(plant.id))
+            .set_cell("amount", Cell::Decimal(dec(amount)));
+        lines.push(Command::create(line));
+    }
+    let bought = RawVals::new()
+        .set_cell("name", Cell::Str("Profit before the purchase".into()))
+        .set_cell("run_id", Cell::Id(run.ids()[0]))
+        .set_cell("date", Cell::Date(d(2026, 6, 30)))
+        .set_commands("line_ids", lines);
+    let adjustments = run
+        .env()
+        .records("account.consolidation.adjustment")
+        .unwrap();
+    let bought = adjustments.create(&mut tx, vec![bought]).await.unwrap();
+    call(&mut tx, &bought, "action_post_adjustment").await;
+    // An internal sale within the year has no effect on the next one.
+    adjust(&mut tx, (&group, &run), "4200", "5200", "25").await;
+    call(&mut tx, &run, "action_execute_run").await;
+    let expected = [("1600", "40"), ("3200", "0"), ("4100", "0")];
+    assert_items(&mut tx, &run, &expected).await;
+
+    let next = run_of(&mut tx, &run, d(2027, 1, 1), d(2027, 6, 30)).await;
+    let message = refused(&mut tx, &next, "action_carry_adjustments").await;
+    assert!(message.contains("no locked run"), "{message}");
+    call(&mut tx, &run, "action_lock_run").await;
+    let message = refused(&mut tx, &run, "action_carry_adjustments").await;
+    assert!(message.contains("locked run"), "{message}");
+    call(&mut tx, &next, "action_carry_adjustments").await;
+    let carried = tx
+        .query(
+            "SELECT a.id::int8, a.state::text, f.code::text, l.amount, l.company_id::int8 \
+             FROM account_consolidation_adjustment a \
+             JOIN account_consolidation_adjustment_line l ON l.adjustment_id = a.id \
+             JOIN account_consolidation_account f ON f.id = l.consolidation_account_id \
+             WHERE a.run_id = $1 ORDER BY f.code",
+            &[&next.ids()[0]],
+        )
+        .await
+        .unwrap();
+    let shown: Vec<(String, String, Decimal, i64)> = carried
+        .iter()
+        .map(|row| (row.get(1), row.get(2), row.get(3), row.get(4)))
+        .collect();
+    let line = |code: &str, amount: &str| {
+        let state = "draft".to_owned();
+        (state, code.to_owned(), dec(amount), plant.id)
+    };
+    assert_eq!(shown, [line("1600", "-360"), line("3200", "360")]);
+    let message = refused(&mut tx, &next, "action_carry_adjustments").await;
+    assert!(
+        message.contains("no posted adjustments left to carry forward"),
+        "{message}"
+    );
+    let copy = adjustments.browse([carried[0].get::<_, i64>(0)]).unwrap();
+    call(&mut tx, &copy, "action_post_adjustment").await;
+    call(&mut tx, &next, "action_execute_run").await;
+    assert_items(&mut tx, &next, &[("1600", "40"), ("3200", "0")]).await;
+
+    // Within the same year profit and loss stays what it is.
+    let vals = [("date_from", d(2026, 1, 1)), ("date_to", d(2026, 12, 31))];
+    let vals = vals.map(|(name, date)| (name.to_owned(), Value::Date(date)));
+    let year = run.copy(&mut tx, Some(vals.into_iter().collect())).await;
+    let year = year.unwrap();
+    call(&mut tx, &year, "action_carry_adjustments").await;
+    let posted = tx
+        .query(
+            "SELECT id::int8 FROM account_consolidation_adjustment WHERE run_id = $1",
+            &[&year.ids()[0]],
+        )
+        .await
+        .unwrap();
+    assert_eq!(posted.len(), 2);
+    for row in posted {
+        let copy = adjustments.browse([row.get::<_, i64>(0)]).unwrap();
+        call(&mut tx, &copy, "action_post_adjustment").await;
+    }
+    call(&mut tx, &year, "action_execute_run").await;
+    let expected = [
+        ("1600", "40"),
+        ("4100", "0"),
+        ("4200", "25"),
+        ("5200", "-25"),
+    ];
+    assert_items(&mut tx, &year, &expected).await;
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}

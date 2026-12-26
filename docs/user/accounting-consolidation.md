@@ -64,6 +64,13 @@ When your organization operates a holding company and one or more subsidiariesâ€
      * For goods that the buyer still has, or uses as a fixed asset, **Cost of Revenue** with what they cost the seller, and the asset item only with the seller's profit. Goods that cost 80 and were sold inside the group for 100: debit 100, credit **Cost of Revenue** 80 and **Other Current Assets & Inventory** 20. The group then shows them in stock for 80.
      * For a dividend, **Retained Earnings & Reserves**.
 
+   Figures that the run cannot work out need an adjustment too:
+     * **An Equity Method associate**: its entries are not read. Debit **Investment in Subsidiaries** and credit **Other Income** with the group's share of its profit.
+     * **A company that was bought during the year or with earlier profits**: the run counts the whole period and compares the investment with the share capital only. Debit **Retained Earnings & Reserves** with the profits of earlier years, debit the revenue and cost items with the net profit before the purchase, and credit **Goodwill on Consolidation**.
+     * **A share that changed during the year**: the run uses the current percentage for the whole period. Move the difference between **Retained Earnings & Reserves** and **Non-Controlling Interest (Equity)**.
+
+   These adjustments are needed in every later run. Click **Carry Forward Adjustments** on the new run: it copies the posted adjustments of the last locked run of the group as drafts. When that run ended before the new period starts, their profit and loss becomes **Retained Earnings & Reserves**. Check the drafts, delete the ones that no longer apply and post the others.
+
    A posted adjustment cannot be changed. Post the opposite entry to take it back. The adjustments must match the differences: the run cannot be locked while they leave more than the tolerance on **Intercompany Elimination Variance**.
 6. Lock the run once it is audited. Its figures must match its input, so an executed run goes back to **Draft** and has to be executed again when you post an adjustment, change its group or period, or change the set-up of the group: its currency, rate types, entities, account mappings, or the role of a group item. A change of the set-up does this to every run of the group that is not locked, and the consolidated reports show such a run again after its next execution. Journal entries and exchange rates that change later do not set a run back: execute it again yourself.
 
