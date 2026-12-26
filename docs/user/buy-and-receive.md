@@ -56,6 +56,8 @@ When goods arrive at the receiving dock:
 4. When received quantity is less than planned demand, the **Remaining demand** dialog prompts you to:
    * **Create Backorder**: Generates a linked open receipt for the remaining `4` units (`Back Order of Main/IN/...`).
    * **Close Remaining Demand / No Backorder**: Closes the receipt at `6` units without expecting further delivery.
+
+   When your warehouse receives in two or three steps, you can put the `6` units away at once. The transfer to stock keeps the other `4` open until they arrive.
 5. Return to the Purchase Order: **Received Qty** reflects `6`, and once the backorder receipt is validated for the remaining `4` units, **Received Qty** updates to `10` and the billing status becomes **Waiting Bills**.
 
 ![When receiving fewer items than ordered, the Remaining demand dialog lets you create a linked backorder receipt for the balance.](../assets/user-manual/purchasing/backorder-dialog.webp)

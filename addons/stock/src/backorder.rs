@@ -196,8 +196,8 @@ pub(super) async fn split(
             .await?
             > 0;
         if staged {
-            // The remaining demand has the same suppliers and consumers as the
-            // original. All branches must settle before a subsequent stage can reserve.
+            // The remaining demand has the same suppliers and consumers as the original. A later
+            // step works with what arrived and waits for the open branches with the rest.
             tx.execute("WITH pairs AS (SELECT * FROM unnest($1::bigint[], $2::bigint[]) AS p(src,child))
                 INSERT INTO stock_move_move_rel(move_orig_id,move_dest_id)
                 SELECT r.move_orig_id,p.child FROM pairs p JOIN stock_move_move_rel r ON r.move_dest_id=p.src

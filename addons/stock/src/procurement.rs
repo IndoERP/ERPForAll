@@ -768,7 +768,8 @@ async fn ensure_rule(
 }
 
 /// After `done_moves` complete:
-/// 1. Unlock waiting downstream moves (`move_dest_ids`) whose origin moves are all done/cancelled.
+/// 1. Unlock waiting downstream moves (`move_dest_ids`) whose origin moves are all done/cancelled,
+///    or that have goods of the preceding warehouse step to work with.
 /// 2. Apply any active automatic `push` rule triggered by `location_dest_id` when no downstream move exists yet.
 pub(crate) async fn propagate_push_and_downstream(
     records: &Records,
@@ -781,16 +782,13 @@ pub(crate) async fn propagate_push_and_downstream(
     // 1. Re-evaluate downstream waiting moves
     let downstream: Vec<i64> = tx
         .query(
-            "SELECT DISTINCT r.move_dest_id::int8 \
-             FROM stock_move_move_rel r \
-             JOIN stock_move d ON d.id = r.move_dest_id \
-             WHERE r.move_orig_id = ANY($1) AND d.state = 'waiting' \
-               AND NOT EXISTS ( \
-                 SELECT 1 FROM stock_move_move_rel r2 \
-                 JOIN stock_move o ON o.id = r2.move_orig_id \
-                 WHERE r2.move_dest_id = d.id AND o.state NOT IN ('done', 'cancel') \
-               ) \
-             ORDER BY 1",
+            concat!(
+                "SELECT DISTINCT m.id::int8 FROM stock_move_move_rel link \
+                 JOIN stock_move m ON m.id = link.move_dest_id \
+                 WHERE link.move_orig_id = ANY($1) AND m.state = 'waiting' AND NOT ",
+                crate::trade_steps::awaits_goods!(),
+                " ORDER BY 1"
+            ),
             &[&done_moves],
         )
         .await?
