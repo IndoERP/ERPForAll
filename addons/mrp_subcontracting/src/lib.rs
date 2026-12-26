@@ -80,6 +80,27 @@ struct VendorWork {
         string = "Vendor movements"
     )]
     mrp_vendor_transfer_ids: Vec<RecId>,
+    #[field(
+        float,
+        digits = 0,
+        copy = false,
+        readonly = true,
+        string = "Quantity accepted as final"
+    )]
+    mrp_vendor_short_qty: Decimal,
+    #[field(
+        text,
+        copy = false,
+        readonly = true,
+        string = "Reason for the vendor shortage"
+    )]
+    mrp_vendor_short_reason: Option<Arc<str>>,
+    #[field(
+        selection,
+        related = "production_id.state",
+        string = "Production order status"
+    )]
+    mrp_order_state: Option<Arc<str>>,
 }
 #[model(name="mrp.vendor.transfer",description="Outside processing transfer",rec_name="product_id",order="id desc",company_access=direct(field="company_id",branch="exact",empty="deny",parent="workorder_id"),constraints=[("_positive","CHECK(quantity>0)","The transfer quantity must be positive.")])]
 struct Transfer {
@@ -139,7 +160,14 @@ struct Setup {
     stock: i64,
     op_type: i64,
     quantity: Decimal,
+    /// The smaller quantity a manager accepted as final, or zero.
+    short: Decimal,
     po_line: Option<i64>,
+}
+impl Setup {
+    fn complete(&self, accepted: Decimal) -> bool {
+        accepted == self.quantity || (self.short > Decimal::ZERO && accepted == self.short)
+    }
 }
 async fn setup(r: &Records, tx: &mut Transaction) -> Result<Setup> {
     let order = r.related(tx, "production_id").await?;
@@ -152,7 +180,7 @@ async fn setup(r: &Records, tx: &mut Transaction) -> Result<Setup> {
     let rows=tx.query("SELECT o.company_id,op.mrp_vendor_id,op.mrp_service_id,op.mrp_vendor_output_id,op.mrp_custody_id,o.stock_location_id,wh.int_type_id,
           COALESCE((SELECT SUM(mat.planned_qty) FROM mrp_material mat WHERE mat.workorder_id=w.id AND mat.role<>'component' AND mat.product_id=op.mrp_vendor_output_id),o.quantity),w.mrp_service_line_id,
           custody.usage,custody.company_id,custody.warehouse_id,o.warehouse_id,st.type,mt.is_storable,st.uom_id=mt.uom_id,
-          (st.company_id IS NULL OR st.company_id=o.company_id) AND (mt.company_id IS NULL OR mt.company_id=o.company_id) AND (vendor.company_id IS NULL OR vendor.company_id=o.company_id)
+          (st.company_id IS NULL OR st.company_id=o.company_id) AND (mt.company_id IS NULL OR mt.company_id=o.company_id) AND (vendor.company_id IS NULL OR vendor.company_id=o.company_id),COALESCE(w.mrp_vendor_short_qty,0)
           FROM mrp_workorder w JOIN mrp_production o ON o.id=w.production_id JOIN mrp_routing_operation op ON op.id=w.operation_id JOIN stock_warehouse wh ON wh.id=o.warehouse_id
           JOIN res_partner vendor ON vendor.id=op.mrp_vendor_id JOIN stock_location custody ON custody.id=op.mrp_custody_id
           JOIN product_product s ON s.id=op.mrp_service_id JOIN product_template st ON st.id=s.product_tmpl_id
@@ -188,6 +216,7 @@ async fn setup(r: &Records, tx: &mut Transaction) -> Result<Setup> {
             .map_err(db)?
             .ok_or_else(|| Error::user("Configure the warehouse's internal transfer operation."))?,
         quantity: row.try_get(7).map_err(db)?,
+        short: row.try_get(17).map_err(db)?,
         po_line: row.try_get(8).map_err(db)?,
     })
 }
@@ -195,11 +224,17 @@ async fn confirmed(s: &Setup, tx: &mut Transaction) -> Result<i64> {
     let id = s
         .po_line
         .ok_or_else(|| Error::user("Create and confirm the service purchase order first."))?;
-    let rows=tx.query("SELECT 1 FROM purchase_order_line l JOIN purchase_order o ON o.id=l.order_id WHERE l.id=$1 AND o.company_id=$2 AND o.partner_id=$3 AND l.product_id=$4 AND o.state IN ('purchase','done') AND l.product_uom_qty=$5 AND l.product_qty=l.product_uom_qty FOR SHARE OF l,o",&[&id,&s.company,&s.vendor,&s.service,&s.quantity]).await?;
+    let least = if s.short > Decimal::ZERO {
+        s.short
+    } else {
+        s.quantity
+    };
+    let rows=tx.query("SELECT 1 FROM purchase_order_line l JOIN purchase_order o ON o.id=l.order_id WHERE l.id=$1 AND o.company_id=$2 AND o.partner_id=$3 AND l.product_id=$4 AND o.state IN ('purchase','done') AND l.product_uom_qty BETWEEN $5 AND $6 AND l.product_qty=l.product_uom_qty FOR SHARE OF l,o",&[&id,&s.company,&s.vendor,&s.service,&least,&s.quantity]).await?;
     if rows.is_empty() {
-        return Err(Error::validation(
-            "Confirm the matching service PO for this vendor, service, unit and order quantity.",
-        ));
+        return Err(Error::validation(format!(
+            "Confirm the matching service PO for this vendor, service and unit with the quantity {}. If the vendor returned less for good, a manufacturing manager selects Accept Vendor Shortage first.",
+            s.quantity.normalize()
+        )));
     }
     Ok(id)
 }
@@ -303,6 +338,53 @@ impl VendorWork {
             json!({"type":"ir.actions.act_window","name":"Vendor movement","target":"new","res_model":"mrp.vendor.transfer","views":[[false,"form"]],"context":{"default_workorder_id":r.int()?}}),
         )))
     }
+    /// End an outside operation that gets fewer good pieces back than planned.
+    #[method]
+    #[rpc(effect=write)]
+    async fn action_accept_vendor_shortage(
+        this: &RecordSet<Work>,
+        tx: &mut Transaction,
+        prompt_value: String,
+    ) -> Result<()> {
+        let r = this.ensure_one()?.as_records();
+        r.check_access(tx, Operation::Write).await?;
+        if !tx.has_group(r.env(), "mrp.group_mrp_manager").await? {
+            return Err(Error::access(
+                "Only manufacturing managers can accept a vendor shortage.",
+            ));
+        }
+        let reason = prompt_value.trim();
+        if reason.is_empty() || reason.chars().count() > 2000 {
+            return Err(Error::validation(
+                "Enter the reason for the vendor shortage (up to 2000 characters).",
+            ));
+        }
+        tx.savepoint(async |tx| {
+            let mut s = setup(r, tx).await?;
+            open_order(r, tx).await?;
+            let line = s.po_line.ok_or_else(|| {
+                Error::user("Create and confirm the service purchase order first.")
+            })?;
+            let accepted = refresh(r, tx, &s, line).await?;
+            if accepted <= Decimal::ZERO || accepted >= s.quantity {
+                return Err(Error::validation(format!(
+                    "Accepted from vendor: {} of {}. A shortage needs a validated receipt of a smaller quantity.",
+                    accepted.normalize(),
+                    s.quantity.normalize()
+                )));
+            }
+            s.short = accepted;
+            confirmed(&s, tx).await?;
+            tx.execute(
+                "UPDATE mrp_workorder SET mrp_vendor_short_qty=$2,mrp_vendor_short_reason=$3,write_uid=$4,write_date=now() WHERE id=$1",
+                &[&r.int()?, &accepted, &reason, &r.env().uid()],
+            )
+            .await?;
+            r.modified_external(tx, &["mrp_vendor_short_qty", "mrp_vendor_short_reason"])
+                .await
+        })
+        .await
+    }
     #[method(override)]
     async fn _mrp_before_finish(
         this: &RecordSet<Work>,
@@ -315,10 +397,11 @@ impl VendorWork {
             let s = setup(r, tx).await?;
             let line = confirmed(&s, tx).await?;
             let accepted = refresh(r, tx, &s, line).await?;
-            if accepted != s.quantity {
+            if !s.complete(accepted) {
                 return Err(Error::user(format!(
-                    "Accepted from vendor: {accepted} of {}. Validate the outstanding receipt or resolve rejected quantities.",
-                    s.quantity
+                    "Accepted from vendor: {} of {}. Validate the outstanding receipt. If the rest does not come, a manufacturing manager selects Accept Vendor Shortage.",
+                    accepted.normalize(),
+                    s.quantity.normalize()
                 )));
             }
         }
@@ -397,8 +480,9 @@ impl VendorOrder {
             let id:i64=row.try_get(0).map_err(db)?;
             let work=r.env().records("mrp.workorder")?.browse([id])?;
             let s=setup(&work,tx).await?; let line=confirmed(&s,tx).await?;
-            if refresh(&work,tx,&s,line).await?!=s.quantity {
-                return Err(Error::validation("Resolve outstanding outside-processing receipts before closing production."));
+            let accepted=refresh(&work,tx,&s,line).await?;
+            if !s.complete(accepted) {
+                return Err(Error::validation("Resolve outstanding outside-processing receipts, or accept the vendor shortage on the operation, before closing production."));
             }
         }
         Ok(())
@@ -615,7 +699,7 @@ impl VendorCompletion {
                 .cell(tx, "state")
                 .await?
                 == Cell::Str("closed".into())
-                && qty != s.quantity
+                && !s.complete(qty)
             {
                 return Err(Error::validation(
                     "A closed production order's accepted service quantity cannot change.",
