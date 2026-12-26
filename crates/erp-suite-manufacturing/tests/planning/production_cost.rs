@@ -698,6 +698,28 @@ fn output_received_again_after_rework_or_unbuild_keeps_its_cost() {
         assert!(p.settle(&mut tx, &order).await.is_empty());
         order.close(&mut tx).await;
 
+        // The repaired pumps take their part of a late bill back into the closed order, and one more
+        // settlement moves it to the stock.
+        let bill = p.debit_wip(&mut tx, 300_000, p.f.today).await;
+        let charge = p
+            .charge(&mut tx, &order, bill, 300_000, p.f.today)
+            .await
+            .unwrap();
+        for (user, action) in [
+            (p.preparer, "action_allocate"),
+            (p.preparer, "action_submit_allocations"),
+            (p.manager, "action_approve_allocations"),
+        ] {
+            step(&mut tx, &charge.with_user(user), action).await;
+        }
+        assert_eq!(p.wip_balance(&mut tx).await, 50_000.into());
+        assert_eq!(
+            p.settle(&mut tx, &order).await,
+            [50_000.into(), 10_000.into()]
+        );
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        assert_eq!(order.stock_value(&mut tx).await, 1_900_000.into());
+
         let order = p.order(&mut tx, "manual", 10).await;
         let issue = order.consume(&mut tx, 20).await;
         let first = order.produce(&mut tx, 10).await;
