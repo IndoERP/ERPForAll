@@ -632,7 +632,7 @@ impl SaleLoyaltyCouponWizard {
                     .ok_or_else(|| Error::invariant("Invalid order currency id."))?;
                 let rounding = RoundingTable::load(&env, tx, &[cur_rec]).await?;
                 let inc = rounding.get(cur_rec)?.increment();
-                let prices = crate::discount::price_by_taxes(tx, order_id, inc).await?;
+                let prices = crate::discount::price_by_taxes(tx, order_id, inc, false).await?;
                 let raw_disc =
                     compute_loyalty_reward_discount(prices.values().sum(), disc_val, &mode)?;
                 let disc_amount = inc.quantize(raw_disc, CURRENCY_ROUNDING_MODE)?;
@@ -785,6 +785,103 @@ async fn unmet(
         first.get_or_insert(why);
     }
     Ok(first)
+}
+
+/// Why a coupon on one of `orders` stops its confirmation, if so: the goods, the prices or the
+/// customer may have changed since it was applied. Its dates are not asked again, as it was
+/// redeemed in time.
+pub(crate) async fn confirmation_refusal(
+    tx: &mut Transaction,
+    orders: &Records,
+) -> Result<Option<String>> {
+    tx.flush().await?;
+    let coupons = tx
+        .query(
+            "SELECT o.id::int8, o.name, l.loyalty_code, l.loyalty_program_id::int8, \
+                    l.loyalty_card_id::int8, \
+                    -SUM(l.product_uom_qty * l.price_unit * (100 - COALESCE(l.discount, 0)) * 0.01) \
+             FROM sale_order_line l JOIN sale_order o ON o.id = l.order_id \
+             WHERE l.order_id = ANY($1) AND l.loyalty_code IS NOT NULL AND l.product_uom_qty <> 0 \
+             GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 3",
+            &[&orders.ids()],
+        )
+        .await?;
+    let env = orders.env();
+    for row in coupons {
+        let order: i64 = row.try_get(0).map_err(db)?;
+        let name: String = row.try_get(1).map_err(db)?;
+        let code: String = row.try_get(2).map_err(db)?;
+        let program: Option<i64> = row.try_get(3).map_err(db)?;
+        let given: Decimal = row.try_get(5).map_err(db)?;
+        let Some(program) = program else { continue };
+        let head = crate::amounts::heads(tx, env, &BTreeSet::from([order]))
+            .await?
+            .remove(&order)
+            .ok_or_else(|| Error::invariant("The order was not read."))?;
+        let card = row.try_get(4).map_err(db)?;
+        let why = match unmet(tx, env, &head, order, program, card, &code).await? {
+            Some(why) => Some(why),
+            None => excess(tx, env, &head, order, program, given)
+                .await?
+                .map(|why| format!("The discount of '{code}' {why}.")),
+        };
+        if let Some(why) = why {
+            return Ok(Some(format!(
+                "{name} cannot be confirmed with its coupon. {why} Delete the discount line of '{code}', or delete it and apply the code again."
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// How a coupon that takes `given` off `order` exceeds what the goods allow now, if it does.
+async fn excess(
+    tx: &mut Transaction,
+    env: &Env,
+    head: &Head,
+    order: i64,
+    program: i64,
+    given: Decimal,
+) -> Result<Option<String>> {
+    let currency = RecId::from_real(head.currency)
+        .ok_or_else(|| Error::invariant("Invalid order currency id."))?;
+    let rounding = RoundingTable::load(env, tx, &[currency]).await?;
+    let inc = rounding.get(currency)?.increment();
+    let prices = crate::discount::price_by_taxes(tx, order, inc, false).await?;
+    if prices.values().sum::<Decimal>() < Decimal::ZERO {
+        return Ok(Some("is larger than the price of the goods".to_owned()));
+    }
+    let reward = tx
+        .query(
+            "SELECT discount FROM (SELECT discount_mode, discount FROM loyalty_reward \
+             WHERE program_id = $1 ORDER BY id LIMIT 1) r WHERE discount_mode = 'percent'",
+            &[&program],
+        )
+        .await?;
+    let Some(row) = reward.first() else {
+        return Ok(None);
+    };
+    // without the other discounts, which may be newer than this one
+    let goods: Decimal = crate::discount::price_by_taxes(tx, order, inc, true)
+        .await?
+        .values()
+        .sum();
+    if given <= Decimal::ZERO || goods <= Decimal::ZERO {
+        return Ok(None);
+    }
+    let percent: Decimal = row.try_get(0).map_err(db)?;
+    let allowed = inc.quantize(
+        compute_loyalty_reward_discount(goods, percent, "percent")?,
+        CURRENCY_ROUNDING_MODE,
+    )?;
+    Ok((given > allowed).then(|| {
+        format!(
+            "is {}, but {}% of the goods is {} now",
+            given.normalize(),
+            percent.normalize(),
+            allowed.normalize()
+        )
+    }))
 }
 
 /// The lines of `orders` whose discount came from a coupon or card.

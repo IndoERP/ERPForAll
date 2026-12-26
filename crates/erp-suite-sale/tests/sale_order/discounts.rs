@@ -879,6 +879,89 @@ fn a_promotion_counts_once_on_an_order_and_not_on_its_copy() {
 }
 
 #[test]
+fn a_changed_quotation_is_confirmed_only_while_it_earns_its_coupon() {
+    run(async {
+        let (_db, orm) = cloned_sale().await;
+        let mut tx = audited(&orm).await;
+        let world = world(&mut tx).await;
+        let desk = desk(&mut tx).await;
+        promotion(&mut tx, "BIG", "per_order", "100", "500").await;
+        promotion(&mut tx, "GIFT", "per_order", "300", "0").await;
+        promotion(&mut tx, "TEN", "percent", "10", "0").await;
+
+        // the coupon itself does not take the order below the minimum
+        let exact = new_order(&mut tx, &world).await;
+        line(&mut tx, &exact, 5, DESK, &[], of(desk)).await;
+        redeem(&mut tx, &exact, "BIG").await.unwrap();
+        act(&mut tx, &exact, "action_confirm").await.unwrap();
+        assert_eq!(amount(&mut tx, &exact, "amount_untaxed").await, dec("400"));
+
+        // code, desks then, desks too few and why, desks enough, untaxed amount
+        for (code, before, few, why, enough, untaxed) in [
+            (
+                "BIG",
+                10,
+                1,
+                "The minimum purchase for 'BIG' is 500",
+                10,
+                "900",
+            ),
+            ("GIFT", 3, 2, "larger than the price of the goods", 3, "0"),
+            ("TEN", 10, 2, "but 10% of the goods is 20 now", 20, "1900"),
+        ] {
+            let order = new_order(&mut tx, &world).await;
+            let goods = line(&mut tx, &order, before, DESK, &[], of(desk)).await;
+            redeem(&mut tx, &order, code).await.unwrap();
+            write(&mut tx, &goods, quantity(few)).await.unwrap();
+            refused(
+                act(&mut tx, &order, "action_confirm").await,
+                ErrorKind::Validation,
+                why,
+            );
+            assert_eq!(text(&mut tx, &order, "state").await, "draft");
+            write(&mut tx, &goods, quantity(enough)).await.unwrap();
+            act(&mut tx, &order, "action_confirm").await.unwrap();
+            assert_eq!(
+                amount(&mut tx, &order, "amount_untaxed").await,
+                dec(untaxed),
+                "{code}"
+            );
+        }
+
+        // a personal coupon stays with its customer
+        let other = partner(
+            &mut tx,
+            RawVals::new().set_cell("name", Cell::Str("Other".into())),
+        )
+        .await;
+        let cards = tx.env().records("loyalty.card").unwrap();
+        let personal = cards
+            .search(
+                &mut tx,
+                &erp_sdk::Domain::condition("code", erp_sdk::Operator::Eq, "CARD-TEN").unwrap(),
+            )
+            .await
+            .unwrap();
+        let owner = |partner: i64| RawVals::new().set_cell("partner_id", Cell::Id(partner));
+        write(&mut tx, &personal, owner(world.customer))
+            .await
+            .unwrap();
+        let order = new_order(&mut tx, &world).await;
+        line(&mut tx, &order, 1, DESK, &[], of(desk)).await;
+        redeem(&mut tx, &order, "CARD-TEN").await.unwrap();
+        write(&mut tx, &order, owner(other)).await.unwrap();
+        refused(
+            act(&mut tx, &order, "action_confirm").await,
+            ErrorKind::Validation,
+            "belongs to a different customer",
+        );
+        write(&mut tx, &order, owner(world.customer)).await.unwrap();
+        act(&mut tx, &order, "action_confirm").await.unwrap();
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
 fn a_minimum_quantity_counts_products_in_their_own_unit() {
     run(async {
         let (_db, orm) = cloned_sale().await;

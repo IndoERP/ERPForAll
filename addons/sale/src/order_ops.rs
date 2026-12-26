@@ -429,18 +429,20 @@ impl SaleOrder {
     }
 
     /// The first refusal of a confirmation, or `None`: in the base, an order that is neither a
-    /// draft nor a sent quotation.
+    /// draft nor a sent quotation, and a coupon that the changed order no longer earns.
     #[method]
     async fn _confirmation_error_message(
         this: &RecordSet<SaleOrder>,
         tx: &mut Transaction,
     ) -> Result<Option<String>> {
         let orders = headers(tx, this.as_records()).await?;
-        Ok(named(&orders, |order| {
+        if let Some(refused) = named(&orders, |order| {
             !matches!(order.state.as_str(), "draft" | "sent")
-        })
-        .map(|refused| format!("Only a draft or sent quotation can be confirmed: {refused}.")))
-    }
+        }) {
+            return Ok(Some(format!(
+                "Only a draft or sent quotation can be confirmed: {refused}."
+            )));
+        }
         crate::loyalty::confirmation_refusal(tx, this.as_records()).await
     }
 
