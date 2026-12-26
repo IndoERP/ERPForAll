@@ -535,6 +535,7 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
         .await
         .int()
         .unwrap();
+        let country = xid(&mut tx, "base", "id").await;
         // The distribution lines of a new tax have no account.
         let tax = create(
             &mut tx,
@@ -544,6 +545,7 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
                 .set_cell("amount_type", text("percent"))
                 .set_cell("amount", Cell::Decimal(11.into()))
                 .set_cell("type_tax_use", text("purchase"))
+                .set_cell("country_id", Cell::Id(country))
                 .set_cell("company_id", Cell::Id(b.f.company)),
         )
         .await
