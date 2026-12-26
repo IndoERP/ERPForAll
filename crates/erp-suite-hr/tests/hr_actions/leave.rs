@@ -231,11 +231,46 @@ fn leave_of_a_team_goes_to_hr_when_the_manager_or_their_user_leaves() {
                 .set_cell("needs_balance", Cell::Bool(false)),
         )
         .await;
+        let currency = cell(&mut tx, "res.company", company, "currency_id").await;
+        let second_company = create(
+            &mut tx,
+            "res.company",
+            named("Second company").set_cell("currency_id", currency),
+        )
+        .await;
+        // An unavailable reviewer on the manager's own request must not block
+        // closing the account or transferring the team's reviews.
+        let internal = xid(&db, "base", "group_user").await;
+        let reviewer = create(
+            &mut tx,
+            "res.users",
+            named("Leave reviewer")
+                .set_cell("login", Cell::Str("reviewer".into()))
+                .set_cell("company_id", Cell::Id(company))
+                .set_commands(
+                    "company_ids",
+                    [Command::Set(vec![RecId::from_real(company).unwrap()])],
+                )
+                .set_commands(
+                    "group_ids",
+                    [Command::Set(vec![RecId::from_real(internal).unwrap()])],
+                ),
+        )
+        .await;
+        records(&tx, "hr.employee", manager)
+            .write(
+                &mut tx,
+                RawVals::new()
+                    .set_cell("work_schedule_id", Cell::Id(schedule))
+                    .set_cell("leave_reviewer_id", Cell::Id(reviewer)),
+            )
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
-        let submit = async |day| {
-            let mut tx = begin(worker).await;
+        let request = async |uid, employee, day| {
+            let mut tx = begin(uid).await;
             let values = named("Family leave")
-                .set_cell("employee_id", Cell::Id(person))
+                .set_cell("employee_id", Cell::Id(employee))
                 .set_cell("type_id", Cell::Id(kind))
                 .set_cell("start_on", Cell::Date(date(2037, 1, day)))
                 .set_cell("end_on", Cell::Date(date(2037, 1, day)));
@@ -270,6 +305,41 @@ fn leave_of_a_team_goes_to_hr_when_the_manager_or_their_user_leaves() {
             tx.commit().await.unwrap();
         };
 
+        let own = request(other, manager, 5).await;
+        let mut tx = begin(admin).await;
+        records(&tx, "res.users", reviewer)
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("active", Cell::Bool(false)),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let submit = async |day| request(worker, person, day).await;
+        let change_company = async |cid| {
+            let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+                .await
+                .unwrap();
+            records(&tx, "res.users", other)
+                .write(
+                    &mut tx,
+                    RawVals::new()
+                        .set_cell("company_id", Cell::Id(cid))
+                        .set_commands(
+                            "company_ids",
+                            [Command::Set(vec![RecId::from_real(cid).unwrap()])],
+                        ),
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        };
+        let moved = submit(9).await;
+        assert!(!hr_approves(moved).await);
+        change_company(second_company).await;
+        assert!(hr_approves(moved).await);
+        change_company(company).await;
         let first = submit(5).await;
         let second = submit(6).await;
         assert!(!hr_approves(first).await, "the manager decides");
@@ -286,6 +356,12 @@ fn leave_of_a_team_goes_to_hr_when_the_manager_or_their_user_leaves() {
             "The employee is archived. The linked user is archived. One employee still has this person as the manager. Choose a new manager."
         );
         assert!(hr_approves(second).await);
+        let mut tx = begin(officer).await;
+        assert_eq!(
+            cell(&mut tx, model, own, "state").await,
+            Cell::Str("submitted".into())
+        );
+        drop(tx);
         let after = submit(8).await;
         assert!(hr_approves(after).await);
     });

@@ -717,7 +717,7 @@ impl HrEmployee {
         if routes_changed && saved {
             tx.flush().await?;
             let _: () = employees
-                .call(tx, "_refresh_document_reviewers", ())
+                .call(tx, "_refresh_document_reviewers", (false,))
                 .await?;
         } else if archiving && saved {
             review::reroute_teams(tx, this.env(), &employees.ids(), &[]).await?;
@@ -749,7 +749,7 @@ impl HrEmployee {
                 .env()
                 .records("hr.employee")?
                 .browse(remaining)?
-                .call(tx, "_refresh_document_reviewers", ())
+                .call(tx, "_refresh_document_reviewers", (false,))
                 .await?;
         }
         Ok(())
@@ -760,8 +760,9 @@ impl HrEmployee {
     async fn _refresh_document_reviewers(
         this: &RecordSet<HrEmployee>,
         tx: &mut Transaction,
+        team_only: bool,
     ) -> Result<()> {
-        let _ = (this, tx);
+        let _ = (this, tx, team_only);
         Ok(())
     }
 

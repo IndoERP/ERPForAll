@@ -204,7 +204,7 @@ The addon link opens the reviewed implementation or manifest. **Test** links ide
 
 | Addon | Business action or scope | Original mechanism | Current route | Status | Issue | Evidence |
 |---|---|---|---|---|---|---|
-| [hr](../addons/hr/src/employee.rs) | Update reporting relationships | Employee hierarchy | Refresh eligible document reviewers from the reporting line, also when a manager or their user is archived or restored | Linked | [#296][296] | [Test](../crates/erp-suite-hr/tests/hr_actions/leave.rs) |
+| [hr](../addons/hr/src/employee.rs) | Update reporting relationships | Employee hierarchy | Refresh pending reviews that rely on the manager when the manager leaves, returns or changes company access. Keep explicit reviewers and signed steps | Linked | [#296][296] | [Test](../crates/erp-suite-hr/tests/hr_actions/leave.rs) |
 | [hr](../addons/hr/src/attendance_correction.rs) | Correct attendance | Authorized correction | Preserve the correction record and original precision | Control | [#296][296] | Source |
 | [hr](../addons/hr/src/departure_wizard.rs) | Record employee departure and archive the linked user | Restricted employee action | Keep departure authorization; archiving the user needs the caller's own right on users | Control | [#296][296] | [Test](../crates/erp-suite-hr/tests/hr_actions/departure.rs) |
 | [hr_recruitment](../addons/hr_recruitment/src/job.rs) | Publish or close a vacancy | Recruitment permissions | Keep the vacancy lifecycle | Control | [#296][296] | Source |

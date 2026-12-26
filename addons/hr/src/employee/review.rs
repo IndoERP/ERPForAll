@@ -139,7 +139,7 @@ pub(super) async fn reroute_teams(
     }
     env.records("hr.employee")?
         .browse(leading)?
-        .call(tx, "_refresh_document_reviewers", ())
+        .call(tx, "_refresh_document_reviewers", (true,))
         .await
 }
 
@@ -154,7 +154,7 @@ impl ManagerUser {
         vals: RawVals,
         sup: Super,
     ) -> Result<()> {
-        let routes_changed = vals.contains("active") || vals.contains("company_ids");
+        let routes_changed = vals.contains("active") || vals.commands("company_ids").is_some();
         let users = this.as_records();
         let _: () = sup.call(tx, users, (vals,)).await?;
         if routes_changed {

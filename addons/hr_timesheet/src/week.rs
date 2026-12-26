@@ -633,9 +633,10 @@ impl TimesheetReviewRoutes {
     async fn _refresh_document_reviewers(
         this: &RecordSet<Employee>,
         tx: &mut Transaction,
+        team_only: bool,
         sup: Super,
     ) -> Result<()> {
-        let _: () = sup.call(tx, this.as_records(), ()).await?;
+        let _: () = sup.call(tx, this.as_records(), (team_only,)).await?;
         let shared = this.env().registry().model("approval.workflow").is_some();
         let rows = tx
             .query(
@@ -646,9 +647,10 @@ impl TimesheetReviewRoutes {
                     e.company_id IS DISTINCT FROM w.company_id, w.week_start::text
              FROM hr_timesheet_week w JOIN hr_employee e ON e.id=w.employee_id
              WHERE w.state='submitted'
-               AND (e.id=ANY($1) OR (e.timesheet_reviewer_id IS NULL AND e.parent_id=ANY($1)))
+               AND ((NOT $2 AND e.id=ANY($1)) OR (e.timesheet_reviewer_id IS NULL AND e.parent_id=ANY($1)))
+               AND (NOT $2 OR e.company_id=w.company_id)
              ORDER BY w.id",
-                &[&this.as_records().ids()],
+                &[&this.as_records().ids(), &team_only],
             )
             .await?;
         for row in rows {
