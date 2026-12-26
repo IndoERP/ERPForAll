@@ -2,6 +2,8 @@
 -- quantity and original cost. A return of a prior-period issue is a new receipt.
 -- Corrections and returns after the closing date belong to the next period. `kept` leaves out
 -- the units that came back since.
+-- An issue that came back to another warehouse in full has nothing left to average here. A later
+-- correction of its cost stays with it.
 WITH bounds AS (
     SELECT MAX(date) AS prior_close FROM stock_cost_adjustment c
      WHERE company_id=$1 AND book_id=$2 AND product_id=$3
@@ -28,5 +30,7 @@ WITH bounds AS (
       LEFT JOIN stock_cost_allocation a ON a.source_id=i.id AND a.kind='return'
       LEFT JOIN stock_cost_distribution r ON r.id=a.distribution_id
      GROUP BY i.id,i.counterpart_account_id,i.qty,i.cost
+    HAVING i.qty<>COALESCE(SUM(a.quantity) FILTER (WHERE r.recognition_date<=$5),0)
+        OR COALESCE(bool_and(r.cost_site_id IS NOT DISTINCT FROM $4),true)
 )
 SELECT id,counterpart_account_id::bigint,qty,cost,kept FROM net ORDER BY id
