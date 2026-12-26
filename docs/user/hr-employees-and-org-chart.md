@@ -54,7 +54,7 @@ The **Employees** application centralizes your company's workforce directory, or
 1. Open the employee under **Employees → Management** and click **End of Collaboration**.
 2. Choose the **Departure Reason** and the **Departure Date**. **Set Contract End Date** and **Archive Employee** are on by default. **Set Contract End Date** ends the running contracts in **Contract History** on the departure date and cancels the ones that start later, so payroll pays up to the last day.
 3. When the employee has an active linked user, the dialog also covers that account:
-   * Administrators see **Archive linked user**, on by default. Archiving ends the user's sessions, and the user can no longer sign in. The option does not depend on **Archive Employee**; turn it off to keep the account. When the same user has an active employee record in another company, the dialog says so and the option is off.
+   * Administrators see **Archive linked user**, on by default. Archiving ends the user's sessions, and the user can no longer sign in. The option does not depend on **Archive Employee**; turn it off to keep the account. The signing links of requests that this user sent stop working; hand them to a colleague with **Change Sender** ([Documents and Sign](../documents-and-sign.md)). When the same user has an active employee record in another company, the dialog says so and the option is off.
    * Everyone else sees a note that the linked user stays active. Ask an administrator to archive it under **Settings → Users & Companies → Users**. Nobody can archive their own account.
 4. Click **Confirm Departure**. The message says whether the employee and the linked user are archived and which contracts changed. To correct the date, register the departure again.
 
