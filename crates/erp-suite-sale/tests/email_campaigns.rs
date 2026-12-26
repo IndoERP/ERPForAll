@@ -736,7 +736,8 @@ fn consent_keeps_the_latest_decision_and_events_count_on_the_company_day() {
         subscribe("asked@example.test").await;
         assert_eq!(world.count(SUBSCRIBED, asked).await, 0);
 
-        // The opt-out link of an email also withdraws a consent that was renewed after it.
+        // The opt-out link of an email also withdraws a consent that was renewed after it, as
+        // often as it is renewed. The campaign counts the recipient once.
         let mut tx = erp_testkit::begin_audited_fixture(&world.orm, SUPERUSER_ID)
             .await
             .unwrap();
@@ -760,18 +761,21 @@ fn consent_keeps_the_latest_decision_and_events_count_on_the_company_day() {
         assert_eq!(sent[0].recipient, "reader@example.test");
         let (_, token) = sent[0].body.rsplit_once("/erp/mailing/u/").unwrap();
         consent(&[reader], false).await;
-        consent(&[reader], true).await;
-        let mut tx = erp_testkit::begin_audited_fixture(&world.orm, SUPERUSER_ID)
-            .await
-            .unwrap();
         for _ in 0..2 {
-            erp_addon_mass_mailing::tracking::unsubscribe(&mut tx, token)
+            consent(&[reader], true).await;
+            assert_eq!(world.count(SUBSCRIBED, reader).await, 1);
+            let mut tx = erp_testkit::begin_audited_fixture(&world.orm, SUPERUSER_ID)
                 .await
                 .unwrap();
+            for _ in 0..2 {
+                erp_addon_mass_mailing::tracking::unsubscribe(&mut tx, token)
+                    .await
+                    .unwrap();
+            }
+            tx.commit().await.unwrap();
+            drop(tx);
+            assert_eq!(world.count(SUBSCRIBED, reader).await, 0);
         }
-        tx.commit().await.unwrap();
-        drop(tx);
-        assert_eq!(world.count(SUBSCRIBED, reader).await, 0);
         assert_eq!(
             world
                 .count(

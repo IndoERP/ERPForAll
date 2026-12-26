@@ -238,9 +238,10 @@ pub async fn unsubscribe(tx: &mut Transaction, token: &str) -> Result<()> {
     if !token_valid(token) {
         return Err(Error::missing("Invalid mailing link."));
     }
+    // The consent is withdrawn every time, the event counts once.
     let rows=tx.query("WITH target AS (SELECT id,contact_id FROM mailing_trace WHERE unsubscribe_hash=encode(sha256(convert_to($1,'UTF8')),'hex')),
         withdrawn AS (UPDATE mailing_contact c SET consent=false,unsubscribed_at=now(),write_date=now() FROM target t WHERE c.id=t.contact_id AND c.consent RETURNING c.id)
-        UPDATE mailing_trace t SET unsubscribed_at=COALESCE(t.unsubscribed_at,now()) FROM target,withdrawn WHERE t.id=target.id AND withdrawn.id=target.contact_id RETURNING t.mailing_id::bigint",&[&token]).await?;
+        UPDATE mailing_trace t SET unsubscribed_at=now() FROM target,withdrawn WHERE t.id=target.id AND withdrawn.id=target.contact_id AND t.unsubscribed_at IS NULL RETURNING t.mailing_id::bigint",&[&token]).await?;
     first_event(tx, &rows, "unsubscribed").await
 }
 pub async fn opened(tx: &mut Transaction, token: &str) -> Result<()> {
