@@ -126,6 +126,8 @@ pub struct RoutingOperation {
         default = 1
     )]
     pub duration_minutes: Decimal,
+    #[field(selection, string="Time basis", selection=[("variable","Per base output"),("fixed","Fixed per order")], required=true, default="variable")]
+    pub basis: Option<Arc<str>>,
     #[field(text)]
     pub instructions: Option<Arc<str>>,
 }

@@ -277,8 +277,9 @@ impl Production {
         }
         let uid = this.env().uid();
         let centers = tx.query("WITH created AS (INSERT INTO mrp_workorder (name,company_id,production_id,operation_id,workcenter_id,sequence,instructions,duration_minutes,state,actual_minutes,create_uid,write_uid,create_date,write_date)
-           SELECT o.name||' · '||op.name,o.company_id,o.id,op.id,op.workcenter_id,op.sequence,op.instructions,op.duration_minutes,'ready',0,$2,$2,now(),now()
-             FROM mrp_production o JOIN mrp_routing_operation op ON op.bom_id=o.bom_id WHERE o.id=$1 ORDER BY op.sequence RETURNING workcenter_id) SELECT DISTINCT workcenter_id FROM created",&[&id,&uid]).await?;
+           SELECT o.name||' · '||op.name,o.company_id,o.id,op.id,op.workcenter_id,op.sequence,op.instructions,
+                  greatest(round(CASE WHEN op.basis='fixed' THEN op.duration_minutes ELSE op.duration_minutes*o.quantity/b.quantity END,8),0.00000001),'ready',0,$2,$2,now(),now()
+             FROM mrp_production o JOIN mrp_bom b ON b.id=o.bom_id JOIN mrp_routing_operation op ON op.bom_id=b.id WHERE o.id=$1 ORDER BY op.sequence RETURNING workcenter_id) SELECT DISTINCT workcenter_id FROM created",&[&id,&uid]).await?;
         tx.execute("WITH steps AS (SELECT id, lag(id) OVER (ORDER BY sequence,id) AS previous FROM mrp_workorder WHERE production_id=$1)
             UPDATE mrp_workorder w SET predecessor_id=s.previous FROM steps s WHERE s.id=w.id AND s.previous IS NOT NULL",&[&id]).await?;
         tx.execute(RELEASE_MATERIALS, &[&id, &uid]).await?;
