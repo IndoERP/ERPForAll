@@ -84,6 +84,7 @@ struct Terms {
     currency: i64,
     amount: Decimal,
     discount: Decimal,
+    reduction: Option<Decimal>,
 }
 
 async fn terms(tx: &mut Transaction, orders: &Records) -> Result<BTreeMap<i64, Terms>> {
@@ -107,22 +108,20 @@ async fn terms(tx: &mut Transaction, orders: &Records) -> Result<BTreeMap<i64, T
              AND p.model='sale.order' AND p.method=$2 AND p.active
              AND p.review_mode IN ('workflow','additional'))"
     );
-    tx.query(&sql, &[&orders.ids(), &CONFIRM])
-        .await?
-        .into_iter()
-        .map(|row| {
-            Ok((
-                row.try_get(0).map_err(db)?,
-                Terms {
-                    company: row.try_get(1).map_err(db)?,
-                    partner: row.try_get(2).map_err(db)?,
-                    currency: row.try_get(3).map_err(db)?,
-                    amount: row.try_get(4).map_err(db)?,
-                    discount: row.try_get(5).map_err(db)?,
-                },
-            ))
-        })
-        .collect()
+    let mut terms = BTreeMap::new();
+    for row in tx.query(&sql, &[&orders.ids(), &CONFIRM]).await? {
+        let id = row.try_get(0).map_err(db)?;
+        let company = row.try_get(1).map_err(db)?;
+        terms.insert(id, Terms {
+            company,
+            partner: row.try_get(2).map_err(db)?,
+            currency: row.try_get(3).map_err(db)?,
+            amount: row.try_get(4).map_err(db)?,
+            discount: row.try_get(5).map_err(db)?,
+            reduction: super::reduction(tx, &orders.browse([id])?, company).await?,
+        });
+    }
+    Ok(terms)
 }
 
 async fn check(
@@ -134,7 +133,7 @@ async fn check(
         let Some(old) = before.get(&id) else {
             return Err(Error::invariant("Missing approved sales terms."));
         };
-        if current.amount <= old.amount && current.discount <= old.discount {
+        if current.amount <= old.amount && current.discount <= old.discount && current.reduction <= old.reduction {
             continue;
         }
         let values = facts(
@@ -142,10 +141,11 @@ async fn check(
             current.currency,
             current.partner,
             &current.discount.to_string(),
+            current.reduction,
         );
         if routing::reviews(tx, orders, CONFIRM, current.company, &values).await? {
             return Err(Error::user(
-                "The higher total or discount needs another review. Submit a new quotation for the change.",
+                "The higher total, discount or price reduction needs another review. Submit a new quotation for the change.",
             ));
         }
     }

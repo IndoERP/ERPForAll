@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import {
-  ClientError, createDomainEditor, registerFieldWidget, t,
+  ClientError, createDomainEditor, registerFieldWidget, registerTranslations, t,
   type ConditionNode, type DomainEditorOptions, type WidgetEnvironment, type WidgetHandle,
 } from "@erpforall/client";
+
+registerTranslations("id", {
+  "Highest reduction from the pricelist (%)": "Penurunan tertinggi dari daftar harga (%)",
+});
 
 // The existing tree editor authors literals. Persist data only, never executable source.
 export function conditionTokens(node: ConditionNode): unknown[] {
@@ -39,7 +43,10 @@ const fields: DomainEditorOptions["fields"] = model => {
     field("partner_id", t("Partner ID"), "integer"),
   ];
   if (model !== "sale.order") list.push(field("company_amount", t("Amount in company currency")));
-  if (model === "sale.order") list.push(field("discount", t("Highest line or effective discount (%)")));
+  if (model === "sale.order") list.push(
+    field("discount", t("Highest line or effective discount (%)")),
+    field("price_reduction", t("Highest reduction from the pricelist (%)")),
+  );
   if (model === "account.move") list.unshift(field("move_type", t("Document type"), "selection"),
     field("journal_id", t("Journal ID"), "integer"), field("company_currency_id", t("Company currency ID"), "integer"));
   return new Map(list.map(item => [item.name, item]));

@@ -9,6 +9,7 @@ test.each([
   ["action_post", "applies_when", ["move_type", "=", "out_receipt"], "Sales Receipt"],
   ["action_post", "include_when", ["company_amount", ">=", 10000000], "Amount in company currency"],
   ["button_confirm", "include_when", ["company_amount", ">=", 50000000], "Amount in company currency"],
+  ["action_confirm", "applies_when", ["price_reduction", ">=", 10], "Highest reduction from the pricelist (%)"],
   ["action_confirm", "include_when", ["discount", ">=", 15], "Highest line or effective discount (%)"],
 ] as const)("the condition editor reopens %s %s for %j", async (method, name, term, label) => {
   const change = vi.fn();

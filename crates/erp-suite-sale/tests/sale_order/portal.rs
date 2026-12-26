@@ -325,15 +325,20 @@ fn portal_customer_reviews_and_signs_only_their_sent_quotation_once() {
 
 #[test]
 fn sale_approvals_guard_portal_signature_without_creating_a_customer_review() {
-    quotation_workflow(false);
+    quotation_workflow(false, false);
 }
 
 #[test]
 fn sale_approvals_can_confirm_or_cancel_unmodified_quotations() {
-    quotation_workflow(true);
+    quotation_workflow(true, false);
 }
 
-fn quotation_workflow(automatic: bool) {
+#[test]
+fn sale_approvals_can_review_a_price_typed_below_the_pricelist() {
+    quotation_workflow(false, true);
+}
+
+fn quotation_workflow(automatic: bool, price_reduction: bool) {
     run(async move {
         let db = TestDb::builder().pool_size(8).create().await.unwrap();
         let system = system_with_stock(&db, true);
@@ -357,6 +362,10 @@ fn quotation_workflow(automatic: bool) {
         let seller = user(&mut setup, "seller", "group_sale_manager").await;
         let reviewer = user(&mut setup, "reviewer", "group_sale_manager").await;
         let service = lines::product(&mut setup, "Consultation", "service", "order").await;
+        if price_reduction {
+            let product = setup.env().records("product.product").unwrap().browse([service]).unwrap();
+            product.write(&mut setup, RawVals::new().set_cell("list_price", Cell::Decimal(100.into()))).await.unwrap();
+        }
         let mut quotes = Vec::new();
         for discount in if automatic {
             vec![11, 10]
@@ -371,6 +380,15 @@ fn quotation_workflow(automatic: bool) {
                     .set_cell("require_signature", Cell::Bool(!automatic)),
             )
             .await;
+            if price_reduction && quotes.len() == 1 {
+                // Import the lower price directly, without an onchange or technical price.
+                setup.env().records("sale.order.line").unwrap().create(&mut setup, vec![
+                    RawVals::new().set_cell("order_id", Cell::Id(quote.int().unwrap()))
+                        .set_cell("product_id", Cell::Id(service))
+                        .set_cell("product_uom_qty", Cell::Decimal(1.into()))
+                        .set_cell("price_unit", Cell::Decimal(50.into()))
+                ]).await.unwrap();
+            } else {
             let line = lines::product_line(&mut setup, &quote, service, 1).await;
             line.write(
                 &mut setup,
@@ -383,6 +401,7 @@ fn quotation_workflow(automatic: bool) {
             )
             .await
             .unwrap();
+            }
             // The third quotation is reviewed as a draft and sent afterwards.
             if quotes.len() < 2 {
                 act(&mut setup, &quote, "action_quotation_sent")
@@ -424,7 +443,11 @@ fn quotation_workflow(automatic: bool) {
                         .set_cell("review_mode", field("workflow"))
                         .set_cell("auto_execute", Cell::Bool(automatic))
                         .set_cell("auto_cancel", Cell::Bool(automatic))
-                        .set_cell("applies_when", field(r#"[["discount",">=",10]]"#))
+                        .set_cell("applies_when", field(if price_reduction {
+                            r#"[["price_reduction",">=",10]]"#
+                        } else {
+                            r#"[["discount",">=",10]]"#
+                        }))
                         .set_cell(
                             "review_steps",
                             Cell::Json(std::sync::Arc::new(
@@ -518,6 +541,15 @@ fn quotation_workflow(automatic: bool) {
         let number = |n: i64| Cell::Decimal(n.into());
         let discount = |n| RawVals::new().set_cell("discount", number(n));
         let approved = confirmed.cell(&mut tx, "amount_total").await.unwrap();
+        if price_reduction {
+            // At 98 with the existing 9% discount the effective cut is 10.82%.
+            refused(
+                write(&mut tx, &line, RawVals::new().set_cell("price_unit", number(98))).await,
+                ErrorKind::UserError,
+                "needs another review",
+            );
+            assert_eq!(line.cell(&mut tx, "price_unit").await.unwrap(), number(100));
+        }
         for _ in 0..2 {
             refused(
                 write(&mut tx, &line, discount(50)).await,
@@ -584,6 +616,14 @@ fn quotation_workflow(automatic: bool) {
             .unwrap();
         tx.commit().await.unwrap();
         drop(tx);
+        if price_reduction {
+            // A different reference price invalidates the approval even if the same rule matches.
+            let mut tx = start(customer).await;
+            let product = tx.env().sudo(true).records("product.product").unwrap().browse([service]).unwrap();
+            product.write(&mut tx, RawVals::new().set_cell("list_price", Cell::Decimal(120.into()))).await.unwrap();
+            assert!(accept(&mut tx, guarded).await.is_err());
+            tx.rollback().await.unwrap();
+        }
         let mut tx = start(customer).await;
         accept(&mut tx, guarded).await.unwrap();
         accept(&mut tx, guarded).await.unwrap();

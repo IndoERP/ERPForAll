@@ -62,7 +62,11 @@ Suppose the company requires a Purchase Manager at IDR 50 million. For a buyer c
 
 The review covers the figures it saw. When a confirmed purchase order, or one that is **To Approve**, is raised to a total that the workflow would review, the change is refused. Order the extra amount on a new request for quotation. An order that is still **To Approve** can also be cancelled, set to draft, changed and confirmed again. Lower totals need no new review.
 
-For quotations use `sale.order` and `action_confirm`. The discount measure uses the greater of the highest line discount and the effective order discount. A matching quotation needs internal authorization before the customer can sign it. A lower unit price typed by hand does not count as a line discount. After confirmation, if a higher total or discount would require review, submit the change on a new quotation.
+For quotations use `sale.order` and `action_confirm`. The discount measure uses the greater of the highest line discount and the effective order discount. A matching quotation needs internal authorization before the customer can sign it. A lower unit price typed by hand does not count as a line discount.
+
+To include manual price cuts, select **Highest reduction from the pricelist (%)** (`price_reduction`). For each product, the ERP compares the quoted unit price after its line discount with the current price for the order's quantity, unit, pricelist, date and currency. The highest percentage reduction applies. For example, a price of 98 with a 9% line discount is 10.82% below a list price of 100. A product without a positive reference price, a down payment or a section or note contributes nothing. The ERP rechecks this percentage at confirmation, including portal acceptance. A change in the percentage invalidates that review. Published discount conditions keep their original meaning.
+
+After confirmation, if a higher total, discount or price reduction would require review, submit the change on a new quotation.
 
 <a id="customer-credit-notes"></a>
 ### Example with customer credit notes

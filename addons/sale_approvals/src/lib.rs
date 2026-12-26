@@ -224,14 +224,27 @@ async fn ensure_closed(tx: &mut Transaction, orders: &Records, op: Operation) ->
 const DISCOUNT: &str = "greatest(0,max(l.discount),100 - sum(l.price_unit*l.product_uom_qty*(100-coalesce(l.discount,0)))
                     / nullif(sum(greatest(0,l.price_unit*l.product_uom_qty)),0))";
 
+// Existing discount-only workflows retain their original fingerprint and avoid repricing.
+async fn reduction(tx: &mut Transaction, source: &Records, company: i64) -> Result<Option<Decimal>> {
+    if !routing::uses_fact(tx, source, CONFIRM, company, "price_reduction").await? {
+        return Ok(None);
+    }
+    Ok(Some(erp_addon_sale::discount::price_reduction(tx, source).await?))
+}
+
 fn facts(
     total: Decimal,
     currency: i64,
     partner: i64,
     discount: &str,
+    reduction: Option<Decimal>,
 ) -> erp_sdk::serde_json::Value {
-    json!({"amount_total":total.abs().to_string(),"currency_id":currency,
-        "partner_id":partner,"discount":discount})
+    let mut values = json!({"amount_total":total.abs().to_string(),"currency_id":currency,
+        "partner_id":partner,"discount":discount});
+    if let Some(pct) = reduction {
+        values["price_reduction"] = json!(pct.to_string());
+    }
+    values
 }
 
 async fn ready(
@@ -242,14 +255,16 @@ async fn ready(
 ) -> Result<bool> {
     let source = order.as_records();
     tx.flush().await?;
+    let reduction = reduction(tx, source, company).await?;
+    let basis = reduction.map_or_else(|| json!([]), |pct| json!([pct.to_string()]));
     // Exclude only the signature being taken, the sent/draft state and the audit stamps they
     // update: sending an approved offer unchanged keeps its approval, and the portal itself
     // requires a sent quotation. Every commercial field, line and linked tax belongs to the review.
     let rows = tx.query(
         &format!("SELECT o.name, c.name, c.id, o.partner_id,
-              encode(sha256(convert_to(jsonb_build_array(
+              encode(sha256(convert_to((jsonb_build_array(
                 to_jsonb(o) - ARRAY['signed_by','signed_on','state','write_date','write_uid'], lines.body
-              )::text,'UTF8')),'hex'), lines.discount::text
+              ) || $3::jsonb)::text,'UTF8')),'hex'), lines.discount::text
          FROM sale_order o JOIN res_currency c ON c.id=o.currency_id
          CROSS JOIN LATERAL (
              SELECT jsonb_agg(jsonb_build_array(to_jsonb(l) - ARRAY['state','write_date','write_uid'],
@@ -259,7 +274,7 @@ async fn ready(
                   {DISCOUNT} AS discount
              FROM sale_order_line l WHERE l.order_id=o.id
          ) lines WHERE o.id=$1 AND o.company_id=$2"),
-        &[&source.int()?, &company],
+        &[&source.int()?, &company, &basis],
     ).await?;
     let row = rows
         .first()
@@ -272,7 +287,7 @@ async fn ready(
     let discount: &str = row.try_get(5).map_err(db)?;
     let total = order.get(tx, SaleOrder::AMOUNT_TOTAL).await?;
     let title = format!("Quotation {name} · {total} {code}");
-    let facts = facts(total, currency, partner, discount);
+    let facts = facts(total, currency, partner, discount, reduction);
     let review = Review {
         method: CONFIRM,
         company,

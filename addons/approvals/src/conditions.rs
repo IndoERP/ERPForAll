@@ -59,7 +59,7 @@ fn compare(model: &str, term: &Json, facts: Option<&Json>) -> Result<bool> {
                 .ok_or_else(|| Error::validation("Missing accounting document type."))?
                 .cmp(expected)
         }
-        ("sale.order", "discount" | "amount_total")
+        ("sale.order", "discount" | "price_reduction" | "amount_total")
         | ("account.move" | "purchase.order", "amount_total" | "company_amount") => {
             let expected = amount(value)?;
             if expected < Decimal::ZERO {
