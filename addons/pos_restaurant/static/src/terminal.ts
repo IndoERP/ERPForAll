@@ -44,7 +44,7 @@ import {
   type PaperWidthMm,
   type ReceiptDocument,
 } from "../../../point_of_sale/static/src/receipt.js";
-import type { RestaurantQuoteBillsResponse, RestaurantSplitPlan, TenderInput } from "../../../point_of_sale/static/src/wire.js";
+import type { QuotedLine, RestaurantQuoteBillsResponse, RestaurantSplitPlan, TenderInput } from "../../../point_of_sale/static/src/wire.js";
 import {
   RestaurantApi,
   type HandoverShift,
@@ -133,6 +133,15 @@ function ensureRestaurantTranslations(): void {
     "Open and unserved checks move to the shift you choose. Receipts and cash stay in this shift.": "Pesanan yang masih terbuka atau belum disajikan pindah ke shift yang dipilih. Struk dan uang kas tetap di shift ini.",
     "Schedule the next shift of this register first, then hand over the checks.": "Jadwalkan dulu shift berikutnya untuk register ini, lalu serahkan pesanannya.",
     "Checks handed over: {count}. You can close this shift now.": "Pesanan yang diserahkan: {count}. Shift ini sekarang dapat ditutup.",
+    "Bill {n}": "Tagihan {n}",
+    "Quantity of {name} on bill {n}": "Jumlah {name} di tagihan {n}",
+    "Enter what each further guest pays for. Bill 1 keeps the rest.": "Isi yang dibayar tamu berikutnya. Tagihan 1 menampung sisanya.",
+    "Enter positive amounts separated by commas.": "Isi nominal positif yang dipisahkan koma.",
+    "Bills 2 and up can hold at most {qty} × {name}. Correct the quantities.": "Tagihan 2 dan seterusnya paling banyak memuat {qty} × {name}. Perbaiki jumlahnya.",
+    "Bill {n} has no items. Enter a quantity for it or lower the number of bills.": "Tagihan {n} belum berisi menu. Isi jumlahnya atau kurangi jumlah tagihan.",
+    "The bills changed. Choose Preview Bills first.": "Tagihan berubah. Tekan Pratinjau Tagihan dahulu.",
+    "Print bills": "Cetak tagihan",
+    "Print split bills": "Cetak tagihan terpisah",
     "Clear item": "Hapus isian item",
     "Cancel payment": "Batalkan pembayaran",
     "Return to current register": "Kembali ke register aktif",
@@ -335,6 +344,9 @@ export async function restaurantTerminal(
   let splitMode: "none" | "amounts" | "items" = "none";
   let splitAmountsInput = "";
   let splitItemSharesCount = 2;
+  /** Per receipt line the quantities typed for bills 2 and up. */
+  let splitAllocation = new Map<string, string[]>();
+  let quotedPlan = "";
   let billQuote: RestaurantQuoteBillsResponse | null = null;
   let checkoutTenders: (TenderInput & { methodName: string })[] = [];
   let checkoutMethodId: number | null = null;
@@ -344,6 +356,7 @@ export async function restaurantTerminal(
   let settledReceiptDoc: ReceiptDocument | null = null;
   let settledOrderId: number | null = null;
   let lastReceiptPrint: PrintJobRecord | null = null;
+  let settledBillDocs: ReceiptDocument[] = [];
 
   // Polling state (visibility-aware with offline backoff)
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1387,10 +1400,9 @@ export async function restaurantTerminal(
       fireBtn.prepend(icon("coffee"));
 
       const payBtn = button(t("Split & Pay"), () => runOperation(async () => {
-        splitMode = "none";
-        checkoutTenders = [];
-        billQuote = await restApi.quoteBills(currentCheck!.id, register!.company_id[0], currentCheck!.revision, { payments: [] }, null);
-        checkoutAmountInput = billQuote.quote.total;
+        resetCheckout();
+        await quoteBills(null);
+        checkoutAmountInput = billQuote!.quote.total;
         view = "checkout";
         render();
       }), totalUnsentQty.isPositive() ? "pos-btn pos-btn-lg" : "pos-btn pos-btn-primary pos-btn-lg");
@@ -1539,33 +1551,163 @@ export async function restaurantTerminal(
     return shell;
   }
 
+  /** How many of a line each bill gets: bills 2 and up as typed, bill 1 the rest. Null when that is not possible. */
+  function lineShares(line: QuotedLine): Decimal[] | null {
+    let rest = Decimal.parse(line.qty);
+    const further: Decimal[] = [];
+    for (let i = 0; i < splitItemSharesCount - 1; i++) {
+      const typed = splitAllocation.get(line.key)?.[i]?.trim();
+      const qty = typed ? parseUserDecimal(typed, locale) : Decimal.ZERO;
+      if (!qty || qty.isNegative()) return null;
+      rest = rest.sub(qty);
+      further.push(qty);
+    }
+    return rest.isNegative() ? null : [rest, ...further];
+  }
+
   function buildCurrentSplitPlan(): RestaurantSplitPlan | null {
     if (splitMode === "none") return null;
     if (splitMode === "amounts") {
-      const amounts = splitAmountsInput
-        .split(",")
-        .map(s => parseUserDecimal(s, locale))
-        .filter((d): d is Decimal => d !== null && d.isPositive())
-        .map(d => d.normalize().toString());
-      return amounts.length > 0 ? { amounts } : null;
+      return {
+        amounts: splitAmountsInput.split(",").map(text => {
+          const amount = parseUserDecimal(text, locale);
+          if (!amount?.isPositive()) throw new Error(t("Enter positive amounts separated by commas."));
+          return amount.normalize().toString();
+        }),
+      };
     }
-    // Equal split across `splitItemSharesCount` guests allocating every line & gift
-    const n = Math.max(1, Math.min(20, splitItemSharesCount));
-    const shares: Record<string, string>[] = Array.from({ length: n }, () => ({}));
+    const bills = Array.from({ length: splitItemSharesCount }, (): Record<string, string> => ({}));
     for (const line of billQuote?.quote.lines ?? []) {
-      const totalQty = Decimal.parse(line.qty);
-      const baseShare = totalQty.div(Decimal.fromInt(n)).floor();
-      let allocated = Decimal.ZERO;
-      for (let i = 0; i < n; i++) {
-        const part = i === n - 1 ? totalQty.sub(allocated) : baseShare;
-        if (part.isPositive()) {
-          shares[i]![line.key] = part.normalize().toString();
-          allocated = allocated.add(part);
-        }
+      const shares = lineShares(line);
+      if (!shares) {
+        throw new Error(t("Bills 2 and up can hold at most {qty} × {name}. Correct the quantities.", { qty: line.qty, name: line.name }));
       }
+      shares.forEach((qty, i) => { if (qty.isPositive()) bills[i]![line.key] = qty.normalize().toString(); });
     }
-    const nonEmpty = shares.filter(s => Object.keys(s).length > 0);
-    return nonEmpty.length > 0 ? { items: nonEmpty } : null;
+    const empty = bills.findIndex(bill => Object.keys(bill).length === 0);
+    if (empty >= 0) {
+      throw new Error(t("Bill {n} has no items. Enter a quantity for it or lower the number of bills.", { n: empty + 1 }));
+    }
+    return { items: bills };
+  }
+
+  function checkoutOptions() {
+    return {
+      payments: checkoutTenders.map(item => ({ method_id: item.method_id, amount: item.amount })),
+      code: checkoutPromoCode.trim() || null,
+    };
+  }
+
+  function planKey(plan: RestaurantSplitPlan | null): string {
+    return JSON.stringify([checkoutPromoCode.trim(), plan]);
+  }
+
+  async function quoteBills(plan: RestaurantSplitPlan | null): Promise<void> {
+    const check = currentCheck!;
+    billQuote = await restApi.quoteBills(check.id, register!.company_id[0], check.revision, checkoutOptions(), plan);
+    quotedPlan = planKey(plan);
+  }
+
+  /** The split on screen, only if it is the one that the shown amounts belong to. */
+  function previewedPlan(): RestaurantSplitPlan | null {
+    const plan = buildCurrentSplitPlan();
+    if (planKey(plan) !== quotedPlan) throw new Error(t("The bills changed. Choose Preview Bills first."));
+    return plan;
+  }
+
+  function resetCheckout(): void {
+    checkoutTenders = [];
+    checkoutAmountInput = "";
+    checkoutPromoCode = "";
+    splitMode = "none";
+    splitAmountsInput = "";
+    splitItemSharesCount = 2;
+    splitAllocation = new Map();
+    billQuote = null;
+  }
+
+  /** What each guest is asked to pay, or paid as a part of the receipt named. */
+  function billDocuments(quoted: RestaurantQuoteBillsResponse, originalReceipt?: string): ReceiptDocument[] {
+    const check = currentCheck!;
+    return quoted.bills.map((bill, i) => {
+      let subtotal = Decimal.ZERO;
+      let discount = Decimal.ZERO;
+      const lines = quoted.quote.lines.flatMap(line => {
+        const share = bill.lines[line.key];
+        if (!share) return [];
+        const total = Decimal.parse(share.total);
+        const net = total.sub(Decimal.parse(share.tax));
+        if (!line.is_gift) {
+          // Work back from the shares the server rounded, so that the slip adds up to the bill.
+          const taxOnTop = Decimal.parse(line.qty).mul(Decimal.parse(line.unit_price)).sub(Decimal.parse(line.discount))
+            .eq(Decimal.parse(line.net));
+          subtotal = subtotal.add(taxOnTop ? net : total).add(Decimal.parse(share.discount));
+          discount = discount.add(Decimal.parse(share.discount));
+        }
+        return [{ ...line, ...share, net: net.toString() }];
+      });
+      const count = quoted.bills.length;
+      return {
+        ...buildReceiptDocument({
+          decorate,
+          storeName: register!.name,
+          registerCode: register!.code,
+          cashierName: session!.cashier_id[1],
+          referenceKey: `restaurant-${check.id}${count > 1 ? `-${i + 1}` : ""}`,
+          receipt: {
+            order_id: 0,
+            receipt: `${checkLabel(check)}${count > 1 ? ` · ${i + 1}/${count}` : ""}`,
+            state: "paid",
+            currency_id: register!.currency_id[0],
+            business_date: quoted.quote.business_date,
+            rounding: quoted.quote.rounding,
+            partner_id: null,
+            lines,
+            total: bill.total,
+            signed_total: bill.total,
+            tax: bill.tax,
+            discount: discount.toString(),
+            change: "0",
+            payments: [],
+          },
+          paymentMethods: [],
+          timestamp: printedAt(env.editorLocale.tz),
+          currencySymbol: currency.symbol,
+          currencyPosition: currency.position,
+          locale,
+          ...(originalReceipt ? { originalReceipt } : {}),
+        }),
+        // A split by amount does not say who had what.
+        subtotal: lines.length ? subtotal.toString() : bill.net,
+        ...(originalReceipt ? {} : { state: "bill" as const }),
+      };
+    });
+  }
+
+  function printBills(documents: () => readonly ReceiptDocument[]): void {
+    runOperation(async () => {
+      try {
+        const printer = bridgeCaps?.printers.find(p => p.role === "receipt");
+        if (!printer) throw new Error(t("No receipt printer is configured."));
+        alertMsg = null;
+        for (const doc of documents()) {
+          const result = await bridge.submitPrint(buildReceiptPrintJob({
+            registerId: register!.id,
+            printerId: printer.id,
+            documentId: doc.referenceKey,
+            receipt: doc,
+            widthMm: paperWidth,
+            copyStatus: "original",
+            attemptKey: newRequestId(),
+          }));
+          if (result.status === "failed_before_send") throw new Error(t("Printing failed. Check the printer and try again."));
+          if (result.status === "uncertain") throw new Error(t("Check the printer before reprinting."));
+        }
+        render();
+      } catch (err) {
+        setError(err);
+      }
+    });
   }
 
   function renderCheckoutView(): HTMLElement {
@@ -1578,8 +1720,7 @@ export async function restaurantTerminal(
     const head = el("div", undefined, "pos-card-header");
     const headLeft = el("div", undefined, "pos-row");
     const backCheck = button(t("Cancel payment"), () => {
-      checkoutTenders = []; checkoutAmountInput = ""; checkoutPromoCode = ""; splitAmountsInput = "";
-      splitMode = "none"; splitItemSharesCount = 2; billQuote = null; view = "check"; alertMsg = null; render();
+      resetCheckout(); view = "check"; alertMsg = null; render();
     }, "pos-btn pos-btn-ghost");
     backCheck.prepend(icon("chevron-left"));
     headLeft.append(backCheck, el("h2", t("Split & Pay"), "pos-title"));
@@ -1613,9 +1754,41 @@ export async function restaurantTerminal(
       inGuests.max = "20";
       inGuests.className = "pos-input";
       inGuests.value = String(splitItemSharesCount);
-      inGuests.addEventListener("input", () => { splitItemSharesCount = Math.max(2, Number(inGuests.value) || 2); });
+      inGuests.addEventListener("change", () => {
+        splitItemSharesCount = Math.max(2, Math.min(20, Math.trunc(Number(inGuests.value)) || 2));
+        render();
+      });
       fGuests.append(inGuests);
-      left.append(fGuests);
+      left.append(fGuests, el("p", t("Enter what each further guest pays for. Bill 1 keeps the rest."), "pos-subtitle"));
+      for (const line of billQuote?.quote.lines ?? []) {
+        const row = el("div", undefined, "pos-cart-row");
+        const shares = el("div", undefined, "pos-row");
+        const rest = el("span", undefined, "pos-num");
+        const showRest = () => {
+          rest.textContent = `${t("Bill {n}", { n: 1 })}: ${lineShares(line)?.[0]?.normalize().toString() ?? "—"}`;
+        };
+        showRest();
+        shares.append(rest);
+        for (let bill = 2; bill <= splitItemSharesCount; bill++) {
+          const group = el("label", undefined, "pos-inline-group");
+          const input = document.createElement("input");
+          input.className = "pos-input";
+          input.style.inlineSize = "3.75rem";
+          input.inputMode = "decimal";
+          input.value = splitAllocation.get(line.key)?.[bill - 2] ?? "";
+          input.setAttribute("aria-label", t("Quantity of {name} on bill {n}", { name: line.name, n: bill }));
+          input.addEventListener("input", () => {
+            const typed = splitAllocation.get(line.key) ?? [];
+            typed[bill - 2] = input.value;
+            splitAllocation.set(line.key, typed);
+            showRest();
+          });
+          group.append(el("span", t("Bill {n}", { n: bill }), "pos-inline-label"), input);
+          shares.append(group);
+        }
+        row.append(el("span", `${Decimal.parse(line.qty).normalize().toString()} × ${line.name}`, "pos-cart-row-name"), shares);
+        left.append(row);
+      }
     }
 
     const promoField = el("div", undefined, "pos-field");
@@ -1629,17 +1802,15 @@ export async function restaurantTerminal(
     left.append(promoField);
 
     left.append(button(t("Preview Bills"), () => runOperation(async () => {
-      billQuote = await restApi.quoteBills(
-        currentCheck!.id,
-        register!.company_id[0],
-        currentCheck!.revision,
-        {
-          payments: checkoutTenders.map(item => ({ method_id: item.method_id, amount: item.amount })),
-          code: checkoutPromoCode.trim() || null,
-        },
-        buildCurrentSplitPlan(),
-      );
-      render();
+      try {
+        // A promo code can add gifts, and every item needs a bill.
+        if (splitMode === "items") await quoteBills(null);
+        await quoteBills(buildCurrentSplitPlan());
+        alertMsg = null;
+        render();
+      } catch (err) {
+        setError(err);
+      }
     }), "pos-btn"));
 
     if (billQuote) {
@@ -1650,8 +1821,15 @@ export async function restaurantTerminal(
           el("strong", t("Bill {n}: {total}", { n: i + 1, total: money(b.total) })),
           el("span", t("Net {net} · Tax {tax} · Disc {disc}", { net: money(b.net), tax: money(b.tax), disc: money(b.discount) }), "pos-subtitle"),
         );
+        if (splitMode === "items") {
+          row.append(el("span", billQuote.quote.lines.flatMap(line => b.items[line.key] ? [`${b.items[line.key]} × ${line.name}`] : []).join(", "), "pos-subtitle"));
+        }
         left.append(row);
       }
+      left.append(button(t("Print bills"), () => printBills(() => {
+        previewedPlan();
+        return billDocuments(billQuote!);
+      }), "pos-btn"));
     }
 
     // Right: Shared retail tender payment & single checkout
@@ -1751,6 +1929,9 @@ export async function restaurantTerminal(
 
     const confirmBtn = button(t("Confirm Checkout"), () => {
       if (operationPending || navigating || checkoutSubmitting || !billQuote) return;
+      const quoted = billQuote;
+      let plan: RestaurantSplitPlan | null;
+      try { plan = previewedPlan(); } catch (err) { setError(err); return; }
       checkoutSubmitting = true;
       render();
       void withConflictHandling("Checkout restaurant check", async rev => {
@@ -1759,12 +1940,8 @@ export async function restaurantTerminal(
             currentCheck!.id,
             register!.company_id[0],
             rev,
-            {
-              payments: checkoutTenders.map(item => ({ method_id: item.method_id, amount: item.amount })),
-              code: checkoutPromoCode.trim() || null,
-              expected_total: billQuote!.quote.total,
-            },
-            buildCurrentSplitPlan(),
+            { ...checkoutOptions(), expected_total: quoted.quote.total },
+            plan,
           );
           settledOrderId = res.order_id;
           lastReceiptPrint = null;
@@ -1781,6 +1958,7 @@ export async function restaurantTerminal(
             paymentMethods: catalog?.payment_methods ?? [],
             locale,
           });
+          settledBillDocs = quoted.bills.length > 1 ? billDocuments(quoted, official.receipt) : [];
           view = "receipt";
         } finally {
           checkoutSubmitting = false;
@@ -1850,6 +2028,7 @@ export async function restaurantTerminal(
         }
         render();
       }), "pos-btn pos-btn-primary pos-btn-lg"),
+      ...(settledBillDocs.length ? [button(t("Print split bills"), () => printBills(() => settledBillDocs), "pos-btn pos-btn-lg")] : []),
       button(t("Floor Plan"), () => {
         currentCheck = null;
         view = "floors";
@@ -2039,8 +2218,8 @@ export async function restaurantTerminal(
       dirty: () => pendingChange() !== null,
       async save() { throw new Error(pendingChange() ?? t("Finish the current operation before leaving the register.")); },
       discard() {
-        itemQtyInput = "1"; itemNoteInput = ""; checkoutTenders = []; checkoutAmountInput = ""; checkoutPromoCode = "";
-        splitMode = "none"; splitAmountsInput = ""; splitItemSharesCount = 2; conflictAction = null; failedSlips = [];
+        itemQtyInput = "1"; itemNoteInput = ""; conflictAction = null; failedSlips = [];
+        resetCheckout();
         if (view === "checkout") view = "check";
       },
     },

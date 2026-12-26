@@ -76,9 +76,13 @@ A shift cannot close while it has open checks or paid checks that are not served
 <a id="split-bills-and-settlement"></a>
 ## Splitting Bills and Settling at the Register
 
-1. When guests at a shared table ask to pay separately, open the active check and create **Split Bills** (also accessible from **Point of Sale → More → Restaurant → Split Bills**) to divide items or portions across guests.
-2. Each split bill settles in the register's configured currency through the **Retail Terminal** (click **Retail Terminal** in the Restaurant & Kitchen header at any time to switch back to checkout).
-3. Once all bills on a table check are paid, the table automatically returns to **Available** on the floor plan, and all settled receipts flow into the active shift's sales and cash reconciliation totals (see [Point of Sale: Registers, Shifts, Cashier Terminal, and Cash Reconciliation](pos-registers-and-terminals.md)).
+1. Open the check and choose **Split & Pay**. Keep **Single Bill**, or divide the check:
+   * **Split by Item**: Set the number of bills, then enter how many of each item bills 2 and up pay for. Bill 1 keeps the rest.
+   * **Split by Amount**: Enter the amounts separated by commas.
+2. Choose **Preview Bills** to see what each guest pays. Preview again after every change, also after entering a **Promo code**.
+3. **Print bills** prints one slip per bill on the receipt printer before anyone pays. These slips are marked as a bill and are not a proof of payment.
+4. Add the tenders of all guests and choose **Confirm Checkout**. The bills of one check are paid together and produce one receipt. **Print split bills** then prints each guest's part with the receipt number. **Point of Sale → More → Restaurant → Split Bills** lists the bills afterwards.
+5. Once a table check is paid and all its tickets are served, the table automatically returns to **Available** on the floor plan, and all settled receipts flow into the active shift's sales and cash reconciliation totals (see [Point of Sale: Registers, Shifts, Cashier Terminal, and Cash Reconciliation](pos-registers-and-terminals.md)).
 
 <a id="troubleshooting"></a>
 ## Troubleshooting POS Restaurant

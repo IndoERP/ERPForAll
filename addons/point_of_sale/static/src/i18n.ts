@@ -169,6 +169,7 @@ const ID_CATALOG: Readonly<Record<string, string>> = {
   "Reprint": "Cetak Ulang",
   "DUPLICATE": "SALINAN",
   "CANCELLED": "DIBATALKAN",
+  "Bill, not a payment receipt": "Tagihan, bukan bukti bayar",
   "*** TEST PRINT ***": "*** UJI CETAK ***",
   "Pending sync": "Menunggu sinkronisasi",
   "Awaiting manager review": "Menunggu tinjauan manajer",

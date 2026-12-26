@@ -581,6 +581,67 @@ test("A failed kitchen slip can be printed again, and cancelled portions print t
   room.handle!.dispose();
 });
 
+test("The cashier says who had what, and every guest gets a bill before paying", async () => {
+  const price: Record<string, number> = { "item-411": 40_000, "item-412": 35_000 };
+  const splits: unknown[] = [];
+  const room = await diningRoom({
+    "pos.restaurant.check/quote_bills_v1": body => {
+      const plan = body["split"] ? JSON.parse(String(body["split"])) as { items: Record<string, string>[] } : null;
+      splits.push(plan);
+      const bills = plan?.items ?? [{ "item-411": "1", "item-412": "1" }];
+      const line = (key: string, name: string) => ({
+        key, product_id: 47, name, uom_id: 1, qty: "1", unit_price: String(price[key]), discount: "0",
+        net: String(price[key]), tax: "0", total: String(price[key]), is_gift: false,
+      });
+      return {
+        revision: 1,
+        quote: {
+          version: 1, business_date: "2026-11-29", rounding: "1", partner_id: null,
+          lines: [line("item-411", "Nasi Goreng"), line("item-412", "Mie Goreng")],
+          total: "75000", tax: "0", discount: "0",
+          promotion: { applications: [], rejected: [], total: "75000", discount: "0" },
+        },
+        bills: bills.map(items => {
+          const total = String(Object.keys(items).reduce((sum, key) => sum + price[key]!, 0));
+          const lines = Object.fromEntries(Object.entries(items).map(([key, qty]) =>
+            [key, { qty, total: String(price[key]), tax: "0", discount: "0" }]));
+          return { items, lines, total, net: total, tax: "0", discount: "0" };
+        }),
+      };
+    },
+  });
+  room.check(40, "Meja 01", [10, "Meja 01"]);
+  room.line(411, [40, "Meja 01"], rice, kitchen, "1");
+  room.line(412, [40, "Meja 01"], noodles, kitchen, "1");
+  await room.start();
+  await room.press("Meja 01");
+  await room.press("Split & Pay");
+  await room.press("Print bills");
+  expect(room.bridge.executedJobs[0]!.receipt).toMatchObject({ state: "bill", receiptNumber: "Meja 01", total: "75000", payments: [] });
+
+  await room.press("Split by Item");
+  await room.press("Preview Bills");
+  expect(room.host.textContent).toContain("Bill 2 has no items.");
+  const share = room.host.querySelector<HTMLInputElement>('input[aria-label="Quantity of Mie Goreng on bill 2"]')!;
+  share.value = "2"; share.dispatchEvent(new Event("input"));
+  await room.press("Preview Bills");
+  expect(room.host.textContent).toContain("at most 1 × Mie Goreng");
+  const again = room.host.querySelector<HTMLInputElement>('input[aria-label="Quantity of Mie Goreng on bill 2"]')!;
+  again.value = "1"; again.dispatchEvent(new Event("input"));
+  await room.press("Print bills");
+  expect(room.host.textContent).toContain("Choose Preview Bills first");
+  expect(room.bridge.executedJobs).toHaveLength(1);
+  await room.press("Preview Bills");
+  expect(splits.at(-1)).toEqual({ items: [{ "item-411": "1" }, { "item-412": "1" }] });
+  await room.press("Print bills");
+  expect(room.bridge.executedJobs.slice(1).map(job => job.receipt)).toMatchObject([
+    { state: "bill", receiptNumber: "Meja 01 · 1/2", subtotal: "40000", total: "40000", lines: [{ name: "Nasi Goreng", qty: "1" }] },
+    { state: "bill", receiptNumber: "Meja 01 · 2/2", subtotal: "35000", total: "35000", lines: [{ name: "Mie Goreng", qty: "1" }] },
+  ]);
+  expect(room.calls.some(call => call.path.endsWith("checkout_v1"))).toBe(false);
+  room.handle!.dispose();
+});
+
 test("A waiter serves on a colleague's shift but leaves the payment to her", async () => {
   const room = await diningRoom({
     "pos.session/open_check_v1": body => {
