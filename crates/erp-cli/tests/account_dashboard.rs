@@ -308,8 +308,11 @@ async fn foreign_bank_card() {
         &format!("SELECT min(id)::int8 FROM res_currency WHERE id <> {own}"),
     )
     .await;
-    for (name, currency) in [("Home bank", None), ("Foreign bank", Some(foreign))] {
-        let cash = account(&mut tx, main, name, "asset_cash").await;
+    for (name, code, currency) in [
+        ("Home bank", "HOMEBANK", None),
+        ("Foreign bank", "FOREIGNBANK", Some(foreign)),
+    ] {
+        let cash = account(&mut tx, main, code, "asset_cash").await;
         let id = journal(&mut tx, main, name, "bank", Some(cash)).await;
         if let Some(currency) = currency {
             records(&tx, main, "account.journal")
