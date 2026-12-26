@@ -436,7 +436,10 @@ fn plan(
         }
         let pay = if single { amount } else { net.abs() };
         if pay <= Decimal::ZERO {
-            return Err(Error::user("The amount to pay must be more than zero."));
+            return Err(Error::user(
+                "The amount to pay must be more than zero. To close a rest that nobody pays, \
+                 confirm a credit note for it instead.",
+            ));
         }
         let memo = match memo_given.map(str::trim) {
             Some(given) if single && !given.is_empty() => given.to_owned(),
@@ -770,7 +773,8 @@ impl AccountPaymentRegister {
         Ok(values)
     }
 
-    /// Resolve a missing required date before the document relations are inserted.
+    /// Resolve a missing required date before the document relations are inserted, and write
+    /// what the user [`emptied`] again after them.
     #[method(override)]
     async fn create(
         this: &RecordSet<AccountPaymentRegister>,
@@ -806,7 +810,14 @@ impl AccountPaymentRegister {
                 .ok_or_else(|| Error::validation("Choose a payment date."))?;
             vals.insert("payment_date".into(), date.clone());
         }
-        sup.call(tx, this.as_records(), (vals_list,)).await
+        let emptied: Vec<RawVals> = vals_list.iter().map(emptied).collect();
+        let created: Records = sup.call(tx, this.as_records(), (vals_list,)).await?;
+        for (id, vals) in created.ids().into_iter().zip(emptied) {
+            if !vals.is_empty() {
+                created.browse([id])?.write(tx, vals).await?;
+            }
+        }
+        Ok(created)
     }
 
     /// Creates and posts the payments, matches each with its documents, and closes the dialog.
@@ -1046,6 +1057,21 @@ impl AccountPaymentRegister {
             },
         })))
     }
+}
+
+/// What `vals` gives as empty on purpose. Linking the documents computes these fields, and the
+/// compute cannot tell a typed zero from no value: Pay would register the whole amount due.
+fn emptied(vals: &RawVals) -> RawVals {
+    let mut kept = RawVals::new();
+    let zero = match vals.get("amount") {
+        Some(Cell::Decimal(amount)) => amount.is_zero(),
+        Some(Cell::Int(amount)) => *amount == 0,
+        _ => false,
+    };
+    if zero {
+        kept.insert("amount".into(), Cell::Decimal(Decimal::ZERO));
+    }
+    kept
 }
 
 /// The display name of `id` of `model` as the caller reads it.

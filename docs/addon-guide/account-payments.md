@@ -83,7 +83,8 @@ carries the documents and what the user entered (amount, memo, journal, method l
 come from a read-only `#[compute(candidate, ...)]`: that only keeps such a create from being refused for an async
 currency. The documents are linked after the INSERT, so the company and currency arrive with the recompute that
 follows the link, and that recompute keeps what the row already holds: the entered amount and memo on the first
-computation, the chosen journal, and the chosen method line while it is a line of that journal and direction.
+computation, the chosen journal, and the chosen method line while it is a line of that journal and direction. It cannot
+tell a typed zero from no amount, so `create` writes the zero again and Pay refuses it.
 
 `action_create_payments()` asks the write right on the dialog row and locks it, reads the documents after the
 caller's read check, refuses by name what cannot be paid
