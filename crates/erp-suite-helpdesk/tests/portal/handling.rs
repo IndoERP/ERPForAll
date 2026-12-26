@@ -2,6 +2,7 @@
 //! Who handles a ticket, and by when, after its reporter answers or reopens it.
 use super::employees::{World, browse, employee, reply, world};
 use super::*;
+use erp_sdk::prelude::Domain;
 
 /// Give the desk exactly these agents.
 async fn staff(w: &World, members: &[i64]) {
@@ -104,4 +105,58 @@ async fn reopen(w: &World, ticket: i64) {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+}
+
+#[test]
+fn the_queue_shows_a_ticket_until_the_reporter_is_answered() {
+    common::run(|| async {
+        let w = world().await;
+        let (ticket, silent) = (w.ticket().await, w.ticket().await);
+        assert!(replied(&w).await.is_empty());
+        say(&w, "agent_reply", ticket).await;
+        say(&w, "agent_reply", silent).await;
+        assert!(replied(&w).await.is_empty());
+
+        // The ticket stays in progress, so its stage says nothing about the answer.
+        say(&w, "portal_reply", ticket).await;
+        assert_eq!(cell(&w, ticket, "state").await, Cell::Str("open".into()));
+        assert_eq!(replied(&w).await, [ticket]);
+
+        // An installation that had this conversation before the upgrade shows it too.
+        let mut tx = erp_testkit::begin_audited_fixture(&w.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        tx.execute("UPDATE helpdesk_ticket SET customer_replied=false", &[])
+            .await
+            .unwrap();
+        for step in MIGRATION.split_inclusive(";\n") {
+            tx.execute(step, &[]).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(replied(&w).await, [ticket]);
+
+        say(&w, "agent_reply", ticket).await;
+        assert!(replied(&w).await.is_empty());
+        say(&w, "portal_reply", ticket).await;
+        stage(&w, ticket, "stage_resolved").await;
+        assert_eq!(
+            cell(&w, ticket, "customer_replied").await,
+            Cell::Bool(false)
+        );
+    });
+}
+
+const MIGRATION: &str =
+    include_str!("../../../../addons/helpdesk/migrations/1.10/post-tickets.sql");
+
+/// The tickets that the "Customer replied" filter and count of the queue show an agent.
+async fn replied(w: &World) -> Vec<i64> {
+    let mut tx = start(&w.orm, w.agent.0).await;
+    let view = tx.env().records("helpdesk.ticket").unwrap();
+    let domain = serde_json::json!([["customer_replied", "=", true], ["state", "!=", "resolved"]]);
+    view.search(&mut tx, &Domain::from_json(&domain).unwrap())
+        .await
+        .unwrap()
+        .ids()
 }

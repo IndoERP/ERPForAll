@@ -20,7 +20,8 @@ tag, use **Manage specialists** to record who covers that specialty. Routing con
 who cover all the ticket's tags and selects the one with the fewest open tickets. The ticket
 records the reason for the assignment. If no one qualifies, it appears in **Unassigned**
 for manual triage. Use **Assign agent** on the ticket for a manual handoff, and **Move to another
-team** when a different team should handle it. The queue also
+team** when a different team should handle it. **Customer replied** counts the open tickets whose
+reporter wrote after the last public answer, whatever their stage. The queue also
 has filters for approaching SLA deadlines and overdue
 customer updates. **Reporting → Resolution history** preserves previous resolution cycles
 when a customer reopens a ticket.

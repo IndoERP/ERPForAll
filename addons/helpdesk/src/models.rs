@@ -231,6 +231,15 @@ pub struct Ticket {
         string = "Shared with"
     )]
     pub shared_partner_ids: Vec<RecId>,
+    /// The reporter's latest message has no public answer yet.
+    #[field(
+        boolean,
+        string = "Customer replied",
+        default = false,
+        readonly = true,
+        copy = false
+    )]
+    pub customer_replied: bool,
     /// Shows the share on the form only where it has an effect.
     #[field(
         boolean,

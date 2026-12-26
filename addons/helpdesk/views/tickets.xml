@@ -10,6 +10,7 @@
         <separator/>
         <filter name="mine" string="My tickets" domain="[('user_id','=',uid),('state','!=','resolved')]"/>
         <filter name="unassigned" string="Unassigned" domain="[('user_id','=',False),('state','!=','resolved')]"/>
+        <filter name="customer_replied" string="Customer replied" domain="[('customer_replied','=',True),('state','!=','resolved')]"/>
         <filter name="waiting" string="Waiting for customer" domain="[('state','=','waiting')]"/>
         <filter name="risk" string="SLA at risk" domain="[('state','!=','resolved'),('risk_at','!=',False),('risk_at','&lt;=','now')]"/>
         <filter name="missed_update" string="Update overdue" domain="[('next_update_at','!=',False),('next_update_at','&lt;','now')]"/>
@@ -34,13 +35,14 @@
           <count name="open" string="Open" filter="open" color="info"/>
           <count name="mine" string="My tickets" filter="mine"/>
           <count name="unassigned" string="Unassigned" filter="unassigned" color="warning"/>
+          <count name="customer_replied" string="Customer replied" filter="customer_replied" color="warning"/>
           <count name="waiting" string="Waiting for customer" filter="waiting"/>
           <count name="risk" string="SLA at risk" filter="risk" color="danger"/>
           <count name="missed_update" string="Update overdue" filter="missed_update" color="danger"/>
         </dashboard>
         <field name="priority" widget="priority"/><field name="reference"/><field name="name"/>
         <field name="partner_id"/><field name="team_id"/><field name="user_id"/><field name="stage_id"/>
-        <field name="next_update_at"/>
+        <field name="customer_replied"/><field name="next_update_at"/>
       </list>
     </field>
   </record>
