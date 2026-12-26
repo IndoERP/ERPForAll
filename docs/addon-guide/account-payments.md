@@ -37,6 +37,10 @@ outstanding accounts there as on a fresh install (the step fails by name when th
 | Reconciled | its liquidity item is settled, or it is matched with invoices (or bills) that are all paid and its outstanding account is not a bank or cash account; or `action_validate` | unchanged |
 | Cancelled | `action_cancel` on a draft | none |
 
+A new payment takes the currency of its journal (else its company's) and the journal's first method line of the
+direction. The form does the same when the journal or the direction changes; another currency can still be chosen after
+that. A payment added inside a batch starts with the bank and the direction of the batch.
+
 A reconciled payment can join or leave a draft batch until `is_matched` is true, that is until the bank carried it out.
 
 `state`, `name`, `move_id`, the reconciliation flags, the outstanding account and `is_sent` are written by these
