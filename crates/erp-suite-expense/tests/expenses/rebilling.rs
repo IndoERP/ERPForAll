@@ -229,6 +229,7 @@ async fn service(tx: &mut Transaction, name: &str, taxes: &[i64]) -> i64 {
 }
 
 async fn tax_in_price(tx: &mut Transaction, company: i64) -> i64 {
+    let country = external(tx, "base", "us").await;
     let group = create(
         tx,
         "account.tax.group",
@@ -242,6 +243,7 @@ async fn tax_in_price(tx: &mut Transaction, company: i64) -> i64 {
         "account.tax",
         RawVals::new()
             .set_cell("name", text("11% in the price"))
+            .set_cell("country_id", Cell::Id(country))
             .set_cell("amount_type", text("percent"))
             .set_cell("amount", amount(11))
             .set_cell("price_include_override", text("tax_included"))
