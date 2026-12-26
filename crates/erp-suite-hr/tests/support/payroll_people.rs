@@ -230,6 +230,15 @@ async fn an_adjustment_pays_only_its_inputs(
             "input",
             april(RawVals::new().set_cell("required_input", Cell::Bool(true))),
         ),
+        // the formula in docs/payroll.md
+        (
+            "ALLOWANCE",
+            "luau",
+            april(RawVals::new().set_cell(
+                "formula",
+                Cell::Str(r#"return run_kind == "thr" and wage or "0""#.into()),
+            )),
+        ),
     ] {
         rule(tx, office.company, office.structure, code, kind, vals).await;
     }
@@ -260,6 +269,15 @@ async fn an_adjustment_pays_only_its_inputs(
         .call::<_, ()>(tx, "action_approve", ())
         .await
         .unwrap();
+
+    let allowance = office.batch(tx, "thr", day(4, 1), day(4, 30)).await;
+    compute(tx, &allowance).await;
+    for person in [first, second] {
+        assert_eq!(
+            paid(tx, &allowance, person).await,
+            [Decimal::from(9_000_000)]
+        );
+    }
 
     let correction = office.batch(tx, "adjustment", day(4, 1), day(4, 30)).await;
     let error = refused(tx, &correction).await;
