@@ -225,11 +225,17 @@ const DISCOUNT: &str = "greatest(0,max(l.discount),100 - sum(l.price_unit*l.prod
                     / nullif(sum(greatest(0,l.price_unit*l.product_uom_qty)),0))";
 
 // Existing discount-only workflows retain their original fingerprint and avoid repricing.
-async fn reduction(tx: &mut Transaction, source: &Records, company: i64) -> Result<Option<Decimal>> {
+async fn reduction(
+    tx: &mut Transaction,
+    source: &Records,
+    company: i64,
+) -> Result<Option<Decimal>> {
     if !routing::uses_fact(tx, source, CONFIRM, company, "price_reduction").await? {
         return Ok(None);
     }
-    Ok(Some(erp_addon_sale::discount::price_reduction(tx, source).await?))
+    Ok(Some(
+        erp_addon_sale::discount::price_reduction(tx, source).await?,
+    ))
 }
 
 fn facts(

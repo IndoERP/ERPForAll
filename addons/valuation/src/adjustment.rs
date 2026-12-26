@@ -548,7 +548,9 @@ impl Adjustment {
     async fn action_withdraw(this: &RecordSet<Adjustment>, tx: &mut Transaction) -> Result<()> {
         let records = this.ensure_one()?.as_records().clone();
         records.check_access(tx, Operation::Write).await?;
-        let manager = tx.has_group(this.env(), "account.group_account_manager").await?;
+        let manager = tx
+            .has_group(this.env(), "account.group_account_manager")
+            .await?;
         tx.savepoint(async |tx| {
             let changed = tx.execute(
                 "UPDATE stock_cost_adjustment SET state='draft',submitted_by=NULL,

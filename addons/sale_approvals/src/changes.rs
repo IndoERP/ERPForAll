@@ -112,14 +112,17 @@ async fn terms(tx: &mut Transaction, orders: &Records) -> Result<BTreeMap<i64, T
     for row in tx.query(&sql, &[&orders.ids(), &CONFIRM]).await? {
         let id = row.try_get(0).map_err(db)?;
         let company = row.try_get(1).map_err(db)?;
-        terms.insert(id, Terms {
-            company,
-            partner: row.try_get(2).map_err(db)?,
-            currency: row.try_get(3).map_err(db)?,
-            amount: row.try_get(4).map_err(db)?,
-            discount: row.try_get(5).map_err(db)?,
-            reduction: super::reduction(tx, &orders.browse([id])?, company).await?,
-        });
+        terms.insert(
+            id,
+            Terms {
+                company,
+                partner: row.try_get(2).map_err(db)?,
+                currency: row.try_get(3).map_err(db)?,
+                amount: row.try_get(4).map_err(db)?,
+                discount: row.try_get(5).map_err(db)?,
+                reduction: super::reduction(tx, &orders.browse([id])?, company).await?,
+            },
+        );
     }
     Ok(terms)
 }
@@ -133,7 +136,10 @@ async fn check(
         let Some(old) = before.get(&id) else {
             return Err(Error::invariant("Missing approved sales terms."));
         };
-        if current.amount <= old.amount && current.discount <= old.discount && current.reduction <= old.reduction {
+        if current.amount <= old.amount
+            && current.discount <= old.discount
+            && current.reduction <= old.reduction
+        {
             continue;
         }
         let values = facts(

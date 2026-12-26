@@ -22,25 +22,37 @@ pub async fn price_reduction(tx: &mut Transaction, order: &Records) -> Result<De
     let order_id = sale.ensure_one()?.as_records().int()?;
     order.check_access(tx, Operation::Read).await?;
     let heads = crate::amounts::heads(tx, order.env(), &[order_id].into()).await?;
-    let head = heads.get(&order_id).ok_or_else(|| Error::missing("Missing sales order."))?;
-    let rows = tx.query(
-        "SELECT product_id, product_uom_qty, product_uom_id, price_unit, coalesce(discount,0)
+    let head = heads
+        .get(&order_id)
+        .ok_or_else(|| Error::missing("Missing sales order."))?;
+    let rows = tx
+        .query(
+            "SELECT product_id, product_uom_qty, product_uom_id, price_unit, coalesce(discount,0)
          FROM sale_order_line WHERE order_id=$1 AND display_type IS NULL AND product_id IS NOT NULL
            AND NOT coalesce(is_downpayment,false) AND product_uom_qty > 0",
-        &[&order_id],
-    ).await?;
+            &[&order_id],
+        )
+        .await?;
     let failed = |e| Error::db("Reading quotation prices failed.").with_source(e);
     let mut highest = Decimal::ZERO;
     for row in rows {
-        let list = crate::amounts::price_of(tx, order.env(), head, row.try_get(0).map_err(failed)?,
-            row.try_get(1).map_err(failed)?, row.try_get(2).map_err(failed)?).await?;
+        let list = crate::amounts::price_of(
+            tx,
+            order.env(),
+            head,
+            row.try_get(0).map_err(failed)?,
+            row.try_get(1).map_err(failed)?,
+            row.try_get(2).map_err(failed)?,
+        )
+        .await?;
         if list <= Decimal::ZERO {
             continue;
         }
         let unit: Decimal = row.try_get(3).map_err(failed)?;
         let discount: Decimal = row.try_get(4).map_err(failed)?;
         let hundred = Decimal::from(100);
-        let reduction = hundred.checked_sub(discount)
+        let reduction = hundred
+            .checked_sub(discount)
             .and_then(|part| unit.checked_mul(part))
             .and_then(|amount| amount.checked_div(list))
             .and_then(|ratio| hundred.checked_sub(ratio))

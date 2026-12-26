@@ -181,7 +181,10 @@ fn method_change_keeps_the_opening_balance_and_requires_a_fresh_decision_after_d
             .await
             .unwrap();
         assert_eq!(source.cell(&mut tx, "state").await.unwrap(), text("draft"));
-        assert_eq!(source.cell(&mut tx, "submitted_by").await.unwrap(), Cell::Null);
+        assert_eq!(
+            source.cell(&mut tx, "submitted_by").await.unwrap(),
+            Cell::Null
+        );
         tx.commit().await.unwrap();
         drop(tx);
 
@@ -848,7 +851,12 @@ fn landed_charges_close_only_after_shared_approval_and_withdrawal_retires_the_ol
         tx.commit().await.unwrap();
         drop(tx);
         let mut tx = orm.begin(UserId::new(manager).unwrap()).await.unwrap();
-        let doc = tx.env().records("stock.landed.cost").unwrap().browse([id]).unwrap();
+        let doc = tx
+            .env()
+            .records("stock.landed.cost")
+            .unwrap()
+            .browse([id])
+            .unwrap();
         doc.call::<_, ()>(&mut tx, "action_withdraw_costs", ())
             .await
             .unwrap();
@@ -859,7 +867,12 @@ fn landed_charges_close_only_after_shared_approval_and_withdrawal_retires_the_ol
         tx.commit().await.unwrap();
         drop(tx);
         let mut tx = orm.begin(UserId::new(preparer).unwrap()).await.unwrap();
-        let doc = tx.env().records("stock.landed.cost").unwrap().browse([id]).unwrap();
+        let doc = tx
+            .env()
+            .records("stock.landed.cost")
+            .unwrap()
+            .browse([id])
+            .unwrap();
         doc.call::<_, ()>(&mut tx, "button_validate", ())
             .await
             .unwrap();

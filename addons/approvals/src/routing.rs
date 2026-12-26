@@ -159,21 +159,32 @@ pub async fn uses_fact(
     company: i64,
     field: &str,
 ) -> Result<bool> {
-    let rows = tx.query(
-        "SELECT applies_when,review_steps FROM ir_approval_policy
+    let rows = tx
+        .query(
+            "SELECT applies_when,review_steps FROM ir_approval_policy
          WHERE active AND model=$1 AND method=$2 AND company_id=$3
            AND review_mode IN ('workflow','additional') FOR SHARE",
-        &[&source.model_name(), &method, &company],
-    ).await?;
-    let mentions = |domain: &Json| domain.as_array().is_some_and(|terms| {
-        terms.iter().any(|term| term.get(0).and_then(Json::as_str) == Some(field))
-    });
+            &[&source.model_name(), &method, &company],
+        )
+        .await?;
+    let mentions = |domain: &Json| {
+        domain.as_array().is_some_and(|terms| {
+            terms
+                .iter()
+                .any(|term| term.get(0).and_then(Json::as_str) == Some(field))
+        })
+    };
     for row in rows {
-        let domain = conditions::parse(row.try_get::<_, Option<&str>>(0).map_err(db)?.unwrap_or(""))?;
+        let domain =
+            conditions::parse(row.try_get::<_, Option<&str>>(0).map_err(db)?.unwrap_or(""))?;
         let steps: Json = row.try_get(1).map_err(db)?;
-        if mentions(&domain) || steps.as_array().is_some_and(|items| {
-            items.iter().any(|step| step.get("include_when").is_some_and(mentions))
-        }) {
+        if mentions(&domain)
+            || steps.as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|step| step.get("include_when").is_some_and(mentions))
+            })
+        {
             return Ok(true);
         }
     }
