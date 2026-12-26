@@ -348,6 +348,10 @@ async fn append_line(
         .set_cell("uom_id", Cell::Id(unit))
         .set_cell("product_qty", Cell::Decimal(quantity))
         .set_cell("price_unit", Cell::Decimal(price));
+    if !price.is_zero() {
+        // the approved price stays when the order takes another quantity
+        vals.insert("technical_price_unit".into(), Cell::Decimal(Decimal::ZERO));
+    }
     let reservation = &source.reservation;
     if let Some(cc) = reservation.analytic_account_id {
         vals.insert("analytic_account_id".into(), Cell::Id(cc));

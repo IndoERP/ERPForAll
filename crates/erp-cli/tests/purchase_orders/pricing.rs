@@ -641,3 +641,169 @@ fn a_new_vendor_brings_its_taxes_discount_and_arrival() {
         assert_eq!(arrival(tx, &found[0]).await, start);
     });
 }
+
+#[test]
+fn an_agreed_or_approved_price_stays_on_its_rfq() {
+    run(async {
+        let w = world().await;
+        let mut tx = w.orm.begin(SUPERUSER_ID).await.unwrap();
+        let tx = &mut tx;
+        // twenty nuts at a net 9; the vendor's list says 3 less 10 % from ten, 4 below
+        let agreement = made(
+            tx,
+            w.main,
+            "purchase.requisition",
+            RawVals::new()
+                .set_cell("vendor_id", Cell::Id(w.k.vendor))
+                .set_cell("company_id", Cell::Id(w.main))
+                .set_commands(
+                    "line_ids",
+                    [Command::Create(
+                        line_vals(w.k.nut)
+                            .set_cell("product_qty", decimal("20"))
+                            .set_cell("price_unit", decimal("9")),
+                    )],
+                ),
+        )
+        .await;
+        let env = tx.env().with_company(w.main).unwrap();
+        let agreement = env
+            .records("purchase.requisition")
+            .unwrap()
+            .browse([agreement])
+            .unwrap();
+        let _: () = agreement.call(tx, "action_confirm", ()).await.unwrap();
+        let Value::Json(action) = agreement
+            .call::<_, Value>(tx, "action_create_rfq", ())
+            .await
+            .unwrap()
+        else {
+            panic!("expected the RFQ form")
+        };
+        let called = orders(tx, &[w.main])
+            .browse([action["res_id"].as_i64().unwrap()])
+            .unwrap();
+
+        let request = made(
+            tx,
+            w.main,
+            "purchase.request",
+            RawVals::new().set_cell("vendor_id", Cell::Id(w.k.vendor)),
+        )
+        .await;
+        made(
+            tx,
+            w.main,
+            "purchase.request.line",
+            line_vals(w.k.nut)
+                .set_cell("request_id", Cell::Id(request))
+                .set_cell("product_qty", decimal("20"))
+                .set_cell("price_unit", decimal("9")),
+        )
+        .await;
+        let request = env
+            .records("purchase.request")
+            .unwrap()
+            .browse([request])
+            .unwrap();
+        let _: () = request.call(tx, "action_submit", ()).await.unwrap();
+        let _: Value = request.call(tx, "action_approve", ()).await.unwrap();
+        let Value::Json(action) = request
+            .call::<_, Value>(tx, "action_create_rfq", ())
+            .await
+            .unwrap()
+        else {
+            panic!("expected the RFQ wizard")
+        };
+        let wizard = env
+            .records("purchase.request.rfq")
+            .unwrap()
+            .browse([action["res_id"].as_i64().unwrap()])
+            .unwrap();
+        let Value::Json(action) = wizard
+            .call::<_, Value>(tx, "action_confirm", ())
+            .await
+            .unwrap()
+        else {
+            panic!("expected the RFQ form")
+        };
+        let requested = orders(tx, &[w.main])
+            .browse([action["res_id"].as_i64().unwrap()])
+            .unwrap();
+
+        let mut found = lines_of(tx, &[w.main], &called).await;
+        if requested.ids() != called.ids() {
+            found.extend(lines_of(tx, &[w.main], &requested).await);
+        }
+        assert_eq!(found.len(), 2);
+        let upgrade = erp_modules::migrations::MIGRATIONS
+            .iter()
+            .find(|m| m.addon() == "purchase" && m.name() == "keep_agreed_prices")
+            .unwrap();
+        for (line, po) in found.iter().zip([&called, &requested]) {
+            // the list's 10 % belongs to the list price
+            assert_eq!(priced(tx, line).await, p("9", "0", "180"));
+            assert_eq!(cell(tx, line, "selected_seller_id").await, Cell::Null);
+            write(tx, line, quantity("5")).await.unwrap();
+            assert_eq!(priced(tx, line).await, p("9", "0", "45"));
+            edit(tx, po, line, vec![("product_qty", number("12"))])
+                .await
+                .unwrap();
+            assert_eq!(priced(tx, line).await, p("9", "0", "108"));
+        }
+        let start = arrival(tx, &found[0]).await;
+        let Cell::DateTime(deadline) = cell(tx, &called, "date_order").await else {
+            panic!("no deadline")
+        };
+        let later = DateTime::from_micros(deadline.micros() + 10 * DAY);
+        write(
+            tx,
+            &called,
+            RawVals::new().set_cell("date_order", Cell::DateTime(later)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(priced(tx, &found[0]).await, p("9", "0", "108"));
+        assert_eq!(arrival(tx, &found[0]).await, start + 10 * DAY);
+
+        // RFQs from before the upgrade keep their agreed price too; an ordinary line, and a line
+        // that already took the vendor's price, still follow the list
+        let (_, ordinary) = draft(
+            tx,
+            &w,
+            vec![
+                line_vals(w.k.nut).set_cell("product_qty", decimal("12")),
+                line_vals(w.k.nut)
+                    .set_cell("product_qty", decimal("12"))
+                    .set_cell("price_unit", decimal("9")),
+            ],
+        )
+        .await;
+        assert_eq!(
+            priced(tx, &ordinary[1]).await,
+            p("9", "0", "108"),
+            "a price given without a discount is net"
+        );
+        tx.flush().await.unwrap();
+        tx.execute(
+            "UPDATE purchase_order_line SET technical_price_unit=price_unit",
+            &[],
+        )
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            (upgrade.run())(tx, &erp_modules::SemverVersion::new(1, 22, 0))
+                .await
+                .unwrap();
+        }
+        tx.invalidate_all().await.unwrap();
+        for line in &found {
+            write(tx, line, quantity("5")).await.unwrap();
+            assert_eq!(priced(tx, line).await, p("9", "0", "45"));
+        }
+        for line in &ordinary {
+            write(tx, line, quantity("5")).await.unwrap();
+            assert_eq!(priced(tx, line).await, p("4", "0", "20"));
+        }
+    });
+}

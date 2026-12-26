@@ -114,7 +114,9 @@ A given unit price counts as set by hand unless the values also carry `technical
 value: the line form sends both untouched (default 0), so a line saved from the form without a typed price is
 priced, and its default discount 0 then takes the vendor's discount; next to the price the form already shows, a
 discount of 0 is the user's. A price given without the technical price
-(an import, a copy) is kept. A vendor price always has a lead time (the field is required, one day by default; the
+(an import, a copy) is kept until the line is priced again. A price given without a discount is net: it takes
+neither the vendor's discount nor its price row. The RFQs of an agreement or a purchase request send their price
+with the technical price 0, so the agreed or approved price counts as set by hand. A vendor price always has a lead time (the field is required, one day by default; the
 product upgrade fills older rows); a tax without a sequence and a product without a cost currency are refused by name
 instead of being read as 0 or another currency.
 

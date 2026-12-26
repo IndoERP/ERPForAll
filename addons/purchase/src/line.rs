@@ -1267,7 +1267,8 @@ fn price_given(vals: &RawVals) -> Result<bool> {
     )
 }
 
-/// Whether the unit price of `line` differs from the price it was last given: set by a person.
+/// Whether the unit price of `line` differs from the price it was last given: set by a person,
+/// or agreed in a purchase agreement or request.
 async fn hand_priced(tx: &mut Transaction, line: &Records) -> Result<bool> {
     let price = amount(&line.cell(tx, "price_unit").await?, "price_unit")?;
     let last = line.cell(tx, "technical_price_unit").await?;
@@ -1443,9 +1444,12 @@ async fn fill_line(
         vals.insert_commands("tax_ids".into(), vec![Command::Set(taxes)]);
     }
     let priced = price_given(vals)?;
-    // the vendor's discount applies to a line given none, whoever gave the price
-    let undiscounted = priced && !vals.contains("discount");
-    if !priced || undiscounted || !vals.contains("date_planned") {
+    // the vendor's discount and row belong to the vendor's price, not to a price given without them
+    let net = priced && !vals.contains("discount");
+    if net {
+        vals.insert("discount".into(), Cell::Decimal(Decimal::ZERO));
+    }
+    if !priced || !vals.contains("date_planned") {
         let quantity = match vals.get("product_qty") {
             Some(cell) => amount(cell, "product_qty")?,
             None => Decimal::ONE,
@@ -1469,9 +1473,6 @@ async fn fill_line(
             vals.insert("price_unit".into(), Cell::Decimal(price));
             vals.insert("technical_price_unit".into(), Cell::Decimal(price));
         }
-        if undiscounted {
-            vals.insert("discount".into(), Cell::Decimal(discount));
-        }
         if !vals.contains("date_planned") {
             let lead_days = crate::settings::days_to_purchase(tx, head.company).await?;
             let total_delay = delay.saturating_add(i64::from(lead_days));
@@ -1480,10 +1481,12 @@ async fn fill_line(
                 Cell::DateTime(planned_at(head.date_order, total_delay)?),
             );
         }
-        vals.insert(
-            "selected_seller_id".into(),
-            row.map_or(Cell::Null, Cell::Id),
-        );
+        if !net {
+            vals.insert(
+                "selected_seller_id".into(),
+                row.map_or(Cell::Null, Cell::Id),
+            );
+        }
     }
     if !vals.contains("technical_price_unit") {
         // a given price counts as the last price the line was given, so the quantity can reprice it
