@@ -372,10 +372,11 @@ pub(crate) async fn settle_late(tx: &mut Transaction, r: &Records, to: &Records)
 async fn invoice_receipt(r: &Records, tx: &mut Transaction, partner: i64) -> Result<Records> {
     let env = scope(r, tx, false).await?;
     let r = r.with_env(env.clone());
-    env.records("res.partner")?
-        .browse([partner])?
-        .check_access(tx, Operation::Read)
-        .await?;
+    let customer = env.records("res.partner")?.browse([partner])?;
+    customer.check_access(tx, Operation::Read).await?;
+    if customer.cell(tx, "active").await? != Cell::Bool(true) {
+        return Err(invalid("Choose a customer that is not archived."));
+    }
     if state(&r, tx).await? != "paid" {
         return Err(invalid("Choose a paid receipt to invoice."));
     }
