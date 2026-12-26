@@ -701,6 +701,29 @@ fn cancellation_needs_a_disposition_and_creates_a_linked_vendor_credit() {
 }
 
 #[test]
+fn a_discount_with_other_taxes_leaves_room_for_an_advance() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let account = advance_account(&mut tx, f.company, true).await;
+        let tax = vat(&mut tx, f.company, true, account).await;
+        let lines = [(f.desk, 1, 30, Some(tax)), (f.desk, 1, -6, None)];
+        let order = order_of(&f, &mut tx, true, RawVals::new(), &lines).await;
+        let deposit = advance(&f, &mut tx, &order, true, "fixed", 11).await;
+        for (field, expected) in [("amount_untaxed", 10), ("amount_tax", 1)] {
+            amount(&mut tx, &deposit, field, expected).await;
+        }
+        let last = regular(&f, &mut tx, &order, true, None).await.unwrap();
+        // the discount of 6 is the only item without a tax
+        assert_eq!(
+            deducted(&mut tx, &last).await,
+            ["11", "6", "2", "16"].map(dec)
+        );
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
 fn an_advance_covers_only_goods_with_its_own_taxes() {
     run(async {
         let f = setup().await;

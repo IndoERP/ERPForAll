@@ -33,7 +33,8 @@ For a 100,000,000 order plus 11% tax, 30% creates a 33,300,000 document comprisi
 30,000,000 base and 3,300,000 tax. The ordinary final document applies those amounts and
 leaves 77,700,000 due. Price-included taxes retain their native price convention. At a
 rounding boundary a tax combination may need a second item to represent an exact gross
-amount. Unsupported fixed-per-unit taxes and negative tax groups stop the wizard.
+amount. A discount with other taxes than the goods lowers the share of every tax combination
+alike. Unsupported fixed-per-unit taxes stop the wizard.
 
 Post and settle through the existing invoice or bill workflow. Standard approval and payment
 controls apply. The order shows invoiced or billed advances, settled amounts, deductions and

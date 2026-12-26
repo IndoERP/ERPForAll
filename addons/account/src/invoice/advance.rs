@@ -581,6 +581,10 @@ impl Policy {
             let entry = weights.entry(key).or_default();
             *entry = entry.checked_add(amount).ok_or_else(range)?;
         }
+        // A discount with other taxes than the goods lowers the shares of all goods alike.
+        if sum(weights.values().copied())? > Decimal::ZERO {
+            weights.retain(|_, weight| *weight > Decimal::ZERO);
+        }
         let shares = allocate(&weights.values().copied().collect::<Vec<_>>(), gross, inc)?;
         let shares = weights
             .into_keys()
