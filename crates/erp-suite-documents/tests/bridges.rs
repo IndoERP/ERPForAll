@@ -27,10 +27,11 @@ fn bridges_lower_native_views_and_protect_provenance() {
         .expect("bridge scenario");
 }
 
-const VIEW_MODULES: [&str; 7] = [
+const VIEW_MODULES: [&str; 8] = [
     "documents_account",
     "documents_approvals",
     "documents_hr",
+    "documents_mail",
     "documents_project",
     "documents_purchase",
     "documents_sale",
@@ -183,6 +184,128 @@ async fn check_installed_views(db: &TestDb, installed: &Orm) {
     drop(request);
     check_restricted_project_documents(installed, &runtime, company, reader).await;
     check_copy_of_a_readable_order(installed, &runtime, company, accountant).await;
+    check_request_todo(installed, &runtime, company).await;
+}
+
+/// The user who has to send a requested file gets a to-do that lives as long as the request.
+async fn check_request_todo(installed: &Orm, runtime: &Orm, company: i64) {
+    let mut setup = erp_testkit::begin_audited_fixture(installed, SUPERUSER_ID)
+        .await
+        .expect("setup");
+    let named = |label: &str| RawVals::new().set_cell("name", Cell::Str(label.into()));
+    let group = xml_id(&mut setup, "documents", "group_documents_user").await;
+    let mut users = Vec::new();
+    for login in ["request-owner", "request-first", "request-second"] {
+        let partner = create_row(&mut setup, "res.partner", named(login)).await;
+        let user = named(login)
+            .set_cell("login", Cell::Str(login.into()))
+            .set_cell("partner_id", Cell::Id(partner))
+            .set_cell("company_id", Cell::Id(company))
+            .set_commands(
+                "company_ids",
+                [Command::link(RecId::from_real(company).expect("company"))],
+            )
+            .set_commands(
+                "group_ids",
+                [Command::link(RecId::from_real(group).expect("group"))],
+            );
+        let user = create_row(&mut setup, "res.users", user).await;
+        users.push(UserId::new(user).expect("user"));
+    }
+    let folder = named("Supplier files").set_cell("company_id", Cell::Id(company));
+    let folder = create_row(&mut setup, "documents.folder", folder).await;
+    setup.commit().await.expect("publish");
+    drop(setup);
+
+    let mut tx = runtime.begin(users[0]).await.expect("owner");
+    let deadline = Date::from_ymd(2099, 12, 5).expect("date");
+    let mut requests = Vec::new();
+    for label in ["Tax card", "Bank letter"] {
+        let request = named(label)
+            .set_cell("folder_id", Cell::Id(folder))
+            .set_cell("deadline", Cell::Date(deadline));
+        requests.push(create_row(&mut tx, "documents.request", request).await);
+    }
+    for (request, login) in [
+        (requests[0], "request-first"),
+        (requests[1], "request-first"),
+        (requests[0], "request-second"),
+        (requests[0], "request-second"),
+    ] {
+        request_row(&tx, request)
+            .call::<_, bool>(&mut tx, "erp_assign_user", (login.to_owned(),))
+            .await
+            .expect("assign");
+    }
+    let due = |user: UserId, day: &str| vec![(user.get(), day.to_owned())];
+    assert_eq!(
+        todos(&mut tx, requests[0]).await,
+        due(users[2], "2099-12-05")
+    );
+    assert_eq!(
+        todos(&mut tx, requests[1]).await,
+        due(users[1], "2099-12-05")
+    );
+    request_row(&tx, requests[1])
+        .call::<_, bool>(&mut tx, "action_cancel", ())
+        .await
+        .expect("cancel");
+    assert!(todos(&mut tx, requests[1]).await.is_empty());
+    tx.commit().await.expect("publish the assignments");
+    drop(tx);
+
+    let mut tx = installed.begin(SUPERUSER_ID).await.expect("manager");
+    let later = Date::from_ymd(2099, 12, 9).expect("date");
+    request_row(&tx, requests[0])
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("deadline", Cell::Date(later)),
+        )
+        .await
+        .expect("new deadline");
+    assert_eq!(
+        todos(&mut tx, requests[0]).await,
+        due(users[2], "2099-12-09")
+    );
+    tx.commit().await.expect("publish the deadline");
+    drop(tx);
+
+    let mut tx = runtime.begin(users[2]).await.expect("assignee");
+    let mut body: &[u8] = b"tax card";
+    let upload = Uploader::new(runtime)
+        .stage(&tx.env(), &mut body, StageRequest::named("card.txt"))
+        .await
+        .expect("stage");
+    let file = ("card.txt".to_owned(), upload.id.as_str().to_owned());
+    request_row(&tx, requests[0])
+        .call::<_, erp_sdk::Value>(&mut tx, "erp_submit", file)
+        .await
+        .expect("submit");
+    assert!(todos(&mut tx, requests[0]).await.is_empty());
+    tx.commit().await.expect("finish");
+}
+
+fn request_row(tx: &Transaction, id: i64) -> Records {
+    tx.env()
+        .records("documents.request")
+        .expect("requests")
+        .browse([id])
+        .expect("request")
+}
+
+/// The open automated to-dos of a file request: assignee and deadline.
+async fn todos(tx: &mut Transaction, request: i64) -> Vec<(i64, String)> {
+    tx.flush().await.expect("flush");
+    tx.query(
+        "SELECT user_id, date_deadline::text FROM mail_activity
+         WHERE res_model='documents.request' AND res_id=$1 AND active AND automated",
+        &[&request],
+    )
+    .await
+    .expect("activities")
+    .iter()
+    .map(|row| (row.get(0), row.get(1)))
+    .collect()
 }
 
 /// Accounting reads purchase orders. It may file a copy made from a document of an order, such as
@@ -547,6 +670,7 @@ async fn check_bridges() {
         "documents_approvals",
         "documents_business",
         "documents_hr",
+        "documents_mail",
         "documents_sign",
         "product",
         "purchase",
@@ -605,6 +729,7 @@ async fn check_bridges() {
             &erp_addon_documents_approvals::ADDON,
             &erp_addon_documents_business::ADDON,
             &erp_addon_documents_hr::ADDON,
+            &erp_addon_documents_mail::ADDON,
             &erp_addon_documents_sign::ADDON,
             &erp_addon_product::ADDON,
             &erp_addon_purchase::ADDON,

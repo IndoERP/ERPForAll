@@ -662,7 +662,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
     const docs = await read(
       "documents.request",
       domain,
-      ["name", "state", "deadline", "folder_id"],
+      { name: {}, state: {}, deadline: {}, folder_id: {}, assignee_id: { fields: { display_name: {} } } },
       "id desc",
       limit,
       offset,
@@ -741,13 +741,15 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
       stateCell.append(badge);
       const due = el("td", typeof row["deadline"] === "string" ? String(row["deadline"]) : "—");
       due.className = "document-deadline";
-      line.append(stateCell, name, due, actions);
+      const assignee = row["assignee_id"];
+      const assigned = assignee && typeof assignee === "object" && "display_name" in assignee ? String(assignee.display_name) : "—";
+      line.append(stateCell, name, el("td", assigned), due, actions);
       body.append(line);
     }
     if (!docs.records.length) {
       const line = el("tr"),
         cell = el("td", tr("No file requests.", "Tidak ada permintaan berkas."));
-      cell.colSpan = 4;
+      cell.colSpan = 5;
       line.append(cell);
       body.append(line);
     }
@@ -808,7 +810,7 @@ export async function workspace(env: ClientActionEnvironment): Promise<ClientAct
     root.toggleAttribute("data-requests", isRequests);
     if (table.dataset["kind"] !== (isRequests ? "requests" : "files")) {
       const columns = isRequests
-        ? [tr("Status", "Status"), tr("Request", "Permintaan"), tr("Due date", "Tenggat"), tr("Actions", "Tindakan")]
+        ? [tr("Status", "Status"), tr("Request", "Permintaan"), tr("Assigned to", "Ditugaskan kepada"), tr("Due date", "Tenggat"), tr("Actions", "Tindakan")]
         : ["", tr("File", "Berkas"), tr("Folder", "Folder"), tr("Type", "Jenis"), tr("Modified", "Diubah"), tr("Size", "Ukuran")];
       headings.replaceChildren(...columns.map(label => el("th", label)));
       table.dataset["kind"] = isRequests ? "requests" : "files";

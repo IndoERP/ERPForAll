@@ -86,7 +86,7 @@ The model then has three fields from the mixin:
 `res.partner`, `res.company`, and `res.users` inherit the mixin once `mail` is installed, and their standard form views carry `<chatter/>`. When `product` is installed alongside `mail`, the bridge addon `product_mail` (`erp-addon-product-mail`, `auto_install = true`) adds `mail.thread` inheritance and form view `<chatter/>` to `product.template` and `product.product`.
 
 The documents of the business applications get their thread the same way, from bridge addons that
-install with `mail` (each `auto_install = true`), so `account`, `purchase` and `stock` stay installable
+install with `mail` (each `auto_install = true`), so `account`, `purchase`, `stock` and `documents` stay installable
 without messaging:
 
 | Bridge | Model | Mixins | Forms with `<chatter/>` | Tracked fields | Posting needs |
@@ -94,6 +94,7 @@ without messaging:
 | `account_mail` | `account.move` | thread, activities | `account.view_invoice_form`, `account.view_move_form` | `name`, `ref`, `date`, `state`, `move_type`, `partner_id`, `currency_id`, `amount_untaxed`, `payment_state` | read |
 | `purchase_mail` | `purchase.order` | thread, activities | `purchase.purchase_order_form` | `partner_id`, `state`, `locked`, `amount_untaxed`, `user_id` | read |
 | `stock_mail` | `stock.picking` | thread, activities | `stock.view_picking_form` | `state`, `scheduled_date`, `date_done`, `picking_type_id`, `partner_id`, `user_id` | write (the thread's default) |
+| `documents_mail` | `documents.request` | thread, activities | `documents.request_form` | none | write (the thread's default) |
 
 A bridge re-declares a field with only `tracking = true` (`#[field(selection, tracking = true)]`); the
 registry merges it attribute by attribute, so every other attribute stays the defining addon's
@@ -103,7 +104,7 @@ the status operations themselves.
 
 An auto-install bridge installs when `mail` or the application is installed after the other. On a
 database that already has both, upgrading does not install it: an administrator installs it from
-Addons (Accounting Mail Bridge, Purchase Mail Bridge, Inventory Mail Bridge).
+Addons (Accounting Mail Bridge, Purchase Mail Bridge, Inventory Mail Bridge, Documents Mail Bridge).
 
 Deleting a record of the model deletes its messages and followers. They point at the record through
 `model`/`res_id`, which no foreign key covers, so the mixin's `unlink` override removes them after
