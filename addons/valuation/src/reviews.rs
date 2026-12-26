@@ -64,7 +64,7 @@ pub(super) async fn decide(tx: &mut Transaction, source: &Records) -> Result<boo
 }
 
 pub(super) async fn cancel(tx: &mut Transaction, source: &Records) -> Result<()> {
-    cancel_for(tx, source, "Withdrawn by preparer").await
+    cancel_for(tx, source, "Withdrawn before posting").await
 }
 
 pub(super) async fn cancel_for(tx: &mut Transaction, source: &Records, reason: &str) -> Result<()> {

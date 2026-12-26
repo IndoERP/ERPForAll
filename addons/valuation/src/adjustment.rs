@@ -367,7 +367,7 @@ impl Adjustment {
             ));
         }
         if !approved {
-            // The original preparer can withdraw the submission, including all related
+            // The preparer or an accounting manager can withdraw a submission, including related
             // landed costs. A rejected request cannot be posted from the form.
             return Ok(());
         }
@@ -548,14 +548,22 @@ impl Adjustment {
     async fn action_withdraw(this: &RecordSet<Adjustment>, tx: &mut Transaction) -> Result<()> {
         let records = this.ensure_one()?.as_records().clone();
         records.check_access(tx, Operation::Write).await?;
-        let changed=tx.execute("UPDATE stock_cost_adjustment SET state='draft',submitted_by=NULL,write_uid=$2,write_date=now() AT TIME ZONE 'UTC' WHERE id=$1 AND state='submitted' AND submitted_by=$2 AND COALESCE(landed_document_id,0)=0",&[&records.ids()[0],&this.env().uid()]).await?;
-        if changed != 1 {
-            return Err(Error::validation(
-                "Only the preparer may withdraw a submitted adjustment.",
-            ));
-        }
-        crate::reviews::cancel(tx, &records).await?;
-        tx.invalidate_records(&records, None).await
+        let manager = tx.has_group(this.env(), "account.group_account_manager").await?;
+        tx.savepoint(async |tx| {
+            let changed = tx.execute(
+                "UPDATE stock_cost_adjustment SET state='draft',submitted_by=NULL,
+                 write_uid=$2,write_date=now() AT TIME ZONE 'UTC'
+                 WHERE id=$1 AND state='submitted' AND (submitted_by=$2 OR $3) AND COALESCE(landed_document_id,0)=0",
+                &[&records.int()?, &records.env().uid(), &manager],
+            ).await?;
+            if changed != 1 {
+                return Err(Error::validation(
+                    "Only the preparer or an accounting manager may withdraw a submitted adjustment. Withdraw landed costs on the original document.",
+                ));
+            }
+            crate::reviews::cancel(tx, &records).await?;
+            tx.invalidate_records(&records, None).await
+        }).await
     }
 
     #[method]

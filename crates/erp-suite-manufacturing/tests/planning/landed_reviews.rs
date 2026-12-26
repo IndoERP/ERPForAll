@@ -176,6 +176,12 @@ fn method_change_keeps_the_opening_balance_and_requires_a_fresh_decision_after_d
                 .await
                 .is_err()
         );
+        source
+            .call::<_, ()>(&mut tx, "action_withdraw", ())
+            .await
+            .unwrap();
+        assert_eq!(source.cell(&mut tx, "state").await.unwrap(), text("draft"));
+        assert_eq!(source.cell(&mut tx, "submitted_by").await.unwrap(), Cell::Null);
         tx.commit().await.unwrap();
         drop(tx);
 
@@ -185,10 +191,6 @@ fn method_change_keeps_the_opening_balance_and_requires_a_fresh_decision_after_d
             .records("stock.posting.transition")
             .unwrap()
             .browse([id])
-            .unwrap();
-        source
-            .call::<_, ()>(&mut tx, "action_withdraw", ())
-            .await
             .unwrap();
         source
             .call::<_, ()>(&mut tx, "action_submit", ())
@@ -731,7 +733,7 @@ fn landed_charges_close_only_after_shared_approval_and_withdrawal_retires_the_ol
         tx.env()
             .records("res.users")
             .unwrap()
-            .browse([preparer])
+            .browse([preparer, manager])
             .unwrap()
             .write(
                 &mut tx,
@@ -843,6 +845,10 @@ fn landed_charges_close_only_after_shared_approval_and_withdrawal_retires_the_ol
             .await
             .int()
             .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = orm.begin(UserId::new(manager).unwrap()).await.unwrap();
+        let doc = tx.env().records("stock.landed.cost").unwrap().browse([id]).unwrap();
         doc.call::<_, ()>(&mut tx, "action_withdraw_costs", ())
             .await
             .unwrap();
@@ -850,13 +856,17 @@ fn landed_charges_close_only_after_shared_approval_and_withdrawal_retires_the_ol
             doc.cell(&mut tx, "state").await.unwrap(),
             Cell::Str("draft".into())
         );
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = orm.begin(UserId::new(preparer).unwrap()).await.unwrap();
+        let doc = tx.env().records("stock.landed.cost").unwrap().browse([id]).unwrap();
         doc.call::<_, ()>(&mut tx, "button_validate", ())
             .await
             .unwrap();
         assert_eq!(
             tx.query(
-                "SELECT FROM ir_approval_request WHERE id=$1 AND state='cancelled'",
-                &[&retired]
+                "SELECT FROM ir_approval_request WHERE id=$1 AND state='cancelled' AND decider_id=$2",
+                &[&retired,&manager]
             )
             .await
             .unwrap()

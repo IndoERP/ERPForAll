@@ -8,7 +8,7 @@ kind: "task"
 module: "approvals"
 version: "next"
 lang: "id"
-source_hash: "a8befec1b1897711625c3df541dcd458f84e93c78696b780f67ed3122ed8772b"
+source_hash: "cf285376832b9b82d1314356edd396dbbb66746bb45b28153b22910416b460a3"
 models: []
 rpc: []
 spec_ids: []
@@ -110,7 +110,7 @@ Ikon jam **Activities** menampilkan jumlah tahap yang menunggu keputusan Anda. T
 
 Pada pesanan pembelian, **To Review** menampilkan dokumen yang menunggu keputusan Anda. **To Approve** menampilkan pesanan yang menunggu persetujuan standar dan menjadi dasar hitungan **Awaiting Approval** di Purchase Overview. Pada permintaan pembelian, pesanan penjualan, dan entri jurnal, gunakan **To Approve** untuk melihat dokumen yang menunggu keputusan Anda. Gunakan **Waiting Approval** untuk melihat semua pengajuan yang masih menunggu persetujuan dan dapat Anda akses. Hapus dahulu filter status lain jika filter tersebut menyembunyikan draf.
 
-Penyesuaian persediaan memerlukan persetujuan Manajer Akuntansi yang berbeda dari penyusun dokumen. Proses *landed cost* selesai setelah seluruh penyesuaian terkait dibukukan. Penyesuaian yang ditolak tetap terblokir sampai penyusun menarik dan mengajukannya kembali. Saat perencanaan ulang mengganti usulan pasokan, sistem membatalkan tinjauan yang masih tertunda atas usulan lama.
+Penyesuaian persediaan memerlukan persetujuan Manajer Akuntansi yang berbeda dari penyusun dokumen. Proses *landed cost* selesai setelah seluruh penyesuaian terkait dibukukan. Penyusun atau Manajer Akuntansi dapat menarik penyesuaian atau perubahan metode biaya yang masih menunggu persetujuan atau ditolak. Pengajuan ulang memerlukan keputusan baru. Pada dokumen *landed cost*, gunakan **Withdraw Cost Requests** dan **Submit Cost Requests** dengan hak tulis atas dokumen tersebut. Bagian yang sudah dibukukan tetap berlaku. Saat perencanaan ulang mengganti usulan pasokan, sistem membatalkan tinjauan yang masih tertunda atas usulan lama.
 
 <a id="troubleshooting"></a>
 ## Jika tinjauan tidak dapat dilanjutkan
