@@ -50,9 +50,10 @@ impl PreparedSender for smtp::Relay {
     }
 }
 
-/// Record the deliveries whose job stopped for good; see [`outgoing::recover_stopped`].
-pub(crate) async fn recover_stopped(owner: &erp_orm::Orm) -> Result<()> {
-    let mut tx = owner
+/// Record the deliveries whose job stopped for good; see [`outgoing::recover_stopped`]. `served`
+/// is the request ORM: the owner's maintenance ORM knows neither the documents nor activities.
+pub(crate) async fn recover_stopped(served: &erp_orm::Orm) -> Result<()> {
+    let mut tx = served
         .begin_opts(
             BeginOptions::new(SUPERUSER_ID).operation_identity(OperationIdentity::generate()?),
         )
