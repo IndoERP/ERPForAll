@@ -270,6 +270,25 @@ impl Mailing {
                     ));
                 }
             }
+            // The job skips the same contacts and would end as queued without telling anybody. For a
+            // later date they may still subscribe.
+            let at = campaign.cell(tx, "scheduled_at").await?;
+            let later = matches!(at, Cell::DateTime(at) if at > DateTime::now());
+            if !later
+                && tx
+                    .query(
+                        "SELECT FROM mailing_mailing m JOIN mailing_contact c ON c.list_id=m.list_id
+                        WHERE m.id=$1 AND c.consent AND (COALESCE(m.audience_tag,'')='' OR c.audience_tag=m.audience_tag)
+                          AND NOT EXISTS (SELECT FROM mailing_blacklist b WHERE b.company_id=m.company_id AND b.email=c.email) LIMIT 1",
+                        &[&id],
+                    )
+                    .await?
+                    .is_empty()
+            {
+                return Err(Error::validation(
+                    "No subscribed contact matches this audience. Check the mailing list and the audience tag; a tag must match exactly.",
+                ));
+            }
             tx.execute("UPDATE mailing_mailing SET state='scheduled',frozen_subject=$2,frozen_body=$3 WHERE id=$1",&[&id,&subject,&body]).await?;
         }
         let mut req = EnqueueRequest::new(KIND)
