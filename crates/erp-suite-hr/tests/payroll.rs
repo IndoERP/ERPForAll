@@ -676,10 +676,33 @@ async fn verify_frozen_bank_destinations(tx: &mut Transaction, run: &Records, em
         )
         .await
         .unwrap();
-    export
-        .call::<_, Value>(tx, "action_generate", ())
+    let refused = tx
+        .savepoint(async |tx| export.call::<_, Value>(tx, "action_generate", ()).await)
         .await
-        .unwrap();
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("already prepared") && refused.contains("payments: 1, total IDR 1000,"),
+        "{refused}"
+    );
+    let again = async |tx: &mut Transaction| {
+        let vals = RawVals::new().set_cell("again", Cell::Bool(true));
+        export.write(tx, vals).await.unwrap();
+        export
+            .call::<_, Value>(tx, "action_generate", ())
+            .await
+            .unwrap();
+        run.related(tx, "bank_file_ids").await.unwrap()
+    };
+    let files = again(tx).await;
+    assert_eq!(files.len(), 2);
+    for file in files.iter() {
+        assert_eq!(file.cell(tx, "recipients").await.unwrap(), Cell::Int(1));
+        assert_eq!(
+            file.cell(tx, "total").await.unwrap(),
+            Cell::Decimal(Decimal::from(1000))
+        );
+    }
     assert_eq!(
         export.cell(tx, "content").await.unwrap(),
         Cell::Bytes(content.clone())
@@ -752,10 +775,7 @@ async fn verify_frozen_bank_destinations(tx: &mut Transaction, run: &Records, em
             .await
             .unwrap();
     }
-    export
-        .call::<_, Value>(tx, "action_generate", ())
-        .await
-        .unwrap();
+    again(tx).await;
     let Cell::Bytes(legacy) = export.cell(tx, "content").await.unwrap() else {
         panic!("missing explicitly confirmed legacy payment")
     };

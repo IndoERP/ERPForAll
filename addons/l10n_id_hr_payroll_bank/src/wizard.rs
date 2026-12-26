@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use crate::beneficiary::{Destination, confirm, payments};
 use crate::file::{Channel, render};
+use crate::prepared::keep;
 use erp_sdk::{Operation, ValueMap, prelude::*};
 
 erp_sdk::model_ref!(Employee = "hr.employee");
@@ -31,6 +32,8 @@ struct Wizard {
     file_id: Option<Arc<str>>,
     #[field(many2one, comodel = "hr.employee", string = "Only this employee")]
     only_employee_id: Option<RecId>,
+    #[field(boolean, string = "Prepare again")]
+    again: bool,
     #[field(boolean, string = "Confirm a missing beneficiary")]
     confirm_missing: bool,
     #[field(many2one, comodel = "hr.employee", string = "Employee to confirm")]
@@ -161,21 +164,27 @@ impl Wizard {
             Cell::Id(id) => Some(id),
             _ => None,
         };
-        let (payments, left_out) = payments(tx, &run, &key, only).await?;
+        let again = r.cell(tx, "again").await? == Cell::Bool(true);
+        let (paid, payments, left_out) = payments(tx, &run, &key, only).await?;
         let (data, total) = render(channel, date, &file_id, &source, &payments)?;
         let name = format!("{}-{}-{}.{}", key, run.int()?, date, channel.extension());
+        let recipients = i32::try_from(payments.len())
+            .map_err(|_| Error::validation("Too many bank payment records."))?;
+        let file = RawVals::new()
+            .set_cell("channel", Cell::Str(key))
+            .set_cell("filename", Cell::Str(name.as_str().into()))
+            .set_cell("payment_date", Cell::Date(date))
+            .set_cell("recipients", Cell::Int(recipients))
+            .set_cell("total", Cell::Decimal(total));
+        keep(tx, &run, &paid, again, file).await?;
         tx.extension::<Generating>().0 = true;
         let res = r
             .write(
                 tx,
                 RawVals::new()
-                    .set_cell(
-                        "recipients",
-                        Cell::Int(
-                            i32::try_from(payments.len())
-                                .map_err(|_| Error::validation("Too many bank payment records."))?,
-                        ),
-                    )
+                    // the next file has to be asked for again
+                    .set_cell("again", Cell::Bool(false))
+                    .set_cell("recipients", Cell::Int(recipients))
                     .set_cell("total", Cell::Decimal(total))
                     .set_cell(
                         "left_out",
