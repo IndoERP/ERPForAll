@@ -655,25 +655,30 @@ fn inventory_manager_can_record_a_quality_release_only_through_its_action() {
 
 /// A user of the main company with the ordinary rights of the warehouse.
 async fn warehouse_user(setup: &mut Transaction, company: i64) -> UserId {
-    let user = ensure_admin(setup, company).await;
     let group = xid(setup, "stock", "group_stock_user").await;
-    setup
-        .env()
-        .records("res.users")
-        .unwrap()
-        .browse([user])
-        .unwrap()
-        .write(
-            setup,
-            RawVals::new().set_commands(
+    let user = create(
+        setup,
+        "res.users",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Warehouse clerk".into()))
+            .set_cell("login", Cell::Str("warehouse-clerk".into()))
+            .set_cell("company_id", Cell::Id(company))
+            .set_commands(
+                "company_ids",
+                [erp_orm::Command::link(
+                    erp_fields::RecId::from_real(company).unwrap(),
+                )],
+            )
+            .set_commands(
                 "group_ids",
                 [erp_orm::Command::link(
                     erp_fields::RecId::from_real(group).unwrap(),
                 )],
             ),
-        )
-        .await
-        .unwrap();
+    )
+    .await
+    .int()
+    .unwrap();
     UserId::new(user).unwrap()
 }
 
