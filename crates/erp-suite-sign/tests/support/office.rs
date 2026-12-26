@@ -531,3 +531,45 @@ pub(super) async fn filing_waits_for_its_folder(office: &Office<'_>) {
     );
     assert_eq!(filed.get::<_, i64>(0), 2);
 }
+
+/// A mail server that is busy gets five attempts with growing waits, then the request says that
+/// the mail failed. A reminder starts again.
+pub(super) async fn a_busy_mail_server_is_asked_less_often(office: &Office<'_>) {
+    let company = [office.company];
+    let address = "fitri@example.invalid";
+    let request = office.draft("Busy server", &[address]).await;
+    let before = office.outside.mails.load(Ordering::Relaxed);
+    office.outside.busy.store(true, Ordering::Relaxed);
+    office
+        .press(office.sender, &company, request, "action_send")
+        .await
+        .unwrap();
+    office.run_jobs().await;
+    for wait in [30.0, 60.0, 120.0, 240.0] {
+        let waited = office.skip_wait("sign.deliver").await;
+        assert!((wait - 10.0..=wait).contains(&waited), "{waited} of {wait}");
+    }
+    assert_eq!(office.outside.mails.load(Ordering::Relaxed), before + 5);
+    let row = row!(
+        office,
+        "SELECT (SELECT array_agg(name::text ORDER BY id) FROM sign_evidence WHERE request_id=$1),
+                (SELECT count(*) FROM erp_job WHERE kind='sign.deliver')",
+        request
+    );
+    assert_eq!(
+        row.get::<_, Vec<String>>(0),
+        ["sent", "invited", "email_failed"]
+    );
+    assert_eq!(row.get::<_, i64>(1), 0);
+
+    office.outside.busy.store(false, Ordering::Relaxed);
+    office
+        .press(office.sender, &company, request, "action_remind")
+        .await
+        .unwrap();
+    office.run_jobs().await;
+    assert_eq!(
+        office.subjects(address),
+        ["Document awaiting your signature"]
+    );
+}

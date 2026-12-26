@@ -22,6 +22,8 @@ Create and save a signing request, then open **Prepare PDF and Recipients**. Add
 
 A PDF must stay the same after it is signed. Adding a PDF is therefore refused, with the reason, when the file is password protected, has fillable form fields or a signature, contains scripts, actions, other files, layers, comments or notes, or is in an archive format (PDF/A). Links to web pages and to other pages are fine. For any other file, print it to a new PDF and add that one. Text is written over several lines when it is longer than its field; a text that still does not fit is refused before the recipient's signature is stored, so place long answers in a larger field.
 
+The **Evidence** tab of a request shows for every mail whether the mail server accepted it. A mail server that is busy gets five attempts within about eight minutes. After **email_failed**, check the address and the outgoing mail server and select **Send Reminders**.
+
 A recipient opens their invitation, requests an email verification code, reviews their documents and submits consent. The organization seal applies after the required recipients have signed. When sealing or filing the signed copies fails, the request stays in **Sealing** and shows the reason. A signing service that does not answer is asked again for about half an hour. Correct the cause and select **Retry Seal**; the sender or an administrator can do this without new signatures. When the PDF itself is the cause, select **Cancel Request** and send a corrected request. Evidence records identify the recipients, source file, sealed file and certificate. The email verification and organization certificate establish different identities.
 
 ## Deployment

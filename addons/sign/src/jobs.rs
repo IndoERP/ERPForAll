@@ -18,6 +18,7 @@ const MAIL: &str = "sign.deliver";
 const EXPIRE: &str = "sign.expire";
 const FINALIZE: &str = "sign.finalize";
 const MAX_ENVELOPE_BYTES: usize = 48 * 1024 * 1024;
+const MAIL_ATTEMPTS: u32 = 5;
 const SEAL_ATTEMPTS: u32 = 8;
 const SEAL_WAITING: &str = "The documents are not sealed yet. Sealing is tried again by itself for about half an hour. If this message stays, check the signing worker, its certificate profile and the timestamp service, then select Retry Seal.";
 
@@ -268,6 +269,26 @@ async fn prepare_email(
     )))
 }
 
+/// Show the sender on the request what became of a mail.
+async fn record(
+    ctx: &mut JobContext<'_>,
+    recipient: i64,
+    event: &'static str,
+    result: ChunkResult<u32>,
+) -> std::result::Result<(), JobError> {
+    ctx.chunk(move |tx| {
+        let result = result.clone();
+        Box::pin(async move {
+            let person = recipient::load(tx, recipient, false).await?;
+            let req = workflow::request(tx, person.request, false).await?;
+            workflow::evidence(tx, &req, Some(recipient), event, json!({})).await?;
+            Ok(result)
+        })
+    })
+    .await?;
+    Ok(())
+}
+
 impl JobHandler for Deliver {
     fn run<'a>(
         &'a self,
@@ -277,24 +298,33 @@ impl JobHandler for Deliver {
             let args: DeliveryArgs = ctx.payload()?;
             let id = args.recipient;
             let job = ctx.job().uuid().to_string();
+            let attempt = attempt(ctx)?;
             let handoff = Arc::new(Mutex::new(None));
             let slot = Arc::clone(&handoff);
-            let report = ctx
+            let prepared = ctx
                 .chunk(move |tx| {
                     let slot = Arc::clone(&slot);
                     let args = args.clone();
                     let job = job.clone();
                     Box::pin(async move {
                         let Some(prepared) = prepare_email(tx, &args, &job).await? else {
-                            return Ok(ChunkResult::done((), 0));
+                            return Ok(ChunkResult::done(attempt, 0));
                         };
                         *slot.lock().map_err(|_| inconsistent())? = Some(prepared);
-                        Ok(ChunkResult::more((), 0, Some(1)))
+                        Ok(ChunkResult::more(attempt, 0, Some(1)))
                     })
                 })
-                .await?;
-            if report.finished {
-                return Ok(RunOutcome::Done);
+                .await;
+            match prepared {
+                Ok(report) if report.finished => return Ok(RunOutcome::Done),
+                Ok(_) => {}
+                // Without a mail server, for example, nothing leaves and nothing tries again.
+                Err(error @ JobError::Permanent { .. }) => {
+                    let failed = ChunkResult::more(attempt, 0, Some(1));
+                    record(ctx, id, "email_failed", failed).await?;
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
             }
             let (relay, mail) = handoff
                 .lock()
@@ -314,24 +344,13 @@ impl JobHandler for Deliver {
                 .await?;
             let event = match result {
                 Delivery::Accepted => "email_accepted",
-                Delivery::Permanent(_) => "email_failed",
                 Delivery::Uncertain(_) => "email_uncertain",
-                Delivery::Temporary(_) => {
-                    return Err(JobError::transient(
-                        "sign_mail_temporary",
-                        "The relay could not accept the Sign email.",
-                    ));
+                Delivery::Temporary(_) if attempt < MAIL_ATTEMPTS => {
+                    return Ok(wait_after(attempt));
                 }
+                Delivery::Permanent(_) | Delivery::Temporary(_) => "email_failed",
             };
-            ctx.chunk(move |tx| {
-                Box::pin(async move {
-                    let person = recipient::load(tx, id, false).await?;
-                    let req = workflow::request(tx, person.request, false).await?;
-                    workflow::evidence(tx, &req, Some(id), event, json!({})).await?;
-                    Ok(ChunkResult::done((), 1))
-                })
-            })
-            .await?;
+            record(ctx, id, event, ChunkResult::done(attempt, 1)).await?;
             Ok(RunOutcome::Done)
         })
     }
