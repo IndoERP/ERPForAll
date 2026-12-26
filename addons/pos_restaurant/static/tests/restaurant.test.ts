@@ -774,6 +774,24 @@ test("An all-served confirmation frees a paid table from the check screen", asyn
   room.handle!.dispose();
 });
 
+test("Table Tools corrects the guest count on the current check", async () => {
+  const room = await diningRoom({
+    "pos.restaurant.check/set_guests_v1": body => {
+      expect(body).toMatchObject({ ids: [40], expected_revision: 1, guests: 4 });
+      Object.assign(room.checks[0]!, { guests: 4, revision: 2 });
+      return 2;
+    },
+  });
+  room.check(40, "Meja 01", [10, "Meja 01"]);
+  await room.start();
+  await room.press("Meja 01");
+  await room.press("Table Tools");
+  room.host.querySelector<HTMLInputElement>('input[aria-label="Number of guests"]')!.value = "4";
+  await room.press("Set guests");
+  expect(room.host.textContent).toContain("Guests: 4");
+  room.handle!.dispose();
+});
+
 test("A waiter serves on a colleague's shift but leaves the payment to her", async () => {
   const room = await diningRoom({
     "pos.session/open_check_v1": body => {

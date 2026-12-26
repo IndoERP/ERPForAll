@@ -50,7 +50,7 @@ On a phone, use **Order** and **Menu** to switch between the check and dishes. *
 2. Switch between configured floors in the top floor bar and monitor live badges for **Available** and **Occupied** tables.
 3. Each table card displays its seating capacity or active guest count, status (**Available** or **Occupied**), and elapsed seating duration (for example, `Occupied · 5h 12m`).
 4. Click an **Available** table to open a new dine-in check, or click **New Takeaway** in the top-right bar to start a counter/takeaway order without assigning a table. Takeaway checks are numbered through the shift (*Takeaway #1*, *Takeaway #2*).
-5. Click an **Occupied** table to add courses, adjust quantities, add preparation notes, or review the active check under **Point of Sale → More → Restaurant → Restaurant Checks**. A check that carries the name of its table takes the name of the new table when you move it.
+5. Click an **Occupied** table to add courses, adjust quantities, add preparation notes, or review the active check under **Point of Sale → More → Restaurant → Restaurant Checks**. A check that carries the name of its table takes the name of the new table when you move it. Use **Table Tools → Set guests** to correct the count before payment.
 6. The menu leaves out products that need a lot or serial number and bundles with choices. Sell those in the **Retail Terminal**.
 
 ![The Restaurant & Kitchen floor plan displays dining floors, available versus occupied table status, guest counts, seating timers, and quick access to Kitchen Display and New Takeaway.](../assets/user-manual/pos/pos-restaurant-floor.webp)

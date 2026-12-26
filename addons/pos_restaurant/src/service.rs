@@ -699,6 +699,23 @@ impl Check {
 
     #[method]
     #[rpc(effect=write)]
+    async fn set_guests_v1(
+        this: &RecordSet<Check>,
+        tx: &mut Transaction,
+        expected_revision: i64,
+        guests: i64,
+    ) -> Result<i64> {
+        let check = this.as_records();
+        let rev = lock_check(tx, check, expected_revision, false).await?;
+        if !(1..=i64::from(MAX_GUESTS)).contains(&guests) {
+            return Err(Error::validation("Enter 1 to 1000 guests."));
+        }
+        bump(tx, check, rev, RawVals::new().set_cell("guests", Cell::Int(guests as i32))).await?;
+        Ok(i64::from(rev))
+    }
+
+    #[method]
+    #[rpc(effect=write)]
     async fn move_table_v1(
         this: &RecordSet<Check>,
         tx: &mut Transaction,

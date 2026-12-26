@@ -51,7 +51,7 @@ Di ponsel, tekan **Pesanan** atau **Menu** untuk berganti tampilan. Buka **Menu 
 2. Beralih antarlantai pada bilah lantai di bagian atas dan pantau penghitung langsung untuk meja **Available** dan **Occupied**.
 3. Setiap kartu meja menampilkan kapasitas kursi atau jumlah tamu aktif, status (**Available** atau **Occupied**), serta durasi meja terisi (misalnya `Occupied · 5h 12m`).
 4. Klik meja berstatus **Available** untuk membuka pesanan makan di tempat baru, atau klik **New Takeaway** di pojok kanan atas untuk memulai pesanan bawa pulang tanpa menempati meja. Pesanan bungkus diberi nomor berurutan per sif (*Takeaway #1*, *Takeaway #2*).
-5. Klik meja berstatus **Occupied** untuk menambah pesanan susulan, mengubah jumlah porsi, memberi catatan penyajian, atau meninjau pesanan aktif melalui **Point of Sale → More → Restaurant → Restaurant Checks**. Pesanan dengan nama meja asal otomatis mengikuti nama meja baru saat dipindahkan.
+5. Klik meja berstatus **Occupied** untuk menambah pesanan susulan, mengubah jumlah porsi, memberi catatan penyajian, atau meninjau pesanan aktif melalui **Point of Sale → More → Restaurant → Restaurant Checks**. Pilih **Table Tools → Set guests** untuk mengubah jumlah tamu sebelum pembayaran.
 6. Produk yang memerlukan lot atau nomor seri serta paket dengan pilihan tidak tampil di menu. Jual melalui **Retail Terminal**.
 
 ![Denah Restaurant & Kitchen menampilkan area lantai, status meja tersedia dan terisi, jumlah tamu, durasi layanan, serta akses cepat ke Kitchen Display dan New Takeaway.](../../../assets/user-manual/pos/pos-restaurant-floor.webp)

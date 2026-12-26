@@ -83,6 +83,9 @@ function ensureRestaurantTranslations(): void {
   if (restI18nRegistered) return;
   restI18nRegistered = true;
   registerTranslations("id", {
+    "Number of guests": "Jumlah tamu",
+    "Set guests": "Ubah jumlah tamu",
+    "Enter 1 to 1000 guests.": "Masukkan 1 hingga 1000 tamu.",
     "All served": "Semua sudah disajikan",
     "Enter the voucher code and an amount up to the balance due.": "Masukkan kode voucer dan nominal hingga sebesar sisa tagihan.",
     "Use at most {count} tenders.": "Gunakan paling banyak {count} pembayaran.",
@@ -1219,6 +1222,24 @@ export async function restaurantTerminal(
     // Collapsible Table Ops drawer (Move Table, Merge Check, Cancel Check)
     if (currentCheck.state === "open" && tableOpsOpen) {
       const opsDrawer = el("div", undefined, "pos-rest-ops-drawer");
+      const count = document.createElement("input");
+      count.type = "number";
+      count.min = "1";
+      count.max = "1000";
+      count.value = String(currentCheck.guests);
+      count.className = "pos-input";
+      count.setAttribute("aria-label", t("Number of guests"));
+      opsDrawer.append(count, button(t("Set guests"), () => {
+        const guests = count.valueAsNumber;
+        if (!Number.isInteger(guests) || guests < 1 || guests > 1000) {
+          setError(new Error(t("Enter 1 to 1000 guests.")));
+          return;
+        }
+        void withConflictHandling(t("Set guests"), async rev => {
+          await restApi.setGuests(currentCheck!.id, register!.company_id[0], rev, guests);
+          tableOpsOpen = false;
+        });
+      }, "pos-btn pos-btn-sm"));
       const freeTables = tables.filter(tb => !activeChecks.some(c => c.table_id?.[0] === tb.id));
       if (freeTables.length > 0) {
         const moveSel = document.createElement("select");

@@ -542,6 +542,16 @@ export class RestaurantApi {
     return asPositiveId(raw, "serve_all_v1");
   }
 
+  async setGuests(checkId: number, companyId: number, expectedRevision: number, guests: number): Promise<number> {
+    const raw = await this.rpc.call(
+      "pos.restaurant.check",
+      "set_guests_v1",
+      { ids: [checkId], expected_revision: expectedRevision, guests, context: this.ctx(companyId) },
+      { write: true, idempotencyKey: newRequestId() },
+    );
+    return asPositiveId(raw, "set_guests_v1");
+  }
+
   async moveTable(
     checkId: number,
     companyId: number,

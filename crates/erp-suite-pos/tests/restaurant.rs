@@ -336,6 +336,18 @@ async fn second_waiter() {
     .unwrap();
     assert!(json!(view.views[0]).to_string().contains("check_id"));
 
+    // A waiter may correct the guest count of an open check, including after a merge.
+    let rev = revision(&mut tx, &next).await;
+    for guests in [0i64, 1001] {
+        let err = next.call::<_, i64>(&mut tx, "set_guests_v1", (rev, guests)).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Validation);
+    }
+    let updated: i64 = next.call(&mut tx, "set_guests_v1", (rev, 5i64)).await.unwrap();
+    assert_eq!(updated, rev + 1);
+    let stale = next.call::<_, i64>(&mut tx, "set_guests_v1", (rev, 6i64)).await.unwrap_err();
+    assert_eq!(stale.kind(), ErrorKind::Conflict);
+    assert_eq!(next.cell(&mut tx, "guests").await.unwrap(), Cell::Int(5));
+
     // Taking the payment stays with the cashier who counts the drawer.
     let current = revision(&mut tx, &next).await;
     let refused = next
@@ -353,6 +365,8 @@ async fn second_waiter() {
     let mut tx = acting(&app, rina).await;
     let next = record(&tx, company, "pos.restaurant.check", next.int().unwrap());
     assert!(pay(&mut tx, &next, cash).await > Decimal::ZERO);
+    let rev = revision(&mut tx, &next).await;
+    assert!(next.call::<_, i64>(&mut tx, "set_guests_v1", (rev, 1i64)).await.is_err());
     tx.rollback().await.unwrap();
     drop(tx);
 
