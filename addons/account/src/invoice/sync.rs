@@ -165,6 +165,7 @@ struct Line {
     repartition: Option<i64>,
     analytic: Option<i64>,
     distribution: Option<Arc<erp_sdk::serde_json::Value>>,
+    asset: Option<i64>,
     currency: Option<i64>,
     amount_currency: Decimal,
     balance: Decimal,
@@ -177,7 +178,9 @@ struct Line {
 }
 
 type Allocation = Vec<(Vec<i64>, Decimal)>;
-type InvoiceTaxKey = (i64, i64, Allocation);
+/// Repartition, account, analytic allocation, and the project under construction whose cost the
+/// tax is part of.
+type InvoiceTaxKey = (i64, i64, Allocation, Option<i64>);
 
 impl Line {
     fn allocation(&self) -> Result<Allocation> {
@@ -474,6 +477,7 @@ async fn load_lines(tx: &mut Transaction, env: &Env, invoices: &[Invoice]) -> Re
         "tax_repartition_line_id",
         "analytic_account_id",
         "analytic_distribution",
+        "asset_id",
         "currency_id",
         "amount_currency",
         "balance",
@@ -524,6 +528,7 @@ async fn load_lines(tx: &mut Transaction, env: &Env, invoices: &[Invoice]) -> Re
                     ));
                 }
             },
+            asset: id(cell("asset_id", i)?, "asset_id")?,
             currency: id(cell("currency_id", i)?, "currency_id")?,
             amount_currency: amount(cell("amount_currency", i)?, "amount_currency")?,
             balance: amount(cell("balance", i)?, "balance")?,
@@ -866,7 +871,7 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
         for line in own.iter().copied().filter(|l| l.kind.as_ref() == "tax") {
             if let (Some(rep), Some(account)) = (line.repartition, line.account) {
                 existing_taxes
-                    .entry((rep, account, line.allocation()?))
+                    .entry((rep, account, line.allocation()?, line.asset))
                     .or_insert(line);
             }
         }
@@ -935,6 +940,8 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                         } else {
                             Vec::new()
                         },
+                        // tax on the project's own account is cost of the project
+                        line.asset.filter(|_| account == base_account),
                     );
                     own_rates.add(invoice, &key, part, own_shares.get(&rep.id))?;
                     let slot = by_key
@@ -1006,11 +1013,12 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
             continue;
         }
         own_rates.give_back(invoice, &increments)?;
-        // Repartition, account and effective analytic allocation identify generated tax items.
+        // Repartition, account, effective analytic allocation and project identify generated tax
+        // items.
         let mut tax_total = Decimal::ZERO;
         let mut kept = BTreeSet::new();
         for (key, (amount, label, dimension_source)) in &by_key {
-            let (rep, account, _) = key;
+            let (rep, account, _, asset) = key;
             let own = own_rates.item(invoice, key);
             if amount.is_zero() && own.as_ref().is_none_or(tax_rate::OwnRate::is_zero) {
                 continue;
@@ -1065,6 +1073,7 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
                         .set_cell("display_type", Cell::Str("tax".into()))
                         .set_cell("name", Cell::Str(label.clone()))
                         .set_cell("account_id", Cell::Id(*account))
+                        .set_cell("asset_id", asset.map_or(Cell::Null, Cell::Id))
                         .set_cell("tax_repartition_line_id", Cell::Id(*rep))
                         .set_cell("partner_id", ledger_partner.map_or(Cell::Null, Cell::Id))
                         .set_cell("amount_currency", Cell::Decimal(amount_currency));
