@@ -11,7 +11,12 @@ use erp_sdk::serde_json::json;
     description = "Change Signing Sender",
     kind = "transient",
     transient_max_age_seconds = 3600,
-    company_access = parent(edge = "request_id")
+    company_access = direct(
+        field = "company_id",
+        branch = "exact",
+        empty = "deny",
+        parent = "request_id"
+    )
 )]
 pub struct SignSenderChange {
     #[field(many2one, comodel = "sign.request", required, ondelete = "cascade")]
