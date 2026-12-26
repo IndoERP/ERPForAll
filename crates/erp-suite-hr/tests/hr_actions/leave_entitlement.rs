@@ -359,3 +359,72 @@ fn hr_managers_correct_an_allocation_while_approved_leave_stays_covered() {
         assert_eq!(leave.my_balance(bonus).await, 0);
     });
 }
+
+#[test]
+fn collective_leave_taken_keeps_the_schedule_and_location_of_its_day() {
+    run(|| async {
+        let leave = Leave::new().await;
+        let day = past_workday();
+        let earlier = Date::from_days(day.days() - 7);
+        let mut tx = leave.begin(leave.admin).await;
+        let first = Date::from_days(day.days() - 60);
+        leave.grant(&mut tx, leave.annual, once(first, 5760)).await;
+        let part_time = create(&mut tx, "hr.work.schedule", named("Mornings")).await;
+        for weekday in 1..=5 {
+            let vals = RawVals::new()
+                .set_cell("schedule_id", Cell::Id(part_time))
+                .set_cell("weekday", Cell::Int(weekday))
+                .set_cell("start_minute", Cell::Int(480))
+                .set_cell("end_minute", Cell::Int(720));
+            create(&mut tx, "hr.leave.interval", vals).await;
+        }
+        let branch = create(
+            &mut tx,
+            "hr.work.location",
+            named("Branch").set_cell("company_id", Cell::Id(leave.company)),
+        )
+        .await;
+        let closure = |day: Date, place: Option<i64>| {
+            named("Bridge day")
+                .set_cell("company_id", Cell::Id(leave.company))
+                .set_cell("location_id", place.map_or(Cell::Null, Cell::Id))
+                .set_cell("day", Cell::Date(day))
+                .set_cell("kind", Cell::Str("collective".into()))
+                .set_cell("type_id", Cell::Id(leave.annual))
+        };
+        create(&mut tx, "hr.leave.holiday", closure(earlier, None)).await;
+        let elsewhere = Date::from_days(earlier.days() - 7);
+        create(
+            &mut tx,
+            "hr.leave.holiday",
+            closure(elsewhere, Some(branch)),
+        )
+        .await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(leave.my_balance(leave.annual).await, 5280);
+
+        let mut tx = leave.begin(leave.admin).await;
+        schedule(&mut tx, leave.person, part_time).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(leave.my_balance(leave.annual).await, 5280);
+
+        // The closure of the branch passed while the employee worked somewhere else.
+        let mut tx = leave.begin(leave.admin).await;
+        let place = RawVals::new().set_cell("work_location_id", Cell::Id(branch));
+        records(&tx, "hr.employee", leave.person)
+            .write(&mut tx, place)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(leave.my_balance(leave.annual).await, 5280);
+
+        let mut tx = leave.begin(leave.admin).await;
+        create(&mut tx, "hr.leave.holiday", closure(day, None)).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(leave.my_balance(leave.annual).await, 5040);
+    });
+}

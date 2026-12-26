@@ -9,6 +9,7 @@ erp_sdk::addon!(
 
 mod allocation;
 mod approvals;
+mod collective;
 mod entitlement;
 mod history;
 mod holiday;

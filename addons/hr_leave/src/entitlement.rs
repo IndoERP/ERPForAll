@@ -145,6 +145,22 @@ async fn ledger(
             carry: r.try_get(4).map_err(db)?,
         });
     }
+    // Collective days that passed before a change of schedule or location keep their minutes.
+    let mut taken = BTreeMap::new();
+    for r in tx
+        .query(
+            "SELECT h.day,h.type_id::bigint,c.minutes::bigint FROM hr_leave_collective_debit c
+               JOIN hr_leave_holiday h ON h.id=c.holiday_id
+              WHERE c.employee_id=$1 AND h.company_id=$2 ORDER BY c.minutes",
+            &[&employee, &company],
+        )
+        .await?
+    {
+        let day: Date = r.try_get(0).map_err(db)?;
+        let kind: Option<i64> = r.try_get(1).map_err(db)?;
+        let used: i64 = r.try_get(2).map_err(db)?;
+        taken.insert(day, (kind, used));
+    }
     let rows = tx
         .query(
             "SELECT s.day, sum(extract(epoch FROM s.end_at-s.start_at)/60)::bigint, false
@@ -152,8 +168,11 @@ async fn ledger(
            JOIN hr_leave_request r ON r.id=s.request_id
            JOIN hr_employee e ON e.id=r.employee_id
           WHERE r.employee_id=$1 AND r.company_id=$2 AND r.type_id=$3 AND r.state='approved'
-            AND NOT EXISTS (SELECT FROM hr_leave_holiday h WHERE h.company_id=$2 AND h.day=s.day
-                            AND (h.location_id IS NULL OR h.location_id=e.work_location_id))
+            AND NOT EXISTS (SELECT FROM hr_leave_holiday h
+                              LEFT JOIN hr_leave_collective_debit c ON c.holiday_id=h.id AND c.employee_id=$1
+                             WHERE h.company_id=$2 AND h.day=s.day
+                               AND CASE WHEN c.id IS NULL THEN h.location_id IS NULL OR h.location_id=e.work_location_id
+                                        ELSE c.minutes>0 END)
           GROUP BY s.day
           UNION ALL
          SELECT d.day,sum(d.minutes)::bigint,true FROM hr_leave_history_debit d
@@ -187,16 +206,23 @@ async fn ledger(
         .min()
         .filter(|d| *d <= horizon)
     {
-        for day in days(tx, employee, company, first, horizon, 0, 1440, true).await? {
-            if day.debit == Some(kind)
-                && !historical_days.contains(&day.date)
+        let mut collective: BTreeMap<Date, (Option<i64>, i64)> =
+            days(tx, employee, company, first, horizon, 0, 1440, true)
+                .await?
+                .into_iter()
+                .map(|day| (day.date, (day.debit, minutes(&day.work))))
+                .collect();
+        collective.extend(taken.into_iter().filter(|(day, _)| *day <= horizon));
+        for (day, (debit, minutes)) in collective {
+            if debit == Some(kind)
+                && !historical_days.contains(&day)
                 && grants
                     .iter()
-                    .any(|g| g.first <= day.date && g.last.is_none_or(|last| day.date <= last))
+                    .any(|g| g.first <= day && g.last.is_none_or(|last| day <= last))
             {
                 charges.push(Charge {
-                    day: day.date,
-                    minutes: minutes(&day.work),
+                    day,
+                    minutes,
                     collective: true,
                 });
             }
