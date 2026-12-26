@@ -71,7 +71,7 @@ return money.div(money.mul(wage, money.sub("0", unpaid_leave_hours)), scheduled_
 
 With a wage of 4,400,000, 176 scheduled hours and 16 unpaid hours this takes off 400,000. The Indonesian salary rules contain the deduction already.
 
-Use **Compute payslips** to run synchronously or select draft batches and use **Compute draft payroll batches** to queue the same operation for the job worker. Open a slip from its batch or the employee form. Payroll staff can inspect the saved contract and input context and the calculation captured for each line. Return a computed batch to draft to change it. Approval freezes its result. For a later correction create an adjustment batch for the same dates and add one input, positive or negative, for each employee to correct.
+Use **Compute payslips** to run synchronously or select draft batches and use **Compute draft payroll batches** to queue the same operation for the job worker. When a queued calculation is refused, for example because of a missing check-out, the batch stays a draft and shows the time under **Queued calculation failed**. Open it and choose **Compute payslips** to see the reason. Open a slip from its batch or the employee form. Payroll staff can inspect the saved contract and input context and the calculation captured for each line. Return a computed batch to draft to change it. Approval freezes its result. For a later correction create an adjustment batch for the same dates and add one input, positive or negative, for each employee to correct.
 
 ## Accounting and payments
 
