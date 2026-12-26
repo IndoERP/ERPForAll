@@ -235,6 +235,7 @@ async fn start() -> (Harness, i64) {
     let mut tx = h.begin().await.unwrap();
     seed_security_groups(&mut tx).await;
     let idr = ensure_currency(&mut tx, "IDR", "Rp").await;
+    ensure_rate_type(&mut tx, "spot", "Spot").await;
     tx.commit().await.unwrap();
     drop(tx);
     (h, idr)
