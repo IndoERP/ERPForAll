@@ -204,10 +204,11 @@ pub struct StockQuant {
     )]
     pub in_date: Option<DateTime>,
     /// Counted quantity of an inventory count (row state, never written by transitions).
-    #[field(float, digits = "Product Unit", string = "Counted")]
+    #[field(float, digits = "Product Unit", string = "Counted Quantity")]
     pub inventory_quantity: Decimal,
-    /// Whether `inventory_quantity` has been explicitly entered for the current count.
-    #[field(boolean, default = false, string = "Counted Set")]
+    /// Whether `inventory_quantity` has been explicitly entered for the current count. An empty
+    /// location is counted by ticking this with a quantity of zero.
+    #[field(boolean, default = false, string = "Counted")]
     pub inventory_quantity_set: bool,
     /// Signed difference between `inventory_quantity` and `quantity` while a count is set.
     #[field(

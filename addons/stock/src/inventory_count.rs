@@ -108,6 +108,23 @@ fn days_in_month(year: i32, month: u32) -> u32 {
     }
 }
 
+/// The product and location of a stock row, as the messages about its count name them.
+async fn row_label(env: &Env, tx: &mut Transaction, product: i64, location: i64) -> Result<String> {
+    let mut names = Vec::new();
+    for (model, id) in [("product.product", product), ("stock.location", location)] {
+        match env
+            .records(model)?
+            .browse([id])?
+            .cell(tx, "display_name")
+            .await?
+        {
+            Cell::Str(name) => names.push(name),
+            _ => return Err(Error::internal(format!("{model} {id} has no display name"))),
+        }
+    }
+    Ok(names.join(" in "))
+}
+
 /// Compute the next scheduled count date from the company's business date: if `location_id`
 /// defines a positive `cyclic_inventory_frequency`, returns `today + frequency days`; otherwise
 /// returns the next occurrence of the company's configured annual count month/day.
@@ -523,7 +540,8 @@ impl StockQuant {
     }
 
     /// Apply counted inventory quantities on selected rows, posting exact inventory adjustment
-    /// moves and advancing `inventory_date` to the next cycle/annual count date.
+    /// moves and advancing `inventory_date` to the next cycle/annual count date. A row that is not
+    /// marked as counted is refused by name, so no count is lost without a message.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_apply_inventory(
@@ -575,19 +593,14 @@ impl StockQuant {
                 let is_set: bool = row.try_get(9).map_err(db_err)?;
                 let note: Option<String> = row.try_get(10).map_err(db_err)?;
 
-                let counted = match (is_set, counted_opt) {
-                    (true, None) => {
-                        return Err(Error::validation(
-                            "Counted quantity is missing on a stock row marked as counted.",
-                        ));
-                    }
-                    (false, None) => continue,
-                    (_, Some(c)) => c,
-                };
-                let effective_set = is_set || counted != Decimal::ZERO;
-                if !effective_set {
-                    continue;
+                if !is_set {
+                    let row = row_label(env, tx, product_id, location_id).await?;
+                    return Err(Error::user(format!(
+                        "{row} is not marked as counted. Enter the counted quantity and save. If the location is empty, tick Counted and leave the quantity at zero."
+                    )));
                 }
+                // the form shows an empty quantity as zero, and Counted confirms what it shows
+                let counted = counted_opt.unwrap_or(Decimal::ZERO);
                 let diff = counted - quantity;
                 post_inventory_adjustment(
                     env,
