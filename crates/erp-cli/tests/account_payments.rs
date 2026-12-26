@@ -536,6 +536,25 @@ async fn form_body() {
     assert_eq!(added.shown(), shows(r.usd, dollar, sent));
     assert_eq!(added.values["payment_type"], Value::str("outbound"));
     assert_eq!(added.values["partner_type"], Value::str("supplier"));
+    // the forms on which a payment is filled, and the payments of a batch
+    for (view, kind) in [
+        ("view_account_payment_form", "form"),
+        ("view_account_payment_batch_form", "form"),
+        ("view_account_payment_batch_list", "list"),
+    ] {
+        let id = xml_id(&mut tx, "account", view).await;
+        let served = erp_addon_web::metadata_test_support::test_get_views(
+            &tx.env(),
+            &mut tx,
+            "account.payment",
+            vec![Value::list([Value::Int(id), Value::str(kind)])],
+            32 * 1024 * 1024,
+        )
+        .await
+        .unwrap();
+        let served = erp_sdk::serde_json::to_string(&served).unwrap();
+        assert!(served.contains("partner_bank_id"), "{view}: {served}");
+    }
     let context = batch_line_context(&mut tx, company, rupiah, "inbound").await;
     let added = Form::open(&mut tx, model.with_context(context)).await;
     assert_eq!(added.shown(), shows(idr, rupiah, first));

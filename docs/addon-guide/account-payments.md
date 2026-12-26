@@ -41,6 +41,11 @@ A new payment takes the currency of its journal (else its company's) and the jou
 direction. The form does the same when the journal or the direction changes; another currency can still be chosen after
 that. A payment added inside a batch starts with the bank and the direction of the batch.
 
+`partner_bank_id` is the bank account the money of an outbound payment is sent to. It must belong to the payment's
+customer or vendor (compared by commercial entity), a received payment has none, and an archived one is refused by
+name at posting. The form proposes the partner's first active account; `create` does not fill it in. Payments confirmed
+before version 1.51 have none.
+
 A reconciled payment can join or leave a draft batch until `is_matched` is true, that is until the bank carried it out.
 
 `state`, `name`, `move_id`, the reconciliation flags, the outstanding account and `is_sent` are written by these
@@ -49,8 +54,8 @@ say `state = "draft"`). `action_post` never books a payment that already has an 
 payment and its entry to draft; under the reversal-only policy (ADR 0146) that is refused here.
 
 `action_draft` returns a cancelled or rejected payment to draft. A confirmed payment cannot be cancelled, reset or
-deleted, and its date, amount, partner, journal, method and accounts cannot change: its posted entry is undone by a
-reversal (ADR 0146), which is not built yet. The memo stays writable and becomes the entry's reference.
+deleted, and its date, amount, partner, journal, method, accounts and recipient bank account cannot change: its posted
+entry is undone by a reversal (ADR 0146), which is not built yet. The memo stays writable and becomes the entry's reference.
 
 <a id="the-entry"></a>
 ## The entry
@@ -76,9 +81,10 @@ outstanding account is the journal's own account. Callers cannot write them, nor
 returns a dialog action on `account.payment.register` with `default_invoice_ids`. The transient model computes from
 its documents the company, the commercial partner, the direction (from the sign of the netted amount due), the amount
 due, the amount and the memo (the document numbers, sorted); the journal is the company's first bank journal, else
-its first cash journal, and the method line the journal's first line of the direction. `journal_id` and
-`payment_method_line_id` stay editable; `amount` and `communication` only while `single_payment` (the dialog makes
-one payment). A row is its creator's only (the access row's `create_uid` predicate, as the base wizards have) and of
+its first cash journal, and the method line the journal's first line of the direction. `partner_bank_id` is the active
+recipient bank account of the documents when the only payment sends money. `journal_id` and `payment_method_line_id`
+stay editable; `amount`, `communication` and `partner_bank_id` only while `single_payment` (the dialog makes one
+payment). A row is its creator's only (the access row's `create_uid` predicate, as the base wizards have) and of
 its documents' company.
 
 The client opens the dialog as a new record: its first `onchange` sees the documents as in-memory records, so the
@@ -88,7 +94,7 @@ come from a read-only `#[compute(candidate, ...)]`: that only keeps such a creat
 currency. The documents are linked after the INSERT, so the company and currency arrive with the recompute that
 follows the link, and that recompute keeps what the row already holds: the entered amount and memo on the first
 computation, the chosen journal, and the chosen method line while it is a line of that journal and direction. It cannot
-tell a typed zero from no amount, so `create` writes the zero again and Pay refuses it.
+tell a typed zero or an emptied bank account from no value, so `create` writes both again; Pay refuses the zero.
 
 `action_create_payments()` asks the write right on the dialog row and locks it, reads the documents after the
 caller's read check, refuses by name what cannot be paid
@@ -100,10 +106,13 @@ its parents; a payment method of the other direction), then creates the payments
 the chosen method line, through
 `account.payment.create` with the caller's rights, posts them with `post_payments` and matches each payment's
 counterpart item with the documents' open items through `reconcile_lines`. With `group_payment` (the default) there is
-one payment per commercial partner and account; without it, one payment per document for its own amount due. When there
-is one payment it carries the entered amount. When that is less than the amount due, **Mark as fully paid** posts the
-rest to the chosen account and matches that entry too. The dialog row is deleted with the registration, so a second call finds
-it gone (`Missing`) and registers nothing. The dialog closes with a notification naming the payments.
+one payment per commercial partner, account and, when money is sent, recipient bank account of the documents. Documents
+without a bank account join the others when these name only one account, else they get a payment of their own, and credit
+notes lower the highest payment. Without `group_payment` there is one payment per document for its own amount due. When
+there is one payment it carries the entered amount and bank account. When that is less than the amount due, **Mark as
+fully paid** posts the rest to the chosen account and matches that entry too. The dialog row is deleted with the
+registration, so a second call finds it gone (`Missing`) and registers nothing. The dialog closes with a notification
+naming the payments.
 
 Documents in a foreign currency are paid in that currency. The payment and the write-off are converted at the rate that
 is valid on the payment date, by the same rule as an invoice of that day. The matching posts the
