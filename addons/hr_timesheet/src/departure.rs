@@ -5,7 +5,7 @@ use erp_sdk::prelude::*;
 
 erp_sdk::model_ref!(Departure = "hr.departure.wizard");
 
-#[extend(Departure, addon = "hr_timesheet")]
+#[extend(Departure, addon = "hr_timesheet", kind = "transient")]
 struct OpenWeeks {}
 
 #[methods(Departure, addon = "hr_timesheet")]
