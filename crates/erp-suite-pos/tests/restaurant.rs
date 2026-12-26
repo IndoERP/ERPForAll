@@ -215,12 +215,6 @@ fn serving_every_ticket_on_a_paid_check_frees_its_table_once() {
         assert_eq!(stale.kind(), ErrorKind::Conflict);
         let next: i64 = check.call(&mut tx, "serve_all_v1", (rev,)).await.unwrap();
         assert_eq!(next, rev + 1);
-        assert!(
-            check
-                .call::<_, i64>(&mut tx, "serve_all_v1", (rev,))
-                .await
-                .is_err()
-        );
         for ticket in [first, second] {
             assert_eq!(
                 ticket.cell(&mut tx, "state").await.unwrap(),
@@ -231,6 +225,21 @@ fn serving_every_ticket_on_a_paid_check_frees_its_table_once() {
             separate.cell(&mut tx, "state").await.unwrap(),
             Cell::Str("sent".into())
         );
+
+        // Serving and opening the next check are separate requests. Commit the table release
+        // before retrying service so the occupancy index and the cashier see the same state.
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = acting(&app, cashier).await;
+        let check = record(&tx, company, "pos.restaurant.check", check.int().unwrap());
+        let other = record(&tx, company, "pos.restaurant.check", other.int().unwrap());
+        let session = record(&tx, company, "pos.session", shift);
+        let retry = check
+            .call::<_, i64>(&mut tx, "serve_all_v1", (rev,))
+            .await
+            .unwrap_err();
+        assert_eq!(retry.kind(), ErrorKind::Validation, "{retry}");
+        assert_eq!(revision(&mut tx, &check).await, next);
         assert_eq!(
             check.cell(&mut tx, "state").await.unwrap(),
             Cell::Str("closed".into())
