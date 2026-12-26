@@ -40,7 +40,7 @@ ERPForAll includes built-in management accounting and asset lifecycle modules di
    * Set **Analytic Assignment Rules** in each company or branch. A partner rule without a product or account prefix applies to income and expense accounts. Use an account prefix to include a balance sheet account. After upgrading, check existing analytic items for unintended assignments on receivables, payables, bank and tax accounts. Earlier postings keep their original values.
 2. **Statistical Key Figures (SKF) & Cost Allocation Cycles**:
    * Define allocation drivers (such as headcount, square meters, or server units) under **Configuration → Statistical Key Figures**.
-   * Define overhead distribution rules under **Configuration → Cost Allocation Cycles** (sender cost center, receiver cost centers, SKF driver or fixed percentages).
+   * Define overhead distribution rules under **Configuration → Cost Allocation Cycles** (sender cost center, receiver cost centers, SKF driver or fixed percentages). Fixed receiver percentages must total 100% per rule. To transfer part of a balance, set **Sender Share %**. All rules for the same sender divide its balance at the first step for that sender, including credits. Their shares together cannot exceed 100%.
    * Execute periodic overhead allocations under **Accounting → More → Accounting → Cost Allocation Runs** and post the allocation entries. **Posting Date** defaults to **Period End**. Keep it within the selected period so the allocation leaves the following month’s costs unchanged.
 3. **Analytic & Cost Center Reporting**:
    * Open **Reporting → Primary Assignment Report** or **Reporting → Cost Center Performance** to compare actual costs, revenues, and allocated overhead by cost center and plan.

@@ -459,3 +459,79 @@ async fn verify_secondary_slices(
         |r| r.get::<_, String>(0) == r.get::<_, String>(1) && r.get::<_, Decimal>(2).is_zero()
     ));
 }
+
+#[tokio::test]
+async fn sender_rules_share_the_original_cost_and_later_credit_without_losing_a_cent() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    seed_security_groups(&mut tx).await;
+    let usd = ensure_currency(&mut tx, "USD", "$").await;
+    let company = make_company(&mut tx, "Services", usd).await;
+    let plan = make_plan(&mut tx, "Department").await;
+    let it = account_value(&mut tx, company, plan, "IT").await;
+    let plant = account_value(&mut tx, company, plan, "Plant").await;
+    let sales = account_value(&mut tx, company, plan, "Sales").await;
+    let env = co_env(&tx, company);
+    let item = |month, amount| RawVals::new()
+        .set_cell("account_id", Cell::Id(it))
+        .set_cell("name", Cell::Str("Support contract".into()))
+        .set_cell("date", Cell::Date(d(2026, month, 10)))
+        .set_cell("amount", Cell::Decimal(dec(amount)));
+    env.records("account.analytic.line").unwrap().create(
+        &mut tx, vec![item(6, "-100.01"), item(7, "100.01")],
+    ).await.unwrap();
+
+    let rule = |receiver, share, fixed| Command::create(
+        RawVals::new()
+            .set_cell("name", Cell::Str(format!("Service for {receiver}").into()))
+            .set_cell("sender_center_id", Cell::Id(it))
+            .set_cell("sender_share_pct", Cell::Decimal(dec(share)))
+            .set_commands("receiver_ids", [Command::create(RawVals::new()
+                .set_cell("receiver_center_id", Cell::Id(receiver))
+                .set_cell("fixed_pct", Cell::Decimal(dec(fixed))))]),
+    );
+    let cycle = env.records("account.cost.allocation.cycle").unwrap()
+        .create(&mut tx, vec![RawVals::new()
+            .set_cell("company_id", Cell::Id(company))
+            .set_cell("name", Cell::Str("IT services".into()))
+            .set_cell("code", Cell::Str("IT-SVC".into()))
+            .set_commands("rule_ids", [rule(plant, "60", "60"), rule(sales, "100", "100")])])
+        .await.unwrap();
+    let runs = env.records("account.cost.allocation.run").unwrap();
+    let period = |month| RawVals::new()
+        .set_cell("name", Cell::Str(format!("Month {month}").into()))
+        .set_cell("cycle_id", Cell::Id(cycle.int().unwrap()))
+        .set_cell("date_from", Cell::Date(d(2026, month, 1)))
+        .set_cell("date_to", Cell::Date(d(2026, month, 30)));
+    let june = runs.create(&mut tx, vec![period(6)]).await.unwrap();
+    let rules = cycle.related(&mut tx, "rule_ids").await.unwrap();
+    let first = rules.browse([rules.ids()[0]]).unwrap();
+    let second = rules.browse([rules.ids()[1]]).unwrap();
+    let error = june.call::<_, ()>(&mut tx, "action_execute_allocation", ()).await.unwrap_err();
+    assert!(error.message().contains("must total 100%"), "{error}");
+    first.related(&mut tx, "receiver_ids").await.unwrap()
+        .write(&mut tx, RawVals::new().set_cell("fixed_pct", Cell::Decimal(dec("100"))))
+        .await.unwrap();
+    let error = june.call::<_, ()>(&mut tx, "action_execute_allocation", ()).await.unwrap_err();
+    assert!(error.message().contains("above 100%"), "{error}");
+    assert!(june.related(&mut tx, "line_ids").await.unwrap().is_empty());
+    second.write(&mut tx, RawVals::new().set_cell("sender_share_pct", Cell::Decimal(dec("40"))))
+        .await.unwrap();
+
+    let july = runs.create(&mut tx, vec![period(7)]).await.unwrap();
+    for (run, expected) in [(june, ["100.01", "-60.01", "-40"]), (july, ["-100.01", "60.01", "40"])] {
+        run.call::<_, ()>(&mut tx, "action_execute_allocation", ()).await.unwrap();
+        let rows = tx.query(
+            "SELECT account_id, SUM(amount) FROM account_analytic_line WHERE allocation_run_id=$1
+             GROUP BY account_id ORDER BY account_id", &[&run.int().unwrap()],
+        ).await.unwrap();
+        assert_eq!(rows.len(), 3);
+        for ((row, center), amount) in rows.iter().zip([it, plant, sales]).zip(expected) {
+            assert_eq!(row.get::<_,i64>(0), center);
+            assert_eq!(row.get::<_,Decimal>(1), dec(amount));
+        }
+    }
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
