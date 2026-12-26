@@ -96,6 +96,7 @@ pub struct AccountPaymentMethod {
     order = "sequence, id",
     check_company_auto = true,
     company_access = direct(field = "company_id", branch = "ancestor", empty = "deny"),
+    company_match = "parent_of",
 )]
 pub struct AccountPaymentMethodLine {
     /// Name; the method's when none is given.
