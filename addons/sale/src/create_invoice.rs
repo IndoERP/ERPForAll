@@ -124,7 +124,7 @@ pub(super) async fn create_draft(
     let (move_type, items) = invoice_items(tx, &env, order_id, limit).await?;
     let is_refund = move_type == "out_refund";
     let name = order.cell(tx, "name").await?;
-    let vals=invoice_values(tx,order,move_type,company_id,name,items).await?;
+    let vals = invoice_values(tx, order, move_type, company_id, name, items).await?;
     let invoice = invoices.create(tx, vec![vals]).await?;
     invoice.check_access(tx, Operation::Read).await?;
     if !is_refund {
@@ -163,7 +163,14 @@ pub(super) async fn create_draft(
     ))
 }
 
-async fn invoice_values(tx: &mut Transaction, order:&Records, move_type:&str, company_id:i64, name:Cell,items:Vec<Command>)->Result<RawVals> {
+async fn invoice_values(
+    tx: &mut Transaction,
+    order: &Records,
+    move_type: &str,
+    company_id: i64,
+    name: Cell,
+    items: Vec<Command>,
+) -> Result<RawVals> {
     let mut vals = RawVals::new()
         .set_cell("move_type", Cell::Str(move_type.into()))
         .set_cell("company_id", Cell::Id(company_id))
