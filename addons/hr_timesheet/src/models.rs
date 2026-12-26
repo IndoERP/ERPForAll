@@ -29,6 +29,14 @@ pub struct Week {
     pub week_start: Option<Date>,
     #[field(many2one, comodel = "hr.employee", required, ondelete = "restrict")]
     pub employee_id: Option<RecId>,
+    /// False also without a user. Elevated because a reviewer cannot read the users of others.
+    #[field(
+        boolean,
+        related = "employee_id.user_id.active",
+        compute_sudo = true,
+        string = "Employee can sign in"
+    )]
+    pub user_active: bool,
     #[field(many2one, comodel = "res.company", required, ondelete = "restrict")]
     pub company_id: Option<RecId>,
     #[field(selection, selection=[("draft","Open"),("submitted","Awaiting approval"),("approved","Approved")],default="draft",required)]

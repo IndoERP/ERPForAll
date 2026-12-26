@@ -288,6 +288,47 @@ async fn to_release(tx: &mut Transaction) -> Vec<i64> {
     found.sort_unstable();
     found
 }
+/// What the menu Awaiting My Approval lists for the user of the transaction.
+async fn awaiting(tx: &mut Transaction) -> Vec<i64> {
+    let action = xid(tx, "hr_timesheet", "review_action").await;
+    let action = record(tx, "ir.actions.act_window", action).sudo(true);
+    let Cell::Str(domain) = action.cell(tx, "domain").await.unwrap() else {
+        panic!("the action has no domain");
+    };
+    let mut domain = domain.to_string();
+    let user = tx.env().uid().to_string();
+    for (python, json) in [
+        ("(", "["),
+        (")", "]"),
+        ("'", "\""),
+        ("False", "false"),
+        ("uid", user.as_str()),
+    ] {
+        domain = domain.replace(python, json);
+    }
+    let domain: Json = domain.parse().unwrap();
+    let domain = erp_sdk::Domain::from_json(&domain).unwrap();
+    let weeks = tx.env().records(WEEK).unwrap();
+    weeks.search(tx, &domain).await.unwrap().ids()
+}
+/// Register a departure, and give the message that HR reads.
+async fn depart(tx: &mut Transaction, employee: i64, archive: &str) -> String {
+    let reason = xid(tx, "hr", "hr_departure_reason_resigned").await;
+    let mut vals = RawVals::new()
+        .set_cell("employee_id", Cell::Id(employee))
+        .set_cell("departure_reason_id", Cell::Id(reason))
+        .set_cell("departure_date", Cell::Date(Date::today()));
+    for option in ["archive_employee", "archive_user"] {
+        vals = vals.set_cell(option, Cell::Bool(option == archive));
+    }
+    let departure = create(tx, "hr.departure.wizard", vals).await;
+    let notice: Value = departure
+        .call(tx, "action_register_departure", ())
+        .await
+        .unwrap();
+    let notice = erp_fields::convert::value_to_json(&notice).unwrap();
+    notice["params"]["message"].as_str().unwrap().to_owned()
+}
 /// Hourly cost, labour cost, and the number, minutes and cost of the analytic shares.
 async fn cost(tx: &mut Transaction, entry: i64) -> (Decimal, Decimal, i64, i64, Decimal) {
     tx.flush().await.unwrap();
@@ -838,6 +879,21 @@ fn approved_weeks_are_reopened_valued_and_closed_for_people_who_left() {
                 Cell::Decimal(Decimal::new(25, 1))
             );
         }
+        // The open form keeps the total when the project is taken off the task.
+        let changed = record(&tx, "project.task", office.task)
+            .web_call(
+                &mut tx,
+                "onchange",
+                &erp_orm::ir_default::json_to_value(&erp_sdk::serde_json::json!({
+                    "values": {"project_id": false},
+                    "field_names": ["project_id"],
+                    "fields_spec": {"project_id": {}, "logged_hours": {}},
+                })),
+            )
+            .await
+            .unwrap();
+        let changed = erp_fields::convert::value_to_json(&changed).unwrap();
+        assert_eq!(changed["value"].get("logged_hours"), None, "{changed}");
         assert!(
             record(&tx, ENTRY, friday)
                 .cell(&mut tx, "name")
@@ -1023,39 +1079,14 @@ fn approved_weeks_are_reopened_valued_and_closed_for_people_who_left() {
         tx.commit().await.unwrap();
         drop(tx);
         let mut tx = office.system().await;
-        let reason = xid(&mut tx, "hr", "hr_departure_reason_resigned").await;
-        let departure = create(
-            &mut tx,
-            "hr.departure.wizard",
-            RawVals::new()
-                .set_cell("employee_id", Cell::Id(joiner))
-                .set_cell("departure_reason_id", Cell::Id(reason))
-                .set_cell("departure_date", Cell::Date(Date::today()))
-                .set_cell("archive_employee", Cell::Bool(true))
-                .set_cell("archive_user", Cell::Bool(true)),
-        )
-        .await;
-        let notice: Value = departure
-            .call(&mut tx, "action_register_departure", ())
-            .await
-            .unwrap();
-        let notice = erp_fields::convert::value_to_json(&notice).unwrap();
-        let message = notice["params"]["message"].as_str().unwrap();
+        let message = depart(&mut tx, joiner, "archive_employee").await;
         assert!(message.contains("The employee is archived"), "{message}");
         assert!(message.contains("2020-03-02"), "{message}");
         tx.commit().await.unwrap();
         drop(tx);
         let mut tx = office.begin(lead).await;
         let open = week_of(&mut tx, last).await;
-        let waiting = erp_sdk::Domain::from_json(&erp_sdk::serde_json::json!([
-            ["state", "=", "draft"],
-            ["employee_id.active", "=", false],
-            ["entry_ids", "!=", false]
-        ]))
-        .unwrap();
-        let weeks = tx.env().records(WEEK).unwrap();
-        let waiting = weeks.search(&mut tx, &waiting).await.unwrap().ids();
-        assert!(waiting.contains(&open));
+        assert!(awaiting(&mut tx).await.contains(&open));
         let refused = refusal(&mut tx, async |tx| decide(tx, open, "approve", "").await).await;
         assert!(refused.contains("Explain why"), "{refused}");
         decide(&mut tx, open, "approve", "Left on the last working day")
@@ -1082,6 +1113,73 @@ fn approved_weeks_are_reopened_valued_and_closed_for_people_who_left() {
             .await
             .unwrap();
         assert_eq!(cost(&mut tx, shorter).await, valued(150_000, -30));
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // The newcomer returns with an assigned reviewer, and HR later closes only the login.
+        let mut tx = office.system().await;
+        let returned = record(&tx, "hr.employee", joiner);
+        returned
+            .call::<_, Value>(&mut tx, "action_cancel_departure", ())
+            .await
+            .unwrap();
+        returned
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("timesheet_reviewer_id", Cell::Id(reviewer)),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(newcomer).await;
+        let late = log(&mut tx, "2020-03-17", internal, 60, false)
+            .await
+            .unwrap();
+        let open = week_of(&mut tx, late).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(reviewer).await;
+        let hidden = tx.env().records(WEEK).unwrap();
+        let hidden = hidden.search(&mut tx, &erp_sdk::Domain::TRUE).await;
+        assert!(!hidden.unwrap().ids().contains(&open));
+        tx.rollback().await.unwrap();
+        drop(tx);
+        let mut tx = office.system().await;
+        let message = depart(&mut tx, joiner, "archive_user").await;
+        assert!(message.contains("The departure is saved"), "{message}");
+        assert!(message.contains("2020-03-16"), "{message}");
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(reviewer).await;
+        assert!(awaiting(&mut tx).await.contains(&open));
+        decide(&mut tx, open, "approve", "The login is closed")
+            .await
+            .unwrap();
+        assert_eq!(cost(&mut tx, late).await, valued(150_000, 60));
+        let shorter = correct(&mut tx, late, "2020-03-24", -30).await.unwrap();
+        let corrected = week_of(&mut tx, shorter).await;
+        assert!(awaiting(&mut tx).await.contains(&corrected));
+        tx.commit().await.unwrap();
+        drop(tx);
+        // An employee without any login is no different.
+        let mut tx = office.system().await;
+        record(&tx, "hr.employee", joiner)
+            .write(&mut tx, RawVals::new().set_cell("user_id", Cell::Null))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(reviewer).await;
+        assert!(awaiting(&mut tx).await.contains(&corrected));
+        decide(&mut tx, corrected, "approve", "Left early that day")
+            .await
+            .unwrap();
+        assert_eq!(cost(&mut tx, shorter).await, valued(150_000, -30));
+        assert_eq!(
+            history(&mut tx, corrected).await,
+            [("Approved on behalf".to_owned(), reviewer)]
+        );
         tx.commit().await.unwrap();
         drop(tx);
 
