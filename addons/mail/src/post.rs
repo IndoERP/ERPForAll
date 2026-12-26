@@ -482,7 +482,7 @@ fn is_dot_atom(host: &str) -> bool {
         })
 }
 
-fn message_id(uuid: &str, res_id: i64, model: &str, database: &str) -> String {
+pub(crate) fn message_id(uuid: &str, res_id: i64, model: &str, database: &str) -> String {
     let host = if is_dot_atom(database) {
         database
     } else {
@@ -775,7 +775,7 @@ async fn recipients(
         .collect()
 }
 
-fn rec_ids(ids: &[i64], what: &str) -> Result<Vec<RecId>> {
+pub(crate) fn rec_ids(ids: &[i64], what: &str) -> Result<Vec<RecId>> {
     ids.iter()
         .map(|id| {
             RecId::from_real(*id)
